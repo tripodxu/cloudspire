@@ -181,7 +181,7 @@ function lifecycleEntryTimestamp(entry: Record<string, unknown>): number | undef
   const direct = parseTimestamp(nonEmptyString(entry.timestamp))
   if (direct !== undefined) return direct
   if (
-    entry.type === 'cc-haha-task-notification' &&
+    entry.type === 'cloudspire-task-notification' &&
     isObjectRecord(entry.taskNotification)
   ) {
     const nested = parseTimestamp(nonEmptyString(entry.taskNotification.timestamp))
@@ -1172,7 +1172,7 @@ class WorkflowService {
       }
     }
 
-    const persisted = entry.type === 'cc-haha-task-notification' &&
+    const persisted = entry.type === 'cloudspire-task-notification' &&
       isObjectRecord(entry.taskNotification)
       ? entry.taskNotification
       : undefined

@@ -504,7 +504,7 @@ async function runBounded<T>(items: T[], limit: number, worker: (item: T) => Pro
 /**
  * Captures per-turn file diffs for an Antigravity ACP session and emits
  * standard `file-history-snapshot` v2 entries (before + completed after backups)
- * so cc-haha's turn-checkpoints & review diff views show exact per-turn changes.
+ * so cloudspire's turn-checkpoints & review diff views show exact per-turn changes.
  *
  * All turn transitions (`beginTurn`, `transitionTurn`, `completeTurn`) execute
  * strictly sequentially on `opChain` so rapid `steer()` calls can never race or

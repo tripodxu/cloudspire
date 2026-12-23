@@ -10,7 +10,7 @@ describe('ThemeService & Theme APIs', () => {
   let service: ThemeService
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-theme-service-'))
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-theme-service-'))
     service = new ThemeService({ themesDir: tmpDir })
   })
 
@@ -378,7 +378,7 @@ describe('ThemeService & Theme APIs', () => {
     expect(savedJson.theme.visuals?.wallpaper?.source).toBe('starlight-study')
   })
 
-  it('defaults Theme DIY sessions to auto-authorized permission modes across CC-Haha and Antigravity harnesses', async () => {
+  it('defaults Theme DIY sessions to auto-authorized permission modes across cloudspire and Antigravity harnesses', async () => {
     expect(resolveThemeDiyPermissionMode('default', null)).toBe('bypassPermissions')
     expect(resolveThemeDiyPermissionMode('acceptEdits', 'antigravity-acp')).toBe('bypassPermissions')
     expect(resolveThemeDiyPermissionMode('auto', null)).toBe('auto')

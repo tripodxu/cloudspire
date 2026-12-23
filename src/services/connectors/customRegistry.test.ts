@@ -7,6 +7,7 @@ import {
   createCustomConnectorRegistry,
   customRecordToDefinition,
   getCustomConnector,
+  getCustomConnectorPluginTrustStatus,
   getCustomConnectorsFilePath,
   listCustomConnectors,
   removeCustomConnector,
@@ -43,6 +44,26 @@ describe('customRegistry CRUD, slug sanitization, and forward migration', () => 
     expect(() => validateCustomConnectorId('-leading-dash')).toThrow('Invalid')
   })
 
+  test('upgrades a matching managed identity while protecting both names with the same trust check', () => {
+    const record = createCustomConnector({ id: 'wiki', displayName: 'Wiki', kind: 'mcp-remote', endpoint: 'https://wiki.example/mcp' })
+    const legacy = 'wiki@haha-custom'
+    const current = 'wiki@cloudspire-custom'
+    const storePath = getCustomConnectorsFilePath()
+    const unrelated = { ...record, id: 'other', pluginId: 'other@team-custom' }
+    writeFileSync(storePath, JSON.stringify({
+      schemaVersion: 1, extra: true, connectors: [{ ...record, pluginId: legacy, future: true }, unrelated],
+    }))
+    expect(getCustomConnector('wiki')?.pluginId).toBe(current)
+    for (const pluginId of [legacy, current]) {
+      expect(getCustomConnectorPluginTrustStatus(pluginId)).toMatchObject({ id: 'wiki', isCustom: true, trusted: false })
+    }
+    setCustomConnectorDisabledTools('wiki', ['delete'])
+    const persisted = JSON.parse(readFileSync(storePath, 'utf8'))
+    expect(persisted.extra).toBe(true)
+    expect(persisted.connectors[0]).toMatchObject({ pluginId: current, future: true })
+    expect(persisted.connectors[1]).toEqual(unrelated)
+  })
+
   test('supports full CRUD, version bump on update, disabledTools, and unknown-field preservation', () => {
     const registry = createCustomConnectorRegistry()
     expect(registry.list()).toEqual([])
@@ -61,13 +82,13 @@ describe('customRegistry CRUD, slug sanitization, and forward migration', () => 
     })
 
     expect(created.id).toBe('intranet-wiki')
-    expect(created.pluginId).toBe('intranet-wiki@haha-custom')
+    expect(created.pluginId).toBe('intranet-wiki@cloudspire-custom')
     expect(created.version).toBe('1.0.0')
     expect(getCustomConnector('intranet-wiki')).toEqual(created)
     expect(listCustomConnectors()).toHaveLength(1)
 
     const def = customRecordToDefinition(created)
-    expect(def.pluginId).toBe('intranet-wiki@haha-custom')
+    expect(def.pluginId).toBe('intranet-wiki@cloudspire-custom')
     expect(def.setupFields).toEqual([
       { key: 'wikiToken', label: 'Wiki Token', secret: true },
       { key: 'space', label: 'Space' },

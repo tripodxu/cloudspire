@@ -3,8 +3,8 @@ import path from 'node:path'
 export type SidecarMode = 'server' | 'cli' | 'adapters'
 
 const EXPLICIT_MODES = new Set<SidecarMode>(['server', 'cli', 'adapters'])
-const DESKTOP_CLI_NAMES = new Set(['cc-haha', 'cc-haha.exe', 'claude-haha', 'claude-haha.exe'])
-const STANDALONE_SERVER_NAMES = new Set(['cc-haha-server', 'cc-haha-server.exe'])
+const DESKTOP_CLI_NAMES = new Set(['cloudspire', 'cloudspire.exe', 'cloudspire', 'cloudspire.exe'])
+const STANDALONE_SERVER_NAMES = new Set(['cloudspire-server', 'cloudspire-server.exe'])
 const SERVER_CLI_SUBCOMMANDS = new Set(['start', 'status', 'token', 'pair', 'help', '--help', '-h'])
 
 export function resolveSidecarInvocation(

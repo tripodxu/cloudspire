@@ -65,7 +65,7 @@
     "needsApiKey": true,
     "websiteUrl": "https://open.bigmodel.cn",
     "apiKeyUrl": "https://www.bigmodel.cn/invite?icode=d41B2qi8Z5xNwTGLNPPF3OZLO2QH3C0EBTSr%2BArzMw4%3D",
-    "promoText": "智谱 GLM 为 cc-haha 用户准备了专属邀请福利，使用此链接注册后可领取新用户权益。",
+    "promoText": "智谱 GLM 为 cloudspire 用户准备了专属邀请福利，使用此链接注册后可领取新用户权益。",
     "authStrategy": "auth_token",
     "defaultEnv": {},
     "modelContextWindows": {
@@ -280,7 +280,7 @@
     "needsApiKey": true,
     "websiteUrl": "https://aruhub.com",
     "apiKeyUrl": "https://aruhub.com/sign-up?aff=Z54g",
-    "promoText": "AruHub 为 cc-haha 用户提供专属福利：通过「获取 API Key」链接注册即送 1 美元全模型通用额度，不限模型。支持 GPT、Claude，按量付费，适合持续 AI Coding。",
+    "promoText": "AruHub 为 cloudspire 用户提供专属福利：通过「获取 API Key」链接注册即送 1 美元全模型通用额度，不限模型。支持 GPT、Claude，按量付费，适合持续 AI Coding。",
     "featured": true,
     "isNew": true,
     "authStrategy": "api_key",
@@ -303,8 +303,8 @@
     },
     "needsApiKey": true,
     "websiteUrl": "https://modelflare.dev",
-    "apiKeyUrl": "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cchaha",
-    "promoText": "Modelflare 为 cc-haha 用户提供特惠：单笔充值 US$20 解锁 GPT 0.015 倍分组，US$50 解锁 Claude 0.03 倍分组。通过「获取 API Key」专属链接注册参与。",
+    "apiKeyUrl": "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cloudspire",
+    "promoText": "Modelflare 为 cloudspire 用户提供特惠：单笔充值 US$20 解锁 GPT 0.015 倍分组，US$50 解锁 Claude 0.03 倍分组。通过「获取 API Key」专属链接注册参与。",
     "featured": true,
     "isNew": true,
     "authStrategy": "auth_token",
@@ -329,8 +329,8 @@
     },
     "needsApiKey": true,
     "websiteUrl": "https://modelgo.ai",
-    "apiKeyUrl": "https://modelgo.ai/?utm_source=cc-haha&utm_medium=sponsorship&utm_content=app&campaign_id=cc-haha&ad_group_id=app",
-    "promoText": "通过 cc-haha 链接注册 ModelGo 并充值最高可享25美元赠金",
+    "apiKeyUrl": "https://modelgo.ai/?utm_source=cloudspire&utm_medium=sponsorship&utm_content=app&campaign_id=cloudspire&ad_group_id=app",
+    "promoText": "通过 cloudspire 链接注册 ModelGo 并充值最高可享25美元赠金",
     "featured": true,
     "isNew": true,
     "authStrategy": "auth_token",
@@ -359,7 +359,7 @@
     },
     "needsApiKey": true,
     "websiteUrl": "https://codeduo.ai",
-    "apiKeyUrl": "https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cc_haha_202612&utm_content=app",
+    "apiKeyUrl": "https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cloudspire_202612&utm_content=app",
     "promoText": "Code Duo 面向开发者和团队提供 Claude、GPT、Gemini、Grok、DeepSeek、Kimi 等主流模型，价格低至官方 1.2 折，添加客服即可领取 5 额度体验金。",
     "featured": true,
     "isNew": true,
@@ -461,7 +461,7 @@
       }
     ],
     "upstreamHeaders": {
-      "User-Agent": "cc-haha/$VERSION",
+      "User-Agent": "cloudspire/$VERSION",
       "x-opencode-session": "$SESSION_ID"
     },
     "modelContextWindows": {
@@ -545,10 +545,10 @@
     },
     "needsApiKey": false,
     "websiteUrl": "https://usemagpie.ai",
-    "promoText": "Magpie 是一个本机网关，把它里面配好的服务商、订阅和路由组转给 cc-haha 用，不用填密钥。",
+    "promoText": "Magpie 是一个本机网关，把它里面配好的服务商、订阅和路由组转给 cloudspire 用，不用填密钥。",
     "authStrategy": "auth_token_empty_api_key",
     "defaultEnv": {
-      "ANTHROPIC_AUTH_TOKEN": "magpie-cc-haha"
+      "ANTHROPIC_AUTH_TOKEN": "magpie-cloudspire"
     }
   },
   {

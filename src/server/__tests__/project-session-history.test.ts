@@ -74,7 +74,7 @@ function sidebarRequest(params: Record<string, string>) {
 }
 
 async function newerIndex(rows: IndexedSessionRow[], customize: (db: LocalIndexWriteOperation) => void) {
-  const databasePath = path.join(configDir, 'cc-haha', 'db', 'index-v1.sqlite')
+  const databasePath = path.join(configDir, 'cloudspire', 'db', 'index-v1.sqlite')
   const database = openLocalIndexDatabase({ path: databasePath, scope: configDir })
   try {
     const index = createSessionIndex(database)

@@ -82,7 +82,7 @@ function snapshotMatchesPlan(
 }
 
 /**
- * Antigravity native Swarms do not use cc-haha's Claude TeamPlan store; a swarm
+ * Antigravity native Swarms do not use cloudspire's Claude TeamPlan store; a swarm
  * is actively working in the background whenever any non-lead worker is mid-turn.
  */
 export function isAntigravitySwarmRunning(

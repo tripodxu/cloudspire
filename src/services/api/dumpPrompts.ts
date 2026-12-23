@@ -17,9 +17,9 @@ import {
 import type { TraceBodySnapshot, TraceProviderInfo, TraceResponseCapture } from './traceCapture.js'
 
 const TRACE_SESSION_HEADER = 'x-claude-code-session-id'
-const TRACE_ROOT_SESSION_HEADER = 'x-cc-haha-trace-session-id'
-const TRACE_AGENT_ID_HEADER = 'x-cc-haha-trace-agent-id'
-const TRACE_QUERY_SOURCE_HEADER = 'x-cc-haha-trace-query-source'
+const TRACE_ROOT_SESSION_HEADER = 'x-cloudspire-trace-session-id'
+const TRACE_AGENT_ID_HEADER = 'x-cloudspire-trace-agent-id'
+const TRACE_QUERY_SOURCE_HEADER = 'x-cloudspire-trace-query-source'
 
 function hashString(str: string): string {
   return createHash('sha256').update(str).digest('hex')
@@ -77,9 +77,9 @@ function isLocalProviderProxyUrl(value: string): boolean {
 }
 
 function getTraceProviderFromEnv(): TraceProviderInfo | undefined {
-  const id = readProviderEnv('CC_HAHA_TRACE_PROVIDER_ID')?.trim()
-  const name = readProviderEnv('CC_HAHA_TRACE_PROVIDER_NAME')?.trim()
-  const format = readProviderEnv('CC_HAHA_TRACE_PROVIDER_FORMAT')?.trim()
+  const id = readProviderEnv('CLOUDSPIRE_TRACE_PROVIDER_ID')?.trim()
+  const name = readProviderEnv('CLOUDSPIRE_TRACE_PROVIDER_NAME')?.trim()
+  const format = readProviderEnv('CLOUDSPIRE_TRACE_PROVIDER_FORMAT')?.trim()
   if (!id && !name && !format) return undefined
 
   return {

@@ -1405,7 +1405,7 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
       return
     }
     setEffortOpen(false)
-    window.dispatchEvent(new CustomEvent('cc-haha:dismiss-popovers'))
+    window.dispatchEvent(new CustomEvent('cloudspire:dismiss-popovers'))
   }, [activeCategory, effectiveAdvancedAgentOpen, effectiveStorageOpen, normalizedSearchQuery])
 
   const activeWebSearchMode = webSearchDraft.mode ?? 'auto'

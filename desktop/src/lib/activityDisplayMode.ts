@@ -1,10 +1,10 @@
 /**
- * Deliberately its own key rather than a field on `cc-haha-chat-appearance`:
+ * Deliberately its own key rather than a field on `cloudspire-chat-appearance`:
  * execution-step expansion is an activity layout preference rather than a
  * typography style, so changing it must not rewrite the reading appearance
  * record, and "Reset chat appearance" must not clear it.
  */
-export const ACTIVITY_DISPLAY_MODE_STORAGE_KEY = 'cc-haha-activity-display-mode'
+export const ACTIVITY_DISPLAY_MODE_STORAGE_KEY = 'cloudspire-activity-display-mode'
 
 /**
  * How model execution steps and reasoning rows present in chat:

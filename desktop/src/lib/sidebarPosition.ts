@@ -1,4 +1,4 @@
-export const SIDEBAR_POSITION_STORAGE_KEY = 'cc-haha-sidebar-position'
+export const SIDEBAR_POSITION_STORAGE_KEY = 'cloudspire-sidebar-position'
 
 export const SIDEBAR_POSITIONS = ['left', 'right'] as const
 export type SidebarPosition = (typeof SIDEBAR_POSITIONS)[number]

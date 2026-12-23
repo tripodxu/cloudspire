@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { classifyH5Request } from '../h5AccessPolicy.js'
-import { startServer } from '../index.js'
+import { startServer, stopServerRuntimeForShutdown } from '../index.js'
 import { H5AccessService } from '../services/h5AccessService.js'
 import { ServerAdminAuthService } from '../services/serverAdminAuthService.js'
 import { SERVER_MODE_ENV, WORKSPACE_ROOTS_ENV } from '../services/serverRuntimeMode.js'
@@ -22,7 +22,7 @@ describe('remote standalone server mode & remote-desktop authorization', () => {
     SERVER_MODE_ENV,
     WORKSPACE_ROOTS_ENV,
     'SERVER_AUTH_REQUIRED',
-    'CC_HAHA_LOCAL_ACCESS_TOKEN',
+    'CLOUDSPIRE_LOCAL_ACCESS_TOKEN',
     'ANTHROPIC_API_KEY',
   ]
 
@@ -30,7 +30,7 @@ describe('remote standalone server mode & remote-desktop authorization', () => {
     for (const key of envKeys) {
       savedEnv[key] = process.env[key]
     }
-    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-remote-server-'))
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-remote-server-'))
     configDir = path.join(tempRoot, '.claude')
     workspaceDir = path.join(tempRoot, 'workspace')
     await fs.mkdir(configDir, { recursive: true })
@@ -41,11 +41,12 @@ describe('remote standalone server mode & remote-desktop authorization', () => {
     process.env.CLAUDE_CONFIG_DIR = configDir
     process.env[SERVER_MODE_ENV] = 'remote'
     process.env[WORKSPACE_ROOTS_ENV] = workspaceDir
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'local-internal-secret-token-123456'
+    process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'local-internal-secret-token-123456'
   })
 
   afterEach(async () => {
-    server?.stop(true)
+    await server?.stop(true)
+    await stopServerRuntimeForShutdown()
     server = null
     for (const key of envKeys) {
       if (savedEnv[key] === undefined) {

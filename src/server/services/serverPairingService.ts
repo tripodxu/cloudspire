@@ -6,7 +6,7 @@ import {
   type CreateServerAdminTokenResult,
 } from './serverAdminAuthService.js'
 
-export const SERVER_PUBLIC_URL_ENV = 'CC_HAHA_PUBLIC_URL'
+export const SERVER_PUBLIC_URL_ENV = 'CLOUDSPIRE_PUBLIC_URL'
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 const CODE_GROUPS = 4
@@ -218,7 +218,7 @@ export function buildServerConnectUri(options: {
     fragment.set('token', options.token.trim())
   }
   const hash = fragment.toString()
-  return `cchaha://connect?${query.toString()}${hash ? `#${hash}` : ''}`
+  return `cloudspire://connect?${query.toString()}${hash ? `#${hash}` : ''}`
 }
 
 export class ServerPairingService {

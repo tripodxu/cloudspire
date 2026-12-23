@@ -99,7 +99,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Fast-path for standalone CC-Haha Server CLI (`claude-haha server ...`) and
+  // Fast-path for standalone cloudspire Server CLI (`cloudspire server ...`) and
   // its supervised IM adapter worker (`--server-adapters-worker`).
   if (args[0] === '--server-adapters-worker') {
     const {

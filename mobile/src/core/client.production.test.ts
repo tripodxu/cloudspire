@@ -20,7 +20,7 @@ test('LAN verify agrees with the production H5 handler in an isolated process', 
   try {
     const env = createSandboxedTestEnvironment(sandboxHome)
     const fakeToken = 'h5_mobile_contract_fixture_only'
-    const managedDir = join(env.CLAUDE_CONFIG_DIR, 'cc-haha')
+    const managedDir = join(env.CLAUDE_CONFIG_DIR, 'cloudspire')
     mkdirSync(managedDir, { recursive: true })
     writeFileSync(
       join(managedDir, 'settings.json'),
@@ -72,7 +72,7 @@ test('LAN verify agrees with the production H5 handler in an isolated process', 
         process.exitCode = 1
       }
     `
-    const preloadPath = new URL('../../../preload.ts', import.meta.url).pathname
+    const preloadPath = join(import.meta.dir, '../../../preload.ts')
     const result = spawnSync(
       process.execPath,
       ['--no-env-file', '--preload', preloadPath, '-e', script],
@@ -101,7 +101,7 @@ test('native LAN WebSocket empty Origin retains real-server authentication and b
   try {
     const env = createSandboxedTestEnvironment(sandboxHome)
     const fakeToken = 'h5_mobile_socket_fixture_only'
-    const managedDir = join(env.CLAUDE_CONFIG_DIR, 'cc-haha')
+    const managedDir = join(env.CLAUDE_CONFIG_DIR, 'cloudspire')
     mkdirSync(managedDir, { recursive: true })
     writeFileSync(
       join(managedDir, 'settings.json'),
@@ -122,10 +122,7 @@ test('native LAN WebSocket empty Origin retains real-server authentication and b
       '../../../src/server/services/sessionService.ts',
       import.meta.url
     ).href
-    const mockCli = new URL(
-      '../../../src/server/__tests__/fixtures/mock-sdk-cli.ts',
-      import.meta.url
-    ).pathname
+    const mockCli = join(import.meta.dir, '../../../src/server/__tests__/fixtures/mock-sdk-cli.ts')
     const script = `
       import assert from 'node:assert/strict'
       import { writeFileSync, writeSync } from 'node:fs'
@@ -194,7 +191,7 @@ test('native LAN WebSocket empty Origin retains real-server authentication and b
       [
         '--no-env-file',
         '--preload',
-        new URL('../../../preload.ts', import.meta.url).pathname,
+        join(import.meta.dir, '../../../preload.ts'),
         '-e',
         script,
       ],

@@ -167,7 +167,7 @@ function makeTaskNotificationEntry(
   } = {},
 ): Record<string, unknown> {
   return {
-    type: 'cc-haha-task-notification',
+    type: 'cloudspire-task-notification',
     isMeta: true,
     taskNotification: {
       taskId,
@@ -2579,7 +2579,7 @@ describe('getSubagentRunByAgentId', () => {
         timestamp: '2026-12-01T06:49:11Z',
       },
       {
-        type: 'cc-haha-task-notification',
+        type: 'cloudspire-task-notification',
         isMeta: true,
         taskNotification: {
           taskId: childId,
@@ -2592,7 +2592,7 @@ describe('getSubagentRunByAgentId', () => {
       },
     ])
 
-    // 1. SessionService heals legacy persisted cc-haha-task-notification on read even before opening the run
+    // 1. SessionService heals legacy persisted cloudspire-task-notification on read even before opening the run
     const reloaded = new SessionService()
     const notices = await reloaded.getSessionTaskNotifications(sessionId)
     expect(notices).toHaveLength(1)

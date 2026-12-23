@@ -4,17 +4,17 @@ import { themeDiyInputSchema } from './schema.js'
 import { isDesktopThemeDiyAvailable } from './gate.js'
 
 describe('ThemeDiyTool', () => {
-  const prevServer = process.env.CC_HAHA_DESKTOP_SERVER_URL
-  const prevToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-  const prevSession = process.env.CC_HAHA_SESSION_ID
+  const prevServer = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+  const prevToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+  const prevSession = process.env.CLOUDSPIRE_SESSION_ID
 
   afterEach(() => {
-    if (prevServer === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-    else process.env.CC_HAHA_DESKTOP_SERVER_URL = prevServer
-    if (prevToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = prevToken
-    if (prevSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-    else process.env.CC_HAHA_SESSION_ID = prevSession
+    if (prevServer === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = prevServer
+    if (prevToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = prevToken
+    if (prevSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+    else process.env.CLOUDSPIRE_SESSION_ID = prevSession
   })
 
   it('exposes ThemeDiy with alwaysLoad and read-only inspect semantics', () => {
@@ -25,14 +25,14 @@ describe('ThemeDiyTool', () => {
   })
 
   it('gates availability on desktop session bridge env vars', () => {
-    delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-    delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    delete process.env.CC_HAHA_SESSION_ID
+    delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    delete process.env.CLOUDSPIRE_SESSION_ID
     expect(isDesktopThemeDiyAvailable()).toBe(false)
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'test-token'
-    process.env.CC_HAHA_SESSION_ID = 'test-session'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'test-token'
+    process.env.CLOUDSPIRE_SESSION_ID = 'test-session'
     expect(isDesktopThemeDiyAvailable()).toBe(true)
   })
 

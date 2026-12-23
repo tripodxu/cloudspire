@@ -105,8 +105,8 @@ type ActiveTunnelConfig = {
  * Standalone Cloudflare Tunnel + keep-awake manager for Desktop Host Mode.
  *
  * Strictly isolated from `PublicAccessServer` (17463 phone-only gateway): it
- * always points `cloudflared` directly at the main CC-Haha server sidecar port
- * (`http://127.0.0.1:<targetPort>`) so remote CC-Haha Desktop clients can pair
+ * always points `cloudflared` directly at the main cloudspire server sidecar port
+ * (`http://127.0.0.1:<targetPort>`) so remote cloudspire Desktop clients can pair
  * and authenticate with full Server Admin Tokens over HTTPS/WSS.
  */
 export class HostTunnelManager {

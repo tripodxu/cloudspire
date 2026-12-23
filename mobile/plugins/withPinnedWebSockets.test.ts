@@ -1,26 +1,25 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-
-const { pinWebSockets } = require('./withPinnedWebSockets')
+import { pinWebSockets } from './withPinnedWebSockets'
 const fixture = (name: string) =>
-  readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8')
+  readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 // Unmodified Expo SDK 58 prebuild output, copied from this app's MainApplication.
 const template = fixture('MainApplication.kt')
 // What the plugin generated before the Cloudflare edge fallback existed.
 const pinnedOnly = fixture('MainApplication.pinned-websocket-v1.kt')
 const moduleImport =
   'import com.facebook.react.modules.websocket.WebSocketModule'
-const edgeImport = 'import app.cchaha.network.CloudflareEdge'
+const edgeImport = 'import app.cloudspire.network.CloudflareEdge'
 const policy = [
   '    super.onCreate()',
-  '    // cc-haha: native network policy (begin)',
+  '    // cloudspire: native network policy (begin)',
   '    CloudflareEdge.install(this)',
   '    WebSocketModule.setCustomClientBuilder { builder ->',
   '      builder.followRedirects(false)',
   '      builder.followSslRedirects(false)',
   '      CloudflareEdge.configureWebSocket(builder)',
   '    }',
-  '    // cc-haha: native network policy (end)',
+  '    // cloudspire: native network policy (end)',
   '    DefaultNewArchitectureEntryPoint.releaseLevel = try {',
 ].join('\n')
 
@@ -28,7 +27,7 @@ describe('native network policy config plugin', () => {
   test('pins WebSocket redirects and routes HTTP and WebSocket clients through the edge fallback before React initializes', () => {
     const output = pinWebSockets(template, 'kt')
     expect(output).toStartWith(
-      `package app.cchaha.mobile\n\n${edgeImport}\n${moduleImport}\n\nimport android.app.Application\n`
+      `package app.cloudspire.mobile\n\n${edgeImport}\n${moduleImport}\n\nimport android.app.Application\n`
     )
     expect(output).toContain(policy)
     expect(output.indexOf('CloudflareEdge.install(this)')).toBeLessThan(
@@ -40,7 +39,7 @@ describe('native network policy config plugin', () => {
   })
 
   test('upgrades the previously generated WebSocket-only policy to exactly a fresh generation', () => {
-    expect(pinnedOnly).toContain('// cc-haha: pinned WebSocket origin (begin)')
+    expect(pinnedOnly).toContain('// cloudspire: pinned WebSocket origin (begin)')
     const fresh = pinWebSockets(template, 'kt')
     expect(pinWebSockets(pinnedOnly, 'kt')).toBe(fresh)
     expect(pinWebSockets(pinnedOnly.replace(/\n/g, '\r\n'), 'kt')).toBe(
@@ -142,7 +141,7 @@ describe('native network policy config plugin', () => {
       output.replace('followRedirects(false)', 'followRedirects(true)'),
       output.replace('      CloudflareEdge.configureWebSocket(builder)\n', ''),
       output.replace('    CloudflareEdge.install(this)\n', ''),
-      output.replace('    // cc-haha: native network policy (end)', ''),
+      output.replace('    // cloudspire: native network policy (end)', ''),
       output.replace(
         '    super.onCreate()\n',
         '    super.onCreate()\n    loadReactNative(this)\n'
@@ -151,7 +150,7 @@ describe('native network policy config plugin', () => {
       expect(() => pinWebSockets(modified, 'kt')).toThrow('modified or moved')
     for (const modified of [
       pinnedOnly.replace('followRedirects(false)', 'followRedirects(true)'),
-      pinnedOnly.replace('    // cc-haha: pinned WebSocket origin (end)', ''),
+      pinnedOnly.replace('    // cloudspire: pinned WebSocket origin (end)', ''),
       pinnedOnly.replace(
         '    super.onCreate()\n',
         '    super.onCreate()\n    loadReactNative(this)\n'

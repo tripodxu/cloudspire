@@ -524,7 +524,7 @@ describe('Workflows API', () => {
       status: 'completed' | 'failed' | 'stopped',
       timestamp: string,
     ) => ({
-      type: 'cc-haha-task-notification',
+      type: 'cloudspire-task-notification',
       isMeta: true,
       timestamp,
       taskNotification: {
@@ -640,7 +640,7 @@ describe('Workflows API', () => {
           },
         },
         {
-          type: 'cc-haha-task-notification',
+          type: 'cloudspire-task-notification',
           isMeta: true,
           timestamp: '2026-01-01T00:00:02.000Z',
           taskNotification: {
@@ -990,7 +990,7 @@ describe('Workflows API', () => {
     }) + '\n'
     const filler = JSON.stringify({
       timestamp: '2026-08-10T00:01:00.000Z',
-      type: 'cc-haha-task-notification',
+      type: 'cloudspire-task-notification',
       taskNotification: { taskId: 'task-filler', status: 'completed' },
     }) + '\n'
     const recentLaunch = JSON.stringify({
@@ -1015,7 +1015,7 @@ describe('Workflows API', () => {
     }) + '\n'
     const healthyTerminal = JSON.stringify({
       timestamp: '2026-08-10T01:06:00.000Z',
-      type: 'cc-haha-task-notification',
+      type: 'cloudspire-task-notification',
       taskNotification: {
         taskId: 'task-healthy',
         status: 'completed',

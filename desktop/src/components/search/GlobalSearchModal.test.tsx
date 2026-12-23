@@ -416,14 +416,14 @@ describe('GlobalSearchModal', () => {
           projectPath: '-Users-dev-code-modeldial-arena',
         }),
         makeSession('s2', 'Add theme', {
-          projectRoot: '/Users/dev/code/cc-haha',
-          workDir: '/Users/dev/code/cc-haha',
-          projectPath: '-Users-dev-code-cc-haha',
+          projectRoot: '/Users/dev/code/cloudspire',
+          workDir: '/Users/dev/code/cloudspire',
+          projectPath: '-Users-dev-code-cloudspire',
         }),
       ],
       projectSessionTotals: {
         '/Users/dev/code/modeldial-arena': 5,
-        '/Users/dev/code/cc-haha': 1,
+        '/Users/dev/code/cloudspire': 1,
       },
     })
     mockSearch.mockResolvedValue({ results: [], total: 0, truncated: false })

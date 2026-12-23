@@ -180,7 +180,7 @@ describe('release desktop workflow', () => {
         "if: matrix.smoke_platform == 'windows' && matrix.arch == 'x64'",
       )
       expect(smokeStep, workflowPath).toContain('working-directory: desktop')
-      expect(smokeStep, workflowPath).toContain("CC_HAHA_COMPILED_SIDECAR_SMOKE_STARTS: '20'")
+      expect(smokeStep, workflowPath).toContain("CLOUDSPIRE_COMPILED_SIDECAR_SMOKE_STARTS: '20'")
       expect(smokeStep, workflowPath).toContain('bun run test:compiled-sidecar-smoke')
       expect(workflow.indexOf('Build sidecars'), workflowPath).toBeLessThan(
         workflow.indexOf('Verify compiled Windows sidecar startup'),
@@ -288,7 +288,7 @@ describe('release desktop workflow', () => {
     const signedBuild = step(devSteps, 'Build signed macOS Electron app')
     expect(signedBuild.if).toBe("matrix.smoke_platform == 'macos'")
     expect(signedBuild.env).toBeUndefined()
-    expect(signedBuild.run).toContain('export CSC_KEYCHAIN="${CC_HAHA_CI_KEYCHAIN:?macOS signing keychain was not prepared}"')
+    expect(signedBuild.run).toContain('export CSC_KEYCHAIN="${CLOUDSPIRE_CI_KEYCHAIN:?macOS signing keychain was not prepared}"')
     expect(signedBuild.run).toContain(`${electronBuilderCli} -c.mac.notarize=false`)
 
     const unsignedBuild = step(devSteps, 'Build Electron app')
@@ -300,8 +300,8 @@ describe('release desktop workflow', () => {
 
     const cleanup = step(devSteps, 'Remove temporary macOS signing keychain')
     expect(cleanup.if).toBe("always() && matrix.smoke_platform == 'macos'")
-    expect(cleanup.run).toContain('security delete-keychain "$CC_HAHA_CI_KEYCHAIN"')
-    expect(cleanup.run).toContain('rm -f "$CC_HAHA_CI_CERTIFICATE"')
+    expect(cleanup.run).toContain('security delete-keychain "$CLOUDSPIRE_CI_KEYCHAIN"')
+    expect(cleanup.run).toContain('rm -f "$CLOUDSPIRE_CI_CERTIFICATE"')
     expect(indexOf('Remove temporary macOS signing keychain'))
       .toBeGreaterThan(indexOf('Verify packaged app structure'))
     expect(indexOf('Remove temporary macOS signing keychain'))
@@ -324,7 +324,7 @@ describe('release desktop workflow', () => {
     }
 
     expect(desktopPackage.description).toBeTruthy()
-    expect(desktopPackage.homepage).toBe('https://github.com/NanmiCoder/cc-haha')
+    expect(desktopPackage.homepage).toBe('https://github.com/tripodxu/cloudspire')
     expect(desktopPackage.author?.name).toBe('NanmiCoder')
     expect(desktopPackage.author?.email).toBe('relakkes@gmail.com')
     expect(desktopPackage.build?.linux?.maintainer).toBe('NanmiCoder <relakkes@gmail.com>')
@@ -389,7 +389,7 @@ describe('release desktop workflow', () => {
     expect(signedBuildStep).toContain('xcrun stapler staple "$app_path"')
     expect(signedBuildStep).toContain('xcrun stapler validate "$app_path"')
     expect(signedBuildStep).toContain('spctl -a -vv -t execute "$app_path"')
-    expect(signedBuildStep).toContain('app_path="build-artifacts/electron/${{ matrix.app_bundle_dir }}/Claude Code Haha.app"')
+    expect(signedBuildStep).toContain('app_path="build-artifacts/electron/${{ matrix.app_bundle_dir }}/cloudspire.app"')
     expect(signedBuildStep).toContain('package_args=( ${{ matrix.builder_args }} --prepackaged "$app_path" --publish never -c.mac.notarize=false )')
     expect(signedBuildStep).toContain('find build-artifacts/electron -maxdepth 1 -type f -delete')
     expect(signedBuildStep).toContain('Signed electron-builder timed out')
@@ -426,11 +426,11 @@ describe('release desktop workflow', () => {
     const signedBuildStep = extractStep(workflow, 'Build signed macOS Electron release artifacts')
     const cleanupStep = extractStep(workflow, 'Remove temporary macOS signing keychain')
 
-    expect(importIdentityStep).toContain('echo "CC_HAHA_CI_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"')
-    expect(signedBuildStep).toContain('export CSC_KEYCHAIN="${CC_HAHA_CI_KEYCHAIN:?macOS signing keychain was not prepared}"')
+    expect(importIdentityStep).toContain('echo "CLOUDSPIRE_CI_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"')
+    expect(signedBuildStep).toContain('export CSC_KEYCHAIN="${CLOUDSPIRE_CI_KEYCHAIN:?macOS signing keychain was not prepared}"')
     expect(signedBuildStep).not.toContain('CSC_LINK:')
     expect(signedBuildStep).not.toContain('CSC_KEY_PASSWORD:')
-    expect(cleanupStep).toContain('security delete-keychain "$CC_HAHA_CI_KEYCHAIN"')
+    expect(cleanupStep).toContain('security delete-keychain "$CLOUDSPIRE_CI_KEYCHAIN"')
     expect(workflow.indexOf('Import macOS signing identity for native runtimes')).toBeLessThan(
       workflow.indexOf('Build signed macOS Electron release artifacts'),
     )
@@ -610,7 +610,7 @@ describe('release desktop workflow', () => {
     expect(workflow.indexOf('Verify Windows updater config before SignPath')).toBeLessThan(
       workflow.indexOf('Stage project-owned Windows application executables'),
     )
-    expect(stageApplicationStep).toContain('Claude Code Haha.exe')
+    expect(stageApplicationStep).toContain('cloudspire.exe')
     expect(stageApplicationStep).toContain('claude-sidecar-${{ matrix.target_triple }}.exe')
     expect(stageApplicationStep).toContain('agent-desktop.exe')
     expect(stageApplicationStep).toContain('Copy-Item -LiteralPath $agentDesktopExecutable')
@@ -632,13 +632,13 @@ describe('release desktop workflow', () => {
     expect(restoreInstallerStep).toContain('A trusted production signature is required')
     expect(refreshMetadataStep).toContain('scripts/refresh-windows-update-metadata.ts')
     expect(refreshMetadataStep).toContain('desktop/build-artifacts/electron/latest.yml')
-    expect(applicationConfiguration).toContain('<pe-file path="Claude Code Haha.exe">')
+    expect(applicationConfiguration).toContain('<pe-file path="cloudspire.exe">')
     expect(applicationConfiguration).toContain('<pe-file path="claude-sidecar-*.exe">')
     expect(applicationConfiguration).toContain('<pe-file path="agent-desktop.exe">')
     expect(applicationConfiguration).not.toContain('rg.exe')
-    expect(installerConfiguration).toContain('<pe-file path="Claude-Code-Haha-*-Windows-*-Setup.exe">')
+    expect(installerConfiguration).toContain('<pe-file path="cloudspire-*-Windows-*-Setup.exe">')
     expect(extractStep(workflow, 'Stage unsigned Windows installer')).toContain(
-      '$installerName = "Claude-Code-Haha-${{ steps.version.outputs.value }}-Windows-${{ matrix.arch }}-Setup.exe"',
+      '$installerName = "cloudspire-${{ steps.version.outputs.value }}-Windows-${{ matrix.arch }}-Setup.exe"',
     )
     expect(workflow).not.toContain('WINDOWS_CERTIFICATE')
     expect(workflow).not.toContain('WINDOWS_CERTIFICATE_PASSWORD')
@@ -670,7 +670,7 @@ describe('release desktop workflow', () => {
     expect(buildJob).toContain('builder_args: --win nsis --arm64')
     expect(buildJob).toContain('builder_args: --linux AppImage deb rpm --x64')
     expect(buildJob).toContain('builder_args: --linux AppImage deb rpm --arm64')
-    expect(buildJob).toContain('Claude-Code-Haha-${APP_VERSION}-Windows-arm64-Setup.exe')
+    expect(buildJob).toContain('cloudspire-${APP_VERSION}-Windows-arm64-Setup.exe')
     expect(buildJob).toContain('Upload release artifacts for final publish')
     // Blockmaps stay on the runner for package-smoke; differential updates are disabled.
     expect(extractStep(buildJob ?? '', 'Upload release artifacts for final publish')).not.toContain('*.blockmap')
@@ -731,14 +731,14 @@ describe('release desktop workflow', () => {
           env: {
             PATH: `${fakeBin}:${process.env.PATH}`,
             HOME: directory,
-            GITHUB_REPOSITORY: 'NanmiCoder/cc-haha',
+            GITHUB_REPOSITORY: 'tripodxu/cloudspire',
             FAKE_GH_MODE: scenario.mode,
             FAKE_GH_LOG: log,
           },
         })
         const output = `${result.stdout.toString()}${result.stderr.toString()}`
         expect(result.exitCode, `${scenario.mode}: ${output}`).toBe(scenario.code)
-        expect(readFileSync(log, 'utf8')).toBe("api repos/NanmiCoder/cc-haha/releases/tags/v0.7.7 --jq .draft\n")
+        expect(readFileSync(log, 'utf8')).toBe("api repos/tripodxu/cloudspire/releases/tags/v0.7.7 --jq .draft\n")
         if (scenario.mode === 'published') {
           expect(output).toContain('::error::Refusing to overwrite published release v0.7.7')
         }
@@ -762,7 +762,7 @@ describe('release desktop workflow', () => {
     expect(publishJob).toContain('bun run scripts/release-update-metadata.ts --metadata-dir artifacts/update-metadata --out-dir artifacts/update-metadata-standard')
     expect(publishJob).toContain('Validate standard update metadata set')
     expect(publishJob).toContain('softprops/action-gh-release@v2')
-    expect(publishJob).toContain('name: cc-haha v${{ steps.version.outputs.value }}')
+    expect(publishJob).toContain('name: cloudspire v${{ steps.version.outputs.value }}')
     expect(publishJob).toContain('artifacts/release-assets/**/*.dmg')
     expect(publishJob).toContain('artifacts/release-assets/**/*.zip')
     expect(publishJob).toContain('artifacts/release-assets/**/*.exe')
@@ -821,18 +821,18 @@ describe('release desktop workflow', () => {
     }
 
     expect(releaseAssets.sort()).toEqual([
-      `Claude-Code-Haha-${version}-Linux-arm64.AppImage`,
-      `Claude-Code-Haha-${version}-Linux-arm64.deb`,
-      `Claude-Code-Haha-${version}-Linux-arm64.rpm`,
-      `Claude-Code-Haha-${version}-Linux-x64.AppImage`,
-      `Claude-Code-Haha-${version}-Linux-x64.deb`,
-      `Claude-Code-Haha-${version}-Linux-x64.rpm`,
-      `Claude-Code-Haha-${version}-Windows-arm64-Setup.exe`,
-      `Claude-Code-Haha-${version}-Windows-x64-Setup.exe`,
-      `Claude-Code-Haha-${version}-macOS-Apple-Silicon.dmg`,
-      `Claude-Code-Haha-${version}-macOS-Intel.dmg`,
-      `Claude-Code-Haha-${version}-macOS-arm64-update.zip`,
-      `Claude-Code-Haha-${version}-macOS-x64-update.zip`,
+      `cloudspire-${version}-Linux-arm64.AppImage`,
+      `cloudspire-${version}-Linux-arm64.deb`,
+      `cloudspire-${version}-Linux-arm64.rpm`,
+      `cloudspire-${version}-Linux-x64.AppImage`,
+      `cloudspire-${version}-Linux-x64.deb`,
+      `cloudspire-${version}-Linux-x64.rpm`,
+      `cloudspire-${version}-Windows-arm64-Setup.exe`,
+      `cloudspire-${version}-Windows-x64-Setup.exe`,
+      `cloudspire-${version}-macOS-Apple-Silicon.dmg`,
+      `cloudspire-${version}-macOS-Intel.dmg`,
+      `cloudspire-${version}-macOS-arm64-update.zip`,
+      `cloudspire-${version}-macOS-x64-update.zip`,
     ].sort())
     expect(listed(publishStep.match(/expected=\(([\s\S]*?)\)/)?.[1]).sort()).toEqual([...releaseAssets].sort())
 
@@ -919,8 +919,8 @@ describe('release desktop workflow', () => {
     expect(desktopPackage.build.publish).toEqual([
       {
         provider: 'github',
-        owner: 'NanmiCoder',
-        repo: 'cc-haha',
+        owner: 'tripodxu',
+        repo: 'cloudspire',
       },
     ])
     expect(desktopPackage.build.mac?.publish).toBeUndefined()
@@ -948,7 +948,7 @@ describe('release desktop workflow', () => {
     expect(desktopPackage.build.mac?.entitlements).toBe('build/entitlements.mac.plist')
     expect(desktopPackage.build.mac?.entitlementsInherit).toBe('build/entitlements.mac.inherit.plist')
     // The Computer Use helper is excluded on purpose. `native/cu-helper/build.sh`
-    // already signed it under the stable identity `dev.cchaha.cu-helper`, and
+    // already signed it under the stable identity `dev.cloudspire.cu-helper`, and
     // macOS ties the user's Accessibility and Screen Recording grants to that
     // signing identity — re-signing it here would rotate the identity and
     // silently drop both permissions on every update.
@@ -958,7 +958,7 @@ describe('release desktop workflow', () => {
     expect(desktopPackage.build.mac?.signIgnore).toEqual([
       '/Contents/Frameworks/.+\\.(?:pak|bin|dat|nib)$',
       '/Contents/Resources/.+\\.(?:asar|pak|bin|dat|icns|png|jpg|jpeg|gif|svg|ttf|woff|woff2)$',
-      'cc-haha-computer-use\\.app',
+      'cloudspire-computer-use\\.app',
       'claude-sidecar-[^/]+$',
     ])
   })
@@ -969,7 +969,7 @@ describe('release desktop workflow', () => {
   // `unauthorized_client` — the settings page just said "checking…" forever.
   //
   // The causal chain: `build-sidecars.ts` signs the sidecar with an explicit
-  // `--identifier com.claude-code-haha.desktop.sidecar`, because
+  // `--identifier com.cloudspire.desktop.sidecar`, because
   // `ClientAttestation.swift` compares that identifier EXACTLY when it walks the
   // helper -> sidecar -> desktop process chain. If electron-builder re-signs the
   // sidecar it drops that flag, and codesign falls back to deriving the
@@ -1001,10 +1001,10 @@ describe('release desktop workflow', () => {
     // ClientAttestation.swift's `sidecarIdentifier` has to move with it.
     expect(
       readFileSync('desktop/scripts/sign-identity.ts', 'utf8'),
-    ).toContain("SIDECAR_SIGNING_IDENTIFIER = 'com.claude-code-haha.desktop.sidecar'")
+    ).toContain("SIDECAR_SIGNING_IDENTIFIER = 'com.cloudspire.desktop.sidecar'")
     expect(
       readFileSync('native/cu-helper/Sources/cu-helper/ClientAttestation.swift', 'utf8'),
-    ).toContain('sidecarIdentifier = "com.claude-code-haha.desktop.sidecar"')
+    ).toContain('sidecarIdentifier = "com.cloudspire.desktop.sidecar"')
   })
 
   test('Windows NSIS installer lets users choose the install directory', () => {
@@ -1040,24 +1040,24 @@ describe('release desktop workflow', () => {
     expect(installerHook).toContain('!macro customInit')
     expect(installerHook).toContain('!macro customCheckAppRunning')
     expect(installerHook).toContain('!macro customPageAfterChangeDir')
-    expect(installerHook).toContain('UAC_AsUser_Call Function CcHahaRecoverLegacy')
+    expect(installerHook).toContain('UAC_AsUser_Call Function CloudspireRecoverLegacy')
     expect(installerHook).toContain('${UAC_IsInnerInstance}')
     expect(installerHook).toContain('recover-legacy-install-data.ps1')
     expect(installerHook).toContain('ReadRegStr $4 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation')
     expect(installerHook).toContain('ReadRegStr $5 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation')
-    expect(installerHook).toContain('Function CcHahaUninstallerParent')
-    expect(installerHook).toContain('Function CcHahaFinalInstallDir')
+    expect(installerHook).toContain('Function CloudspireUninstallerParent')
+    expect(installerHook).toContain('Function CloudspireFinalInstallDir')
     expect(installerHook).toContain('HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString')
     expect(installerHook).toContain('HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString')
     expect(installerHook).toContain('UNINSTALL_REGISTRY_KEY_2')
     expect(installerHook).toContain('ReadEnvStr $2 APPDATA')
     expect(installerHook).toContain('ReadEnvStr $3 USERPROFILE')
     expect(installerHook).toContain('ReadEnvStr $6 CLAUDE_CONFIG_DIR')
-    expect(installerHook).toContain('ReadEnvStr $7 CC_HAHA_APP_PORTABLE_DIR')
+    expect(installerHook).toContain('ReadEnvStr $7 CLOUDSPIRE_APP_PORTABLE_DIR')
     expect(installerHook).toContain('No registered installation needs legacy data recovery')
-    expect(installerHook).toContain('Var ccHahaPerUserInstallLocation')
-    expect(installerHook).toContain('Var ccHahaPerMachineInstallLocation')
-    expect(installerHook).toMatch(/!macro CcHahaRunLegacyRecovery[\s\S]*ReadRegStr \$ccHahaPerUserInstallLocation[\s\S]*\$ccHahaPerUserUninstallString == ""[\s\S]*No registered installation needs legacy data recovery[\s\S]*Call CcHahaRecoverLegacy/)
+    expect(installerHook).toContain('Var cloudspirePerUserInstallLocation')
+    expect(installerHook).toContain('Var cloudspirePerMachineInstallLocation')
+    expect(installerHook).toMatch(/!macro CloudspireRunLegacyRecovery[\s\S]*ReadRegStr \$cloudspirePerUserInstallLocation[\s\S]*\$cloudspirePerUserUninstallString == ""[\s\S]*No registered installation needs legacy data recovery[\s\S]*Call CloudspireRecoverLegacy/)
     expect(installerHook).toContain('SetErrorLevel 20')
     expect(installerHook).toContain('/SD IDOK')
     expect(installerHook).toContain('Quit')
@@ -1075,7 +1075,7 @@ describe('release desktop workflow', () => {
     expect(recoveryHelper).toContain('robocopy.exe')
     expect(recoveryHelper).not.toMatch(/\/XC|\/XN|\/XO/)
     expect(recoveryHelper).toContain('Multiple distinct legacy data sources')
-    expect(recoveryHelper).toContain('Active CLAUDE_CONFIG_DIR is managed outside Claude Code Haha')
+    expect(recoveryHelper).toContain('Active CLAUDE_CONFIG_DIR is managed outside cloudspire')
     expect(recoveryHelper).toContain('Test-LexicalPathAtOrBelow')
     expect(recoveryHelper).toContain('-SharedInstallDirs @($PerMachineInstallDir)')
     expect(normalizedRecoveryHelper).toContain("function Invoke-LegacyRecovery {\n  param(\n    [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$InstallDirs")
@@ -1116,9 +1116,9 @@ describe('release desktop workflow', () => {
     expect(installerSmoke).toContain('$Stage completed successfully.')
     expect(installerSmoke).toContain('Fresh install did not create the application executable')
     expect(installerSmoke).toContain('Reinstall removed the application executable')
-    expect(installerSmoke).toContain("'中文 安装目录\\Claude Code Haha'")
+    expect(installerSmoke).toContain("'中文 安装目录\\cloudspire'")
     expect(installerSmoke).toContain('Invoke-InstalledApplicationSmoke')
-    expect(installerSmoke).toContain('CC_HAHA_ELECTRON_WINDOW_SMOKE_LOG')
+    expect(installerSmoke).toContain('CLOUDSPIRE_ELECTRON_WINDOW_SMOKE_LOG')
     expect(installerSmoke).toContain('desktop-server-state.json')
     expect(installerSmoke).toContain('"reason":"after-final-show"')
     expect(installerSmoke).toContain('"http://127.0.0.1:$port/health"')

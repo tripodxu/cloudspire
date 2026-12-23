@@ -1,4 +1,4 @@
-const SITE_ORIGIN = 'https://cchaha.ai'
+const SITE_ORIGIN = 'https://cloudspire.logicc.top'
 
 function upsert(selector, create) {
   let node = document.head.querySelector(selector)

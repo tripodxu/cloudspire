@@ -7,7 +7,7 @@ order: 3
 
 # 公网安全接入：CF Tunnel、Tailscale 与 HTTPS
 
-当你把 cc-haha 跑在公网云服务器或家里的 Mac mini 上时，管理员令牌（`cch_srv_...`）和同步过去的模型 API Key 都具备极高权限。
+当你把 cloudspire 跑在公网云服务器或家里的 Mac mini 上时，管理员令牌（`cloudspire_srv_...`）和同步过去的模型 API Key 都具备极高权限。
 
 :::danger 为什么不要长期裸用 `http://公网IP:3456`？
 1. **令牌与密钥明文裸奔**：普通 `http://` 流量在运营商、公司路由器或咖啡馆 Wi-Fi 节点上未经加密，管理员令牌、模型 API Key 和代码对话内容都有泄露风险。
@@ -29,7 +29,7 @@ order: 3
 Cloudflare Tunnel 由服务器主动向 Cloudflare 建立一条加密出站隧道，**服务器安全组不需要开放任何入站端口**，也不需要国内 ICP 备案，自带免费 HTTPS 证书。
 
 :::info 与「手机连接」内置网关的区别
-cc-haha 的 **设置 → 手机连接** 内置的 Cloudflare 隧道指向受限手机网关（本机端口 `17463`），会主动拦截桌面端管理接口，**不能直接拿手机连接出来的地址给笔记本桌面端用**。
+cloudspire 的 **设置 → 手机连接** 内置的 Cloudflare 隧道指向受限手机网关（本机端口 `17463`），会主动拦截桌面端管理接口，**不能直接拿手机连接出来的地址给笔记本桌面端用**。
 桌面端远程连接必须把 Cloudflare Tunnel 指向主服务端口（独立服务端 `3456`，或 Mac mini 共享模式内置的桌面主机隧道）。
 :::
 
@@ -49,22 +49,22 @@ cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:3456
 拿到终端或界面显示的 `https://随机名称.trycloudflare.com` 后，在服务端运行：
 
 ```bash
-claude-haha server pair --public-url https://随机名称.trycloudflare.com
+cloudspire server pair --public-url https://随机名称.trycloudflare.com
 ```
 
-把输出的 `cchaha://connect?...` 粘贴到笔记本桌面端即可。
+把输出的 `cloudspire://connect?...` 粘贴到笔记本桌面端即可。
 
 ### 方式 B：Named Tunnel（免费账号 + 固定域名）
 
 如果你有一个域名（托管到免费的 Cloudflare DNS），即可拿到永久不变的 HTTPS 地址（如 `https://code.example.com`），且依然无需开 `80` / `443` 安全组端口、免国内备案：
 
-1. 登录 [Cloudflare Zero Trust 控制台](https://one.dash.cloudflare.com/)，进入 **Networks → Tunnels → Create a tunnel**，选择 **Cloudflared** 并命名（例如 `cc-haha-vps`）。
+1. 登录 [Cloudflare Zero Trust 控制台](https://one.dash.cloudflare.com/)，进入 **Networks → Tunnels → Create a tunnel**，选择 **Cloudflared** 并命名（例如 `cloudspire-vps`）。
 2. 复制页面给出的 Tunnel Token（`eyJ...` 开头那段，或直接复制整条安装命令）。
 3. 在 **Public Hostname** 添加一条路由：
    - **Subdomain / Domain**：填入你的域名，如 `code.example.com`。
-   - **Service**：Type 选 `HTTP`，URL 填 `127.0.0.1:3456`（Docker `--profile tunnel` 下填 `cc-haha-server:3456`）。
+   - **Service**：Type 选 `HTTP`，URL 填 `127.0.0.1:3456`（Docker `--profile tunnel` 下填 `cloudspire-server:3456`）。
 4. 启动隧道：
-   - **Docker 用户**：在 `deploy/server/.env` 中写入 `CF_TUNNEL_TOKEN=<你的Token>` 和 `CC_HAHA_PUBLIC_URL=https://code.example.com`，再执行：
+   - **Docker 用户**：在 `deploy/server/.env` 中写入 `CF_TUNNEL_TOKEN=<你的Token>` 和 `CLOUDSPIRE_PUBLIC_URL=https://code.example.com`，再执行：
      ```bash
      docker compose -f deploy/server/docker-compose.yml --profile tunnel up -d
      ```
@@ -72,13 +72,13 @@ claude-haha server pair --public-url https://随机名称.trycloudflare.com
      ```bash
      cloudflared tunnel --no-autoupdate --protocol http2 run --token <你的Token>
      ```
-5. 把服务端监听收口到 `127.0.0.1:3456`，并生成配对串 `claude-haha server pair --public-url https://code.example.com`。
+5. 把服务端监听收口到 `127.0.0.1:3456`，并生成配对串 `cloudspire server pair --public-url https://code.example.com`。
 
 ### Cloudflare Tunnel 使用限制须知
 
 - **国内网络延迟**：免费版 Cloudflare 流量通常绕行海外节点，国内直连时延迟会高于国内直连或 Tailscale；务必带上 `--protocol http2` 避免国内运营商对 UDP / QUIC 限速。
-- **100 秒空闲超时**：Cloudflare 对单次 HTTP 请求与空闲连接有 100 秒超时限制（cc-haha 的 WebSocket 每 30 秒发送心跳保活，正常对话不会断，但单个极慢同步请求超时时建议改用 Tailscale 或直连 HTTPS）。
-- **单请求 100 MB 上传上限**：足够日常拖拽图片与文档（cc-haha 默认单请求上限 32 MB），但不要通过它传输超大压缩包。
+- **100 秒空闲超时**：Cloudflare 对单次 HTTP 请求与空闲连接有 100 秒超时限制（cloudspire 的 WebSocket 每 30 秒发送心跳保活，正常对话不会断，但单个极慢同步请求超时时建议改用 Tailscale 或直连 HTTPS）。
+- **单请求 100 MB 上传上限**：足够日常拖拽图片与文档（cloudspire 默认单请求上限 32 MB），但不要通过它传输超大压缩包。
 
 ## 方案二：Tailscale 私网直连（国内无域名长期首选） {#tailscale}
 
@@ -107,10 +107,10 @@ Tailscale 会在你的笔记本和云服务器（或 Mac mini）之间建立点�
 4. **用 Tailscale 地址生成配对串并连入**：
    ```bash
    # Linux 宿主机
-   cc-haha-server pair --public-url http://100.88.12.34:3456
+   cloudspire-server pair --public-url http://100.88.12.34:3456
 
    # Docker 容器
-   docker exec -it cc-haha-server claude-haha server pair --public-url http://100.88.12.34:3456
+   docker exec -it cloudspire-server cloudspire server pair --public-url http://100.88.12.34:3456
    ```
    （Mac mini 用户直接在 **设置 → 服务端连接** 里点击切换到自动识别出的 `100.x.y.z` 地址即可。）
 
@@ -126,14 +126,14 @@ Tailscale 会在你的笔记本和云服务器（或 Mac mini）之间建立点�
 使用腾讯云 / 阿里云**中国大陆地域**服务器对外开放 `80` / `443` 端口绑定域名，必须先完成对应云厂商的 **ICP 备案**，否则云厂商会直接拦截 HTTP / HTTPS 流量。若不想备案，请改用上面的 **Tailscale** 或 **Cloudflare Named Tunnel**，或选择中国香港 / 海外地域服务器。
 :::
 
-### 第 1 步：把 cc-haha 服务端锁死在 `127.0.0.1:3456`
+### 第 1 步：把 cloudspire 服务端锁死在 `127.0.0.1:3456`
 
-反向代理跑在同一台服务器上时，让 cc-haha 只监听本机回环地址，防止有人绕过 HTTPS 直接打 `3456` 端口：
+反向代理跑在同一台服务器上时，让 cloudspire 只监听本机回环地址，防止有人绕过 HTTPS 直接打 `3456` 端口：
 
 - **Docker Compose**：在 `deploy/server/.env` 中写入：
   ```env
-  CC_HAHA_BIND=127.0.0.1:3456
-  CC_HAHA_PUBLIC_URL=https://code.example.com
+  CLOUDSPIRE_BIND=127.0.0.1:3456
+  CLOUDSPIRE_PUBLIC_URL=https://code.example.com
   ```
   然后重建容器：`docker compose -f deploy/server/docker-compose.yml up -d`。
 - **一键安装脚本**：安装或重跑时传入 `--host 127.0.0.1 --public-url https://code.example.com`。

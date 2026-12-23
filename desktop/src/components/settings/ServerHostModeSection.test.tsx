@@ -61,19 +61,19 @@ describe('ServerHostModeSection', () => {
           { address: '192.168.1.50', kind: 'lan', url: 'http://192.168.1.50:3456' },
           { address: '100.80.1.2', kind: 'tailscale', url: 'http://100.80.1.2:3456' },
         ],
-        connectUri: 'cchaha://connect?url=https%3A%2F%2Fmac.example.com#pair=ABCD-1234-EFGH-5678',
+        connectUri: 'cloudspire://connect?url=https%3A%2F%2Fmac.example.com#pair=ABCD-1234-EFGH-5678',
         connectUrls: [
           {
             address: '100.80.1.2',
             kind: 'tailscale',
             url: 'http://100.80.1.2:3456',
-            connectUri: 'cchaha://connect?url=http%3A%2F%2F100.80.1.2%3A3456#pair=ABCD-1234-EFGH-5678',
+            connectUri: 'cloudspire://connect?url=http%3A%2F%2F100.80.1.2%3A3456#pair=ABCD-1234-EFGH-5678',
           },
           {
             address: '192.168.1.50',
             kind: 'lan',
             url: 'http://192.168.1.50:3456',
-            connectUri: 'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ABCD-1234-EFGH-5678',
+            connectUri: 'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ABCD-1234-EFGH-5678',
           },
         ],
       }
@@ -101,14 +101,14 @@ describe('ServerHostModeSection', () => {
 
     // Shows connect URI without misleading desktop QR code
     expect(await screen.findByTestId('host-mode-connect-uri')).toHaveTextContent(
-      'cchaha://connect?url=https%3A%2F%2Fmac.example.com#pair=ABCD-1234-EFGH-5678',
+      'cloudspire://connect?url=https%3A%2F%2Fmac.example.com#pair=ABCD-1234-EFGH-5678',
     )
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
 
     // Clicking Tailscale pill selects the exact matching URL regardless of index ordering
     fireEvent.click(screen.getByRole('button', { name: /http:\/\/100\.80\.1\.2:3456/i }))
     expect(screen.getByTestId('host-mode-connect-uri')).toHaveTextContent(
-      'cchaha://connect?url=http%3A%2F%2F100.80.1.2%3A3456#pair=ABCD-1234-EFGH-5678',
+      'cloudspire://connect?url=http%3A%2F%2F100.80.1.2%3A3456#pair=ABCD-1234-EFGH-5678',
     )
   })
 
@@ -133,7 +133,7 @@ describe('ServerHostModeSection', () => {
       hostname: 'mac-mini',
       serverMode: 'local',
       addresses: [],
-      connectUri: 'cchaha://connect?url=https%3A%2F%2Fdemo.trycloudflare.com#pair=TUNN-1111-2222-3333',
+      connectUri: 'cloudspire://connect?url=https%3A%2F%2Fdemo.trycloudflare.com#pair=TUNN-1111-2222-3333',
       connectUrls: [],
     })
 

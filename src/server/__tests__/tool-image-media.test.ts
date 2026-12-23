@@ -307,8 +307,8 @@ describe('session-scoped media-image endpoint', () => {
       JSON.stringify({ type: 'user', uuid: 'u1', cwd: workDir, timestamp: '2026-10-30T15:00:00.000Z', message: { role: 'user', content: '截几张图' } }) + '\n',
     )
 
-    const prevAppData = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = brainRoot
+    const prevAppData = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = brainRoot
     try {
       spyOn(conversationService, 'getSessionWorkDir').mockReturnValue(workDir)
 
@@ -346,7 +346,7 @@ describe('session-scoped media-image endpoint', () => {
       expect((await api(`/api/sessions/${sessionId}/media-image?path=${encodeURIComponent('shots/a%20b.png')}&variant=full`)).status).toBe(200)
 
       // 5. Percent-encoded `$HOME` file:// screenshot referenced in transcript is allowed; unreferenced `$HOME` file is forbidden
-      const homeFixtureDir = await fs.mkdtemp(path.join(os.homedir(), '.cchaha-media-test-'))
+      const homeFixtureDir = await fs.mkdtemp(path.join(os.homedir(), '.cloudspire-media-test-'))
       try {
         const spacedShot = path.join(homeFixtureDir, 'Screenshot 2026 at 03.39.png')
         const unrefShot = path.join(homeFixtureDir, 'private.png')
@@ -381,8 +381,8 @@ describe('session-scoped media-image endpoint', () => {
         await fs.rm(homeFixtureDir, { recursive: true, force: true })
       }
     } finally {
-      if (prevAppData === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevAppData
+      if (prevAppData === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevAppData
     }
   })
 })

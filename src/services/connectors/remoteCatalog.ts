@@ -65,7 +65,7 @@ function buildApiKeySetupField(entry: RemoteCatalogEntry) {
 
 export const REMOTE_RECIPES: RemoteConnectorRecipe[] = allEntries.map(entry => ({
   id: entry.id,
-  pluginId: `office-${entry.id}@haha-connectors`,
+  pluginId: `office-${entry.id}@cloudspire-connectors`,
   version: '1.0.0',
   endpoint: entry.endpoint,
   transport: 'http',
@@ -75,7 +75,7 @@ export const REMOTE_RECIPES: RemoteConnectorRecipe[] = allEntries.map(entry => (
 
 export const REMOTE_CONNECTORS: ConnectorDefinition[] = allEntries.map(entry => ({
   id: entry.id,
-  pluginId: `office-${entry.id}@haha-connectors`,
+  pluginId: `office-${entry.id}@cloudspire-connectors`,
   version: '1.0.0',
   packageName: entry.name,
   collection: 'services',

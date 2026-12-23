@@ -170,7 +170,7 @@ describe('MCP connector per-tool disablement & stdio cwd runtime wiring', () => 
     // Verify plugin variable substitution handles cwd
     const resolved = resolvePluginMcpEnvironment(
       { type: 'stdio', command: 'node', args: ['srv.mjs'], cwd: '${user_config.workDir}' },
-      { path: root, source: 'stdio-cwd@haha-custom' },
+      { path: root, source: 'stdio-cwd@cloudspire-custom' },
       { workDir },
     )
     expect('cwd' in resolved && resolved.cwd).toBe(workDir)

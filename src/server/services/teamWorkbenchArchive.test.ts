@@ -96,7 +96,7 @@ function makeEntry(
 
 describe('teamWorkbenchArchive', () => {
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-team-archive-'))
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-team-archive-'))
   })
 
   afterEach(async () => {

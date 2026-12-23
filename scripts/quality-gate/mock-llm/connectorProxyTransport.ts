@@ -12,7 +12,7 @@ if (process.env.MOCK_CONNECTOR_TRACE) appendFileSync(process.env.MOCK_CONNECTOR_
 // Separate CLI processes must read the fake key saved by the real API. Keep
 // their substitute credential store inside this run's disposable config.
 const configDir = process.env.CLAUDE_CONFIG_DIR
-if (!configDir || !process.env.HOME || !configDir.startsWith(process.env.HOME + '/')) {
+if (!configDir || !process.env.HOME || resolve(configDir) !== resolve(process.env.HOME, '.claude')) {
   throw new Error('Connector fixture requires a sandboxed credential store')
 }
 const credentialFile = join(configDir, 'mock-connector-secrets.json')

@@ -50,6 +50,24 @@ describe('MarketplaceManagerModal', () => {
     useConnectorStore.setState({ refresh: refreshConnectors } as never)
   })
 
+  it.each(['haha-connectors', 'haha-custom', 'cloudspire-connectors', 'cloudspire-custom'])('protects managed marketplace %s and displays its current name', async name => {
+    vi.mocked(pluginsApi.listMarketplaces).mockResolvedValue({
+      marketplaces: [{ name, source: 'local', autoUpdate: false, installedCount: 1 }],
+    })
+    render(<MarketplaceManagerModal open onClose={vi.fn()} />)
+    expect(await screen.findByText(name.replace(/^haha-/, 'cloudspire-'))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'connectors.marketplaces.removeAction' })).not.toBeInTheDocument()
+  })
+
+  it('shows a single registered directory while its old plugin IDs are still installed', async () => {
+    vi.mocked(pluginsApi.listMarketplaces).mockResolvedValue({
+      marketplaces: ['haha-custom', 'cloudspire-custom'].map(name => ({ name, source: 'local', autoUpdate: false, installedCount: 1 })),
+    })
+    render(<MarketplaceManagerModal open onClose={vi.fn()} />)
+    expect(await screen.findByText('cloudspire-custom')).toBeInTheDocument()
+    expect(screen.queryByText('haha-custom')).not.toBeInTheDocument()
+  })
+
   it('lists configured marketplaces, adds a new marketplace, and installs a plugin by specifier', async () => {
     render(<MarketplaceManagerModal open onClose={vi.fn()} />)
 

@@ -157,7 +157,7 @@ test('desktop host dispatches independent sessions, exchanges messages, exposes 
 
 test('delegation polling quarantines a zero-filled store once and the same host can persist new work', async () => {
   const { home, configDir, cleanup } = await collaborationSandbox()
-  const directory = join(configDir, 'cc-haha', 'session-collaboration')
+  const directory = join(configDir, 'cloudspire', 'session-collaboration')
   const statePath = join(directory, 'state.json')
   const original = Buffer.alloc(612)
   let server: ReturnType<typeof Bun.serve> | undefined

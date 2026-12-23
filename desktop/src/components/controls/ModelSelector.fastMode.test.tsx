@@ -3,20 +3,20 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import '@testing-library/jest-dom'
 
 import { ModelSelector } from './ModelSelector'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
-import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
-import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
-import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
+import { useCloudspireOpenAIOAuthStore } from '../../stores/cloudspireOpenAIOAuthStore'
+import { useCloudspireGrokOAuthStore } from '../../stores/cloudspireGrokOAuthStore'
+import { useCloudspireDeepSeekOAuthStore } from '../../stores/cloudspireDeepSeekOAuthStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useUIStore } from '../../stores/uiStore'
 
 beforeEach(() => {
-  useHahaOAuthStore.setState({ status: { loggedIn: true } as never, fetchStatus: async () => {} })
-  useHahaOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
-  useHahaGrokOAuthStore.setState({ fetchStatus: async () => {} })
-  useHahaDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireOAuthStore.setState({ status: { loggedIn: true } as never, fetchStatus: async () => {} })
+  useCloudspireOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireGrokOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
   useProviderStore.setState({ activeId: null, hasLoadedProviders: true, isLoading: false, providers: [] })
 })
 
@@ -25,10 +25,10 @@ afterEach(() => {
   useSettingsStore.setState(useSettingsStore.getInitialState(), true)
   useProviderStore.setState(useProviderStore.getInitialState(), true)
   useSessionRuntimeStore.setState(useSessionRuntimeStore.getInitialState(), true)
-  useHahaOAuthStore.setState(useHahaOAuthStore.getInitialState(), true)
-  useHahaOpenAIOAuthStore.setState(useHahaOpenAIOAuthStore.getInitialState(), true)
-  useHahaGrokOAuthStore.setState(useHahaGrokOAuthStore.getInitialState(), true)
-  useHahaDeepSeekOAuthStore.setState(useHahaDeepSeekOAuthStore.getInitialState(), true)
+  useCloudspireOAuthStore.setState(useCloudspireOAuthStore.getInitialState(), true)
+  useCloudspireOpenAIOAuthStore.setState(useCloudspireOpenAIOAuthStore.getInitialState(), true)
+  useCloudspireGrokOAuthStore.setState(useCloudspireGrokOAuthStore.getInitialState(), true)
+  useCloudspireDeepSeekOAuthStore.setState(useCloudspireDeepSeekOAuthStore.getInitialState(), true)
   useUIStore.setState(useUIStore.getInitialState(), true)
   vi.restoreAllMocks()
 })

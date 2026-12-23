@@ -679,11 +679,11 @@ describe('providerStore Antigravity ACP status', () => {
     const { useProviderStore } = await import('./providerStore')
     useProviderStore.getState().setAntigravityEnabled(false)
     expect(useProviderStore.getState().antigravityEnabled).toBe(false)
-    expect(window.localStorage.getItem('cc-haha-antigravity-enabled')).toBe('0')
+    expect(window.localStorage.getItem('cloudspire-antigravity-enabled')).toBe('0')
 
     useProviderStore.getState().setAntigravityEnabled(true)
     expect(useProviderStore.getState().antigravityEnabled).toBe(true)
-    expect(window.localStorage.getItem('cc-haha-antigravity-enabled')).toBe('1')
+    expect(window.localStorage.getItem('cloudspire-antigravity-enabled')).toBe('1')
   })
 
   it('auto-rediscovers Antigravity on syncExternalChanges when an external account switch invalidates status to unchecked and lets force refresh supersede an in-flight probe', async () => {

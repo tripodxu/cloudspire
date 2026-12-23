@@ -21,7 +21,7 @@ export const ANTIGRAVITY_ACP_PERMISSION_MODES: readonly PermissionMode[] = [
   'bypassPermissions',
 ]
 
-/** Host UI commands that remain handled by cc-haha inside Antigravity sessions. */
+/** Host UI commands that remain handled by cloudspire inside Antigravity sessions. */
 export const ANTIGRAVITY_HOST_UI_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'model',
   'config',

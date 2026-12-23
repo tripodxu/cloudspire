@@ -10,8 +10,8 @@ import {
 
 describe('attachment image sources', () => {
   it('recognizes managed image results in a relocated data directory', () => {
-    expect(isManagedGeneratedImagePath('D:\\Haha Data\\cc-haha\\generated-images\\session\\image.png')).toBe(true)
-    expect(isManagedGeneratedImagePath('/Volumes/Data/haha/cc-haha/generated-images/session/image.png')).toBe(true)
+    expect(isManagedGeneratedImagePath('D:\\cloudspire Data\\cloudspire\\generated-images\\session\\image.png')).toBe(true)
+    expect(isManagedGeneratedImagePath('/Volumes/Data/cloudspire/cloudspire/generated-images/session/image.png')).toBe(true)
     expect(isManagedGeneratedImagePath('/project/generated-images/image.png')).toBe(false)
   })
 

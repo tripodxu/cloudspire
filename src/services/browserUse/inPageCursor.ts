@@ -4,7 +4,7 @@ import type {
   CdpTransport,
 } from './types'
 
-export const IN_PAGE_CURSOR_WORLD_NAME = '__cc_haha_browser_use_cursor__'
+export const IN_PAGE_CURSOR_WORLD_NAME = '__cloudspire_browser_use_cursor__'
 const TEARDOWN_TIMEOUT_MS = 150
 
 /**
@@ -20,11 +20,11 @@ const TEARDOWN_TIMEOUT_MS = 150
 export function buildInPageCursorBootstrapScript(): string {
   return `(() => {
   if (typeof window === 'undefined' || window !== window.top) return;
-  if (globalThis.__ccHahaCursor && typeof globalThis.__ccHahaCursor.move === 'function') return;
+  if (globalThis.__cloudspireCursor && typeof globalThis.__cloudspireCursor.move === 'function') return;
 
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const HOST_ATTR = 'data-cc-haha-browser-cursor';
+  const HOST_ATTR = 'data-cloudspire-browser-cursor';
 
   let host = null;
   let shadow = null;
@@ -306,7 +306,7 @@ export function buildInPageCursorBootstrapScript(): string {
     lastPos = null;
   }
 
-  globalThis.__ccHahaCursor = { move, ripple, setControlState, setHidden, destroy };
+  globalThis.__cloudspireCursor = { move, ripple, setControlState, setHidden, destroy };
 })();`
 }
 
@@ -468,7 +468,7 @@ export class InPageCursorController {
     if (this.noOverlay) {
       return { arrived: true, skipped: true }
     }
-    const expr = `globalThis.__ccHahaCursor?.move(${JSON.stringify(payload.x)}, ${JSON.stringify(payload.y)}, ${JSON.stringify({
+    const expr = `globalThis.__cloudspireCursor?.move(${JSON.stringify(payload.x)}, ${JSON.stringify(payload.y)}, ${JSON.stringify({
       durationMs: payload.durationMs,
       style: payload.style,
       targetBox: payload.targetBox,
@@ -496,7 +496,7 @@ export class InPageCursorController {
     }
     await this.evaluateInIsolatedWorld(
       frameId,
-      `globalThis.__ccHahaCursor?.ripple(${JSON.stringify(payload.x)}, ${JSON.stringify(payload.y)})`,
+      `globalThis.__cloudspireCursor?.ripple(${JSON.stringify(payload.x)}, ${JSON.stringify(payload.y)})`,
       300,
     )
   }
@@ -514,7 +514,7 @@ export class InPageCursorController {
     }
     await this.evaluateInIsolatedWorld(
       frameId,
-      `globalThis.__ccHahaCursor?.setControlState(${JSON.stringify(payload.state)}, ${JSON.stringify(payload.label ?? '')}, ${JSON.stringify(payload.takeoverMessage ?? '')})`,
+      `globalThis.__cloudspireCursor?.setControlState(${JSON.stringify(payload.state)}, ${JSON.stringify(payload.label ?? '')}, ${JSON.stringify(payload.takeoverMessage ?? '')})`,
       300,
     )
   }
@@ -528,7 +528,7 @@ export class InPageCursorController {
         'Runtime.evaluate',
         {
           contextId: this.executionContextId,
-          expression: `globalThis.__ccHahaCursor?.setHidden(${hidden ? 'true' : 'false'})`,
+          expression: `globalThis.__cloudspireCursor?.setHidden(${hidden ? 'true' : 'false'})`,
           returnByValue: true,
         },
         { sessionId: this.sessionId, timeoutMs: 120 },
@@ -569,7 +569,7 @@ export class InPageCursorController {
             'Runtime.evaluate',
             {
               contextId,
-              expression: 'globalThis.__ccHahaCursor?.destroy()',
+              expression: 'globalThis.__cloudspireCursor?.destroy()',
               returnByValue: true,
             },
             { sessionId: this.sessionId, timeoutMs: TEARDOWN_TIMEOUT_MS },

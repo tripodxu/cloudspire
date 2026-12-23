@@ -102,8 +102,8 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const [path, setPath] = useState(initialDir)
   const [projects, setProjects] = useState<RecentProject[]>([])
   const [profile, setProfile] = useState<'standard' | 'lean'>('standard')
-  const [engine, setEngine] = useState<'cc-haha' | 'antigravity'>('cc-haha')
-  const engineRef = useRef<'cc-haha' | 'antigravity'>('cc-haha')
+  const [engine, setEngine] = useState<'cloudspire' | 'antigravity'>('cloudspire')
+  const engineRef = useRef<'cloudspire' | 'antigravity'>('cloudspire')
   const [antigravity, setAntigravity] = useState<AntigravityStatus | null>(null)
   const [refreshingAntigravity, setRefreshingAntigravity] = useState(false)
   const [mode, setMode] = useState<PermissionMode>('default')
@@ -245,8 +245,8 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
       if (!fresh || fresh.status === 'not_installed') {
         antigravityRuntime.current = undefined
         if (engineRef.current === 'antigravity') {
-          engineRef.current = 'cc-haha'
-          setEngine('cc-haha')
+          engineRef.current = 'cloudspire'
+          setEngine('cloudspire')
           if (standardRuntime.current) setRuntime(standardRuntime.current)
         }
         return
@@ -263,7 +263,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
       setRefreshingAntigravity(false)
     }
   }
-  function changeEngine(next: 'cc-haha' | 'antigravity') {
+  function changeEngine(next: 'cloudspire' | 'antigravity') {
     if (next === engine) return
     setError('')
     engineRef.current = next
@@ -454,15 +454,15 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
             onPress={() => setWhereOpen(true)}
           />
           {antigravityInstalled ? (
-            <Segmented<'cc-haha' | 'antigravity'>
+            <Segmented<'cloudspire' | 'antigravity'>
               label="运行引擎"
               height={40}
               disabled={busy}
               options={[
-                { label: 'cc-haha', value: 'cc-haha' },
+                { label: 'cloudspire', value: 'cloudspire' },
                 { label: 'Antigravity', value: 'antigravity' },
               ]}
-              value={isAntigravity ? 'antigravity' : 'cc-haha'}
+              value={isAntigravity ? 'antigravity' : 'cloudspire'}
               onChange={changeEngine}
             />
           ) : null}

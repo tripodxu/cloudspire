@@ -12,7 +12,7 @@ const customConnector: ConnectorDto = {
   id: 'intranet-crm',
   displayName: 'Intranet CRM',
   description: 'Query internal CRM accounts',
-  pluginId: 'intranet-crm@haha-custom',
+  pluginId: 'intranet-crm@cloudspire-custom',
   packageName: 'intranet-crm',
   version: '1.0.0',
   homepage: '',
@@ -244,7 +244,7 @@ describe('ConnectorDetailModal', () => {
       id: 'feishu',
       displayName: '飞书',
       description: 'Feishu workplace collaboration',
-      pluginId: 'office-feishu@haha-connectors',
+      pluginId: 'office-feishu@cloudspire-connectors',
       packageName: '@larksuite/cli',
       version: '1.0.95',
       installedVersion: '1.0.95',
@@ -269,7 +269,7 @@ describe('ConnectorDetailModal', () => {
     expect(screen.getByRole('button', { name: 'connectors.action.authenticate' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'connectors.action.check' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('connectors.error.setupFailed')
-    expect(screen.getByRole('dialog')).not.toHaveTextContent('office-feishu@haha-connectors')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('office-feishu@cloudspire-connectors')
     expect(screen.getByText('connectors.detail.builtinCompanionSkills')).toBeInTheDocument()
 
     // Connection & Auth tab: keeps error visible, shows CLI guidance and Connect account, avoids duplicate Test connection.
@@ -293,7 +293,7 @@ describe('ConnectorDetailModal', () => {
     const feishuSpecificError: ConnectorDto = {
       ...customConnector,
       id: 'feishu',
-      pluginId: 'office-feishu@haha-connectors',
+      pluginId: 'office-feishu@cloudspire-connectors',
       source: 'builtin',
       transport: 'cli',
       trustState: undefined,
@@ -615,7 +615,7 @@ describe('ConnectorDetailModal', () => {
       id: 'feishu',
       displayName: '飞书',
       description: 'Feishu workplace collaboration',
-      pluginId: 'office-feishu@haha-connectors',
+      pluginId: 'office-feishu@cloudspire-connectors',
       packageName: '@larksuite/cli',
       version: '1.0.95',
       installedVersion: '1.0.95',
@@ -977,7 +977,7 @@ describe('ConnectorDetailModal', () => {
     const staticHeaderCustom: ConnectorDto = {
       ...customConnector,
       id: 'static-hdr-custom',
-      pluginId: 'static-hdr-custom@haha-custom',
+      pluginId: 'static-hdr-custom@cloudspire-custom',
       displayName: 'Static Header MCP',
       source: 'custom',
       customKind: 'mcp-remote',

@@ -45,7 +45,7 @@ type ThemeDiyPermissionMode = (typeof THEME_DIY_PERMISSION_MODES)[number]
 
 /**
  * Resolve the initial permission mode for Theme DIY sessions across both
- * CC-Haha CLI and Antigravity ACP harnesses. Reuses General Settings when
+ * cloudspire CLI and Antigravity ACP harnesses. Reuses General Settings when
  * the user already selected an auto-authorized mode (`auto`, `bypassPermissions`,
  * or `dontAsk`), and defaults to `bypassPermissions` otherwise so theme design
  * runs smoothly without unexpected approval prompts.

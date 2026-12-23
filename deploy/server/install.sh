@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# CC-Haha Standalone Server one-command installer (Ubuntu/Debian/Alibaba Cloud Linux/CentOS/Rocky & macOS)
+# cloudspire Standalone Server one-command installer (Ubuntu/Debian/Alibaba Cloud Linux/CentOS/Rocky & macOS)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn --public-url https://code.example.com
+#   curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash -s -- --cn --public-url https://code.example.com
 #
 # Options:
-#   --cn                   Use China-friendly npmmirror registry for Bun runtime & npm packages (honors CC_HAHA_REPO_URL / CC_HAHA_BUN_INSTALL_URL)
-#   --public-url <url>     Advertised public/domain URL for pairing connect URIs (sets CC_HAHA_PUBLIC_URL)
+#   --cn                   Use China-friendly npmmirror registry for Bun runtime & npm packages (honors CLOUDSPIRE_REPO_URL / CLOUDSPIRE_BUN_INSTALL_URL)
+#   --public-url <url>     Advertised public/domain URL for pairing connect URIs (sets CLOUDSPIRE_PUBLIC_URL)
 #   --port <port>          Listen port (default: 3456)
 #   --host <host>          Bind address (default: 0.0.0.0)
 #   --workspace-root <dir> Default remote workspace root
@@ -18,46 +18,46 @@ set -euo pipefail
 #   --no-browser           Skip Chrome/Chromium + CJK fonts installation (lighter footprint on small VPS)
 #   --with-h5              Also build desktop/H5 static web bundle (requires Node >= 20 & >= 4GB RAM)
 #   --no-service           Skip systemd / launchd service registration
-#   --uninstall            Stop & remove CC-Haha Server service, shims, and app files (keeps ~/.claude & workspace)
+#   --uninstall            Stop & remove cloudspire Server service, shims, and app files (keeps ~/.claude & workspace)
 #   -h, --help             Show this help message
 #
 # Optional environment variables:
-#   CC_HAHA_INSTALL_DIR     Install location (default: /opt/cc-haha-server as root, ~/.local/share/cc-haha-server as user)
-#   CC_HAHA_WORKSPACE_ROOT  Default remote project root (default: /home/cchaha/projects as root, ~/projects as user)
-#   CC_HAHA_PORT            Listen port (default: 3456)
-#   CC_HAHA_HOST            Bind address (default: 0.0.0.0)
-#   CC_HAHA_PUBLIC_URL      Public/domain base URL embedded into pairing connect URIs
-#   CC_HAHA_REPO_URL        Git repository URL override (useful for China mirrors)
-#   CC_HAHA_BUN_INSTALL_URL Override Bun installer script URL (default: https://bun.sh/install; --cn uses npmmirror by default)
-#   CC_HAHA_BUN_VERSION     Bun version to install from npmmirror when --cn is enabled (default: 1.4.3)
-#   CC_HAHA_CN_MIRROR       Set to 1 to enable China registry mirror (same as --cn)
-#   CC_HAHA_WITH_BROWSER    Set to 0 to skip Chrome/Chromium + CJK fonts (default: 1; same as --no-browser)
-#   CC_HAHA_SKIP_H5_BUILD   Set to 0 to build desktop/H5 static assets (default: 1)
-#   CC_HAHA_NO_SERVICE      Set to 1 to skip systemd/launchd service registration
-#   CC_HAHA_USER            Dedicated Linux system user when run as root (default: cchaha)
+#   CLOUDSPIRE_INSTALL_DIR     Install location (default: /opt/cloudspire-server as root, ~/.local/share/cloudspire-server as user)
+#   CLOUDSPIRE_WORKSPACE_ROOT  Default remote project root (default: /home/cloudspire/projects as root, ~/projects as user)
+#   CLOUDSPIRE_PORT            Listen port (default: 3456)
+#   CLOUDSPIRE_HOST            Bind address (default: 0.0.0.0)
+#   CLOUDSPIRE_PUBLIC_URL      Public/domain base URL embedded into pairing connect URIs
+#   CLOUDSPIRE_REPO_URL        Git repository URL override (useful for China mirrors)
+#   CLOUDSPIRE_BUN_INSTALL_URL Override Bun installer script URL (default: https://bun.sh/install; --cn uses npmmirror by default)
+#   CLOUDSPIRE_BUN_VERSION     Bun version to install from npmmirror when --cn is enabled (default: 1.4.3)
+#   CLOUDSPIRE_CN_MIRROR       Set to 1 to enable China registry mirror (same as --cn)
+#   CLOUDSPIRE_WITH_BROWSER    Set to 0 to skip Chrome/Chromium + CJK fonts (default: 1; same as --no-browser)
+#   CLOUDSPIRE_SKIP_H5_BUILD   Set to 0 to build desktop/H5 static assets (default: 1)
+#   CLOUDSPIRE_NO_SERVICE      Set to 1 to skip systemd/launchd service registration
+#   CLOUDSPIRE_USER            Dedicated Linux system user when run as root (default: cloudspire)
 
-REPO_URL="${CC_HAHA_REPO_URL:-https://github.com/NanmiCoder/cc-haha.git}"
+REPO_URL="${CLOUDSPIRE_REPO_URL:-https://github.com/tripodxu/cloudspire.git}"
 BUN_INSTALL_URL_EXPLICIT=0
-if [ -n "${CC_HAHA_BUN_INSTALL_URL:-}" ]; then
+if [ -n "${CLOUDSPIRE_BUN_INSTALL_URL:-}" ]; then
   BUN_INSTALL_URL_EXPLICIT=1
 fi
-BUN_INSTALL_URL="${CC_HAHA_BUN_INSTALL_URL:-https://bun.sh/install}"
-BUN_VERSION="${CC_HAHA_BUN_VERSION:-1.4.3}"
-INSTALL_DIR="${CC_HAHA_INSTALL_DIR:-}"
-WORKSPACE_ROOT="${CC_HAHA_WORKSPACE_ROOT:-}"
-PORT="${CC_HAHA_PORT:-3456}"
-HOST="${CC_HAHA_HOST:-0.0.0.0}"
-PUBLIC_URL="${CC_HAHA_PUBLIC_URL:-}"
-CN_MIRROR="${CC_HAHA_CN_MIRROR:-0}"
-WITH_BROWSER="${CC_HAHA_WITH_BROWSER:-1}"
-SKIP_H5_BUILD="${CC_HAHA_SKIP_H5_BUILD:-1}"
-NO_SERVICE="${CC_HAHA_NO_SERVICE:-0}"
-RUN_USER="${CC_HAHA_USER:-cchaha}"
+BUN_INSTALL_URL="${CLOUDSPIRE_BUN_INSTALL_URL:-https://bun.sh/install}"
+BUN_VERSION="${CLOUDSPIRE_BUN_VERSION:-1.4.3}"
+INSTALL_DIR="${CLOUDSPIRE_INSTALL_DIR:-}"
+WORKSPACE_ROOT="${CLOUDSPIRE_WORKSPACE_ROOT:-}"
+PORT="${CLOUDSPIRE_PORT:-3456}"
+HOST="${CLOUDSPIRE_HOST:-0.0.0.0}"
+PUBLIC_URL="${CLOUDSPIRE_PUBLIC_URL:-}"
+CN_MIRROR="${CLOUDSPIRE_CN_MIRROR:-0}"
+WITH_BROWSER="${CLOUDSPIRE_WITH_BROWSER:-1}"
+SKIP_H5_BUILD="${CLOUDSPIRE_SKIP_H5_BUILD:-1}"
+NO_SERVICE="${CLOUDSPIRE_NO_SERVICE:-0}"
+RUN_USER="${CLOUDSPIRE_USER:-cloudspire}"
 UNINSTALL=0
 
-log()  { printf '\033[1;34m[cc-haha]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[cc-haha]\033[0m %s\n' "$*"; }
-err()  { printf '\033[1;31m[cc-haha]\033[0m %s\n' "$*" >&2; }
+log()  { printf '\033[1;34m[cloudspire]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[cloudspire]\033[0m %s\n' "$*"; }
+err()  { printf '\033[1;31m[cloudspire]\033[0m %s\n' "$*" >&2; }
 
 show_help() {
   sed -n '3,38p' "$0" | sed 's/^# \{0,1\}//'
@@ -108,13 +108,13 @@ fi
 if [ "$IS_ROOT" -eq 1 ]; then
   TARGET_USER="$RUN_USER"
   TARGET_HOME="/home/${TARGET_USER}"
-  INSTALL_DIR="${INSTALL_DIR:-/opt/cc-haha-server}"
+  INSTALL_DIR="${INSTALL_DIR:-/opt/cloudspire-server}"
   WORKSPACE_ROOT="${WORKSPACE_ROOT:-${TARGET_HOME}/projects}"
   BIN_DIR="/usr/local/bin"
 else
   TARGET_USER="$(whoami)"
   TARGET_HOME="$HOME"
-  INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/share/cc-haha-server}"
+  INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/share/cloudspire-server}"
   WORKSPACE_ROOT="${WORKSPACE_ROOT:-$HOME/projects}"
   BIN_DIR="$HOME/.local/bin"
 fi
@@ -158,22 +158,22 @@ run_as_target() {
 }
 
 do_uninstall() {
-  log "Uninstalling CC-Haha Standalone Server..."
+  log "Uninstalling cloudspire Standalone Server..."
   if [ "$OS" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
-    if [ -f /etc/systemd/system/cc-haha-server.service ]; then
-      run_priv systemctl disable --now cc-haha-server.service 2>/dev/null || true
-      run_priv rm -f /etc/systemd/system/cc-haha-server.service
+    if [ -f /etc/systemd/system/cloudspire-server.service ]; then
+      run_priv systemctl disable --now cloudspire-server.service 2>/dev/null || true
+      run_priv rm -f /etc/systemd/system/cloudspire-server.service
       run_priv systemctl daemon-reload 2>/dev/null || true
-      log "Removed system systemd service: /etc/systemd/system/cc-haha-server.service"
+      log "Removed system systemd service: /etc/systemd/system/cloudspire-server.service"
     fi
-    if [ "$IS_ROOT" -eq 0 ] && [ -f "$HOME/.config/systemd/user/cc-haha-server.service" ]; then
-      systemctl --user disable --now cc-haha-server.service 2>/dev/null || true
-      rm -f "$HOME/.config/systemd/user/cc-haha-server.service"
+    if [ "$IS_ROOT" -eq 0 ] && [ -f "$HOME/.config/systemd/user/cloudspire-server.service" ]; then
+      systemctl --user disable --now cloudspire-server.service 2>/dev/null || true
+      rm -f "$HOME/.config/systemd/user/cloudspire-server.service"
       systemctl --user daemon-reload 2>/dev/null || true
-      log "Removed user systemd service: $HOME/.config/systemd/user/cc-haha-server.service"
+      log "Removed user systemd service: $HOME/.config/systemd/user/cloudspire-server.service"
     fi
   elif [ "$OS" = "Darwin" ]; then
-    local plist_path="$HOME/Library/LaunchAgents/dev.cchaha.server.plist"
+    local plist_path="$HOME/Library/LaunchAgents/dev.cloudspire.server.plist"
     if [ -f "$plist_path" ]; then
       launchctl unload "$plist_path" 2>/dev/null || true
       rm -f "$plist_path"
@@ -181,8 +181,8 @@ do_uninstall() {
     fi
   fi
 
-  rm -f "${BIN_DIR}/cc-haha-server" "${BIN_DIR}/claude-haha" 2>/dev/null || \
-    run_priv rm -f "${BIN_DIR}/cc-haha-server" "${BIN_DIR}/claude-haha" 2>/dev/null || true
+  rm -f "${BIN_DIR}/cloudspire-server" "${BIN_DIR}/cloudspire" 2>/dev/null || \
+    run_priv rm -f "${BIN_DIR}/cloudspire-server" "${BIN_DIR}/cloudspire" 2>/dev/null || true
   if [ -d "$INSTALL_DIR" ]; then
     rm -rf "$INSTALL_DIR" 2>/dev/null || run_priv rm -rf "$INSTALL_DIR"
     log "Removed installation directory: $INSTALL_DIR"
@@ -340,13 +340,13 @@ install_linux_browser() {
     fi
 
     # On Ubuntu amd64, `chromium-browser` is a Snap transitional package that often
-    # hits Snap/AppArmor confinement under the non-login `cchaha` systemd user.
+    # hits Snap/AppArmor confinement under the non-login `cloudspire` systemd user.
     # Prefer Google Chrome's official .deb package instead.
     case "$ARCH" in
       x86_64|amd64)
         log "Installing Google Chrome (.deb) for remote Browser Use..."
         local tmp_deb
-        tmp_deb="$(mktemp /tmp/cc-haha-chrome.XXXXXX.deb)"
+        tmp_deb="$(mktemp /tmp/cloudspire-chrome.XXXXXX.deb)"
         if curl -fsSL --connect-timeout 15 --max-time 180 \
           "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb" \
           -o "$tmp_deb"; then
@@ -395,7 +395,7 @@ install_linux_browser() {
     case "$ARCH" in
       x86_64|amd64)
         local tmp_rpm
-        tmp_rpm="$(mktemp /tmp/cc-haha-chrome.XXXXXX.rpm)"
+        tmp_rpm="$(mktemp /tmp/cloudspire-chrome.XXXXXX.rpm)"
         if curl -fsSL --connect-timeout 15 --max-time 180 \
           "https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm" \
           -o "$tmp_rpm"; then
@@ -501,7 +501,7 @@ ensure_bun() {
   if ! run_as_target bash -c "set -o pipefail; curl -fsSL '${BUN_INSTALL_URL}' | bash"; then
     err "Failed to install Bun from ${BUN_INSTALL_URL}."
     warn_proxy_env_if_set
-    err "If GitHub is slow/unreachable on this server, re-run with --cn or pass CC_HAHA_BUN_INSTALL_URL=<mirror>."
+    err "If GitHub is slow/unreachable on this server, re-run with --cn or pass CLOUDSPIRE_BUN_INSTALL_URL=<mirror>."
     exit 1
   fi
   if [ -x "$target_bun" ]; then
@@ -535,18 +535,18 @@ if [ -d "$INSTALL_DIR/.git" ]; then
     exit 1
   fi
 else
-  log "Cloning CC-Haha into $INSTALL_DIR..."
+  log "Cloning cloudspire into $INSTALL_DIR..."
   if [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
     err "Install directory '${INSTALL_DIR}' already exists and is not empty (and is not a git repo)."
     err "Clean it or pass --install-dir <other-path>."
     exit 1
   fi
-  # Keep the pre-created empty directory owned by TARGET_USER so non-root `cchaha`
+  # Keep the pre-created empty directory owned by TARGET_USER so non-root `cloudspire`
   # can clone directly into root-owned parent directories like /opt.
   if ! run_as_target git clone --depth 1 --single-branch --no-tags --progress "$REPO_URL" "$INSTALL_DIR" || [ ! -f "$INSTALL_DIR/package.json" ]; then
     err "Failed to clone repository from ${REPO_URL}."
     warn_proxy_env_if_set
-    err "For servers in China where github.com is slow or throttled, re-run with CC_HAHA_REPO_URL=<your-git-mirror>."
+    err "For servers in China where github.com is slow or throttled, re-run with CLOUDSPIRE_REPO_URL=<your-git-mirror>."
     exit 1
   fi
 fi
@@ -576,16 +576,16 @@ fi
 
 APP_VERSION="$(run_as_target "$BUN_BIN" -e "console.log(require('${INSTALL_DIR}/desktop/package.json').version)" 2>/dev/null || echo '0.9.3')"
 
-# Install convenient CLI shims: claude-haha and cc-haha-server
+# Install convenient CLI shims: cloudspire and cloudspire-server
 mkdir -p "$BIN_DIR"
 if [ "$IS_ROOT" -eq 1 ]; then
-  cat > "${BIN_DIR}/claude-haha" <<EOF
+  cat > "${BIN_DIR}/cloudspire" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export APP_VERSION="${APP_VERSION}"
 export CLAUDE_CONFIG_DIR="${TARGET_HOME}/.claude"
 export SERVER_PORT="\${SERVER_PORT:-${PORT}}"
-${PUBLIC_URL:+export CC_HAHA_PUBLIC_URL="\${CC_HAHA_PUBLIC_URL:-${PUBLIC_URL}}"}
+${PUBLIC_URL:+export CLOUDSPIRE_PUBLIC_URL="\${CLOUDSPIRE_PUBLIC_URL:-${PUBLIC_URL}}"}
 if [ "\$(id -u)" -eq 0 ]; then
   if ! runuser -u "${TARGET_USER}" -- test -x "\$PWD" 2>/dev/null; then
     cd "${TARGET_HOME}" 2>/dev/null || cd "${INSTALL_DIR}"
@@ -605,50 +605,50 @@ if [ "\$(id -u)" -eq 0 ]; then
     "CLAUDE_CONFIG_DIR=\${CLAUDE_CONFIG_DIR}"
     "SERVER_PORT=\${SERVER_PORT}"
   )
-  if [ -n "\${CC_HAHA_PUBLIC_URL:-}" ]; then
-    ENV_ARGS+=("CC_HAHA_PUBLIC_URL=\${CC_HAHA_PUBLIC_URL}")
+  if [ -n "\${CLOUDSPIRE_PUBLIC_URL:-}" ]; then
+    ENV_ARGS+=("CLOUDSPIRE_PUBLIC_URL=\${CLOUDSPIRE_PUBLIC_URL}")
   fi
-  exec runuser -u "${TARGET_USER}" -- env "\${ENV_ARGS[@]}" "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/claude-haha" "\$@"
+  exec runuser -u "${TARGET_USER}" -- env "\${ENV_ARGS[@]}" "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/cloudspire" "\$@"
 fi
-exec "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/claude-haha" "\$@"
+exec "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/cloudspire" "\$@"
 EOF
-  chmod 0755 "${BIN_DIR}/claude-haha"
+  chmod 0755 "${BIN_DIR}/cloudspire"
 
-  cat > "${BIN_DIR}/cc-haha-server" <<EOF
+  cat > "${BIN_DIR}/cloudspire-server" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-exec "${BIN_DIR}/claude-haha" server "\$@"
+exec "${BIN_DIR}/cloudspire" server "\$@"
 EOF
-  chmod 0755 "${BIN_DIR}/cc-haha-server"
+  chmod 0755 "${BIN_DIR}/cloudspire-server"
 else
-  cat > "${BIN_DIR}/claude-haha" <<EOF
+  cat > "${BIN_DIR}/cloudspire" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export APP_VERSION="${APP_VERSION}"
 export SERVER_PORT="\${SERVER_PORT:-${PORT}}"
-${PUBLIC_URL:+export CC_HAHA_PUBLIC_URL="\${CC_HAHA_PUBLIC_URL:-${PUBLIC_URL}}"}
-exec "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/claude-haha" "\$@"
+${PUBLIC_URL:+export CLOUDSPIRE_PUBLIC_URL="\${CLOUDSPIRE_PUBLIC_URL:-${PUBLIC_URL}}"}
+exec "${BUN_BIN}" --no-env-file run "${INSTALL_DIR}/bin/cloudspire" "\$@"
 EOF
-  chmod +x "${BIN_DIR}/claude-haha"
+  chmod +x "${BIN_DIR}/cloudspire"
 
-  cat > "${BIN_DIR}/cc-haha-server" <<EOF
+  cat > "${BIN_DIR}/cloudspire-server" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-exec "${BIN_DIR}/claude-haha" server "\$@"
+exec "${BIN_DIR}/cloudspire" server "\$@"
 EOF
-  chmod +x "${BIN_DIR}/cc-haha-server"
+  chmod +x "${BIN_DIR}/cloudspire-server"
 
   case ":${PATH}:" in
     *":${BIN_DIR}:"*) ;;
-    *) log "Note: add ${BIN_DIR} to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\") to run claude-haha / cc-haha-server directly." ;;
+    *) log "Note: add ${BIN_DIR} to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\") to run cloudspire / cloudspire-server directly." ;;
   esac
 fi
 
 check_port_conflict() {
   local service_active=0
   if [ "$OS" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
-    if systemctl is-active --quiet cc-haha-server.service 2>/dev/null || \
-       ([ "$IS_ROOT" -eq 0 ] && systemctl --user is-active --quiet cc-haha-server.service 2>/dev/null); then
+    if systemctl is-active --quiet cloudspire-server.service 2>/dev/null || \
+       ([ "$IS_ROOT" -eq 0 ] && systemctl --user is-active --quiet cloudspire-server.service 2>/dev/null); then
       service_active=1
     fi
   fi
@@ -683,12 +683,12 @@ register_system_systemd_service() {
   if ! command -v systemctl >/dev/null 2>&1; then
     return 1
   fi
-  local unit_path="/etc/systemd/system/cc-haha-server.service"
+  local unit_path="/etc/systemd/system/cloudspire-server.service"
   local tmp_unit
   tmp_unit="$(mktemp)"
   cat > "$tmp_unit" <<EOF
 [Unit]
-Description=CC-Haha Standalone Server
+Description=cloudspire Standalone Server
 After=network-online.target
 Wants=network-online.target
 
@@ -701,10 +701,10 @@ Environment=NODE_ENV=production
 Environment=HOME=${TARGET_HOME}
 Environment=APP_VERSION=${APP_VERSION}
 Environment=CLAUDE_CONFIG_DIR=${TARGET_HOME}/.claude
-Environment=CC_HAHA_SERVER_MODE=remote
-${PUBLIC_URL:+Environment=CC_HAHA_PUBLIC_URL=${PUBLIC_URL}}
+Environment=CLOUDSPIRE_SERVER_MODE=remote
+${PUBLIC_URL:+Environment=CLOUDSPIRE_PUBLIC_URL=${PUBLIC_URL}}
 Environment=PATH=$(dirname "$BUN_BIN"):/usr/local/bin:/usr/bin:/bin
-ExecStart=${BUN_BIN} --no-env-file run ${INSTALL_DIR}/bin/claude-haha server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}
+ExecStart=${BUN_BIN} --no-env-file run ${INSTALL_DIR}/bin/cloudspire server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}
 Restart=always
 RestartSec=3
 KillSignal=SIGTERM
@@ -718,8 +718,8 @@ EOF
   run_priv mv "$tmp_unit" "$unit_path"
   run_priv chmod 0644 "$unit_path"
   run_priv systemctl daemon-reload
-  run_priv systemctl enable cc-haha-server.service
-  run_priv systemctl restart cc-haha-server.service
+  run_priv systemctl enable cloudspire-server.service
+  run_priv systemctl restart cloudspire-server.service
   log "System systemd service enabled & restarted: ${unit_path} (running as ${TARGET_USER})"
   return 0
 }
@@ -731,7 +731,7 @@ register_user_systemd_service() {
   if ! systemctl --user show-environment >/dev/null 2>&1; then
     warn "systemd --user bus is unavailable in this shell session (common under su/root or non-login SSH)."
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-      log "Falling back to system-level /etc/systemd/system/cc-haha-server.service..."
+      log "Falling back to system-level /etc/systemd/system/cloudspire-server.service..."
       register_system_systemd_service
       return $?
     fi
@@ -739,9 +739,9 @@ register_user_systemd_service() {
   fi
   local user_unit_dir="$HOME/.config/systemd/user"
   mkdir -p "$user_unit_dir"
-  cat > "$user_unit_dir/cc-haha-server.service" <<EOF
+  cat > "$user_unit_dir/cloudspire-server.service" <<EOF
 [Unit]
-Description=CC-Haha Standalone Server
+Description=cloudspire Standalone Server
 After=network-online.target
 
 [Service]
@@ -750,10 +750,10 @@ WorkingDirectory=${INSTALL_DIR}
 Environment=NODE_ENV=production
 Environment=HOME=${TARGET_HOME}
 Environment=APP_VERSION=${APP_VERSION}
-Environment=CC_HAHA_SERVER_MODE=remote
-${PUBLIC_URL:+Environment=CC_HAHA_PUBLIC_URL=${PUBLIC_URL}}
+Environment=CLOUDSPIRE_SERVER_MODE=remote
+${PUBLIC_URL:+Environment=CLOUDSPIRE_PUBLIC_URL=${PUBLIC_URL}}
 Environment=PATH=$(dirname "$BUN_BIN"):/usr/local/bin:/usr/bin:/bin
-ExecStart=${BUN_BIN} --no-env-file run ${INSTALL_DIR}/bin/claude-haha server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}
+ExecStart=${BUN_BIN} --no-env-file run ${INSTALL_DIR}/bin/cloudspire server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}
 Restart=always
 RestartSec=3
 
@@ -761,25 +761,25 @@ RestartSec=3
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
-  systemctl --user enable cc-haha-server.service
-  systemctl --user restart cc-haha-server.service
+  systemctl --user enable cloudspire-server.service
+  systemctl --user restart cloudspire-server.service
   if command -v loginctl >/dev/null 2>&1; then
     loginctl enable-linger "$(whoami)" 2>/dev/null || warn "Could not enable systemd user linger; run 'sudo loginctl enable-linger $(whoami)' so the server stays running after SSH logout."
   fi
-  log "systemd user service enabled & restarted: cc-haha-server.service"
+  log "systemd user service enabled & restarted: cloudspire-server.service"
   return 0
 }
 
 register_launchd_service() {
   local plist_dir="$HOME/Library/LaunchAgents"
-  local plist_path="$plist_dir/dev.cchaha.server.plist"
+  local plist_path="$plist_dir/dev.cloudspire.server.plist"
   mkdir -p "$plist_dir" "$HOME/Library/Logs"
   local extra_args_xml=""
   local extra_env_xml=""
   if [ -n "$PUBLIC_URL" ]; then
     extra_args_xml="    <string>--public-url</string>
     <string>${PUBLIC_URL}</string>"
-    extra_env_xml="    <key>CC_HAHA_PUBLIC_URL</key>
+    extra_env_xml="    <key>CLOUDSPIRE_PUBLIC_URL</key>
     <string>${PUBLIC_URL}</string>"
   fi
   cat > "$plist_path" <<EOF
@@ -788,13 +788,13 @@ register_launchd_service() {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>dev.cchaha.server</string>
+  <string>dev.cloudspire.server</string>
   <key>ProgramArguments</key>
   <array>
     <string>${BUN_BIN}</string>
     <string>--no-env-file</string>
     <string>run</string>
-    <string>${INSTALL_DIR}/bin/claude-haha</string>
+    <string>${INSTALL_DIR}/bin/cloudspire</string>
     <string>server</string>
     <string>start</string>
     <string>--host</string>
@@ -813,7 +813,7 @@ ${extra_args_xml}
     <string>production</string>
     <key>APP_VERSION</key>
     <string>${APP_VERSION}</string>
-    <key>CC_HAHA_SERVER_MODE</key>
+    <key>CLOUDSPIRE_SERVER_MODE</key>
     <string>remote</string>
 ${extra_env_xml}
     <key>PATH</key>
@@ -824,9 +824,9 @@ ${extra_env_xml}
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>${HOME}/Library/Logs/cc-haha-server.log</string>
+  <string>${HOME}/Library/Logs/cloudspire-server.log</string>
   <key>StandardErrorPath</key>
-  <string>${HOME}/Library/Logs/cc-haha-server.err.log</string>
+  <string>${HOME}/Library/Logs/cloudspire-server.err.log</string>
 </dict>
 </plist>
 EOF
@@ -866,22 +866,22 @@ if [ "$SERVICE_STARTED" -eq 1 ]; then
     if [ -n "$PUBLIC_URL" ]; then
       PAIR_ARGS+=(--public-url "$PUBLIC_URL")
     fi
-    if ! "${BIN_DIR}/cc-haha-server" pair "${PAIR_ARGS[@]}"; then
-      warn "Could not generate pairing string automatically; run '${BIN_DIR}/cc-haha-server pair' manually."
+    if ! "${BIN_DIR}/cloudspire-server" pair "${PAIR_ARGS[@]}"; then
+      warn "Could not generate pairing string automatically; run '${BIN_DIR}/cloudspire-server pair' manually."
     fi
   else
     err "Server service was started but http://127.0.0.1:${PORT}/health did not respond within 15s."
     if [ "$OS" = "Linux" ]; then
       if [ "$IS_ROOT" -eq 1 ]; then
-        err "Inspect logs with: journalctl -u cc-haha-server.service -n 50 --no-pager"
+        err "Inspect logs with: journalctl -u cloudspire-server.service -n 50 --no-pager"
       else
-        err "Inspect logs with: journalctl --user -u cc-haha-server.service -n 50 --no-pager"
+        err "Inspect logs with: journalctl --user -u cloudspire-server.service -n 50 --no-pager"
       fi
     fi
   fi
 else
   log "Installation complete. Start manually with:"
-  echo "  ${BIN_DIR}/cc-haha-server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}"
+  echo "  ${BIN_DIR}/cloudspire-server start --host ${HOST} --port ${PORT} --workspace-root ${WORKSPACE_ROOT}${START_EXTRA_ARGS}"
 fi
 
 if [ "$OS" = "Linux" ]; then

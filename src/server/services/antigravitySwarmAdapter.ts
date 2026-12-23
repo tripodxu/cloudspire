@@ -1,7 +1,7 @@
 /**
  * AntigravitySwarmAdapter — Read-only projection from Antigravity's native
  * `/swarm` on-disk state (`<appDataDir>/brain/<nativeSessionId>/.system_generated/swarm/`)
- * into cc-haha's `TeamWorkbenchSnapshot`, `TeamWorkbenchSessionTimeline`,
+ * into cloudspire's `TeamWorkbenchSnapshot`, `TeamWorkbenchSessionTimeline`,
  * and `TeamTranscriptPage`.
  *
  * Also exposes an optional, injectable steering hook so `POST /api/teams/:name/members/:id/messages`
@@ -306,7 +306,7 @@ export async function readAntigravitySwarmBoardMaxSeq(
   return maxSeq
 }
 
-// ─── Native <-> cc-haha Session Mapping (in-memory hint) ──────────────────
+// ─── Native <-> cloudspire Session Mapping (in-memory hint) ──────────────────
 
 const nativeToSessionId = new Map<string, string>()
 

@@ -91,19 +91,19 @@ describe('requestSessionIdentity (#2073)', () => {
       ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
       ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
       ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-      CC_HAHA_OPENAI_OAUTH_PROVIDER: process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER,
-      CC_HAHA_GROK_OAUTH_PROVIDER: process.env.CC_HAHA_GROK_OAUTH_PROVIDER,
-      CC_HAHA_DEEPSEEK_OAUTH_PROVIDER: process.env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER,
+      CLOUDSPIRE_OPENAI_OAUTH_PROVIDER: process.env.CLOUDSPIRE_OPENAI_OAUTH_PROVIDER,
+      CLOUDSPIRE_GROK_OAUTH_PROVIDER: process.env.CLOUDSPIRE_GROK_OAUTH_PROVIDER,
+      CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER: process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER,
     }
 
     beforeEach(() => {
       switchSession(asSessionId(rootSessionId))
-      process.env.ANTHROPIC_AUTH_TOKEN = 'magpie-cc-haha'
+      process.env.ANTHROPIC_AUTH_TOKEN = 'magpie-cloudspire'
       process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:3425'
       delete process.env.ANTHROPIC_API_KEY
-      delete process.env.CC_HAHA_OPENAI_OAUTH_PROVIDER
-      delete process.env.CC_HAHA_GROK_OAUTH_PROVIDER
-      delete process.env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER
+      delete process.env.CLOUDSPIRE_OPENAI_OAUTH_PROVIDER
+      delete process.env.CLOUDSPIRE_GROK_OAUTH_PROVIDER
+      delete process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER
     })
 
     afterEach(() => {

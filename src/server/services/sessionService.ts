@@ -790,7 +790,7 @@ const NO_RESPONSE_REQUESTED_TEXT = 'No response requested.'
 const TASK_NOTIFICATION_RE = /^<task-notification>\s*[\s\S]*<\/task-notification>$/i
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
 const TASK_NOTIFICATION_BLOCKS_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/gi
-const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cc-haha-task-notification'
+const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cloudspire-task-notification'
 const PROVIDER_MODEL_ALIAS_SEPARATORS = ['-', '_', ':', '/', '.', ' ']
 
 function normalizeProviderModelAlias(model: string): string {
@@ -3656,7 +3656,7 @@ export class SessionService {
         'USER_TYPE', 'ANTHROPIC_BASE_URL',
         'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
         'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_AZURE_OPENAI',
-        'CC_HAHA_ANTIGRAVITY_APP_DATA_DIR',
+        'CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR',
       ].map(name => process.env[name] ?? null),
     })).digest('hex')
     const key = `${found.filePath}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${contextRevision}`
@@ -3950,7 +3950,7 @@ export class SessionService {
         }
 
     // Antigravity ACP persists assistant messages without per-step API usage in the
-    // cc-haha transcript (turning off raw character estimation prevents pre-compact
+    // cloudspire transcript (turning off raw character estimation prevents pre-compact
     // bloat and 200K clamping). Read-only fallback to Antigravity's native transcript
     // restores the latest parent-session LLM step and cumulative totals.
     const antigravityNativeUsage = runtimeProviderId === ANTIGRAVITY_PROVIDER_ID &&

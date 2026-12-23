@@ -64,7 +64,7 @@ describe('pluginOptionsStorage vault integration & legacy migration', () => {
   })
 
   test('splits non-sensitive to settings.json and sensitive to per-plugin encrypted vault', () => {
-    const pluginId = 'corp-erp@haha-custom'
+    const pluginId = 'corp-erp@cloudspire-custom'
     savePluginOptions(
       pluginId,
       { baseUrl: 'http://erp.internal', env: 'prod', apiToken: 'tok-live-999' },

@@ -1,6 +1,6 @@
 import Darwin
 import XCTest
-@testable import cc_haha_computer_use
+@testable import cloudspire_computer_use
 
 @MainActor
 final class ForegroundLeaseTests: XCTestCase {

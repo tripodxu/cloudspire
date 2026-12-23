@@ -47,9 +47,9 @@ describe('deploy/server artifacts regression guards', () => {
     expect(dockerfile).toContain('https://npmmirror.com/mirrors/node')
 
     // Both CLI shims exist and guard against inaccessible $PWD / CALLER_DIR as root
-    expect(runtimeSection).toContain('/usr/local/bin/claude-haha')
-    expect(runtimeSection).toContain('/usr/local/bin/cc-haha-server')
-    expect(runtimeSection).toContain('gosu cchaha test -x "$PWD"')
+    expect(runtimeSection).toContain('/usr/local/bin/cloudspire')
+    expect(runtimeSection).toContain('/usr/local/bin/cloudspire-server')
+    expect(runtimeSection).toContain('gosu cloudspire test -x "$PWD"')
     expect(runtimeSection).toContain('unset CALLER_DIR')
 
     // Loopback healthcheck bypasses container HTTP_PROXY
@@ -84,7 +84,7 @@ describe('deploy/server artifacts regression guards', () => {
     expect(script).not.toMatch(/\blibasound2\b/)
     expect(script).not.toMatch(/\blibatk-bridge2\.0-0\b/)
 
-    // Never delete the pre-chowned empty INSTALL_DIR before cloning as non-root cchaha
+    // Never delete the pre-chowned empty INSTALL_DIR before cloning as non-root cloudspire
     expect(script).not.toContain('rmdir "$INSTALL_DIR"')
     expect(script).toContain('--single-branch --no-tags')
 
@@ -98,5 +98,19 @@ describe('deploy/server artifacts regression guards', () => {
 
     // Loopback health check bypasses shell http_proxy
     expect(script).toContain('curl --noproxy \'*\' -fsS "http://127.0.0.1:${PORT}/health"')
+  })
+
+  test('systemd unit and reverse-proxy templates use cloudspire paths and env vars', () => {
+    const unit = readDeployFile('cloudspire-server.service')
+    expect(unit).toContain('WorkingDirectory=/opt/cloudspire')
+    expect(unit).toContain('Environment=CLOUDSPIRE_SERVER_MODE=remote')
+    expect(unit).toContain('/opt/cloudspire/bin/cloudspire server start')
+    expect(unit).not.toMatch(/cc-haha|claude-haha|CC_HAHA_/i)
+
+    for (const proxyFile of ['Caddyfile', 'nginx.conf']) {
+      const content = readDeployFile(proxyFile)
+      expect(content).toContain('CLOUDSPIRE_PUBLIC_URL')
+      expect(content).not.toMatch(/cc-haha|CC_HAHA_/i)
+    }
   })
 })

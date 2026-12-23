@@ -87,7 +87,7 @@ test('LAN and public provider CRUD redact and preserve keys; General edits isola
   const home = mkdtempSync(path.join(os.tmpdir(), 'remote-settings-integration-'))
   try {
     const child = Bun.spawn([process.execPath, '--no-env-file', path.join(import.meta.dir, '__fixtures__/remoteBrowserSettingsSmoke.ts')], {
-      env: createSandboxedTestEnvironment(home, { CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-process-credential' }), stdout: 'pipe', stderr: 'pipe',
+      env: createSandboxedTestEnvironment(home, { CLOUDSPIRE_LOCAL_ACCESS_TOKEN: 'fixture-process-credential' }), stdout: 'pipe', stderr: 'pipe',
     })
     const timeout = setTimeout(() => child.kill(), 15_000)
     try {
@@ -136,7 +136,7 @@ test('remote connector projection strips custom connector secrets, env, headers,
     installed: true,
     enabled: true,
     supported: true,
-    pluginId: 'intranet-erp@haha-custom',
+    pluginId: 'intranet-erp@cloudspire-custom',
     endpoint: 'http://10.0.0.5:8080/mcp',
     command: '/usr/local/bin/secret-cli',
     args: ['--token', 'raw-arg-secret'],
@@ -165,7 +165,7 @@ test('remote connector projection strips custom connector secrets, env, headers,
       installed: true,
       enabled: true,
       supported: true,
-      pluginId: 'intranet-erp@haha-custom',
+      pluginId: 'intranet-erp@cloudspire-custom',
     }],
   })
   const serialized = JSON.stringify(projected)

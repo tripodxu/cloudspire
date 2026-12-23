@@ -339,7 +339,7 @@ export const browserHost: DesktopHost = {
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href)
         url.searchParams.set('themeDiyWindow', '1')
-        const popup = window.open(url.toString(), 'cc-haha-theme-diy', 'width=640,height=780')
+        const popup = window.open(url.toString(), 'cloudspire-theme-diy', 'width=640,height=780')
         if (!popup) {
           throw new Error('Theme DIY popup window was blocked by the browser')
         }

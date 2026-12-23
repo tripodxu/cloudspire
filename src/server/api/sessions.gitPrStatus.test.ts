@@ -33,7 +33,7 @@ beforeAll(async () => {
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_AUTOUPDATER: '1',
-    CC_HAHA_DISABLE_GITHUB_PR_STATUS: '1',
+    CLOUDSPIRE_DISABLE_GITHUB_PR_STATUS: '1',
   })
   for (const key of Object.keys(process.env)) delete process.env[key]
   Object.assign(process.env, environment)

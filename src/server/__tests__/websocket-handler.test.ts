@@ -48,7 +48,7 @@ import {
 import * as teleportApi from '../../utils/teleport/api.js'
 import { resetSettingsCache, setSessionSettingsCache } from '../../utils/settings/settingsCache.js'
 import { clearGrokModelCatalogCache, getGrokModelCatalog } from '../../services/grokAuth/modelCatalog.js'
-import { hahaGrokOAuthService } from '../services/hahaGrokOAuthService.js'
+import { cloudspireGrokOAuthService } from '../services/cloudspireGrokOAuthService.js'
 import { createResumableSocketHandler } from '../ws/resumableStreams.js'
 
 function makeClientSocket(sessionId: string, clientKind: 'full' | 'pet' = 'full') {
@@ -341,7 +341,7 @@ describe('WebSocket Grok catalog runtime selection', () => {
     spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({ providers: [], activeId: 'grok-official', providerOrder: [] })
     spyOn(SettingsService.prototype, 'getUserSettings').mockResolvedValue({})
     spyOn(SettingsService.prototype, 'getPermissionMode').mockResolvedValue('default')
-    const credentials = spyOn(hahaGrokOAuthService, 'ensureFreshTokens').mockResolvedValue({
+    const credentials = spyOn(cloudspireGrokOAuthService, 'ensureFreshTokens').mockResolvedValue({
       accessToken: 'desktop-grok-test-token', refreshToken: null, expiresAt: null, email: 'grok@example.test',
     })
     await getGrokModelCatalog({
@@ -380,7 +380,7 @@ describe('WebSocket Grok catalog runtime selection', () => {
     spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({ providers: [], activeId: 'grok-official', providerOrder: [] })
     spyOn(SettingsService.prototype, 'getUserSettings').mockResolvedValue({})
     spyOn(SettingsService.prototype, 'getPermissionMode').mockResolvedValue('default')
-    spyOn(hahaGrokOAuthService, 'ensureFreshTokens').mockResolvedValue(null)
+    spyOn(cloudspireGrokOAuthService, 'ensureFreshTokens').mockResolvedValue(null)
     clearGrokModelCatalogCache()
     handleWebSocket.open(ws)
     handleWebSocket.message(ws, JSON.stringify({
@@ -5237,7 +5237,7 @@ describe('WebSocket handler session isolation', () => {
     expect(setModel).not.toHaveBeenCalled()
   })
 
-  it('allows Theme DIY side chats to switch from Antigravity to CC-Haha models and execute /clear', async () => {
+  it('allows Theme DIY side chats to switch from Antigravity to cloudspire models and execute /clear', async () => {
     const sessionId = `side-theme-${crypto.randomUUID()}`
     const ws = makeClientSocket(sessionId)
     const sideEntry: sideChatRegistry.SideChat = {
@@ -5272,7 +5272,7 @@ describe('WebSocket handler session isolation', () => {
     try {
       handleWebSocket.open(ws)
 
-      // 1. Switch started Antigravity Theme DIY session back to a CC-Haha model
+      // 1. Switch started Antigravity Theme DIY session back to a cloudspire model
       handleWebSocket.message(ws, JSON.stringify({
         type: 'set_runtime_config',
         providerId: null,

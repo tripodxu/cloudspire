@@ -1,13 +1,13 @@
 /**
- * Shared CC-Haha Skin Pack Specification & External Agent Authoring Prompt
+ * Shared cloudspire Skin Pack Specification & External Agent Authoring Prompt
  *
- * Defines the portable `.cchaha-skin.zip` format so external Agents (Codex CLI,
+ * Defines the portable `.cloudspire-skin.zip` format so external Agents (Codex CLI,
  * Antigravity CLI, Claude Code, image generators, or GitHub skin repositories)
- * can author self-contained, upgrade-safe CC-Haha skins with custom artwork
+ * can author self-contained, upgrade-safe cloudspire skins with custom artwork
  * and import them in one click.
  */
 
-export const SKIN_PACK_EXTENSION = '.cchaha-skin.zip' as const
+export const SKIN_PACK_EXTENSION = '.cloudspire-skin.zip' as const
 export const MAX_SKIN_PACK_ZIP_BYTES = 12 * 1024 * 1024
 export const MAX_SKIN_PACK_JSON_BYTES = 1 * 1024 * 1024
 export const MAX_SKIN_PACK_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
@@ -34,13 +34,13 @@ export function normalizeSkinPackAssetPath(raw: string): string | null {
 
 export function buildExternalSkinAuthoringPrompt(locale: 'zh' | 'en' = 'zh'): string {
   if (locale === 'en') {
-    return `# CC-Haha Custom Skin Pack Authoring Specification (.cchaha-skin.zip)
+    return `# cloudspire Custom Skin Pack Authoring Specification (.cloudspire-skin.zip)
 
-Please create a portable, upgrade-safe **CC-Haha Skin Pack** packaged as \`<slug>.cchaha-skin.zip\` following the exact contract below. Do NOT inject raw CSS files, external URLs, or JavaScript — CC-Haha renders skins through declarative tokens + verified local image assets so skins never break across app updates.
+Please create a portable, upgrade-safe **cloudspire Skin Pack** packaged as \`<slug>.cloudspire-skin.zip\` following the exact contract below. Do NOT inject raw CSS files, external URLs, or JavaScript — cloudspire renders skins through declarative tokens + verified local image assets so skins never break across app updates.
 
 ## 1. Required Archive Layout
 \`\`\`text
-<slug>.cchaha-skin.zip
+<slug>.cloudspire-skin.zip
 ├── theme.json                 # Required manifest (schemaVersion: 1)
 └── assets/                    # Optional bundled artwork (PNG / JPEG / WebP, <= 4 MB each)
     ├── wallpaper.webp         # Optional background image referenced as "./assets/wallpaper.webp"
@@ -112,23 +112,23 @@ Please create a portable, upgrade-safe **CC-Haha Skin Pack** packaged as \`<slug
 ## 4. Packaging Command
 Once \`theme.json\` and \`assets/\` are ready inside \`./skin-build/\`, package them into the final skin pack:
 \`\`\`bash
-(cd skin-build && zip -r ../my-custom-skin.cchaha-skin.zip theme.json assets)
+(cd skin-build && zip -r ../my-custom-skin.cloudspire-skin.zip theme.json assets)
 \`\`\`
-After creating the \`.cchaha-skin.zip\`, report the file path and contrast check summary so I can import and name it in CC-Haha Settings -> Appearance -> Import Skin Pack.
+After creating the \`.cloudspire-skin.zip\`, report the file path and contrast check summary so I can import and name it in cloudspire Settings -> Appearance -> Import Skin Pack.
 
 ---
 My theme idea / local reference images:
 `
   }
 
-  return `# CC-Haha 外部 Agent 自定义皮肤包制作规范（.cchaha-skin.zip）
+  return `# cloudspire 外部 Agent 自定义皮肤包制作规范（.cloudspire-skin.zip）
 
-请严格按照以下契约，为我制作并打包一个自包含、跨版本升级不失效的 **CC-Haha 皮肤包**（\`<slug>.cchaha-skin.zip\`）。
-不要编写任意覆盖 DOM 的 CSS 或 JS，也不要使用任何外链 \`url(...)\`；CC-Haha 通过「声明式颜色 Token + 受控视觉槽位 + 本地打包图片资产」渲染皮肤，导入时会自动校验对比度与图片安全格式。
+请严格按照以下契约，为我制作并打包一个自包含、跨版本升级不失效的 **cloudspire 皮肤包**（\`<slug>.cloudspire-skin.zip\`）。
+不要编写任意覆盖 DOM 的 CSS 或 JS，也不要使用任何外链 \`url(...)\`；cloudspire 通过「声明式颜色 Token + 受控视觉槽位 + 本地打包图片资产」渲染皮肤，导入时会自动校验对比度与图片安全格式。
 
 ## 1. 标准压缩包目录结构
 \`\`\`text
-<slug>.cchaha-skin.zip
+<slug>.cloudspire-skin.zip
 ├── theme.json                 # 必填清单文件（schemaVersion: 1）
 └── assets/                    # 可选：自带本地图片资产（PNG / JPEG / WebP，单张 <= 4 MB）
     ├── wallpaper.webp         # 可选背景图，在 theme.json 中用 "./assets/wallpaper.webp" 引用
@@ -199,9 +199,9 @@ My theme idea / local reference images:
 ## 4. 打包输出命令
 把生成好的 \`theme.json\` 和 \`assets/\` 放进工作目录（如 \`./skin-build/\`）后，直接打包并验证对比度：
 \`\`\`bash
-(cd skin-build && zip -r ../my-custom-skin.cchaha-skin.zip theme.json assets)
+(cd skin-build && zip -r ../my-custom-skin.cloudspire-skin.zip theme.json assets)
 \`\`\`
-打包完成后请告诉我 \`.cchaha-skin.zip\` 的完整路径、调色板色值和对比度自检结果，我会在 CC-Haha 的「设置 → 外观 → 导入皮肤包」里一键导入并命名启用。
+打包完成后请告诉我 \`.cloudspire-skin.zip\` 的完整路径、调色板色值和对比度自检结果，我会在 cloudspire 的「设置 → 外观 → 导入皮肤包」里一键导入并命名启用。
 
 ---
 本次我想要的皮肤主题 / 本地参考素材：

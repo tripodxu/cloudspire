@@ -4,7 +4,7 @@ import { browserUseApi, CHROME_CONNECT_TIMEOUT_MS } from './browserUse'
 
 const clientState = vi.hoisted(() => ({
   baseUrl: 'https://code.example.com',
-  authToken: 'cch_srv_live_admin_token' as string | null,
+  authToken: 'cloudspire_srv_live_admin_token' as string | null,
 }))
 
 vi.mock('./client', () => ({
@@ -96,7 +96,7 @@ describe('browserUseApi', () => {
     const originalFetch = globalThis.fetch
     try {
       clientState.baseUrl = 'https://code.example.com'
-      clientState.authToken = 'cch_srv_live_admin_token'
+      clientState.authToken = 'cloudspire_srv_live_admin_token'
 
       expect(browserUseApi.buildLiveViewWsUrl('tab-1', { ticket: 'wst_abc' })).toBe(
         'wss://code.example.com/ws/browser-use-live/tab-1?ticket=wst_abc',
@@ -115,7 +115,7 @@ describe('browserUseApi', () => {
         status: 404,
       }) as unknown as typeof fetch
       await expect(browserUseApi.resolveLiveViewWsUrl('active')).resolves.toBe(
-        'wss://code.example.com/ws/browser-use-live/active?token=cch_srv_live_admin_token',
+        'wss://code.example.com/ws/browser-use-live/active?token=cloudspire_srv_live_admin_token',
       )
     } finally {
       globalThis.fetch = originalFetch

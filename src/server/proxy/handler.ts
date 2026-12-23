@@ -111,7 +111,7 @@ type ProxyTraceContext = {
   protocolTrace?: ProtocolTraceObserver
 }
 
-const TRACE_RECORDED_ERROR_MARKER = Symbol('cc-haha-trace-recorded-error')
+const TRACE_RECORDED_ERROR_MARKER = Symbol('cloudspire-trace-recorded-error')
 
 // Per-context dedup for failures that rethrow a value that cannot carry a
 // marker (stream errors may be any value, e.g. a string from
@@ -646,9 +646,9 @@ const HOP_BY_HOP_HEADERS = new Set([
 const INTERNAL_CLIENT_HEADERS = new Set([
   OUTPUT_BUDGET_SOURCE_HEADER,
   'x-claude-code-session-id',
-  'x-cc-haha-trace-session-id',
-  'x-cc-haha-trace-agent-id',
-  'x-cc-haha-trace-query-source',
+  'x-cloudspire-trace-session-id',
+  'x-cloudspire-trace-agent-id',
+  'x-cloudspire-trace-query-source',
   'x-claude-remote-container-id',
   'x-claude-remote-session-id',
   'x-client-app',
@@ -2247,11 +2247,11 @@ function buildProxyTraceContext(
   anthropicRequest: AnthropicRequest,
 ): ProxyTraceContext | null {
   const sessionId =
-    req.headers.get('x-cc-haha-trace-session-id')?.trim() ||
+    req.headers.get('x-cloudspire-trace-session-id')?.trim() ||
     req.headers.get('x-claude-code-session-id')?.trim()
   if (!sessionId) return null
-  const agentId = req.headers.get('x-cc-haha-trace-agent-id')?.trim().slice(0, 128) || undefined
-  const querySource = req.headers.get('x-cc-haha-trace-query-source')?.trim().slice(0, 128) || undefined
+  const agentId = req.headers.get('x-cloudspire-trace-agent-id')?.trim().slice(0, 128) || undefined
+  const querySource = req.headers.get('x-cloudspire-trace-query-source')?.trim().slice(0, 128) || undefined
   return {
     sessionId,
     ...(querySource ? { querySource } : {}),

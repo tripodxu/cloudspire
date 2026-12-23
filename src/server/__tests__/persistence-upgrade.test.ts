@@ -24,7 +24,7 @@ async function listFiles(dir: string) {
 
 describe('persistent storage upgrade migrations', () => {
   beforeEach(async () => {
-    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-persistence-'))
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-persistence-'))
     process.env.CLAUDE_CONFIG_DIR = tempDir
     resetPersistentStorageMigrationsForTests()
   })
@@ -36,7 +36,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('upgrades v9 subagent env ownership with a backup and preserves unknown settings', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     await fs.mkdir(dir, { recursive: true })
     const provider = { id: 'legacy', presetId: 'custom', name: 'Legacy', apiKey: 'fake', baseUrl: 'https://fixture.invalid',
       models: { main: 'main', haiku: 'small', sonnet: 'medium', opus: 'large' } }
@@ -55,7 +55,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test.each([9, 10])('upgrades the pre-usage-script v%i index with a backup while preserving optional scripts and unknown fields', async (schemaVersion) => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const provider = {
@@ -93,7 +93,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('upgrades v6 image settings to an explicit protocol and preserves unknown fields on later edits', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const fixture = {
@@ -133,12 +133,12 @@ describe('persistent storage upgrade migrations', () => {
     expect(rewritten.providers[0].imageGeneration.futureImage).toEqual({ keep: true })
     await service.activateProvider('future')
     const env = readActiveProviderManagedEnv(tempDir)
-    expect(env.CC_HAHA_IMAGE_PROTOCOL).toBe('future_protocol')
+    expect(env.CLOUDSPIRE_IMAGE_PROTOCOL).toBe('future_protocol')
     expect(getImageGenerationRuntimeConfig(env)).toBeNull()
   })
 
   test('reads an index saved before ChatGPT window overrides existed and keeps unknown fields beside the new one', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const mapping = { main: 'gpt-6-astra', haiku: 'gpt-6-luna', sonnet: 'gpt-6-astra', opus: 'gpt-6-astra' }
@@ -179,7 +179,7 @@ describe('persistent storage upgrade migrations', () => {
 
   test('upgrades legacy team preferences on read and preserves the original settings on save', async () => {
     const userPath = path.join(tempDir, 'settings.json')
-    const managedDir = path.join(tempDir, 'cc-haha')
+    const managedDir = path.join(tempDir, 'cloudspire')
     await fs.mkdir(managedDir, { recursive: true })
     const legacy = {
       env: { CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1', LEGACY_OTHER_ENV: 'preserved' },
@@ -386,10 +386,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('migrates legacy providers index and writes a backup before changing it', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         activeProviderId: 'provider-1',
         rootFutureField: { keep: true },
@@ -409,9 +409,9 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/providers.json')
+    expect(report.migratedEntries).toContain('cloudspire/providers.json')
 
-    const migrated = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    const migrated = JSON.parse(await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8')) as {
       schemaVersion?: number
       activeId?: string | null
       activeProviderId?: string
@@ -426,7 +426,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(migrated.rootFutureField).toEqual({ keep: true })
     expect(migrated.providers?.[0]?.extraFutureField).toBe('keep-me')
 
-    const backups = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('providers.json.bak-before-migration-'))
+    const backups = (await listFiles(cloudspireDir)).filter((file) => file.startsWith('providers.json.bak-before-migration-'))
     expect(backups.length).toBe(1)
 
     const service = new ProviderService()
@@ -435,7 +435,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(activeId).toBe('provider-1')
 
     await service.updateProvider('provider-1', { name: 'Renamed Provider' })
-    const rewritten = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    const rewritten = JSON.parse(await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8')) as {
       rootFutureField?: unknown
       providers?: Array<Record<string, unknown>>
     }
@@ -444,10 +444,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('keeps DeepSeek Account active and its model mapping across a provider index upgrade', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 4,
         activeId: 'deepseek-account',
@@ -469,7 +469,7 @@ describe('persistent storage upgrade migrations', () => {
 
     expect(report.failures).toEqual([])
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'),
     ) as {
       activeId: string | null
       officialProviderModels: Record<string, { main: string }>
@@ -481,8 +481,8 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('points a saved DeepSeek Account mapping at the flash model the account lists', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     const savedMapping = {
       main: 'deepseek-v4-pro[1m]',
       haiku: 'deepseek-v4-flash',
@@ -491,7 +491,7 @@ describe('persistent storage upgrade migrations', () => {
       futureSlot: 'keep-me',
     }
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 7,
         activeId: 'deepseek-account',
@@ -513,9 +513,9 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/providers.json')
+    expect(report.migratedEntries).toContain('cloudspire/providers.json')
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'),
     ) as {
       schemaVersion: number
       officialProviderModels: Record<string, Record<string, string>>
@@ -529,16 +529,16 @@ describe('persistent storage upgrade migrations', () => {
       futureSlot: 'keep-me',
     })
     expect(migrated.officialProviderModels['openai-official']?.haiku).toBe('deepseek-v4-flash')
-    const backups = (await fs.readdir(ccHahaDir)).filter((name) =>
+    const backups = (await fs.readdir(cloudspireDir)).filter((name) =>
       name.startsWith('providers.json.bak-before-migration-'))
     expect(backups).toHaveLength(1)
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, backups[0]!), 'utf-8'))
+    expect(JSON.parse(await fs.readFile(path.join(cloudspireDir, backups[0]!), 'utf-8'))
       .officialProviderModels['deepseek-account']).toEqual(savedMapping)
   })
 
   test('leaves a DeepSeek Account mapping saved under the current schema as the user chose it', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     const current = {
       schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
       activeId: 'deepseek-account',
@@ -553,19 +553,19 @@ describe('persistent storage upgrade migrations', () => {
         },
       },
     }
-    await fs.writeFile(path.join(ccHahaDir, 'providers.json'), JSON.stringify(current, null, 2), 'utf-8')
+    await fs.writeFile(path.join(cloudspireDir, 'providers.json'), JSON.stringify(current, null, 2), 'utf-8')
 
     const report = await ensurePersistentStorageUpgraded()
 
-    expect(report.migratedEntries).not.toContain('cc-haha/providers.json')
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'))).toEqual(current)
+    expect(report.migratedEntries).not.toContain('cloudspire/providers.json')
+    expect(JSON.parse(await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'))).toEqual(current)
   })
 
   test('upgrades a version 2 provider fixture without inventing image credentials', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 2,
         activeId: 'provider-v2',
@@ -593,7 +593,7 @@ describe('persistent storage upgrade migrations', () => {
 
     expect(report.failures).toEqual([])
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'),
     ) as { schemaVersion: number; providers: Array<Record<string, unknown>> }
     expect(migrated.schemaVersion).toBe(CURRENT_PROVIDER_INDEX_SCHEMA_VERSION)
     expect(migrated.providers[0]?.imageGeneration).toBeUndefined()
@@ -601,10 +601,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('turns legacy default Tool Search on into a safe opt-out during upgrade', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 3,
         activeId: 'provider-v3',
@@ -632,9 +632,9 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/providers.json')
+    expect(report.migratedEntries).toContain('cloudspire/providers.json')
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'),
     ) as { schemaVersion: number; providers: Array<Record<string, unknown>> }
     expect(migrated.schemaVersion).toBe(CURRENT_PROVIDER_INDEX_SCHEMA_VERSION)
     expect(migrated.providers[0]?.toolSearchEnabled).toBe(false)
@@ -642,10 +642,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('preserves Tool Search after explicit opt-in on the current provider schema', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
         activeId: 'provider-current',
@@ -673,14 +673,14 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).not.toContain('cc-haha/providers.json')
+    expect(report.migratedEntries).not.toContain('cloudspire/providers.json')
     const current = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8'),
     ) as { providers: Array<Record<string, unknown>> }
     expect(current.providers[0]?.toolSearchEnabled).toBe(true)
   })
 
-  test('imports legacy root providers config into cc-haha storage without deleting the source', async () => {
+  test('imports legacy root providers config into cloudspire storage without deleting the source', async () => {
     await fs.writeFile(
       path.join(tempDir, 'providers.json'),
       JSON.stringify({
@@ -707,14 +707,14 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('providers.json -> cc-haha/providers.json')
-    expect(report.migratedEntries).toContain('providers.json -> cc-haha/settings.json')
+    expect(report.migratedEntries).toContain('providers.json -> cloudspire/providers.json')
+    expect(report.migratedEntries).toContain('providers.json -> cloudspire/settings.json')
     expect(JSON.parse(await fs.readFile(path.join(tempDir, 'providers.json'), 'utf-8'))).toMatchObject({
       version: 1,
       activeModel: 'legacy-sonnet',
     })
 
-    const migrated = JSON.parse(await fs.readFile(path.join(tempDir, 'cc-haha', 'providers.json'), 'utf-8')) as {
+    const migrated = JSON.parse(await fs.readFile(path.join(tempDir, 'cloudspire', 'providers.json'), 'utf-8')) as {
       activeId?: string | null
       providerOrder?: string[]
       providers?: Array<{
@@ -740,7 +740,7 @@ describe('persistent storage upgrade migrations', () => {
       },
     })
 
-    const managedSettings = JSON.parse(await fs.readFile(path.join(tempDir, 'cc-haha', 'settings.json'), 'utf-8')) as {
+    const managedSettings = JSON.parse(await fs.readFile(path.join(tempDir, 'cloudspire', 'settings.json'), 'utf-8')) as {
       env?: Record<string, string>
     }
     expect(managedSettings.env).toMatchObject({
@@ -755,9 +755,9 @@ describe('persistent storage upgrade migrations', () => {
     expect(providers[0]?.models.main).toBe('legacy-sonnet')
   })
 
-  test('does not overwrite current cc-haha provider storage with a legacy root config', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+  test('does not overwrite current cloudspire provider storage with a legacy root config', async () => {
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
       path.join(tempDir, 'providers.json'),
       JSON.stringify({
@@ -775,7 +775,7 @@ describe('persistent storage upgrade migrations', () => {
       'utf-8',
     )
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(cloudspireDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
         activeId: null,
@@ -787,8 +787,8 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).not.toContain('providers.json -> cc-haha/providers.json')
-    const current = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    expect(report.migratedEntries).not.toContain('providers.json -> cloudspire/providers.json')
+    const current = JSON.parse(await fs.readFile(path.join(cloudspireDir, 'providers.json'), 'utf-8')) as {
       activeId?: string | null
       providerOrder?: string[]
       providers?: unknown[]
@@ -817,24 +817,24 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('quarantines malformed managed settings instead of blocking startup', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
-    await fs.writeFile(path.join(ccHahaDir, 'settings.json'), '{"env":', 'utf-8')
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
+    await fs.writeFile(path.join(cloudspireDir, 'settings.json'), '{"env":', 'utf-8')
 
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/settings.json')
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, 'settings.json'), 'utf-8'))).toEqual({})
-    const quarantined = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('settings.json.invalid-'))
+    expect(report.migratedEntries).toContain('cloudspire/settings.json')
+    expect(JSON.parse(await fs.readFile(path.join(cloudspireDir, 'settings.json'), 'utf-8'))).toEqual({})
+    const quarantined = (await listFiles(cloudspireDir)).filter((file) => file.startsWith('settings.json.invalid-'))
     expect(quarantined.length).toBe(1)
   })
 
   test('upgrades existing DeepSeek managed env to follow global thinking settings', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'settings.json'),
+      path.join(cloudspireDir, 'settings.json'),
       JSON.stringify({
         env: {
           ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
@@ -843,7 +843,7 @@ describe('persistent storage upgrade migrations', () => {
           ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-v4-flash',
           ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-v4-pro',
           ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-v4-pro',
-          CC_HAHA_SEND_DISABLED_THINKING: '1',
+          CLOUDSPIRE_SEND_DISABLED_THINKING: '1',
           USER_CUSTOM_ENV: 'keep-me',
         },
       }, null, 2),
@@ -853,12 +853,12 @@ describe('persistent storage upgrade migrations', () => {
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/settings.json')
+    expect(report.migratedEntries).toContain('cloudspire/settings.json')
 
-    const migrated = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'settings.json'), 'utf-8')) as {
+    const migrated = JSON.parse(await fs.readFile(path.join(cloudspireDir, 'settings.json'), 'utf-8')) as {
       env?: Record<string, string>
     }
-    expect(migrated.env?.CC_HAHA_SEND_DISABLED_THINKING).toBeUndefined()
+    expect(migrated.env?.CLOUDSPIRE_SEND_DISABLED_THINKING).toBeUndefined()
     expect(migrated.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES).toBe(
       'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
     )
@@ -870,11 +870,11 @@ describe('persistent storage upgrade migrations', () => {
     )
     expect(migrated.env?.USER_CUSTOM_ENV).toBe('keep-me')
 
-    const backups = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('settings.json.bak-before-migration-'))
+    const backups = (await listFiles(cloudspireDir)).filter((file) => file.startsWith('settings.json.bak-before-migration-'))
     expect(backups.length).toBe(1)
   })
   test('upgrades v4 providers to automatic defaults with a backup and preserves unknown fields', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const fixture = {
@@ -917,7 +917,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('preserves valid OAuth model mappings and unknown future entries while dropping malformed known entries', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     await fs.writeFile(file, JSON.stringify({
@@ -953,7 +953,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('keeps an imported usage script, and providers saved without one, unchanged through startup and edits', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const models = { main: 'chat-model', haiku: 'chat-model', sonnet: 'chat-model', opus: 'chat-model' }
@@ -965,7 +965,7 @@ describe('persistent storage upgrade migrations', () => {
       accessToken: 'fake-usage-token',
       codingPlanProvider: 'kimi',
     }
-    // `old` is an entry as cc-haha wrote it before usage scripts existed.
+    // `old` is an entry as cloudspire wrote it before usage scripts existed.
     const fixture = {
       schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
       activeId: null,
@@ -989,7 +989,7 @@ describe('persistent storage upgrade migrations', () => {
 
     const report = await ensurePersistentStorageUpgraded()
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).not.toContain('cc-haha/providers.json')
+    expect(report.migratedEntries).not.toContain('cloudspire/providers.json')
 
     const service = new ProviderService()
     await service.updateProvider('old', { notes: 'edited' })
@@ -1011,7 +1011,7 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('upgrades schema v11 providers.json without autoCompactPercent and preserves unknown fields', async () => {
-    const dir = path.join(tempDir, 'cc-haha')
+    const dir = path.join(tempDir, 'cloudspire')
     const file = path.join(dir, 'providers.json')
     await fs.mkdir(dir, { recursive: true })
     const models = { main: 'group/work', haiku: 'group/work', sonnet: 'group/work', opus: 'group/work' }
@@ -1057,10 +1057,10 @@ describe('persistent storage upgrade migrations', () => {
     expect(updated.autoCompactPercent).toBe(40)
   })
 
-  test('keeps old cc-haha/settings.json fixtures unchanged until General preferences are saved and preserves unknown fields', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    const managedPath = path.join(ccHahaDir, 'settings.json')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+  test('keeps old cloudspire/settings.json fixtures unchanged until General preferences are saved and preserves unknown fields', async () => {
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    const managedPath = path.join(cloudspireDir, 'settings.json')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     const oldFixture = {
       providerEnvOwner: 'legacy-provider',
       env: {
@@ -1073,7 +1073,7 @@ describe('persistent storage upgrade migrations', () => {
 
     const report = await ensurePersistentStorageUpgraded()
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).not.toContain('cc-haha/settings.json')
+    expect(report.migratedEntries).not.toContain('cloudspire/settings.json')
     expect(JSON.parse(await fs.readFile(managedPath, 'utf-8'))).toEqual(oldFixture)
 
     const settingsSvc = new SettingsService()
@@ -1093,10 +1093,10 @@ describe('persistent storage upgrade migrations', () => {
     })
   })
 
-  test('migrates legacy effort and strips malformed General fields in cc-haha/settings.json with a backup', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    const managedPath = path.join(ccHahaDir, 'settings.json')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+  test('migrates legacy effort and strips malformed General fields in cloudspire/settings.json with a backup', async () => {
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    const managedPath = path.join(cloudspireDir, 'settings.json')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     const legacyManaged = {
       effort: 'xhigh',
       language: '   ',
@@ -1106,17 +1106,17 @@ describe('persistent storage upgrade migrations', () => {
 
     const report = await ensurePersistentStorageUpgraded()
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/settings.json')
+    expect(report.migratedEntries).toContain('cloudspire/settings.json')
     expect(JSON.parse(await fs.readFile(managedPath, 'utf-8'))).toEqual({
       defaultEffort: 'xhigh',
       futureManagedField: { keep: true },
     })
 
-    const backups = (await listFiles(ccHahaDir)).filter((name) =>
+    const backups = (await listFiles(cloudspireDir)).filter((name) =>
       name.startsWith('settings.json.bak-before-migration-'),
     )
     expect(backups).toHaveLength(1)
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, backups[0]!), 'utf-8'))).toEqual(legacyManaged)
+    expect(JSON.parse(await fs.readFile(path.join(cloudspireDir, backups[0]!), 'utf-8'))).toEqual(legacyManaged)
 
     resetPersistentStorageMigrationsForTests()
     expect((await ensurePersistentStorageUpgraded()).migratedEntries).toEqual([])
@@ -1136,10 +1136,10 @@ describe('persistent storage upgrade migrations', () => {
     })
   })
 
-  test('upgrades legacy plaintext cc-haha/server-auth.json to hashed schema v1 with backup and preserves unknown fields', async () => {
-    const ccHahaDir = path.join(tempDir, 'cc-haha')
-    const authPath = path.join(ccHahaDir, 'server-auth.json')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+  test('upgrades legacy plaintext cloudspire/server-auth.json to hashed schema v1 with backup and preserves unknown fields', async () => {
+    const cloudspireDir = path.join(tempDir, 'cloudspire')
+    const authPath = path.join(cloudspireDir, 'server-auth.json')
+    await fs.mkdir(cloudspireDir, { recursive: true })
     const legacyAuth = {
       tokens: [
         {
@@ -1155,7 +1155,7 @@ describe('persistent storage upgrade migrations', () => {
 
     const report = await ensurePersistentStorageUpgraded()
     expect(report.failures).toEqual([])
-    expect(report.migratedEntries).toContain('cc-haha/server-auth.json')
+    expect(report.migratedEntries).toContain('cloudspire/server-auth.json')
 
     const rawAfter = await fs.readFile(authPath, 'utf-8')
     expect(rawAfter).not.toContain('cch_srv_legacy_plaintext_secret_987654321')
@@ -1168,11 +1168,11 @@ describe('persistent storage upgrade migrations', () => {
     expect(upgraded.tokens[0].futureTokenField).toEqual({ keep: true })
     expect(upgraded.tokens[0]).not.toHaveProperty('token')
 
-    const backups = (await listFiles(ccHahaDir)).filter((name) =>
+    const backups = (await listFiles(cloudspireDir)).filter((name) =>
       name.startsWith('server-auth.json.bak-before-migration-'),
     )
     expect(backups).toHaveLength(1)
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, backups[0]!), 'utf-8'))).toEqual(legacyAuth)
+    expect(JSON.parse(await fs.readFile(path.join(cloudspireDir, backups[0]!), 'utf-8'))).toEqual(legacyAuth)
 
     resetPersistentStorageMigrationsForTests()
     expect((await ensurePersistentStorageUpgraded()).migratedEntries).toEqual([])

@@ -17,7 +17,7 @@ const envKeys = [
   'ANTHROPIC_DEFAULT_HAIKU_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
-  'CC_HAHA_OPENAI_OAUTH_PROVIDER',
+  'CLOUDSPIRE_OPENAI_OAUTH_PROVIDER',
   'OPENAI_CODEX_OAUTH_FILE',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
@@ -53,7 +53,7 @@ afterEach(() => {
 describe('getModelOptions with third-party Anthropic-compatible providers (e.g. Magpie)', () => {
   test('does not leak official additionalModelOptionsCache when Magpie is active', () => {
     process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:3425'
-    process.env.ANTHROPIC_AUTH_TOKEN = 'magpie-cc-haha'
+    process.env.ANTHROPIC_AUTH_TOKEN = 'magpie-cloudspire'
     process.env.ANTHROPIC_API_KEY = ''
     process.env.ANTHROPIC_MODEL = 'deepseek/pro'
     process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'deepseek/pro'

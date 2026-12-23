@@ -14,6 +14,7 @@ import type {
 } from '../../src/lib/desktopHost/types'
 import {
   LOCAL_SERVER_PROFILE_ID,
+  getServerAdminTokenPrefix,
   isInsecurePublicHttpServerUrl,
   normalizeServerProfileUrl,
 } from '../../src/lib/desktopHost/serverProfileConfiguration'
@@ -59,6 +60,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 function makeTokenPreview(token: string): string {
   const trimmed = token.trim()
+  const prefix = getServerAdminTokenPrefix(trimmed)
+  if (prefix) return `${prefix}...${trimmed.length > prefix.length + 4 ? trimmed.slice(-4) : ''}`
   if (trimmed.length <= 12) return `${trimmed.slice(0, 3)}...`
   return `${trimmed.slice(0, 8)}...${trimmed.slice(-4)}`
 }
@@ -491,7 +494,7 @@ export class ServerProfileManager {
           latencyMs: Math.max(1, this.now() - startedAt),
           serverUrl,
           insecurePublicHttp,
-          error: 'Target URL did not return a valid CC-Haha /health response',
+          error: 'Target URL did not return a valid cloudspire /health response',
         }
       }
 
@@ -536,7 +539,7 @@ export class ServerProfileManager {
           serverUrl,
           authKind,
           insecurePublicHttp,
-          error: 'This credential is a restricted mobile H5 token. Create a Server Admin token with `claude-haha server token create`.',
+          error: 'This credential is a restricted mobile H5 token. Create a Server Admin token with `cloudspire server token create`.',
         }
       }
 
@@ -618,7 +621,7 @@ export class ServerProfileManager {
     }
 
     const insecurePublicHttp = isInsecurePublicHttpServerUrl(serverUrl)
-    const deviceName = input.deviceName?.trim() || os.hostname() || 'CC-Haha Desktop'
+    const deviceName = input.deviceName?.trim() || os.hostname() || 'cloudspire Desktop'
     const startedAt = this.now()
 
     try {

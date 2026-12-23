@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { CircleCheck, Copy, LogIn, LogOut } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { hahaDeepSeekOAuthApi } from '../../api/hahaDeepSeekOAuth'
-import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
+import { cloudspireDeepSeekOAuthApi } from '../../api/cloudspireDeepSeekOAuth'
+import { useCloudspireDeepSeekOAuthStore } from '../../stores/cloudspireDeepSeekOAuthStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useTranslation } from '../../i18n'
@@ -23,7 +23,7 @@ export function DeepSeekAccountLogin() {
   const [completingManual, setCompletingManual] = useState(false)
   const activeRelayIdRef = useRef<string | null>(null)
   const { status, isLoading, error, fetchStatus, login, logout, startPolling, stopPolling } =
-    useHahaDeepSeekOAuthStore()
+    useCloudspireDeepSeekOAuthStore()
 
   useEffect(() => {
     void fetchStatus()
@@ -52,15 +52,15 @@ export function DeepSeekAccountLogin() {
           await getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
           activeRelayIdRef.current = null
         }
-        useHahaDeepSeekOAuthStore.setState({ isLoading: true, error: null })
+        useCloudspireDeepSeekOAuthStore.setState({ isLoading: true, error: null })
         try {
           const started = await startRemoteLoopbackOAuthFlow({
             callbackPath: '/oauth/callback',
-            startRemote: (opts) => hahaDeepSeekOAuthApi.start({
+            startRemote: (opts) => cloudspireDeepSeekOAuthApi.start({
               ...opts,
               locale: useSettingsStore.getState().locale,
             }),
-            completeRemote: (payload) => hahaDeepSeekOAuthApi.complete(payload),
+            completeRemote: (payload) => cloudspireDeepSeekOAuthApi.complete(payload),
             onAuthorized: async () => {
               activeRelayIdRef.current = null
               setAwaitingRemoteCallback(false)
@@ -71,7 +71,7 @@ export function DeepSeekAccountLogin() {
             onError: (msg) => {
               activeRelayIdRef.current = null
               setRemoteRelayActive(false)
-              useHahaDeepSeekOAuthStore.setState({ error: msg })
+              useCloudspireDeepSeekOAuthStore.setState({ error: msg })
             },
             onRequireManualPaste: () => {
               setAwaitingRemoteCallback(true)
@@ -82,9 +82,9 @@ export function DeepSeekAccountLogin() {
           setManualAuthorizeUrl(started.authorizeUrl)
           setRemoteRelayActive(started.usedLocalRelay)
           setAwaitingRemoteCallback(true)
-          useHahaDeepSeekOAuthStore.setState({ isLoading: false })
+          useCloudspireDeepSeekOAuthStore.setState({ isLoading: false })
         } catch (err) {
-          useHahaDeepSeekOAuthStore.setState({
+          useCloudspireDeepSeekOAuthStore.setState({
             isLoading: false,
             error: err instanceof Error ? err.message : t('settings.deepseekAccountLogin.openBrowserFailed'),
           })
@@ -99,7 +99,7 @@ export function DeepSeekAccountLogin() {
         startPolling()
       } catch (err) {
         console.error('[DeepSeekAccountLogin] shellOpen failed:', err)
-        useHahaDeepSeekOAuthStore.setState({
+        useCloudspireDeepSeekOAuthStore.setState({
           error: t('settings.deepseekAccountLogin.openBrowserFailed'),
         })
       }
@@ -112,9 +112,9 @@ export function DeepSeekAccountLogin() {
     const trimmed = callbackInput.trim()
     if (!trimmed) return
     setCompletingManual(true)
-    useHahaDeepSeekOAuthStore.setState({ error: null })
+    useCloudspireDeepSeekOAuthStore.setState({ error: null })
     try {
-      await hahaDeepSeekOAuthApi.complete({ callbackUrl: trimmed })
+      await cloudspireDeepSeekOAuthApi.complete({ callbackUrl: trimmed })
       if (activeRelayIdRef.current) {
         void getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
         activeRelayIdRef.current = null
@@ -124,7 +124,7 @@ export function DeepSeekAccountLogin() {
       setCallbackInput('')
       await fetchStatus()
     } catch (err) {
-      useHahaDeepSeekOAuthStore.setState({
+      useCloudspireDeepSeekOAuthStore.setState({
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
@@ -136,10 +136,10 @@ export function DeepSeekAccountLogin() {
     if (!manualAuthorizeUrl) return
     if (await copyTextToClipboard(manualAuthorizeUrl)) {
       setManualAuthorizeUrl(null)
-      useHahaDeepSeekOAuthStore.setState({ error: null })
+      useCloudspireDeepSeekOAuthStore.setState({ error: null })
       startPolling()
     } else {
-      useHahaDeepSeekOAuthStore.setState({
+      useCloudspireDeepSeekOAuthStore.setState({
         error: t('settings.deepseekAccountLogin.copyLinkFailed'),
       })
     }

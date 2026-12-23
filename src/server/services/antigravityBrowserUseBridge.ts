@@ -22,7 +22,7 @@ import type { AntigravityMcpServerConfig } from './antigravityAcp.js'
 import { createAntigravityMcpHttpHost } from './antigravityMcpHttpHost.js'
 import type { BrowserUseService } from './browserUseService.js'
 
-export const ANTIGRAVITY_BROWSER_USE_SERVER_NAME = 'cc-haha-browser-use'
+export const ANTIGRAVITY_BROWSER_USE_SERVER_NAME = 'cloudspire-browser-use'
 
 export type AntigravityBrowserUseServiceLike = Pick<
   BrowserUseService,
@@ -59,11 +59,11 @@ const CANONICAL_BROWSER_TOOL_BY_LOWER = new Map<string, BrowserUseToolName>(
   BROWSER_USE_TOOL_NAMES.map(name => [name.toLowerCase(), name]),
 )
 
-const BROWSER_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cc[-_]haha[-_]browser[-_]use_{1,2}([a-z0-9_]+)$/i
+const BROWSER_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cloudspire[-_]browser[-_]use_{1,2}([a-z0-9_]+)$/i
 
 /**
  * Resolve an ACP tool name emitted by `agy acp` for our injected Browser Use MCP
- * server (e.g. `mcp_cc-haha-browser-use_BrowserSnapshot`) back to cc-haha's
+ * server (e.g. `mcp_cloudspire-browser-use_BrowserSnapshot`) back to cloudspire's
  * canonical `Browser*` tool name. Returns `undefined` for any unrelated tool.
  */
 export function resolveAntigravityBrowserUseToolName(
@@ -128,10 +128,10 @@ const BROWSER_USE_MCP_TOOLS: readonly McpTool[] = [
 export function buildAntigravityBrowserUsePrompt(): string {
   const basePrompt = getBrowserUsePrompt()
   const header = [
-    `# cc-haha Browser Use MCP (${ANTIGRAVITY_BROWSER_USE_SERVER_NAME})`,
+    `# cloudspire Browser Use MCP (${ANTIGRAVITY_BROWSER_USE_SERVER_NAME})`,
     `When the user asks to browse, test, inspect, or automate web pages, dashboards, docs, or local dev servers, use the MCP tools provided by \`${ANTIGRAVITY_BROWSER_USE_SERVER_NAME}\` (\`BrowserTabs\`, \`BrowserNavigate\`, \`BrowserSnapshot\`, \`BrowserAct\`, \`BrowserInspect\`, \`BrowserTakeover\`).`,
-    'These tools drive cc-haha\'s built-in Workspace Browser (`target: "workspace"`) and the user\'s connected System/Managed Chrome/Edge/Brave browser configured in cc-haha Settings (`target: "chrome"`, or `target: "auto"` to follow Settings).',
-    'Browser Use is already enabled in cc-haha Settings for this session. Prefer these MCP tools over `/browser`, shell browser scripts, or Computer Use for web tasks. When a user message includes `<browser-use-request target="...">`, honor that target preference.',
+    'These tools drive cloudspire\'s built-in Workspace Browser (`target: "workspace"`) and the user\'s connected System/Managed Chrome/Edge/Brave browser configured in cloudspire Settings (`target: "chrome"`, or `target: "auto"` to follow Settings).',
+    'Browser Use is already enabled in cloudspire Settings for this session. Prefer these MCP tools over `/browser`, shell browser scripts, or Computer Use for web tasks. When a user message includes `<browser-use-request target="...">`, honor that target preference.',
     'If `BrowserTakeover` is called — or if `BrowserAct` stops with a pending takeover (`stoppedReason: "takeover"` or `"sensitive_gate"`) — immediately stop calling browser tools, briefly tell the user what to complete in the browser, and end your turn so they can click Resume.',
   ].join('\n')
   return `${header}\n\n${basePrompt}`
@@ -230,7 +230,7 @@ function formatBrowserUseMcpResult(
 }
 
 /**
- * Create a per-session loopback Streamable HTTP MCP bridge exposing cc-haha's
+ * Create a per-session loopback Streamable HTTP MCP bridge exposing cloudspire's
  * real Browser Use service (`BrowserUseService`, supporting Workspace Browser
  * and System/Managed Chrome) to `agy acp`. Returns `null` when Browser Use is
  * disabled in Settings.

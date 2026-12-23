@@ -640,7 +640,7 @@ describe('MessageList nested tool calls', () => {
   })
 
   it('keeps the ImageGen result as the only image owner when final Markdown repeats its managed path', () => {
-    const generatedPath = '/Users/me/.claude/cc-haha/generated-images/session/result.png'
+    const generatedPath = '/Users/me/.claude/cloudspire/generated-images/session/result.png'
     render(<MessageList sessionId={ACTIVE_TAB} />)
     const store = useChatStore.getState()
 
@@ -2988,7 +2988,7 @@ describe('MessageList nested tool calls', () => {
   it('summarizes repeated Edit events for one path as one changed file', () => {
     render(<MessageList sessionId={ACTIVE_TAB} />)
     const store = useChatStore.getState()
-    const filePath = '/tmp/cc-haha-manual-qa/live-run.json'
+    const filePath = '/tmp/cloudspire-manual-qa/live-run.json'
 
     act(() => {
       for (let index = 0; index < 4; index += 1) {
@@ -3032,8 +3032,8 @@ describe('MessageList nested tool calls', () => {
 
     act(() => {
       for (const [index, filePath] of [
-        '/tmp/cc-haha-manual-qa/live-run.json',
-        '/tmp/cc-haha-manual-qa/summary.json',
+        '/tmp/cloudspire-manual-qa/live-run.json',
+        '/tmp/cloudspire-manual-qa/summary.json',
       ].entries()) {
         const toolUseId = `edit-distinct-${index}`
         store.handleServerMessage(ACTIVE_TAB, {
@@ -11859,7 +11859,7 @@ describe('MessageList edit and resend', () => {
               toolUseId: 'tu-agent-1',
               taskType: 'local_agent',
               status: 'running',
-              description: 'CC-Haha Codebase Researcher',
+              description: 'cloudspire Codebase Researcher',
               startedAt: 1_100,
               updatedAt: 1_200,
             },
@@ -11902,7 +11902,7 @@ describe('MessageList edit and resend', () => {
                 toolUseId: 'tu-agent-1',
                 taskType: 'local_agent',
                 status: 'running',
-                description: 'CC-Haha Codebase Researcher',
+                description: 'cloudspire Codebase Researcher',
                 startedAt: 1_100,
                 updatedAt: 1_200,
               },

@@ -6,7 +6,7 @@ import {
 } from '../../services/openaiAuth/modelCatalog.js'
 import { OPENAI_CODEX_MODEL_CATALOG, type OpenAIModelCatalogEntry } from '../../services/openaiAuth/models.js'
 import { oauthTokenIdentity } from '../../services/oauth/refresh-coordinator.js'
-import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
+import { cloudspireOpenAIOAuthService } from './cloudspireOpenAIOAuthService.js'
 import { getNetworkProxyUrl, loadNetworkSettings } from './networkSettings.js'
 
 type DesktopOpenAICatalogOptions = {
@@ -18,19 +18,19 @@ type DesktopOpenAICatalogOptions = {
 
 async function withDesktopOpenAIAccount<T>(
   options: DesktopOpenAICatalogOptions | undefined,
-  run: (tokens: Awaited<ReturnType<typeof hahaOpenAIOAuthService.ensureFreshTokens>> | null) => Promise<T>,
+  run: (tokens: Awaited<ReturnType<typeof cloudspireOpenAIOAuthService.ensureFreshTokens>> | null) => Promise<T>,
   fallback: T,
 ): Promise<T> {
   // A blocking lookup must follow a login change before returning account-specific
   // models or reporting an upstream error from the previous login.
   const verifyAccount = options?.forceRefresh || options?.waitForInitial
   for (let attempt = 0; attempt < 2; attempt++) {
-    const tokenFile = hahaOpenAIOAuthService.getOAuthFilePath()
-    const tokens = await hahaOpenAIOAuthService.ensureFreshTokens().catch(() => null)
+    const tokenFile = cloudspireOpenAIOAuthService.getOAuthFilePath()
+    const tokens = await cloudspireOpenAIOAuthService.ensureFreshTokens().catch(() => null)
     const result = await run(tokens).then(value => ({ value }), (error: unknown) => ({ error }))
     if (verifyAccount && tokens) {
-      const current = await hahaOpenAIOAuthService.loadTokens().catch(() => null)
-      if (tokenFile !== hahaOpenAIOAuthService.getOAuthFilePath() ||
+      const current = await cloudspireOpenAIOAuthService.loadTokens().catch(() => null)
+      if (tokenFile !== cloudspireOpenAIOAuthService.getOAuthFilePath() ||
         oauthTokenIdentity(tokens) !== oauthTokenIdentity(current)) continue
     }
     if ('value' in result) return result.value
@@ -70,6 +70,6 @@ export async function getDesktopOpenAICodexModelCatalog(
 }
 
 export async function readCachedDesktopOpenAICodexModelCatalog() {
-  const tokens = await hahaOpenAIOAuthService.loadTokens().catch(() => null)
+  const tokens = await cloudspireOpenAIOAuthService.loadTokens().catch(() => null)
   return readCachedOpenAICodexModelCatalog(tokens)
 }

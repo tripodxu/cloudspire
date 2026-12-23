@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { createCipheriv, randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,7 +34,7 @@ describe('pluginSecretStore (per-plugin AES-256-GCM vault)', () => {
   })
 
   test('encrypts per-plugin secrets at rest with 0700 dir and 0600 file permissions', () => {
-    const pluginId = 'intranet-jira@haha-custom'
+    const pluginId = 'intranet-jira@cloudspire-custom'
     expect(readPluginSecrets(pluginId)).toBeNull()
     expect(hasPluginSecretFile(pluginId)).toBe(false)
 
@@ -61,9 +62,30 @@ describe('pluginSecretStore (per-plugin AES-256-GCM vault)', () => {
     })
   })
 
+  test('authenticates existing v1 envelopes under their original identity, never a different plugin', () => {
+    const pluginId = 'legacy@team'
+    writePluginSecrets(pluginId, {})
+    const key = Buffer.from(readFileSync(join(getPluginSecretsDir(), '.vault.key'), 'utf8'), 'hex')
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    cipher.setAAD(Buffer.from(`cc-haha:plugin-secret:v1:${pluginId}`))
+    const payload = JSON.stringify({ pluginId, secrets: { token: 'fixture' } })
+    const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()])
+    const fixture = JSON.stringify({
+      schemaVersion: 1, alg: 'aes-256-gcm', iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64'),
+    })
+    writeFileSync(getPluginSecretFilePath(pluginId), fixture)
+    expect(readPluginSecrets(pluginId)).toEqual({ token: 'fixture' })
+    writeFileSync(getPluginSecretFilePath('other@team'), fixture)
+    expect(() => readPluginSecrets('other@team')).toThrow('authenticate')
+    writePluginSecrets(pluginId, { token: 'new' })
+    expect(readPluginSecrets(pluginId)).toEqual({ token: 'new' })
+  })
+
   test('handles large multi-plugin secret payloads well beyond the 2KB keychain ceiling', () => {
     for (let i = 0; i < 15; i++) {
-      const pluginId = `connector-${i}@haha-custom`
+      const pluginId = `connector-${i}@cloudspire-custom`
       writePluginSecrets(pluginId, {
         tokenA: `tok-${i}-${'x'.repeat(512)}`,
         tokenB: `sec-${i}-${'y'.repeat(512)}`,
@@ -71,7 +93,7 @@ describe('pluginSecretStore (per-plugin AES-256-GCM vault)', () => {
     }
 
     for (let i = 0; i < 15; i++) {
-      const pluginId = `connector-${i}@haha-custom`
+      const pluginId = `connector-${i}@cloudspire-custom`
       const loaded = readPluginSecrets(pluginId)
       expect(loaded?.tokenA).toBe(`tok-${i}-${'x'.repeat(512)}`)
       expect(loaded?.tokenB).toBe(`sec-${i}-${'y'.repeat(512)}`)
@@ -79,8 +101,8 @@ describe('pluginSecretStore (per-plugin AES-256-GCM vault)', () => {
   })
 
   test('fails closed on ciphertext tampering or cross-plugin file swap (AAD binding)', () => {
-    const pluginA = 'plugin-a@haha-custom'
-    const pluginB = 'plugin-b@haha-custom'
+    const pluginA = 'plugin-a@cloudspire-custom'
+    const pluginB = 'plugin-b@cloudspire-custom'
     writePluginSecrets(pluginA, { apiKey: 'secret-a' })
 
     // Copy pluginA's encrypted file into pluginB's path: AAD mismatch must fail.
@@ -98,13 +120,13 @@ describe('pluginSecretStore (per-plugin AES-256-GCM vault)', () => {
   })
 
   test('deletes only the targeted plugin secret file', () => {
-    writePluginSecrets('alpha@haha-custom', { key: 'a' })
-    writePluginSecrets('beta@haha-custom', { key: 'b' })
-    deletePluginSecrets('alpha@haha-custom')
+    writePluginSecrets('alpha@cloudspire-custom', { key: 'a' })
+    writePluginSecrets('beta@cloudspire-custom', { key: 'b' })
+    deletePluginSecrets('alpha@cloudspire-custom')
 
-    expect(readPluginSecrets('alpha@haha-custom')).toBeNull()
-    expect(readPluginSecrets('beta@haha-custom')).toEqual({ key: 'b' })
+    expect(readPluginSecrets('alpha@cloudspire-custom')).toBeNull()
+    expect(readPluginSecrets('beta@cloudspire-custom')).toEqual({ key: 'b' })
     // Deleting non-existent plugin is a safe no-op
-    expect(() => deletePluginSecrets('missing@haha-custom')).not.toThrow()
+    expect(() => deletePluginSecrets('missing@cloudspire-custom')).not.toThrow()
   })
 })

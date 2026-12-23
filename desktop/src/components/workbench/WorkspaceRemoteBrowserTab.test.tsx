@@ -40,7 +40,7 @@ describe('WorkspaceRemoteBrowserTab', () => {
   const originalWebSocket = globalThis.WebSocket
 
   beforeEach(() => {
-    window.localStorage.setItem('cc-haha-locale', 'en')
+    window.localStorage.setItem('cloudspire-locale', 'en')
     MockWebSocket.instances = []
     vi.stubGlobal('WebSocket', MockWebSocket)
     vi.spyOn(browserUseApi, 'resolveLiveViewWsUrl').mockResolvedValue(

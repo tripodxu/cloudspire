@@ -31,7 +31,7 @@ import { isValidHttpProxyUrl } from '../settings/shared'
  * `./shared`, since the General panel needs it too.
  */
 
-const GITHUB_REPO = 'https://github.com/NanmiCoder/cc-haha'
+const GITHUB_REPO = 'https://github.com/tripodxu/cloudspire'
 const GITHUB_ISSUES = `${GITHUB_REPO}/issues`
 const GITHUB_RELEASES = `${GITHUB_REPO}/releases`
 const AUTHOR_GITHUB = 'https://github.com/NanmiCoder'
@@ -190,7 +190,7 @@ export function AboutSettings() {
         <SettingsBlock className="flex items-center gap-4 py-4">
           <BrandSeal size="lg" />
           <div className="min-w-0 flex-1">
-            <div className="text-[15px] font-semibold text-[var(--color-text-primary)]">cc-haha</div>
+            <div className="text-[15px] font-semibold text-[var(--color-text-primary)]">cloudspire</div>
             {version && (
               <div className="mt-0.5 flex items-center gap-2 text-xs tabular-nums text-[var(--color-text-tertiary)]">
                 <span>{t('settings.about.version')} {version}</span>
@@ -208,7 +208,7 @@ export function AboutSettings() {
         </SettingsBlock>
         <LinkRow
           icon={<img src={publicAssetPath('icons/github.svg')} alt="GitHub" className="h-4 w-4 opacity-70" />}
-          title="NanmiCoder/cc-haha"
+          title="tripodxu/cloudspire"
           description={t('settings.about.starHint')}
           onClick={() => openUrl(GITHUB_REPO)}
           external

@@ -299,8 +299,8 @@ describe('Antigravity prompt optimize & next-prompt suggestions E2E', () => {
     const { binDir, wireFile } = await setupFakeAgy(home)
     const env = createSandboxedTestEnvironment(home, {
       PATH: `${binDir}:${originalEnv.PATH ?? ''}`,
-      CC_HAHA_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+      CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
       DISABLE_TELEMETRY: '1',
       DISABLE_ERROR_REPORTING: '1',
       DISABLE_AUTOUPDATER: '1',
@@ -452,8 +452,8 @@ describe('Antigravity prompt optimize & next-prompt suggestions E2E', () => {
     const { binDir, wireFile } = await setupFakeAgy(home)
     const env = createSandboxedTestEnvironment(home, {
       PATH: `${binDir}:${originalEnv.PATH ?? ''}`,
-      CC_HAHA_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+      CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
       DISABLE_TELEMETRY: '1',
       DISABLE_ERROR_REPORTING: '1',
       DISABLE_AUTOUPDATER: '1',

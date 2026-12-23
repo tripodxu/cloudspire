@@ -21,7 +21,7 @@ beforeEach(async () => {
   originalFetch = globalThis.fetch
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'provider-text-completion-'))
   process.env.CLAUDE_CONFIG_DIR = tmpDir
-  await fs.mkdir(path.join(tmpDir, 'cc-haha', 'traces'), { recursive: true })
+  await fs.mkdir(path.join(tmpDir, 'cloudspire', 'traces'), { recursive: true })
 })
 
 afterEach(async () => {
@@ -342,9 +342,9 @@ describe('providerTextCompletion', () => {
   })
 
   test('routes Grok Official OAuth requests through the Grok Responses endpoint', async () => {
-    const { hahaGrokOAuthService } = await import('./hahaGrokOAuthService.js')
+    const { cloudspireGrokOAuthService } = await import('./cloudspireGrokOAuthService.js')
     const { GROK_OFFICIAL_PROVIDER } = await import('./grokOfficialProvider.js')
-    await hahaGrokOAuthService.saveTokens({
+    await cloudspireGrokOAuthService.saveTokens({
       accessToken: 'grok-fixture-token',
       refreshToken: 'grok-fixture-refresh',
       expiresAt: Date.now() + 60 * 60 * 1000,

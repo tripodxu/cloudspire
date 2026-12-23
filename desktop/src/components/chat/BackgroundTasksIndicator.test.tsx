@@ -57,7 +57,7 @@ describe('BackgroundTasksIndicator', () => {
             taskId: 'agent-1',
             taskType: 'local_agent',
             toolUseId: 'tool-agent-1',
-            description: 'CC-Haha Codebase Researcher',
+            description: 'cloudspire Codebase Researcher',
           }),
           remoteAgent: makeTask({
             taskId: 'agent-2',
@@ -262,7 +262,7 @@ describe('RunningSubagentsIndicator', () => {
             taskId: 'agent-1',
             taskType: 'local_agent',
             toolUseId: 'tool-agent-1',
-            description: 'CC-Haha Codebase Researcher',
+            description: 'cloudspire Codebase Researcher',
             startedAt: 1000,
           }),
           agent2: makeTask({
@@ -284,7 +284,7 @@ describe('RunningSubagentsIndicator', () => {
     fireEvent.mouseEnter(trigger)
     const popover = screen.getByTestId('running-subagents-popover')
     expect(popover).toHaveTextContent('SubAgents')
-    expect(popover).toHaveTextContent('CC-Haha Codebase Researcher')
+    expect(popover).toHaveTextContent('cloudspire Codebase Researcher')
     expect(popover).toHaveTextContent('Security Auditor')
     expect(screen.queryByTestId('running-subagents-popover-item-ci-1')).not.toBeInTheDocument()
 
@@ -294,7 +294,7 @@ describe('RunningSubagentsIndicator', () => {
       sessionId: SESSION_ID,
       taskId: 'agent-1',
       toolUseId: 'tool-agent-1',
-      title: 'CC-Haha Codebase Researcher',
+      title: 'cloudspire Codebase Researcher',
     })
   })
 
@@ -311,7 +311,7 @@ describe('RunningSubagentsIndicator', () => {
               taskId: 'agent-1',
               taskType: 'local_agent',
               toolUseId: 'tool-agent-1',
-              description: 'CC-Haha Codebase Researcher',
+              description: 'cloudspire Codebase Researcher',
             }),
           }}
           messages={[]}
@@ -326,7 +326,7 @@ describe('RunningSubagentsIndicator', () => {
       expect(openSubagentTab).toHaveBeenCalledWith(
         SESSION_ID,
         'tool-agent-1',
-        'CC-Haha Codebase Researcher',
+        'cloudspire Codebase Researcher',
         'agent-1',
       )
       expect(useActivityPanelStore.getState().isOpen('subagent-tab-1')).toBe(true)

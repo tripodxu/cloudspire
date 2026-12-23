@@ -28,13 +28,51 @@ describe('desktop persistence migrations', () => {
     window.localStorage.clear()
   })
 
+  test('imports only legacy UI state before normalization and respects later resets', () => {
+    const legacy = {
+      'cc-haha.persistence.schemaVersion': '13',
+      'cc-haha-theme': 'ink-blue',
+      'cc-haha-locale': 'zh',
+      'cc-haha-composer-engine': 'cc-haha',
+      'cc-haha-ui-zoom': '1.25',
+      'cc-haha-sidebar-width': '320',
+      'cc-haha.workspace': '{"version":2,"sessions":{},"sideWidth":780,"bottomHeight":280}',
+      'cc-haha-h5-token': 'old-token',
+      'cc-haha-h5-server-url': 'https://old.example.org',
+      'cc-haha-unknown': 'leave alone',
+    }
+    for (const [key, value] of Object.entries(legacy)) localStorage.setItem(key, value)
+    localStorage.setItem('cloudspire-locale', 'en')
+
+    runDesktopPersistenceMigrations()
+
+    expect(localStorage.getItem('cloudspire-theme')).toBe('dark')
+    expect(localStorage.getItem('cloudspire-locale')).toBe('en')
+    expect(localStorage.getItem(ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY)).toBe('cloudspire')
+    expect(localStorage.getItem('cloudspire-app-zoom')).toBe('1.25')
+    expect(localStorage.getItem('cloudspire-sidebar-width')).toBe('320')
+    expect(localStorage.getItem('cloudspire.workspace')).toBe(legacy['cc-haha.workspace'])
+    expect(localStorage.getItem('cloudspire-h5-token')).toBeNull()
+    expect(localStorage.getItem('cloudspire-h5-server-url')).toBeNull()
+    expect(localStorage.getItem('cloudspire-unknown')).toBeNull()
+    for (const [key, value] of Object.entries(legacy)) expect(localStorage.getItem(key)).toBe(value)
+
+    // Doctor clears the schema version along with the theme.
+    localStorage.removeItem(DESKTOP_PERSISTENCE_VERSION_KEY)
+    localStorage.removeItem('cloudspire-theme')
+    localStorage.removeItem('cloudspire-app-zoom')
+    runDesktopPersistenceMigrations()
+    expect(localStorage.getItem('cloudspire-theme')).toBeNull()
+    expect(localStorage.getItem('cloudspire-app-zoom')).toBeNull()
+  })
+
   test('upgrades a frozen schema-6 install with prevent sleep off and migrates legacy themes', () => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '6')
-    localStorage.setItem('cc-haha-theme', 'ink-blue')
+    localStorage.setItem('cloudspire-theme', 'ink-blue')
     localStorage.setItem('unrelated-user-key', 'keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).toContain(PREVENT_SLEEP_STORAGE_KEY)
     expect(localStorage.getItem(PREVENT_SLEEP_STORAGE_KEY)).toBe('0')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('dark')
+    expect(localStorage.getItem('cloudspire-theme')).toBe('dark')
     expect(localStorage.getItem('unrelated-user-key')).toBe('keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain(PREVENT_SLEEP_STORAGE_KEY)
     localStorage.setItem(PREVENT_SLEEP_STORAGE_KEY, '1')
@@ -47,13 +85,13 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-4 install with reading defaults without changing zoom and migrates legacy theme', () => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '4')
-    localStorage.setItem('cc-haha-app-zoom', '1.25')
-    localStorage.setItem('cc-haha-theme', 'ink-blue')
+    localStorage.setItem('cloudspire-app-zoom', '1.25')
+    localStorage.setItem('cloudspire-theme', 'ink-blue')
     localStorage.setItem('unrelated-user-key', 'keep')
     runDesktopPersistenceMigrations()
     expect(JSON.parse(localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!)).toEqual({ version: 1, ...DEFAULT_CHAT_APPEARANCE })
-    expect(localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('dark')
+    expect(localStorage.getItem('cloudspire-app-zoom')).toBe('1.25')
+    expect(localStorage.getItem('cloudspire-theme')).toBe('dark')
     expect(localStorage.getItem('unrelated-user-key')).toBe('keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain(CHAT_APPEARANCE_STORAGE_KEY)
   })
@@ -69,7 +107,7 @@ describe('desktop persistence migrations', () => {
   })
 
   test('migrates legacy open-tab arrays into the current tab persistence shape', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify([
+    window.localStorage.setItem('cloudspire-open-tabs', JSON.stringify([
       { sessionId: 'session-1', title: 'Old tab' },
       { sessionId: '__terminal__legacy', title: 'Terminal 1', type: 'terminal' },
       { sessionId: 123, title: 'bad' },
@@ -77,8 +115,8 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-open-tabs')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(report.migratedKeys).toContain('cloudspire-open-tabs')
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs') || '{}')).toEqual({
       openTabs: [{ sessionId: 'session-1', title: 'Old tab', type: 'session' }],
       activeTabId: 'session-1',
     })
@@ -86,7 +124,7 @@ describe('desktop persistence migrations', () => {
   })
 
   test.each([undefined, 'session', 'connectors'])('preserves connector identities from legacy startup fixtures with type %s', (type) => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: 'session-1', title: 'Task' },
         { sessionId: '__connectors__', title: 'Connectors', ...(type ? { type } : {}) },
@@ -101,13 +139,13 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: '__market__',
     }
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs')!)).toEqual(expected)
     runDesktopPersistenceMigrations()
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs')!)).toEqual(expected)
   })
 
   test('preserves persisted market tabs during startup migration', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__market__', title: 'Market', type: 'market' },
       ],
@@ -116,8 +154,8 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-open-tabs')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(report.migratedKeys).toContain('cloudspire-open-tabs')
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs') || '{}')).toEqual({
       openTabs: [
         { sessionId: '__market__', title: 'Market', type: 'market' },
       ],
@@ -131,7 +169,7 @@ describe('desktop persistence migrations', () => {
     // a trace tab focused. The Trace page is gone; traces live in the chat's
     // 轨迹 view, so a trace tab must reopen as its session's chat tab.
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '5')
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: 'session-a', title: 'Chat A', type: 'session' },
         { sessionId: '__traces__', title: 'Traces', type: 'traces' },
@@ -141,7 +179,7 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: '__trace__session-b',
     }))
-    localStorage.setItem('cc-haha-active-settings-tab', 'trace')
+    localStorage.setItem('cloudspire-active-settings-tab', 'trace')
 
     const report = runDesktopPersistenceMigrations()
 
@@ -153,22 +191,22 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: 'session-b',
     }
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
-    expect(localStorage.getItem('cc-haha-active-settings-tab')).toBe('general')
-    expect(report.migratedKeys).toContain('cc-haha-active-settings-tab')
+    expect(JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)).toEqual(expected)
+    expect(localStorage.getItem('cloudspire-active-settings-tab')).toBe('general')
+    expect(report.migratedKeys).toContain('cloudspire-active-settings-tab')
     expect(localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
 
     // Idempotent: a second launch leaves both keys alone.
     const second = runDesktopPersistenceMigrations()
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
-    expect(second.migratedKeys).not.toContain('cc-haha-active-settings-tab')
+    expect(JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)).toEqual(expected)
+    expect(second.migratedKeys).not.toContain('cloudspire-active-settings-tab')
   })
 
   test.each([
     ['the Trace list', '__traces__'],
     ['an unresolvable trace tab', '__trace__'],
   ])('falls back to the first surviving tab when %s was focused', (_label, activeTabId) => {
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__traces__', title: 'Traces', type: 'traces' },
         { sessionId: '__trace__', title: 'Broken', type: 'trace' },
@@ -179,25 +217,25 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual({
+    expect(JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)).toEqual({
       openTabs: [{ sessionId: 'session-a', title: 'Chat A', type: 'session' }],
       activeTabId: 'session-a',
     })
   })
 
   test('drops the open-tabs key when only retired Trace tabs were open', () => {
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [{ sessionId: '__traces__', title: 'Traces', type: 'traces' }],
       activeTabId: '__traces__',
     }))
 
     runDesktopPersistenceMigrations()
 
-    expect(localStorage.getItem('cc-haha-open-tabs')).toBeNull()
+    expect(localStorage.getItem('cloudspire-open-tabs')).toBeNull()
   })
 
   test('canonicalizes mismatched persisted special tab ids and types during startup migration', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__settings__', title: 'Settings', type: 'market' },
         { sessionId: '__market__', title: 'Skills', type: 'settings' },
@@ -207,7 +245,7 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs') || '{}')).toEqual({
       openTabs: [
         { sessionId: '__settings__', title: 'Settings', type: 'settings' },
         { sessionId: '__market__', title: 'Skills', type: 'market' },
@@ -218,7 +256,7 @@ describe('desktop persistence migrations', () => {
 
   test('filters stale session runtime selections without clearing unrelated keys', () => {
     window.localStorage.setItem('unrelated-user-key', 'keep')
-    window.localStorage.setItem('cc-haha-session-runtime', JSON.stringify({
+    window.localStorage.setItem('cloudspire-session-runtime', JSON.stringify({
       good: { providerId: null, modelId: 'claude-sonnet' },
       alsoGood: { providerId: 'openai-official', modelId: 'gpt-5.6-sol', effortLevel: 'xhigh' },
       bad: { providerId: 'provider-2' },
@@ -226,7 +264,7 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-session-runtime') || '{}')).toEqual({
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-session-runtime') || '{}')).toEqual({
       alsoGood: { providerId: 'openai-official', modelId: 'gpt-5.6-sol', effortLevel: 'xhigh' },
       good: { providerId: null, modelId: 'claude-sonnet' },
     })
@@ -234,84 +272,84 @@ describe('desktop persistence migrations', () => {
   })
 
   test('removes malformed known keys without throwing during startup', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', '{"openTabs":')
-    window.localStorage.setItem('cc-haha-theme', 'sepia')
+    window.localStorage.setItem('cloudspire-open-tabs', '{"openTabs":')
+    window.localStorage.setItem('cloudspire-theme', 'sepia')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-open-tabs')
-    expect(report.migratedKeys).toContain('cc-haha-theme')
-    expect(window.localStorage.getItem('cc-haha-open-tabs')).toBeNull()
-    expect(window.localStorage.getItem('cc-haha-theme')).toBeNull()
+    expect(report.migratedKeys).toContain('cloudspire-open-tabs')
+    expect(report.migratedKeys).toContain('cloudspire-theme')
+    expect(window.localStorage.getItem('cloudspire-open-tabs')).toBeNull()
+    expect(window.localStorage.getItem('cloudspire-theme')).toBeNull()
   })
 
   test('preserves the pure white theme as a valid persisted theme', () => {
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha-theme')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('white')
+    expect(report.migratedKeys).not.toContain('cloudspire-theme')
+    expect(window.localStorage.getItem('cloudspire-theme')).toBe('white')
   })
 
   test('forward-migrates all legacy light themes to white instead of resetting them', () => {
     for (const legacyLight of ['light', 'paper', 'warm-classic', 'celadon']) {
-      window.localStorage.setItem('cc-haha-theme', legacyLight)
+      window.localStorage.setItem('cloudspire-theme', legacyLight)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys, legacyLight).toContain('cc-haha-theme')
-      expect(window.localStorage.getItem('cc-haha-theme'), legacyLight).toBe('white')
+      expect(report.migratedKeys, legacyLight).toContain('cloudspire-theme')
+      expect(window.localStorage.getItem('cloudspire-theme'), legacyLight).toBe('white')
     }
   })
 
   test('forward-migrates all legacy dark themes to dark instead of resetting them', () => {
     for (const legacyDark of ['ink-blue', 'neutral-dark']) {
-      window.localStorage.setItem('cc-haha-theme', legacyDark)
+      window.localStorage.setItem('cloudspire-theme', legacyDark)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys, legacyDark).toContain('cc-haha-theme')
-      expect(window.localStorage.getItem('cc-haha-theme'), legacyDark).toBe('dark')
+      expect(report.migratedKeys, legacyDark).toContain('cloudspire-theme')
+      expect(window.localStorage.getItem('cloudspire-theme'), legacyDark).toBe('dark')
     }
   })
 
   test('applies legacy theme migrations to the light and dark halves of follow-the-system', () => {
-    window.localStorage.setItem('cc-haha-light-theme', 'light')
-    window.localStorage.setItem('cc-haha-dark-theme', 'ink-blue')
+    window.localStorage.setItem('cloudspire-light-theme', 'light')
+    window.localStorage.setItem('cloudspire-dark-theme', 'ink-blue')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-light-theme')
-    expect(report.migratedKeys).toContain('cc-haha-dark-theme')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('white')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('dark')
+    expect(report.migratedKeys).toContain('cloudspire-light-theme')
+    expect(report.migratedKeys).toContain('cloudspire-dark-theme')
+    expect(window.localStorage.getItem('cloudspire-light-theme')).toBe('white')
+    expect(window.localStorage.getItem('cloudspire-dark-theme')).toBe('dark')
   })
 
   test('preserves both canonical Direction C palettes', () => {
     for (const theme of ['white', 'dark']) {
-      window.localStorage.setItem('cc-haha-theme', theme)
+      window.localStorage.setItem('cloudspire-theme', theme)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys, `${theme} should survive startup migration`).not.toContain('cc-haha-theme')
-      expect(window.localStorage.getItem('cc-haha-theme')).toBe(theme)
+      expect(report.migratedKeys, `${theme} should survive startup migration`).not.toContain('cloudspire-theme')
+      expect(window.localStorage.getItem('cloudspire-theme')).toBe(theme)
     }
   })
 
   test.each([undefined, '4', '6', String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION)])('migrates neutral dark to dark with schema %s and keeps migration idempotent', (schema) => {
     if (schema !== undefined) localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, schema)
-    localStorage.setItem('cc-haha-theme', 'neutral-dark')
-    localStorage.setItem('cc-haha-follow-system-theme', '1')
-    localStorage.setItem('cc-haha-light-theme', 'light')
-    localStorage.setItem('cc-haha-dark-theme', 'neutral-dark')
+    localStorage.setItem('cloudspire-theme', 'neutral-dark')
+    localStorage.setItem('cloudspire-follow-system-theme', '1')
+    localStorage.setItem('cloudspire-light-theme', 'light')
+    localStorage.setItem('cloudspire-dark-theme', 'neutral-dark')
     localStorage.setItem('unrelated-user-key', 'keep')
     runDesktopPersistenceMigrations()
 
-    expect(localStorage.getItem('cc-haha-theme')).toBe('dark')
-    expect(localStorage.getItem('cc-haha-follow-system-theme')).toBe('1')
-    expect(localStorage.getItem('cc-haha-light-theme')).toBe('white')
-    expect(localStorage.getItem('cc-haha-dark-theme')).toBe('dark')
+    expect(localStorage.getItem('cloudspire-theme')).toBe('dark')
+    expect(localStorage.getItem('cloudspire-follow-system-theme')).toBe('1')
+    expect(localStorage.getItem('cloudspire-light-theme')).toBe('white')
+    expect(localStorage.getItem('cloudspire-dark-theme')).toBe('dark')
     expect(localStorage.getItem('unrelated-user-key')).toBe('keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).toEqual([])
   })
@@ -319,74 +357,74 @@ describe('desktop persistence migrations', () => {
   test('drops a malformed follow-the-system flag rather than reading it as opted in', () => {
     // Anything but 0/1 has to go: an unset flag is how a fresh install is
     // recognised, and a junk value would make that inference unpredictable.
-    window.localStorage.setItem('cc-haha-follow-system-theme', 'yes')
+    window.localStorage.setItem('cloudspire-follow-system-theme', 'yes')
     // A dark palette is not a valid light half, and vice versa.
-    window.localStorage.setItem('cc-haha-light-theme', 'ink-blue')
-    window.localStorage.setItem('cc-haha-dark-theme', 'celadon')
+    window.localStorage.setItem('cloudspire-light-theme', 'ink-blue')
+    window.localStorage.setItem('cloudspire-dark-theme', 'celadon')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-follow-system-theme')
-    expect(report.migratedKeys).toContain('cc-haha-light-theme')
-    expect(report.migratedKeys).toContain('cc-haha-dark-theme')
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBeNull()
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBeNull()
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBeNull()
+    expect(report.migratedKeys).toContain('cloudspire-follow-system-theme')
+    expect(report.migratedKeys).toContain('cloudspire-light-theme')
+    expect(report.migratedKeys).toContain('cloudspire-dark-theme')
+    expect(window.localStorage.getItem('cloudspire-follow-system-theme')).toBeNull()
+    expect(window.localStorage.getItem('cloudspire-light-theme')).toBeNull()
+    expect(window.localStorage.getItem('cloudspire-dark-theme')).toBeNull()
   })
 
   test('preserves a valid follow-the-system flag and both ground preferences', () => {
-    window.localStorage.setItem('cc-haha-follow-system-theme', '1')
-    window.localStorage.setItem('cc-haha-light-theme', 'white')
-    window.localStorage.setItem('cc-haha-dark-theme', 'dark')
+    window.localStorage.setItem('cloudspire-follow-system-theme', '1')
+    window.localStorage.setItem('cloudspire-light-theme', 'white')
+    window.localStorage.setItem('cloudspire-dark-theme', 'dark')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha-follow-system-theme')
-    expect(report.migratedKeys).not.toContain('cc-haha-light-theme')
-    expect(report.migratedKeys).not.toContain('cc-haha-dark-theme')
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBe('1')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('white')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('dark')
+    expect(report.migratedKeys).not.toContain('cloudspire-follow-system-theme')
+    expect(report.migratedKeys).not.toContain('cloudspire-light-theme')
+    expect(report.migratedKeys).not.toContain('cloudspire-dark-theme')
+    expect(window.localStorage.getItem('cloudspire-follow-system-theme')).toBe('1')
+    expect(window.localStorage.getItem('cloudspire-light-theme')).toBe('white')
+    expect(window.localStorage.getItem('cloudspire-dark-theme')).toBe('dark')
   })
 
   test('preserves every supported locale during startup migration', () => {
     for (const locale of ['en', 'zh', 'zh-TW', 'jp', 'kr']) {
-      window.localStorage.setItem('cc-haha-locale', locale)
+      window.localStorage.setItem('cloudspire-locale', locale)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys).not.toContain('cc-haha-locale')
-      expect(window.localStorage.getItem('cc-haha-locale')).toBe(locale)
+      expect(report.migratedKeys).not.toContain('cloudspire-locale')
+      expect(window.localStorage.getItem('cloudspire-locale')).toBe(locale)
     }
   })
 
   test('preserves valid app zoom and removes invalid app zoom values', () => {
-    window.localStorage.setItem('cc-haha-app-zoom', '1.2')
+    window.localStorage.setItem('cloudspire-app-zoom', '1.2')
 
     const validReport = runDesktopPersistenceMigrations()
 
-    expect(validReport.migratedKeys).not.toContain('cc-haha-app-zoom')
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('1.2')
+    expect(validReport.migratedKeys).not.toContain('cloudspire-app-zoom')
+    expect(window.localStorage.getItem('cloudspire-app-zoom')).toBe('1.2')
 
-    window.localStorage.setItem('cc-haha-app-zoom', '4')
+    window.localStorage.setItem('cloudspire-app-zoom', '4')
 
     const invalidReport = runDesktopPersistenceMigrations()
 
-    expect(invalidReport.migratedKeys).toContain('cc-haha-app-zoom')
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBeNull()
+    expect(invalidReport.migratedKeys).toContain('cloudspire-app-zoom')
+    expect(window.localStorage.getItem('cloudspire-app-zoom')).toBeNull()
   })
 
   test('migrates the legacy UI zoom key into app zoom storage', () => {
-    window.localStorage.setItem('cc-haha-ui-zoom', '1.25')
+    window.localStorage.setItem('cloudspire-ui-zoom', '1.25')
 
     const report = runDesktopPersistenceMigrations()
 
     expect(report.migratedKeys).toEqual(expect.arrayContaining([
-      'cc-haha-app-zoom',
-      'cc-haha-ui-zoom',
+      'cloudspire-app-zoom',
+      'cloudspire-ui-zoom',
     ]))
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
-    expect(window.localStorage.getItem('cc-haha-ui-zoom')).toBeNull()
+    expect(window.localStorage.getItem('cloudspire-app-zoom')).toBe('1.25')
+    expect(window.localStorage.getItem('cloudspire-ui-zoom')).toBeNull()
   })
 
   test('does not throw if schema version persistence is blocked', () => {
@@ -421,28 +459,28 @@ describe('desktop persistence migrations', () => {
     const report = runDesktopPersistenceMigrations(storage)
 
     expect(report.migratedKeys).toEqual(expect.arrayContaining([
-      'cc-haha-open-tabs',
-      'cc-haha-session-runtime',
-      'cc-haha-theme',
-      'cc-haha-locale',
-      'cc-haha-app-zoom',
+      'cloudspire-open-tabs',
+      'cloudspire-session-runtime',
+      'cloudspire-theme',
+      'cloudspire-locale',
+      'cloudspire-app-zoom',
       DESKTOP_PERSISTENCE_VERSION_KEY,
     ]))
   })
   test('keeps a schema-1 install usable: no workspace key means nothing to migrate', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
       openTabs: [{ sessionId: 'session-1', title: 'Chat', type: 'session' }],
       activeTabId: 'session-1',
     }))
-    window.localStorage.setItem('cc-haha-theme', 'ink-blue')
+    window.localStorage.setItem('cloudspire-theme', 'ink-blue')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha.workspace')
-    expect(window.localStorage.getItem('cc-haha.workspace')).toBeNull()
+    expect(report.migratedKeys).not.toContain('cloudspire.workspace')
+    expect(window.localStorage.getItem('cloudspire.workspace')).toBeNull()
     // The schema-1 keys a v0.6.2 install carries must survive (with legacy dark theme migrated to dark).
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('dark')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!).openTabs).toHaveLength(1)
+    expect(window.localStorage.getItem('cloudspire-theme')).toBe('dark')
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs')!).openTabs).toHaveLength(1)
     expect(window.localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
   })
 
@@ -451,15 +489,15 @@ describe('desktop persistence migrations', () => {
       version: WORKSPACE_STORAGE_VERSION + 1,
       sessions: { s1: { tabs: [{ kind: 'file', id: 'f1', path: 'a.ts' }] } },
     })
-    window.localStorage.setItem('cc-haha.workspace', future)
+    window.localStorage.setItem('cloudspire.workspace', future)
 
     const report = runDesktopPersistenceMigrations()
 
     // The hydrator already refuses an unknown version. Deleting it here would
     // mean a single downgrade launch permanently discards the workspace the
     // newer build is still using.
-    expect(report.migratedKeys).not.toContain('cc-haha.workspace')
-    expect(window.localStorage.getItem('cc-haha.workspace')).toBe(future)
+    expect(report.migratedKeys).not.toContain('cloudspire.workspace')
+    expect(window.localStorage.getItem('cloudspire.workspace')).toBe(future)
   })
 
   test('preserves a frozen size-only workspace through startup migration, hydration and writing', () => {
@@ -473,17 +511,17 @@ describe('desktop persistence migrations', () => {
       futureMetadata: { keep: true },
     })
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
-    localStorage.setItem('cc-haha.workspace', frozen)
+    localStorage.setItem('cloudspire.workspace', frozen)
 
     const migration = runDesktopPersistenceMigrations()
 
-    expect(migration.migratedKeys).not.toContain('cc-haha.workspace')
-    expect(localStorage.getItem('cc-haha.workspace')).toBe(frozen)
+    expect(migration.migratedKeys).not.toContain('cloudspire.workspace')
+    expect(localStorage.getItem('cloudspire.workspace')).toBe(frozen)
     const restored = hydrateWorkspace(readWorkspaceStorage(localStorage), (prefix) => `${prefix}-restored`)
     expect(restored).toEqual({ bySession: {}, sideWidth: 972, bottomHeight: 356 })
 
     writeWorkspaceStorage(localStorage, serializeWorkspace(restored.bySession, restored))
-    const written = localStorage.getItem('cc-haha.workspace')
+    const written = localStorage.getItem('cloudspire.workspace')
     expect(JSON.parse(written!)).toEqual({
       version: WORKSPACE_STORAGE_VERSION,
       sideWidth: 972,
@@ -491,12 +529,12 @@ describe('desktop persistence migrations', () => {
       sessions: {},
     })
     // A second startup must retain the same preference even with no tabs.
-    expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain('cc-haha.workspace')
-    expect(localStorage.getItem('cc-haha.workspace')).toBe(written)
+    expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain('cloudspire.workspace')
+    expect(localStorage.getItem('cloudspire.workspace')).toBe(written)
   })
 
   test('keeps workspace sizes when startup removes the last stale host-resource tab', () => {
-    localStorage.setItem('cc-haha.workspace', JSON.stringify({
+    localStorage.setItem('cloudspire.workspace', JSON.stringify({
       version: 2,
       sideWidth: 980,
       bottomHeight: 360,
@@ -510,7 +548,7 @@ describe('desktop persistence migrations', () => {
 
     const migration = runDesktopPersistenceMigrations()
 
-    expect(migration.migratedKeys).toContain('cc-haha.workspace')
+    expect(migration.migratedKeys).toContain('cloudspire.workspace')
     expect(readWorkspaceStorage(localStorage)).toEqual({
       version: WORKSPACE_STORAGE_VERSION,
       sideWidth: 980,
@@ -521,9 +559,9 @@ describe('desktop persistence migrations', () => {
     const restored = hydrateWorkspace(readWorkspaceStorage(localStorage), (prefix) => `${prefix}-restored`)
     expect(restored).toEqual({ bySession: {}, sideWidth: 980, bottomHeight: 360 })
     writeWorkspaceStorage(localStorage, serializeWorkspace(restored.bySession, restored))
-    const written = localStorage.getItem('cc-haha.workspace')
+    const written = localStorage.getItem('cloudspire.workspace')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('cc-haha.workspace')).toBe(written)
+    expect(localStorage.getItem('cloudspire.workspace')).toBe(written)
   })
 
   test.each([
@@ -535,24 +573,24 @@ describe('desktop persistence migrations', () => {
     { sideWidth: 972, bottomHeight: -356 },
     {},
   ])('removes an empty workspace without valid stored sizes: %j', (sizes) => {
-    localStorage.setItem('cc-haha.workspace', JSON.stringify({
+    localStorage.setItem('cloudspire.workspace', JSON.stringify({
       version: WORKSPACE_STORAGE_VERSION,
       sessions: {},
       ...sizes,
     }))
 
-    expect(runDesktopPersistenceMigrations().migratedKeys).toContain('cc-haha.workspace')
-    expect(localStorage.getItem('cc-haha.workspace')).toBeNull()
+    expect(runDesktopPersistenceMigrations().migratedKeys).toContain('cloudspire.workspace')
+    expect(localStorage.getItem('cloudspire.workspace')).toBeNull()
   })
 
   test.each([
     '{"version":2,"sideWidth":1e999,"bottomHeight":356,"sessions":{}}',
     '{"version":2,"sideWidth":972,"bottomHeight":1e999,"sessions":{}}',
   ])('removes an empty workspace with a non-finite JSON number: %s', (raw) => {
-    localStorage.setItem('cc-haha.workspace', raw)
+    localStorage.setItem('cloudspire.workspace', raw)
 
-    expect(runDesktopPersistenceMigrations().migratedKeys).toContain('cc-haha.workspace')
-    expect(localStorage.getItem('cc-haha.workspace')).toBeNull()
+    expect(runDesktopPersistenceMigrations().migratedKeys).toContain('cloudspire.workspace')
+    expect(localStorage.getItem('cloudspire.workspace')).toBeNull()
   })
 
   test('leaves a future size-only workspace untouched even when its size format is unknown', () => {
@@ -562,15 +600,15 @@ describe('desktop persistence migrations', () => {
       sideWidth: { futureUnit: 70 },
       bottomHeight: 'future-format',
     })
-    localStorage.setItem('cc-haha.workspace', future)
+    localStorage.setItem('cloudspire.workspace', future)
 
-    expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain('cc-haha.workspace')
-    expect(localStorage.getItem('cc-haha.workspace')).toBe(future)
+    expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain('cloudspire.workspace')
+    expect(localStorage.getItem('cloudspire.workspace')).toBe(future)
   })
 
   test('upgrades workspace v1 without losing the Files launcher, turns, or unknown metadata', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '2')
-    window.localStorage.setItem('cc-haha.workspace', JSON.stringify({
+    window.localStorage.setItem('cloudspire.workspace', JSON.stringify({
       version: 1,
       futureMetadata: { keep: true },
       sessions: {
@@ -587,7 +625,7 @@ describe('desktop persistence migrations', () => {
     }))
 
     runDesktopPersistenceMigrations()
-    const stored = JSON.parse(window.localStorage.getItem('cc-haha.workspace')!)
+    const stored = JSON.parse(window.localStorage.getItem('cloudspire.workspace')!)
     expect(stored).toMatchObject({
       version: WORKSPACE_STORAGE_VERSION,
       futureMetadata: { keep: true },
@@ -605,13 +643,13 @@ describe('desktop persistence migrations', () => {
     })
     expect(window.localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY))
       .toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
-    const once = window.localStorage.getItem('cc-haha.workspace')
+    const once = window.localStorage.getItem('cloudspire.workspace')
     runDesktopPersistenceMigrations()
-    expect(window.localStorage.getItem('cc-haha.workspace')).toBe(once)
+    expect(window.localStorage.getItem('cloudspire.workspace')).toBe(once)
   })
 
   test('strips tab entries that name a host resource the previous run owned', () => {
-    window.localStorage.setItem('cc-haha.workspace', JSON.stringify({
+    window.localStorage.setItem('cloudspire.workspace', JSON.stringify({
       version: 1,
       sideWidth: 860,
       bottomHeight: 420,
@@ -633,18 +671,18 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha.workspace')
-    const stored = JSON.parse(window.localStorage.getItem('cc-haha.workspace')!)
+    expect(report.migratedKeys).toContain('cloudspire.workspace')
+    const stored = JSON.parse(window.localStorage.getItem('cloudspire.workspace')!)
     expect(stored.sessions.s1.tabs.map((tab: { id: string }) => tab.id)).toEqual(['f1'])
   })
 
   test('removes a corrupt workspace entry rather than throwing at startup', () => {
-    window.localStorage.setItem('cc-haha.workspace', '{not json')
+    window.localStorage.setItem('cloudspire.workspace', '{not json')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha.workspace')
-    expect(window.localStorage.getItem('cc-haha.workspace')).toBeNull()
+    expect(report.migratedKeys).toContain('cloudspire.workspace')
+    expect(window.localStorage.getItem('cloudspire.workspace')).toBeNull()
   })
 
   test('upgrades a frozen schema-7 install and normalizes Antigravity preferences idempotently', () => {
@@ -687,7 +725,7 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades schema-8 per-profile remote tabs and drops malformed remote profile buckets idempotently', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '8')
-    window.localStorage.setItem('cc-haha-server-profile-tabs', JSON.stringify({
+    window.localStorage.setItem('cloudspire-server-profile-tabs', JSON.stringify({
       'srv-ubuntu': {
         openTabs: [
           { sessionId: 'remote-session-1', title: 'Remote Task' },
@@ -705,8 +743,8 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
     expect(window.localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
-    expect(report.migratedKeys).toContain('cc-haha-server-profile-tabs')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-server-profile-tabs')!)).toEqual({
+    expect(report.migratedKeys).toContain('cloudspire-server-profile-tabs')
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-server-profile-tabs')!)).toEqual({
       'srv-ubuntu': {
         openTabs: [
           { sessionId: 'remote-session-1', title: 'Remote Task', type: 'session' },
@@ -722,7 +760,7 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-9 install with completion sound off, preserves explicit opt-in, and normalizes invalid values', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '9')
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
     window.localStorage.setItem(PREVENT_SLEEP_STORAGE_KEY, '0')
     window.localStorage.setItem('unrelated-user-key', 'keep')
 
@@ -749,7 +787,7 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-10 install with compact default, preserves explicit detailed mode, and drops invalid values', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '10')
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
     window.localStorage.setItem(PREVENT_SLEEP_STORAGE_KEY, '0')
     window.localStorage.setItem(COMPLETION_SOUND_STORAGE_KEY, '0')
     window.localStorage.setItem('unrelated-user-key', 'keep')
@@ -780,7 +818,7 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-11 install with sidebar position unset, preserves left/right, and drops invalid values', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '11')
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
     window.localStorage.setItem(PREVENT_SLEEP_STORAGE_KEY, '0')
     window.localStorage.setItem(COMPLETION_SOUND_STORAGE_KEY, '0')
     window.localStorage.setItem(ACTIVITY_DISPLAY_MODE_STORAGE_KEY, 'detailed')
@@ -885,13 +923,13 @@ test('merges legacy connector and skill market tabs while preserving the active 
   localStorage.clear()
   localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '3')
   localStorage.setItem('custom-user-state', JSON.stringify({ selectedSkill: 'my-skill' }))
-  localStorage.setItem('cc-haha-open-tabs', JSON.stringify({ openTabs: [
+  localStorage.setItem('cloudspire-open-tabs', JSON.stringify({ openTabs: [
     { sessionId: 'session-1', title: 'Work', type: 'session' },
     { sessionId: '__market__', title: 'Skills', type: 'market' },
     { sessionId: '__connectors__', title: 'Connectors', type: 'connectors' },
   ], activeTabId: '__connectors__' }))
   runDesktopPersistenceMigrations()
-  expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual({ openTabs: [
+  expect(JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)).toEqual({ openTabs: [
     { sessionId: 'session-1', title: 'Work', type: 'session' },
     { sessionId: '__market__', title: 'Skills', type: 'market' },
   ], activeTabId: '__market__' })

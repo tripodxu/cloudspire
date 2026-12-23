@@ -184,7 +184,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
   let sandboxDir = ''
 
   beforeEach(async () => {
-    sandboxDir = await mkdtemp(join(tmpdir(), 'cchaha-agy-lifecycle-'))
+    sandboxDir = await mkdtemp(join(tmpdir(), 'cloudspire-agy-lifecycle-'))
     process.env.HOME = sandboxDir
     process.env.CLAUDE_CONFIG_DIR = join(sandboxDir, '.claude')
     process.env.DISPLAY = ':99'

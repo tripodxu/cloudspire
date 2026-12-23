@@ -118,8 +118,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -156,8 +156,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: 'profile/avatar.png',
           avatarUpdatedAt: '2026-05-09T12:00:00.000Z',
         },
@@ -175,8 +175,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -203,12 +203,12 @@ describe('ActivitySettings', () => {
 
     expect(getStatsMock).toHaveBeenCalledWith('all')
     expect(screen.getByRole('heading', { name: 'Token usage' })).toBeInTheDocument()
-    expect(screen.getByText('cc-haha')).toBeInTheDocument()
-    expect(screen.getByAltText('cc-haha avatar')).toHaveAttribute('src', '/app-icon.png')
-    expect(screen.getByAltText('cc-haha avatar')).toHaveClass('scale-[1.28]')
-    expect(screen.getByRole('link', { name: 'github.com/NanmiCoder/cc-haha' })).toHaveAttribute(
+    expect(screen.getByText('cloudspire')).toBeInTheDocument()
+    expect(screen.getByAltText('cloudspire avatar')).toHaveAttribute('src', '/app-icon.png')
+    expect(screen.getByAltText('cloudspire avatar')).toHaveClass('scale-[1.28]')
+    expect(screen.getByRole('link', { name: 'github.com/tripodxu/cloudspire' })).toHaveAttribute(
       'href',
-      'https://github.com/NanmiCoder/cc-haha',
+      'https://github.com/tripodxu/cloudspire',
     )
     // 2,672,000 + 64,000 + 128,000 tokens.
     expect(screen.getByTestId('token-total-value')).toHaveTextContent('2.9')
@@ -548,7 +548,7 @@ describe('ActivitySettings', () => {
     await flushActivityLoad()
 
     expect(deleteProfileAvatarMock).toHaveBeenCalled()
-    expect(screen.getByAltText('cc-haha avatar')).toHaveAttribute('src', '/app-icon.png')
+    expect(screen.getByAltText('cloudspire avatar')).toHaveAttribute('src', '/app-icon.png')
   })
 
   it('shows localized duration and the Chinese streak figures', async () => {

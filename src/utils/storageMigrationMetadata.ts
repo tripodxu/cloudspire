@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/pro
 import { dirname, isAbsolute, join, relative, resolve, sep, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { CONNECTORS } from '../services/connectors/catalog.js'
+import { legacyConnectorPluginId } from '../shared/connectorMarketplaces.js'
 import type { ConnectorInstallation } from '../services/connectors/types.js'
 import { renderNativeConnectorSkill } from '../services/connectors/nativeConnectorSkill.js'
 
@@ -77,7 +78,7 @@ export async function relocateManagedData(sourceDir: string, targetDir: string, 
     if (!inside(target, resolve(finalPath))) throw new Error('Managed connector path escaped migration target')
     return join(stage, relative(target, resolve(finalPath)))
   }
-  const mappingPath = join(stage, 'cc-haha', 'storage-relocations.json')
+  const mappingPath = join(stage, 'cloudspire', 'storage-relocations.json')
   const mapping = await optionalJson(stage, mappingPath) ?? { version: 1, previousRoots: [] }
   if (mapping.version !== 1 || !Array.isArray(mapping.previousRoots) ||
     !mapping.previousRoots.every(root => typeof root === 'string' && isAbsolute(root) && !root.includes('\0'))) {
@@ -153,7 +154,7 @@ export async function relocateManagedData(sourceDir: string, targetDir: string, 
           const entry = object(item, 'installed plugin')
           if (typeof entry.installPath !== 'string') throw new Error('Invalid installed plugin path')
           entry.installPath = rebase(entry.installPath)
-          const definition = CONNECTORS.find(def => def.pluginId === id)
+          const definition = CONNECTORS.find(def => def.pluginId === id || legacyConnectorPluginId(def.pluginId) === id)
           if (definition && inside(target, resolve(entry.installPath as string))) {
             ownedSkills.set(join(entry.installPath as string, 'skills', `office-${definition.id}`, 'SKILL.md'), definition.id)
           }

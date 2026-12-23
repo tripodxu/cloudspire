@@ -49,7 +49,7 @@ export function resolveClaudeConfigDir(
 export function getBrowserUseConfigPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return join(resolveClaudeConfigDir(env), 'cc-haha', CONFIG_FILENAME)
+  return join(resolveClaudeConfigDir(env), 'cloudspire', CONFIG_FILENAME)
 }
 
 export function getManagedChromeProfileDir(
@@ -163,7 +163,7 @@ export function invalidateBrowserUseConfigCache(): void {
 }
 
 /**
- * Loads Browser Use configuration from `~/.claude/cc-haha/browser-use-config.json`.
+ * Loads Browser Use configuration from `~/.claude/cloudspire/browser-use-config.json`.
  * Fail-closed: if the file is missing, unreadable, or malformed JSON, returns
  * `enabled: false` with safe defaults.
  */

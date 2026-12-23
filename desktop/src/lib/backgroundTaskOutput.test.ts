@@ -31,13 +31,13 @@ describe('backgroundTaskOutput', () => {
   })
 
   it('tokenizes shell commands into command words, args, and operators', () => {
-    const segments = tokenizeShellCommand('gh run list --repo NanmiCoder/cc-haha && gh pr checks 2047 --watch')
+    const segments = tokenizeShellCommand('gh run list --repo tripodxu/cloudspire && gh pr checks 2047 --watch')
     expect(segments.map((s) => `${s.tone}:${s.text}`).filter((s) => !s.startsWith('plain:'))).toEqual([
       'command:gh',
       'command:run',
       'command:list',
       'arg:--repo',
-      'arg:NanmiCoder/cc-haha',
+      'arg:tripodxu/cloudspire',
       'operator:&&',
       'command:gh',
       'command:pr',

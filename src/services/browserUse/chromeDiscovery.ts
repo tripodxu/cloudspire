@@ -695,7 +695,7 @@ export class ChromeConnectionManager {
       // write hidden dot-directories under $HOME (such as ~/.claude/...). Use a
       // non-hidden directory under $HOME instead.
       const home = this.env.HOME?.trim() || homedir()
-      profileDir = posix.join(home, 'cc-haha-chrome-profile')
+      profileDir = posix.join(home, 'cloudspire-chrome-profile')
     }
     this.fsApi.mkdirSync(profileDir, { recursive: true })
 
@@ -709,7 +709,7 @@ export class ChromeConnectionManager {
       !this.env.WAYLAND_DISPLAY?.trim()
     const useHeadless = Boolean(options.headless) || isHeadlessLinuxHost
     const isContainerized =
-      this.env.CC_HAHA_CHROME_NO_SANDBOX === '1' ||
+      this.env.CLOUDSPIRE_CHROME_NO_SANDBOX === '1' ||
       (this.platform === 'linux' && this.fsApi.existsSync('/.dockerenv'))
     const isRootUser =
       this.platform === 'linux' &&
@@ -805,7 +805,7 @@ export class ChromeConnectionManager {
 
   /**
    * Tier 2.5: Connect to an external / sidecar Chromium CDP endpoint
-   * (e.g. `http://cc-haha-browser:9222` in Docker Compose `--profile browser`
+   * (e.g. `http://cloudspire-browser:9222` in Docker Compose `--profile browser`
    * or a direct `ws://.../devtools/browser/...` URL).
    */
   async connectRemoteCdp(
@@ -848,7 +848,7 @@ export class ChromeConnectionManager {
 
     try {
       // Chromium's DevTools HTTP handler (`HostIsValid`) rejects non-IP, non-localhost
-      // Host headers (such as Docker Compose DNS service names like `cc-haha-browser`)
+      // Host headers (such as Docker Compose DNS service names like `cloudspire-browser`)
       // with HTTP 500. Resolve plain HTTP/WS hostnames to their IP literal up front
       // so both `/json/version` and the CDP WebSocket upgrade succeed cleanly.
       // Leave HTTPS/WSS hostnames untouched to preserve TLS SNI & cert verification.

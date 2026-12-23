@@ -6,7 +6,7 @@ import {
 } from '../../services/grokAuth/modelCatalog.js'
 import { GROK_MODEL_CATALOG, type GrokModelCatalogEntry } from '../../services/grokAuth/models.js'
 import { oauthTokenIdentity } from '../../services/oauth/refresh-coordinator.js'
-import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
+import { cloudspireGrokOAuthService } from './cloudspireGrokOAuthService.js'
 import { getNetworkProxyUrl, loadNetworkSettings } from './networkSettings.js'
 
 type DesktopGrokCatalogOptions = {
@@ -25,13 +25,13 @@ async function withDesktopGrokAccount<T>(
   // models or reporting an upstream error from the previous login.
   const verifyAccount = options?.forceRefresh || options?.waitForInitial
   for (let attempt = 0; attempt < 2; attempt++) {
-    const tokenFile = hahaGrokOAuthService.getOAuthFilePath()
-    const tokens = await hahaGrokOAuthService.ensureFreshTokens().catch(() => null)
+    const tokenFile = cloudspireGrokOAuthService.getOAuthFilePath()
+    const tokens = await cloudspireGrokOAuthService.ensureFreshTokens().catch(() => null)
     // Explicit null prevents a logged-out desktop from using CLI credentials.
     const result = await run(tokens?.accessToken ?? null).then(value => ({ value }), (error: unknown) => ({ error }))
     if (verifyAccount && tokens) {
-      const current = await hahaGrokOAuthService.loadTokens().catch(() => null)
-      if (tokenFile !== hahaGrokOAuthService.getOAuthFilePath() ||
+      const current = await cloudspireGrokOAuthService.loadTokens().catch(() => null)
+      if (tokenFile !== cloudspireGrokOAuthService.getOAuthFilePath() ||
         oauthTokenIdentity(tokens) !== oauthTokenIdentity(current)) continue
     }
     if ('value' in result) return result.value
@@ -71,6 +71,6 @@ export async function getDesktopGrokModelCatalog(
 }
 
 export async function readCachedDesktopGrokModelCatalog() {
-  const tokens = await hahaGrokOAuthService.loadTokens().catch(() => null)
+  const tokens = await cloudspireGrokOAuthService.loadTokens().catch(() => null)
   return readCachedGrokModelCatalog(tokens?.accessToken ?? null)
 }

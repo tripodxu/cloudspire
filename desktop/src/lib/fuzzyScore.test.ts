@@ -10,17 +10,17 @@ describe('fuzzyScore', () => {
 
   it('matches subsequences case-insensitively', () => {
     expect(fuzzyScore('mcr', 'MediaCrawler')).toBeGreaterThan(0)
-    expect(fuzzyScore('CCH', 'claude-code-haha')).toBeGreaterThan(0)
+    expect(fuzzyScore('CSP', 'cloudspire')).toBeGreaterThan(0)
   })
 
   it('returns -1 when the query is not a subsequence', () => {
     expect(fuzzyScore('xyz', 'MediaCrawler')).toBe(-1)
-    expect(fuzzyScore('hahac', 'cc-haha')).toBe(-1) // 'c' after haha never appears
+    expect(fuzzyScore('spic', 'cloudspire')).toBe(-1) // 'c' after spi never appears
   })
 
   it('rewards boundary hits over mid-word scatter', () => {
-    const boundary = fuzzyScore('haha', 'cc/haha')
-    const midWord = fuzzyScore('haha', 'xhxaxhxa')
+    const boundary = fuzzyScore('spire', 'cloud/spire')
+    const midWord = fuzzyScore('spire', 'xsxpxixrxe')
     expect(midWord).toBeGreaterThan(0)
     expect(boundary).toBeGreaterThan(midWord)
   })
@@ -42,7 +42,7 @@ describe('fuzzyScore', () => {
 describe('fuzzyFilter', () => {
   const projects = [
     { label: 'NanmiCoder/MediaCrawler', path: '/Users/nanmi/workspace/myself_code/MediaCrawler' },
-    { label: 'cc-haha', path: '/Users/nanmi/workspace/myself_code/claude-code-haha' },
+    { label: 'cloudspire', path: '/Users/nanmi/workspace/myself_code/cloudspire' },
     { label: '399-Union-Alpha-新模型', path: '/Users/nanmi/个人自媒体/399-Union-Alpha-新模型' },
   ]
   const keys = (p: (typeof projects)[number]) => [p.label, p.path]
@@ -53,8 +53,8 @@ describe('fuzzyFilter', () => {
   })
 
   it('excludes non-matching items entirely', () => {
-    const result = fuzzyFilter(projects, 'haha', keys)
-    expect(result.map((p) => p.label)).toEqual(['cc-haha'])
+    const result = fuzzyFilter(projects, 'cloudsp', keys)
+    expect(result.map((p) => p.label)).toEqual(['cloudspire'])
   })
 
   it('ranks better matches first while keeping non-matches out', () => {
@@ -66,7 +66,7 @@ describe('fuzzyFilter', () => {
     // 'myself_code' only appears in the path, not the label
     const result = fuzzyFilter(projects, 'myself_code', keys)
     expect(result).toHaveLength(2)
-    expect(result.map((p) => p.label)).toContain('cc-haha')
+    expect(result.map((p) => p.label)).toContain('cloudspire')
   })
 
   it('keeps original relative order on equal scores', () => {

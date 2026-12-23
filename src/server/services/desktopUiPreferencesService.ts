@@ -36,7 +36,7 @@ const MIN_PET_SIZE = 96
 const MAX_PET_SIZE = 192
 const DEFAULT_PET_SIZE = 144
 const MAX_PET_SESSION_ID_LENGTH = 200
-const DEFAULT_PROFILE_SUBTITLE = 'github.com/NanmiCoder/cc-haha'
+const DEFAULT_PROFILE_SUBTITLE = 'github.com/tripodxu/cloudspire'
 const DEFAULT_PET_ID = 'dada-code'
 
 const AVATAR_CONTENT_TYPES = {
@@ -130,7 +130,7 @@ const DEFAULT_SIDEBAR_PROJECT_PREFERENCES: SidebarProjectPreferences = {
 }
 
 const DEFAULT_PROFILE_PREFERENCES: DesktopProfilePreferences = {
-  displayName: 'cc-haha',
+  displayName: 'cloudspire',
   subtitle: DEFAULT_PROFILE_SUBTITLE,
   avatarFile: null,
   avatarUpdatedAt: null,
@@ -551,11 +551,11 @@ export class DesktopUiPreferencesService {
   }
 
   private getPreferencesPath(): string {
-    return path.join(this.getConfigDir(), 'cc-haha', 'desktop-ui.json')
+    return path.join(this.getConfigDir(), 'cloudspire', 'desktop-ui.json')
   }
 
   private getProfileDir(): string {
-    return path.join(this.getConfigDir(), 'cc-haha', 'profile')
+    return path.join(this.getConfigDir(), 'cloudspire', 'profile')
   }
 
   private getProfileAvatarPath(avatarFile: string): string {
@@ -563,7 +563,7 @@ export class DesktopUiPreferencesService {
     if (!normalized) {
       throw ApiError.badRequest('Invalid avatar file path')
     }
-    return path.join(this.getConfigDir(), 'cc-haha', normalized)
+    return path.join(this.getConfigDir(), 'cloudspire', normalized)
   }
 
   private async fileExists(filePath: string): Promise<boolean> {
@@ -633,7 +633,7 @@ export class DesktopUiPreferencesService {
     const existedBeforeRead = await this.fileExists(filePath)
     const preferences = await readRecoverableJsonFile({
       filePath,
-      label: 'cc-haha desktop UI preferences',
+      label: 'cloudspire desktop UI preferences',
       defaultValue: defaultPreferences(),
       normalize: normalizeDesktopUiPreferences,
     })
@@ -698,7 +698,7 @@ export class DesktopUiPreferencesService {
   }
 
   /**
-   * Atomically pin or unpin a single conversation in durable `cc-haha/session-pins.json`.
+   * Atomically pin or unpin a single conversation in durable `cloudspire/session-pins.json`.
    *
    * Acquires both the pin-store write lock and the cross-process retention lock
    * (`withSessionArchiveLock`) so concurrent clients cannot overwrite each other,
@@ -757,7 +757,7 @@ export class DesktopUiPreferencesService {
   }
 
   /**
-   * Remove deleted session IDs from durable `cc-haha/session-pins.json` without
+   * Remove deleted session IDs from durable `cloudspire/session-pins.json` without
    * creating the file if none of the IDs are pinned.
    */
   async prunePinnedSessions(sessionIds: readonly string[]): Promise<string[]> {

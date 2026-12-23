@@ -36,7 +36,7 @@ describe('ServerEnvironmentSwitcher', () => {
           baseUrl: 'https://code.example.com',
           defaultWorkDir: '/workspace',
           tokenSet: true,
-          tokenPreview: 'cch_srv_...1234',
+          tokenPreview: 'cloudspire_srv_...1234',
           lastConnectedAt: null,
           lastKnownHost: 'ubuntu-vm',
           lastKnownOs: 'linux/x64',

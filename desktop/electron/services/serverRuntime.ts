@@ -286,7 +286,7 @@ export class ElectronServerRuntime {
   async activateAfterMigrationValidation(): Promise<void> {
     const result = await this.requestMigrationControl('activate', 'POST')
     if (result.activated !== true) throw new Error('Migration runtime activation failed')
-    delete this.baseEnv.CC_HAHA_MIGRATION_VALIDATION
+    delete this.baseEnv.CLOUDSPIRE_MIGRATION_VALIDATION
     this.sidecarEnvPromise = null
     if (this.server) await this.startAdaptersSidecars(this.server.url, undefined, this.server)
   }
@@ -349,7 +349,7 @@ export class ElectronServerRuntime {
   }
 
   restartAdaptersSidecars(target?: 'wechat'): Promise<void> {
-    if (this.migrationActive || this.baseEnv.CC_HAHA_MIGRATION_VALIDATION === '1') return Promise.reject(new Error('Data migration is in progress'))
+    if (this.migrationActive || this.baseEnv.CLOUDSPIRE_MIGRATION_VALIDATION === '1') return Promise.reject(new Error('Data migration is in progress'))
     if (this.adapterRestartPromise) {
       return this.adapterRestartTarget === target ? this.adapterRestartPromise
         : this.adapterRestartPromise.then(() => this.restartAdaptersSidecars(target))
@@ -512,7 +512,7 @@ export class ElectronServerRuntime {
         startState.failurePromise,
       ])
       if (startState.failure) throw startState.failure
-      if (this.baseEnv.CC_HAHA_MIGRATION_VALIDATION !== '1') this.deps.writeLastServerPort(port, this.baseEnv)
+      if (this.baseEnv.CLOUDSPIRE_MIGRATION_VALIDATION !== '1') this.deps.writeLastServerPort(port, this.baseEnv)
       this.server = {
         url,
         child,
@@ -522,7 +522,7 @@ export class ElectronServerRuntime {
       const activeServer = this.server
       this.startupError = null
       this.stopAdaptersSidecars()
-      if (this.baseEnv.CC_HAHA_MIGRATION_VALIDATION !== '1') {
+      if (this.baseEnv.CLOUDSPIRE_MIGRATION_VALIDATION !== '1') {
         await Promise.race([
           this.startAdaptersSidecars(url, startState, activeServer),
           startState.failurePromise,
@@ -585,8 +585,8 @@ export class ElectronServerRuntime {
     activeServer?: ActiveServer,
     target?: 'wechat',
   ): Promise<void> {
-    const baseEnv: NodeJS.ProcessEnv = { ...this.withLocalAccessToken(await this.resolveSidecarBaseEnv()), CC_HAHA_MIGRATION_CONTROL: '1' }
-    const bridgeUrl = baseEnv.CC_HAHA_SYSTEM_PROXY_URL
+    const baseEnv: NodeJS.ProcessEnv = { ...this.withLocalAccessToken(await this.resolveSidecarBaseEnv()), CLOUDSPIRE_MIGRATION_CONTROL: '1' }
+    const bridgeUrl = baseEnv.CLOUDSPIRE_SYSTEM_PROXY_URL
     const env = bridgeUrl
       ? withAdapterProxyBridgeEnv(baseEnv, bridgeUrl)
       : baseEnv
@@ -651,7 +651,7 @@ export class ElectronServerRuntime {
   private withLocalAccessToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     return {
       ...env,
-      CC_HAHA_LOCAL_ACCESS_TOKEN: this.localAccessToken,
+      CLOUDSPIRE_LOCAL_ACCESS_TOKEN: this.localAccessToken,
     }
   }
 
@@ -661,13 +661,13 @@ export class ElectronServerRuntime {
   ): NodeJS.ProcessEnv {
     const next: NodeJS.ProcessEnv = {
       ...this.withLocalAccessToken(env),
-      CC_HAHA_PET_ACCESS_TOKEN: this.petAccessToken,
-      CC_HAHA_USAGE_WIDGET_ACCESS_TOKEN: this.usageWidgetAccessToken,
-      CC_HAHA_P2P_ENDPOINT_TOKEN: this.p2pEndpointToken,
+      CLOUDSPIRE_PET_ACCESS_TOKEN: this.petAccessToken,
+      CLOUDSPIRE_USAGE_WIDGET_ACCESS_TOKEN: this.usageWidgetAccessToken,
+      CLOUDSPIRE_P2P_ENDPOINT_TOKEN: this.p2pEndpointToken,
     }
     if (browserBridgeUrl) {
-      next.CC_HAHA_BROWSER_BRIDGE_URL = browserBridgeUrl
-      next.CC_HAHA_BROWSER_BRIDGE_TOKEN = this.browserBridgeToken
+      next.CLOUDSPIRE_BROWSER_BRIDGE_URL = browserBridgeUrl
+      next.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN = this.browserBridgeToken
     }
     return next
   }
@@ -840,8 +840,8 @@ export class ElectronServerRuntime {
   private async resolveSidecarBaseEnvOnce(): Promise<NodeJS.ProcessEnv> {
     const baseEnv = { ...clearProxyEnv(this.baseEnv) }
     // Never let adapters or other non-server sidecars inherit bridge credentials.
-    delete baseEnv.CC_HAHA_BROWSER_BRIDGE_URL
-    delete baseEnv.CC_HAHA_BROWSER_BRIDGE_TOKEN
+    delete baseEnv.CLOUDSPIRE_BROWSER_BRIDGE_URL
+    delete baseEnv.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN
     if (!this.resolveSystemProxy) return this.applyPowerShellOverride(baseEnv)
 
     const bridge = this.deps.createSystemProxyBridge(this.resolveSystemProxy,

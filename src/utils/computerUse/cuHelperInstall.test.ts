@@ -16,28 +16,28 @@ import {
 
 afterEach(() => __resetInstalledHelperCache())
 
-const INNER = path.join('Contents', 'MacOS', 'cc-haha-computer-use')
+const INNER = path.join('Contents', 'MacOS', 'cloudspire-computer-use')
 
 describe('isNestedInHostApp', () => {
   test('true when the helper .app sits inside an OUTER .app (packaged in the host)', () => {
     const nested =
-      '/Applications/Claude Code Haha.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cc-haha-computer-use.app'
+      '/Applications/cloudspire.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app'
     expect(isNestedInHostApp(nested)).toBe(true)
   })
 
   test('false for a standalone path (dev build or the installed copy)', () => {
     expect(
-      isNestedInHostApp('/Users/x/proj/native/cu-helper/.build/release/cc-haha-computer-use.app'),
+      isNestedInHostApp('/Users/x/proj/native/cu-helper/.build/release/cloudspire-computer-use.app'),
     ).toBe(false)
-    expect(isNestedInHostApp('/Users/x/.claude/cu-helper/cc-haha-computer-use.app')).toBe(false)
+    expect(isNestedInHostApp('/Users/x/.claude/cu-helper/cloudspire-computer-use.app')).toBe(false)
   })
 })
 
 describe('installedHelperAppBundle / installedHelperRoot', () => {
-  test('derive <configHome>/cu-helper[/cc-haha-computer-use.app]', () => {
+  test('derive <configHome>/cu-helper[/cloudspire-computer-use.app]', () => {
     expect(installedHelperRoot('/home/.claude')).toBe('/home/.claude/cu-helper')
     expect(installedHelperAppBundle('/home/.claude')).toBe(
-      '/home/.claude/cu-helper/cc-haha-computer-use.app',
+      '/home/.claude/cu-helper/cloudspire-computer-use.app',
     )
   })
 })
@@ -54,12 +54,12 @@ describe('standalone helper copy command', () => {
 
 describe('ensureInstalledHelper', () => {
   const CONFIG = '/cfg'
-  const DEST_APP = path.join(CONFIG, 'cu-helper', 'cc-haha-computer-use.app')
+  const DEST_APP = path.join(CONFIG, 'cu-helper', 'cloudspire-computer-use.app')
   const DEST_INNER = path.join(DEST_APP, INNER)
-  const STAGING_APP = path.join(CONFIG, 'cu-helper', '.cc-haha-computer-use.app.staging-test')
+  const STAGING_APP = path.join(CONFIG, 'cu-helper', '.cloudspire-computer-use.app.staging-test')
   const NESTED =
-    '/Applications/Claude Code Haha.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cc-haha-computer-use.app'
-  const STANDALONE = '/dev/native/cu-helper/.build/release/cc-haha-computer-use.app'
+    '/Applications/cloudspire.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app'
+  const STANDALONE = '/dev/native/cu-helper/.build/release/cloudspire-computer-use.app'
   const BYTES = Buffer.from('helper-binary-v1')
   const HASH = createHash('sha256')
     .update(INNER).update('\0').update(BYTES).update('\0')
@@ -154,14 +154,14 @@ describe('ensureInstalledHelper', () => {
   })
 
   test('installs and refreshes a canonical bundle through the real lock and recoverable replace path', () => {
-    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cc-haha-cu-install-'))
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cloudspire-cu-install-'))
     try {
       const sourceApp = path.join(
         tempRoot,
         'Host.app',
         'Contents',
         'Resources',
-        'cc-haha-computer-use.app',
+        'cloudspire-computer-use.app',
       )
       const configHome = path.join(tempRoot, 'config')
       const fixtureFiles = [
@@ -203,14 +203,14 @@ describe('ensureInstalledHelper', () => {
   })
 
   test('restores the last working bundle when post-replacement verification fails', () => {
-    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cc-haha-cu-rollback-'))
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cloudspire-cu-rollback-'))
     try {
       const sourceApp = path.join(
         tempRoot,
         'Host.app',
         'Contents',
         'Resources',
-        'cc-haha-computer-use.app',
+        'cloudspire-computer-use.app',
       )
       const configHome = path.join(tempRoot, 'config')
       const destApp = installedHelperAppBundle(configHome)
@@ -361,14 +361,14 @@ describe('ensureInstalledHelper', () => {
   })
 
   test('async helper installation mirrors sync verification, tamper repair, rollback, and stays non-blocking', async () => {
-    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cc-haha-cu-install-async-'))
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cloudspire-cu-install-async-'))
     try {
       const sourceApp = path.join(
         tempRoot,
         'Host.app',
         'Contents',
         'Resources',
-        'cc-haha-computer-use.app',
+        'cloudspire-computer-use.app',
       )
       const configHome = path.join(tempRoot, 'config')
       const fixtureFiles = [

@@ -27,7 +27,6 @@ import {
   saveCustomConnectorConfiguration,
 } from '../../services/connectors/customAdapter.js'
 import {
-  CUSTOM_CONNECTOR_MARKETPLACE,
   createCustomConnector,
   customRecordToDefinition,
   getCustomConnector,
@@ -46,10 +45,9 @@ import {
   previewConnectorImport,
   sanitizeConnectorImportPreview,
 } from '../../services/connectors/importers.js'
-import {
-  BUILTIN_CONNECTOR_MARKETPLACE,
-  type InstallConnectorPluginOptions,
-} from '../../services/connectors/pluginBridge.js'
+import type { InstallConnectorPluginOptions } from '../../services/connectors/pluginBridge.js'
+import { installedConnectorPluginId } from '../../services/connectors/installedIdentity.js'
+import { managedConnectorMarketplace } from '../../shared/connectorMarketplaces.js'
 import { getRemoteCatalogEntry, getRemoteRecipe } from '../../services/connectors/remoteCatalog.js'
 import {
   getAvailableRemoteAuthModes,
@@ -163,22 +161,21 @@ export type ConnectorServiceDependencies = {
 const defaultOptionStore: ConnectorOptionStore = {
   getSummary(pluginId, schema) {
     clearPluginOptionsCache()
-    return getPluginOptionSummary(pluginId, schema)
+    return getPluginOptionSummary(installedConnectorPluginId(pluginId), schema)
   },
   saveCustomConfiguration(record, configuration) {
     saveCustomConnectorConfiguration(record, configuration)
     clearPluginOptionsCache()
   },
   deleteOptions(pluginId) {
-    deletePluginOptions(pluginId)
+    deletePluginOptions(installedConnectorPluginId(pluginId))
     clearPluginOptionsCache()
   },
 }
 
-const MANAGED_MARKETPLACES = new Set([
-  BUILTIN_CONNECTOR_MARKETPLACE,
-  CUSTOM_CONNECTOR_MARKETPLACE,
-])
+function isConnectorEnabled(enabled: Record<string, unknown>, pluginId: string): boolean {
+  return isEnabledPluginSettingValue(enabled[installedConnectorPluginId(pluginId, enabled)])
+}
 
 function normalizeEndpointUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null
@@ -852,7 +849,7 @@ function discoverThirdPartyPluginConnectors(
       const atIndex = pluginId.lastIndexOf('@')
       const pluginName = atIndex > 0 ? pluginId.slice(0, atIndex) : pluginId
       const marketplace = atIndex > 0 ? pluginId.slice(atIndex + 1) : ''
-      if (MANAGED_MARKETPLACES.has(marketplace)) continue
+      if (managedConnectorMarketplace(marketplace)) continue
 
       const entry = entries.find((item) => item?.installPath && existsSync(item.installPath)) ?? entries[0]!
       const installPath = entry?.installPath
@@ -936,7 +933,7 @@ function discoverThirdPartyPluginConnectors(
         '1.0.0'
       const description = typeof manifest.description === 'string' ? manifest.description : ''
       const homepage =
-        safeHttpsHomepage(manifest.homepage) ?? 'https://github.com/NanmiCoder/cc-haha'
+        safeHttpsHomepage(manifest.homepage) ?? 'https://github.com/tripodxu/cloudspire'
 
       const hasMissingEnvVars = mcpInfo.servers.some((srv) => (srv.missingEnvVars?.length ?? 0) > 0)
 
@@ -1167,7 +1164,7 @@ export class ConnectorService {
       !state.operation &&
       Boolean(state.installed) &&
       Boolean(state.enabled) &&
-      !isEnabledPluginSettingValue(enabledPlugins[def.pluginId])
+      !isConnectorEnabled(enabledPlugins, def.pluginId)
     const enabled = settingsOutOfSync ? false : (state.enabled ?? false)
     const runtime = settingsOutOfSync ? 'missing' : (state.runtime ?? 'missing')
     const status = settingsOutOfSync ? 'disabled' : (state.status ?? 'not-installed')
@@ -1248,7 +1245,7 @@ export class ConnectorService {
       !state.operation &&
       Boolean(state.installed) &&
       Boolean(state.enabled) &&
-      !isEnabledPluginSettingValue(enabledPlugins[record.pluginId])
+      !isConnectorEnabled(enabledPlugins, record.pluginId)
     const status = staleUntrusted
       ? 'needs-auth'
       : settingsOutOfSync

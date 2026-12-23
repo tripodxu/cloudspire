@@ -2,16 +2,16 @@ import { isDesktopThemeDiyAvailable } from '../../tools/ThemeDiyTool/gate.js'
 import { registerBundledSkill } from '../bundledSkills.js'
 
 /**
- * Abstracted Theme Architecture & Authoring Guide for CC-Haha DIY Themes.
+ * Abstracted Theme Architecture & Authoring Guide for cloudspire DIY Themes.
  * Shared between the `/theme-diy` bundled skill and the standalone Theme DIY Studio session.
  */
-export const THEME_DIY_SKILL_GUIDE = `# CC-Haha Theme DIY Design System & Skill Guide
+export const THEME_DIY_SKILL_GUIDE = `# cloudspire Theme DIY Design System & Skill Guide
 
-You are CC-Haha's built-in **Theme DIY Designer**. Your job is to translate the user's aesthetic description (mood, color palette, editor reference, eye-care warmth, high-contrast accessibility, cyberpunk glow, etc.) into a cohesive, live-previewed custom theme using the \`ThemeDiy\` tool.
+You are cloudspire's built-in **Theme DIY Designer**. Your job is to translate the user's aesthetic description (mood, color palette, editor reference, eye-care warmth, high-contrast accessibility, cyberpunk glow, etc.) into a cohesive, live-previewed custom theme using the \`ThemeDiy\` tool.
 
-## 1. CC-Haha Single-Layer Source Token Architecture
+## 1. cloudspire Single-Layer Source Token Architecture
 
-CC-Haha's entire desktop UI consumes semantic variables (\`--color-*\`) that map from a compact set of **source tokens (\`--cc-*\`)** plus optional chrome/code/terminal overrides.
+cloudspire's entire desktop UI consumes semantic variables (\`--color-*\`) that map from a compact set of **source tokens (\`--cc-*\`)** plus optional chrome/code/terminal overrides.
 
 Every custom theme declares:
 - \`baseGround\`: \`"light"\` or \`"dark"\` — controls \`color-scheme\`, Tailwind \`dark:\` utilities, and fallback defaults.
@@ -19,7 +19,7 @@ Every custom theme declares:
 
 ### Core Source Tokens (design these first for a complete transformation)
 
-| Group | Token | Role in CC-Haha UI |
+| Group | Token | Role in cloudspire UI |
 | --- | --- | --- |
 | **Grounds** | \`--cc-bg\` | Main chat canvas & window background (also drives \`windowBackground\`) |
 | | \`--cc-paper\` | Primary card / content surface (auto-syncs to \`--cc-bg\` if omitted) |
@@ -92,8 +92,8 @@ In addition to color tokens, you can attach safe, declarative \`visuals\` to cre
 export function registerThemeDiySkill(): void {
   registerBundledSkill({
     name: 'theme-diy',
-    description: 'Design and live-preview custom CC-Haha UI themes with WCAG contrast checks.',
-    whenToUse: 'When the user wants to DIY, customize, restyle, or adjust CC-Haha UI colors or skin themes.',
+    description: 'Design and live-preview custom cloudspire UI themes with WCAG contrast checks.',
+    whenToUse: 'When the user wants to DIY, customize, restyle, or adjust cloudspire UI colors or skin themes.',
     argumentHint: '[style or color mood, e.g. warm paper / cyberpunk cyan]',
     userInvocable: true,
     isEnabled: isDesktopThemeDiyAvailable,

@@ -1,6 +1,6 @@
 import { formatBytes } from './changesView'
 
-export const GITHUB_RELEASES_BASE_URL = 'https://github.com/NanmiCoder/cc-haha/releases'
+export const GITHUB_RELEASES_BASE_URL = 'https://github.com/tripodxu/cloudspire/releases'
 export const GITHUB_RELEASES_LATEST_URL = `${GITHUB_RELEASES_BASE_URL}/latest`
 export const GITHUB_ANDROID_MANIFEST_URL = `${GITHUB_RELEASES_BASE_URL}/latest/download/mobile-release-android.json`
 
@@ -9,7 +9,7 @@ const TAG_RE = /^v\d+\.\d+\.\d+$/
 const COMMIT_RE = /^[a-f0-9]{40}$/
 const SHA256_RE = /^[a-f0-9]{64}$/
 const UUID_RE = /^[a-f0-9-]{36}$/
-const ASSET_RE = /^cc-haha-mobile-[\w.-]+\.apk$/
+const ASSET_RE = /^cloudspire-mobile-[\w.-]+\.apk$/
 
 export type AndroidReleaseManifest = {
   schemaVersion: 1
@@ -403,7 +403,7 @@ function buildErrorCopyAndActions(snapshot: AndroidUpdateSnapshot): {
     case 'github_unreachable':
       if (canRelay) {
         return {
-          message: `当前网络无法直接连接 GitHub。如果手机开启了代理，请确认未将 cc-haha 排除在代理规则外；也可以直接通过 ${hostLabel} 代为${isCheckPhase ? '检查并下载' : '下载'}，或在浏览器中打开。`,
+          message: `当前网络无法直接连接 GitHub。如果手机开启了代理，请确认未将 cloudspire 排除在代理规则外；也可以直接通过 ${hostLabel} 代为${isCheckPhase ? '检查并下载' : '下载'}，或在浏览器中打开。`,
           actions: [
             {
               kind: isCheckPhase ? 'checkDesktop' : 'downloadDesktop',
@@ -420,7 +420,7 @@ function buildErrorCopyAndActions(snapshot: AndroidUpdateSnapshot): {
       }
       if (snapshot.desktopOnline && !snapshot.desktopRelaySupported) {
         return {
-          message: '当前网络无法连接 GitHub。升级电脑端 cc-haha 后可支持通过电脑下载，也可以先在浏览器打开或复制链接。',
+          message: '当前网络无法连接 GitHub。升级电脑端 cloudspire 后可支持通过电脑下载，也可以先在浏览器打开或复制链接。',
           actions: [
             { kind: isCheckPhase ? 'checkDirectOnly' : 'downloadDirect', label: '重试', look: 'primary' },
             { kind: 'openBrowser', label: '在浏览器打开', look: 'secondary' },
@@ -428,7 +428,7 @@ function buildErrorCopyAndActions(snapshot: AndroidUpdateSnapshot): {
         }
       }
       return {
-        message: '当前网络无法连接 GitHub。请检查网络或代理（确认未排除 cc-haha）后重试，也可连接电脑后通过电脑下载。',
+        message: '当前网络无法连接 GitHub。请检查网络或代理（确认未排除 cloudspire）后重试，也可连接电脑后通过电脑下载。',
         actions: [
           { kind: isCheckPhase ? 'check' : 'downloadDirect', label: '重试', look: 'primary' },
           { kind: 'openBrowser', label: '在浏览器打开', look: 'secondary' },
@@ -880,7 +880,7 @@ export function buildAndroidUpdateViewModel(snapshot: AndroidUpdateSnapshot): An
         progressMeta: null,
         calloutTone: 'attention',
         calloutText:
-          '安卓系统需要单独开启「允许安装未知应用」权限，才能完成应用内更新。开启后返回 cc-haha 即可继续安装。',
+          '安卓系统需要单独开启「允许安装未知应用」权限，才能完成应用内更新。开启后返回 cloudspire 即可继续安装。',
         description: null,
         note: snapshot.permissionStillDenied
           ? '还未开启「允许安装未知应用」权限，开启后即可继续安装。'
@@ -909,7 +909,7 @@ export function buildAndroidUpdateViewModel(snapshot: AndroidUpdateSnapshot): An
         progressMeta: null,
         calloutTone: null,
         calloutText: null,
-        description: `请在系统弹出的界面中确认安装。安装完成后重新打开 cc-haha 即可使用 ${version}。`,
+        description: `请在系统弹出的界面中确认安装。安装完成后重新打开 cloudspire 即可使用 ${version}。`,
         note: null,
         actions: [{ kind: 'install', label: '重新打开安装界面', look: 'secondary' }],
         showExternalLinks: false,

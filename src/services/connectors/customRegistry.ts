@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
+import { CUSTOM_CONNECTOR_MARKETPLACE, LEGACY_CUSTOM_MARKETPLACE } from '../../shared/connectorMarketplaces.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { getErrnoCode } from '../../utils/errors.js'
 import { ALL_CONNECTORS } from './catalog.js'
@@ -25,7 +26,7 @@ import type {
   McpTransportKind,
 } from './types.js'
 
-export const CUSTOM_CONNECTOR_MARKETPLACE = 'haha-custom'
+export { CUSTOM_CONNECTOR_MARKETPLACE }
 export const CUSTOM_STORE_SCHEMA_VERSION = 1
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -422,7 +423,7 @@ function readCustomStoreFile(filePath: string): CustomConnectorStoreFile {
       ...(rec as CustomConnectorRecord),
       id: rec.id,
       pluginId:
-        typeof rec.pluginId === 'string' && rec.pluginId
+        typeof rec.pluginId === 'string' && rec.pluginId && rec.pluginId !== `${rec.id}@${LEGACY_CUSTOM_MARKETPLACE}`
           ? rec.pluginId
           : `${rec.id}@${CUSTOM_CONNECTOR_MARKETPLACE}`,
       kind,
@@ -753,11 +754,11 @@ export function setCustomConnectorDisabledTools(
 }
 
 export function isCustomConnectorPluginId(pluginId: string): boolean {
-  return pluginId.endsWith(`@${CUSTOM_CONNECTOR_MARKETPLACE}`)
+  return pluginId.endsWith(`@${CUSTOM_CONNECTOR_MARKETPLACE}`) || pluginId.endsWith(`@${LEGACY_CUSTOM_MARKETPLACE}`)
 }
 
 /**
- * Evaluate trust state for a `*@haha-custom` plugin against `<connectors>/custom.json`
+ * Evaluate trust state for a `*@cloudspire-custom` plugin against `<connectors>/custom.json`
  * and `<connectors>/trust.json`. Non-custom plugins always return `{ isCustom: false, trusted: true }`.
  * Custom plugins fail closed when missing from `custom.json`, unapproved, or stale (tampered).
  */
@@ -774,7 +775,7 @@ export function getCustomConnectorPluginTrustStatus(
   if (!isCustomConnectorPluginId(pluginId)) {
     return { isCustom: false, trusted: true }
   }
-  const id = pluginId.slice(0, -(`@${CUSTOM_CONNECTOR_MARKETPLACE}`).length)
+  const id = pluginId.slice(0, pluginId.lastIndexOf('@'))
   if (!id || RESERVED_CONNECTOR_IDS.has(id)) {
     return {
       isCustom: true,

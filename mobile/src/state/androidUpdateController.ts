@@ -1,8 +1,8 @@
 import type {
-  CCHahaUpdaterModule,
+  CloudspireUpdaterModule,
   DownloadProgressEvent,
   InstalledAppInfo,
-} from '../../modules/cchaha-updater'
+} from '../../modules/cloudspire-updater'
 import { connectionHeaders, hostOrigin } from '../core/connection'
 import {
   classifyUpdateError,
@@ -96,7 +96,7 @@ export type NetworkProbeResult = {
 }
 
 export type AndroidUpdateControllerDeps = {
-  nativeUpdater: CCHahaUpdaterModule
+  nativeUpdater: CloudspireUpdaterModule
   store: AndroidUpdateStore
   getNetworkState(): Promise<NetworkProbeResult>
   getConnection?: () => ActiveDesktopConnection | null
@@ -114,7 +114,7 @@ function isAlreadyInstalled(candidate: string, installed: string): boolean {
 }
 
 export class AndroidUpdateController {
-  private readonly nativeUpdater: CCHahaUpdaterModule
+  private readonly nativeUpdater: CloudspireUpdaterModule
   private readonly store: AndroidUpdateStore
   private readonly getNetworkState: () => Promise<NetworkProbeResult>
   private readonly externalGetConnection?: () => ActiveDesktopConnection | null

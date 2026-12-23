@@ -14,7 +14,7 @@ Object.assign(
     home,
     {
       CLAUDE_CODE_SIMPLE: '1',
-      CC_HAHA_AGENT_TEAMS_ENABLED: '1',
+      CLOUDSPIRE_AGENT_TEAMS_ENABLED: '1',
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
     },
     originalEnv,

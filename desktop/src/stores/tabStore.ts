@@ -15,8 +15,8 @@ import { useUIStore } from './uiStore'
 
 export { getActiveTabProfileScope, setActiveTabProfileScope }
 
-const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
-export const SERVER_PROFILE_TABS_STORAGE_KEY = 'cc-haha-server-profile-tabs'
+const TAB_STORAGE_KEY = 'cloudspire-open-tabs'
+export const SERVER_PROFILE_TABS_STORAGE_KEY = 'cloudspire-server-profile-tabs'
 
 function readScopedTabPersistence(): TabPersistence | null {
   const scope = getActiveTabProfileScope()

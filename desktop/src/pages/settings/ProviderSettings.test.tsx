@@ -269,7 +269,7 @@ describe('active sponsor providers', () => {
     expect(dialog.getByDisplayValue('claude-haiku-5-5')).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Fetch models' })).toBeDisabled()
     fireEvent.click(dialog.getByRole('button', { name: /Get API Key/ }))
-    expect(open).toHaveBeenCalledWith('https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cchaha')
+    expect(open).toHaveBeenCalledWith('https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cloudspire')
 
     fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-modelflare-key' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Fetch models' }))
@@ -324,8 +324,8 @@ describe('active sponsor providers', () => {
     expect(dialog.getAllByDisplayValue('claude-sonnet-5.5')).toHaveLength(2)
     expect(dialog.getByDisplayValue('claude-fable-5.2')).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Fetch models' })).toBeDisabled()
-    fireEvent.click(dialog.getByRole('button', { name: /通过 cc-haha 链接注册 ModelGo 并充值最高可享25美元赠金/ }))
-    expect(open).toHaveBeenCalledWith('https://modelgo.ai/?utm_source=cc-haha&utm_medium=sponsorship&utm_content=app&campaign_id=cc-haha&ad_group_id=app')
+    fireEvent.click(dialog.getByRole('button', { name: /通过 cloudspire 链接注册 ModelGo 并充值最高可享25美元赠金/ }))
+    expect(open).toHaveBeenCalledWith('https://modelgo.ai/?utm_source=cloudspire&utm_medium=sponsorship&utm_content=app&campaign_id=cloudspire&ad_group_id=app')
     fireEvent.click(dialog.getByRole('button', { name: /Get API Key/ }))
     expect(open).toHaveBeenCalledTimes(2)
 
@@ -388,7 +388,7 @@ describe('active sponsor providers', () => {
     expect(dialog.getByDisplayValue('claude-fable-5-2')).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Fetch models' })).toBeDisabled()
     fireEvent.click(dialog.getByRole('button', { name: /添加客服即可领取 5 额度体验金/ }))
-    expect(open).toHaveBeenCalledWith('https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cc_haha_202612&utm_content=app')
+    expect(open).toHaveBeenCalledWith('https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cloudspire_202612&utm_content=app')
     fireEvent.click(dialog.getByRole('button', { name: /Get API Key/ }))
     expect(open).toHaveBeenCalledTimes(2)
 
@@ -692,7 +692,7 @@ describe('provider request compatibility', () => {
     useSettingsStore.setState({ locale: 'en' })
     vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
     // The provider is the default: only the default's edits are written to
-    // cc-haha/settings.json, which these tests inspect.
+    // cloudspire/settings.json, which these tests inspect.
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [provider], activeId: provider.id })
     vi.spyOn(providersApi, 'getSettings').mockResolvedValue({ env: { CUSTOM_ENV: 'keep' }, futureSetting: true })
     vi.spyOn(providersApi, 'updateSettings').mockResolvedValue({ ok: true })
@@ -779,7 +779,7 @@ describe('provider request compatibility', () => {
 })
 
 /**
- * cc-haha/settings.json holds the default provider's runtime env, and every session
+ * cloudspire/settings.json holds the default provider's runtime env, and every session
  * on the default (Claude Official included) reads it. Saving any other provider
  * must not rewrite it, or the default starts sending to that provider (#1806).
  */

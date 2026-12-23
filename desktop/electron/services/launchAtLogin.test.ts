@@ -182,8 +182,8 @@ describe('launch at login service', () => {
     })
     expect(win.registeredArgs).toBeNull()
 
-    expect(shouldStartHiddenAtLogin({ app: win.app, platform: 'win32', argv: ['cc-haha.exe', LAUNCH_HIDDEN_ARG] })).toBe(true)
-    expect(shouldStartHiddenAtLogin({ app: win.app, platform: 'win32', argv: ['cc-haha.exe'] })).toBe(false)
-    expect(relaunchArgsWithoutHidden(['cc-haha.exe', LAUNCH_HIDDEN_ARG, '--profile=work', LAUNCH_HIDDEN_ARG])).toEqual(['--profile=work'])
+    expect(shouldStartHiddenAtLogin({ app: win.app, platform: 'win32', argv: ['cloudspire.exe', LAUNCH_HIDDEN_ARG] })).toBe(true)
+    expect(shouldStartHiddenAtLogin({ app: win.app, platform: 'win32', argv: ['cloudspire.exe'] })).toBe(false)
+    expect(relaunchArgsWithoutHidden(['cloudspire.exe', LAUNCH_HIDDEN_ARG, '--profile=work', LAUNCH_HIDDEN_ARG])).toEqual(['--profile=work'])
   })
 })

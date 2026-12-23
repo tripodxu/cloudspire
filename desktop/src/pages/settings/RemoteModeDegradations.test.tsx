@@ -30,7 +30,7 @@ describe('remote server mode graceful degradations', () => {
 
   beforeEach(() => {
     window.localStorage.clear()
-    window.localStorage.setItem('cc-haha-locale', 'en')
+    window.localStorage.setItem('cloudspire-locale', 'en')
     const mockHost: DesktopHost = {
       ...browserHost,
       kind: 'electron',

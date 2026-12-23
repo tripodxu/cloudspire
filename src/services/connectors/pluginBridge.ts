@@ -1,15 +1,18 @@
 import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { BUILTIN_CONNECTOR_MARKETPLACE, legacyConnectorPluginId, managedConnectorMarketplace } from '../../shared/connectorMarketplaces.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { getSettingsForSource, updateSettingsForSource } from '../../utils/settings/settings.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import { cacheAndRegisterPlugin } from '../../utils/plugins/pluginInstallationHelpers.js'
 import { loadAllPluginsCacheOnly } from '../../utils/plugins/pluginLoader.js'
-import { addMarketplaceSource, clearMarketplacesCache, loadKnownMarketplacesConfig } from '../../utils/plugins/marketplaceManager.js'
+import { addMarketplaceSource, clearMarketplacesCache, loadKnownMarketplacesConfig, saveKnownMarketplacesConfig } from '../../utils/plugins/marketplaceManager.js'
+import { hasPluginSecretFile, readPluginSecrets, writePluginSecrets } from '../../utils/plugins/pluginSecretStore.js'
 import { isPluginBlockedByPolicy } from '../../utils/plugins/pluginPolicy.js'
 import { uninstallPluginOp } from '../plugins/pluginOperations.js'
 import { buildCustomConnectorPlugin } from './customAdapter.js'
+import { installedConnectorPluginId } from './installedIdentity.js'
 import { CUSTOM_CONNECTOR_MARKETPLACE, getCustomConnector, validateCustomConnectorId } from './customRegistry.js'
 import { getRemoteRecipe } from './remoteCatalog.js'
 import { buildRemotePlugin } from './remoteConnector.js'
@@ -24,7 +27,7 @@ import type {
 
 import { nativeConnectorRecipes as recipes, renderNativeConnectorSkill } from './nativeConnectorSkill.js'
 
-export const BUILTIN_CONNECTOR_MARKETPLACE = 'haha-connectors'
+export { BUILTIN_CONNECTOR_MARKETPLACE }
 export { CUSTOM_CONNECTOR_MARKETPLACE } from './customRegistry.js'
 
 export type ConnectorPluginExtraFile = {
@@ -200,19 +203,36 @@ function resolveContainedExtraPath(pluginRoot: string, relPath: string): string 
 }
 
 async function assertMarketplaceOwnership(marketplace: string, root: string) {
-  const existing = (await loadKnownMarketplacesConfig())[marketplace]
-  if (existing && (existing.source.source !== 'directory' || resolve(existing.source.path) !== resolve(root))) {
-    throw new Error(`The ${marketplace} marketplace name is already used by another source`)
+  const known = await loadKnownMarketplacesConfig()
+  for (const [name, entry] of Object.entries(known)) {
+    if (managedConnectorMarketplace(name) !== marketplace) continue
+    if (entry.source.source !== 'directory' || resolve(entry.source.path) !== resolve(root)) {
+      throw new Error(`The ${name} marketplace name is already used by another source`)
+    }
   }
+  return known
 }
 
-function writeEnabled(definition: ConnectorDefinition, enabled: boolean) {
-  if (enabled && isPluginBlockedByPolicy(definition.pluginId)) {
+function writeEnabled(pluginId: string, enabled: boolean, previousId?: string) {
+  if (enabled && isPluginBlockedByPolicy(pluginId)) {
     throw new Error('This connector plugin is disabled by organization policy')
   }
   const settings = getSettingsForSource('userSettings')
+  const enabledPlugins = { ...settings?.enabledPlugins, [pluginId]: enabled }
+  // Only rebind an existing plugin after verifying its owned marketplace and entry.
+  // Do not let unrelated plugins read secrets via a name-only fallback.
+  const migrate = previousId && settings?.enabledPlugins?.[previousId] !== undefined && settings.enabledPlugins[pluginId] === undefined
+  const previousConfig = previousId && migrate ? settings?.pluginConfigs?.[previousId] : undefined
+  if (previousId && migrate) {
+    enabledPlugins[previousId] = false
+    if (!hasPluginSecretFile(pluginId)) {
+      const secrets = readPluginSecrets(previousId)
+      if (secrets) writePluginSecrets(pluginId, secrets)
+    }
+  }
   const { error } = updateSettingsForSource('userSettings', {
-    enabledPlugins: { ...settings?.enabledPlugins, [definition.pluginId]: enabled },
+    enabledPlugins,
+    ...(previousConfig && !settings?.pluginConfigs?.[pluginId] ? { pluginConfigs: { [pluginId]: previousConfig } } : {}),
   })
   if (error) throw error
   clearAllCaches()
@@ -226,7 +246,7 @@ export function installConnectorPlugin(
   return serialize(async () => {
     const identity = resolvePluginIdentity(definition)
     const { marketplace, name, root, isCustom } = identity
-    await assertMarketplaceOwnership(marketplace, root)
+    const known = await assertMarketplaceOwnership(marketplace, root)
     if (isPluginBlockedByPolicy(definition.pluginId)) throw new Error('This connector plugin is disabled by organization policy')
     const pluginRoot = join(root, 'plugins', name)
     await mkdir(join(root, '.claude-plugin'), { recursive: true })
@@ -317,7 +337,7 @@ export function installConnectorPlugin(
     let entries: Array<{ name: string; source: string; version: string }> = []
     try {
       const previous = JSON.parse(await readFile(marketFile, 'utf8'))
-      if (previous.name !== marketplace || !Array.isArray(previous.plugins)) throw new Error('Invalid managed connector marketplace')
+      if (managedConnectorMarketplace(previous.name) !== marketplace || !Array.isArray(previous.plugins)) throw new Error('Invalid managed connector marketplace')
       entries = previous.plugins
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -325,14 +345,26 @@ export function installConnectorPlugin(
     const entry = { name, source: `./plugins/${name}`, version, strict: true }
     await writeAtomic(marketFile, JSON.stringify({
       name: marketplace,
-      owner: { name: 'Claude Code Haha' },
+      owner: { name: 'cloudspire' },
       plugins: [...entries.filter(item => item.name !== name), entry],
     }, null, 2))
     clearMarketplacesCache()
-    await addMarketplaceSource({ source: 'directory', path: root })
+    const registration = await addMarketplaceSource({ source: 'directory', path: root })
+    if (registration.name !== marketplace) {
+      // addMarketplaceSource de-duplicates by source path. Register the new name
+      // alongside the old one until the remaining installed plugins are upgraded.
+      if (managedConnectorMarketplace(registration.name) !== marketplace) throw new Error('Invalid managed connector marketplace')
+      const current = await assertMarketplaceOwnership(marketplace, root)
+      const previous = current[registration.name]
+      if (!previous) throw new Error('Missing managed connector marketplace')
+      if (!current[marketplace]) await saveKnownMarketplacesConfig({ ...current, [marketplace]: previous })
+    }
     // Do not briefly expose an unauthenticated skill via installPluginOp's
     // default auto-enable. Reuse its cache/registration core, initially off.
-    writeEnabled(definition, false)
+    const previousId = legacyConnectorPluginId(definition.pluginId)
+    const wasManaged = previousId && known[previousId.split('@')[1]!] &&
+      entries.some(item => item.name === name && item.source === entry.source)
+    writeEnabled(definition.pluginId, false, wasManaged ? previousId : undefined)
     await cacheAndRegisterPlugin(definition.pluginId, entry, 'user', undefined, pluginRoot)
     clearAllCaches()
   })
@@ -342,15 +374,20 @@ export function setConnectorPluginEnabled(definition: ConnectorDefinition, enabl
   return serialize(async () => {
     const identity = resolvePluginIdentity(definition)
     await assertMarketplaceOwnership(identity.marketplace, identity.root)
-    writeEnabled(definition, enabled)
+    const pluginId = installedConnectorPluginId(definition.pluginId)
+    if (enabled && pluginId !== definition.pluginId && isPluginBlockedByPolicy(definition.pluginId)) {
+      throw new Error('This connector plugin is disabled by organization policy')
+    }
+    writeEnabled(pluginId, enabled)
   })
 }
 
 export async function isConnectorPluginReady(definition: ConnectorDefinition): Promise<boolean> {
   const identity = resolvePluginIdentity(definition)
   const { enabled, errors } = await loadAllPluginsCacheOnly()
-  const plugin = enabled.find(item => item.source === definition.pluginId)
-  if (!plugin || errors.some(error => error.source === definition.pluginId)) return false
+  const pluginId = installedConnectorPluginId(definition.pluginId)
+  const plugin = enabled.find(item => item.source === pluginId)
+  if (!plugin || errors.some(error => error.source === pluginId)) return false
   const skill = join(plugin.path, 'skills', identity.name, 'SKILL.md')
   try {
     if (!identity.isCustom) {
@@ -370,13 +407,14 @@ export function removeConnectorPlugin(definition: ConnectorDefinition): Promise<
   return serialize(async () => {
     const identity = resolvePluginIdentity(definition)
     await assertMarketplaceOwnership(identity.marketplace, identity.root)
-    writeEnabled(definition, false)
-    const result = await uninstallPluginOp(definition.pluginId, 'user', false)
+    const pluginId = installedConnectorPluginId(definition.pluginId)
+    writeEnabled(pluginId, false)
+    const result = await uninstallPluginOp(pluginId, 'user', false)
     if (!result.success && !result.message.includes('not installed')) throw new Error(result.message)
     const marketFile = join(identity.root, '.claude-plugin', 'marketplace.json')
     try {
       const market = JSON.parse(await readFile(marketFile, 'utf8'))
-      if (market.name !== identity.marketplace || !Array.isArray(market.plugins)) throw new Error('Invalid managed connector marketplace')
+      if (managedConnectorMarketplace(market.name) !== identity.marketplace || !Array.isArray(market.plugins)) throw new Error('Invalid managed connector marketplace')
       await writeAtomic(marketFile, JSON.stringify({ ...market, plugins: market.plugins.filter((entry: { name: string }) => entry.name !== identity.name) }, null, 2))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -390,7 +428,7 @@ export function removeConnectorPlugin(definition: ConnectorDefinition): Promise<
 export async function reloadConnectorSessions(sessionId?: string, requiredConnector?: ConnectorDefinition): Promise<void> {
   const identity = requiredConnector ? resolvePluginIdentity(requiredConnector) : undefined
   const name = identity?.name
-  const requiredPlugin = requiredConnector && name ? { pluginId: requiredConnector.pluginId, skillName: `${name}:${name}` } : undefined
+  const requiredPlugin = requiredConnector && name ? { pluginId: installedConnectorPluginId(requiredConnector.pluginId), skillName: `${name}:${name}` } : undefined
   const requiredMcpServer = requiredConnector?.transport === 'mcp' && name ? `plugin:${name}:service` : undefined
   const { conversationService } = await import('../../server/services/conversationService.js')
   const { reloadSessionComponents } = await import('../../server/services/sessionComponentReloadService.js')

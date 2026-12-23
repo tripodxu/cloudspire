@@ -70,7 +70,7 @@ describe('RemoteSyncWizardModal', () => {
   }
 
   beforeEach(() => {
-    window.localStorage.setItem('cc-haha-locale', 'en')
+    window.localStorage.setItem('cloudspire-locale', 'en')
     const scanMock = vi.fn().mockResolvedValue(mockInventory)
     const readProvidersMock = vi.fn().mockResolvedValue([
       {

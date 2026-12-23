@@ -420,16 +420,16 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   const antigravityAvailable = Boolean(antigravity && antigravity.status !== 'not_installed' && antigravityEnabled)
   // Before the initial provider list resolves, `antigravity` is still undefined.
   // Keep a persisted Antigravity engine/draft intact instead of demoting to
-  // `cc-haha` and clearing `__draft__` during cold start.
+  // `cloudspire` and clearing `__draft__` during cold start.
   const antigravityPending = !hasLoadedProviders && antigravity === undefined && antigravityEnabled
   const [selectedEngine, setSelectedEngine] = useState<ComposerEngine>(() =>
     draftRuntimeSelection
       ? draftRuntimeSelection.providerId === ANTIGRAVITY_ACP_PROVIDER_ID
         ? 'antigravity'
-        : 'cc-haha'
+        : 'cloudspire'
       : readLastComposerEngine(),
   )
-  const engine: ComposerEngine = (antigravityAvailable || antigravityPending) ? selectedEngine : 'cc-haha'
+  const engine: ComposerEngine = (antigravityAvailable || antigravityPending) ? selectedEngine : 'cloudspire'
   const isAntigravity = engine === 'antigravity'
   const draftPermissionMode = pickedPermissionMode ?? defaultPermissionMode
   const lastStandardSelectionRef = useRef<RuntimeSelection | null>(
@@ -1825,7 +1825,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         value={engine}
         onChange={handleEngineChange}
         items={[
-          { value: 'cc-haha', label: 'cc-haha', disabled: isSubmitting },
+          { value: 'cloudspire', label: 'cloudspire', disabled: isSubmitting },
           {
             value: 'antigravity',
             label: t('settings.providers.antigravity.name'),

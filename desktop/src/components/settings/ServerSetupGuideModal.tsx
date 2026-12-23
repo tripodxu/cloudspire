@@ -24,16 +24,16 @@ export type ServerSetupGuideTab = 'mac-mini' | 'cloud-vps' | 'secure-network'
 type CloudVpsMethod = 'docker' | 'script'
 
 const DOCKER_START_CMD =
-  'git clone --depth 1 https://github.com/NanmiCoder/cc-haha.git && cd cc-haha && docker compose -f deploy/server/docker-compose.yml up -d'
+  'git clone --depth 1 https://github.com/tripodxu/cloudspire.git && cd cloudspire && docker compose -f deploy/server/docker-compose.yml up -d'
 const DOCKER_TUNNEL_START_CMD =
   'docker compose -f deploy/server/docker-compose.yml --profile tunnel up -d'
 const DOCKER_PAIR_CMD =
-  'docker compose -f deploy/server/docker-compose.yml exec cc-haha-server claude-haha server pair'
+  'docker compose -f deploy/server/docker-compose.yml exec cloudspire-server cloudspire server pair'
 const SCRIPT_GLOBAL_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash'
+  'curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash'
 const SCRIPT_CN_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn'
-const SCRIPT_PAIR_CMD = 'claude-haha server pair'
+  'curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash -s -- --cn'
+const SCRIPT_PAIR_CMD = 'cloudspire server pair'
 
 export type ServerSetupGuideModalProps = {
   open: boolean

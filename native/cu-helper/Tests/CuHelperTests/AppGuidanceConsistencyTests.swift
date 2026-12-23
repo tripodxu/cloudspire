@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import cc_haha_computer_use
+@testable import cloudspire_computer_use
 
 /// Guards the per-app guidance against two failures that cost several real
 /// sessions.

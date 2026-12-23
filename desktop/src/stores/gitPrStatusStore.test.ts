@@ -14,7 +14,7 @@ import { useGitPrStatusStore } from './gitPrStatusStore'
 function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrStatus {
   return {
     sessionId: 's1',
-    workDir: '/workspace/cc-haha',
+    workDir: '/workspace/cloudspire',
     isGitRepo: true,
     branch: 'release/v0.9.5',
     defaultBranch: 'main',
@@ -25,11 +25,11 @@ function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrSt
     ahead: 0,
     behind: 0,
     mergedLocally: false,
-    repoFullName: 'NanmiCoder/cc-haha',
+    repoFullName: 'tripodxu/cloudspire',
     state: 'pr_open_pending',
     pr: {
       number: 2166,
-      url: 'https://github.com/NanmiCoder/cc-haha/pull/2166',
+      url: 'https://github.com/tripodxu/cloudspire/pull/2166',
       title: 'release: v0.9.5',
       state: 'open',
       isDraft: false,
@@ -66,7 +66,7 @@ describe('gitPrStatusStore', () => {
     const olderS2 = makeStatus({ sessionId: 's2', updatedAt: 1_000 })
     const plannedUnmaterialized = makeStatus({
       sessionId: 's-planned',
-      workDir: '/workspace/cc-haha',
+      workDir: '/workspace/cloudspire',
       branch: 'feat/planned',
       headSha: null,
       state: 'branch_local',
@@ -75,7 +75,7 @@ describe('gitPrStatusStore', () => {
     })
     const separateWorktree = makeStatus({
       sessionId: 's-wt',
-      workDir: '/workspace/cc-haha/.claude/worktrees/desktop-main-111',
+      workDir: '/workspace/cloudspire/.claude/worktrees/desktop-main-111',
       branch: 'main',
       isDefaultBranch: true,
       state: 'default_clean',
@@ -95,7 +95,7 @@ describe('gitPrStatusStore', () => {
     // Single-session force refresh advances CI from 4/20 to 5/20 on s1 only.
     const fresherS1 = makeStatus({
       sessionId: 's1',
-      workDir: '/workspace/cc-haha/',
+      workDir: '/workspace/cloudspire/',
       updatedAt: 2_000,
       pr: {
         ...olderS1.pr!,

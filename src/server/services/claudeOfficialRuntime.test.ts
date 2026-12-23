@@ -5,13 +5,13 @@ import {
   normalizeExplicitClaudeOfficialModelId,
   resolveClaudeOfficialRuntimeModel,
 } from './claudeOfficialRuntime.js'
-import { hahaOAuthService } from './hahaOAuthService.js'
+import { cloudspireOAuthService } from './cloudspireOAuthService.js'
 
 describe('Claude official runtime model selection', () => {
-  let tokenSpy: ReturnType<typeof spyOn<typeof hahaOAuthService, 'ensureFreshTokens'>>
+  let tokenSpy: ReturnType<typeof spyOn<typeof cloudspireOAuthService, 'ensureFreshTokens'>>
 
   beforeEach(() => {
-    tokenSpy = spyOn(hahaOAuthService, 'ensureFreshTokens')
+    tokenSpy = spyOn(cloudspireOAuthService, 'ensureFreshTokens')
   })
 
   afterEach(() => {

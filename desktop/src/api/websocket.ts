@@ -2,6 +2,7 @@ import type { ClientMessage, ServerMessage } from '../types/chat'
 import { getAuthToken, getBaseUrl } from './client'
 import { isTouchH5Document } from '../lib/touchH5'
 import { canUseLivePreviewPip } from '../lib/livePreviewPipCapability'
+import { getServerAdminTokenPrefix } from '../lib/desktopHost/serverProfileConfiguration'
 
 type MessageHandler = (msg: ServerMessage) => void
 export type WebSocketConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
@@ -10,7 +11,6 @@ type ConnectionStateHandler = (state: WebSocketConnectionState) => void
 const HEARTBEAT_INTERVAL_MS = 30_000
 const HEARTBEAT_TIMEOUT_MS = 10_000
 const WS_TICKET_TIMEOUT_MS = 5_000
-const ADMIN_TOKEN_PREFIX = 'cch_srv_'
 const ADMIN_TOKEN_REVOKED_CLOSE_CODE = 4001
 
 type Connection = {
@@ -28,7 +28,7 @@ type Connection = {
 }
 
 /**
- * Exchange a long-lived Server Admin Token (`cch_srv_...`) for a single-use
+ * Exchange a long-lived Server Admin Token for a single-use
  * 30-second WebSocket ticket so the permanent token never appears in reverse
  * proxy URL logs. Returns null for non-admin tokens or if the server does not
  * support tickets yet (caller falls back to legacy `?token=`).
@@ -37,7 +37,7 @@ export async function requestRemoteWsTicket(
   options: { timeoutMs?: number } = {},
 ): Promise<string | null> {
   const token = getAuthToken()
-  if (!token || !token.startsWith(ADMIN_TOKEN_PREFIX)) {
+  if (!token || !getServerAdminTokenPrefix(token)) {
     return null
   }
   const base = getBaseUrl().replace(/\/+$/, '')
@@ -92,7 +92,7 @@ class WebSocketManager {
     }
 
     const token = getAuthToken()
-    const useTicketExchange = Boolean(token && token.startsWith(ADMIN_TOKEN_PREFIX))
+    const useTicketExchange = Boolean(token && getServerAdminTokenPrefix(token))
 
     const conn: Connection = {
       ws: null,

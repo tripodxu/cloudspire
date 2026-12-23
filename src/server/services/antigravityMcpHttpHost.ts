@@ -33,7 +33,7 @@ function tokensEqual(expected: string, actual: string): boolean {
 }
 
 /**
- * Per-session loopback Streamable HTTP host for injecting cc-haha MCP servers
+ * Per-session loopback Streamable HTTP host for injecting cloudspire MCP servers
  * into `agy acp`. Handles bearer auth, unauthenticated `/.well-known/*` probes,
  * `agy`'s pre-initialize `server/discover` RPC, and per-session transport cleanup.
  */

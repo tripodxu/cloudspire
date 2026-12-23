@@ -18,8 +18,8 @@ const session = (patch: Partial<Session>): Session => ({
   createdAt: '',
   modifiedAt: '',
   messageCount: 0,
-  projectPath: '/Users/me/code/cc-haha',
-  workDir: '/Users/me/code/cc-haha',
+  projectPath: '/Users/me/code/cloudspire',
+  workDir: '/Users/me/code/cloudspire',
   workDirExists: true,
   ...patch,
 })
@@ -31,10 +31,10 @@ const checkpoint = (index: number, count: number, startedAt?: number): Checkpoin
 
 describe('navigation subtitle', () => {
   test('uses the repository root for worktrees and appends the branch only when known', () => {
-    const worktree = session({ projectRoot: '/Users/me/code/cc-haha', workDir: '/tmp/worktrees/feat-x' })
-    expect(projectName(worktree)).toBe('cc-haha')
-    expect(sessionSubtitle(worktree, 'main')).toBe('cc-haha · main')
-    expect(sessionSubtitle(worktree, null)).toBe('cc-haha')
+    const worktree = session({ projectRoot: '/Users/me/code/cloudspire', workDir: '/tmp/worktrees/feat-x' })
+    expect(projectName(worktree)).toBe('cloudspire')
+    expect(sessionSubtitle(worktree, 'main')).toBe('cloudspire · main')
+    expect(sessionSubtitle(worktree, null)).toBe('cloudspire')
     expect(sessionSubtitle(session({ projectRoot: null, workDir: 'C:\\code\\app\\' }), '  ')).toBe('app')
     expect(sessionSubtitle(null, 'main')).toBe('main')
     expect(
@@ -42,11 +42,11 @@ describe('navigation subtitle', () => {
         session({ runtimeProviderId: 'antigravity-acp' }),
         'main'
       )
-    ).toBe('cc-haha · main · Antigravity')
+    ).toBe('cloudspire · main · Antigravity')
   })
 
   test('abbreviates only a real home directory prefix', () => {
-    expect(displayPath('/Users/me/code/cc-haha')).toBe('~/code/cc-haha')
+    expect(displayPath('/Users/me/code/cloudspire')).toBe('~/code/cloudspire')
     expect(displayPath('/home/dev')).toBe('~')
     expect(displayPath('/opt/Users/me')).toBe('/opt/Users/me')
     expect(displayPath(null)).toBe('')

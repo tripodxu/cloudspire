@@ -145,15 +145,15 @@ describe('antigravitySessionReferenceBridge', () => {
   })
 
   test('resolves ACP-prefixed session reference tool names strictly and rejects unrelated tools', () => {
-    expect(resolveAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_ReadSession')).toBe('ReadSession')
-    expect(resolveAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_readsession')).toBe('ReadSession')
-    expect(resolveAntigravitySessionReferenceToolName('mcp__cc_haha_session_reference__ListSessions')).toBe('ListSessions')
-    expect(isAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_ReadSession')).toBe(true)
-    expect(isAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_ListSessions')).toBe(true)
+    expect(resolveAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_ReadSession')).toBe('ReadSession')
+    expect(resolveAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_readsession')).toBe('ReadSession')
+    expect(resolveAntigravitySessionReferenceToolName('mcp__cloudspire_session_reference__ListSessions')).toBe('ListSessions')
+    expect(isAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_ReadSession')).toBe(true)
+    expect(isAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_ListSessions')).toBe(true)
 
-    expect(resolveAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_CreateSession')).toBeUndefined()
-    expect(resolveAntigravitySessionReferenceToolName('mcp_cc-haha-session-reference_SendSessionMessage')).toBeUndefined()
-    expect(resolveAntigravitySessionReferenceToolName('mcp_cc-haha-browser-use_BrowserSnapshot')).toBeUndefined()
+    expect(resolveAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_CreateSession')).toBeUndefined()
+    expect(resolveAntigravitySessionReferenceToolName('mcp_cloudspire-session-reference_SendSessionMessage')).toBeUndefined()
+    expect(resolveAntigravitySessionReferenceToolName('mcp_cloudspire-browser-use_BrowserSnapshot')).toBeUndefined()
     expect(resolveAntigravitySessionReferenceToolName('ReadSession')).toBeUndefined()
     expect(isAntigravitySessionReferenceToolName(undefined)).toBe(false)
   })
@@ -569,10 +569,10 @@ describe('antigravitySessionReferenceBridge', () => {
     const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
-    const tempDir = await mkdtemp(join(tmpdir(), 'cchaha-lazy-sr-'))
+    const tempDir = await mkdtemp(join(tmpdir(), 'cloudspire-lazy-sr-'))
     try {
-      await mkdir(join(tempDir, 'cc-haha', 'session-collaboration'), { recursive: true })
-      await writeFile(join(tempDir, 'cc-haha', 'session-collaboration', 'state.json'), '{not-valid-json', 'utf8')
+      await mkdir(join(tempDir, 'cloudspire', 'session-collaboration'), { recursive: true })
+      await writeFile(join(tempDir, 'cloudspire', 'session-collaboration', 'state.json'), '{not-valid-json', 'utf8')
       process.env.CLAUDE_CONFIG_DIR = tempDir
 
       const bridge = await createAntigravitySessionReferenceBridge('sess-lazy-ok')

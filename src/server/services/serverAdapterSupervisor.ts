@@ -36,7 +36,7 @@ function resolveWorkerInvocation(flag: string): { command: string; args: string[
       args: ['--no-env-file', workerPath, flag],
     }
   }
-  // Compiled sidecar / standalone binary fallback (`claude-sidecar` or `claude-haha`)
+  // Compiled sidecar / standalone binary fallback (`claude-sidecar` or `cloudspire`)
   return {
     command: process.execPath,
     args: ['cli', '--server-adapters-worker', flag],
@@ -100,7 +100,7 @@ function spawnAdapterChild(name: string, state: ManagedAdapterState): void {
     env: {
       ...process.env,
       SERVER_URL: wsServerUrl,
-      CC_HAHA_LOCAL_ACCESS_TOKEN: state.localAccessToken,
+      CLOUDSPIRE_LOCAL_ACCESS_TOKEN: state.localAccessToken,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -192,9 +192,9 @@ export async function restartManagedAdapters(target?: 'wechat'): Promise<boolean
   const state = activeState
   if (!state) {
     // Desktop Host Mode: Electron Main owns the adapter sidecars and exposes an
-    // authenticated loopback bridge (`CC_HAHA_BROWSER_BRIDGE_URL`) to the server.
-    const bridgeUrl = process.env.CC_HAHA_BROWSER_BRIDGE_URL?.trim()
-    const bridgeToken = process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN?.trim()
+    // authenticated loopback bridge (`CLOUDSPIRE_BROWSER_BRIDGE_URL`) to the server.
+    const bridgeUrl = process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL?.trim()
+    const bridgeToken = process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN?.trim()
     if (bridgeUrl && bridgeToken) {
       try {
         const res = await fetch(`${bridgeUrl.replace(/\/+$/, '')}/host/adapters/restart`, {

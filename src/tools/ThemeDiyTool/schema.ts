@@ -104,7 +104,7 @@ export const themeDiyInputJSONSchema = {
     tokens: {
       type: 'object',
       additionalProperties: { type: 'string' },
-      description: 'Allowlisted CC-Haha CSS custom properties such as --cc-bg, --cc-s0, --cc-s1, --cc-s2, --cc-bd, --cc-bd2, --cc-bd-strong, --cc-t1, --cc-t2, --cc-t3, --cc-ac, --cc-ok, --cc-wn, --cc-er, --v6c-send-fill, --color-code-keyword, etc. RGB triplets and glass fills are auto-derived.',
+      description: 'Allowlisted cloudspire CSS custom properties such as --cc-bg, --cc-s0, --cc-s1, --cc-s2, --cc-bd, --cc-bd2, --cc-bd-strong, --cc-t1, --cc-t2, --cc-t3, --cc-ac, --cc-ok, --cc-wn, --cc-er, --v6c-send-fill, --color-code-keyword, etc. RGB triplets and glass fills are auto-derived.',
     },
     terminalTokens: {
       type: 'object',

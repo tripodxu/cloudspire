@@ -28,7 +28,7 @@ test('prompt optimize HTTP controls work on empty, running, and idle sessions wi
     CLAUDE_CLI_PATH: fileURLToPath(
       new URL('../fixtures/mock-sdk-cli.ts', import.meta.url),
     ),
-    CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+    CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
     MOCK_SDK_STREAM_DELAY_MS: '1200',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
@@ -202,7 +202,7 @@ test('draft prompt optimize route works without creating sessions for saved prov
     CLAUDE_CLI_PATH: fileURLToPath(
       new URL('../fixtures/mock-sdk-cli.ts', import.meta.url),
     ),
-    CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+    CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_AUTOUPDATER: '1',
@@ -263,8 +263,8 @@ test('draft prompt optimize route works without creating sessions for saved prov
     })
     await providerService.activateProvider(savedProvider.id)
 
-    const { hahaOAuthService } = await import('../../services/hahaOAuthService.js')
-    await hahaOAuthService.saveTokens({
+    const { cloudspireOAuthService } = await import('../../services/cloudspireOAuthService.js')
+    await cloudspireOAuthService.saveTokens({
       accessToken: 'sk-ant-oat01-fixture-token',
       refreshToken: 'sk-ant-ort01-fixture-refresh',
       expiresAt: Date.now() + 60 * 60 * 1000,
@@ -384,7 +384,7 @@ test('draft prompt optimize route works without creating sessions for saved prov
     expect((await slowClaudePending).status).toBe(499)
 
     // 5c. Without Claude OAuth login, explicit providerId: null returns 401.
-    await hahaOAuthService.deleteTokens()
+    await cloudspireOAuthService.deleteTokens()
     const unauthClaudeResp = await fetch(`${base}/api/prompt-optimize`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

@@ -3547,11 +3547,11 @@ describe('ActiveSession header', () => {
           ahead: 0,
           behind: 0,
           mergedLocally: false,
-          repoFullName: 'NanmiCoder/cc-haha',
+          repoFullName: 'tripodxu/cloudspire',
           state: 'pr_ci_failed',
           pr: {
             number: 430,
-            url: 'https://github.com/NanmiCoder/cc-haha/pull/430',
+            url: 'https://github.com/tripodxu/cloudspire/pull/430',
             title: 'fix: lan stall',
             state: 'open',
             isDraft: false,

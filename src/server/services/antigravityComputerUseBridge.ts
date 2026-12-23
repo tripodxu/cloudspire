@@ -28,7 +28,7 @@ import { isComputerUseEnabledForDispatch } from '../../utils/computerUse/skillGa
 import type { AntigravityMcpServerConfig } from './antigravityAcp.js'
 import { createAntigravityMcpHttpHost } from './antigravityMcpHttpHost.js'
 
-export const ANTIGRAVITY_COMPUTER_USE_SERVER_NAME = 'cc-haha-computer-use'
+export const ANTIGRAVITY_COMPUTER_USE_SERVER_NAME = 'cloudspire-computer-use'
 
 const ENABLED_GRANT_FLAGS = {
   clipboardRead: true,
@@ -77,7 +77,7 @@ const ALLOWED_ANTIGRAVITY_CU_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...buildPlatformComputerUseTools({ platform: 'win32', screenshotFiltering: 'none', teachMode: true }, 'pixels'),
 ].map(tool => tool.name.toLowerCase()))
 
-const CU_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cc[-_]haha[-_]computer[-_]use_{1,2}([a-z0-9_]+)$/i
+const CU_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cloudspire[-_]computer[-_]use_{1,2}([a-z0-9_]+)$/i
 
 /**
  * Match ACP tool names emitted by `agy acp` for our injected Computer Use MCP server.
@@ -97,9 +97,9 @@ export function buildAntigravityComputerUsePrompt(
 ): string {
   const basePrompt = getComputerUsePrompt(platform)
   const header = [
-    `# cc-haha Computer Use MCP (${ANTIGRAVITY_COMPUTER_USE_SERVER_NAME})`,
+    `# cloudspire Computer Use MCP (${ANTIGRAVITY_COMPUTER_USE_SERVER_NAME})`,
     `When the user asks to inspect or operate native desktop applications on this machine, use the MCP tools provided by \`${ANTIGRAVITY_COMPUTER_USE_SERVER_NAME}\` (such as \`js\` / \`js_reset\` on macOS or \`desktop\` on Windows/Linux).`,
-    'Computer Use is already globally authorized in cc-haha Settings for this session. Do not bypass it with osascript, AppleScript, System Events, or shell GUI scripting.',
+    'Computer Use is already globally authorized in cloudspire Settings for this session. Do not bypass it with osascript, AppleScript, System Events, or shell GUI scripting.',
   ].join('\n')
   return `${header}\n\n${basePrompt}`
 }
@@ -135,7 +135,7 @@ function formatLockHeldMessage(holder: string): string {
 }
 
 /**
- * Create a per-session loopback Streamable HTTP MCP bridge exposing cc-haha's real
+ * Create a per-session loopback Streamable HTTP MCP bridge exposing cloudspire's real
  * Computer Use execution engine (`createComputerUseMcpServer` + `bindSessionContext`)
  * to `agy acp`. Returns `null` when Computer Use is disabled in Settings.
  */

@@ -8,12 +8,12 @@ import {
   getServerAuthFilePath,
 } from '../../server/services/serverAdminAuthService.js'
 
-describe('claude-haha server CLI subcommands', () => {
+describe('cloudspire server CLI subcommands', () => {
   let tempConfigDir: string
   let env: NodeJS.ProcessEnv
 
   beforeEach(async () => {
-    tempConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-server-cli-'))
+    tempConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-server-cli-'))
     env = {
       CLAUDE_CONFIG_DIR: tempConfigDir,
     }
@@ -55,7 +55,8 @@ describe('claude-haha server CLI subcommands', () => {
       record: { id: string; name: string; tokenHash: string; tokenPreview: string }
     }
     expect(created.ok).toBe(true)
-    expect(created.token.startsWith('cch_srv_')).toBe(true)
+    expect(created.token.startsWith('cloudspire_srv_')).toBe(true)
+    expect(created.record.tokenPreview).toBe(`cloudspire_srv_...${created.token.slice(-4)}`)
     expect(created.record.name).toBe('ubuntu-workstation')
 
     const authFile = getServerAuthFilePath(env)
@@ -130,7 +131,7 @@ describe('claude-haha server CLI subcommands', () => {
 
     const out: string[] = []
     const code = await runServerCli(
-      ['status', '--url', 'http://127.0.0.1:13456', '--token', 'cch_srv_testtoken1234567890', '--json'],
+      ['status', '--url', 'http://127.0.0.1:13456', '--token', 'cloudspire_srv_testtoken1234567890', '--json'],
       {
         stdout: (line) => out.push(line),
         stderr: () => {},

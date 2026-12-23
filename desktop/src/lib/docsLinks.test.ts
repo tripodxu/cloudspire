@@ -44,20 +44,20 @@ describe('docsLinks', () => {
 
   it('maps all semantic server documentation keys to stable routes and anchors', () => {
     expect(SERVER_DOCS_PATHS.overview).toBe('/server')
-    expect(getServerDocsUrl('macMini', 'zh')).toBe('https://cchaha.ai/server/mac-mini')
-    expect(getServerDocsUrl('macMiniUnattended', 'en')).toBe('https://cchaha.ai/en/server/mac-mini#unattended')
-    expect(getServerDocsUrl('cloudVpsFirewall', 'zh-TW')).toBe('https://cchaha.ai/server/cloud-vps#firewall')
-    expect(getServerDocsUrl('cloudVpsDocker', 'en')).toBe('https://cchaha.ai/en/server/cloud-vps#docker')
-    expect(getServerDocsUrl('cloudVpsInstallScript', 'en')).toBe('https://cchaha.ai/en/server/cloud-vps#install-script')
-    expect(getServerDocsUrl('networkCloudflareTunnel', 'zh')).toBe('https://cchaha.ai/server/network-https#cloudflare-tunnel')
-    expect(getServerDocsUrl('networkTailscale', 'en')).toBe('https://cchaha.ai/en/server/network-https#tailscale')
-    expect(getServerDocsUrl('networkHttpsProxy', 'jp')).toBe('https://cchaha.ai/en/server/network-https#https-proxy')
-    expect(getServerDocsUrl('remoteFeaturesSync', 'zh')).toBe('https://cchaha.ai/server/remote-features#sync')
-    expect(getServerDocsUrl('remoteFeaturesOauth', 'en')).toBe('https://cchaha.ai/en/server/remote-features#oauth')
-    expect(getServerDocsUrl('remoteFeaturesBrowserUse', 'kr')).toBe('https://cchaha.ai/en/server/remote-features#browser-use')
-    expect(getServerDocsUrl('troubleshootingTimeout', 'zh')).toBe('https://cchaha.ai/server/troubleshooting#timeout')
-    expect(getServerDocsUrl('troubleshootingAuth', 'en')).toBe('https://cchaha.ai/en/server/troubleshooting#auth')
-    expect(getServerDocsUrl('troubleshootingWebsocket', 'en')).toBe('https://cchaha.ai/en/server/troubleshooting#websocket')
+    expect(getServerDocsUrl('macMini', 'zh')).toBe('https://cloudspire.logicc.top/server/mac-mini')
+    expect(getServerDocsUrl('macMiniUnattended', 'en')).toBe('https://cloudspire.logicc.top/en/server/mac-mini#unattended')
+    expect(getServerDocsUrl('cloudVpsFirewall', 'zh-TW')).toBe('https://cloudspire.logicc.top/server/cloud-vps#firewall')
+    expect(getServerDocsUrl('cloudVpsDocker', 'en')).toBe('https://cloudspire.logicc.top/en/server/cloud-vps#docker')
+    expect(getServerDocsUrl('cloudVpsInstallScript', 'en')).toBe('https://cloudspire.logicc.top/en/server/cloud-vps#install-script')
+    expect(getServerDocsUrl('networkCloudflareTunnel', 'zh')).toBe('https://cloudspire.logicc.top/server/network-https#cloudflare-tunnel')
+    expect(getServerDocsUrl('networkTailscale', 'en')).toBe('https://cloudspire.logicc.top/en/server/network-https#tailscale')
+    expect(getServerDocsUrl('networkHttpsProxy', 'jp')).toBe('https://cloudspire.logicc.top/en/server/network-https#https-proxy')
+    expect(getServerDocsUrl('remoteFeaturesSync', 'zh')).toBe('https://cloudspire.logicc.top/server/remote-features#sync')
+    expect(getServerDocsUrl('remoteFeaturesOauth', 'en')).toBe('https://cloudspire.logicc.top/en/server/remote-features#oauth')
+    expect(getServerDocsUrl('remoteFeaturesBrowserUse', 'kr')).toBe('https://cloudspire.logicc.top/en/server/remote-features#browser-use')
+    expect(getServerDocsUrl('troubleshootingTimeout', 'zh')).toBe('https://cloudspire.logicc.top/server/troubleshooting#timeout')
+    expect(getServerDocsUrl('troubleshootingAuth', 'en')).toBe('https://cloudspire.logicc.top/en/server/troubleshooting#auth')
+    expect(getServerDocsUrl('troubleshootingWebsocket', 'en')).toBe('https://cloudspire.logicc.top/en/server/troubleshooting#websocket')
   })
 
   it('opens external docs via desktopHost.shell.open and falls back to window.open on error', async () => {
@@ -72,12 +72,12 @@ describe('docsLinks', () => {
     window.desktopHost = mockHost
 
     await openServerDocs('cloudVpsFirewall', 'zh')
-    expect(shellOpen).toHaveBeenCalledWith('https://cchaha.ai/server/cloud-vps#firewall')
+    expect(shellOpen).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/cloud-vps#firewall')
 
     shellOpen.mockRejectedValueOnce(new Error('shell unavailable'))
     const windowOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
-    await openExternalDocsUrl('https://cchaha.ai/en/server')
-    expect(windowOpen).toHaveBeenCalledWith('https://cchaha.ai/en/server', '_blank', 'noopener,noreferrer')
+    await openExternalDocsUrl('https://cloudspire.logicc.top/en/server')
+    expect(windowOpen).toHaveBeenCalledWith('https://cloudspire.logicc.top/en/server', '_blank', 'noopener,noreferrer')
   })
 
   it('rejects non-http(s) URLs in sanitizeExternalHttpUrl and openExternalHttpUrl without invoking shell or window.open', async () => {

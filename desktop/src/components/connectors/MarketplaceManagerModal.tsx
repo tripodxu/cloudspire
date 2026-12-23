@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { managedConnectorMarketplace } from '../../../../src/shared/connectorMarketplaces'
 import { Download, Plus, RefreshCw, Store, Trash2 } from 'lucide-react'
 import { pluginsApi } from '@/api/plugins'
 import { Badge } from '@/components/ui/Badge'
@@ -52,7 +53,10 @@ export function MarketplaceManagerModal({
     setError(null)
     try {
       const response = await pluginsApi.listMarketplaces(currentWorkDir)
-      setMarketplaces(response.marketplaces)
+      setMarketplaces(response.marketplaces.filter(({ name, source }) => {
+        const managed = managedConnectorMarketplace(name)
+        return !managed || name === managed || !response.marketplaces.some(item => item.name === managed && item.source === source)
+      }))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -184,13 +188,13 @@ export function MarketplaceManagerModal({
               <div className="divide-y divide-[var(--color-border)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
                 {marketplaces.map((marketplace) => {
                   const isBusy = busyName === marketplace.name
-                  const isManagedMarketplace = marketplace.name === 'haha-connectors' || marketplace.name === 'haha-custom'
+                  const managedName = managedConnectorMarketplace(marketplace.name)
                   return (
                     <div key={marketplace.name} className="flex items-start justify-between gap-3 px-3 py-2.5">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[13px] font-medium text-[var(--color-text-primary)]">
-                            {marketplace.name}
+                            {managedName ?? marketplace.name}
                           </span>
                           <Badge tone={marketplace.autoUpdate ? 'success' : 'neutral'} size="xs" pill={false}>
                             {marketplace.autoUpdate
@@ -214,7 +218,7 @@ export function MarketplaceManagerModal({
                           disabled={isBusy}
                           onClick={() => void handleUpdateMarketplace(marketplace.name)}
                         />
-                        {!isManagedMarketplace && (
+                        {!managedName && (
                           <IconButton
                             size="sm"
                             tone="muted"

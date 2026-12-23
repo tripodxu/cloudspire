@@ -494,7 +494,7 @@ async function handleCurrentModel(req: Request): Promise<Response> {
       currentModelId = explicitModel || settingsEnvModel || GROK_DEFAULT_MAIN_MODEL
       currentModelName = currentModelId
     } else if (activeProvider) {
-      // Provider is active — only use the provider-managed cc-haha settings
+      // Provider is active — only use the provider-managed cloudspire settings
       // when owned by and in sync with the active provider.
       const providerEnvModel = settingsEnvModel
       if (providerEnvModel && !explicitModel) {

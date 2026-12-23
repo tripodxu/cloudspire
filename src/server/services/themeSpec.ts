@@ -1,7 +1,7 @@
 /**
  * Declarative Custom Theme Specification, Token Compiler & WCAG Contrast Auditor
  *
- * Abstracts CC-Haha's single-layer source token system (`desktop/src/theme/globals.css`)
+ * Abstracts cloudspire's single-layer source token system (`desktop/src/theme/globals.css`)
  * into a safe, allowlisted schema so users and AI agents can author custom themes
  * without touching application CSS or injecting arbitrary rules.
  */

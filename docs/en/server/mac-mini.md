@@ -7,7 +7,7 @@ order: 1
 
 # Mac mini and LAN Host Mode
 
-If you have an always-on Mac mini at home or a desktop machine at the office, you do **not** need to run a standalone CLI server. Open the signed cc-haha Desktop app on that machine and pair your laptop in three quick steps.
+If you have an always-on Mac mini at home or a desktop machine at the office, you do **not** need to run a standalone CLI server. Open the signed cloudspire Desktop app on that machine and pair your laptop in three quick steps.
 
 Compared with a headless Linux VM, Desktop Host Mode gives you two big advantages:
 - **Zero deployment overhead**: reuse the models, Git credentials, repositories, and local toolchains already set up on that computer.
@@ -15,14 +15,14 @@ Compared with a headless Linux VM, Desktop Host Mode gives you two big advantage
 
 ## Step 1: Share your host computer (Mac mini)
 
-1. Open **cc-haha Desktop** on the Mac mini and make sure it is running in **Local** mode.
+1. Open **cloudspire Desktop** on the Mac mini and make sure it is running in **Local** mode.
 2. Go to **Settings → Server & Cloud** and open the **Share this computer with other devices (LAN / Public Tunnel / Tailscale)** section.
 3. Pick how your laptop will reach it:
    - **Same Wi-Fi / Office LAN**: keep the automatically detected LAN address (for example `http://192.168.1.20:3456`).
    - **Away from home · Built-in Cloudflare Tunnel (no extra software)**: enable the built-in **Cloudflare Public Tunnel** right inside the card (Quick Tunnel needs no account; Named Tunnel accepts your Cloudflare token for a fixed HTTPS hostname) and turn on Keep Awake. This tunnel fronts the main desktop server port and stays strictly isolated from the restricted phone gateway.
    - **Away from home · Tailscale private mesh (recommended long-term)**: install [Tailscale](./network-https.md#tailscale) on both machines; the card detects the `100.x.y.z` address automatically so you can select it in one click.
    - **Custom public address (optional)**: if you run your own reverse proxy or tunnel domain, enter it in the custom public URL field.
-4. Click **Generate Pairing Code** and copy the `cchaha://connect?...#pair=...` connect string (valid for 5 minutes, single-use).
+4. Click **Generate Pairing Code** and copy the `cloudspire://connect?...#pair=...` connect string (valid for 5 minutes, single-use).
 
 :::info
 Desktop pairs by pasting the connect string — do not scan a Desktop pairing string with a phone camera or WeChat. To connect your phone to your computer, use **Settings → Phone connection** instead.
@@ -30,10 +30,10 @@ Desktop pairs by pasting the connect string — do not scan a Desktop pairing st
 
 ## Step 2: Pair from your laptop in 10 seconds
 
-1. On your laptop, open **cc-haha Desktop** and go to **Settings → Server & Cloud** (or click the **Local** environment pill in the sidebar → **Connect to remote / cloud server...**).
-2. Click **Add Remote Node** and paste `cchaha://connect?...#pair=...` into **Quick Connect String / Pairing Code**.
+1. On your laptop, open **cloudspire Desktop** and go to **Settings → Server & Cloud** (or click the **Local** environment pill in the sidebar → **Connect to remote / cloud server...**).
+2. Click **Add Remote Node** and paste `cloudspire://connect?...#pair=...` into **Quick Connect String / Pairing Code**.
 3. Keep **Switch to this node immediately after saving / pairing** checked and click **Pair & Add**.
-   - Desktop exchanges the one-time code for a per-device `cch_srv_...` admin token and saves it in your OS keychain (macOS Keychain / Windows Credential Manager).
+   - Desktop exchanges the one-time code for a per-device `cloudspire_srv_...` admin token and saves it in your OS keychain (macOS Keychain / Windows Credential Manager).
 4. Once switched, jump back and forth between **Local** and your **Mac mini** anytime from the sidebar environment pill.
 
 ### Managing and revoking paired devices
@@ -59,23 +59,23 @@ Run once in Terminal on the Mac mini:
 sudo pmset -a sleep 0 displaysleep 0 disksleep 0 autorestart 1
 ```
 
-While the built-in Cloudflare Tunnel is active, cc-haha also holds an app-level power-save blocker; system-level `pmset` ensures macOS itself never enters deep sleep during idle periods and boots back up automatically after a power outage.
+While the built-in Cloudflare Tunnel is active, cloudspire also holds an app-level power-save blocker; system-level `pmset` ensures macOS itself never enters deep sleep during idle periods and boots back up automatically after a power outage.
 
 ### 3. Enable Launch at Login and pin a fixed port
 
 - **Automatic login** (optional): for hands-free recovery after power outages, turn off FileVault under **System Settings → Privacy & Security** and enable automatic login under **Users & Groups**. If physical security requires FileVault, keep it enabled and unlock once after reboots.
-- **Launch at Login**: add **Claude Code Haha** under **System Settings → General → Login Items**.
+- **Launch at Login**: add **cloudspire** under **System Settings → General → Login Items**.
 - **Pin the host port (strongly recommended)**: under **Settings → Phone connection → Same Wi-Fi** (Advanced connection settings) on the Mac mini, set a fixed port such as `3456` and restart the app. Without a fixed port, a reboot can pick a different port and break existing laptop profiles.
 
 :::warning Remote Computer Use requires Desktop Host Mode
-Do not replace Desktop Host Mode with a headless `launchd` `claude-haha server start` daemon if you need Remote Computer Use. Native macOS `cu-helper` verifies the signed Desktop app chain and will not run under a standalone CLI daemon.
+Do not replace Desktop Host Mode with a headless `launchd` `cloudspire server start` daemon if you need Remote Computer Use. Native macOS `cu-helper` verifies the signed Desktop app chain and will not run under a standalone CLI daemon.
 :::
 
 ### 4. Grant macOS TCC permissions once
 
-1. Directly on the Mac mini (or via Tailscale + macOS **Screen Sharing** / VNC), open cc-haha Desktop.
+1. Directly on the Mac mini (or via Tailscale + macOS **Screen Sharing** / VNC), open cloudspire Desktop.
 2. Go to **Settings → Computer Use → Open Permission Card** and grant both **Accessibility** and **Screen Recording**.
-3. **Fully quit and relaunch cc-haha** so macOS applies the permissions to the running process.
+3. **Fully quit and relaunch cloudspire** so macOS applies the permissions to the running process.
 
 ### 5. Control remotely from your laptop
 

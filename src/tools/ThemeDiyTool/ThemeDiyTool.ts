@@ -3,7 +3,7 @@ import { callThemeDiyBridge } from './bridge.js'
 import { isDesktopThemeDiyAvailable } from './gate.js'
 import { themeDiyInputJSONSchema, themeDiyInputSchema } from './schema.js'
 
-const description = `Design, live-preview, audit WCAG contrast, save, undo, or reset custom CC-Haha UI color themes in real time.
+const description = `Design, live-preview, audit WCAG contrast, save, undo, or reset custom cloudspire UI color themes in real time.
 Use whenever the user asks to customize, DIY, restyle, or adjust the app's color palette, theme, skin, contrast, or dark/light mood.
 - Start with action:"inspect" if you need to see the current active theme, preview draft, or saved themes.
 - Use action:"preview" to apply a draft theme immediately via hot-reload so the user sees the UI transform live without overwriting saved themes. Set patch:true to tweak individual tokens incrementally on top of the current preview.

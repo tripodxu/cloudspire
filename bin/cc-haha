@@ -1,3 +1,0 @@
-#!/usr/bin/env -S bun --no-env-file
-
-await import('./claude-haha')

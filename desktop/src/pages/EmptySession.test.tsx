@@ -400,7 +400,7 @@ describe('EmptySession', () => {
     mocks.resetTaskList.mockResolvedValue(undefined)
     mocks.getProviderAuthStatus.mockResolvedValue({
       hasAuth: true,
-      source: 'cc-haha-provider',
+      source: 'cloudspire-provider',
     })
   })
 
@@ -540,7 +540,7 @@ describe('EmptySession', () => {
   })
 
   it.each(['@', '/', '/empty', '+'] as const)('hides withdrawn bundled capabilities in %s while keeping personal skills and other plugins', async (entry) => {
-    const withdrawnPackage = 'office-frontend-design@haha-connectors'
+    const withdrawnPackage = 'office-frontend-design@cloudspire-connectors'
     mocks.listReferences.mockResolvedValue({
       plugins: [
         { kind: 'plugin', id: withdrawnPackage, name: 'office-frontend-design', displayName: 'Removed frontend plugin', description: 'Design', source: withdrawnPackage, modelText: 'Use removed plugin' },
@@ -1387,7 +1387,7 @@ describe('EmptySession', () => {
     mocks.createSession.mockResolvedValue({ sessionId: 'explicit-auth-session' })
     mocks.getProviderAuthStatus.mockImplementation(async (providerId?: string) => (
       providerId === 'provider-explicit'
-        ? { hasAuth: true, source: 'cc-haha-provider' }
+        ? { hasAuth: true, source: 'cloudspire-provider' }
         : { hasAuth: false, source: 'none' }
     ))
     useSessionRuntimeStore.getState().setSelection('__draft__', {
@@ -1593,7 +1593,7 @@ describe('EmptySession', () => {
 
   it('pastes copied desktop files into a new-session draft as path attachments', async () => {
     mocks.isTauriRuntime = true
-    const copiedFile = new File(['{\"name\":\"cc-haha\"}'], 'ignored-name.json', {
+    const copiedFile = new File(['{\"name\":\"cloudspire\"}'], 'ignored-name.json', {
       type: 'application/json',
     })
     Object.defineProperty(copiedFile, 'path', {
@@ -3197,9 +3197,9 @@ describe('EmptySession', () => {
     }
 
     beforeEach(() => {
-      window.localStorage.removeItem('cc-haha-composer-engine')
-      window.localStorage.removeItem('cc-haha-antigravity-last-selection')
-      window.localStorage.removeItem('cc-haha-antigravity-enabled')
+      window.localStorage.removeItem('cloudspire-composer-engine')
+      window.localStorage.removeItem('cloudspire-antigravity-last-selection')
+      window.localStorage.removeItem('cloudspire-antigravity-enabled')
     })
 
     it('hides the engine switcher when Antigravity is not installed or disabled', () => {
@@ -3219,7 +3219,7 @@ describe('EmptySession', () => {
     })
 
     it('preserves Antigravity engine lock and persisted antigravity-acp draft on cold start before providers load (#2117)', () => {
-      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+      window.localStorage.setItem('cloudspire-composer-engine', 'antigravity')
       useSessionRuntimeStore.getState().setSelection(DRAFT_RUNTIME_SELECTION_KEY, {
         providerId: 'antigravity-acp',
         modelId: 'gemini-3.8-pro',
@@ -3260,8 +3260,8 @@ describe('EmptySession', () => {
       expect(within(switcher).getByRole('radio', { name: 'Antigravity' })).toBeChecked()
     })
 
-    it('demotes back to cc-haha and clears stale antigravity-acp draft once providers confirm Antigravity is not installed (#2117)', () => {
-      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+    it('demotes back to cloudspire and clears stale antigravity-acp draft once providers confirm Antigravity is not installed (#2117)', () => {
+      window.localStorage.setItem('cloudspire-composer-engine', 'antigravity')
       useSessionRuntimeStore.getState().setSelection(DRAFT_RUNTIME_SELECTION_KEY, {
         providerId: 'antigravity-acp',
         modelId: 'gemini-3.8-pro',
@@ -3310,7 +3310,7 @@ describe('EmptySession', () => {
       const switcher = screen.getByRole('radiogroup', { name: 'Agent engine' })
       fireEvent.click(within(switcher).getByRole('radio', { name: 'Antigravity' }))
 
-      expect(window.localStorage.getItem('cc-haha-composer-engine')).toBe('antigravity')
+      expect(window.localStorage.getItem('cloudspire-composer-engine')).toBe('antigravity')
       expect(screen.getByTestId('model-selector')).toHaveAttribute('data-locked-provider-id', 'antigravity-acp')
       expect(screen.getByTestId('permission-mode-selector')).toHaveAttribute('data-allowed-modes', 'default,acceptEdits,auto,plan,bypassPermissions')
 
@@ -3609,9 +3609,9 @@ describe('EmptySession', () => {
 
   describe('default Agent Teams for new sessions', () => {
     beforeEach(() => {
-      window.localStorage.removeItem('cc-haha-composer-engine')
-      window.localStorage.removeItem('cc-haha-antigravity-last-selection')
-      window.localStorage.removeItem('cc-haha-antigravity-enabled')
+      window.localStorage.removeItem('cloudspire-composer-engine')
+      window.localStorage.removeItem('cloudspire-antigravity-last-selection')
+      window.localStorage.removeItem('cloudspire-antigravity-enabled')
     })
 
     it('auto-arms Agent Teams on fresh drafts without a cost dialog, wraps the first send, and lets x disarm only the current draft', async () => {
@@ -3861,7 +3861,7 @@ describe('EmptySession', () => {
         },
         antigravityEnabled: true,
       })
-      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+      window.localStorage.setItem('cloudspire-composer-engine', 'antigravity')
       mocks.createSession.mockResolvedValueOnce({
         sessionId: 'slash-agy-1',
         workDir: '/workspace/project',
@@ -3925,7 +3925,7 @@ describe('EmptySession', () => {
         },
         antigravityEnabled: true,
       })
-      window.localStorage.setItem('cc-haha-composer-engine', 'antigravity')
+      window.localStorage.setItem('cloudspire-composer-engine', 'antigravity')
       mocks.createSession.mockResolvedValueOnce({
         sessionId: 'path-agy-1',
         workDir: '/workspace/project',

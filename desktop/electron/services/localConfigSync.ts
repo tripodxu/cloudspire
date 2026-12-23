@@ -100,7 +100,7 @@ function resolvePaths(options?: { homeDir?: string; configDir?: string }) {
 }
 
 function scanProviders(configDir: string): LocalProviderSyncCandidate[] {
-  const parsed = readJsonFileSafe(path.join(configDir, 'cc-haha', 'providers.json'))
+  const parsed = readJsonFileSafe(path.join(configDir, 'cloudspire', 'providers.json'))
   if (!isRecord(parsed) || !Array.isArray(parsed.providers)) return []
 
   const results: LocalProviderSyncCandidate[] = []
@@ -153,7 +153,7 @@ function scanProviders(configDir: string): LocalProviderSyncCandidate[] {
 }
 
 function scanLocalOAuthPresence(configDir: string): LocalConfigSyncInventory['localOAuth'] {
-  const dir = path.join(configDir, 'cc-haha')
+  const dir = path.join(configDir, 'cloudspire')
   const exists = (file: string) => fs.existsSync(path.join(dir, file))
   return {
     claude: exists('oauth.json'),
@@ -479,7 +479,7 @@ export function readLocalProvidersForSync(
 ): Array<Record<string, unknown>> {
   const { configDir } = resolvePaths(options)
   const wanted = new Set(providerIds)
-  const parsed = readJsonFileSafe(path.join(configDir, 'cc-haha', 'providers.json'))
+  const parsed = readJsonFileSafe(path.join(configDir, 'cloudspire', 'providers.json'))
   if (!isRecord(parsed) || !Array.isArray(parsed.providers)) return []
 
   const selected: Array<Record<string, unknown>> = []

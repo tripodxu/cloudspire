@@ -1,8 +1,8 @@
 /**
  * Provider Service — preset-based provider configuration
  *
- * Storage: ~/.claude/cc-haha/providers.json (lightweight index)
- * Active provider env vars written to ~/.claude/cc-haha/settings.json
+ * Storage: ~/.claude/cloudspire/providers.json (lightweight index)
+ * Active provider env vars written to ~/.claude/cloudspire/settings.json
  * (isolated from the original Claude Code's ~/.claude/settings.json)
  */
 
@@ -46,8 +46,8 @@ import {
   isOpenAIOfficialProviderId,
 } from './openaiOfficialProvider.js'
 import { getDesktopOpenAICodexModelCatalog, readCachedDesktopOpenAICodexModelCatalog } from './openaiModelCatalog.js'
-import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
-import { hahaOAuthService } from './hahaOAuthService.js'
+import { cloudspireOpenAIOAuthService } from './cloudspireOpenAIOAuthService.js'
+import { cloudspireOAuthService } from './cloudspireOAuthService.js'
 import {
   GROK_MODEL_CATALOG_ENV_KEY,
   GROK_OFFICIAL_PROVIDER,
@@ -59,7 +59,7 @@ import {
   DEEPSEEK_ACCOUNT_PROVIDER,
   isDeepSeekAccountProviderId,
 } from './deepseekAccountProvider.js'
-import { hahaDeepSeekOAuthService } from './hahaDeepSeekOAuthService.js'
+import { cloudspireDeepSeekOAuthService } from './cloudspireDeepSeekOAuthService.js'
 import {
   CLAUDE_OFFICIAL_DEFAULT_MODELS,
 } from './claudeOfficialRuntime.js'
@@ -77,7 +77,7 @@ import {
   type MagpieModel,
   type MagpieStatus,
 } from './magpieGateway.js'
-import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
+import { cloudspireGrokOAuthService } from './cloudspireGrokOAuthService.js'
 import {
   CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
   ensurePersistentStorageUpgraded,
@@ -135,7 +135,7 @@ import {
 
 type ProviderAuthStatus = {
   hasAuth: boolean
-  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'original-settings' | 'env' | 'none'
+  source: 'cloudspire-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
 }
 
@@ -254,12 +254,12 @@ export class ProviderService {
     return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
   }
 
-  private getCcHahaDir(): string {
-    return path.join(this.getConfigDir(), 'cc-haha')
+  private getCloudspireDir(): string {
+    return path.join(this.getConfigDir(), 'cloudspire')
   }
 
   private getIndexPath(): string {
-    return path.join(this.getCcHahaDir(), 'providers.json')
+    return path.join(this.getCloudspireDir(), 'providers.json')
   }
 
   /** Serialize index read/modify/write across instances; settings callbacks read without this lock. */
@@ -280,7 +280,7 @@ export class ProviderService {
 
   private async readIndex(): Promise<ProvidersIndex> {
     const migration = await ensurePersistentStorageUpgraded()
-    if (migration.failures.some(failure => failure.startsWith('cc-haha/settings.json:'))) {
+    if (migration.failures.some(failure => failure.startsWith('cloudspire/settings.json:'))) {
       throw ApiError.internal('Provider settings upgrade failed. Retry after the settings file is writable.')
     }
     return readRecoverableJsonFile({
@@ -870,7 +870,7 @@ export class ProviderService {
   }
 
   /**
-   * Ensures cc-haha/settings.json is owned by and synced with `activeId` when
+   * Ensures cloudspire/settings.json is owned by and synced with `activeId` when
    * providers.json was switched externally (for example by Magpie) before an
    * explicit Desktop model selection writes to managed settings.
    */
@@ -997,7 +997,7 @@ export class ProviderService {
     globalDefault: boolean,
   ): Promise<ProviderAuthStatus> {
     if (id === CLAUDE_OFFICIAL_PROVIDER_ID) {
-      const tokens = await hahaOAuthService.ensureFreshTokens()
+      const tokens = await cloudspireOAuthService.ensureFreshTokens()
       if (tokens?.accessToken) {
         return {
           hasAuth: true,
@@ -1008,7 +1008,7 @@ export class ProviderService {
       return globalDefault ? this.checkAmbientAuth() : this.checkOriginalSettingsAuth()
     }
     if (isOpenAIOfficialProviderId(id)) {
-      const tokens = await hahaOpenAIOAuthService.ensureFreshTokens()
+      const tokens = await cloudspireOpenAIOAuthService.ensureFreshTokens()
       const hasAuth = !!(tokens?.accessToken && tokens.refreshToken)
       return {
         hasAuth,
@@ -1017,7 +1017,7 @@ export class ProviderService {
       }
     }
     if (isGrokOfficialProviderId(id)) {
-      const tokens = await hahaGrokOAuthService.ensureFreshTokens()
+      const tokens = await cloudspireGrokOAuthService.ensureFreshTokens()
       const hasAuth = !!(tokens?.accessToken && tokens.refreshToken)
       return {
         hasAuth,
@@ -1026,7 +1026,7 @@ export class ProviderService {
       }
     }
     if (isDeepSeekAccountProviderId(id)) {
-      const tokens = await hahaDeepSeekOAuthService.loadTokens()
+      const tokens = await cloudspireDeepSeekOAuthService.loadTokens()
       return {
         hasAuth: !!tokens,
         source: tokens ? 'deepseek-oauth' : 'none',
@@ -1043,7 +1043,7 @@ export class ProviderService {
       )
       const authEnv = buildProviderAuthEnv(provider, presetDefaultEnv, needsProxy)
       if (Object.values(authEnv).some(value => value.length > 0)) {
-        return { hasAuth: true, source: 'cc-haha-provider', activeProvider: provider.name }
+        return { hasAuth: true, source: 'cloudspire-provider', activeProvider: provider.name }
       }
     }
     if (globalDefault) return this.checkAmbientAuth()
@@ -1456,7 +1456,7 @@ export class ProviderService {
  */
 function connectivityProbeSessionId(): string {
   const random = globalThis.crypto?.randomUUID?.()
-  return random ? `cc-haha-probe-${random}` : 'cc-haha-probe'
+  return random ? `cloudspire-probe-${random}` : 'cloudspire-probe'
 }
 
 async function buildDirectTestRequest(

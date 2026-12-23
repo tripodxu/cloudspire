@@ -69,18 +69,18 @@ describe('antigravityThemeDiyBridge', () => {
   })
 
   test('resolves ACP prefixed ThemeDiy tool names back to canonical ThemeDiy', () => {
-    expect(resolveAntigravityThemeDiyToolName('mcp_cc-haha-theme-diy_ThemeDiy')).toBe('ThemeDiy')
-    expect(resolveAntigravityThemeDiyToolName('mcp_cc-haha-theme-diy_themediy')).toBe('ThemeDiy')
-    expect(resolveAntigravityThemeDiyToolName('mcp__cc_haha_theme_diy__ThemeDiy')).toBe('ThemeDiy')
-    expect(isAntigravityThemeDiyToolName('mcp_cc-haha-theme-diy_ThemeDiy')).toBe(true)
+    expect(resolveAntigravityThemeDiyToolName('mcp_cloudspire-theme-diy_ThemeDiy')).toBe('ThemeDiy')
+    expect(resolveAntigravityThemeDiyToolName('mcp_cloudspire-theme-diy_themediy')).toBe('ThemeDiy')
+    expect(resolveAntigravityThemeDiyToolName('mcp__cloudspire_theme_diy__ThemeDiy')).toBe('ThemeDiy')
+    expect(isAntigravityThemeDiyToolName('mcp_cloudspire-theme-diy_ThemeDiy')).toBe(true)
 
-    expect(resolveAntigravityThemeDiyToolName('mcp_cc-haha-session-reference_ReadSession')).toBeUndefined()
+    expect(resolveAntigravityThemeDiyToolName('mcp_cloudspire-session-reference_ReadSession')).toBeUndefined()
     expect(resolveAntigravityThemeDiyToolName('ThemeDiy')).toBeUndefined()
     expect(isAntigravityThemeDiyToolName(undefined)).toBe(false)
   })
 
   test('exposes ThemeDiy tool over Streamable HTTP MCP and executes inspect, preview, and save', async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'cc-haha-agy-theme-diy-'))
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cloudspire-agy-theme-diy-'))
     tempDirs.push(dir)
     const service = new ThemeService(dir)
     const bridge = await createAntigravityThemeDiyBridge('side-theme-agy-1', { service })

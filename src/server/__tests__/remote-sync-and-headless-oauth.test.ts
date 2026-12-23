@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { startServer } from '../index.js'
+import { startServer, stopServerRuntimeForShutdown } from '../index.js'
 import { H5AccessService } from '../services/h5AccessService.js'
 import { parseOAuthCallbackInput } from '../services/oauthCallbackParser.js'
 import { ServerAdminAuthService } from '../services/serverAdminAuthService.js'
@@ -22,12 +22,12 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
     SERVER_MODE_ENV,
     WORKSPACE_ROOTS_ENV,
     'SERVER_AUTH_REQUIRED',
-    'CC_HAHA_LOCAL_ACCESS_TOKEN',
+    'CLOUDSPIRE_LOCAL_ACCESS_TOKEN',
   ]
 
   beforeEach(async () => {
     for (const key of envKeys) savedEnv[key] = process.env[key]
-    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-remote-sync-'))
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-remote-sync-'))
     configDir = path.join(tempRoot, '.claude')
     workspaceDir = path.join(tempRoot, 'workspace')
     await fs.mkdir(configDir, { recursive: true })
@@ -38,11 +38,14 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
     process.env.CLAUDE_CONFIG_DIR = configDir
     process.env[SERVER_MODE_ENV] = 'remote'
     process.env[WORKSPACE_ROOTS_ENV] = workspaceDir
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'local-internal-sync-secret-987654'
+    process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'local-internal-sync-secret-987654'
   })
 
   afterEach(async () => {
-    server?.stop(true)
+    if (server) {
+      await server.stop(true)
+      await stopServerRuntimeForShutdown()
+    }
     server = null
     for (const key of envKeys) {
       if (savedEnv[key] === undefined) delete process.env[key]
@@ -115,7 +118,7 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
     expect(importBody.activeProviderId).toBe(importBody.imported[0]?.id)
 
     if (process.platform !== 'win32') {
-      const providersStat = await fs.stat(path.join(configDir, 'cc-haha', 'providers.json'))
+      const providersStat = await fs.stat(path.join(configDir, 'cloudspire', 'providers.json'))
       expect(providersStat.mode & 0o777).toBe(0o600)
     }
 
@@ -217,7 +220,7 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
     expect(preflightBody.results.find((r) => r.name === 'missing-bin')?.ok).toBe(false)
 
     // 4. Headless OAuth start works without serverPort (Claude manual & OpenAI manual with redirectPort)
-    const claudeStart = await fetch(`${baseUrl}/api/haha-oauth/start`, {
+    const claudeStart = await fetch(`${baseUrl}/api/cloudspire-oauth/start`, {
       method: 'POST',
       headers: adminHeaders,
       body: JSON.stringify({ manual: true }),
@@ -227,7 +230,7 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
     expect(claudeBody.manual).toBe(true)
     expect(claudeBody.authorizeUrl).toContain('platform.claude.com%2Foauth%2Fcode%2Fcallback')
 
-    const openaiStart = await fetch(`${baseUrl}/api/haha-openai-oauth/start`, {
+    const openaiStart = await fetch(`${baseUrl}/api/cloudspire-openai-oauth/start`, {
       method: 'POST',
       headers: adminHeaders,
       body: JSON.stringify({ manual: true, redirectPort: 1455 }),
@@ -314,8 +317,8 @@ describe('remote sync APIs (providers import, skills upload/delete, MCP prefligh
   })
 
   test('OAuth completeSession preserves session and returns 502 OAUTH_UPSTREAM_NETWORK_ERROR on upstream network failure', async () => {
-    const { HahaOAuthService } = await import('../services/hahaOAuthService.js')
-    const svc = new HahaOAuthService()
+    const { CloudspireOAuthService } = await import('../services/cloudspireOAuthService.js')
+    const svc = new CloudspireOAuthService()
     const session = svc.startSession({ manual: true })
 
     let attempts = 0

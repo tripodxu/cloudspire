@@ -99,9 +99,9 @@ function getCliDesktopEndpoint(): {
   token: string
   sessionId: string
 } | null {
-  const serverUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL?.trim()
-  const token = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN?.trim()
-  const sessionId = process.env.CC_HAHA_SESSION_ID?.trim()
+  const serverUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL?.trim()
+  const token = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN?.trim()
+  const sessionId = process.env.CLOUDSPIRE_SESSION_ID?.trim()
   if (!serverUrl || !token || !sessionId) return null
   return { serverUrl: serverUrl.replace(/\/+$/, ''), token, sessionId }
 }

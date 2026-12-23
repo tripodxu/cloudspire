@@ -55,12 +55,12 @@ import { providersApi } from '../../api/providers'
 import { DEFAULT_DESKTOP_USAGE_WIDGET_PREFERENCES } from '../../api/desktopUiPreferences'
 import { useProviderStore } from '../../stores/providerStore'
 import { useSettingsStore } from '../../stores/settingsStore'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
 import { useMagpieStore } from '../../stores/magpieStore'
 import { useUsageSummaryStore } from '../../stores/usageSummaryStore'
 
 const providerState = useProviderStore.getState()
-const oauthState = useHahaOAuthStore.getState()
+const oauthState = useCloudspireOAuthStore.getState()
 const usageSummaryState = useUsageSummaryStore.getState()
 
 const FULL_SUMMARY = {
@@ -175,7 +175,7 @@ beforeEach(() => {
   vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: 'openai-official' })
   vi.spyOn(providersApi, 'getSettings').mockResolvedValue({})
   useProviderStore.setState({ providers: [], activeId: 'openai-official', providerOrder: [], hasLoadedProviders: false, isLoading: false })
-  useHahaOAuthStore.setState({ ...oauthState, status: null })
+  useCloudspireOAuthStore.setState({ ...oauthState, status: null })
   useUsageSummaryStore.setState({
     ...usageSummaryState,
     summary: null,
@@ -194,9 +194,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  useHahaOAuthStore.getState().stopPolling()
+  useCloudspireOAuthStore.getState().stopPolling()
   useProviderStore.setState(providerState)
-  useHahaOAuthStore.setState(oauthState)
+  useCloudspireOAuthStore.setState(oauthState)
   useUsageSummaryStore.setState(usageSummaryState)
   vi.restoreAllMocks()
 })

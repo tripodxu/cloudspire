@@ -66,10 +66,10 @@ function hasFlag(args: readonly string[], ...flags: string[]): boolean {
 
 export function formatServerCliHelp(): string {
   return [
-    'Usage: claude-haha server <command> [options]',
+    'Usage: cloudspire server <command> [options]',
     '',
     'Commands:',
-    '  start                  Start standalone CC-Haha Server (headless/remote mode)',
+    '  start                  Start standalone cloudspire Server (headless/remote mode)',
     '  pair                   Generate a 5-minute one-time pairing connect string & QR',
     '  status                 Check server health, capabilities, and configured tokens',
     '  token create           Create a new remote-desktop administrator token',
@@ -79,7 +79,7 @@ export function formatServerCliHelp(): string {
     'Start Options:',
     '  --host <host>          Bind address (default: SERVER_HOST or 0.0.0.0)',
     '  --port <port>          Listen port (default: SERVER_PORT or 3456)',
-    '  --public-url <url>     Advertised public/domain URL for connect URIs (or CC_HAHA_PUBLIC_URL)',
+    '  --public-url <url>     Advertised public/domain URL for connect URIs (or CLOUDSPIRE_PUBLIC_URL)',
     '  --workspace-root <dir> Allow browsing an additional workspace directory (repeatable)',
     '  --pair                 Always generate a fresh one-time pairing code on startup',
     '  --no-adapters          Do not supervise configured IM adapter processes',
@@ -185,7 +185,7 @@ async function runTokenSubcommand(
   if (action === 'revoke') {
     const idArg = args.slice(1).find((item) => !item.startsWith('-'))
     if (!idArg) {
-      io.stderr('Usage: claude-haha server token revoke <id>')
+      io.stderr('Usage: cloudspire server token revoke <id>')
       return 1
     }
     try {
@@ -304,12 +304,12 @@ async function runPairSubcommand(
       : []
 
     io.stdout('========================================================================')
-    io.stdout('[CC-Haha Server] One-Time Desktop Pairing (valid for ' + Math.round(ttl / 60) + ' min):')
+    io.stdout('[cloudspire Server] One-Time Desktop Pairing (valid for ' + Math.round(ttl / 60) + ' min):')
     io.stdout('')
     io.stdout(`  Pairing Code:  ${code}`)
     if (connectUrls.length > 0) {
       io.stdout('')
-      io.stdout('  Paste ONE line into CC-Haha Desktop -> Settings -> Server Connection:')
+      io.stdout('  Paste ONE line into cloudspire Desktop -> Settings -> Server Connection:')
       for (const entry of connectUrls.slice(0, 3)) {
         const tag =
           entry.kind === 'public'
@@ -331,8 +331,8 @@ async function runPairSubcommand(
       io.stdout('')
       io.stdout('  [Notice] Only private LAN / Docker bridge IP(s) detected.')
       io.stdout('  For cloud servers (Tencent Cloud / Alibaba Cloud / VPS) or Docker,')
-      io.stdout('  pass your domain or public address via --public-url or CC_HAHA_PUBLIC_URL:')
-      io.stdout('    claude-haha server pair --public-url https://your-domain.example')
+      io.stdout('  pass your domain or public address via --public-url or CLOUDSPIRE_PUBLIC_URL:')
+      io.stdout('    cloudspire server pair --public-url https://your-domain.example')
     }
     if (!noQr && connectUri) {
       const qr = await renderTerminalQr(connectUri)
@@ -504,12 +504,12 @@ async function runStartSubcommand(
   })
   if (bootstrap.created) {
     io.stdout('========================================================================')
-    io.stdout('[CC-Haha Server] Generated initial administrator token ("bootstrap"):')
+    io.stdout('[cloudspire Server] Generated initial administrator token ("bootstrap"):')
     io.stdout('')
     io.stdout(`  ${bootstrap.token}`)
     io.stdout('')
-    io.stdout('Copy this token into CC-Haha Desktop -> Settings -> Server Connection.')
-    io.stdout('Manage tokens anytime with: claude-haha server token list | create | revoke')
+    io.stdout('Copy this token into cloudspire Desktop -> Settings -> Server Connection.')
+    io.stdout('Manage tokens anytime with: cloudspire server token list | create | revoke')
     io.stdout('========================================================================')
   }
 
@@ -521,7 +521,7 @@ async function runStartSubcommand(
   const noQr = hasFlag(args, '--no-qr')
 
   if (addresses.length > 0) {
-    io.stdout('[CC-Haha Server] Reachable addresses:')
+    io.stdout('[cloudspire Server] Reachable addresses:')
     for (const entry of addresses.slice(0, 4)) {
       const tag =
         entry.kind === 'public'
@@ -549,9 +549,9 @@ async function runStartSubcommand(
     })
 
     io.stdout('========================================================================')
-    io.stdout('[CC-Haha Server] Quick Connect (one-time pairing, expires in 10 min):')
+    io.stdout('[cloudspire Server] Quick Connect (one-time pairing, expires in 10 min):')
     io.stdout('')
-    io.stdout('  Paste this single line into CC-Haha Desktop -> Settings -> Server Connection:')
+    io.stdout('  Paste this single line into cloudspire Desktop -> Settings -> Server Connection:')
     io.stdout(`  ${primaryUri}`)
     if (addresses.length > 1) {
       for (const extra of addresses.slice(1, 3)) {
@@ -576,7 +576,7 @@ async function runStartSubcommand(
       io.stdout('')
       io.stdout('  [Notice] Only private LAN / Docker bridge IP(s) detected.')
       io.stdout('  For cloud servers (Tencent Cloud / Alibaba Cloud / VPS) or Docker,')
-      io.stdout('  set CC_HAHA_PUBLIC_URL or run: claude-haha server pair --public-url https://your-domain.example')
+      io.stdout('  set CLOUDSPIRE_PUBLIC_URL or run: cloudspire server pair --public-url https://your-domain.example')
     }
     if (!noQr) {
       const qr = await renderTerminalQr(primaryUri)
@@ -585,7 +585,7 @@ async function runStartSubcommand(
         io.stdout(qr.trimEnd())
       }
     }
-    io.stdout('  Need a fresh pairing code later? Run: claude-haha server pair')
+    io.stdout('  Need a fresh pairing code later? Run: cloudspire server pair')
     io.stdout('========================================================================')
   }
 

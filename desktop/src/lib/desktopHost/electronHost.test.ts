@@ -84,12 +84,12 @@ describe('electron desktop host', () => {
     const unlisten = vi.fn()
     const subscribe = vi.fn().mockResolvedValue(unlisten)
     const host = createElectronHost({ invoke, subscribe })
-    await host.appMode.migration.prepare('D:\\cc-haha-data')
+    await host.appMode.migration.prepare('D:\\cloudspire-data')
     await host.appMode.migration.start('migration-1')
     await host.appMode.migration.status()
     await host.appMode.migration.cancel('migration-1')
     expect(invoke.mock.calls).toEqual([
-      [ELECTRON_IPC_CHANNELS.migrationPrepare, { targetDir: 'D:\\cc-haha-data' }],
+      [ELECTRON_IPC_CHANNELS.migrationPrepare, { targetDir: 'D:\\cloudspire-data' }],
       [ELECTRON_IPC_CHANNELS.migrationStart, { id: 'migration-1' }],
       [ELECTRON_IPC_CHANNELS.migrationStatus, undefined],
       [ELECTRON_IPC_CHANNELS.migrationCancel, { id: 'migration-1' }],
@@ -548,8 +548,8 @@ describe('electron desktop host', () => {
     const host = createElectronHost({ invoke, subscribe })
 
     await host.serverProfiles.getState()
-    await host.serverProfiles.save({ name: 'Ubuntu Box', baseUrl: 'https://code.example.test', token: 'cch_srv_token' })
-    await host.serverProfiles.testConnection({ baseUrl: 'https://code.example.test', token: 'cch_srv_token' })
+    await host.serverProfiles.save({ name: 'Ubuntu Box', baseUrl: 'https://code.example.test', token: 'cloudspire_srv_token' })
+    await host.serverProfiles.testConnection({ baseUrl: 'https://code.example.test', token: 'cloudspire_srv_token' })
     await host.serverProfiles.switchProfile({ profileId: 'srv-1', localSidecarPolicy: 'stop' })
     await host.serverProfiles.stopLocalSidecar()
     await host.serverProfiles.delete('srv-1')
@@ -560,11 +560,11 @@ describe('electron desktop host', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, ELECTRON_IPC_CHANNELS.serverProfilesSave, {
       name: 'Ubuntu Box',
       baseUrl: 'https://code.example.test',
-      token: 'cch_srv_token',
+      token: 'cloudspire_srv_token',
     })
     expect(invoke).toHaveBeenNthCalledWith(3, ELECTRON_IPC_CHANNELS.serverProfilesTestConnection, {
       baseUrl: 'https://code.example.test',
-      token: 'cch_srv_token',
+      token: 'cloudspire_srv_token',
     })
     expect(invoke).toHaveBeenNthCalledWith(4, ELECTRON_IPC_CHANNELS.serverProfilesSwitch, {
       profileId: 'srv-1',

@@ -25,18 +25,18 @@ let tmpDir: string
 const saved: Record<string, string | undefined> = {}
 const ENV_KEYS = [
   'CLAUDE_CONFIG_DIR',
-  'CC_HAHA_LOCAL_INDEX',
-  'CC_HAHA_TRACE_API_CALLS',
+  'CLOUDSPIRE_LOCAL_INDEX',
+  'CLOUDSPIRE_TRACE_API_CALLS',
   'CLAUDE_CODE_ENTRYPOINT',
-  'CC_HAHA_TRANSCRIPT_ENTRYPOINT',
+  'CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT',
 ] as const
 
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'trace-near-'))
   for (const key of ENV_KEYS) saved[key] = process.env[key]
   process.env.CLAUDE_CONFIG_DIR = tmpDir
-  process.env.CC_HAHA_LOCAL_INDEX = 'on'
-  process.env.CC_HAHA_TRACE_API_CALLS = '1'
+  process.env.CLOUDSPIRE_LOCAL_INDEX = 'on'
+  process.env.CLOUDSPIRE_TRACE_API_CALLS = '1'
   clearTraceCaptureStateForTests()
 })
 
@@ -103,7 +103,7 @@ describe('GET /api/sessions/:id/trace/near', () => {
   test('falls back to the bounded scan when the index is off with the same answer', async () => {
     await recordCalls('near-scan', [5, 3, 4, 10, 1])
     const indexed = await near('near-scan', at(3), at(5))
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.CLOUDSPIRE_LOCAL_INDEX = 'off'
     clearTraceCaptureStateForTests()
     const scanned = await near('near-scan', at(3), at(5))
     expect(scanned.calls.map(call => call.id)).toEqual(indexed.calls.map(call => call.id))
@@ -145,7 +145,7 @@ describe('GET /api/sessions/:id/trace/near', () => {
       { id: 'call-sub', querySource: 'agent:builtin', agentId: 'explore42' },
     ])
 
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.CLOUDSPIRE_LOCAL_INDEX = 'off'
     clearTraceCaptureStateForTests()
     const scanned = await near('near-scopes', at(0), at(2))
     expect(scanned.calls.map(call => ({ id: call.id, querySource: call.querySource, agentId: call.agentId }))).toEqual([
@@ -156,7 +156,7 @@ describe('GET /api/sessions/:id/trace/near', () => {
 
   test('reaches calls beyond the indexed overview window and hydrates them through the locator', async () => {
     const sessionId = 'near-large'
-    const tracePath = path.join(tmpDir, 'cc-haha', 'traces', `${sessionId}.jsonl`)
+    const tracePath = path.join(tmpDir, 'cloudspire', 'traces', `${sessionId}.jsonl`)
     await fs.mkdir(path.dirname(tracePath), { recursive: true })
     const total = TRACE_WINDOW_RECORD_LIMIT + 500
     const base = Date.UTC(2026, 9, 4, 0, 0, 0)
@@ -220,22 +220,22 @@ describe('GET /api/sessions/:id/trace/near', () => {
     }
   })
 
-  test('shouldCaptureApiTrace honors CC_HAHA_TRANSCRIPT_ENTRYPOINT for custom providers and team workers, and respects falsy CC_HAHA_TRACE_API_CALLS', async () => {
-    delete process.env.CC_HAHA_TRACE_API_CALLS
+  test('shouldCaptureApiTrace honors CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT for custom providers and team workers, and respects falsy CLOUDSPIRE_TRACE_API_CALLS', async () => {
+    delete process.env.CLOUDSPIRE_TRACE_API_CALLS
     await updateTraceCaptureSettings({ enabled: true })
 
     process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
-    delete process.env.CC_HAHA_TRANSCRIPT_ENTRYPOINT
+    delete process.env.CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT
     expect(shouldCaptureApiTrace()).toBe(false)
 
-    process.env.CC_HAHA_TRANSCRIPT_ENTRYPOINT = 'claude-desktop'
+    process.env.CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT = 'claude-desktop'
     expect(shouldCaptureApiTrace()).toBe(true)
 
-    process.env.CC_HAHA_TRANSCRIPT_ENTRYPOINT = 'claude-desktop-team-worker'
+    process.env.CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT = 'claude-desktop-team-worker'
     expect(shouldCaptureApiTrace()).toBe(true)
 
     // Side-chat safeguard: explicit 0 disables capture even with desktop transcript entrypoint.
-    process.env.CC_HAHA_TRACE_API_CALLS = '0'
+    process.env.CLOUDSPIRE_TRACE_API_CALLS = '0'
     expect(shouldCaptureApiTrace()).toBe(false)
   })
 
@@ -271,10 +271,10 @@ describe('GET /api/sessions/:id/trace/near', () => {
 
     expect(seen).toHaveLength(2)
     expect(seen[0]!.headers.get('x-claude-code-session-id')).toBe('sess-proxy-headers')
-    expect(seen[0]!.headers.get('x-cc-haha-trace-agent-id')).toBe('explore42')
-    expect(seen[0]!.headers.get('x-cc-haha-trace-query-source')).toBe('agent:builtin')
+    expect(seen[0]!.headers.get('x-cloudspire-trace-agent-id')).toBe('explore42')
+    expect(seen[0]!.headers.get('x-cloudspire-trace-query-source')).toBe('agent:builtin')
 
-    expect(seen[1]!.headers.get('x-cc-haha-trace-agent-id')).toBeNull()
-    expect(seen[1]!.headers.get('x-cc-haha-trace-query-source')).toBeNull()
+    expect(seen[1]!.headers.get('x-cloudspire-trace-agent-id')).toBeNull()
+    expect(seen[1]!.headers.get('x-cloudspire-trace-query-source')).toBeNull()
   })
 })

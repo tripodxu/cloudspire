@@ -34,7 +34,7 @@ const SETTLED_RESULT_RETAIN_MS = 60_000
 const SUCCESS_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Sign-in Complete</title>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#fafafa;color:#222}.card{text-align:center;padding:36px 44px;background:#fff;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.06)}h1{color:#16a34a;margin:0 0 10px;font-size:20px}p{color:#555;margin:0;font-size:14px}</style>
-</head><body><div class="card"><h1>✓ Authorization Received</h1><p>Forwarding sign-in to your remote CC-Haha server. You can close this tab.</p></div>
+</head><body><div class="card"><h1>✓ Authorization Received</h1><p>Forwarding sign-in to your remote cloudspire server. You can close this tab.</p></div>
 <script>setTimeout(() => window.close(), 1500)</script>
 </body></html>`
 

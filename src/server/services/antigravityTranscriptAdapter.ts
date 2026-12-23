@@ -137,7 +137,7 @@ export function resolveAntigravityAppDataDir(override?: string): string {
   // Never inherit host Antigravity App/IDE's `ANTIGRAVITY_APP_DATA_DIR` (`~/.gemini/antigravity`):
   // `agy acp` is spawned with a stripped env and always persists to `~/.gemini/antigravity-cli`.
   const configured = override?.trim()
-    || process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR?.trim()
+    || process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR?.trim()
   if (configured) return path.resolve(configured)
   const userHome =
     (process.platform === 'win32' ? process.env.USERPROFILE : process.env.HOME)?.trim() ||

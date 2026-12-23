@@ -24,7 +24,7 @@ import {
 function makePr(overrides: Partial<GitPrPullRequestInfo> = {}): GitPrPullRequestInfo {
   return {
     number: 430,
-    url: 'https://github.com/NanmiCoder/cc-haha/pull/430',
+    url: 'https://github.com/tripodxu/cloudspire/pull/430',
     title: 'fix: sidebar status',
     state: 'open',
     isDraft: false,
@@ -95,17 +95,17 @@ describe('parsePorcelainV2Status', () => {
 
 describe('parseGitHubRemoteUrl', () => {
   it('parses HTTPS, SSH SCP, ssh://, and GitHub Enterprise remotes', () => {
-    expect(parseGitHubRemoteUrl('https://github.com/NanmiCoder/cc-haha.git')).toEqual({
+    expect(parseGitHubRemoteUrl('https://github.com/tripodxu/cloudspire.git')).toEqual({
       hostname: 'github.com',
-      owner: 'NanmiCoder',
-      repo: 'cc-haha',
-      fullName: 'NanmiCoder/cc-haha',
+      owner: 'tripodxu',
+      repo: 'cloudspire',
+      fullName: 'tripodxu/cloudspire',
     })
-    expect(parseGitHubRemoteUrl('git@github.com:NanmiCoder/cc-haha.git')).toEqual({
+    expect(parseGitHubRemoteUrl('git@github.com:tripodxu/cloudspire.git')).toEqual({
       hostname: 'github.com',
-      owner: 'NanmiCoder',
-      repo: 'cc-haha',
-      fullName: 'NanmiCoder/cc-haha',
+      owner: 'tripodxu',
+      repo: 'cloudspire',
+      fullName: 'tripodxu/cloudspire',
     })
     expect(parseGitHubRemoteUrl('ssh://git@github.example.com/team/app.git')).toEqual({
       hostname: 'github.example.com',
@@ -467,11 +467,11 @@ describe('selectPullRequestForBranch & deriveLifecycleState', () => {
   })
 
   it('prefers newer CLOSED over older MERGED unless localHeadSha matches the merged PR, and filters cross-fork PRs', () => {
-    const targetRepo = { hostname: 'github.com', owner: 'NanmiCoder', repo: 'cc-haha', fullName: 'NanmiCoder/cc-haha' }
+    const targetRepo = { hostname: 'github.com', owner: 'tripodxu', repo: 'cloudspire', fullName: 'tripodxu/cloudspire' }
     const nodes = [
       {
         number: 20,
-        url: 'https://github.com/NanmiCoder/cc-haha/pull/20',
+        url: 'https://github.com/tripodxu/cloudspire/pull/20',
         title: 'Newer closed',
         state: 'CLOSED',
         isDraft: false,
@@ -480,11 +480,11 @@ describe('selectPullRequestForBranch & deriveLifecycleState', () => {
         headRefOid: 'sha-20',
         closedAt: '2026-12-05T10:00:00Z',
         isCrossRepository: false,
-        headRepository: { nameWithOwner: 'NanmiCoder/cc-haha' },
+        headRepository: { nameWithOwner: 'tripodxu/cloudspire' },
       },
       {
         number: 10,
-        url: 'https://github.com/NanmiCoder/cc-haha/pull/10',
+        url: 'https://github.com/tripodxu/cloudspire/pull/10',
         title: 'Older merged',
         state: 'MERGED',
         isDraft: false,
@@ -493,7 +493,7 @@ describe('selectPullRequestForBranch & deriveLifecycleState', () => {
         headRefOid: 'sha-10',
         mergedAt: '2026-12-01T10:00:00Z',
         isCrossRepository: false,
-        headRepository: { nameWithOwner: 'NanmiCoder/cc-haha' },
+        headRepository: { nameWithOwner: 'tripodxu/cloudspire' },
       },
     ]
 
@@ -512,14 +512,14 @@ describe('selectPullRequestForBranch & deriveLifecycleState', () => {
     const forkNodes = [
       {
         number: 99,
-        url: 'https://github.com/NanmiCoder/cc-haha/pull/99',
+        url: 'https://github.com/tripodxu/cloudspire/pull/99',
         title: 'Stranger fork PR',
         state: 'OPEN',
         isDraft: false,
         baseRefName: 'main',
         headRefName: 'fix/typo',
         isCrossRepository: true,
-        headRepository: { nameWithOwner: 'stranger/cc-haha' },
+        headRepository: { nameWithOwner: 'stranger/cloudspire' },
         headRepositoryOwner: { login: 'stranger' },
       },
     ]
@@ -566,7 +566,7 @@ describe('GitPrStatusService', () => {
         return { code: 0, stdout: 'refs/remotes/origin/main\n' }
       }
       if (cmd === 'remote get-url origin') {
-        return { code: 0, stdout: 'https://github.com/NanmiCoder/cc-haha.git\n' }
+        return { code: 0, stdout: 'https://github.com/tripodxu/cloudspire.git\n' }
       }
       if (cmd === 'remote get-url upstream') return { code: 2, stdout: '' }
       if (cmd === 'rev-parse --verify --quiet refs/remotes/origin/main') {
@@ -595,7 +595,7 @@ describe('GitPrStatusService', () => {
             nodes: [
               {
                 number: 430,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/430',
+                url: 'https://github.com/tripodxu/cloudspire/pull/430',
                 title: 'fix: lan stall',
                 state: 'OPEN',
                 isDraft: false,
@@ -613,8 +613,8 @@ describe('GitPrStatusService', () => {
                         statusCheckRollup: {
                           contexts: {
                             nodes: [
-                              { __typename: 'CheckRun', name: 'check:desktop', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/NanmiCoder/cc-haha/runs/1' },
-                              { __typename: 'CheckRun', name: 'check:server', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/NanmiCoder/cc-haha/runs/2' },
+                              { __typename: 'CheckRun', name: 'check:desktop', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/tripodxu/cloudspire/runs/1' },
+                              { __typename: 'CheckRun', name: 'check:server', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/tripodxu/cloudspire/runs/2' },
                             ],
                           },
                         },
@@ -630,7 +630,7 @@ describe('GitPrStatusService', () => {
             nodes: [
               {
                 number: 419,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/419',
+                url: 'https://github.com/tripodxu/cloudspire/pull/419',
                 title: 'feat: done',
                 state: 'MERGED',
                 isDraft: false,
@@ -861,13 +861,13 @@ describe('GitPrStatusService', () => {
         return {
           code: 0,
           stdout: workDir.startsWith('/fork')
-            ? 'git@github.com:alice/cc-haha.git\n'
-            : 'https://github.com/NanmiCoder/cc-haha.git\n',
+            ? 'git@github.com:alice/cloudspire.git\n'
+            : 'https://github.com/tripodxu/cloudspire.git\n',
         }
       }
       if (cmd === 'remote get-url upstream') {
         return workDir.startsWith('/fork')
-          ? { code: 0, stdout: 'https://github.com/NanmiCoder/cc-haha.git\n' }
+          ? { code: 0, stdout: 'https://github.com/tripodxu/cloudspire.git\n' }
           : { code: 2, stdout: '' }
       }
       if (cmd.startsWith('rev-parse --verify --quiet refs/remotes/')) {
@@ -898,7 +898,7 @@ describe('GitPrStatusService', () => {
             nodes: [
               {
                 number: 501,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/501',
+                url: 'https://github.com/tripodxu/cloudspire/pull/501',
                 title: 'feat: foo',
                 state: 'OPEN',
                 isDraft: false,
@@ -906,7 +906,7 @@ describe('GitPrStatusService', () => {
                 headRefName: 'feat/foo',
                 headRefOid: 'sha-feat',
                 isCrossRepository: false,
-                headRepository: { nameWithOwner: 'NanmiCoder/cc-haha' },
+                headRepository: { nameWithOwner: 'tripodxu/cloudspire' },
                 mergeable: 'MERGEABLE',
                 mergeStateStatus: 'CLEAN',
               },
@@ -917,19 +917,19 @@ describe('GitPrStatusService', () => {
             nodes: [
               {
                 number: 777,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/777',
+                url: 'https://github.com/tripodxu/cloudspire/pull/777',
                 title: 'Bob fork PR (should be ignored)',
                 state: 'OPEN',
                 isDraft: false,
                 baseRefName: 'main',
                 headRefName: 'feat/fork-pr',
                 isCrossRepository: true,
-                headRepository: { nameWithOwner: 'bob/cc-haha' },
+                headRepository: { nameWithOwner: 'bob/cloudspire' },
                 headRepositoryOwner: { login: 'bob' },
               },
               {
                 number: 778,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/778',
+                url: 'https://github.com/tripodxu/cloudspire/pull/778',
                 title: 'Alice fork PR',
                 state: 'OPEN',
                 isDraft: false,
@@ -937,7 +937,7 @@ describe('GitPrStatusService', () => {
                 headRefName: 'feat/fork-pr',
                 headRefOid: 'sha-fork',
                 isCrossRepository: true,
-                headRepository: { nameWithOwner: 'alice/cc-haha' },
+                headRepository: { nameWithOwner: 'alice/cloudspire' },
                 headRepositoryOwner: { login: 'alice' },
                 mergeable: 'MERGEABLE',
                 mergeStateStatus: 'CLEAN',
@@ -949,7 +949,7 @@ describe('GitPrStatusService', () => {
             nodes: [
               {
                 number: 419,
-                url: 'https://github.com/NanmiCoder/cc-haha/pull/419',
+                url: 'https://github.com/tripodxu/cloudspire/pull/419',
                 title: 'Old merged PR',
                 state: 'MERGED',
                 isDraft: false,
@@ -958,7 +958,7 @@ describe('GitPrStatusService', () => {
                 headRefOid: 'sha-old-merged',
                 mergedAt: '2026-12-04T14:00:00Z',
                 isCrossRepository: false,
-                headRepository: { nameWithOwner: 'NanmiCoder/cc-haha' },
+                headRepository: { nameWithOwner: 'tripodxu/cloudspire' },
               },
             ],
           }
@@ -1021,8 +1021,8 @@ describe('GitPrStatusService', () => {
     expect(res['wt-planned-main']?.branch).toBe('main')
     expect(res['wt-planned-main']?.dirtyFiles).toBe(0)
 
-    // Fork workflow queries upstream NanmiCoder/cc-haha and picks Alice's PR #778 (ignoring Bob's #777).
-    expect(gqlTargets.some((t) => t.owner === 'NanmiCoder' && t.repo === 'cc-haha' && t.branch === 'feat/fork-pr')).toBe(true)
+    // Fork workflow queries upstream tripodxu/cloudspire and picks Alice's PR #778 (ignoring Bob's #777).
+    expect(gqlTargets.some((t) => t.owner === 'tripodxu' && t.repo === 'cloudspire' && t.branch === 'feat/fork-pr')).toBe(true)
     expect(gqlTargets.some((t) => t.owner === 'alice')).toBe(false)
     expect(res['fork-session']?.pr?.number).toBe(778)
 

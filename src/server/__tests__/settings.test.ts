@@ -14,9 +14,9 @@ import { handleStatusApi, resetUsage, addUsage } from '../api/status.js'
 import { getRuntimeSettings } from '../ws/handler.js'
 import { ProviderService } from '../services/providerService.js'
 import { clearDeepSeekAccountModelCatalogCache } from '../../services/deepseekAuth/modelCatalog.js'
-import { hahaOAuthService } from '../services/hahaOAuthService.js'
+import { cloudspireOAuthService } from '../services/cloudspireOAuthService.js'
 import * as claudeModelCatalog from '../services/claudeModelCatalog.js'
-import { hahaOpenAIOAuthService } from '../services/hahaOpenAIOAuthService.js'
+import { cloudspireOpenAIOAuthService } from '../services/cloudspireOpenAIOAuthService.js'
 import { OPENAI_CODEX_CLIENT_VERSION } from '../../services/openaiAuth/client.js'
 import { OPENAI_CODEX_RELEASE_SOURCES } from '../../services/openaiAuth/clientVersion.js'
 import {
@@ -93,7 +93,7 @@ async function setup() {
   originalAnthropicDefaultFableModel = process.env.ANTHROPIC_DEFAULT_FABLE_MODEL
   originalAnthropicDefaultFableModelName = process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
   originalDisable1mContext = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  originalAntigravityAppDataDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+  originalAntigravityAppDataDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
   process.env.CLAUDE_CONFIG_DIR = tmpDir
   process.env.HOME = tmpDir
   process.env.USERPROFILE = tmpDir
@@ -108,7 +108,7 @@ async function setup() {
   delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL
   delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
   delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
-  delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+  delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
   clearKeychainCache()
   primeKeychainCacheFromPrefetch(null)
   clearOpenAIOAuthTokenCache()
@@ -124,9 +124,9 @@ async function teardown() {
   clearOutputStyleCaches()
 
   if (originalAntigravityAppDataDir !== undefined) {
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = originalAntigravityAppDataDir
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = originalAntigravityAppDataDir
   } else {
-    delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+    delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
   }
 
   if (originalConfigDir !== undefined) {
@@ -838,7 +838,7 @@ describe('Settings API', () => {
 
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.command).toBe('claude-haha')
+    expect(body.command).toBe('cloudspire')
     expect(body.installed).toBe(true)
     expect(body.availableInNewTerminals).toBe(true)
   })
@@ -1369,7 +1369,7 @@ describe('Models API', () => {
   })
 
   it('GET /api/models/current should replace the legacy opus[1m] default with the Claude OAuth Pro default', async () => {
-    await hahaOAuthService.saveTokens({
+    await cloudspireOAuthService.saveTokens({
       accessToken: 'claude-pro-access',
       refreshToken: 'claude-pro-refresh',
       expiresAt: Date.now() + 60 * 60_000,
@@ -1415,7 +1415,7 @@ describe('Models API', () => {
   })
 
   it('GET /api/models/current should use Opus for a Claude OAuth Max account without a full model selection', async () => {
-    await hahaOAuthService.saveTokens({
+    await cloudspireOAuthService.saveTokens({
       accessToken: 'claude-max-access',
       refreshToken: 'claude-max-refresh',
       expiresAt: Date.now() + 60 * 60_000,
@@ -1436,7 +1436,7 @@ describe('Models API', () => {
   })
 
   it('GET /api/models/current should preserve an explicit full Claude model selection across subscription defaults', async () => {
-    await hahaOAuthService.saveTokens({
+    await cloudspireOAuthService.saveTokens({
       accessToken: 'claude-pro-explicit-access',
       refreshToken: 'claude-pro-explicit-refresh',
       expiresAt: Date.now() + 60 * 60_000,
@@ -1490,8 +1490,8 @@ describe('Models API', () => {
     expect(res.status).toBe(400)
   })
 
-  it('GET /api/models/current should prefer cc-haha managed model over global user model when provider is active', async () => {
-    await hahaOAuthService.saveTokens({
+  it('GET /api/models/current should prefer cloudspire managed model over global user model when provider is active', async () => {
+    await cloudspireOAuthService.saveTokens({
       accessToken: 'unrelated-claude-access',
       refreshToken: 'unrelated-claude-refresh',
       expiresAt: Date.now() + 60 * 60_000,
@@ -1526,7 +1526,7 @@ describe('Models API', () => {
     expect(body.model.id).toBe('glm-5-turbo')
   })
 
-  it('PUT /api/models/current should persist to cc-haha managed settings when provider is active', async () => {
+  it('PUT /api/models/current should persist to cloudspire managed settings when provider is active', async () => {
     const settingsSvc = new SettingsService()
     const providerSvc = new ProviderService()
     const provider = await providerSvc.addProvider({
@@ -1595,7 +1595,7 @@ describe('Models API', () => {
     expect(managedTier.modelContext).toBe('1m')
   })
 
-  it('GET /api/models/current ignores stale cc-haha/settings.json model after external Connect, model switch, or Disconnect', async () => {
+  it('GET /api/models/current ignores stale cloudspire/settings.json model after external Connect, model switch, or Disconnect', async () => {
     const providerSvc = new ProviderService()
     const glm = await providerSvc.addProvider({
       presetId: 'zhipuglm',
@@ -1610,8 +1610,8 @@ describe('Models API', () => {
     expect((await handleModelsApi(setGlmModel.req, setGlmModel.url, setGlmModel.segments)).status).toBe(200)
 
     // Simulate external Magpie Connect: providers.json switches activeId to "magpie"
-    // without touching cc-haha/settings.json (which still has providerEnvOwner: glm.id, model: glm-5-turbo).
-    const providersPath = path.join(tmpDir, 'cc-haha', 'providers.json')
+    // without touching cloudspire/settings.json (which still has providerEnvOwner: glm.id, model: glm-5-turbo).
+    const providersPath = path.join(tmpDir, 'cloudspire', 'providers.json')
     const index = JSON.parse(await fs.readFile(providersPath, 'utf-8')) as {
       activeId: string | null
       providers: Array<Record<string, unknown>>
@@ -1653,7 +1653,7 @@ describe('Models API', () => {
 
     // Chain 3C: Simulate external Magpie Disconnect clearing providerEnvOwner & env
     // while leaving top-level model in settings.json and restoring activeId to openai-official.
-    const settingsPath = path.join(tmpDir, 'cc-haha', 'settings.json')
+    const settingsPath = path.join(tmpDir, 'cloudspire', 'settings.json')
     await fs.writeFile(settingsPath, JSON.stringify({ model: 'kimi/kimi-k3' }, null, 2))
     const disconnectedIndex = JSON.parse(await fs.readFile(providersPath, 'utf-8')) as {
       activeId: string | null
@@ -1664,7 +1664,7 @@ describe('Models API', () => {
     const afterDisconnect = await (await handleModelsApi(...Object.values(makeRequest('GET', '/api/models/current')) as [Request, URL, string[]])).json()
     expect(afterDisconnect.model.id).toBe('gpt-6-sol')
 
-    // activateOfficial() also clears top-level model & modelContext from cc-haha/settings.json.
+    // activateOfficial() also clears top-level model & modelContext from cloudspire/settings.json.
     await providerSvc.activateProvider(glm.id)
     const setModelCtx = makeRequest('PUT', '/api/models/current', { modelId: 'glm-5.1:1m' })
     expect((await handleModelsApi(setModelCtx.req, setModelCtx.url, setModelCtx.segments)).status).toBe(200)
@@ -1726,7 +1726,7 @@ describe('Models API', () => {
   it('GET /api/models discovers models using the desktop ChatGPT account', async () => {
     const providerSvc = new ProviderService()
     await providerSvc.activateProvider('openai-official')
-    await hahaOpenAIOAuthService.saveTokens({
+    await cloudspireOpenAIOAuthService.saveTokens({
       accessToken: 'desktop-catalog-token',
       refreshToken: null,
       expiresAt: null,
@@ -1890,9 +1890,9 @@ describe('Models API', () => {
     it('reads the signed-in DeepSeek account listing even while another provider is active', async () => {
       const providerSvc = new ProviderService()
       await providerSvc.activateProvider('grok-official')
-      await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+      await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
       await fs.writeFile(
-        path.join(tmpDir, 'cc-haha', 'deepseek-oauth.json'),
+        path.join(tmpDir, 'cloudspire', 'deepseek-oauth.json'),
         JSON.stringify({ token: 'fake-account-token', issuer: 'https://platform.deepseek.com', deviceId: 'fake-device' }),
       )
       await fs.writeFile(
@@ -1998,7 +1998,7 @@ describe('Models API', () => {
     expect(userRaw.effort).toBe('xhigh')
     expect(userRaw).not.toHaveProperty('effortLevel')
 
-    const managedRaw = JSON.parse(await fs.readFile(path.join(tmpDir, 'cc-haha', 'settings.json'), 'utf-8'))
+    const managedRaw = JSON.parse(await fs.readFile(path.join(tmpDir, 'cloudspire', 'settings.json'), 'utf-8'))
     expect(managedRaw.defaultEffort).toBe('xhigh')
   })
 
@@ -2045,12 +2045,12 @@ describe('Models API', () => {
     const putLang = makeRequest('PUT', '/api/settings/user', { language: 'chinese' })
     expect((await handleSettingsApi(putLang.req, putLang.url, putLang.segments)).status).toBe(200)
 
-    // When both values already live on disk, ccHahaFallbackKeys must not be emitted.
+    // When both values already live on disk, cloudspireFallbackKeys must not be emitted.
     const getUserBeforeOverwrite = makeRequest('GET', '/api/settings/user')
     const beforeOverwriteBody = await (
       await handleSettingsApi(getUserBeforeOverwrite.req, getUserBeforeOverwrite.url, getUserBeforeOverwrite.segments)
     ).json()
-    expect(beforeOverwriteBody.ccHahaFallbackKeys).toBeUndefined()
+    expect(beforeOverwriteBody.cloudspireFallbackKeys).toBeUndefined()
 
     // Simulate external CC Switch overwriting ~/.claude/settings.json on reboot (#1916).
     const ccSwitchSnapshot = {
@@ -2087,7 +2087,7 @@ describe('Models API', () => {
     const userBody = await userRes.json()
     expect(userBody.language).toBe('chinese')
     expect(userBody.effort).toBe('xhigh')
-    expect(userBody.ccHahaFallbackKeys).toEqual(['language', 'effort'])
+    expect(userBody.cloudspireFallbackKeys).toEqual(['language', 'effort'])
 
     // Read-time fallback must not rewrite user-owned ~/.claude/settings.json.
     expect(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf-8')).toBe(overwrittenJson)
@@ -2096,8 +2096,8 @@ describe('Models API', () => {
     const runtime = await getRuntimeSettings(`reboot-session-${crypto.randomUUID()}`)
     expect(runtime.effort).toBe('xhigh')
 
-    // Explicit reset to Default (English, '') must delete language from BOTH settings.json and cc-haha/settings.json,
-    // and never persist ccHahaFallbackKeys if round-tripped.
+    // Explicit reset to Default (English, '') must delete language from BOTH settings.json and cloudspire/settings.json,
+    // and never persist cloudspireFallbackKeys if round-tripped.
     await fs.writeFile(
       path.join(tmpDir, 'settings.json'),
       JSON.stringify({ ...ccSwitchSnapshot, language: 'chinese' }, null, 2),
@@ -2105,13 +2105,13 @@ describe('Models API', () => {
     )
     const resetLang = makeRequest('PUT', '/api/settings/user', {
       language: '',
-      ccHahaFallbackKeys: ['language', 'effort'],
+      cloudspireFallbackKeys: ['language', 'effort'],
     })
     expect((await handleSettingsApi(resetLang.req, resetLang.url, resetLang.segments)).status).toBe(200)
 
     const userDiskAfterLangReset = JSON.parse(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf-8'))
     expect(userDiskAfterLangReset.language).toBe('')
-    expect(userDiskAfterLangReset).not.toHaveProperty('ccHahaFallbackKeys')
+    expect(userDiskAfterLangReset).not.toHaveProperty('cloudspireFallbackKeys')
 
     await fs.writeFile(path.join(tmpDir, 'settings.json'), overwrittenJson, 'utf-8')
     resetSettingsCache()
@@ -2121,7 +2121,7 @@ describe('Models API', () => {
       await handleSettingsApi(getUserAfterReset.req, getUserAfterReset.url, getUserAfterReset.segments)
     ).json()
     expect(resetBody.language).toBeUndefined()
-    expect(resetBody.ccHahaFallbackKeys).toEqual(['effort'])
+    expect(resetBody.cloudspireFallbackKeys).toEqual(['effort'])
 
     // Direct SettingsService updates via effortLevel or null/undefined delete keys instead of writing literal null.
     const settingsSvc = new SettingsService()
@@ -2135,7 +2135,7 @@ describe('Models API', () => {
     expect(userAfterNullClear).not.toHaveProperty('language')
 
     const managedAfterClear = JSON.parse(
-      await fs.readFile(path.join(tmpDir, 'cc-haha', 'settings.json'), 'utf-8'),
+      await fs.readFile(path.join(tmpDir, 'cloudspire', 'settings.json'), 'utf-8'),
     )
     expect(managedAfterClear.defaultEffort).toBeUndefined()
     expect(managedAfterClear.language).toBeUndefined()

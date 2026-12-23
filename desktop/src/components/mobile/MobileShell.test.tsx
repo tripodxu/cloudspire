@@ -110,7 +110,7 @@ class TestPointerEvent extends MouseEvent {
   }
 }
 
-function session(id: string, title: string, minutesAgo = 5, project = '/work/cc-haha'): SessionListItem {
+function session(id: string, title: string, minutesAgo = 5, project = '/work/cloudspire'): SessionListItem {
   const modifiedAt = new Date(Date.now() - minutesAgo * 60_000).toISOString()
   return {
     id,
@@ -228,7 +228,7 @@ describe('MobileShell', () => {
     expect(within(sheet).getByTestId('new-task-page')).toHaveTextContent('new task in /work/media-crawler')
     // The list stays underneath, and the sheet is a level the system back leaves.
     expect(screen.getByTestId('mobile-session-list')).toBeInTheDocument()
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ cloudspireMobileGuard: true })
 
     act(() => { window.history.back() })
 
@@ -268,7 +268,7 @@ describe('MobileShell', () => {
     // Closing goes through history.back(), which lands a tick later: wait it out.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
     expect(screen.getByTestId('mobile-new-task-sheet')).toBeInTheDocument()
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ cloudspireMobileGuard: true })
 
     fireEvent.pointerDown(grabber, { clientY: 100 })
     fireEvent.pointerMove(grabber, { clientY: 100 + SHEET_DISMISS_DISTANCE_PX + 10 })
@@ -286,7 +286,7 @@ describe('MobileShell', () => {
 
     expect(screen.queryByTestId('mobile-new-task-sheet')).not.toBeInTheDocument()
     expect(screen.getByTestId('routed-page')).toHaveTextContent('page for s-started')
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ cloudspireMobileGuard: true })
 
     fireEvent.click(screen.getByTestId('mobile-back'))
 
@@ -303,7 +303,7 @@ describe('MobileShell', () => {
     expect(connectToSession).toHaveBeenCalledWith('s-login')
     expect(screen.getByTestId('routed-page')).toHaveTextContent('page for s-login')
     expect(screen.getByTestId('mobile-top-bar')).toHaveTextContent('Fix login i18n')
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ cloudspireMobileGuard: true })
 
     fireEvent.click(screen.getByTestId('mobile-back'))
 
@@ -333,7 +333,7 @@ describe('MobileShell', () => {
     await waitFor(() => expect(useTabStore.getState().activeTabId).toBe('s-login'))
     expect(useTabStore.getState().tabs.some((tab) => tab.type === 'subagent')).toBe(false)
     // Still above home, so the next back must be caught too.
-    await waitFor(() => expect(window.history.state).toEqual({ ccHahaMobileGuard: true }))
+    await waitFor(() => expect(window.history.state).toEqual({ cloudspireMobileGuard: true }))
   })
 
   it('sends a desktop-only tab home instead of showing a blank frame', async () => {
@@ -373,7 +373,7 @@ describe('MobileShell', () => {
     fireEvent.click(within(pane).getByTestId('mobile-new-task'))
 
     expect(useTabStore.getState().activeTabId).toBeNull()
-    expect(screen.getByTestId('new-task-page')).toHaveTextContent('new task in /work/cc-haha')
+    expect(screen.getByTestId('new-task-page')).toHaveTextContent('new task in /work/cloudspire')
     expect(screen.queryByTestId('mobile-new-task-sheet')).not.toBeInTheDocument()
   })
 
@@ -539,8 +539,8 @@ describe('MobileShell', () => {
         schemaVersion: 10,
         projectDisplayNames: {},
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -582,7 +582,7 @@ describe('MobileShell', () => {
       expect(mocks.setPinned).toHaveBeenCalledWith('s-login', true, undefined)
     })
     expect(mocks.updateSidebarPreferences).not.toHaveBeenCalled()
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([
       's-login',
       's-release',
     ])
@@ -602,7 +602,7 @@ describe('MobileShell', () => {
     await waitFor(() => {
       expect(useSessionStore.getState().pinnedSessionIds).toEqual([])
     })
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([])
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([])
   })
 
   it('works on remote paired H5 when /api/desktop-ui/preferences returns 403 and rolls back with a toast on pin failure', async () => {
@@ -644,8 +644,8 @@ describe('MobileShell', () => {
         schemaVersion: 10,
         projectDisplayNames: {},
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -704,7 +704,7 @@ describe('MobileShell', () => {
     expect(within(pinnedSection).getByRole('heading')).toHaveTextContent('sidebar.taskGroup.pinned')
     const pinnedButtons = within(pinnedSection).getAllByRole('button').map((button) => button.getAttribute('data-mobile-session-id'))
     expect(pinnedButtons).toEqual(['s-login', 's-release'])
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([
       's-login',
       's-release',
     ])
@@ -751,8 +751,8 @@ describe('MobileShell', () => {
           schemaVersion: 10,
           projectDisplayNames: {},
           profile: {
-            displayName: 'cc-haha',
-            subtitle: 'github.com/NanmiCoder/cc-haha',
+            displayName: 'cloudspire',
+            subtitle: 'github.com/tripodxu/cloudspire',
             avatarFile: null,
             avatarUpdatedAt: null,
           },
@@ -787,7 +787,7 @@ describe('MobileShell', () => {
   })
 
   it('paginates recent history on mount, loads project pages, retries on error, and releases on unmount', async () => {
-    const olderRecent = session('s-older', 'Older recent session', 240, '/work/cc-haha')
+    const olderRecent = session('s-older', 'Older recent session', 240, '/work/cloudspire')
     const moreProject = session('s-proj-2', 'Second media task', 180, '/work/media-crawler')
     mocks.listRecentHistory
       .mockResolvedValueOnce({ sessions: [], nextCursor: 'cursor-2' })
@@ -797,7 +797,7 @@ describe('MobileShell', () => {
 
     seed({
       sessions: [
-        session('s-login', 'Fix login i18n', 5, '/work/cc-haha'),
+        session('s-login', 'Fix login i18n', 5, '/work/cloudspire'),
         session('s-crawl', 'Export comments', 60, '/work/media-crawler'),
       ],
     })
@@ -886,7 +886,7 @@ describe('MobileShell', () => {
   it('renders Git/PR/CI pills in MobileSessionRow and opens details bottom sheet from MobileSessionBar', async () => {
     const prStatus: SessionGitPrStatus = {
       sessionId: 's-login',
-      workDir: '/work/cc-haha',
+      workDir: '/work/cloudspire',
       isGitRepo: true,
       branch: 'feat/touch-h5-pr',
       defaultBranch: 'main',
@@ -956,7 +956,7 @@ describe('MobileShell', () => {
   })
 
   it('shows worktree badge in MobileSessionRow and worktree details in MobileGitPrSheet for clean worktrees', async () => {
-    const worktreeDir = '/work/cc-haha/.claude/worktrees/desktop-main-65a5d856'
+    const worktreeDir = '/work/cloudspire/.claude/worktrees/desktop-main-65a5d856'
     const cleanWorktreeStatus: SessionGitPrStatus = {
       sessionId: 's-login',
       workDir: worktreeDir,
@@ -980,7 +980,7 @@ describe('MobileShell', () => {
     useSessionStore.setState((state) => ({
       sessions: state.sessions.map((item) => (
         item.id === 's-login'
-          ? { ...item, projectRoot: '/work/cc-haha', workDir: worktreeDir }
+          ? { ...item, projectRoot: '/work/cloudspire', workDir: worktreeDir }
           : item
       )),
     }))
@@ -1005,7 +1005,7 @@ describe('MobileShell', () => {
     seed()
     const makeSharedPrStatus = (sessionId: string, updatedAt: number): SessionGitPrStatus => ({
       sessionId,
-      workDir: '/work/cc-haha',
+      workDir: '/work/cloudspire',
       isGitRepo: true,
       branch: 'release/v0.9.5',
       defaultBranch: 'main',
@@ -1044,8 +1044,8 @@ describe('MobileShell', () => {
     const baseSession = existing.find((s) => s.id === 's-login')!
     useSessionStore.setState({
       sessions: [
-        { ...baseSession, id: 's-main-new', title: 'Release newest', projectRoot: '/work/cc-haha', workDir: '/work/cc-haha', modifiedAt: '2026-05-15T12:00:00.000Z' },
-        { ...baseSession, id: 's-main-old', title: 'Old main session', projectRoot: '/work/cc-haha', workDir: '/work/cc-haha', modifiedAt: '2026-05-15T10:00:00.000Z' },
+        { ...baseSession, id: 's-main-new', title: 'Release newest', projectRoot: '/work/cloudspire', workDir: '/work/cloudspire', modifiedAt: '2026-05-15T12:00:00.000Z' },
+        { ...baseSession, id: 's-main-old', title: 'Old main session', projectRoot: '/work/cloudspire', workDir: '/work/cloudspire', modifiedAt: '2026-05-15T10:00:00.000Z' },
       ],
     })
     mocks.getGitPrStatuses.mockResolvedValue({

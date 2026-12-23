@@ -13,12 +13,12 @@ const VALID_PNG_BYTES = Buffer.from(
   'base64',
 )
 
-describe('Theme Skin Pack (.cchaha-skin.zip)', () => {
+describe('Theme Skin Pack (.cloudspire-skin.zip)', () => {
   let tmpDir: string
   let service: ThemeService
 
   beforeEach(() => {
-    tmpDir = mkdtempSync(path.join(os.tmpdir(), 'cc-haha-skin-pack-'))
+    tmpDir = mkdtempSync(path.join(os.tmpdir(), 'cloudspire-skin-pack-'))
     service = new ThemeService({ themesDir: tmpDir })
   })
 
@@ -64,7 +64,7 @@ describe('Theme Skin Pack (.cchaha-skin.zip)', () => {
 
     // 2. Import via REST multipart with a user-supplied custom name
     const form = new FormData()
-    form.append('file', new File([Buffer.from(zipBytes)], 'kawaii-sakura.cchaha-skin.zip', { type: 'application/zip' }))
+    form.append('file', new File([Buffer.from(zipBytes)], 'kawaii-sakura.cloudspire-skin.zip', { type: 'application/zip' }))
     form.append('name', 'My Renamed Sakura')
     const importRes = await handleThemesApi(
       new Request('http://127.0.0.1:3456/api/themes/import-pack', {
@@ -101,7 +101,7 @@ describe('Theme Skin Pack (.cchaha-skin.zip)', () => {
     expect(exportedAssetKeys).toHaveLength(2)
 
     // 4. Re-import exported zip into a completely fresh ThemeService (simulating another machine!)
-    const freshDir = mkdtempSync(path.join(os.tmpdir(), 'cc-haha-skin-pack-fresh-'))
+    const freshDir = mkdtempSync(path.join(os.tmpdir(), 'cloudspire-skin-pack-fresh-'))
     try {
       const freshService = new ThemeService({ themesDir: freshDir })
       const reimported = await importSkinPack(exportedBytes, freshService, { name: 'Cloned Sakura' })
@@ -115,7 +115,7 @@ describe('Theme Skin Pack (.cchaha-skin.zip)', () => {
 
     // Also verify direct export helper works
     const directPack = await exportSkinPackZip(importJson.theme.id, service)
-    expect(directPack.filename).toBe(`${importJson.theme.id}.cchaha-skin.zip`)
+    expect(directPack.filename).toBe(`${importJson.theme.id}.cloudspire-skin.zip`)
   })
 
   it('rejects missing assets, path traversal, and non-image disguised files, while still accepting single JSON', async () => {
@@ -230,9 +230,9 @@ describe('Theme Skin Pack (.cchaha-skin.zip)', () => {
     await expect(inspectSkinPack(corruptedZip)).rejects.toThrow(/skin pack ZIP|decompress|checksum/i)
 
     // Prompt generator covers both locales and key contract tokens
-    expect(buildExternalSkinAuthoringPrompt('zh')).toContain('.cchaha-skin.zip')
+    expect(buildExternalSkinAuthoringPrompt('zh')).toContain('.cloudspire-skin.zip')
     expect(buildExternalSkinAuthoringPrompt('zh')).toContain('claude-fable')
-    expect(buildExternalSkinAuthoringPrompt('en')).toContain('.cchaha-skin.zip')
+    expect(buildExternalSkinAuthoringPrompt('en')).toContain('.cloudspire-skin.zip')
     expect(buildExternalSkinAuthoringPrompt('en')).toContain('WCAG AA')
   })
 

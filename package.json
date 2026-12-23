@@ -1,17 +1,15 @@
 {
-  "name": "claude-code-local",
+  "name": "cloudspire",
   "version": "999.0.0-local",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.3",
   "bin": {
-    "cc-haha": "./bin/cc-haha",
-    "claude-haha": "./bin/claude-haha"
+    "cloudspire": "./bin/cloudspire"
   },
   "scripts": {
-    "cc-haha": "bun --no-env-file run ./bin/cc-haha",
-    "claude-haha": "bun --no-env-file run ./bin/claude-haha",
-    "start": "bun --no-env-file run ./bin/cc-haha",
+    "cloudspire": "bun --no-env-file run ./bin/cloudspire",
+    "start": "bun --no-env-file run ./bin/cloudspire",
     "issue-router": "bun --no-env-file run scripts/issue-router/cli.ts",
     "check:issue-router": "bun --no-env-file test ./scripts/issue-router/",
     "perf:local-index": "bun run scripts/perf/local-index-benchmark.ts",

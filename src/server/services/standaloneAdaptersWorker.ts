@@ -1,5 +1,5 @@
 /**
- * Standalone IM adapters worker used by `claude-haha server start`.
+ * Standalone IM adapters worker used by `cloudspire server start`.
  *
  * Mirrors the adapter credential gating in `desktop/sidecars/claude-sidecar.ts`
  * without importing from `desktop/`, so headless Linux / Docker deployments can

@@ -15,7 +15,7 @@ import { antigravityBrainDir, isSafeAntigravityId } from './antigravityTranscrip
 
 export const ANTIGRAVITY_PROVIDER_ID = 'antigravity-acp'
 export const ANTIGRAVITY_DEFAULT_MODEL = 'agent-default'
-export const ANTIGRAVITY_CLIENT_INFO = { name: 'cc-haha', version: '0.8.0' } as const
+export const ANTIGRAVITY_CLIENT_INFO = { name: 'cloudspire', version: '0.8.0' } as const
 export const ANTIGRAVITY_CLI_MANIFEST_BASE_URL =
   'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 export const ANTIGRAVITY_CLI_CHANGELOG_URL = 'https://antigravity.google/docs/changelog'
@@ -145,7 +145,7 @@ export type AntigravityMcpServerConfig =
     }
 
 export type AntigravityAcpMode = 'default' | 'accept-edits' | 'auto' | 'plan'
-export type AntigravityCcHahaPermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions'
+export type AntigravityCloudspirePermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions'
 
 export type OpenAntigravityAcpOptions = {
   nativeSessionId?: string
@@ -161,7 +161,7 @@ export type OpenAntigravityAcpOptions = {
   waitForExitOnError?: boolean
 }
 
-export function ccHahaPermissionModeToAcpMode(mode: string | undefined): AntigravityAcpMode | undefined {
+export function cloudspirePermissionModeToAcpMode(mode: string | undefined): AntigravityAcpMode | undefined {
   switch (mode) {
     case 'default':
       return 'default'
@@ -188,7 +188,7 @@ export function parseAntigravityAcpMode(mode: string | undefined): AntigravityAc
   }
 }
 
-export function acpModeToCcHahaPermissionMode(mode: string | undefined): 'default' | 'acceptEdits' | 'auto' | 'plan' | undefined {
+export function acpModeToCloudspirePermissionMode(mode: string | undefined): 'default' | 'acceptEdits' | 'auto' | 'plan' | undefined {
   switch (mode) {
     case 'default':
       return 'default'
@@ -203,7 +203,7 @@ export function acpModeToCcHahaPermissionMode(mode: string | undefined): 'defaul
   }
 }
 
-export function isAntigravitySupportedPermissionMode(mode: string | undefined): mode is AntigravityCcHahaPermissionMode {
+export function isAntigravitySupportedPermissionMode(mode: string | undefined): mode is AntigravityCloudspirePermissionMode {
   return mode === 'default' || mode === 'acceptEdits' || mode === 'auto' || mode === 'plan' || mode === 'bypassPermissions'
 }
 
@@ -512,7 +512,7 @@ function normalizeAccountField(value: unknown, maxChars = MAX_ACCOUNT_FIELD_CHAR
 }
 
 export function resolveAntigravityAppDataDir(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR?.trim()
+  const configured = env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR?.trim()
   if (configured) return configured
   const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir()
   return join(home, '.gemini', 'antigravity-cli')
@@ -760,7 +760,7 @@ type AntigravityAcpInitState = {
   sessionId: string
   modelId: string | undefined
   effortLevel: string | undefined
-  permissionMode: AntigravityCcHahaPermissionMode
+  permissionMode: AntigravityCloudspirePermissionMode
   /** Raw ACP `mode` configOption `currentValue` reported by `agy acp` (preserved even if unrecognized). */
   acpMode?: string
   launchedWithBypassPermissions: boolean
@@ -788,7 +788,7 @@ type AntigravityAcpInitState = {
 export class AntigravityAcp {
   modelId: string | undefined
   effortLevel: string | undefined
-  permissionMode: AntigravityCcHahaPermissionMode
+  permissionMode: AntigravityCloudspirePermissionMode
   readonly sessionId: string
   readonly launchedWithBypassPermissions: boolean
   readonly supportsImages: boolean
@@ -825,7 +825,7 @@ export class AntigravityAcp {
     this.acpMode = state.acpMode !== undefined
       ? state.acpMode
       : state.modeConfigId
-        ? ccHahaPermissionModeToAcpMode(state.permissionMode)
+        ? cloudspirePermissionModeToAcpMode(state.permissionMode)
         : undefined
     this.launchedWithBypassPermissions = state.launchedWithBypassPermissions
     this.supportsImages = state.supportsImages
@@ -917,7 +917,7 @@ export class AntigravityAcp {
 
   /**
    * Reconciles an ACP `mode` update from `agy acp` against our effective
-   * cc-haha `permissionMode`.
+   * cloudspire `permissionMode`.
    *
    * Virtual Turbo (`bypassPermissions` overlaid on ACP `default`) keeps the
    * subprocess alive across Turbo <-> non-Turbo transitions:
@@ -927,7 +927,7 @@ export class AntigravityAcp {
    * - Non-`default` updates (such as the agent entering `plan` via `/plan`)
    *   are explicit mode transitions and are mirrored to `permissionMode`.
    */
-  applyObservedAcpMode(modeValue: string | undefined): AntigravityCcHahaPermissionMode | undefined {
+  applyObservedAcpMode(modeValue: string | undefined): AntigravityCloudspirePermissionMode | undefined {
     if (typeof modeValue !== 'string' || !modeValue) return undefined
     // Preserve raw ACP mode string even when unrecognized so future switches
     // to 'default' or virtual Turbo never falsely short-circuit.
@@ -937,7 +937,7 @@ export class AntigravityAcp {
     if (this.launchedWithBypassPermissions) return undefined
     if (this.pendingVirtualBypass && nextAcpMode === 'default') return undefined
     if (this.permissionMode === 'bypassPermissions' && nextAcpMode === 'default') return undefined
-    const mapped = acpModeToCcHahaPermissionMode(nextAcpMode)
+    const mapped = acpModeToCloudspirePermissionMode(nextAcpMode)
     if (!mapped) return undefined
     const changed = this.permissionMode !== mapped
     this.permissionMode = mapped
@@ -1056,7 +1056,7 @@ export class AntigravityAcp {
       }
       return
     }
-    const acpMode = ccHahaPermissionModeToAcpMode(mode)
+    const acpMode = cloudspirePermissionModeToAcpMode(mode)
     if (!acpMode) {
       throw new AntigravityError('ANTIGRAVITY_UNSUPPORTED', `Permission mode "${mode}" is not supported by Antigravity.`)
     }
@@ -1075,7 +1075,7 @@ export class AntigravityAcp {
       throw new AntigravityError('ANTIGRAVITY_UNSUPPORTED', `Permission mode "${mode}" is not supported by this Antigravity CLI.`)
     }
     if (this.acpMode === acpMode) {
-      this.permissionMode = mode as AntigravityCcHahaPermissionMode
+      this.permissionMode = mode as AntigravityCloudspirePermissionMode
       return
     }
     const selection = await this.rpc.request('session/set_config_option', {
@@ -1088,7 +1088,7 @@ export class AntigravityAcp {
       throw connectionError(`Antigravity did not confirm permission mode "${mode}".`)
     }
     this.acpMode = acpMode
-    this.permissionMode = mode as AntigravityCcHahaPermissionMode
+    this.permissionMode = mode as AntigravityCloudspirePermissionMode
     this.syncConfigOptionsFromResponse(selection)
   }
 }
@@ -1296,8 +1296,8 @@ export async function openAntigravityAcp(
     }
 
     const currentAcpMode = typeof modeOpt?.currentValue === 'string' ? modeOpt.currentValue : undefined
-    const initialMode: AntigravityCcHahaPermissionMode =
-      acpModeToCcHahaPermissionMode(currentAcpMode) ?? 'default'
+    const initialMode: AntigravityCloudspirePermissionMode =
+      acpModeToCloudspirePermissionMode(currentAcpMode) ?? 'default'
 
     acp = new AntigravityAcp(rpc, {
       sessionId: nativeId,
@@ -1338,12 +1338,12 @@ export async function openAntigravityAcp(
     if (permissionMode === 'bypassPermissions') {
       await acp.setPermissionMode('bypassPermissions')
     } else {
-      const targetAcpMode = ccHahaPermissionModeToAcpMode(permissionMode) ?? 'default'
+      const targetAcpMode = cloudspirePermissionModeToAcpMode(permissionMode) ?? 'default'
       if (typeof modeOpt?.id === 'string') {
         if (currentAcpMode !== targetAcpMode) {
           await acp.setPermissionMode(permissionMode)
         } else {
-          acp.permissionMode = permissionMode as AntigravityCcHahaPermissionMode
+          acp.permissionMode = permissionMode as AntigravityCloudspirePermissionMode
         }
       } else if (targetAcpMode !== 'default') {
         throw new AntigravityError(
@@ -1505,7 +1505,7 @@ export function discoverAntigravity(options?: DiscoverAntigravityOptions): Promi
   const tracked = (async () => {
     const binary = executable()
     if (!binary) return report('not_installed')
-    const cwd = await mkdtemp(join(tmpdir(), 'cchaha-agy-'))
+    const cwd = await mkdtemp(join(tmpdir(), 'cloudspire-agy-'))
     try {
       const acp = await openAntigravityAcp(cwd)
       const initialModelId = acp.modelId
@@ -1828,7 +1828,7 @@ export function updateAntigravityCli(options?: { timeoutMs?: number }): Promise<
       }
     }
 
-    const cwd = await mkdtemp(join(tmpdir(), 'cchaha-agy-update-'))
+    const cwd = await mkdtemp(join(tmpdir(), 'cloudspire-agy-update-'))
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const proc = Bun.spawn([binary, 'update'], {
@@ -2016,7 +2016,7 @@ export async function startAntigravityLogin(options?: {
     throw new AntigravityError('ANTIGRAVITY_LOGIN_FLOW_EXPIRED', 'This sign-in session was superseded. Start sign-in again.')
   }
 
-  const cwd = await mkdtemp(join(tmpdir(), 'cchaha-agy-login-'))
+  const cwd = await mkdtemp(join(tmpdir(), 'cloudspire-agy-login-'))
   if (generation !== loginFlowGeneration) {
     await rm(cwd, { recursive: true, force: true }).catch(() => {})
     throw new AntigravityError('ANTIGRAVITY_LOGIN_FLOW_EXPIRED', 'This sign-in session was superseded. Start sign-in again.')
@@ -2269,7 +2269,7 @@ export async function logoutAntigravity(options?: { exitTimeoutMs?: number }): P
     throw connectionError('Check the network proxy in Settings before signing out of Antigravity CLI.')
   }
 
-  const cwd = await mkdtemp(join(tmpdir(), 'cchaha-agy-logout-'))
+  const cwd = await mkdtemp(join(tmpdir(), 'cloudspire-agy-logout-'))
   const rpc = new AntigravityRpc(binary, ['acp', '--stdio'], cwd, { ...process.env, ...networkEnv })
   try {
     const init = await rpc.request('initialize', {

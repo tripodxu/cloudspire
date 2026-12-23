@@ -87,7 +87,7 @@ beforeAll(async () => {
   if (globals.MACRO === undefined) {
     globals.MACRO = { VERSION: '999.0.0-test', BUILD_TIME: 'test' }
   }
-  tempRoot = await realpath(await mkdtemp(join(tmpdir(), 'cc-haha-ps-perms-')))
+  tempRoot = await realpath(await mkdtemp(join(tmpdir(), 'cloudspire-ps-perms-')))
   workspaceDir = join(tempRoot, 'workspace')
   outsideDir = join(tempRoot, 'outside')
   await mkdir(workspaceDir, { recursive: true })

@@ -1,0 +1,2 @@
+-keep class app.cloudspire.updater.UpdaterModule { *; }
+-keep class app.cloudspire.updater.UpdaterFileProvider { *; }

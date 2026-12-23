@@ -487,9 +487,9 @@ describe('default session isolation (#2134)', () => {
 
     // Seed two independent collaboration groups cleanly on disk before host service loads
     disposeHost?.()
-    await mkdir(join(sandbox, 'cc-haha', 'session-collaboration'), { recursive: true })
+    await mkdir(join(sandbox, 'cloudspire', 'session-collaboration'), { recursive: true })
     await writeFile(
-      join(sandbox, 'cc-haha', 'session-collaboration', 'state.json'),
+      join(sandbox, 'cloudspire', 'session-collaboration', 'state.json'),
       JSON.stringify({
         version: 1,
         revision: 3,

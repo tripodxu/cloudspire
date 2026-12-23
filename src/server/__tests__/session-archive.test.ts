@@ -116,7 +116,7 @@ describe('reversible session archive', () => {
       } finally { permission.mockRestore() }
       expect(stop).not.toHaveBeenCalled()
       expect((await (await request()).json()).total).toBe(1)
-      await expect(fs.access(path.join(configDir, 'cc-haha', 'session-archives.json'))).rejects.toThrow()
+      await expect(fs.access(path.join(configDir, 'cloudspire', 'session-archives.json'))).rejects.toThrow()
     } finally { stop.mockRestore() }
   })
 
@@ -222,7 +222,7 @@ describe('reversible session archive', () => {
 
   it('preserves unsupported or corrupt archive files instead of overwriting them', async () => {
     await seed(0)
-    const archivePath = path.join(configDir, 'cc-haha', 'session-archives.json')
+    const archivePath = path.join(configDir, 'cloudspire', 'session-archives.json')
     await fs.mkdir(path.dirname(archivePath))
     const unsupported = JSON.stringify({ schemaVersion: 2, sessions: { [idFor(0)]: { archived: true } }, future: 'keep' })
     for (const fixture of [unsupported, '{broken']) {
@@ -286,7 +286,7 @@ describe('reversible session archive', () => {
   it('migrates unversioned archive metadata, preserving unknown fields and old transcript fixtures', async () => {
     const transcript = await seed(0)
     const original = await fs.readFile(transcript, 'utf8')
-    const archivePath = path.join(configDir, 'cc-haha', 'session-archives.json')
+    const archivePath = path.join(configDir, 'cloudspire', 'session-archives.json')
     await fs.mkdir(path.dirname(archivePath))
     await fs.writeFile(archivePath, JSON.stringify({ future: { keep: true }, sessions: { [idFor(0)]: { archived: true, futureRecord: 'keep' } } }))
     expect((await (await request()).json()).total).toBe(0)
@@ -374,9 +374,9 @@ describe('atomic session pin API', () => {
 
   it('allows PATCH /pin with historical desktop-ui.json.invalid-* and fails closed on corrupt or future-version session-pins.json', async () => {
     await seed(0)
-    const ccHahaDir = path.join(configDir, 'cc-haha')
-    await fs.mkdir(ccHahaDir, { recursive: true })
-    await fs.writeFile(path.join(ccHahaDir, 'desktop-ui.json.invalid-1700000000-abc123'), '{old-corrupt')
+    const cloudspireDir = path.join(configDir, 'cloudspire')
+    await fs.mkdir(cloudspireDir, { recursive: true })
+    await fs.writeFile(path.join(cloudspireDir, 'desktop-ui.json.invalid-1700000000-abc123'), '{old-corrupt')
 
     // Historical desktop-ui.json.invalid-* without session-pins.json does not block pinning.
     const created = await request(`/${idFor(0)}/pin`, 'PATCH', { pinned: true })
@@ -384,7 +384,7 @@ describe('atomic session pin API', () => {
     expect(await created.json()).toEqual({ success: true, pinned: true, pinnedSessionIds: [idFor(0)] })
 
     // Corrupt or future-version session-pins.json fails closed without overwriting.
-    const pinsPath = path.join(ccHahaDir, 'session-pins.json')
+    const pinsPath = path.join(cloudspireDir, 'session-pins.json')
     await fs.writeFile(pinsPath, '{corrupt-pins')
     expect((await request(`/${idFor(0)}/pin`, 'PATCH', { pinned: false })).status).toBe(500)
     expect(await fs.readFile(pinsPath, 'utf8')).toBe('{corrupt-pins')
@@ -415,14 +415,14 @@ describe('atomic session pin API', () => {
       expect(sessionService.listPinnedSessionIds()).toEqual([])
 
       // 2. Under cleanupPeriodDays === 0 (incognito / memory-only session), pinning returns 404
-      // and never writes the incognito session UUID to cc-haha/session-pins.json.
+      // and never writes the incognito session UUID to cloudspire/session-pins.json.
       await fs.writeFile(path.join(configDir, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 0 }), 'utf-8')
       resetSettingsCache()
       const incognito = await sessionService.createSession(projectRoot)
       const pinIncognito = await request(`/${incognito.sessionId}/pin`, 'PATCH', { pinned: true })
       expect(pinIncognito.status).toBe(404)
       expect(sessionService.listPinnedSessionIds()).toEqual([])
-      await expect(fs.access(path.join(configDir, 'cc-haha', 'session-pins.json'))).rejects.toThrow()
+      await expect(fs.access(path.join(configDir, 'cloudspire', 'session-pins.json'))).rejects.toThrow()
     } finally {
       await fs.rm(path.join(configDir, 'settings.json'), { force: true })
       resetSettingsCache()

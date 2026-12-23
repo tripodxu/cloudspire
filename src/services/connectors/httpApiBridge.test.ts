@@ -236,13 +236,13 @@ describe('httpApiBridge end-to-end stdio MCP server', () => {
 
       // Secret placeholder maps through ${user_config.erpToken} and no secret is stored on disk
       expect(materialized.env).toEqual({
-        HAHA_HTTP_API_CFG_erpToken: '${user_config.erpToken}',
+        CLOUDSPIRE_HTTP_API_CFG_erpToken: '${user_config.erpToken}',
       })
       expect(readFileSync(materialized.specPath, 'utf8')).not.toContain(secretToken)
       expect(readFileSync(materialized.scriptPath, 'utf8')).not.toContain(secretToken)
 
       const client = new StdioMcpTestClient(materialized.command, materialized.args, {
-        HAHA_HTTP_API_CFG_erpToken: secretToken,
+        CLOUDSPIRE_HTTP_API_CFG_erpToken: secretToken,
       })
 
       try {
@@ -377,13 +377,13 @@ describe('httpApiBridge end-to-end stdio MCP server', () => {
       })
 
       expect(materialized.env).toEqual({
-        HAHA_HTTP_API_CFG_apiToken: '${user_config.apiToken}',
-        HAHA_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
+        CLOUDSPIRE_HTTP_API_CFG_apiToken: '${user_config.apiToken}',
+        CLOUDSPIRE_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
       })
 
       const client = new StdioMcpTestClient(materialized.command, materialized.args, {
-        HAHA_HTTP_API_CFG_apiToken: secretKey,
-        HAHA_HTTP_API_CFG_tenantId: 'acme-corp',
+        CLOUDSPIRE_HTTP_API_CFG_apiToken: secretKey,
+        CLOUDSPIRE_HTTP_API_CFG_tenantId: 'acme-corp',
         UNRELATED_HOST_SECRET: 'must-never-leak',
       })
       try {
@@ -429,13 +429,13 @@ describe('httpApiBridge end-to-end stdio MCP server', () => {
       })
 
       expect(materialized.env).toEqual({
-        HAHA_HTTP_API_CFG_erpToken: '${user_config.erpToken}',
-        HAHA_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
+        CLOUDSPIRE_HTTP_API_CFG_erpToken: '${user_config.erpToken}',
+        CLOUDSPIRE_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
       })
 
       const client = new StdioMcpTestClient(materialized.command, materialized.args, {
-        HAHA_HTTP_API_CFG_erpToken: secretKey,
-        HAHA_HTTP_API_CFG_tenantId: tenantToken,
+        CLOUDSPIRE_HTTP_API_CFG_erpToken: secretKey,
+        CLOUDSPIRE_HTTP_API_CFG_tenantId: tenantToken,
       })
       try {
         await client.request('initialize', { protocolVersion: '2025-03-26' })
@@ -456,7 +456,7 @@ describe('httpApiBridge end-to-end stdio MCP server', () => {
   test('resolveBridgeRuntimeCommand strips quotes around Windows PATH entries', () => {
     expect(
       resolveBridgeRuntimeCommand(undefined, {
-        execPath: 'C:\\Program Files\\CC-Haha\\claude-sidecar-win32-x64.exe',
+        execPath: 'C:\\Program Files\\cloudspire\\claude-sidecar-win32-x64.exe',
         platform: 'win32',
         pathEnv: '"C:\\Custom Node\\bin";C:\\Windows\\System32',
         homeDir: 'C:\\Users\\tester',

@@ -17,6 +17,7 @@ import type {
   ScopedMcpServerConfig,
 } from '../mcp/types.js'
 import { resolvePluginMcpEnvironment } from '../../utils/plugins/mcpPluginIntegration.js'
+import { installedConnectorPluginId } from './installedIdentity.js'
 import {
   deletePluginOptions,
   loadPluginOptions,
@@ -208,7 +209,7 @@ function buildCustomMcpServerConfig(
       }
     }
     for (const key of referencedKeys) {
-      const bridgeEnvVar = `HAHA_HTTP_API_CFG_${key}`
+      const bridgeEnvVar = `CLOUDSPIRE_HTTP_API_CFG_${key}`
       if (!(bridgeEnvVar in env)) {
         env[bridgeEnvVar] = `\${user_config.${key}}`
       }
@@ -345,9 +346,9 @@ const defaultDependencies: CustomConnectorDependencies = {
   oauth: (name, config, onUrl, signal) =>
     performMCPOAuthFlow(name, config, onUrl, signal, { skipBrowserOpen: true }),
   disconnect: clearServerCache,
-  loadOptions: loadPluginOptions,
-  saveOptions: savePluginOptions,
-  deleteOptions: deletePluginOptions,
+  loadOptions: id => loadPluginOptions(installedConnectorPluginId(id)),
+  saveOptions: (id, values, schema) => savePluginOptions(installedConnectorPluginId(id), values, schema),
+  deleteOptions: id => deletePluginOptions(installedConnectorPluginId(id)),
   clearOAuth(name, config) {
     clearServerTokensFromLocalStorage(name, config)
     clearMcpClientConfig(name, config)

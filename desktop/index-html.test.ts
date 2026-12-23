@@ -5,18 +5,18 @@ import { join } from 'node:path'
 const html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
 
 describe('desktop index startup diagnostics', () => {
-  it('uses cc-haha as the document title', () => {
+  it('uses cloudspire as the document title', () => {
     const document = new DOMParser().parseFromString(html, 'text/html')
-    expect(document.title).toBe('cc-haha')
+    expect(document.title).toBe('cloudspire')
   })
 
   it('installs a non-module startup watchdog before the app module loads', () => {
-    const watchdogIndex = html.indexOf('__CC_HAHA_SHOW_STARTUP_ERROR__')
+    const watchdogIndex = html.indexOf('__CLOUDSPIRE_SHOW_STARTUP_ERROR__')
     const moduleIndex = html.indexOf('type="module"')
 
     expect(watchdogIndex).toBeGreaterThan(0)
     expect(moduleIndex).toBeGreaterThan(watchdogIndex)
-    expect(html).toContain('__CC_HAHA_BOOTSTRAPPED__')
+    expect(html).toContain('__CLOUDSPIRE_BOOTSTRAPPED__')
     expect(html).toContain('Desktop startup failed')
   })
 
@@ -28,7 +28,7 @@ describe('desktop index startup diagnostics', () => {
   it('keeps the script error visible after the startup deadline', () => {
     const document = new DOMParser().parseFromString(html, 'text/html')
     const watchdog = Array.from(document.scripts).find(script =>
-      script.textContent?.includes('__CC_HAHA_SHOW_STARTUP_ERROR__'),
+      script.textContent?.includes('__CLOUDSPIRE_SHOW_STARTUP_ERROR__'),
     )!
     vi.useFakeTimers()
     try {
@@ -106,7 +106,7 @@ describe('desktop index startup diagnostics', () => {
     const document = new DOMParser().parseFromString(html, 'text/html')
     document.documentElement.dataset.theme = theme
     const watchdog = Array.from(document.scripts).find(script =>
-      script.textContent?.includes('__CC_HAHA_SHOW_STARTUP_ERROR__'),
+      script.textContent?.includes('__CLOUDSPIRE_SHOW_STARTUP_ERROR__'),
     )!
     vi.useFakeTimers()
     try {

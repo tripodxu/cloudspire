@@ -19,11 +19,11 @@ type TrayMenuLabels = {
 }
 
 const TRAY_MENU_LABELS: Record<Locale, TrayMenuLabels> = {
-  en: { show: 'Show cc-haha', toggleUsageWidget: 'Toggle Usage Widget', quit: 'Quit cc-haha' },
-  zh: { show: '显示 cc-haha', toggleUsageWidget: '切换用量小组件', quit: '退出 cc-haha' },
-  'zh-TW': { show: '顯示 cc-haha', toggleUsageWidget: '切換用量小工具', quit: '結束 cc-haha' },
-  jp: { show: 'cc-haha を表示', toggleUsageWidget: '利用状況ウィジェットを切り替え', quit: 'cc-haha を終了' },
-  kr: { show: 'cc-haha 표시', toggleUsageWidget: '사용량 위젯 전환', quit: 'cc-haha 종료' },
+  en: { show: 'Show cloudspire', toggleUsageWidget: 'Toggle Usage Widget', quit: 'Quit cloudspire' },
+  zh: { show: '显示 cloudspire', toggleUsageWidget: '切换用量小组件', quit: '退出 cloudspire' },
+  'zh-TW': { show: '顯示 cloudspire', toggleUsageWidget: '切換用量小工具', quit: '結束 cloudspire' },
+  jp: { show: 'cloudspire を表示', toggleUsageWidget: '利用状況ウィジェットを切り替え', quit: 'cloudspire を終了' },
+  kr: { show: 'cloudspire 표시', toggleUsageWidget: '사용량 위젯 전환', quit: 'cloudspire 종료' },
 }
 
 export function resolveTrayIconPath(desktopRoot: string): string {
@@ -43,7 +43,7 @@ export function shouldInstallTray(platform = process.platform): boolean {
   return platform !== 'darwin'
 }
 
-const TRAY_BRAND_NAME = 'cc-haha'
+const TRAY_BRAND_NAME = 'cloudspire'
 
 export async function installTray({
   desktopRoot,

@@ -2,7 +2,7 @@ import type { AntigravityModelInfo } from '../types/provider'
 import type { ReasoningEffortLevel } from '../types/settings'
 import { ANTIGRAVITY_ACP_DEFAULT_EFFORTS } from '../constants/antigravityAcp'
 
-export type ComposerEngine = 'cc-haha' | 'antigravity'
+export type ComposerEngine = 'cloudspire' | 'antigravity'
 
 export type AntigravitySavedSelection = {
   modelId: string
@@ -16,10 +16,10 @@ export type AntigravityCachedCatalog = {
   version?: string
 }
 
-export const ANTIGRAVITY_ENABLED_STORAGE_KEY = 'cc-haha-antigravity-enabled'
-export const ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY = 'cc-haha-composer-engine'
-export const ANTIGRAVITY_LAST_SELECTION_STORAGE_KEY = 'cc-haha-antigravity-last-selection'
-export const ANTIGRAVITY_CACHED_CATALOG_STORAGE_KEY = 'cc-haha-antigravity-cached-catalog'
+export const ANTIGRAVITY_ENABLED_STORAGE_KEY = 'cloudspire-antigravity-enabled'
+export const ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY = 'cloudspire-composer-engine'
+export const ANTIGRAVITY_LAST_SELECTION_STORAGE_KEY = 'cloudspire-antigravity-last-selection'
+export const ANTIGRAVITY_CACHED_CATALOG_STORAGE_KEY = 'cloudspire-antigravity-cached-catalog'
 
 function isValidAntigravityEffort(value: unknown): value is ReasoningEffortLevel {
   return typeof value === 'string' && (ANTIGRAVITY_ACP_DEFAULT_EFFORTS as readonly string[]).includes(value)
@@ -45,9 +45,9 @@ export function readLastComposerEngine(): ComposerEngine {
   try {
     return localStorage.getItem(ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY) === 'antigravity'
       ? 'antigravity'
-      : 'cc-haha'
+      : 'cloudspire'
   } catch {
-    return 'cc-haha'
+    return 'cloudspire'
   }
 }
 

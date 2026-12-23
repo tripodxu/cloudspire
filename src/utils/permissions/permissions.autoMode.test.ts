@@ -66,7 +66,7 @@ beforeEach(() => {
 const { hasPermissionsToUseTool } = await import('./permissions.js')
 
 beforeAll(async () => {
-  configDir = await mkdtemp(join(tmpdir(), 'cc-haha-auto-mode-'))
+  configDir = await mkdtemp(join(tmpdir(), 'cloudspire-auto-mode-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
 })
 
@@ -470,7 +470,7 @@ describe('auto mode PowerShell feature-off guard', () => {
         '-e',
         source,
       ],
-      'cc-haha-ps-guard-',
+      'cloudspire-ps-guard-',
     )
     expect(result).toMatchObject({ exitCode: 0 })
   }, 15_000)
@@ -491,7 +491,7 @@ if (!powerShellAutoModeEnabled) {
           '^auto mode PowerShell routing ',
           './src/utils/permissions/permissions.autoMode.test.ts',
         ],
-        'cc-haha-ps-auto-on-',
+        'cloudspire-ps-auto-on-',
       )
       const combined = `${result.stdout}\n${result.stderr}`
       expect(result.exitCode, combined).toBe(0)

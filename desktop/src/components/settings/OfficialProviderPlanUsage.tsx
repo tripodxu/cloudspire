@@ -9,10 +9,10 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { useTranslation } from '@/i18n'
 import { isDesktopRuntime } from '@/lib/desktopRuntime'
 import { useUsageSummaryStore } from '@/stores/usageSummaryStore'
-import { useHahaOAuthStore } from '@/stores/hahaOAuthStore'
-import { useHahaOpenAIOAuthStore } from '@/stores/hahaOpenAIOAuthStore'
-import { useHahaGrokOAuthStore } from '@/stores/hahaGrokOAuthStore'
-import { useHahaDeepSeekOAuthStore } from '@/stores/hahaDeepSeekOAuthStore'
+import { useCloudspireOAuthStore } from '@/stores/cloudspireOAuthStore'
+import { useCloudspireOpenAIOAuthStore } from '@/stores/cloudspireOpenAIOAuthStore'
+import { useCloudspireGrokOAuthStore } from '@/stores/cloudspireGrokOAuthStore'
+import { useCloudspireDeepSeekOAuthStore } from '@/stores/cloudspireDeepSeekOAuthStore'
 import {
   computePaceMarkerPercent,
   displayPercentForWindow,
@@ -117,10 +117,10 @@ export function OfficialProviderPlanUsage({
   const toggleDisplayMode = useUsageSummaryStore((s) => s.toggleDisplayMode)
   const toggleResetTimeFormat = useUsageSummaryStore((s) => s.toggleResetTimeFormat)
 
-  const claudeLoggedIn = useHahaOAuthStore((s) => s.status?.loggedIn === true)
-  const openaiLoggedIn = useHahaOpenAIOAuthStore((s) => s.status?.loggedIn === true)
-  const grokLoggedIn = useHahaGrokOAuthStore((s) => s.status?.loggedIn === true)
-  const deepseekLoggedIn = useHahaDeepSeekOAuthStore((s) => s.status?.loggedIn === true)
+  const claudeLoggedIn = useCloudspireOAuthStore((s) => s.status?.loggedIn === true)
+  const openaiLoggedIn = useCloudspireOpenAIOAuthStore((s) => s.status?.loggedIn === true)
+  const grokLoggedIn = useCloudspireGrokOAuthStore((s) => s.status?.loggedIn === true)
+  const deepseekLoggedIn = useCloudspireDeepSeekOAuthStore((s) => s.status?.loggedIn === true)
 
   const isLoggedIn =
     providerId === 'claude-official'

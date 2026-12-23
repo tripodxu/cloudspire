@@ -1025,7 +1025,7 @@ export function ServerConnectionSettings() {
                 value={editor.baseUrl}
                 onPaste={(event) => {
                   const pasted = event.clipboardData.getData('text')
-                  if (pasted && (pasted.trim().toLowerCase().startsWith('cchaha://') || pasted.includes('#pair=') || pasted.includes('#token='))) {
+                  if (pasted && (pasted.trim().toLowerCase().startsWith('cloudspire://') || pasted.includes('#pair=') || pasted.includes('#token='))) {
                     event.preventDefault()
                     setEditor((current) => ({ ...current, quickPaste: pasted }))
                     void applyQuickConnectString(pasted)

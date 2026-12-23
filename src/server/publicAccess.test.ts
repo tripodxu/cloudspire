@@ -24,8 +24,8 @@ function fixture(
   sockets: Pick<ConstructorParameters<typeof PublicAccessServer>[0], 'websocket' | 'terminateDeviceStreams'> = {} as never,
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'remote-access-test-'))
-  const oldToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
+  const oldToken = process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+  process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
   let clock = 1000
   const messages: unknown[] = []
   const storePath = path.join(dir, 'devices.json')
@@ -41,8 +41,8 @@ function fixture(
   const base = `http://127.0.0.1:${service.status().port}`
   cleanups.push(() => {
     service.disable()
-    if (oldToken === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = oldToken
+    if (oldToken === undefined) delete process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+    else process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = oldToken
     rmSync(dir, { recursive: true, force: true })
   })
   const control = async (route: string, body: unknown = {}, method = 'POST', authorized = true) => service.control(new Request(`http://localhost/api/public-access/${route}`, {
@@ -168,7 +168,7 @@ describe('public transport boundary', () => {
     })
     const attemptId = '81d5559c-a61e-4871-a185-4e7aaf02c693'
     for (const [route, method, attempt] of [['network', 'GET', attemptId], ['verify', 'POST', attemptId], ['network', 'GET', 'not-a-valid-id;password=private-secret']]) {
-      const response = await f.service.control(new Request(`http://localhost/api/public-access/${route}`, { method, headers: { Authorization: 'Bearer fixture-process-credential', 'X-CC-Haha-Connection-Attempt': attempt } }))
+      const response = await f.service.control(new Request(`http://localhost/api/public-access/${route}`, { method, headers: { Authorization: 'Bearer fixture-process-credential', 'X-Cloudspire-Connection-Attempt': attempt } }))
       expect(response.ok).toBe(true)
     }
     expect(calls).toEqual([['network', { attemptId }], ['verify', { attemptId }], ['network', {}]])
@@ -178,7 +178,7 @@ describe('public transport boundary', () => {
     for (const body of [{ quiet: true }, { quiet: false }, { quiet: 'yes' }]) {
       const response = await f.service.control(new Request('http://localhost/api/public-access/verify', {
         method: 'POST',
-        headers: { Authorization: 'Bearer fixture-process-credential', 'Content-Type': 'application/json', 'X-CC-Haha-Connection-Attempt': attemptId },
+        headers: { Authorization: 'Bearer fixture-process-credential', 'Content-Type': 'application/json', 'X-Cloudspire-Connection-Attempt': attemptId },
         body: JSON.stringify(body),
       }))
       expect(response.ok).toBe(true)
@@ -252,6 +252,7 @@ describe('public transport boundary', () => {
     await f.control('approve', { id: pending.id })
     const claimed = await f.remote('/api/public-access/claim', pending)
     const cookie = claimed.headers.get('set-cookie')!
+    expect(cookie).toMatch(/^__Host-cloudspire-remote=/)
     expect(cookie).toContain('Secure; HttpOnly; SameSite=Strict')
     expect(cookie).not.toContain('Domain=')
     expect(cookie).toContain('Max-Age=2592000')
@@ -264,12 +265,20 @@ describe('public transport boundary', () => {
     expect(await (await f.remote('/api/providers/auth-status', undefined, cookie)).json()).toEqual({ hasAuth: false, source: 'none' })
   })
 
+  test('a previously paired browser keeps access only when the new cookie is absent', async () => {
+    const f = fixture()
+    const { cookie } = await f.pair()
+    const previous = cookie.replace('__Host-cloudspire-remote=', '__Host-haha-remote=')
+    expect((await f.remote('/api/sessions', undefined, previous)).status).toBe(200)
+    expect((await f.remote('/api/sessions', undefined, `${previous}; __Host-cloudspire-remote=invalid`)).status).toBe(401)
+  })
+
   test('a provider-scoped auth-status passes the policy with its query and returns only status fields', async () => {
     const requested: string[] = []
     const f = fixture(async (_request, url) => {
       requested.push(`${url.pathname}${url.search}`)
       return Response.json({
-        hasAuth: true, source: 'cc-haha-provider', activeProvider: 'Fixture provider',
+        hasAuth: true, source: 'cloudspire-provider', activeProvider: 'Fixture provider',
         apiKey: 'fake-provider-secret', env: { ANTHROPIC_API_KEY: 'fake-provider-secret' },
       })
     })
@@ -277,7 +286,7 @@ describe('public transport boundary', () => {
     const response = await f.remote('/api/providers/auth-status?providerId=fixture-provider', undefined, cookie)
     expect(response.status).toBe(200)
     const text = await response.text()
-    expect(JSON.parse(text)).toEqual({ hasAuth: true, source: 'cc-haha-provider', activeProvider: 'Fixture provider' })
+    expect(JSON.parse(text)).toEqual({ hasAuth: true, source: 'cloudspire-provider', activeProvider: 'Fixture provider' })
     expect(text).not.toContain('fake-provider-secret')
     expect(requested).toEqual(['/api/providers/auth-status?providerId=fixture-provider'])
   })
@@ -396,7 +405,7 @@ describe('public transport boundary', () => {
       const socketResponse = await f.service.fetch(new Request(`${f.base}/ws/fixture`, { headers: { Origin: 'https://fixture.trycloudflare.com', Authorization: `Bearer ${token}` } }), { upgrade: () => { throw new Error('Must not upgrade') } } as never)
       expect(socketResponse?.status).toBe(401)
     }
-    expect((await f.remote('/api/sessions', undefined, `__Host-haha-remote=${claim.token}`)).status).toBe(401)
+    expect((await f.remote('/api/sessions', undefined, `__Host-cloudspire-remote=${claim.token}`)).status).toBe(401)
     expect((await f.remote(`/api/sessions?token=${encodeURIComponent(claim.token)}`)).status).toBe(401)
     expect((await f.native('/api/sessions', 'invalid', { headers: { Cookie: cookie } })).status).toBe(401)
     expect((await f.remote('/api/sessions', undefined, cookie)).status).toBe(200)
@@ -766,7 +775,7 @@ test('paired phones can configure global computer-use consent and read composer 
 
 const fixtureConnector = {
   id: 'feishu', displayName: 'Feishu', description: 'Docs and calendar', category: 'office', transport: 'cli',
-  collection: 'services', pluginId: 'office-feishu@haha-connectors', supported: true, installed: true, enabled: true,
+  collection: 'services', pluginId: 'office-feishu@cloudspire-connectors', supported: true, installed: true, enabled: true,
   connection: 'needs-auth', status: 'needs-auth', accountLabel: 'fixture-user',
   packageName: '@larksuite/cli', version: '1.0.95', homepage: 'https://example.test/feishu', credentialMode: 'shared', platforms: ['darwin-arm64'],
   setupFields: [{ key: 'appSecret', label: 'Secret', secret: true }], runtime: 'ready',
@@ -829,7 +838,7 @@ test('paired phones get connector, workflow and agent lists without credentials,
   const read = async (route: string) => (await f.native(route, claim.token)).json()
   expect(await read('/api/connectors')).toEqual({ items: [{
     id: 'feishu', displayName: 'Feishu', description: 'Docs and calendar', category: 'office', transport: 'cli',
-    collection: 'services', pluginId: 'office-feishu@haha-connectors', supported: true, installed: true, enabled: true,
+    collection: 'services', pluginId: 'office-feishu@cloudspire-connectors', supported: true, installed: true, enabled: true,
     connection: 'needs-auth', status: 'needs-auth', accountLabel: 'fixture-user',
     operation: { kind: 'authenticate', phase: 'waiting-for-browser' },
   }] })
@@ -1302,7 +1311,7 @@ describe('a changed public address reaches paired phones', () => {
     const located = await fetch(`${lan}/api/public-access/locate?id=${id}&nonce=${nonce}`)
     expect(located.status).toBe(200)
     const body = await located.json() as { url: string, mac: string }
-    expect(body).toEqual({ url: 'https://fixture.trycloudflare.com', mac: macFor(claim.token, `cc-haha-locate\n${nonce}\nhttps://fixture.trycloudflare.com`) })
+    expect(body).toEqual({ url: 'https://fixture.trycloudflare.com', mac: macFor(claim.token, `cloudspire-locate\n${nonce}\nhttps://fixture.trycloudflare.com`) })
     expect((await fetch(`${lan}/api/public-access/locate?id=${'0'.repeat(64)}&nonce=${nonce}`)).status).toBe(404)
     expect((await fetch(`${lan}/api/public-access/locate?id=${id}&nonce=short`)).status).toBe(400)
     // The credential opens nothing else from the LAN.
@@ -1344,7 +1353,7 @@ describe('a changed public address reaches paired phones', () => {
     expect(await (await remote.control('verify')).json()).toEqual({ ok: true })
     expect(changes.map(({ url, previous }) => ({ url, previous }))).toEqual([{ url: 'https://second-name.trycloudflare.com', previous: 'https://first-name.trycloudflare.com' }])
     expect(changes[0]!.isCurrent()).toBe(true)
-    expect(changes[0]!.sign(claim.deviceId)).toBe(macFor(claim.token, 'cc-haha-host-url\nhttps://second-name.trycloudflare.com'))
+    expect(changes[0]!.sign(claim.deviceId)).toBe(macFor(claim.token, 'cloudspire-host-url\nhttps://second-name.trycloudflare.com'))
     expect(changes[0]!.sign('not-a-device')).toBeUndefined()
 
     const restarted = bareServer(remote.storePath, change => { changes.push(change) })
@@ -1362,12 +1371,12 @@ describe('a changed public address reaches paired phones', () => {
     let releaseVerify!: (ok: boolean) => void
     let markVerifyStarted!: () => void
     const verifyStarted = new Promise<void>(resolve => { markVerifyStarted = resolve })
-    const oldToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
+    const oldToken = process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+    process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
     const dir = mkdtempSync(path.join(os.tmpdir(), 'remote-access-inflight-'))
     cleanups.push(() => {
-      if (oldToken === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-      else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = oldToken
+      if (oldToken === undefined) delete process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+      else process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = oldToken
       rmSync(dir, { recursive: true, force: true })
     })
     const storePath = path.join(dir, 'devices.json')
@@ -1391,12 +1400,12 @@ describe('a changed public address reaches paired phones', () => {
 
   test('a store written before addresses were remembered announces nothing on its first verified address', async () => {
     const changes: unknown[] = []
-    const oldToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
+    const oldToken = process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+    process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
     const dir = mkdtempSync(path.join(os.tmpdir(), 'remote-access-legacy-'))
     cleanups.push(() => {
-      if (oldToken === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-      else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = oldToken
+      if (oldToken === undefined) delete process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN
+      else process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = oldToken
       rmSync(dir, { recursive: true, force: true })
     })
     const storePath = path.join(dir, 'devices.json')

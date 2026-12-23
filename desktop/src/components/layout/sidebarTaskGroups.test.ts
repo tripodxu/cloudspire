@@ -188,9 +188,9 @@ describe('getSessionWorkspaceLabel', () => {
   })
 
   it('falls back to the last path segment when there is no display name', () => {
-    const session = makeSession({ id: 'a', projectRoot: '/Users/dev/work/claude-code-haha' })
+    const session = makeSession({ id: 'a', projectRoot: '/Users/dev/work/cloudspire' })
 
-    expect(getSessionWorkspaceLabel(session, NO_DISPLAY_NAME)).toBe('claude-code-haha')
+    expect(getSessionWorkspaceLabel(session, NO_DISPLAY_NAME)).toBe('cloudspire')
   })
 
   it('falls back to workDir when the session has no projectRoot', () => {

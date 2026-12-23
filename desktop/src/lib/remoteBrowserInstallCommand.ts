@@ -1,5 +1,5 @@
 const LINUX_BROWSER_INSTALL_COMMAND =
-  'curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --with-browser'
+  'curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash -s -- --with-browser'
 
 export const NO_CHROMIUM_BROWSER_ERROR_RE = /no chromium-based browser|no compatible chromium browser|no browser.*detected/i
 

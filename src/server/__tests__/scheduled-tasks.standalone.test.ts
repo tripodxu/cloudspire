@@ -14,8 +14,8 @@ test.each(['settings', 'environment'])('mobile native %s API-key schedule reache
     import { mock, spyOn } from 'bun:test'
     const root = ${JSON.stringify(join(import.meta.dir, '..', '..', '..'))}
     for (const [file, name] of [
-      ['hahaOAuthService', 'hahaOAuthService'], ['hahaOpenAIOAuthService', 'hahaOpenAIOAuthService'],
-      ['hahaGrokOAuthService', 'hahaGrokOAuthService'], ['hahaDeepSeekOAuthService', 'hahaDeepSeekOAuthService'],
+      ['cloudspireOAuthService', 'cloudspireOAuthService'], ['cloudspireOpenAIOAuthService', 'cloudspireOpenAIOAuthService'],
+      ['cloudspireGrokOAuthService', 'cloudspireGrokOAuthService'], ['cloudspireDeepSeekOAuthService', 'cloudspireDeepSeekOAuthService'],
     ]) {
       const service = (await import(root + '/src/server/services/' + file + '.ts'))[name]
       spyOn(service, 'loadTokens').mockResolvedValue(null)

@@ -7,7 +7,7 @@ order: 3
 
 # Secure Public Access: CF Tunnel, Tailscale, and HTTPS
 
-When cc-haha runs on a public cloud VM or your home Mac mini, both the Server Admin Token (`cch_srv_...`) and any synced provider API keys carry high privileges.
+When cloudspire runs on a public cloud VM or your home Mac mini, both the Server Admin Token (`cloudspire_srv_...`) and any synced provider API keys carry high privileges.
 
 :::danger Why you shouldn't leave `http://<public-ip>:3456` open long-term
 1. **Cleartext tokens and keys**: plain `http://` traffic crosses ISPs, hotel routers, and coffee-shop Wi-Fi unencrypted, exposing your admin token, model API keys, and code sessions.
@@ -49,20 +49,20 @@ cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:3456
 Copy the printed `https://<random>.trycloudflare.com` URL and generate a pairing string:
 
 ```bash
-claude-haha server pair --public-url https://<random>.trycloudflare.com
+cloudspire server pair --public-url https://<random>.trycloudflare.com
 ```
 
 ### Mode B: Named Tunnel (Free Account + Fixed Domain)
 
 With any domain managed on free Cloudflare DNS, you get a permanent HTTPS hostname (such as `https://code.example.com`) with zero open inbound ports:
 
-1. Open the [Cloudflare Zero Trust dashboard](https://one.dash.cloudflare.com/) → **Networks → Tunnels → Create a tunnel** → **Cloudflared** (e.g. `cc-haha-vps`).
+1. Open the [Cloudflare Zero Trust dashboard](https://one.dash.cloudflare.com/) → **Networks → Tunnels → Create a tunnel** → **Cloudflared** (e.g. `cloudspire-vps`).
 2. Copy the Tunnel Token (starting with `eyJ...`, or the full install command).
 3. Under **Public Hostname**, add a route:
    - **Subdomain / Domain**: e.g. `code.example.com`.
-   - **Service**: Type `HTTP`, URL `127.0.0.1:3456` (or `cc-haha-server:3456` inside Docker `--profile tunnel`).
+   - **Service**: Type `HTTP`, URL `127.0.0.1:3456` (or `cloudspire-server:3456` inside Docker `--profile tunnel`).
 4. Start the tunnel:
-   - **Docker**: put `CF_TUNNEL_TOKEN=<your-token>` and `CC_HAHA_PUBLIC_URL=https://code.example.com` in `deploy/server/.env`, then run:
+   - **Docker**: put `CF_TUNNEL_TOKEN=<your-token>` and `CLOUDSPIRE_PUBLIC_URL=https://code.example.com` in `deploy/server/.env`, then run:
      ```bash
      docker compose -f deploy/server/docker-compose.yml --profile tunnel up -d
      ```
@@ -70,13 +70,13 @@ With any domain managed on free Cloudflare DNS, you get a permanent HTTPS hostna
      ```bash
      cloudflared tunnel --no-autoupdate --protocol http2 run --token <your-token>
      ```
-5. Bind the cc-haha server to `127.0.0.1:3456` and pair with `claude-haha server pair --public-url https://code.example.com`.
+5. Bind the cloudspire server to `127.0.0.1:3456` and pair with `cloudspire server pair --public-url https://code.example.com`.
 
 ### Cloudflare Tunnel limits to keep in mind
 
 - **Latency in Mainland China**: free Cloudflare routes often traverse overseas edge nodes; keep `--protocol http2` enabled so ISP UDP/QUIC throttling doesn't break connections.
-- **100-second idle timeout**: Cloudflare enforces a 100s timeout on idle HTTP/WS connections (cc-haha sends WebSocket pings every 30s so active chat stays alive, though very slow single HTTP sync calls may time out).
-- **100 MB request body limit**: plenty for images, documents, and Skills (cc-haha caps uploads at 32 MB by default), not meant for huge archives.
+- **100-second idle timeout**: Cloudflare enforces a 100s timeout on idle HTTP/WS connections (cloudspire sends WebSocket pings every 30s so active chat stays alive, though very slow single HTTP sync calls may time out).
+- **100 MB request body limit**: plenty for images, documents, and Skills (cloudspire caps uploads at 32 MB by default), not meant for huge archives.
 
 ## Option 2: Tailscale Private Mesh (Best Without a Domain) {#tailscale}
 
@@ -103,10 +103,10 @@ Tailscale builds a peer-to-peer WireGuard mesh between your laptop and your clou
 4. **Generate a pairing string with the Tailscale address**:
    ```bash
    # Linux host
-   cc-haha-server pair --public-url http://100.88.12.34:3456
+   cloudspire-server pair --public-url http://100.88.12.34:3456
 
    # Docker container
-   docker exec -it cc-haha-server claude-haha server pair --public-url http://100.88.12.34:3456
+   docker exec -it cloudspire-server cloudspire server pair --public-url http://100.88.12.34:3456
    ```
    (On Mac mini Host Mode, simply select the auto-detected `100.x.y.z` address in **Settings → Server & Cloud**.)
 
@@ -122,14 +122,14 @@ Point your domain's DNS A record (for example `code.example.com`) to your cloud 
 Cloud VMs hosted in **Mainland China** regions require an approved ICP filing before binding a domain on ports `80` / `443`. Without an ICP filing, use **Tailscale** or **Cloudflare Named Tunnel**, or host in Hong Kong / an overseas region.
 :::
 
-### Step 1: Lock cc-haha server to `127.0.0.1:3456`
+### Step 1: Lock cloudspire server to `127.0.0.1:3456`
 
-When a reverse proxy runs on the same host, bind cc-haha to loopback so nobody can bypass HTTPS on port `3456`:
+When a reverse proxy runs on the same host, bind cloudspire to loopback so nobody can bypass HTTPS on port `3456`:
 
 - **Docker Compose**: set in `deploy/server/.env`:
   ```env
-  CC_HAHA_BIND=127.0.0.1:3456
-  CC_HAHA_PUBLIC_URL=https://code.example.com
+  CLOUDSPIRE_BIND=127.0.0.1:3456
+  CLOUDSPIRE_PUBLIC_URL=https://code.example.com
   ```
   Then apply: `docker compose -f deploy/server/docker-compose.yml up -d`.
 - **One-line installer**: pass `--host 127.0.0.1 --public-url https://code.example.com`.

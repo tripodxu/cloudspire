@@ -48,7 +48,7 @@ describe('ServerSetupGuideModal', () => {
     // Default tab: Mac mini / another computer
     expect(screen.getByTestId('server-guide-panel-mac-mini')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('server-guide-link-mac-mini'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server/mac-mini')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/mac-mini')
 
     // Switch to Cloud VPS tab -> Docker commands + firewall link
     fireEvent.click(screen.getByRole('tab', { name: /腾讯云|Cloud VPS/i }))
@@ -59,24 +59,24 @@ describe('ServerSetupGuideModal', () => {
     // Toggle to One-Line Script -> shows --cn mirror command
     fireEvent.click(screen.getByRole('tab', { name: /一键安装脚本|One-Line Script/i }))
     expect(screen.getByTestId('server-guide-cmd-script-cn')).toHaveTextContent('--cn')
-    expect(screen.getByTestId('server-guide-cmd-pair')).toHaveTextContent('claude-haha server pair')
+    expect(screen.getByTestId('server-guide-cmd-pair')).toHaveTextContent('cloudspire server pair')
 
     fireEvent.click(screen.getByTestId('server-guide-link-firewall'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server/cloud-vps#firewall')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/cloud-vps#firewall')
 
     // Switch to Secure Public Access tab and verify all 3 encrypted options link to anchors
     fireEvent.click(screen.getByRole('tab', { name: /公网安全访问|Secure Public Access/i }))
     expect(screen.getByTestId('server-guide-panel-secure-network')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('server-guide-link-cf'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server/network-https#cloudflare-tunnel')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/network-https#cloudflare-tunnel')
     fireEvent.click(screen.getByTestId('server-guide-link-tailscale'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server/network-https#tailscale')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/network-https#tailscale')
     fireEvent.click(screen.getByTestId('server-guide-link-https-proxy'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server/network-https#https-proxy')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server/network-https#https-proxy')
 
     // Footer full docs + primary action
     fireEvent.click(screen.getByTestId('server-guide-open-full-docs'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/server')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/server')
 
     fireEvent.click(screen.getByTestId('server-guide-ready-to-add-btn'))
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -95,6 +95,6 @@ describe('ServerSetupGuideModal', () => {
 
     expect(screen.getByTestId('server-guide-panel-secure-network')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('server-guide-open-full-docs'))
-    expect(shellOpenSpy).toHaveBeenCalledWith('https://cchaha.ai/en/server')
+    expect(shellOpenSpy).toHaveBeenCalledWith('https://cloudspire.logicc.top/en/server')
   })
 })

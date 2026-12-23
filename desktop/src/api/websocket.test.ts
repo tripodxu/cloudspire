@@ -216,7 +216,7 @@ describe('wsManager reconnect buffering', () => {
       // Electron desktop runtime opts in to livePreview even over remote HTTPS.
       ;(window as { desktopHost?: unknown }).desktopHost = { isDesktop: true }
       clientMocks.baseUrl = 'https://code.example.com'
-      clientMocks.authToken = 'cch_srv_admin_token'
+      clientMocks.authToken = 'cloudspire_srv_admin_token'
       expect(
         new URL(buildSessionWebSocketUrl('remote-desk', { ticket: 'wst_1' })).searchParams.get('livePreview'),
       ).toBe('1')
@@ -231,18 +231,19 @@ describe('wsManager reconnect buffering', () => {
 
   it('prefers single-use ticket query param over permanent admin token when provided', () => {
     clientMocks.baseUrl = 'https://code.example.com'
-    clientMocks.authToken = 'cch_srv_permanent_secret_token'
+    clientMocks.authToken = 'cloudspire_srv_permanent_secret_token'
 
     const url = buildSessionWebSocketUrl('s-ticket', { ticket: 'wst_ephemeral_123' })
     expect(url).toBe('wss://code.example.com/ws/s-ticket?ticket=wst_ephemeral_123&suggestions=1')
-    expect(url).not.toContain('cch_srv_permanent_secret_token')
+    expect(url).not.toContain('cloudspire_srv_permanent_secret_token')
   })
 
-  it('exchanges cch_srv_ admin tokens for a short-lived WS ticket and falls back to token on error', async () => {
+  it.each(['cloudspire_srv_', 'cch_srv_'])('exchanges %s admin tokens for a short-lived WS ticket and falls back on error', async (prefix) => {
     const originalFetch = globalThis.fetch
     try {
       clientMocks.baseUrl = 'https://code.example.com'
-      clientMocks.authToken = 'cch_srv_permanent_secret_token'
+      const token = `${prefix}permanent_secret_token`
+      clientMocks.authToken = token
 
       globalThis.fetch = vi.fn().mockResolvedValueOnce({
         ok: true,
@@ -252,7 +253,9 @@ describe('wsManager reconnect buffering', () => {
       wsManager.connect('remote-ticket-ok')
       await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
       expect(FakeWebSocket.instances[0]!.url).toContain('ticket=wst_short_lived_1')
-      expect(FakeWebSocket.instances[0]!.url).not.toContain('cch_srv_permanent_secret_token')
+      expect(FakeWebSocket.instances[0]!.url).not.toContain(token)
+      expect(globalThis.fetch).toHaveBeenCalledWith('https://code.example.com/api/server-auth/ws-ticket',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${token}` } }))
 
       // When the server closes with 4001 (Admin token revoked), do not auto-reconnect
       const states: string[] = []
@@ -271,7 +274,7 @@ describe('wsManager reconnect buffering', () => {
 
       wsManager.connect('remote-ticket-fallback')
       await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
-      expect(FakeWebSocket.instances[1]!.url).toContain('token=cch_srv_permanent_secret_token')
+      expect(FakeWebSocket.instances[1]!.url).toContain(`token=${token}`)
     } finally {
       globalThis.fetch = originalFetch
     }

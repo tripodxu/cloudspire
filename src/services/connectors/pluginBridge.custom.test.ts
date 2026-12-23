@@ -18,7 +18,7 @@ import {
   setConnectorPluginEnabled,
 } from './pluginBridge.js'
 
-describe('pluginBridge haha-custom marketplace support', () => {
+describe('pluginBridge cloudspire-custom marketplace support', () => {
   let directory: string
   let prevConfigDir: string | undefined
 
@@ -124,12 +124,12 @@ describe('pluginBridge haha-custom marketplace support', () => {
     expect(await readFile(join(plugin.path, 'bridge.mjs'), 'utf8')).toContain('bridge fixture')
     expect(await readFile(join(plugin.path, 'http-api.spec.json'), 'utf8')).toContain('schemaVersion')
 
-    // Collision check on haha-custom marketplace
+    // Collision check on cloudspire-custom marketplace
     await mkdir(join(directory, 'plugins'), { recursive: true })
     await writeFile(
       join(directory, 'plugins', 'known_marketplaces.json'),
       JSON.stringify({
-        'haha-custom': {
+        'cloudspire-custom': {
           source: { source: 'directory', path: '/foreign/user/path' },
           installLocation: '/foreign/user/path',
           lastUpdated: new Date(0).toISOString(),

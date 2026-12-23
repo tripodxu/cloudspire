@@ -247,7 +247,7 @@ export async function generateDocsManifest() {
 
   for (const relativePath of relativePaths) {
     const markdown = await fs.readFile(path.join(docsDir, relativePath), 'utf8')
-    records.push(buildRecord(relativePath, markdown))
+    records.push(buildRecord(relativePath, markdown.replaceAll('\r\n', '\n')))
   }
 
   const sorted = sortRecords(records)

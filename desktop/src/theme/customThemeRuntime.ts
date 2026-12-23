@@ -2,8 +2,8 @@ import type { CustomThemeVisuals, ThemeBaseGround } from '@/api/themes'
 import { THEME_BACKGROUNDS, readStoredDarkTheme, readStoredFollowSystemTheme, readStoredLightTheme } from '@/theme/systemAppearance'
 import { sanitizeCustomThemeVisuals } from '../../../src/shared/themeVisualCatalog'
 
-export const CUSTOM_THEME_STYLE_ELEMENT_ID = 'cc-haha-custom-theme'
-export const CUSTOM_THEME_OVERLAY_STORAGE_KEY = 'cc-haha-custom-theme-overlay'
+export const CUSTOM_THEME_STYLE_ELEMENT_ID = 'cloudspire-custom-theme'
+export const CUSTOM_THEME_OVERLAY_STORAGE_KEY = 'cloudspire-custom-theme-overlay'
 
 export type CustomThemeOverlay = {
   id: string

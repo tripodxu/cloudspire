@@ -150,45 +150,45 @@ describe('stored appearance preferences', () => {
 
   it('leaves an existing install on its fixed theme until it opts in', () => {
     // Upgrading must never silently repaint someone's app.
-    window.localStorage.setItem('cc-haha-theme', 'warm-classic')
+    window.localStorage.setItem('cloudspire-theme', 'warm-classic')
     expect(readStoredFollowSystemTheme(window.localStorage)).toBe(false)
   })
 
   it('honours an explicit opt-in and opt-out', () => {
-    window.localStorage.setItem('cc-haha-theme', 'warm-classic')
-    window.localStorage.setItem('cc-haha-follow-system-theme', '1')
+    window.localStorage.setItem('cloudspire-theme', 'warm-classic')
+    window.localStorage.setItem('cloudspire-follow-system-theme', '1')
     expect(readStoredFollowSystemTheme(window.localStorage)).toBe(true)
 
-    window.localStorage.setItem('cc-haha-follow-system-theme', '0')
+    window.localStorage.setItem('cloudspire-follow-system-theme', '0')
     expect(readStoredFollowSystemTheme(window.localStorage)).toBe(false)
   })
 
   it('forward-migrates legacy persisted themes to white or dark', () => {
     for (const legacyLight of ['light', 'paper', 'warm-classic', 'celadon']) {
-      window.localStorage.setItem('cc-haha-theme', legacyLight)
+      window.localStorage.setItem('cloudspire-theme', legacyLight)
       expect(readStoredTheme(window.localStorage), legacyLight).toBe('white')
       expect(readStoredLightTheme(window.localStorage), legacyLight).toBe('white')
     }
 
     for (const legacyDark of ['ink-blue', 'neutral-dark']) {
-      window.localStorage.setItem('cc-haha-theme', legacyDark)
+      window.localStorage.setItem('cloudspire-theme', legacyDark)
       expect(readStoredTheme(window.localStorage), legacyDark).toBe('dark')
       expect(readStoredDarkTheme(window.localStorage), legacyDark).toBe('dark')
     }
   })
 
   it('falls back to the defaults when the manual theme is on the other ground', () => {
-    window.localStorage.setItem('cc-haha-theme', 'dark')
+    window.localStorage.setItem('cloudspire-theme', 'dark')
     expect(readStoredLightTheme(window.localStorage)).toBe('white')
 
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
     expect(readStoredDarkTheme(window.localStorage)).toBe('dark')
   })
 
   it('rejects stored values outside their own ground', () => {
-    window.localStorage.setItem('cc-haha-theme', 'solarized')
-    window.localStorage.setItem('cc-haha-light-theme', 'ink-blue')
-    window.localStorage.setItem('cc-haha-dark-theme', 'celadon')
+    window.localStorage.setItem('cloudspire-theme', 'solarized')
+    window.localStorage.setItem('cloudspire-light-theme', 'ink-blue')
+    window.localStorage.setItem('cloudspire-dark-theme', 'celadon')
 
     expect(readStoredTheme(window.localStorage)).toBe('white')
     expect(readStoredLightTheme(window.localStorage)).toBe('white')
@@ -208,9 +208,9 @@ describe('stored appearance preferences', () => {
   })
 
   it('migrates legacy neutral dark into dark while keeping follow-system off', () => {
-    window.localStorage.setItem('cc-haha-theme', 'neutral-dark')
-    window.localStorage.setItem('cc-haha-light-theme', 'neutral-dark')
-    window.localStorage.setItem('cc-haha-dark-theme', 'neutral-dark')
+    window.localStorage.setItem('cloudspire-theme', 'neutral-dark')
+    window.localStorage.setItem('cloudspire-light-theme', 'neutral-dark')
+    window.localStorage.setItem('cloudspire-dark-theme', 'neutral-dark')
     expect(readStoredTheme(window.localStorage)).toBe('dark')
     expect(readStoredLightTheme(window.localStorage)).toBe('white')
     expect(readStoredDarkTheme(window.localStorage)).toBe('dark')

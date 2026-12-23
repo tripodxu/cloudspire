@@ -13,8 +13,8 @@ export const getClaudeConfigHomeDir = memoize(
   () => process.env.CLAUDE_CONFIG_DIR,
 )
 
-export function getCcHahaDir(): string {
-  return join(getClaudeConfigHomeDir(), 'cc-haha')
+export function getCloudspireDir(): string {
+  return join(getClaudeConfigHomeDir(), 'cloudspire')
 }
 
 export function getTeamsDir(): string {

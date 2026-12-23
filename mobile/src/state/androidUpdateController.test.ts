@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type {
-  CCHahaUpdaterModule,
+  CloudspireUpdaterModule,
   CachedApkStatus,
   DownloadProgressEvent,
-} from '../../modules/cchaha-updater'
+} from '../../modules/cloudspire-updater'
 import { buildAndroidUpdateViewModel, type AndroidReleaseManifest } from '../core/androidUpdateModel'
 import type { Host } from '../core/types'
 import {
@@ -31,7 +31,7 @@ function makeManifest(version: string, sha256: string, tag = 'v0.8.1'): AndroidR
     buildId: '12345678-1234-1234-1234-123456789abc',
     deliveredAt: '2026-11-25T10:00:00Z',
     destination: 'github-release',
-    asset: `cc-haha-mobile-${version}-12345678-1234-1234-1234-123456789abc.apk`,
+    asset: `cloudspire-mobile-${version}-12345678-1234-1234-1234-123456789abc.apk`,
     sha256,
   }
 }
@@ -127,9 +127,9 @@ function createHarness(options: {
     needsUnknownSourcesPermission: boolean
   }> = async () => ({ launched: true, needsUnknownSourcesPermission: false })
 
-  const nativeUpdater: CCHahaUpdaterModule = {
+  const nativeUpdater: CloudspireUpdaterModule = {
     getInstalledAppInfo: () => ({
-      packageName: 'app.cchaha.mobile',
+      packageName: 'app.cloudspire.mobile',
       versionName: installedVersion,
       versionCode: 10,
       signingCertSha256s: ['1'.repeat(64)],
@@ -434,7 +434,7 @@ describe('AndroidUpdateController', () => {
 
   test('rediscovers v1 check-only state once and keeps the dismissed version hidden', async () => {
     const h = createHarness()
-    await h.storage.setItem('cc-haha.android-update', JSON.stringify({
+    await h.storage.setItem('cloudspire.android-update', JSON.stringify({
       version: 1, lastCheckedAt: 1_700_000_000_000, dismissedVersion: '0.1.7',
       downloaded: null, partial: null, pendingInstall: null,
     }))
@@ -457,7 +457,7 @@ describe('AndroidUpdateController', () => {
     await first.controller.checkForUpdates({ manual: true })
     await first.controller.download('github')
     const saved = await first.store.load()
-    await first.storage.setItem('cc-haha.android-update', JSON.stringify({
+    await first.storage.setItem('cloudspire.android-update', JSON.stringify({
       version: 1, downloaded: saved.downloaded, lastCheckedAt: saved.lastCheckedAt,
       partial: null, pendingInstall: null, dismissedVersion: null,
     }))

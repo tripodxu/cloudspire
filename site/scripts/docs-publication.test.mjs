@@ -41,6 +41,9 @@ test('internal Computer Use notes stay unpublished while their old URLs remain u
     const shell = await fs.readFile(path.join(siteDir, 'index.html'), 'utf8')
     await fs.writeFile(path.join(fixtureSite, 'index.html'), shell)
     await fs.writeFile(path.join(fixtureSite, 'dist/index.html'), shell)
+    // A Windows checkout must not leak frontmatter into the rendered document.
+    const entry = path.join(directory, 'docs/en/start/index.md')
+    await fs.writeFile(entry, (await fs.readFile(entry, 'utf8')).replace(/\r?\n/g, '\r\n'))
     const sourceHashes = await Promise.all(internalNames.map((name) => digest(path.join(directory, 'docs/internals', `${name}.md`))))
     const { generateDocsManifest } = await import(pathToFileURL(path.join(fixtureSite, 'scripts/generate-docs-manifest.mjs')).href)
     const { records } = await generateDocsManifest()
@@ -91,6 +94,7 @@ test('internal Computer Use notes stay unpublished while their old URLs remain u
       assert.equal(records.filter((record) => record.locale === 'zh').length, records.filter((record) => record.locale === 'en').length)
       for (const record of records) {
         const frontmatter = record.content.match(/^---\n([\s\S]*?)\n---\n/)?.[1] || ''
+        assert.ok(!record.body.startsWith('---'), record.sourcePath)
         for (const key of ['title', 'nav_title', 'description', 'order']) {
           assert.match(frontmatter, new RegExp(`^${key}:\\s*.+$`, 'm'), record.sourcePath)
         }
@@ -109,14 +113,14 @@ test('internal Computer Use notes stay unpublished while their old URLs remain u
         for (const prefix of ['', '/en']) {
           const route = `${prefix}/internals/${name}`
           assert.equal(await fs.readFile(path.join(fixtureSite, 'dist', route, 'index.html'), 'utf8'), shell)
-          assert.ok(!sitemap.includes(`https://cchaha.ai${route}<`))
+          assert.ok(!sitemap.includes(`https://cloudspire.logicc.top${route}<`))
         }
       }
       for (const prefix of ['', '/en']) {
         const route = `${prefix}/internals/computer-use`
         const page = await fs.readFile(path.join(fixtureSite, 'dist', route, 'index.html'), 'utf8')
-        assert.ok(page.includes(`https://cchaha.ai${route}`))
-        assert.ok(sitemap.includes(`https://cchaha.ai${route}<`))
+        assert.ok(page.includes(`https://cloudspire.logicc.top${route}`))
+        assert.ok(sitemap.includes(`https://cloudspire.logicc.top${route}<`))
       }
       assert.deepEqual(await Promise.all(internalNames.map((name) => digest(path.join(directory, 'docs/internals', `${name}.md`)))), sourceHashes)
     })

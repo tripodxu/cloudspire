@@ -7,7 +7,7 @@ order: 2
 
 # 腾讯云 / 阿里云 Linux 云服务器部署
 
-这篇教程面向已经在腾讯云（轻量应用服务器 / CVM）、阿里云（ECS / 轻量应用服务器）或其他 Linux VPS 上买好服务器的读者。按步骤操作，5 到 10 分钟就能把 cc-haha 独立服务端跑起来并用笔记本连上。
+这篇教程面向已经在腾讯云（轻量应用服务器 / CVM）、阿里云（ECS / 轻量应用服务器）或其他 Linux VPS 上买好服务器的读者。按步骤操作，5 到 10 分钟就能把 cloudspire 独立服务端跑起来并用笔记本连上。
 
 ## 部署前准备（小白先看这 3 件事）
 
@@ -43,14 +43,14 @@ sudo usermod -aG docker "$USER"
 ### 2. 拉取代码并启动容器
 
 ```bash
-git clone https://github.com/NanmiCoder/cc-haha.git /opt/cc-haha
-cd /opt/cc-haha
+git clone https://github.com/tripodxu/cloudspire.git /opt/cloudspire
+cd /opt/cloudspire
 ```
 
 根据你的需要任选下面一种启动命令：
 
 ```bash
-# 1) 基础版：启动 cc-haha 服务端（默认监听 0.0.0.0:3456）
+# 1) 基础版：启动 cloudspire 服务端（默认监听 0.0.0.0:3456）
 docker compose -f deploy/server/docker-compose.yml up -d --build
 
 # 国内大陆服务器强烈建议加 CN_MIRROR=1（自动切换阿里云 Debian APT 源与 npmmirror，加速镜像构建）：
@@ -70,30 +70,30 @@ docker compose -f deploy/server/docker-compose.yml --profile browser --profile t
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `CC_HAHA_PUBLIC_URL` | 空 | **云服务器强烈建议设置**，例如 `https://code.example.com` 或 `http://100.x.y.z:3456`。设置后生成配对串时会自动填入这个外部地址，而不是容器内网 IP |
+| `CLOUDSPIRE_PUBLIC_URL` | 空 | **云服务器强烈建议设置**，例如 `https://code.example.com` 或 `http://100.x.y.z:3456`。设置后生成配对串时会自动填入这个外部地址，而不是容器内网 IP |
 | `CN_MIRROR` | `0` | 设为 `1` 开启国内构建加速（容器构建时自动使用阿里云 Debian 镜像源与 `npmmirror` 下载 Node / npm 依赖，避免在 `deb.debian.org` 卡住） |
-| `CC_HAHA_BIND` | `0.0.0.0:3456` | 宿主机监听地址。如果前面挂了 Caddy / Nginx 反代，改为 `127.0.0.1:3456` 锁死本机 |
-| `CC_HAHA_WORKSPACE_DIR` | `./workspace` | 宿主机挂载到容器 `/workspace` 的项目目录 |
+| `CLOUDSPIRE_BIND` | `0.0.0.0:3456` | 宿主机监听地址。如果前面挂了 Caddy / Nginx 反代，改为 `127.0.0.1:3456` 锁死本机 |
+| `CLOUDSPIRE_WORKSPACE_DIR` | `./workspace` | 宿主机挂载到容器 `/workspace` 的项目目录 |
 | `PUID` / `PGID` | `10001` | 容器运行用户 UID / GID。挂载宿主机已有代码目录（常见 `1000:1000`）时传 `PUID=$(id -u) PGID=$(id -g)` 防止无权写入 |
 | `CF_TUNNEL_TOKEN` | 空 | 搭配 `--profile tunnel` 使用固定域名 Named Tunnel 时填入；留空则自动启动免账号的 Quick Tunnel |
 
 如果用了 `--profile tunnel` 的免账号 Quick Tunnel，运行下面命令即可从日志里看到分配好的 `https://xxx.trycloudflare.com` 公网地址：
 
 ```bash
-docker logs cc-haha-tunnel 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
+docker logs cloudspire-tunnel 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1
 ```
 
 ### 3. 生成一次性配对码
 
 ```bash
-# 如果启动时已设 CC_HAHA_PUBLIC_URL，可直接运行：
-docker exec -it cc-haha-server claude-haha server pair
+# 如果启动时已设 CLOUDSPIRE_PUBLIC_URL，可直接运行：
+docker exec -it cloudspire-server cloudspire server pair
 
 # 或者在配对时临时指定对外访问地址（域名 / Tailscale IP / CF 隧道地址）：
-docker exec -it cc-haha-server claude-haha server pair --public-url https://code.example.com
+docker exec -it cloudspire-server cloudspire server pair --public-url https://code.example.com
 ```
 
-终端会输出一行 `cchaha://connect?url=...#pair=...`，跳到本文 [第 4 步：笔记本 10 秒配对](#pair-from-laptop) 即可连上。
+终端会输出一行 `cloudspire://connect?url=...#pair=...`，跳到本文 [第 4 步：笔记本 10 秒配对](#pair-from-laptop) 即可连上。
 
 ## 方式二：Linux 一键安装脚本（直接用宿主机环境） {#install-script}
 
@@ -103,23 +103,23 @@ docker exec -it cc-haha-server claude-haha server pair --public-url https://code
 
 ```bash
 # 海外服务器标准安装
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash
 
 # 国内服务器（腾讯云 / 阿里云）推荐加上 --cn 开启国内镜像加速，并透传外部访问地址
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- \
+curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash -s -- \
   --cn \
   --public-url https://code.example.com
 ```
 
 :::info 关于 root 用户与系统服务
-腾讯云、阿里云新购服务器默认以 `root` 身份 SSH 登录。新版 `install.sh` 已完整兼容 `root`：以 `root` 运行时会自动创建（或复用）专用非特权系统账号 `cchaha`，并注册系统级 `/etc/systemd/system/cc-haha-server.service`；以普通用户运行时则注册用户态 `systemd` 服务。脚本默认跳过耗时的 H5 前端构建，几分钟内即可装完。
+腾讯云、阿里云新购服务器默认以 `root` 身份 SSH 登录。新版 `install.sh` 已完整兼容 `root`：以 `root` 运行时会自动创建（或复用）专用非特权系统账号 `cloudspire`，并注册系统级 `/etc/systemd/system/cloudspire-server.service`；以普通用户运行时则注册用户态 `systemd` 服务。脚本默认跳过耗时的 H5 前端构建，几分钟内即可装完。
 :::
 
 常用安装参数：
 
 | 参数 | 作用 |
 |---|---|
-| `--cn` | 开启国内加速：通过 `registry.npmmirror.com` 下载 Bun 运行时与 npm 依赖（如 GitHub 克隆仓库慢，可在命令前加 `CC_HAHA_REPO_URL=<镜像仓库地址>`；如 `raw.githubusercontent.com` 超时，可改用 jsDelivr 链接下载 `install.sh`） |
+| `--cn` | 开启国内加速：通过 `registry.npmmirror.com` 下载 Bun 运行时与 npm 依赖（如 GitHub 克隆仓库慢，可在命令前加 `CLOUDSPIRE_REPO_URL=<镜像仓库地址>`；如 `raw.githubusercontent.com` 超时，可改用 jsDelivr 链接下载 `install.sh`） |
 | `--public-url <url>` | 配置配对串使用的外部地址（如 `https://code.example.com` 或 `http://100.x.y.z:3456`） |
 | `--no-browser` | 跳过无头 Chrome / Chromium 与中文字体安装（默认会自动安装，确保远程 Browser Use 开箱即用；极简小内存机器可用此参数跳过） |
 | `--port <port>` | 修改默认监听端口（默认 `3456`） |
@@ -130,18 +130,18 @@ curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/serv
 
 ```bash
 # 生成 5 分钟有效的一次性配对串（如安装时未传 --public-url，可在这里临时指定）
-cc-haha-server pair --public-url http://100.x.y.z:3456
+cloudspire-server pair --public-url http://100.x.y.z:3456
 
 # 查看服务运行状态与实时日志（root 安装的系统级服务）
-sudo systemctl status cc-haha-server
-sudo journalctl -u cc-haha-server -f
+sudo systemctl status cloudspire-server
+sudo journalctl -u cloudspire-server -f
 
 # 普通用户安装的用户态服务请加 --user
-systemctl --user status cc-haha-server
-journalctl --user -u cc-haha-server -f
+systemctl --user status cloudspire-server
+journalctl --user -u cloudspire-server -f
 
 # 升级到最新版本：重新执行一次安装命令即可，脚本会自动拉取新代码并重启服务
-curl -fsSL https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/deploy/server/install.sh | bash -s -- --cn
+curl -fsSL https://raw.githubusercontent.com/tripodxu/cloudspire/main/deploy/server/install.sh | bash -s -- --cn
 ```
 
 ## 腾讯云与阿里云安全组及防火墙设置 {#firewall}
@@ -202,12 +202,12 @@ sudo firewall-cmd --reload
 
 ## 第 4 步：笔记本 10 秒配对连接 {#pair-from-laptop}
 
-拿到终端打印的 `cchaha://connect?url=...#pair=...` 连接串后：
+拿到终端打印的 `cloudspire://connect?url=...#pair=...` 连接串后：
 
-1. 打开笔记本上的 **cc-haha 桌面端**，进入 **设置 → 服务端连接**。
-2. 点击 **添加远程节点**，将整段 `cchaha://connect?...#pair=...` 粘贴到顶部 **快捷连接串 / 配对码** 输入框。
+1. 打开笔记本上的 **cloudspire 桌面端**，进入 **设置 → 服务端连接**。
+2. 点击 **添加远程节点**，将整段 `cloudspire://connect?...#pair=...` 粘贴到顶部 **快捷连接串 / 配对码** 输入框。
 3. 勾选 **保存 / 配对后立即切换到此节点**，点击 **一键配对添加**。
-   - 如果终端打印的 `url=` 里不小心填成了内网 IP（例如 `172.17.0.2` 或 `10.0.x.x`），只需重新运行 `claude-haha server pair --public-url <真实外部地址>` 生成新串，或在弹窗里展开「手动配置」把地址改对。
+   - 如果终端打印的 `url=` 里不小心填成了内网 IP（例如 `172.17.0.2` 或 `10.0.x.x`），只需重新运行 `cloudspire server pair --public-url <真实外部地址>` 生成新串，或在弹窗里展开「手动配置」把地址改对。
 4. 切换成功后，顶部会自动提示一键同步本机的模型与 Skills，接着看 [连上之后：同步配置、远程登录与远程浏览器](./remote-features.md)。
 
 ## 下一步

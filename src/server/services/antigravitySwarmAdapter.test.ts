@@ -261,7 +261,7 @@ describe('antigravitySwarmAdapter', () => {
     expect(isAntigravitySwarmTeamName('agy-swarm-../escape')).toBe(false)
   })
 
-  it('maps Antigravity member phases and wake_modes to cc-haha status and activity', () => {
+  it('maps Antigravity member phases and wake_modes to cloudspire status and activity', () => {
     expect(deriveSwarmMemberState({ phase: 'RUNNING', wake_mode: 'working', killed: false }))
       .toEqual({ status: 'running', activity: 'active' })
     expect(deriveSwarmMemberState({ phase: 'RUNNING', wake_mode: 'mentions', killed: false }))
@@ -635,8 +635,8 @@ describe('antigravitySwarmAdapter', () => {
   it('TeamWatcher broadcasts team_created and team_workbench_updated for remembered Antigravity Swarms', async () => {
     const appDataDir = await makeTempAppDataDir()
     const nativeSessionId = 'watcher-swarm-1111-2222-333333333333'
-    const prevEnv = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = appDataDir
+    const prevEnv = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = appDataDir
     rememberAntigravitySwarmSessionMapping(nativeSessionId, 'cc-watcher-session')
 
     const events: Array<{ type: string; teamName?: string; leadSessionId?: string }> = []
@@ -681,7 +681,7 @@ describe('antigravitySwarmAdapter', () => {
         leadSessionId: 'cc-watcher-session',
       })
 
-      // Forgetting by cc-haha sessionId removes the mapping and stops further watcher broadcasts.
+      // Forgetting by cloudspire sessionId removes the mapping and stops further watcher broadcasts.
       forgetAntigravitySwarmSessionMappingsForSession('cc-watcher-session')
       expect(listRememberedAntigravitySwarmSessions().some(entry => entry.nativeSessionId === nativeSessionId)).toBe(false)
       await fs.writeFile(
@@ -694,8 +694,8 @@ describe('antigravitySwarmAdapter', () => {
     } finally {
       watcher.reset()
       forgetAntigravitySwarmSessionMapping(nativeSessionId)
-      if (prevEnv === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevEnv
+      if (prevEnv === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevEnv
     }
   })
 
@@ -882,8 +882,8 @@ describe('antigravitySwarmAdapter', () => {
   it('TeamWatcher emits immediate team_workbench_updated when an Antigravity Swarm pauses', async () => {
     const appDataDir = await makeTempAppDataDir()
     const nativeSessionId = 'watcher-pause-1111-2222-333333333333'
-    const prevEnv = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = appDataDir
+    const prevEnv = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = appDataDir
     rememberAntigravitySwarmSessionMapping(nativeSessionId, 'cc-watcher-pause')
     let runtimeAlive = true
     disposeRuntimeProbe = registerAntigravitySwarmRuntimeProbe(() => runtimeAlive)
@@ -917,8 +917,8 @@ describe('antigravitySwarmAdapter', () => {
       watcher.stop()
       watcher.reset()
       forgetAntigravitySwarmSessionMapping(nativeSessionId)
-      if (prevEnv === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevEnv
+      if (prevEnv === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevEnv
     }
   })
 

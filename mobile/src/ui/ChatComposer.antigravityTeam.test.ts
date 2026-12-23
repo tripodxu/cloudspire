@@ -359,7 +359,7 @@ test('NewSession keeps onTeam when Antigravity engine is selected and formats ar
     let tree = render()
     const seg = find(tree, 'Segmented')
     assert.ok(seg, 'engine selector renders when Antigravity is installed')
-    assert.equal(typeof find(tree, 'ChatComposer').props.onTeam, 'function', 'cc-haha engine keeps onTeam')
+    assert.equal(typeof find(tree, 'ChatComposer').props.onTeam, 'function', 'cloudspire engine keeps onTeam')
     seg.props.onChange('antigravity')
     tree = render()
     const composer = find(tree, 'ChatComposer')
@@ -367,7 +367,7 @@ test('NewSession keeps onTeam when Antigravity engine is selected and formats ar
     composer.props.onTeam(true)
     tree = render()
     assert.equal(find(tree, 'ChatComposer').props.team, true, 'Antigravity engine arms team')
-    find(tree, 'Segmented').props.onChange('cc-haha')
+    find(tree, 'Segmented').props.onChange('cloudspire')
     tree = render()
     assert.equal(typeof find(tree, 'ChatComposer').props.onTeam, 'function', 'switching back keeps onTeam')
   `

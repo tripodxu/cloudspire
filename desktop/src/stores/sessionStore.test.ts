@@ -103,7 +103,7 @@ describe('sessionStore', () => {
     setPinnedMock.mockReset()
     summaryMock.mockReset()
     invalidateRecentProjectsCacheMock.mockReset()
-    localStorage.removeItem('cc-haha-sidebar-pinned-sessions')
+    localStorage.removeItem('cloudspire-sidebar-pinned-sessions')
     useSessionStore.getState().releaseRecentHistory()
     useSessionStore.getState().setPinnedSessionIds([])
     useSessionStore.setState({
@@ -241,7 +241,7 @@ describe('sessionStore', () => {
     listMock.mockImplementation(() => new Promise(() => {}))
 
     const result = await Promise.race([
-      useSessionStore.getState().createSession('D:/workspace/code/myself_code/cc-haha'),
+      useSessionStore.getState().createSession('D:/workspace/code/myself_code/cloudspire'),
       delay(100).then(() => 'timed-out'),
     ])
 
@@ -250,12 +250,12 @@ describe('sessionStore', () => {
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       id: 'session-optimistic-1',
       title: 'New Session',
-      workDir: 'D:/workspace/code/myself_code/cc-haha',
+      workDir: 'D:/workspace/code/myself_code/cloudspire',
       workDirExists: true,
     })
     expect(invalidateRecentProjectsCacheMock).toHaveBeenCalledOnce()
     expect(createMock).toHaveBeenCalledWith({
-      workDir: 'D:/workspace/code/myself_code/cc-haha',
+      workDir: 'D:/workspace/code/myself_code/cloudspire',
     })
     expect(listMock).toHaveBeenCalledOnce()
   })
@@ -870,7 +870,7 @@ describe('sessionStore', () => {
     setPinnedMock.mockRejectedValueOnce(new Error('HTTP 500'))
     await expect(useSessionStore.getState().setSessionPinned('s-3', true)).rejects.toThrow('HTTP 500')
     expect(useSessionStore.getState().pinnedSessionIds).toEqual(['s-0', 's-2', 's-1'])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-0', 's-2', 's-1'])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-0', 's-2', 's-1'])
 
     // Migrating an empty session pin sends replaceSessionId and preserves slot order.
     setPinnedMock.mockResolvedValueOnce({
@@ -886,7 +886,7 @@ describe('sessionStore', () => {
     deleteMock.mockResolvedValueOnce(undefined)
     await useSessionStore.getState().deleteSession('s-new')
     expect(useSessionStore.getState().pinnedSessionIds).toEqual(['s-0', 's-1'])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-0', 's-1'])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-0', 's-1'])
   })
 
   it('serializes rapid setSessionPinned calls FIFO and preserves other-client pins when a stale fetchSessions settles after PATCH /pin', async () => {
@@ -921,7 +921,7 @@ describe('sessionStore', () => {
     })
     await staleFetchPromise
     expect(useSessionStore.getState().pinnedSessionIds).toEqual(['s-mobile'])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-mobile'])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-mobile'])
 
     // Part B: rapid Pin -> Unpin is serialized FIFO so the second PATCH is not sent until the first completes.
     const firstPin = createDeferred<{ success: true; pinned: boolean; pinnedSessionIds: string[] }>()
@@ -973,7 +973,7 @@ describe('sessionStore', () => {
     // Switching from Server A to Server B clears pins, localStorage cache, and sync flags immediately.
     useSessionStore.getState().resetForServerSwitch()
     expect(useSessionStore.getState().pinnedSessionIds).toEqual([])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([])
 
     // Server A's late responses must be ignored and its queued second PATCH must never be sent to Server B.
     serverAPin.resolve({ success: true, pinned: true, pinnedSessionIds: ['server-a-1'] })
@@ -985,7 +985,7 @@ describe('sessionStore', () => {
     await Promise.all([pinAPromise, queuedAPromise, fetchAPromise])
     expect(setPinnedMock).toHaveBeenCalledTimes(1)
     expect(useSessionStore.getState().pinnedSessionIds).toEqual([])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([])
 
     // Server B can hydrate preferences and pin immediately on its own fresh queue.
     useSessionStore.getState().hydratePinnedSessionsFromPreferences(['server-b-1'], { authoritative: true })
@@ -1028,7 +1028,7 @@ describe('sessionStore', () => {
     await expect(Promise.all([p1, p2])).resolves.toBeDefined()
     expect(setPinnedMock).toHaveBeenCalledTimes(1)
     expect(useSessionStore.getState().pinnedSessionIds).toEqual(['s-1'])
-    expect(JSON.parse(localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-1'])
+    expect(JSON.parse(localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual(['s-1'])
 
     // Deleting s-1 while its own PATCH is in-flight suppresses spurious 404 rejection/toast.
     const doomedPin = createDeferred<{ success: true; pinned: boolean; pinnedSessionIds: string[] }>()

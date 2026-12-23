@@ -742,9 +742,9 @@ describe('AntigravityConversation upstream executor warning handling and retry',
   })
 
   test('tags quota and RPC quota errors with the bound account and reports mid-turn account switches', async () => {
-    const tmpAppDir = await mkdtemp(join(tmpdir(), 'cchaha-agy-retry-acct-'))
-    const prevAppDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = tmpAppDir
+    const tmpAppDir = await mkdtemp(join(tmpdir(), 'cloudspire-agy-retry-acct-'))
+    const prevAppDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = tmpAppDir
     try {
       const tokenPath = join(tmpAppDir, 'antigravity-oauth-token')
       await mkdir(tmpAppDir, { recursive: true })
@@ -826,8 +826,8 @@ describe('AntigravityConversation upstream executor warning handling and retry',
       expect(errSide?.message?.content?.[0]?.text).toContain('bob@example.com')
       expect(errSide?.message?.content?.[0]?.text).toContain('start a new chat')
     } finally {
-      if (prevAppDir === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevAppDir
+      if (prevAppDir === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevAppDir
       await rm(tmpAppDir, { recursive: true, force: true })
     }
   })

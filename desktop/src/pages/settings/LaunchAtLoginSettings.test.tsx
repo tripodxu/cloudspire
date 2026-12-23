@@ -137,7 +137,7 @@ describe('General settings launch at login', () => {
     setLaunchAtLogin.mockRejectedValueOnce(new Error('fixture OS error'))
     render(<GeneralSettings />)
     fireEvent.click(screen.getByRole('tab', { name: '桌面与提醒' }))
-    expect(await screen.findByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cc-haha，以完成开启。')).toBeInTheDocument()
+    expect(await screen.findByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cloudspire，以完成开启。')).toBeInTheDocument()
 
     const toggle = screen.getByRole('switch', { name: '登录系统时自动启动' })
     fireEvent.click(toggle)
@@ -164,13 +164,13 @@ describe('General settings launch at login', () => {
     fireEvent.click(screen.getByRole('tab', { name: '桌面与提醒' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('读取开机自启状态失败，请重试。')
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cc-haha，以完成开启。')).toBeInTheDocument()
+    expect(await screen.findByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cloudspire，以完成开启。')).toBeInTheDocument()
 
     fireEvent(window, new Event('focus'))
     await waitFor(() => {
       expect(screen.getByRole('switch', { name: '登录系统时自动启动' })).toBeChecked()
     })
-    expect(screen.queryByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cc-haha，以完成开启。')).not.toBeInTheDocument()
+    expect(screen.queryByText('请在 macOS「系统设置 → 通用 → 登录项」中允许 cloudspire，以完成开启。')).not.toBeInTheDocument()
   })
 
   it('hides the native setting on unsupported platforms and in browser/H5 runtimes', async () => {

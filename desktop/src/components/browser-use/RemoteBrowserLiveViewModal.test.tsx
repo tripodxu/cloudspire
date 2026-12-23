@@ -37,7 +37,7 @@ describe('RemoteBrowserLiveViewModal', () => {
   const originalWebSocket = globalThis.WebSocket
 
   beforeEach(() => {
-    window.localStorage.setItem('cc-haha-locale', 'en')
+    window.localStorage.setItem('cloudspire-locale', 'en')
     MockWebSocket.instances = []
     vi.stubGlobal('WebSocket', MockWebSocket)
     vi.spyOn(browserUseApi, 'resolveLiveViewWsUrl').mockResolvedValue('ws://127.0.0.1:3456/ws/browser-use-live/tab-1?ticket=wst_demo')

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment.js'
 import { sanitizePath } from '../utils/sessionStoragePortable.js'
 
-const CLI = join(import.meta.dir, '..', '..', 'bin', 'claude-haha')
+const CLI = join(import.meta.dir, '..', '..', 'bin', 'cloudspire')
 
 function completion() {
   const events = [
@@ -31,7 +31,7 @@ async function resumeAfterEnterWorktree(options: { worktreeExists: boolean }) {
     return new Response(completion(), { headers: { 'content-type': 'text/event-stream' } })
   } })
   const env = createSandboxedTestEnvironment(home, {
-    NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1', CALLER_DIR: repo,
+    NODE_ENV: 'production', CI: '1', CLOUDSPIRE_SKIP_DOTENV: '1', CALLER_DIR: repo,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     ANTHROPIC_API_KEY: 'fixture-key', ANTHROPIC_BASE_URL: server.url.origin,
@@ -51,7 +51,7 @@ async function resumeAfterEnterWorktree(options: { worktreeExists: boolean }) {
     ].map(row => JSON.stringify(row)).join('\n') + '\n')
 
     // The arguments the desktop server passes when it restarts a session.
-    const child = Bun.spawn([CLI, '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--resume', sessionId],
+    const child = Bun.spawn([process.execPath, '--no-env-file', CLI, '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--resume', sessionId],
       { cwd: repo, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
     child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: 'FOLLOW-UP' } }) + '\n')
     child.stdin.end()

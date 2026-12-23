@@ -76,7 +76,7 @@ function makeRequest(
 }
 
 async function readDesktopUiFile(): Promise<Record<string, unknown>> {
-  const raw = await fs.readFile(path.join(tmpDir, 'cc-haha', 'desktop-ui.json'), 'utf-8')
+  const raw = await fs.readFile(path.join(tmpDir, 'cloudspire', 'desktop-ui.json'), 'utf-8')
   return JSON.parse(raw) as Record<string, unknown>
 }
 
@@ -93,8 +93,8 @@ describe('DesktopUiPreferencesService', () => {
     expect(result.preferences).toEqual({
       schemaVersion: 11,
       profile: {
-        displayName: 'cc-haha',
-        subtitle: 'github.com/NanmiCoder/cc-haha',
+        displayName: 'cloudspire',
+        subtitle: 'github.com/tripodxu/cloudspire',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -117,9 +117,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('normalizes old schema files and preserves unknown fields when updating sidebar preferences', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({
         schemaVersion: 4,
         futureField: { keep: true },
@@ -156,8 +156,8 @@ describe('DesktopUiPreferencesService', () => {
       schemaVersion: 11,
       futureField: { keep: true },
       profile: {
-        displayName: 'cc-haha',
-        subtitle: 'github.com/NanmiCoder/cc-haha',
+        displayName: 'cloudspire',
+        subtitle: 'github.com/tripodxu/cloudspire',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -183,8 +183,8 @@ describe('DesktopUiPreferencesService', () => {
       schemaVersion: 11,
       futureField: { keep: true },
       profile: {
-        displayName: 'cc-haha',
-        subtitle: 'github.com/NanmiCoder/cc-haha',
+        displayName: 'cloudspire',
+        subtitle: 'github.com/tripodxu/cloudspire',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -210,9 +210,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('normalizes old schema files from v9 without pinnedSessions while preserving unknown fields and validating pinnedSessions', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({
         schemaVersion: 9,
         futureRootField: { keep: 'v9-root' },
@@ -284,12 +284,12 @@ describe('DesktopUiPreferencesService', () => {
 
     // Corrupting desktop-ui.json leaves durable session-pins.json intact.
     const rawCorrupt = '{corrupt-pinned'
-    await fs.writeFile(path.join(tmpDir, 'cc-haha', 'desktop-ui.json'), rawCorrupt, 'utf-8')
+    await fs.writeFile(path.join(tmpDir, 'cloudspire', 'desktop-ui.json'), rawCorrupt, 'utf-8')
     expect(readPinnedSessionIds(tmpDir).ids.size).toBe(2_000)
-    expect(await fs.readFile(path.join(tmpDir, 'cc-haha', 'desktop-ui.json'), 'utf-8')).toBe(rawCorrupt)
+    expect(await fs.readFile(path.join(tmpDir, 'cloudspire', 'desktop-ui.json'), 'utf-8')).toBe(rawCorrupt)
 
     // Corrupt session-pins.json does not throw or rewrite on non-strict reads, and throws on strict reads.
-    const pinsFile = path.join(tmpDir, 'cc-haha', 'session-pins.json')
+    const pinsFile = path.join(tmpDir, 'cloudspire', 'session-pins.json')
     await fs.writeFile(pinsFile, rawCorrupt, 'utf-8')
     expect([...readPinnedSessionIds(tmpDir).ids]).toEqual([])
     expect(() => readPinnedSessionIds(tmpDir, { strict: true })).toThrow()
@@ -297,16 +297,16 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('quarantines corrupt desktop-ui.json and reports defaults as missing', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
-    await fs.writeFile(path.join(tmpDir, 'cc-haha', 'desktop-ui.json'), '{bad json', 'utf-8')
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
+    await fs.writeFile(path.join(tmpDir, 'cloudspire', 'desktop-ui.json'), '{bad json', 'utf-8')
 
     const service = new DesktopUiPreferencesService()
     const result = await service.readPreferences()
-    const files = await fs.readdir(path.join(tmpDir, 'cc-haha'))
+    const files = await fs.readdir(path.join(tmpDir, 'cloudspire'))
 
     expect(result.exists).toBe(false)
     expect(result.preferences.sidebar.hiddenProjects).toEqual([])
-    expect(result.preferences.profile.displayName).toBe('cc-haha')
+    expect(result.preferences.profile.displayName).toBe('cloudspire')
     expect(result.preferences.pet).toEqual(DEFAULT_PET_PREFERENCES)
     expect(result.preferences.projectDisplayNames).toEqual({})
     expect(files.some((name) => name.startsWith('desktop-ui.json.invalid-'))).toBe(true)
@@ -382,9 +382,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('normalizes invalid pet preferences while preserving unrelated fields', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({
         schemaVersion: 3,
         futureField: { keep: true },
@@ -424,7 +424,7 @@ describe('DesktopUiPreferencesService', () => {
     })
     const current = await readDesktopUiFile()
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({ ...current, futureField: { keep: true } }),
       'utf-8',
     )
@@ -496,9 +496,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('migrates a schema-3 pet to a hidden task panel while preserving other and unknown fields', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({
         schemaVersion: 3,
         futureField: { keep: true },
@@ -536,9 +536,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test('patches pet preferences without downgrading future schema or sibling fields', async () => {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
     await fs.writeFile(
-      path.join(tmpDir, 'cc-haha', 'desktop-ui.json'),
+      path.join(tmpDir, 'cloudspire', 'desktop-ui.json'),
       JSON.stringify({
         schemaVersion: 99,
         futureRoot: { keep: 'root' },
@@ -667,28 +667,28 @@ describe('DesktopUiPreferencesService', () => {
     expect(await readDesktopUiFile()).toEqual(before)
   })
 
-  test('stores uploaded profile avatars under cc-haha profile storage', async () => {
+  test('stores uploaded profile avatars under cloudspire profile storage', async () => {
     const service = new DesktopUiPreferencesService()
     const after = await service.updateProfileAvatar(new Uint8Array([137, 80, 78, 71]), 'image/png')
 
     expect(after.profile.avatarFile).toBe('profile/avatar.png')
     expect(typeof after.profile.avatarUpdatedAt).toBe('string')
 
-    const avatar = await fs.readFile(path.join(tmpDir, 'cc-haha', 'profile', 'avatar.png'))
+    const avatar = await fs.readFile(path.join(tmpDir, 'cloudspire', 'profile', 'avatar.png'))
     expect([...avatar]).toEqual([137, 80, 78, 71])
   })
 
   test('clears only managed profile avatar files', async () => {
     const service = new DesktopUiPreferencesService()
     await service.updateProfileAvatar(new Uint8Array([137, 80, 78, 71]), 'image/png')
-    await fs.writeFile(path.join(tmpDir, 'cc-haha', 'profile', 'local-note.txt'), 'keep me', 'utf-8')
+    await fs.writeFile(path.join(tmpDir, 'cloudspire', 'profile', 'local-note.txt'), 'keep me', 'utf-8')
 
     const after = await service.clearProfileAvatar()
 
     expect(after.profile.avatarFile).toBeNull()
     expect(after.profile.avatarUpdatedAt).toBeNull()
-    await expect(fs.readFile(path.join(tmpDir, 'cc-haha', 'profile', 'avatar.png'))).rejects.toThrow()
-    await expect(fs.readFile(path.join(tmpDir, 'cc-haha', 'profile', 'local-note.txt'), 'utf-8')).resolves.toBe('keep me')
+    await expect(fs.readFile(path.join(tmpDir, 'cloudspire', 'profile', 'avatar.png'))).rejects.toThrow()
+    await expect(fs.readFile(path.join(tmpDir, 'cloudspire', 'profile', 'local-note.txt'), 'utf-8')).resolves.toBe('keep me')
   })
 
   test('rejects unsupported or oversized profile avatars', async () => {
@@ -703,7 +703,7 @@ describe('desktop UI preferences API', () => {
   beforeEach(setup)
   afterEach(teardown)
 
-  test('persists sidebar preferences under cc-haha desktop-ui.json', async () => {
+  test('persists sidebar preferences under cloudspire desktop-ui.json', async () => {
     const putReq = makeRequest('PUT', '/api/desktop-ui/preferences/sidebar', {
       projectOrder: ['/workspace/beta', '/workspace/alpha'],
       pinnedProjects: ['/workspace/beta'],
@@ -721,8 +721,8 @@ describe('desktop UI preferences API', () => {
       preferences: {
         schemaVersion: 11,
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -754,8 +754,8 @@ describe('desktop UI preferences API', () => {
       preferences: {
         schemaVersion: 11,
         profile: {
-          displayName: 'cc-haha',
-          subtitle: 'github.com/NanmiCoder/cc-haha',
+          displayName: 'cloudspire',
+          subtitle: 'github.com/tripodxu/cloudspire',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -953,14 +953,14 @@ describe('desktop UI preferences API', () => {
     const response = await handleDesktopUiApi(request.req, request.url, request.segments)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
-      profile: { displayName: 'cc-haha', subtitle: 'github.com/NanmiCoder/cc-haha', avatarDataUrl: null },
+      profile: { displayName: 'cloudspire', subtitle: 'github.com/tripodxu/cloudspire', avatarDataUrl: null },
     })
   })
 
   test('keeps the profile readable when its managed avatar is missing or exceeds the upload limit', async () => {
     const service = new DesktopUiPreferencesService()
     await service.updateProfileAvatar(new Uint8Array([255, 216, 255]), 'image/jpeg')
-    const avatarPath = path.join(tmpDir, 'cc-haha', 'profile', 'avatar.jpg')
+    const avatarPath = path.join(tmpDir, 'cloudspire', 'profile', 'avatar.jpg')
     await fs.unlink(avatarPath)
     const read = async () => {
       const request = makeRequest('GET', '/api/desktop-ui/preferences/profile')
@@ -1141,8 +1141,8 @@ describe('DesktopUiPreferencesService voiceInput section', () => {
   afterEach(teardown)
 
   async function writeDesktopUiFile(contents: Record<string, unknown>) {
-    await fs.mkdir(path.join(tmpDir, 'cc-haha'), { recursive: true })
-    await fs.writeFile(path.join(tmpDir, 'cc-haha', 'desktop-ui.json'), JSON.stringify(contents), 'utf-8')
+    await fs.mkdir(path.join(tmpDir, 'cloudspire'), { recursive: true })
+    await fs.writeFile(path.join(tmpDir, 'cloudspire', 'desktop-ui.json'), JSON.stringify(contents), 'utf-8')
   }
 
   test('normalizes old schema files without voiceInput and preserves unknown fields', async () => {

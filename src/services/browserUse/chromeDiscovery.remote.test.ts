@@ -76,9 +76,9 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
     })
 
     const fetchedUrls: string[] = []
-    const state = await manager.connectRemoteCdp('http://cc-haha-browser:9222', {
+    const state = await manager.connectRemoteCdp('http://cloudspire-browser:9222', {
       lookupFn: async (hostname) => {
-        expect(hostname).toBe('cc-haha-browser')
+        expect(hostname).toBe('cloudspire-browser')
         return { address: '172.18.0.3', family: 4 }
       },
       fetchFn: (async (url: string | URL) => {
@@ -107,7 +107,7 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
   it('auto-enables --headless=new and container flags on headless Linux without DISPLAY', async () => {
     const env = {
       ...makeTempConfigEnv(),
-      CC_HAHA_CHROME_NO_SANDBOX: '1',
+      CLOUDSPIRE_CHROME_NO_SANDBOX: '1',
     }
     const spawnedArgs: string[][] = []
     const fakeTransport: CdpTransport = {
@@ -169,7 +169,7 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
       getUid: () => 0,
       fs: {
         existsSync: (p: string) =>
-          p === '/snap/bin/chromium' || p.endsWith('cc-haha-chrome-profile/DevToolsActivePort'),
+          p === '/snap/bin/chromium' || p.endsWith('cloudspire-chrome-profile/DevToolsActivePort'),
         readFileSync: () => '9445\n/devtools/browser/snap-1\n',
         unlinkSync: () => {},
         mkdirSync: () => undefined,
@@ -194,6 +194,6 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
     expect(spawnedArgs).toHaveLength(1)
     expect(spawnedArgs[0]).toContain('--no-sandbox')
     const userDataArg = spawnedArgs[0]!.find((a) => a.startsWith('--user-data-dir='))
-    expect(userDataArg).toBe(`--user-data-dir=${tmpHome}/cc-haha-chrome-profile`)
+    expect(userDataArg).toBe(`--user-data-dir=${tmpHome}/cloudspire-chrome-profile`)
   })
 })

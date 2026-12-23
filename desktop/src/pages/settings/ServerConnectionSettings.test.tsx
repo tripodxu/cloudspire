@@ -19,7 +19,7 @@ describe('ServerConnectionSettings', () => {
   const stopLocalSpy = vi.fn()
 
   beforeEach(() => {
-    window.localStorage.setItem('cc-haha-locale', 'en')
+    window.localStorage.setItem('cloudspire-locale', 'en')
     useSettingsStore.setState({ locale: 'en' })
     saveProfileSpy.mockReset()
     deleteProfileSpy.mockReset()
@@ -54,7 +54,7 @@ describe('ServerConnectionSettings', () => {
           baseUrl: 'https://code.example.com',
           defaultWorkDir: '/workspace',
           tokenSet: true,
-          tokenPreview: 'cch_srv_...9876',
+          tokenPreview: 'cloudspire_srv_...9876',
           lastConnectedAt: null,
           lastKnownHost: 'ubuntu-prod',
           lastKnownOs: 'linux/x64',
@@ -129,7 +129,7 @@ describe('ServerConnectionSettings', () => {
       baseUrl: 'http://203.0.113.99:3456',
       defaultWorkDir: '/workspace',
       tokenSet: true,
-      tokenPreview: 'cch_srv_...0000',
+      tokenPreview: 'cloudspire_srv_...0000',
       lastConnectedAt: null,
       lastKnownHost: null,
       lastKnownOs: null,
@@ -156,7 +156,7 @@ describe('ServerConnectionSettings', () => {
 
     fireEvent.change(nameInput, { target: { value: 'Box 2' } })
     fireEvent.change(urlInput, { target: { value: 'http://203.0.113.99:3456' } })
-    fireEvent.change(tokenInput, { target: { value: 'cch_srv_secret_token_0000' } })
+    fireEvent.change(tokenInput, { target: { value: 'cloudspire_srv_secret_token_0000' } })
 
     // Public cleartext HTTP warning appears with button jumping straight to Secure Public Access tab
     expect(await screen.findByTestId('server-draft-insecure-http-guide-btn')).toBeInTheDocument()
@@ -170,7 +170,7 @@ describe('ServerConnectionSettings', () => {
       expect(testConnectionSpy).toHaveBeenCalledWith({
         profileId: undefined,
         baseUrl: 'http://203.0.113.99:3456',
-        token: 'cch_srv_secret_token_0000',
+        token: 'cloudspire_srv_secret_token_0000',
       })
     })
     expect(await screen.findByRole('status')).toBeInTheDocument()
@@ -182,7 +182,7 @@ describe('ServerConnectionSettings', () => {
       expect(saveProfileSpy).toHaveBeenCalledWith({
         name: 'Box 2',
         baseUrl: 'http://203.0.113.99:3456',
-        token: 'cch_srv_secret_token_0000',
+        token: 'cloudspire_srv_secret_token_0000',
         defaultWorkDir: null,
       })
     })
@@ -191,11 +191,11 @@ describe('ServerConnectionSettings', () => {
     })
   })
 
-  it('supports one-click Quick Paste pairing via cchaha://connect?...#pair=... and switches immediately when checked', async () => {
+  it('supports one-click Quick Paste pairing via cloudspire://connect?...#pair=... and switches immediately when checked', async () => {
     claimPairingSpy.mockResolvedValue({
       ok: true,
       serverUrl: 'http://192.168.1.50:3456',
-      token: 'cch_srv_paired_token_1234',
+      token: 'cloudspire_srv_paired_token_1234',
       hostInfo: { hostname: 'mac-mini-host', platform: 'darwin', arch: 'arm64' },
     })
     saveProfileSpy.mockResolvedValue({
@@ -205,7 +205,7 @@ describe('ServerConnectionSettings', () => {
       baseUrl: 'http://192.168.1.50:3456',
       defaultWorkDir: '/workspace',
       tokenSet: true,
-      tokenPreview: 'cch_srv_...1234',
+      tokenPreview: 'cloudspire_srv_...1234',
       lastConnectedAt: null,
       lastKnownHost: 'mac-mini-host',
       lastKnownOs: 'darwin/arm64',
@@ -217,7 +217,7 @@ describe('ServerConnectionSettings', () => {
 
     const quickInput = await screen.findByTestId('server-quick-paste-input')
     fireEvent.change(quickInput, {
-      target: { value: 'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Mac+Mini&workdir=%2Fworkspace#pair=ABCD-EFGH' },
+      target: { value: 'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Mac+Mini&workdir=%2Fworkspace#pair=ABCD-EFGH' },
     })
     fireEvent.click(screen.getByTestId('server-quick-paste-apply-btn'))
 
@@ -231,7 +231,7 @@ describe('ServerConnectionSettings', () => {
       expect(saveProfileSpy).toHaveBeenCalledWith({
         name: 'Mac Mini',
         baseUrl: 'http://192.168.1.50:3456',
-        token: 'cch_srv_paired_token_1234',
+        token: 'cloudspire_srv_paired_token_1234',
         defaultWorkDir: '/workspace',
       })
     })
@@ -297,7 +297,7 @@ describe('ServerConnectionSettings', () => {
     claimPairingSpy.mockResolvedValue({
       ok: true,
       serverUrl: 'https://new-box.example.com',
-      token: 'cch_srv_paired_token_9999',
+      token: 'cloudspire_srv_paired_token_9999',
       hostInfo: { hostname: 'new-box', platform: 'linux', arch: 'x64' },
     })
     saveProfileSpy.mockResolvedValue({
@@ -307,7 +307,7 @@ describe('ServerConnectionSettings', () => {
       baseUrl: 'https://new-box.example.com',
       defaultWorkDir: '/workspace',
       tokenSet: true,
-      tokenPreview: 'cch_srv_...9999',
+      tokenPreview: 'cloudspire_srv_...9999',
       lastConnectedAt: null,
       lastKnownHost: 'new-box',
       lastKnownOs: 'linux/x64',
@@ -333,7 +333,7 @@ describe('ServerConnectionSettings', () => {
 
     const quickInput = await screen.findByTestId('server-quick-paste-input')
     fireEvent.change(quickInput, {
-      target: { value: 'cchaha://connect?url=https%3A%2F%2Fnew-box.example.com#pair=ABCD-EFGH' },
+      target: { value: 'cloudspire://connect?url=https%3A%2F%2Fnew-box.example.com#pair=ABCD-EFGH' },
     })
     fireEvent.click(screen.getByTestId('server-quick-paste-apply-btn'))
 
@@ -362,7 +362,7 @@ describe('ServerConnectionSettings', () => {
         {
           id: 'tok-laptop-1',
           name: 'MacBook Air',
-          tokenPreview: 'cch_srv_...abcd',
+          tokenPreview: 'cloudspire_srv_...abcd',
           createdAt: '2026-01-01T00:00:00.000Z',
           lastUsedAt: null,
         },
@@ -384,13 +384,13 @@ describe('ServerConnectionSettings', () => {
       hostname: 'mac-mini-host',
       serverMode: 'local',
       addresses: [{ address: '192.168.1.50', kind: 'lan', url: 'http://192.168.1.50:3456' }],
-      connectUri: 'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ZXCV-1234-QWER-5678',
+      connectUri: 'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ZXCV-1234-QWER-5678',
       connectUrls: [
         {
           address: '192.168.1.50',
           kind: 'lan',
           url: 'http://192.168.1.50:3456',
-          connectUri: 'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ZXCV-1234-QWER-5678',
+          connectUri: 'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456#pair=ZXCV-1234-QWER-5678',
         },
       ],
     })

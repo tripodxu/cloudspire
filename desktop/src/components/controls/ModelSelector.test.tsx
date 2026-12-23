@@ -19,10 +19,10 @@ vi.mock('../../lib/desktopRuntime', async (importOriginal) => {
 import { ModelSelector, type ModelSelectorHandle } from './ModelSelector'
 import { TOUCH_H5_ATTRIBUTE } from '../../lib/touchH5'
 import { useChatStore } from '../../stores/chatStore'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
-import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
-import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
-import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
+import { useCloudspireOpenAIOAuthStore } from '../../stores/cloudspireOpenAIOAuthStore'
+import { useCloudspireGrokOAuthStore } from '../../stores/cloudspireGrokOAuthStore'
+import { useCloudspireDeepSeekOAuthStore } from '../../stores/cloudspireDeepSeekOAuthStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -55,10 +55,10 @@ afterEach(() => {
   useSessionRuntimeStore.setState(useSessionRuntimeStore.getInitialState(), true)
   useSessionStore.setState(useSessionStore.getInitialState(), true)
   useChatStore.setState(useChatStore.getInitialState(), true)
-  useHahaOAuthStore.setState(useHahaOAuthStore.getInitialState(), true)
-  useHahaOpenAIOAuthStore.setState(useHahaOpenAIOAuthStore.getInitialState(), true)
-  useHahaGrokOAuthStore.setState(useHahaGrokOAuthStore.getInitialState(), true)
-  useHahaDeepSeekOAuthStore.setState(useHahaDeepSeekOAuthStore.getInitialState(), true)
+  useCloudspireOAuthStore.setState(useCloudspireOAuthStore.getInitialState(), true)
+  useCloudspireOpenAIOAuthStore.setState(useCloudspireOpenAIOAuthStore.getInitialState(), true)
+  useCloudspireGrokOAuthStore.setState(useCloudspireGrokOAuthStore.getInitialState(), true)
+  useCloudspireDeepSeekOAuthStore.setState(useCloudspireDeepSeekOAuthStore.getInitialState(), true)
   useTabStore.setState(useTabStore.getInitialState(), true)
   useUIStore.setState(useUIStore.getInitialState(), true)
   useMagpieStore.setState(useMagpieStore.getInitialState(), true)
@@ -66,10 +66,10 @@ afterEach(() => {
 })
 
 beforeEach(() => {
-  useHahaOAuthStore.setState({ fetchStatus: async () => {} })
-  useHahaOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
-  useHahaGrokOAuthStore.setState({ fetchStatus: async () => {} })
-  useHahaDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireGrokOAuthStore.setState({ fetchStatus: async () => {} })
+  useCloudspireDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
 })
 
 describe('ModelSelector', () => {
@@ -496,7 +496,7 @@ describe('ModelSelector', () => {
       providerId: null, modelId: 'claude-opus-4-8', effortLevel: 'high',
     })
     const fetchStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ status: null, fetchStatus })
+    useCloudspireOAuthStore.setState({ status: null, fetchStatus })
 
     render(<ModelSelector runtimeKey="official-restored" />)
 
@@ -605,7 +605,7 @@ describe('ModelSelector', () => {
       { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', description: 'Legacy Sonnet', context: '200k' },
       { id: 'claude-haiku-4-5', name: 'Haiku 4.5', description: 'Legacy Haiku', context: '200k' },
     ]
-    useHahaOAuthStore.setState({
+    useCloudspireOAuthStore.setState({
       status: {
         loggedIn: true,
         expiresAt: null,
@@ -667,8 +667,8 @@ describe('ModelSelector', () => {
   it('does not query official OAuth status when mounted', () => {
     const fetchClaudeStatus = vi.fn(async () => {})
     const fetchOpenAIStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
+    useCloudspireOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -691,8 +691,8 @@ describe('ModelSelector', () => {
   it('queries official OAuth status once when the runtime dropdown is opened', async () => {
     const fetchClaudeStatus = vi.fn(async () => {})
     const fetchOpenAIStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
+    useCloudspireOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -735,8 +735,8 @@ describe('ModelSelector', () => {
   it('does not query official OAuth status for plain model dropdowns', async () => {
     const fetchClaudeStatus = vi.fn(async () => {})
     const fetchOpenAIStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
+    useCloudspireOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -753,21 +753,21 @@ describe('ModelSelector', () => {
 
   it('routes an unconfigured runtime to provider settings instead of showing a fallback model', async () => {
     const fetchClaudeStatus = vi.fn(async () => {
-      useHahaOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireOAuthStore.setState({ status: { loggedIn: false } })
     })
     const fetchOpenAIStatus = vi.fn(async () => {
-      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false } })
     })
     const fetchGrokStatus = vi.fn(async () => {
-      useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false } })
     })
     const fetchDeepSeekStatus = vi.fn(async () => {
-      useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
     })
-    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
-    useHahaGrokOAuthStore.setState({ fetchStatus: fetchGrokStatus })
-    useHahaDeepSeekOAuthStore.setState({ fetchStatus: fetchDeepSeekStatus })
+    useCloudspireOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
+    useCloudspireGrokOAuthStore.setState({ fetchStatus: fetchGrokStatus })
+    useCloudspireDeepSeekOAuthStore.setState({ fetchStatus: fetchDeepSeekStatus })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -810,10 +810,10 @@ describe('ModelSelector', () => {
     const fetchOpenAIStatus = vi.fn(async () => {})
     const fetchGrokStatus = vi.fn(async () => {})
     const fetchDeepSeekStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchOpenAIStatus })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchGrokStatus })
-    useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchDeepSeekStatus })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchOpenAIStatus })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchGrokStatus })
+    useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: fetchDeepSeekStatus })
     useSettingsStore.setState({
       locale: 'en',
       currentModel: {
@@ -845,13 +845,13 @@ describe('ModelSelector', () => {
     let resolveClaudeStatus!: () => void
     const fetchClaudeStatus = vi.fn(() => new Promise<void>((resolve) => {
       resolveClaudeStatus = () => {
-        useHahaOAuthStore.setState({
+        useCloudspireOAuthStore.setState({
           status: { loggedIn: true, expiresAt: null, scopes: [], subscriptionType: 'pro' },
         })
         resolve()
       }
     }))
-    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useCloudspireOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -902,9 +902,9 @@ describe('ModelSelector', () => {
         isLoading: false,
       })
     })
-    useHahaOAuthStore.setState({ status: { loggedIn: false } })
-    useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false } })
     useSettingsStore.setState({ locale: 'en', activeProviderName: null })
     useProviderStore.setState({
       providers: [],
@@ -1156,7 +1156,7 @@ describe('ModelSelector', () => {
   })
 
   it('closes the focus ring on both halves of the segmented control', () => {
-    useHahaOAuthStore.setState({
+    useCloudspireOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, scopes: [], subscriptionType: 'pro' },
       fetchStatus: async () => {},
     })
@@ -1486,7 +1486,7 @@ describe('ModelSelector', () => {
       },
     ]
     const setSessionRuntime = vi.fn()
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: null, accountId: null },
       fetchStatus: async () => {},
     })
@@ -1546,7 +1546,7 @@ describe('ModelSelector', () => {
         supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
       },
     ]
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: null, accountId: null },
       fetchStatus: async () => {},
     })
@@ -1606,7 +1606,7 @@ describe('ModelSelector', () => {
 
   it('toggles Fast only for ChatGPT Official OAuth and keeps it across effort and model changes', async () => {
     const setSessionRuntime = vi.fn()
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: null, accountId: null },
       fetchStatus: async () => {},
     })
@@ -1694,7 +1694,7 @@ describe('ModelSelector', () => {
       supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     }
     const setSessionRuntime = vi.fn()
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: null, accountId: null },
       fetchStatus: async () => {},
     })
@@ -1797,7 +1797,7 @@ describe('ModelSelector', () => {
       context: '',
       supportedReasoningEfforts: [],
     }]
-    useHahaGrokOAuthStore.setState({
+    useCloudspireGrokOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: 'grok@example.com' },
       fetchStatus: async () => {},
     })
@@ -1849,14 +1849,14 @@ describe('ModelSelector', () => {
         hasLoadedProviders: true,
         isLoading: false,
       })
-      useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
     }
 
     it('does not offer DeepSeek Account models while signed out', async () => {
       useSavedProviderActive()
-      useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
 
       render(<ModelSelector runtimeKey="session-ds-out" />)
       await clickByRole(/provider-main/i)
@@ -1869,7 +1869,7 @@ describe('ModelSelector', () => {
 
     it('lists the account models once signed in and selects one for the session', async () => {
       useSavedProviderActive()
-      useHahaDeepSeekOAuthStore.setState({
+      useCloudspireDeepSeekOAuthStore.setState({
         status: { loggedIn: true, name: 'Ada', contact: 'a***@example.com' },
         fetchStatus: async () => {},
       })
@@ -1905,7 +1905,7 @@ describe('ModelSelector', () => {
           opus: 'deepseek-v4-pro',
         },
       })
-      useHahaDeepSeekOAuthStore.setState({
+      useCloudspireDeepSeekOAuthStore.setState({
         status: { loggedIn: true, name: null, contact: null },
         fetchStatus: async () => {},
       })
@@ -1931,10 +1931,10 @@ describe('ModelSelector', () => {
     })
 
     it('offers the models of the live account listing while the account is the default provider', async () => {
-      useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: true, name: null, contact: null }, fetchStatus: async () => {} })
+      useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: true, name: null, contact: null }, fetchStatus: async () => {} })
       const listed = [
         { id: 'deepseek-v4-pro[1m]', name: 'DeepSeek-V4-Pro', description: 'Main model', context: '1048576' },
         { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', description: 'Haiku model', context: '1048576' },
@@ -1972,7 +1972,7 @@ describe('ModelSelector', () => {
       ['deepseek-flash', 'DeepSeek-V4.1-Flash'],
     ])('keeps restored DeepSeek selection %s and its catalog display name', (modelId, modelName) => {
       useSavedProviderActive()
-      useHahaDeepSeekOAuthStore.setState({ status: null, fetchStatus: async () => {} })
+      useCloudspireDeepSeekOAuthStore.setState({ status: null, fetchStatus: async () => {} })
       useSessionRuntimeStore.getState().setSelection('session-ds-restored', {
         providerId: 'deepseek-account',
         modelId,
@@ -1990,7 +1990,7 @@ describe('ModelSelector', () => {
     it('fetches the DeepSeek sign-in status when the selector opens', async () => {
       useSavedProviderActive()
       const fetchStatus = vi.fn(async () => {})
-      useHahaDeepSeekOAuthStore.setState({ status: null, fetchStatus })
+      useCloudspireDeepSeekOAuthStore.setState({ status: null, fetchStatus })
 
       render(<ModelSelector runtimeKey="session-ds-lazy" />)
       expect(fetchStatus).not.toHaveBeenCalled()
@@ -2002,10 +2002,10 @@ describe('ModelSelector', () => {
     it('opens the selector instead of routing to settings when DeepSeek is the only login', async () => {
       useSettingsStore.setState({ locale: 'en', currentModel: undefined, activeProviderName: null })
       useProviderStore.setState({ providers: [], activeId: null, hasLoadedProviders: true, isLoading: false })
-      useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-      useHahaDeepSeekOAuthStore.setState({
+      useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+      useCloudspireDeepSeekOAuthStore.setState({
         status: { loggedIn: true, name: null, contact: null },
         fetchStatus: async () => {},
       })
@@ -2023,17 +2023,17 @@ describe('ModelSelector', () => {
     it('opens the selector after the status fetch finds a DeepSeek login nobody had checked yet', async () => {
       useSettingsStore.setState({ locale: 'en', currentModel: undefined, activeProviderName: null })
       useProviderStore.setState({ providers: [], activeId: null, hasLoadedProviders: true, isLoading: false })
-      useHahaOAuthStore.setState({ status: null, fetchStatus: async () => {
-        useHahaOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireOAuthStore.setState({ status: null, fetchStatus: async () => {
+        useCloudspireOAuthStore.setState({ status: { loggedIn: false } })
       } })
-      useHahaOpenAIOAuthStore.setState({ status: null, fetchStatus: async () => {
-        useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireOpenAIOAuthStore.setState({ status: null, fetchStatus: async () => {
+        useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false } })
       } })
-      useHahaGrokOAuthStore.setState({ status: null, fetchStatus: async () => {
-        useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireGrokOAuthStore.setState({ status: null, fetchStatus: async () => {
+        useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false } })
       } })
-      useHahaDeepSeekOAuthStore.setState({ status: null, fetchStatus: async () => {
-        useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: true, name: null, contact: null } })
+      useCloudspireDeepSeekOAuthStore.setState({ status: null, fetchStatus: async () => {
+        useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: true, name: null, contact: null } })
       } })
 
       render(<ModelSelector runtimeKey="session-ds-late" />)
@@ -2058,7 +2058,7 @@ describe('ModelSelector', () => {
       defaultReasoningEffort: 'high',
       supportedReasoningEfforts: ['xhigh', 'high', 'medium', 'low'],
     }]
-    useHahaGrokOAuthStore.setState({
+    useCloudspireGrokOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: 'grok@example.com' },
       fetchStatus: async () => {},
     })
@@ -2109,9 +2109,9 @@ describe('ModelSelector', () => {
   })
 
   it('hides official provider sections when OAuth is not logged in', async () => {
-    useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: MODELS,
@@ -2268,7 +2268,7 @@ describe('controlled runtime pickers outside the composer', () => {
   it('keeps leading non-provider choices intact and lists only saved API providers', async () => {
     useSettingsStore.setState({ locale: 'en' })
     useProviderStore.setState({ hasLoadedProviders: true, providers: [zhipu], activeId: 'zhipu' })
-    useHahaOAuthStore.setState({ status: { loggedIn: true } as never })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: true } as never })
     const onRuntimeSelectionChange = vi.fn()
     render(<ModelSelector
       appearance="field"
@@ -2295,7 +2295,7 @@ describe('controlled runtime pickers outside the composer', () => {
 
   it('keeps the frosted-glass model dropdown focused on model selection while effort stays in its standalone popover', async () => {
     useSettingsStore.setState({ locale: 'en', effortLevel: 'high' })
-    useHahaOAuthStore.setState({ status: { loggedIn: true } as never })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: true } as never })
     useSessionRuntimeStore.getState().setSelection('session-docked', {
       providerId: null,
       modelId: 'claude-opus-4-8',
@@ -2319,9 +2319,9 @@ describe('controlled runtime pickers outside the composer', () => {
     expect(useSessionRuntimeStore.getState().selections['session-docked']?.effortLevel).toBe('max')
   })
 
-  it('isolates Antigravity models and thinking levels when locked to antigravity-acp and never mixes them into cc-haha', async () => {
+  it('isolates Antigravity models and thinking levels when locked to antigravity-acp and never mixes them into cloudspire', async () => {
     useSettingsStore.setState({ locale: 'en' })
-    useHahaOAuthStore.setState({ status: { loggedIn: true } as never })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: true } as never })
     const discoverMock = vi.fn(async () => ({
       id: 'antigravity-acp' as const,
       kind: 'acp' as const,
@@ -2349,7 +2349,7 @@ describe('controlled runtime pickers outside the composer', () => {
       discoverAntigravity: discoverMock,
     })
 
-    // In cc-haha mode (not locked to antigravity-acp), Antigravity models are never mixed in.
+    // In cloudspire mode (not locked to antigravity-acp), Antigravity models are never mixed in.
     const { unmount } = render(<ModelSelector runtimeKey="__draft__" />)
     await clickByRole(/Claude Official/)
     expect(screen.getByTestId('model-selector-dropdown')).not.toHaveTextContent('Gemini 3.8 Pro')
@@ -2518,7 +2518,7 @@ describe('controlled runtime pickers outside the composer', () => {
   })
 
   it('does not overwrite persisted Antigravity last selection when switching model or effort inside a side chat', async () => {
-    localStorage.setItem('cc-haha-antigravity-last-selection', JSON.stringify({ modelId: 'gemini-4-neon', effortLevel: 'high' }))
+    localStorage.setItem('cloudspire-antigravity-last-selection', JSON.stringify({ modelId: 'gemini-4-neon', effortLevel: 'high' }))
     try {
       useSettingsStore.setState({ locale: 'en', effortLevel: 'high' })
       useProviderStore.setState({
@@ -2571,12 +2571,12 @@ describe('controlled runtime pickers outside the composer', () => {
       })
 
       // Global persisted Antigravity default must remain untouched
-      expect(JSON.parse(localStorage.getItem('cc-haha-antigravity-last-selection') ?? '{}')).toEqual({
+      expect(JSON.parse(localStorage.getItem('cloudspire-antigravity-last-selection') ?? '{}')).toEqual({
         modelId: 'gemini-4-neon',
         effortLevel: 'high',
       })
     } finally {
-      localStorage.removeItem('cc-haha-antigravity-last-selection')
+      localStorage.removeItem('cloudspire-antigravity-last-selection')
     }
   })
 
@@ -2613,19 +2613,19 @@ describe('controlled runtime pickers outside the composer', () => {
       return { models: [] }
     })
 
-    useHahaOAuthStore.setState({
+    useCloudspireOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, scopes: [], subscriptionType: 'max' },
       fetchStatus: async () => {},
     })
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, accountId: 'acct-1', email: 'user@example.test' },
       fetchStatus: async () => {},
     })
-    useHahaGrokOAuthStore.setState({
+    useCloudspireGrokOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, email: 'user@example.test' },
       fetchStatus: async () => {},
     })
-    useHahaDeepSeekOAuthStore.setState({
+    useCloudspireDeepSeekOAuthStore.setState({
       status: { loggedIn: false },
       fetchStatus: async () => {},
     })
@@ -2686,19 +2686,19 @@ describe('controlled runtime pickers outside the composer', () => {
       return { models: [] }
     })
 
-    useHahaOAuthStore.setState({
+    useCloudspireOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, scopes: [], subscriptionType: 'max' },
       fetchStatus: async () => {},
     })
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, accountId: 'acct-1', email: 'user@example.test' },
       fetchStatus: async () => {},
     })
-    useHahaGrokOAuthStore.setState({
+    useCloudspireGrokOAuthStore.setState({
       status: { loggedIn: false },
       fetchStatus: async () => {},
     })
-    useHahaDeepSeekOAuthStore.setState({
+    useCloudspireDeepSeekOAuthStore.setState({
       status: { loggedIn: true, contact: 'user@example.test', name: 'User' },
       fetchStatus: async () => {},
     })
@@ -2751,13 +2751,13 @@ describe('controlled runtime pickers outside the composer', () => {
       return { models: [] }
     })
 
-    useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, accountId: 'acct-1', email: 'user@example.test' },
       fetchStatus: async () => {},
     })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: startupFallbackModels,
@@ -2794,13 +2794,13 @@ describe('controlled runtime pickers outside the composer', () => {
       .mockResolvedValueOnce({ models: fallbackModels, fallback: true })
       .mockResolvedValueOnce({ models: liveModels })
 
-    useHahaOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireOpenAIOAuthStore.setState({
       status: { loggedIn: true, expiresAt: null, accountId: 'acct-1', email: 'user@example.test' },
       fetchStatus: async () => {},
     })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
-    useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
+    useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false }, fetchStatus: async () => {} })
     useSettingsStore.setState({
       locale: 'en',
       availableModels: fallbackModels,
@@ -2906,7 +2906,7 @@ describe('controlled runtime pickers outside the composer', () => {
   })
 
   it('collapses multiple Antigravity Orchestrator presets into one row and switches presets from the right-hand segmented pill', async () => {
-    localStorage.removeItem('cc-haha-antigravity-last-selection')
+    localStorage.removeItem('cloudspire-antigravity-last-selection')
     useSettingsStore.setState({ locale: 'en', effortLevel: 'high' })
     useProviderStore.setState({
       hasLoadedProviders: true,
@@ -3012,7 +3012,7 @@ describe('controlled runtime pickers outside the composer', () => {
       providerId: 'antigravity-acp',
       modelId: 'gemini-pro-orchestrator-argon',
     })
-    localStorage.removeItem('cc-haha-antigravity-last-selection')
+    localStorage.removeItem('cloudspire-antigravity-last-selection')
   })
 
   it('does not flash a reasoning effort pill for an undiscovered Antigravity Orchestrator selection', () => {
@@ -3099,25 +3099,25 @@ describe('cold-start provider and OAuth resolution (#2117)', () => {
     let resolveClaudeOAuth!: () => void
     const fetchClaudeStatus = vi.fn(() => new Promise<void>((resolve) => {
       resolveClaudeOAuth = () => {
-        useHahaOAuthStore.setState({
+        useCloudspireOAuthStore.setState({
           status: { loggedIn: true, expiresAt: null, scopes: [], subscriptionType: 'pro' },
         })
         resolve()
       }
     }))
     const fetchOpenAIStatus = vi.fn(async () => {
-      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false } })
     })
     const fetchGrokStatus = vi.fn(async () => {
-      useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false } })
     })
     const fetchDeepSeekStatus = vi.fn(async () => {
-      useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
+      useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
     })
-    useHahaOAuthStore.setState({ status: null, fetchStatus: fetchClaudeStatus })
-    useHahaOpenAIOAuthStore.setState({ status: null, fetchStatus: fetchOpenAIStatus })
-    useHahaGrokOAuthStore.setState({ status: null, fetchStatus: fetchGrokStatus })
-    useHahaDeepSeekOAuthStore.setState({ status: null, fetchStatus: fetchDeepSeekStatus })
+    useCloudspireOAuthStore.setState({ status: null, fetchStatus: fetchClaudeStatus })
+    useCloudspireOpenAIOAuthStore.setState({ status: null, fetchStatus: fetchOpenAIStatus })
+    useCloudspireGrokOAuthStore.setState({ status: null, fetchStatus: fetchGrokStatus })
+    useCloudspireDeepSeekOAuthStore.setState({ status: null, fetchStatus: fetchDeepSeekStatus })
 
     const fetchProviders = vi.fn(async () => {
       useProviderStore.setState({
@@ -3315,10 +3315,10 @@ describe('cold-start provider and OAuth resolution (#2117)', () => {
         },
       })
     })
-    useHahaOAuthStore.setState({ status: { loggedIn: false } })
-    useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
-    useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
-    useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireGrokOAuthStore.setState({ status: { loggedIn: false } })
+    useCloudspireDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
     useSettingsStore.setState({ locale: 'en', activeProviderName: null, currentModel: null })
     useProviderStore.setState({
       providers: [],
@@ -3391,7 +3391,7 @@ describe('cold-start provider and OAuth resolution (#2117)', () => {
 
   it('routes a savedProvidersOnly cold-start picker to provider settings without querying OAuth when no saved providers exist (#2117)', async () => {
     const fetchClaudeStatus = vi.fn(async () => {})
-    useHahaOAuthStore.setState({ status: null, fetchStatus: fetchClaudeStatus })
+    useCloudspireOAuthStore.setState({ status: null, fetchStatus: fetchClaudeStatus })
     const fetchProviders = vi.fn(async () => {
       useProviderStore.setState({
         providers: [],

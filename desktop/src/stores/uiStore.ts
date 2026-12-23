@@ -39,8 +39,8 @@ import {
 
 export { SIDEBAR_POSITION_STORAGE_KEY, type SidebarPosition }
 
-const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cc-haha-active-settings-tab'
-const SIDEBAR_WIDTH_STORAGE_KEY = 'cc-haha-sidebar-width'
+const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cloudspire-active-settings-tab'
+const SIDEBAR_WIDTH_STORAGE_KEY = 'cloudspire-sidebar-width'
 
 export const SIDEBAR_MIN_WIDTH = 240
 export const SIDEBAR_MAX_WIDTH = 480

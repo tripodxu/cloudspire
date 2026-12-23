@@ -123,7 +123,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('auto-enables --headless=new and container flags on headless Linux and includes stderr tail on early exit', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-headless-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-headless-'))
     tempDirs.push(tmp)
 
     const spawnedCalls: Array<{ cmd: string; args: string[] }> = []
@@ -132,7 +132,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
       env: {
         HOME: tmp,
         CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'),
-        CC_HAHA_CHROME_NO_SANDBOX: '1',
+        CLOUDSPIRE_CHROME_NO_SANDBOX: '1',
       },
       fs: {
         existsSync: (p: string) => p === '/usr/bin/chromium' || p === '/.dockerenv',
@@ -163,7 +163,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('connects to a sidecar CDP endpoint, streams Page.startScreencast frames, forwards inputs, and stops on last detach', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-live-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-live-'))
     tempDirs.push(tmp)
 
     const mockTransport = new MockCdpTransport()
@@ -183,7 +183,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
       },
     })
 
-    const chromeState = await manager.connectRemoteCdp('http://cc-haha-browser:9222', {
+    const chromeState = await manager.connectRemoteCdp('http://cloudspire-browser:9222', {
       lookupFn: async () => ({ address: '172.18.0.9', family: 4 }),
       fetchFn: (async () =>
         new Response(
@@ -299,7 +299,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('prefers Chrome over local Workspace Browser for remote-observed sessions on a GUI Host', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-host-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-host-'))
     tempDirs.push(tmp)
     const configDir = path.join(tmp, '.claude')
     saveBrowserUseConfig(
@@ -361,7 +361,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('delivers trailing settled frame under rate-limit, polls fallback when screencast is silent, and auto-follows active tabs', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-live-robust-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-live-robust-'))
     tempDirs.push(tmp)
     const configDir = path.join(tmp, '.claude')
     saveBrowserUseConfig({ enabled: true, preferredTarget: 'chrome' }, { env: { CLAUDE_CONFIG_DIR: configDir } })
@@ -445,7 +445,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('reports real controlState from engine on attach, fallback frames, and getLiveTabControlState', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-ctrl-state-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-ctrl-state-'))
     tempDirs.push(tmp)
     const configDir = path.join(tmp, '.claude')
     saveBrowserUseConfig({ enabled: true, preferredTarget: 'chrome' }, { env: { CLAUDE_CONFIG_DIR: configDir } })
@@ -514,7 +514,7 @@ describe('remote Browser Use: auto-headless, sidecar CDP, takeover REST, and CDP
   })
 
   test('preserves active viewer on background tab close, enforces strict input routing, auto-follows session concrete tabs, and cleans up closed tabs', async () => {
-    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-bu-multitab-'))
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-bu-multitab-'))
     tempDirs.push(tmp)
     const configDir = path.join(tmp, '.claude')
     saveBrowserUseConfig({ enabled: true, preferredTarget: 'chrome' }, { env: { CLAUDE_CONFIG_DIR: configDir } })

@@ -706,7 +706,7 @@ function addMacosCursorResourceCheck(
   helperApp: string,
   options: InspectOptions,
 ) {
-  const sequenceRelative = 'Contents/Resources/cu-helper_cc-haha-computer-use.bundle/LensSequence'
+  const sequenceRelative = 'Contents/Resources/cu-helper_cloudspire-computer-use.bundle/LensSequence'
   const sourceDirectory = join(helperApp, sequenceRelative)
   const structureLabel = 'macOS cu-helper cursor resource directory'
   const executionLabel = 'macOS relocated cu-helper cursor resource execution'
@@ -733,14 +733,14 @@ function addMacosCursorResourceCheck(
     return
   }
   try {
-    const inner = 'Contents/MacOS/cc-haha-computer-use'
+    const inner = 'Contents/MacOS/cloudspire-computer-use'
     const architectures = parseMachOArchitectures(readFileSync(join(helperApp, inner)))
     if (!architectures.includes(hostMachOArch as MachOArch)) {
       if (architectures.length === 0) throw new Error('helper has no recognized Mach-O architecture')
       report.notes.push(`SKIPPED: ${executionLabel}; binary ${architectures.join(',')}, host ${hostMachOArch}. Only package structure was checked.`)
       return
     }
-    probeRoot = mkdtempSync(join(tmpdir(), 'cc-haha-packaged-cursor-'))
+    probeRoot = mkdtempSync(join(tmpdir(), 'cloudspire-packaged-cursor-'))
     const app = join(probeRoot, 'Relocated Helper.app')
     cpSync(helperApp, app, { recursive: true, verbatimSymlinks: true })
     assertCursorResourcesContained(app, join(app, sequenceRelative))
@@ -853,9 +853,9 @@ function addMacosComputerUseAttestationCheck(
   }
 
   const targets = [
-    { name: 'host', path: appBundle, identifier: 'com.claude-code-haha.desktop', deep: true },
-    { name: 'sidecar', path: sidecar, identifier: 'com.claude-code-haha.desktop.sidecar', deep: false },
-    { name: 'helper', path: helperApp, identifier: 'dev.cchaha.cu-helper', deep: true },
+    { name: 'host', path: appBundle, identifier: 'com.cloudspire.desktop', deep: true },
+    { name: 'sidecar', path: sidecar, identifier: 'com.cloudspire.desktop.sidecar', deep: false },
+    { name: 'helper', path: helperApp, identifier: 'dev.cloudspire.cu-helper', deep: true },
   ] as const
   const metadata: CodesignMetadata[] = []
   for (const target of targets) {
@@ -1041,9 +1041,9 @@ function inspectMacosArtifacts(rootDir: string, report: PackageSmokeReport, opti
   const nodePtyDir = join(unpackedDir, 'node_modules', 'node-pty')
   const prebuildsDir = join(nodePtyDir, 'prebuilds')
   const sidecarDir = join(unpackedDir, 'src-tauri', 'binaries')
-  const helperApp = join(sidecarDir, 'cc-haha-computer-use.app')
+  const helperApp = join(sidecarDir, 'cloudspire-computer-use.app')
   const helperInfoPlist = join(helperApp, 'Contents', 'Info.plist')
-  const helperExecutable = join(helperApp, 'Contents', 'MacOS', 'cc-haha-computer-use')
+  const helperExecutable = join(helperApp, 'Contents', 'MacOS', 'cloudspire-computer-use')
   const hostExecutable = join(contentsDir, 'MacOS', report.productName)
 
   addPresenceCheck(report, rootDir, 'macOS Info.plist', join(contentsDir, 'Info.plist'))
@@ -1226,7 +1226,7 @@ function inspectWindowsArtifacts(rootDir: string, report: PackageSmokeReport, op
       if (!existsSync(executable)) throw new Error('The Windows app executable is missing')
       // Desktop packaging installs the builder's PE parser; the root-only
       // policy lane must not import desktop dependencies while checking Linux.
-      iconProbeRoot = mkdtempSync(join(tmpdir(), 'cc-haha-windows-icon-'))
+      iconProbeRoot = mkdtempSync(join(tmpdir(), 'cloudspire-windows-icon-'))
       const result = (options.commandRunner ?? defaultCommandRunner)('bun', [
         'run', join(rootDir, 'desktop', 'scripts', 'assert-windows-icon.ts'), executable, expectedIconPath,
       ], {

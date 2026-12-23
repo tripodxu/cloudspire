@@ -29,7 +29,7 @@ describe('browserUse/config', () => {
   let tempRoot: string
 
   beforeEach(() => {
-    tempRoot = mkdtempSync(join(tmpdir(), 'cc-haha-browser-config-'))
+    tempRoot = mkdtempSync(join(tmpdir(), 'cloudspire-browser-config-'))
     invalidateBrowserUseConfigCache()
   })
 
@@ -44,14 +44,14 @@ describe('browserUse/config', () => {
       HOME: join(tempRoot, 'home'),
     })
     expect(withExplicit).toBe(
-      join(tempRoot, 'custom-claude', 'cc-haha', 'browser-use-config.json'),
+      join(tempRoot, 'custom-claude', 'cloudspire', 'browser-use-config.json'),
     )
 
     const withHome = getBrowserUseConfigPath({
       HOME: join(tempRoot, 'home'),
     })
     expect(withHome).toBe(
-      join(tempRoot, 'home', '.claude', 'cc-haha', 'browser-use-config.json'),
+      join(tempRoot, 'home', '.claude', 'cloudspire', 'browser-use-config.json'),
     )
 
     const managedDir = getManagedChromeProfileDir({

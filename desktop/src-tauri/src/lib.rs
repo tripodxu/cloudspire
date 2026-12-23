@@ -309,7 +309,7 @@ fn dir_has_portable_data(dir: &Path) -> bool {
         || dir.join("skills").is_dir()
         || dir.join("plugins").is_dir()
         || dir.join("cowork_plugins").is_dir()
-        || dir.join("cc-haha").is_dir()
+        || dir.join("cloudspire").is_dir()
 }
 
 /// Resolve the default portable config directory: exe_dir/CLAUDE_CONFIG_DIR.
@@ -556,7 +556,7 @@ fn get_app_mode(app: AppHandle) -> serde_json::Value {
         .clone()
         .or_else(|| app.path().app_config_dir().ok());
     let config_dir_source = if env_config_dir.is_some() {
-        if std::env::var_os("CC_HAHA_APP_PORTABLE_DIR").is_some() {
+        if std::env::var_os("CLOUDSPIRE_APP_PORTABLE_DIR").is_some() {
             "portable"
         } else {
             "environment"
@@ -736,7 +736,7 @@ fn is_window_state_visible_on_any_monitor(
 fn window_state_path(app: &AppHandle) -> Option<PathBuf> {
     // honour CLAUDE_CONFIG_DIR so portable installs keep window-state.json
     // and terminal-config.json alongside the config dir instead of
-    // %APPDATA%\com.claude-code-haha.desktop\.
+    // %APPDATA%\com.cloudspire.desktop\.
     resolve_portable_state_path().or_else(|| match app.path().app_config_dir() {
         Ok(dir) => Some(dir.join(WINDOW_STATE_FILE)),
         Err(err) => {
@@ -753,7 +753,7 @@ fn resolve_portable_state_path() -> Option<PathBuf> {
 }
 
 fn server_state_path() -> Option<PathBuf> {
-    // Lives next to cc-haha/settings.json (CLAUDE_CONFIG_DIR or ~/.claude) so
+    // Lives next to cloudspire/settings.json (CLAUDE_CONFIG_DIR or ~/.claude) so
     // the Tauri and Electron shells share the same sticky port across builds.
     claude_config_dir().map(|dir| dir.join(SERVER_STATE_FILE))
 }
@@ -950,13 +950,13 @@ fn show_main_window(app: &AppHandle) {
 
 fn setup_system_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
-        .text(TRAY_SHOW_ID, "Show Claude Code Haha")
+        .text(TRAY_SHOW_ID, "Show cloudspire")
         .separator()
-        .text(TRAY_QUIT_ID, "Quit Claude Code Haha")
+        .text(TRAY_QUIT_ID, "Quit cloudspire")
         .build()?;
 
     let mut tray = TrayIconBuilder::with_id("main-tray")
-        .tooltip("Claude Code Haha")
+        .tooltip("cloudspire")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -1444,7 +1444,7 @@ fn desktop_terminal_settings_path() -> Option<PathBuf> {
     claude_config_dir().map(|path| path.join("settings.json"))
 }
 
-/// 解析 cc-haha/settings.json 里的 h5Access.fixedPort。范围必须与
+/// 解析 cloudspire/settings.json 里的 h5Access.fixedPort。范围必须与
 /// 服务端 h5AccessService 的 MIN/MAX_FIXED_PORT 一致（1024..=65535）。
 fn parse_h5_fixed_port(contents: &str) -> Option<u16> {
     let value: serde_json::Value = serde_json::from_str(contents).ok()?;
@@ -1459,7 +1459,7 @@ fn parse_h5_fixed_port(contents: &str) -> Option<u16> {
 }
 
 fn read_h5_fixed_port() -> Option<u16> {
-    let path = claude_config_dir()?.join("cc-haha").join("settings.json");
+    let path = claude_config_dir()?.join("cloudspire").join("settings.json");
     let contents = fs::read_to_string(path).ok()?;
     parse_h5_fixed_port(&contents)
 }
@@ -2642,12 +2642,12 @@ pub fn run() {
     let builder = builder
         .menu(|app| {
             let about_item =
-                MenuItemBuilder::with_id("nav_about", "关于 Claude Code Haha").build(app)?;
+                MenuItemBuilder::with_id("nav_about", "关于 cloudspire").build(app)?;
             let settings_item = MenuItemBuilder::with_id("nav_settings", "设置...")
                 .accelerator("CmdOrCtrl+,")
                 .build(app)?;
 
-            let app_submenu = SubmenuBuilder::new(app, "Claude Code Haha")
+            let app_submenu = SubmenuBuilder::new(app, "cloudspire")
                 .item(&about_item)
                 .separator()
                 .item(&settings_item)

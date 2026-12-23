@@ -3,7 +3,7 @@ import { AppState, Platform } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import Constants from 'expo-constants'
 import * as Network from 'expo-network'
-import CCHahaUpdater from '../../modules/cchaha-updater'
+import CloudspireUpdater from '../../modules/cloudspire-updater'
 import { isH5 } from './h5'
 import {
   buildAndroidUpdateViewModel,
@@ -72,14 +72,14 @@ export function AndroidUpdateProvider({ children }: React.PropsWithChildren) {
     platform: Platform.OS,
     isH5,
     executionEnvironment: Constants.executionEnvironment,
-    hasNativeModule: Boolean(CCHahaUpdater),
+    hasNativeModule: Boolean(CloudspireUpdater),
   })
   const { host, client, credential } = useConnection()
 
   const [controller] = useState<AndroidUpdateController | null>(() => {
-    if (!supported || !CCHahaUpdater) return null
+    if (!supported || !CloudspireUpdater) return null
     return new AndroidUpdateController({
-      nativeUpdater: CCHahaUpdater,
+      nativeUpdater: CloudspireUpdater,
       store: new AndroidUpdateStore(AsyncStorage),
       getNetworkState: probeNetworkState,
     })

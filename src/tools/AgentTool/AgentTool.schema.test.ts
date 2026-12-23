@@ -32,7 +32,7 @@ const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
 let configDir = ''
 
 beforeEach(async () => {
-  configDir = await mkdtemp(join(tmpdir(), 'cc-haha-agent-team-preflight-'))
+  configDir = await mkdtemp(join(tmpdir(), 'cloudspire-agent-team-preflight-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
 })
 
@@ -94,17 +94,17 @@ describe('AgentTool model schema', () => {
 })
 
 describe('AgentTool ordinary subagents with name inside an active team session (#2158)', () => {
-  const prevSwarmsEnv = process.env.CC_HAHA_AGENT_TEAMS_ENABLED
+  const prevSwarmsEnv = process.env.CLOUDSPIRE_AGENT_TEAMS_ENABLED
 
   beforeEach(() => {
-    process.env.CC_HAHA_AGENT_TEAMS_ENABLED = '1'
+    process.env.CLOUDSPIRE_AGENT_TEAMS_ENABLED = '1'
   })
 
   afterEach(() => {
     if (prevSwarmsEnv === undefined) {
-      delete process.env.CC_HAHA_AGENT_TEAMS_ENABLED
+      delete process.env.CLOUDSPIRE_AGENT_TEAMS_ENABLED
     } else {
-      process.env.CC_HAHA_AGENT_TEAMS_ENABLED = prevSwarmsEnv
+      process.env.CLOUDSPIRE_AGENT_TEAMS_ENABLED = prevSwarmsEnv
     }
   })
 
@@ -453,7 +453,7 @@ describe('AgentTool worktree isolation', () => {
   beforeEach(async () => {
     savedCwdState = getCwdState()
     savedOriginalCwd = getOriginalCwd()
-    workspaceRoot = await mkdtemp(join(tmpdir(), 'cc-haha-agent-isolation-'))
+    workspaceRoot = await mkdtemp(join(tmpdir(), 'cloudspire-agent-isolation-'))
     resetSettingsCache()
     resetGitFileWatcher()
   })

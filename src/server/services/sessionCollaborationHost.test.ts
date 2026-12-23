@@ -17,7 +17,7 @@ afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 async function saveReview(callerSessionId: string) {
   const runtime = { providerId: 'fixture-provider', modelId: 'fixture-model' }
   const seed = new SessionCollaborationService({
-    statePath: join(directory, 'cc-haha', 'session-collaboration', 'state.json'),
+    statePath: join(directory, 'cloudspire', 'session-collaboration', 'state.json'),
     sessions: { exists: async () => true, list: async () => [], read: async () => [], create: async () => { throw new Error('Review must not create sessions') } },
     models: { list: async () => [], parentRuntime: async () => runtime, resolve: async () => runtime, validate: async value => value },
     runtime: { start: async () => { throw new Error('Recovery must not start work') }, enqueue: async () => {}, stop: async () => {} },
@@ -30,7 +30,7 @@ async function saveReview(callerSessionId: string) {
 test('collaboration startup stays read-only throughout migration validation', async () => {
   const previous = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = directory
-  const stateDirectory = join(directory, 'cc-haha', 'session-collaboration')
+  const stateDirectory = join(directory, 'cloudspire', 'session-collaboration')
   await mkdir(stateDirectory, { recursive: true })
   const statePath = join(stateDirectory, 'state.json')
   const before = JSON.stringify({ version: 1, revision: 1, members: {
@@ -63,7 +63,7 @@ test('collaboration startup stays read-only throughout migration validation', as
 test('migration validation leaves a zero-filled store untouched and activation reads the current file', async () => {
   const previous = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = directory
-  const stateDirectory = join(directory, 'cc-haha', 'session-collaboration')
+  const stateDirectory = join(directory, 'cloudspire', 'session-collaboration')
   await mkdir(stateDirectory, { recursive: true })
   const statePath = join(stateDirectory, 'state.json')
   const blank = Buffer.alloc(612)
@@ -203,7 +203,7 @@ test('startup excludes a restored review with a missing caller without writing u
   const { sessionId } = await sessionService.createSession(directory)
   await saveReview(sessionId)
   await sessionService.deleteSession(sessionId)
-  const statePath = join(directory, 'cc-haha', 'session-collaboration', 'state.json')
+  const statePath = join(directory, 'cloudspire', 'session-collaboration', 'state.json')
   const before = await readFile(statePath, 'utf8')
   const dispose = configureSessionCollaborationHost('127.0.0.1', 1234)
   try {
@@ -227,7 +227,7 @@ for (const target of ['projects', 'project'] as const) test.skipIf(process.platf
   const caller = await sessionService.findSessionFile(sessionId)
   expect(caller).not.toBeNull()
   await saveReview(sessionId)
-  const statePath = join(directory, 'cc-haha', 'session-collaboration', 'state.json')
+  const statePath = join(directory, 'cloudspire', 'session-collaboration', 'state.json')
   const before = await readFile(statePath, 'utf8')
   const inaccessible = target === 'projects' ? join(directory, 'projects') : dirname(caller!.filePath)
   const originalMode = (await stat(inaccessible)).mode & 0o7777
@@ -318,7 +318,7 @@ test.each([
 ])('preserves unreadable collaboration data and retries after manual repair: %j', async contents => {
   const previous = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = directory
-  const stateDirectory = join(directory, 'cc-haha', 'session-collaboration')
+  const stateDirectory = join(directory, 'cloudspire', 'session-collaboration')
   await mkdir(stateDirectory, { recursive: true })
   const statePath = join(stateDirectory, 'state.json')
   await writeFile(statePath, contents)

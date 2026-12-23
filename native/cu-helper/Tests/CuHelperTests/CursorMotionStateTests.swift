@@ -1,6 +1,6 @@
 import CoreGraphics
 import XCTest
-@testable import cc_haha_computer_use
+@testable import cloudspire_computer_use
 
 final class CursorMotionStateTests: XCTestCase {
     func testStartingGlideDoesNotJumpCurrentPositionToDestination() {

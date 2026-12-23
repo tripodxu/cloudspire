@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { runServerCli } from '../cli/serverCli.js'
-import { startServer } from '../index.js'
+import { startServer, stopServerRuntimeForShutdown } from '../index.js'
 import { H5AccessService } from '../services/h5AccessService.js'
 import { ServerAdminAuthService } from '../services/serverAdminAuthService.js'
 import {
@@ -28,7 +28,7 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     WORKSPACE_ROOTS_ENV,
     SERVER_PUBLIC_URL_ENV,
     'SERVER_AUTH_REQUIRED',
-    'CC_HAHA_LOCAL_ACCESS_TOKEN',
+    'CLOUDSPIRE_LOCAL_ACCESS_TOKEN',
   ]
 
   beforeEach(async () => {
@@ -37,7 +37,7 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     for (const key of envKeys) {
       savedEnv[key] = process.env[key]
     }
-    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-pair-api-'))
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-pair-api-'))
     configDir = path.join(tempRoot, '.claude')
     workspaceDir = path.join(tempRoot, 'workspace')
     await fs.mkdir(configDir, { recursive: true })
@@ -47,13 +47,14 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     process.env.USERPROFILE = tempRoot
     process.env.CLAUDE_CONFIG_DIR = configDir
     process.env[WORKSPACE_ROOTS_ENV] = workspaceDir
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'local-host-secret-token-abcdef123456'
+    process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN = 'local-host-secret-token-abcdef123456'
   })
 
   afterEach(async () => {
     serverPairingService.clear()
     serverWsTicketService.clear()
-    server?.stop(true)
+    await server?.stop(true)
+    await stopServerRuntimeForShutdown()
     server = null
     for (const key of envKeys) {
       if (savedEnv[key] === undefined) {
@@ -126,7 +127,7 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
       serverMode: string
     }
     expect(claimed.ok).toBe(true)
-    expect(claimed.token).toMatch(/^cch_srv_/)
+    expect(claimed.token).toMatch(/^cloudspire_srv_/)
     expect(claimed.tokenName).toBe('Alice MacBook')
     expect(claimed.serverMode).toBe('remote')
 
@@ -189,7 +190,7 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     const createPairRes = await fetch(`${baseUrl}/api/server-pair/create`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${process.env.CC_HAHA_LOCAL_ACCESS_TOKEN}`,
+        Authorization: `Bearer ${process.env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN}`,
       },
     })
     expect(createPairRes.status).toBe(200)
@@ -252,7 +253,7 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     expect(statusBody.capabilities.remoteAdmin).toBe(true)
   })
 
-  test('supports --public-url / CC_HAHA_PUBLIC_URL, Origin: null with H5 enabled, WS ticket auth, and immediate WS disconnect on token revoke', async () => {
+  test('supports --public-url / CLOUDSPIRE_PUBLIC_URL, Origin: null with H5 enabled, WS ticket auth, and immediate WS disconnect on token revoke', async () => {
     process.env[SERVER_MODE_ENV] = 'remote'
     process.env[SERVER_PUBLIC_URL_ENV] = 'https://env-vps.example.com'
     const authService = new ServerAdminAuthService()

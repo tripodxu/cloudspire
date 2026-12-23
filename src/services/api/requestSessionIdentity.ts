@@ -53,7 +53,7 @@ export function deriveScopedSessionId(rootSessionId: string, scope: string): str
   const namespace = uuidRoot ? sessionId : URL_NAMESPACE
   const name = uuidRoot
     ? normalizedScope
-    : JSON.stringify(['cc-haha', sessionId, normalizedScope])
+    : JSON.stringify(['cloudspire', sessionId, normalizedScope])
 
   const bytes = createHash('sha1')
     .update(Buffer.from(namespace.replaceAll('-', ''), 'hex'))

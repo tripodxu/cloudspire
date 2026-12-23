@@ -25,7 +25,7 @@ import { resolveCuHelperAppBundle } from './cuHelperBridge.js'
  *
  * WHY THIS EXISTS (the real Screen Recording root cause, proven by tccd logs):
  * macOS resolves the TCC *subject* for Screen Recording to the OUTERMOST `.app`
- * on the running binary's path. When packaged, `cc-haha-computer-use.app` is
+ * on the running binary's path. When packaged, `cloudspire-computer-use.app` is
  * NESTED inside the host Electron app (…/Contents/Resources/app.asar.unpacked/…),
  * so the helper's Screen Recording subject becomes the HOST bundle id — granting
  * the helper itself does nothing; only granting the host works. (Accessibility is
@@ -39,17 +39,17 @@ import { resolveCuHelperAppBundle } from './cuHelperBridge.js'
  * helper is its OWN Screen Recording subject, so the user grants the helper ONCE
  * and BOTH Screen Recording + Accessibility land on the same stable identity.
  * TCC matches the grant by the helper's certificate-based designated requirement
- * (Apple Development cert + `dev.cchaha.cu-helper`), so it survives rebuilds and
+ * (Apple Development cert + `dev.cloudspire.cu-helper`), so it survives rebuilds and
  * path changes (a fresh path immediately reads "allowed", authReason=4).
  *
- * Dev builds (`.build/release/cc-haha-computer-use.app`) are already standalone
+ * Dev builds (`.build/release/cloudspire-computer-use.app`) are already standalone
  * (not nested), so they are used in place — no copy, no dev friction.
  */
 
-const APP_NAME = 'cc-haha-computer-use.app'
-const INNER_REL = path.join('Contents', 'MacOS', 'cc-haha-computer-use')
-const HELPER_IDENTIFIER = 'dev.cchaha.cu-helper'
-const SIDECAR_IDENTIFIER = 'com.claude-code-haha.desktop.sidecar'
+const APP_NAME = 'cloudspire-computer-use.app'
+const INNER_REL = path.join('Contents', 'MacOS', 'cloudspire-computer-use')
+const HELPER_IDENTIFIER = 'dev.cloudspire.cu-helper'
+const SIDECAR_IDENTIFIER = 'com.cloudspire.desktop.sidecar'
 const SIGNED_FINGERPRINT_FILES = [
   INNER_REL,
   path.join('Contents', 'Info.plist'),
@@ -245,7 +245,7 @@ function codesignOutput(args: string[]): { ok: boolean; output: string } {
 }
 
 function leafCertificateFingerprint(target: string): string | undefined {
-  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'cc-haha-cu-signature-'))
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'cloudspire-cu-signature-'))
   try {
     const prefix = path.join(tempRoot, 'cert-')
     const extracted = codesignOutput([
@@ -642,7 +642,7 @@ async function codesignOutputAsync(args: string[]): Promise<{ ok: boolean; outpu
 }
 
 async function leafCertificateFingerprintAsync(target: string): Promise<string | undefined> {
-  const tempRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'cc-haha-cu-signature-'))
+  const tempRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'cloudspire-cu-signature-'))
   try {
     const prefix = path.join(tempRoot, 'cert-')
     const extracted = await codesignOutputAsync([

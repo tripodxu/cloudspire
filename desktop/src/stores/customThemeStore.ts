@@ -35,7 +35,7 @@ import { isDesktopRuntime } from '@/lib/desktopRuntime'
 import { isTouchH5Document } from '@/lib/touchH5'
 import { isDarkTheme, type PermissionMode, type ThemeMode } from '@/types/settings'
 
-export const THEME_STATE_BROADCAST_CHANNEL = 'cc-haha-theme-state'
+export const THEME_STATE_BROADCAST_CHANNEL = 'cloudspire-theme-state'
 
 type ThemeStateBroadcastMessage = {
   type: 'theme_state_snapshot'

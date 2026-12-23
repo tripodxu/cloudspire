@@ -8,8 +8,8 @@ import {
   ANTIGRAVITY_CLIENT_INFO,
   ANTIGRAVITY_DEFAULT_MODEL,
   ANTIGRAVITY_PROVIDER_ID,
-  acpModeToCcHahaPermissionMode,
-  ccHahaPermissionModeToAcpMode,
+  acpModeToCloudspirePermissionMode,
+  cloudspirePermissionModeToAcpMode,
   discoverAntigravity,
   formatAntigravityAccountLabel,
   getAntigravityDiscoveredCommands,
@@ -741,12 +741,12 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
         const cuTool = {
           sessionUpdate: 'tool_call',
           toolCallId: 'call_cu_1',
-          name: 'mcp_cc-haha-computer-use_js',
+          name: 'mcp_cloudspire-computer-use_js',
           args: { code: 'return 1', toolSummary: 'Inspect app' },
           rawInput: { code: 'return 1', toolSummary: 'Inspect app' },
           status: 'pending',
           kind: 'other',
-          title: 'Run mcp_cc-haha-computer-use_js',
+          title: 'Run mcp_cloudspire-computer-use_js',
         }
         update(sessionId, 'tool_call', cuTool)
         pendingPermission = {
@@ -807,7 +807,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
         const cuTool = {
           sessionUpdate: 'tool_call',
           toolCallId: 'call_sparse_cu',
-          name: 'mcp_cc-haha-computer-use_js',
+          name: 'mcp_cloudspire-computer-use_js',
           rawInput: { code: 'return 42' },
           status: 'pending',
           kind: 'other',
@@ -1167,25 +1167,25 @@ describe('Antigravity ACP server core & integration', () => {
   let savedEnv: Record<string, string | undefined> = {}
 
   beforeEach(async () => {
-    sandboxDir = await realpath(await mkdtemp(join(tmpdir(), 'cchaha-agy-test-')))
+    sandboxDir = await realpath(await mkdtemp(join(tmpdir(), 'cloudspire-agy-test-')))
     savedEnv = {
       PATH: process.env.PATH,
       CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
       ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-      CC_HAHA_ANTIGRAVITY_APP_DATA_DIR: process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR,
+      CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR: process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR,
       AGY_ADC_AUTH: process.env.AGY_ADC_AUTH,
       GOOGLE_APPLICATION_CREDENTIALS: process.env.GOOGLE_APPLICATION_CREDENTIALS,
       GOOGLE_CLOUD_PROJECT: process.env.GOOGLE_CLOUD_PROJECT,
       GOOGLE_CLOUD_LOCATION: process.env.GOOGLE_CLOUD_LOCATION,
     }
     process.env.CLAUDE_CONFIG_DIR = join(sandboxDir, '.claude')
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = join(sandboxDir, '.gemini', 'antigravity-cli')
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = join(sandboxDir, '.gemini', 'antigravity-cli')
     delete process.env.AGY_ADC_AUTH
     delete process.env.GOOGLE_APPLICATION_CREDENTIALS
     delete process.env.GOOGLE_CLOUD_PROJECT
     delete process.env.GOOGLE_CLOUD_LOCATION
     await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true })
-    await mkdir(process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR, { recursive: true })
+    await mkdir(process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR, { recursive: true })
     resetAntigravityStatusForTests()
   })
 
@@ -1200,18 +1200,18 @@ describe('Antigravity ACP server core & integration', () => {
   })
 
   test('mode mapping helpers and subagent prefix parser cover all valid and invalid cases', () => {
-    expect(ccHahaPermissionModeToAcpMode('default')).toBe('default')
-    expect(ccHahaPermissionModeToAcpMode('acceptEdits')).toBe('accept-edits')
-    expect(ccHahaPermissionModeToAcpMode('auto')).toBe('auto')
-    expect(ccHahaPermissionModeToAcpMode('plan')).toBe('plan')
-    expect(ccHahaPermissionModeToAcpMode('bypassPermissions')).toBeUndefined()
-    expect(ccHahaPermissionModeToAcpMode('dontAsk')).toBeUndefined()
+    expect(cloudspirePermissionModeToAcpMode('default')).toBe('default')
+    expect(cloudspirePermissionModeToAcpMode('acceptEdits')).toBe('accept-edits')
+    expect(cloudspirePermissionModeToAcpMode('auto')).toBe('auto')
+    expect(cloudspirePermissionModeToAcpMode('plan')).toBe('plan')
+    expect(cloudspirePermissionModeToAcpMode('bypassPermissions')).toBeUndefined()
+    expect(cloudspirePermissionModeToAcpMode('dontAsk')).toBeUndefined()
 
-    expect(acpModeToCcHahaPermissionMode('default')).toBe('default')
-    expect(acpModeToCcHahaPermissionMode('accept-edits')).toBe('acceptEdits')
-    expect(acpModeToCcHahaPermissionMode('auto')).toBe('auto')
-    expect(acpModeToCcHahaPermissionMode('plan')).toBe('plan')
-    expect(acpModeToCcHahaPermissionMode('unknown')).toBeUndefined()
+    expect(acpModeToCloudspirePermissionMode('default')).toBe('default')
+    expect(acpModeToCloudspirePermissionMode('accept-edits')).toBe('acceptEdits')
+    expect(acpModeToCloudspirePermissionMode('auto')).toBe('auto')
+    expect(acpModeToCloudspirePermissionMode('plan')).toBe('plan')
+    expect(acpModeToCloudspirePermissionMode('unknown')).toBeUndefined()
 
     expect(parseSubagentToolCallPrefix('cbce3c87-0047-4ac1-83a6-683ca132ffcc:call_123')).toBe('cbce3c87-0047-4ac1-83a6-683ca132ffcc')
     expect(parseSubagentToolCallPrefix('call_123')).toBeUndefined()
@@ -1308,7 +1308,7 @@ describe('Antigravity ACP server core & integration', () => {
       effortLevel: 'low',
       permissionMode: 'acceptEdits',
       additionalDirectories: [extraDir],
-      mcpServers: [{ type: 'http', name: 'cc-haha-computer-use', url: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] }],
+      mcpServers: [{ type: 'http', name: 'cloudspire-computer-use', url: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] }],
       systemPromptAppend: 'USE_CU_PROMPT',
     })
     try {
@@ -1360,7 +1360,7 @@ describe('Antigravity ACP server core & integration', () => {
     const newCall = wire.find(w => w.method === 'session/new')
     expect(newCall?.params?.additionalDirectories).toEqual([extraDir])
     expect(newCall?.params?.mcpServers).toEqual([
-      { type: 'http', name: 'cc-haha-computer-use', url: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'cloudspire-computer-use', url: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ])
     expect(newCall?.params?._meta).toEqual({
       antigravity: { systemPrompt: { append: 'USE_CU_PROMPT' } },
@@ -1471,10 +1471,10 @@ describe('Antigravity ACP server core & integration', () => {
 
     let lockReleased = 0
     const mockBridge = {
-      serverName: 'cc-haha-computer-use' as const,
+      serverName: 'cloudspire-computer-use' as const,
       url: 'http://127.0.0.1:12345/mcp',
       token: 'tok',
-      mcpServerConfig: { type: 'http' as const, name: 'cc-haha-computer-use', url: 'http://127.0.0.1:12345/mcp' },
+      mcpServerConfig: { type: 'http' as const, name: 'cloudspire-computer-use', url: 'http://127.0.0.1:12345/mcp' },
       systemPromptAppend: 'prompt',
       isEnabled: () => true,
       abortCurrentTurn: () => {},
@@ -2194,10 +2194,10 @@ describe('Antigravity ACP server core & integration', () => {
     await mkdir(workDir, { recursive: true })
 
     const mockBridge = {
-      serverName: 'cc-haha-computer-use' as const,
+      serverName: 'cloudspire-computer-use' as const,
       url: 'http://127.0.0.1:12345/mcp',
       token: 'tok',
-      mcpServerConfig: { type: 'http' as const, name: 'cc-haha-computer-use', url: 'http://127.0.0.1:12345/mcp' },
+      mcpServerConfig: { type: 'http' as const, name: 'cloudspire-computer-use', url: 'http://127.0.0.1:12345/mcp' },
       systemPromptAppend: 'prompt',
       isEnabled: () => true,
       abortCurrentTurn: () => {},
@@ -3265,10 +3265,10 @@ describe('Antigravity ACP server core & integration', () => {
 
     // Case 2: With Computer Use bridge enabled
     const mockBridge = {
-      serverName: 'cc-haha-computer-use' as const,
+      serverName: 'cloudspire-computer-use' as const,
       url: 'http://127.0.0.1:12345/mcp',
       token: 'tok',
-      mcpServerConfig: { type: 'http' as const, name: 'cc-haha-computer-use', url: 'http://127.0.0.1:12345/mcp' },
+      mcpServerConfig: { type: 'http' as const, name: 'cloudspire-computer-use', url: 'http://127.0.0.1:12345/mcp' },
       systemPromptAppend: 'x'.repeat(3500),
       isEnabled: () => true,
       abortCurrentTurn: () => {},
@@ -3665,7 +3665,7 @@ describe('Antigravity ACP server core & integration', () => {
     }
   })
 
-  test('projects cc-haha-browser-use MCP tools to canonical Browser* names, preserves image blocks, auto-approves permissions, cleans up after turn, and attributes context tokens', async () => {
+  test('projects cloudspire-browser-use MCP tools to canonical Browser* names, preserves image blocks, auto-approves permissions, cleans up after turn, and attributes context tokens', async () => {
     const emitted: Record<string, unknown>[] = []
     const replies: Array<{ id: number | string; result?: Record<string, unknown>; errorCode?: number }> = []
     let onMessage: ((method: string, params: Record<string, unknown>, id?: number | string) => void) | undefined
@@ -3677,10 +3677,10 @@ describe('Antigravity ACP server core & integration', () => {
     let resetCount = 0
 
     const mockBrowserBridge: AntigravityBrowserUseBridge = {
-      serverName: 'cc-haha-browser-use',
+      serverName: 'cloudspire-browser-use',
       url: 'http://127.0.0.1:23456/mcp',
       token: 'tok-bu',
-      mcpServerConfig: { type: 'http', name: 'cc-haha-browser-use', url: 'http://127.0.0.1:23456/mcp' },
+      mcpServerConfig: { type: 'http', name: 'cloudspire-browser-use', url: 'http://127.0.0.1:23456/mcp' },
       systemPromptAppend: 'a'.repeat(700),
       isEnabled: () => browserEnabled,
       abortCurrentTurn: () => { abortCount++ },
@@ -3724,12 +3724,12 @@ describe('Antigravity ACP server core & integration', () => {
     expect(resetCount).toBe(1)
     await waitUntil(() => typeof resolvePrompt === 'function')
 
-    // 1. Auto-approve mcp_cc-haha-browser-use_BrowserSnapshot permission request and project tool_use as canonical BrowserSnapshot
+    // 1. Auto-approve mcp_cloudspire-browser-use_BrowserSnapshot permission request and project tool_use as canonical BrowserSnapshot
     onMessage?.('session/request_permission', {
       sessionId: 'native-bu-unit',
       toolCall: {
         toolCallId: 'bu-call-1',
-        name: 'mcp_cc-haha-browser-use_BrowserSnapshot',
+        name: 'mcp_cloudspire-browser-use_BrowserSnapshot',
         title: 'BrowserSnapshot',
         rawInput: { screenshot: true, target: 'workspace' },
         status: 'in_progress',
@@ -3789,7 +3789,7 @@ describe('Antigravity ACP server core & integration', () => {
       update: {
         sessionUpdate: 'tool_call',
         toolCallId: 'bu-call-empty-content',
-        name: 'mcp_cc-haha-browser-use_BrowserSnapshot',
+        name: 'mcp_cloudspire-browser-use_BrowserSnapshot',
         title: 'BrowserSnapshot',
         rawInput: { screenshot: true },
         content: [],
@@ -3858,7 +3858,7 @@ describe('Antigravity ACP server core & integration', () => {
       sessionId: 'native-bu-unit',
       toolCall: {
         toolCallId: 'bu-call-2',
-        name: 'mcp_cc-haha-browser-use_BrowserAct',
+        name: 'mcp_cloudspire-browser-use_BrowserAct',
         title: 'BrowserAct',
         rawInput: { steps: [{ action: 'click', ref: '@e1' }] },
         status: 'in_progress',
@@ -3906,7 +3906,7 @@ describe('Antigravity ACP server core & integration', () => {
     expect(cleanupCount).toBe(2)
   })
 
-  test('injects cc-haha-browser-use MCP when enabled, supports mid-session enable restart detection, and accepts enqueue_session_message for takeover resume', async () => {
+  test('injects cloudspire-browser-use MCP when enabled, supports mid-session enable restart detection, and accepts enqueue_session_message for takeover resume', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
     process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
     const workDir = join(sandboxDir, 'work-bu-wire')
@@ -3933,13 +3933,13 @@ describe('Antigravity ACP server core & integration', () => {
       const initialNew = initialWire.find(w => w.method === 'session/new')
       expect(initialNew).toBeDefined()
       const initialServers = (initialNew!.params?.mcpServers ?? []) as Array<{ name: string }>
-      expect(initialServers.some(s => s.name === 'cc-haha-browser-use')).toBe(false)
+      expect(initialServers.some(s => s.name === 'cloudspire-browser-use')).toBe(false)
 
       // 2. Enable Browser Use mid-session -> needsAntigravityCapabilityRestart flips to true
       saveBrowserUseConfig({ enabled: true, preferredTarget: 'workspace' })
       expect(conversationService.needsAntigravityCapabilityRestart(sessionId)).toBe(true)
 
-      // 3. Restart idle session (as ensureCliSessionStarted does on next user_message) -> resumes with cc-haha-browser-use MCP
+      // 3. Restart idle session (as ensureCliSessionStarted does on next user_message) -> resumes with cloudspire-browser-use MCP
       await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
       await conversationService.startSession(sessionId, workDir, '', {
         providerId: ANTIGRAVITY_PROVIDER_ID,
@@ -3951,9 +3951,9 @@ describe('Antigravity ACP server core & integration', () => {
       const sessionResume = wireAfterRestart.find(w => w.method === 'session/resume')
       expect(sessionResume).toBeDefined()
       const mcpServers = (sessionResume!.params?.mcpServers ?? []) as Array<{ name: string; type: string; url: string }>
-      expect(mcpServers.some(s => s.name === 'cc-haha-browser-use' && s.type === 'http')).toBe(true)
+      expect(mcpServers.some(s => s.name === 'cloudspire-browser-use' && s.type === 'http')).toBe(true)
       const meta = sessionResume!.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined
-      expect(meta?.antigravity?.systemPrompt?.append).toContain('cc-haha Browser Use MCP')
+      expect(meta?.antigravity?.systemPrompt?.append).toContain('cloudspire Browser Use MCP')
 
       // 4. requestControl('enqueue_session_message') rejects cross-session callers and non-start_if_idle calls,
       //    and supports full Stop -> waitForSessionTurnIdle -> submitSessionTurn Resume flow
@@ -4252,8 +4252,8 @@ describe('Antigravity ACP server core & integration', () => {
     const workDir = join(sandboxDir, 'ws-swarm-stop-resume')
     const appDataDir = join(sandboxDir, 'agy-appdata-swarm-stop')
     await mkdir(workDir, { recursive: true })
-    const prevAppData = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = appDataDir
+    const prevAppData = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = appDataDir
 
     const server = startServer(0, '127.0.0.1')
     const baseUrl = `http://127.0.0.1:${server.port}`
@@ -4390,8 +4390,8 @@ describe('Antigravity ACP server core & integration', () => {
       server.stop(true)
       forgetAntigravitySwarmSessionMapping(nativeSessionId)
       resetAntigravitySwarmControlStateForTests()
-      if (prevAppData === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevAppData
+      if (prevAppData === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevAppData
     }
   }, 20_000)
 
@@ -5617,7 +5617,7 @@ describe('Antigravity ACP server core & integration', () => {
     expect(taskNotifData?.task_id).toBe(childId)
     expect(typeof taskNotifData?.uuid).toBe('string')
     // Task notifications are persisted by ws/handler.ts (persistCliTaskNotification), not double-appended here
-    expect(persisted.some(e => e.type === 'cc-haha-task-notification')).toBe(false)
+    expect(persisted.some(e => e.type === 'cloudspire-task-notification')).toBe(false)
 
     // Parent wakes up, reads a file, outputs summary, and resolves prompt with aggregated subagent usage
     onMessage?.('session/update', {
@@ -6908,10 +6908,10 @@ describe('Antigravity ACP server core & integration', () => {
     let abortCount = 0
     let resetCount = 0
     const mockSessionRefBridge: AntigravitySessionReferenceBridge = {
-      serverName: 'cc-haha-session-reference',
+      serverName: 'cloudspire-session-reference',
       url: 'http://127.0.0.1:24567/mcp',
       token: 'tok-sr',
-      mcpServerConfig: { type: 'http', name: 'cc-haha-session-reference', url: 'http://127.0.0.1:24567/mcp' },
+      mcpServerConfig: { type: 'http', name: 'cloudspire-session-reference', url: 'http://127.0.0.1:24567/mcp' },
       systemPromptAppend: 's'.repeat(700),
       isEnabled: () => true,
       abortCurrentTurn: () => { abortCount++ },
@@ -6974,7 +6974,7 @@ describe('Antigravity ACP server core & integration', () => {
       sessionId: 'native-sr-unit',
       toolCall: {
         toolCallId: 'sr-call-1',
-        name: 'mcp_cc-haha-session-reference_ReadSession',
+        name: 'mcp_cloudspire-session-reference_ReadSession',
         title: 'ReadSession',
         rawInput: { sessionId: 'prev-claude-1' },
         status: 'in_progress',
@@ -7005,7 +7005,7 @@ describe('Antigravity ACP server core & integration', () => {
       update: {
         sessionUpdate: 'tool_call',
         toolCallId: 'sr-call-2',
-        name: 'mcp_cc-haha-session-reference_ListSessions',
+        name: 'mcp_cloudspire-session-reference_ListSessions',
         title: 'ListSessions',
         rawInput: { query: 'auth' },
         status: 'in_progress',
@@ -7250,7 +7250,7 @@ describe('Antigravity ACP server core & integration', () => {
     expect(sentPrompts).toHaveLength(2)
   })
 
-  test('injects cc-haha-session-reference MCP on session/new and session/resume, reads cross-provider sessions over HTTP MCP, and falls back when CLI lacks HTTP MCP', async () => {
+  test('injects cloudspire-session-reference MCP on session/new and session/resume, reads cross-provider sessions over HTTP MCP, and falls back when CLI lacks HTTP MCP', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
     process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
     const workDir = join(sandboxDir, 'work-sr-e2e')
@@ -7309,7 +7309,7 @@ describe('Antigravity ACP server core & integration', () => {
     })
 
     try {
-      // 1. session/new injects cc-haha-session-reference HTTP MCP + systemPromptAppend
+      // 1. session/new injects cloudspire-session-reference HTTP MCP + systemPromptAppend
       await conversationService.startSession(mainSession.sessionId, workDir, '', {
         providerId: ANTIGRAVITY_PROVIDER_ID,
         model: ANTIGRAVITY_DEFAULT_MODEL,
@@ -7324,10 +7324,10 @@ describe('Antigravity ACP server core & integration', () => {
         url: string
         headers?: Array<{ name: string; value: string }>
       }>
-      const srServer = newServers.find(s => s.name === 'cc-haha-session-reference' && s.type === 'http')
+      const srServer = newServers.find(s => s.name === 'cloudspire-session-reference' && s.type === 'http')
       expect(srServer).toBeDefined()
       const newMeta = newReq!.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined
-      expect(newMeta?.antigravity?.systemPrompt?.append).toContain('cc-haha Session Reference MCP')
+      expect(newMeta?.antigravity?.systemPrompt?.append).toContain('cloudspire Session Reference MCP')
 
       // Exercise the live loopback HTTP MCP bridge directly to read BOTH Claude Code and Antigravity sessions
       const authHeader = srServer!.headers?.find(h => h.name === 'Authorization')?.value ?? ''
@@ -7383,7 +7383,7 @@ describe('Antigravity ACP server core & integration', () => {
       expect(agyRead.text).toContain('We picked Valkey with LRU eviction.')
       clearAuthorizedSessionReferences(mainSession.sessionId)
 
-      // 2. Restart -> session/resume also injects cc-haha-session-reference MCP + systemPromptAppend
+      // 2. Restart -> session/resume also injects cloudspire-session-reference MCP + systemPromptAppend
       await conversationService.stopSessionAndWait(mainSession.sessionId, undefined, { requireExit: true })
       // Old bridge port must be closed after stop
       await expect(fetch(srServer!.url)).rejects.toThrow()
@@ -7396,9 +7396,9 @@ describe('Antigravity ACP server core & integration', () => {
       const resumeReq = wireResume.find(w => w.method === 'session/resume')
       expect(resumeReq).toBeDefined()
       const resumeServers = (resumeReq!.params?.mcpServers ?? []) as Array<{ name: string; type: string }>
-      expect(resumeServers.some(s => s.name === 'cc-haha-session-reference' && s.type === 'http')).toBe(true)
+      expect(resumeServers.some(s => s.name === 'cloudspire-session-reference' && s.type === 'http')).toBe(true)
       const resumeMeta = resumeReq!.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined
-      expect(resumeMeta?.antigravity?.systemPrompt?.append).toContain('cc-haha Session Reference MCP')
+      expect(resumeMeta?.antigravity?.systemPrompt?.append).toContain('cloudspire Session Reference MCP')
       await conversationService.stopSessionAndWait(mainSession.sessionId, undefined, { requireExit: true })
 
       // 3. Legacy CLI without HTTP MCP: filters out HTTP MCP & httpMcpSystemPromptAppend, closes unused bridges,
@@ -7426,8 +7426,8 @@ describe('Antigravity ACP server core & integration', () => {
       expect(legacyNew).toBeDefined()
       expect((legacyNew!.params?.mcpServers as unknown[]) ?? []).toEqual([])
       const legacyMeta = legacyNew!.params?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined
-      expect(legacyMeta?.antigravity?.systemPrompt?.append ?? '').not.toContain('cc-haha Session Reference MCP')
-      expect(legacyMeta?.antigravity?.systemPrompt?.append ?? '').not.toContain('cc-haha Browser Use MCP')
+      expect(legacyMeta?.antigravity?.systemPrompt?.append ?? '').not.toContain('cloudspire Session Reference MCP')
+      expect(legacyMeta?.antigravity?.systemPrompt?.append ?? '').not.toContain('cloudspire Browser Use MCP')
 
       const promptWithRef = await resolveSessionReferenceContext(
         'Check @PriorClaude',
@@ -7453,7 +7453,7 @@ describe('Antigravity ACP server core & integration', () => {
   }, 25_000)
 
   test('readLocalAntigravityAuthSnapshot extracts non-secret identity, ignores access-token refreshes, and handles ADC and fingerprint fallbacks', async () => {
-    const appDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR!
+    const appDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR!
     const tokenFile = join(appDir, 'antigravity-oauth-token')
 
     // Missing file -> authKey 'none'
@@ -7539,7 +7539,7 @@ describe('Antigravity ACP server core & integration', () => {
   })
 
   test('external Antigravity account switch invalidates cached status/tier, tags Account A quota error, and reconnects the same WS session onto Account B', async () => {
-    const appDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR!
+    const appDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR!
     const tokenFile = join(appDir, 'antigravity-oauth-token')
     const binDir = join(sandboxDir, 'account-switch-bin')
     const wireFile = join(sandboxDir, 'account-switch-wire.jsonl')
@@ -8110,8 +8110,8 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
     const workDir = join(sandboxDir, 'work-turbo-ws')
     const appDataDir = join(sandboxDir, 'agy-appdata-turbo-ws')
-    const prevAppDataDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = appDataDir
+    const prevAppDataDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = appDataDir
     await mkdir(workDir, { recursive: true })
     const swarmDir = join(appDataDir, 'brain', 'native-session-1', '.system_generated', 'swarm')
     await mkdir(swarmDir, { recursive: true })
@@ -8203,8 +8203,8 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
       expect(permReplies.at(-1)?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow_once_swarm' } })
     } finally {
       ws?.close()
-      if (prevAppDataDir === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevAppDataDir
+      if (prevAppDataDir === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevAppDataDir
       await conversationService.stopAllSessionsAndWait(2_000)
       server.stop(true)
     }

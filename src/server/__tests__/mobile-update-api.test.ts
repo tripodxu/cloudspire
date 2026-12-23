@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 function makeTempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-haha-mobile-update-test-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudspire-mobile-update-test-'))
   tempDirs.push(dir)
   return dir
 }
@@ -49,7 +49,7 @@ function makeManifest(sha256: string, overrides: Partial<AndroidReleaseManifest>
     buildId: '12345678-1234-1234-1234-123456789abc',
     deliveredAt: '2026-11-25T10:00:00Z',
     destination: 'github-release',
-    asset: 'cc-haha-mobile-0.1.7-12345678-1234-1234-1234-123456789abc.apk',
+    asset: 'cloudspire-mobile-0.1.7-12345678-1234-1234-1234-123456789abc.apk',
     sha256,
     ...overrides,
   }
@@ -76,11 +76,11 @@ async function callApi(service: MobileUpdateService, rawPath: string, init: Requ
 
 describe('mobile-update API & service', () => {
   test('trusted GitHub redirect allowlist accepts release asset hosts and rejects others', () => {
-    expect(isTrustedGitHubReleaseUrl(new URL('https://github.com/NanmiCoder/cc-haha/releases/latest'))).toBe(true)
+    expect(isTrustedGitHubReleaseUrl(new URL('https://github.com/tripodxu/cloudspire/releases/latest'))).toBe(true)
     expect(isTrustedGitHubReleaseUrl(new URL('https://objects.githubusercontent.com/github-production-release-asset/1'))).toBe(true)
     expect(isTrustedGitHubReleaseUrl(new URL('https://release-assets.githubusercontent.com/1'))).toBe(true)
     expect(isTrustedGitHubReleaseUrl(new URL('http://objects.githubusercontent.com/1'))).toBe(false)
-    expect(isTrustedGitHubReleaseUrl(new URL('https://raw.githubusercontent.com/NanmiCoder/cc-haha/main/a.apk'))).toBe(false)
+    expect(isTrustedGitHubReleaseUrl(new URL('https://raw.githubusercontent.com/tripodxu/cloudspire/main/a.apk'))).toBe(false)
     expect(isTrustedGitHubReleaseUrl(new URL('https://avatars.githubusercontent.com/u/1'))).toBe(false)
     expect(isTrustedGitHubReleaseUrl(new URL('https://evil.example.com/a.apk'))).toBe(false)
     expect(isTrustedGitHubReleaseUrl(new URL('https://user:pass@github.com/a'))).toBe(false)
@@ -131,7 +131,7 @@ describe('mobile-update API & service', () => {
     expect(body1.available).toBe(true)
     expect(body1.manifest.version).toBe('0.1.7')
     expect(body1.cachedSizeBytes).toBeNull()
-    expect(body1.releaseUrl).toBe('https://github.com/NanmiCoder/cc-haha/releases/tag/v0.8.1')
+    expect(body1.releaseUrl).toBe('https://github.com/tripodxu/cloudspire/releases/tag/v0.8.1')
     expect(manifestHits).toBe(1)
 
     // Second /latest uses 60s cache.
@@ -312,18 +312,18 @@ describe('mobile-update API & service', () => {
   })
 
   test('resolves proxy precedence: updateProxy.manual > network.proxy.manual > system bridge', () => {
-    const prevBridge = process.env.CC_HAHA_SYSTEM_PROXY_URL
-    const prevError = process.env.CC_HAHA_SYSTEM_PROXY_ERROR
+    const prevBridge = process.env.CLOUDSPIRE_SYSTEM_PROXY_URL
+    const prevError = process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR
     try {
-      process.env.CC_HAHA_SYSTEM_PROXY_URL = 'http://127.0.0.1:19999'
-      delete process.env.CC_HAHA_SYSTEM_PROXY_ERROR
+      process.env.CLOUDSPIRE_SYSTEM_PROXY_URL = 'http://127.0.0.1:19999'
+      delete process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR
 
       const fromUpdateProxy = resolveDesktopUpdateProxyFetchOptions(
         {
           updateProxy: { mode: 'manual', url: 'http://127.0.0.1:7890' },
           network: { proxy: { mode: 'manual', url: 'http://127.0.0.1:8888' } },
         },
-        'https://github.com/NanmiCoder/cc-haha/releases/latest',
+        'https://github.com/tripodxu/cloudspire/releases/latest',
       )
       expect(fromUpdateProxy.proxy).toBe('http://127.0.0.1:7890')
 
@@ -332,7 +332,7 @@ describe('mobile-update API & service', () => {
           updateProxy: { mode: 'system', url: '' },
           network: { proxy: { mode: 'manual', url: 'http://127.0.0.1:8888' } },
         },
-        'https://github.com/NanmiCoder/cc-haha/releases/latest',
+        'https://github.com/tripodxu/cloudspire/releases/latest',
       )
       expect(fromNetworkProxy.proxy).toBe('http://127.0.0.1:8888')
 
@@ -341,21 +341,21 @@ describe('mobile-update API & service', () => {
         {
           network: { proxy: { mode: 'direct', url: '' } },
         },
-        'https://github.com/NanmiCoder/cc-haha/releases/latest',
+        'https://github.com/tripodxu/cloudspire/releases/latest',
       )
       expect(fromSystemBridge.proxy).toBe('http://127.0.0.1:19999')
 
       // System bridge error surfaces clean PROXY_UNAVAILABLE without leaking internals.
-      delete process.env.CC_HAHA_SYSTEM_PROXY_URL
-      process.env.CC_HAHA_SYSTEM_PROXY_ERROR = 'secret-proxy-token-leak'
+      delete process.env.CLOUDSPIRE_SYSTEM_PROXY_URL
+      process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR = 'secret-proxy-token-leak'
       expect(() =>
-        resolveDesktopUpdateProxyFetchOptions({}, 'https://github.com/NanmiCoder/cc-haha/releases/latest'),
+        resolveDesktopUpdateProxyFetchOptions({}, 'https://github.com/tripodxu/cloudspire/releases/latest'),
       ).toThrow('Desktop proxy is unavailable')
     } finally {
-      if (prevBridge === undefined) delete process.env.CC_HAHA_SYSTEM_PROXY_URL
-      else process.env.CC_HAHA_SYSTEM_PROXY_URL = prevBridge
-      if (prevError === undefined) delete process.env.CC_HAHA_SYSTEM_PROXY_ERROR
-      else process.env.CC_HAHA_SYSTEM_PROXY_ERROR = prevError
+      if (prevBridge === undefined) delete process.env.CLOUDSPIRE_SYSTEM_PROXY_URL
+      else process.env.CLOUDSPIRE_SYSTEM_PROXY_URL = prevBridge
+      if (prevError === undefined) delete process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR
+      else process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR = prevError
     }
   })
 

@@ -11,7 +11,7 @@ import {
 let workDir: string
 
 beforeEach(() => {
-  workDir = mkdtempSync(path.join(tmpdir(), 'cc-haha-preview-'))
+  workDir = mkdtempSync(path.join(tmpdir(), 'cloudspire-preview-'))
 })
 
 afterEach(() => {

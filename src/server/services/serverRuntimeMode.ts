@@ -6,9 +6,9 @@ import {
 } from './filesystemAccessRoots.js'
 
 export const SERVER_PROTOCOL_VERSION = 1
-export const SERVER_MODE_ENV = 'CC_HAHA_SERVER_MODE'
-export const WORKSPACE_ROOTS_ENV = 'CC_HAHA_WORKSPACE_ROOTS'
-export const SERVER_NO_ADAPTERS_ENV = 'CC_HAHA_SERVER_NO_ADAPTERS'
+export const SERVER_MODE_ENV = 'CLOUDSPIRE_SERVER_MODE'
+export const WORKSPACE_ROOTS_ENV = 'CLOUDSPIRE_WORKSPACE_ROOTS'
+export const SERVER_NO_ADAPTERS_ENV = 'CLOUDSPIRE_SERVER_NO_ADAPTERS'
 
 export type ServerMode = 'local' | 'remote'
 
@@ -135,7 +135,7 @@ export function getServerCapabilities(options?: {
   const mode = options?.serverMode ?? activeServerMode
   const env = options?.env ?? process.env
   const isLocal = mode === 'local'
-  const hasBrowserBridge = Boolean(env.CC_HAHA_BROWSER_BRIDGE_URL?.trim())
+  const hasBrowserBridge = Boolean(env.CLOUDSPIRE_BROWSER_BRIDGE_URL?.trim())
   return {
     remoteAdmin: true,
     filesystemBrowse: true,

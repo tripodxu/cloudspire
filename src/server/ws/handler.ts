@@ -3335,7 +3335,7 @@ async function handleSetRuntimeConfig(
       if (needsRestart) {
         if (isThemeDiy) {
           // Theme DIY state lives in ThemeService on the server, so switching between
-          // Antigravity and CC-Haha models (or changing provider/effort) can cleanly
+          // Antigravity and cloudspire models (or changing provider/effort) can cleanly
           // recycle the underlying subprocess while keeping the live theme draft intact.
           await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
           conversationService.clearOutputCallbacks(sessionId)
@@ -5043,7 +5043,7 @@ function cleanupSessionRuntimeState(
 }
 
 function getPrewarmIdleTimeoutMs(): number {
-  const raw = process.env.CC_HAHA_PREWARM_IDLE_TIMEOUT_MS
+  const raw = process.env.CLOUDSPIRE_PREWARM_IDLE_TIMEOUT_MS
   if (!raw) return DEFAULT_PREWARM_IDLE_TIMEOUT_MS
   const parsed = Number.parseInt(raw, 10)
   return Number.isFinite(parsed) && parsed >= 0
@@ -7250,7 +7250,7 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
 
   let model: string | undefined
   if (resolvedActiveId) {
-    // Provider is active — only consult provider-managed cc-haha settings when
+    // Provider is active — only consult provider-managed cloudspire settings when
     // owned by and in sync with the active provider.
     const baseModel = managedModel?.model ?? ''
     if (baseModel) {

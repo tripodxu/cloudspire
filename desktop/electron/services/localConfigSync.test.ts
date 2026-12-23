@@ -14,10 +14,10 @@ describe('localConfigSync', () => {
   let configDir: string
 
   beforeEach(() => {
-    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-haha-local-sync-'))
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudspire-local-sync-'))
     homeDir = path.join(tempRoot, 'home')
     configDir = path.join(homeDir, '.claude')
-    fs.mkdirSync(path.join(configDir, 'cc-haha'), { recursive: true })
+    fs.mkdirSync(path.join(configDir, 'cloudspire'), { recursive: true })
     fs.mkdirSync(path.join(configDir, 'skills'), { recursive: true })
     fs.mkdirSync(path.join(homeDir, '.agents', 'skills'), { recursive: true })
   })
@@ -29,7 +29,7 @@ describe('localConfigSync', () => {
   it('classifies local providers, OAuth presence, skills (3 lanes), MCPs, and portable settings safely', () => {
     // Providers: 1 cloud (with local proxy), 1 local ollama
     fs.writeFileSync(
-      path.join(configDir, 'cc-haha', 'providers.json'),
+      path.join(configDir, 'cloudspire', 'providers.json'),
       JSON.stringify({
         schemaVersion: 2,
         activeId: 'p-cloud',
@@ -58,7 +58,7 @@ describe('localConfigSync', () => {
     )
 
     // Local OAuth presence (boolean only, never read/exported)
-    fs.writeFileSync(path.join(configDir, 'cc-haha', 'oauth.json'), JSON.stringify({ refreshToken: 'secret' }))
+    fs.writeFileSync(path.join(configDir, 'cloudspire', 'oauth.json'), JSON.stringify({ refreshToken: 'secret' }))
 
     // Skill 1: Market skill
     const marketDir = path.join(configDir, 'skills', 'market-demo')
@@ -164,7 +164,7 @@ describe('localConfigSync', () => {
 
   it('flags private LAN providers/proxies, invalid remote skill names, market owner, headersHelper, and stdio args/env local paths', () => {
     fs.writeFileSync(
-      path.join(configDir, 'cc-haha', 'providers.json'),
+      path.join(configDir, 'cloudspire', 'providers.json'),
       JSON.stringify({
         schemaVersion: 2,
         providers: [

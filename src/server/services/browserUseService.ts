@@ -84,8 +84,8 @@ type BridgePushListener = (event: string, params: Record<string, unknown>) => vo
 export function resolveElectronBridgeConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ElectronBridgeConfig | null {
-  const rawUrl = env.CC_HAHA_BROWSER_BRIDGE_URL?.trim()
-  const token = env.CC_HAHA_BROWSER_BRIDGE_TOKEN?.trim()
+  const rawUrl = env.CLOUDSPIRE_BROWSER_BRIDGE_URL?.trim()
+  const token = env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN?.trim()
   if (!rawUrl || !token) return null
 
   let parsed: URL
@@ -887,9 +887,9 @@ export class BrowserUseService {
     if (this.bridgeClient?.config.port) ports.add(this.bridgeClient.config.port)
 
     const envUrlKeys = [
-      'CC_HAHA_BROWSER_BRIDGE_URL',
-      'CC_HAHA_DESKTOP_SERVER_URL',
-      'CC_HAHA_SYSTEM_PROXY_URL',
+      'CLOUDSPIRE_BROWSER_BRIDGE_URL',
+      'CLOUDSPIRE_DESKTOP_SERVER_URL',
+      'CLOUDSPIRE_SYSTEM_PROXY_URL',
       'HTTP_PROXY',
       'HTTPS_PROXY',
     ]
@@ -1311,10 +1311,10 @@ export class BrowserUseService {
     const targetUrl =
       cdpUrl?.trim() ||
       config.chromeCdpUrl?.trim() ||
-      this.env.CC_HAHA_CHROME_CDP_URL?.trim() ||
+      this.env.CLOUDSPIRE_CHROME_CDP_URL?.trim() ||
       ''
     if (!targetUrl) {
-      throw ApiError.badRequest('chromeCdpUrl or CC_HAHA_CHROME_CDP_URL is required')
+      throw ApiError.badRequest('chromeCdpUrl or CLOUDSPIRE_CHROME_CDP_URL is required')
     }
     const chrome = await this.chromeManager.connectRemoteCdp(targetUrl)
     this.syncChromeEngine()
@@ -1349,7 +1349,7 @@ export class BrowserUseService {
     )
     if (pref === 'auto' && workspaceReady && !isRemoteContext) return
 
-    const cdpUrl = config.chromeCdpUrl?.trim() || this.env.CC_HAHA_CHROME_CDP_URL?.trim() || ''
+    const cdpUrl = config.chromeCdpUrl?.trim() || this.env.CLOUDSPIRE_CHROME_CDP_URL?.trim() || ''
     const allowManagedAutoLaunch =
       config.autoLaunchManagedChrome === true ||
       (isRemoteContext && config.autoLaunchManagedChrome !== false)
@@ -1587,7 +1587,7 @@ export class BrowserUseService {
 
     let tab = desiredTabId ? engine.getTab(desiredTabId) : null
     if (!tab && this.chromeManager.getState().mode === 'managed') {
-      // In Managed Isolated Chrome (owned exclusively by cc-haha), reuse the
+      // In Managed Isolated Chrome (owned exclusively by cloudspire), reuse the
       // initial blank `about:blank` tab if nobody owns it yet so Live View never
       // gets stranded watching an orphaned blank Tab #1 while the agent works on Tab #2.
       try {

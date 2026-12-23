@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-test.each(['cc-haha', 'claude-haha'])('source CLI launcher (%s) runs through Bun without requiring Bash', async (scriptName) => {
-  const configDir = await mkdtemp(path.join(tmpdir(), 'cc-haha-cli-launcher-'))
+test.each(['cloudspire', 'cloudspire'])('source CLI launcher (%s) runs through Bun without requiring Bash', async (scriptName) => {
+  const configDir = await mkdtemp(path.join(tmpdir(), 'cloudspire-cli-launcher-'))
   const repoRoot = path.resolve(import.meta.dir, '..')
 
   try {
@@ -14,7 +14,7 @@ test.each(['cc-haha', 'claude-haha'])('source CLI launcher (%s) runs through Bun
         cwd: repoRoot,
         env: {
           ...process.env,
-          CC_HAHA_SKIP_DOTENV: '1',
+          CLOUDSPIRE_SKIP_DOTENV: '1',
           CLAUDE_CONFIG_DIR: configDir,
         },
         stdout: 'pipe',

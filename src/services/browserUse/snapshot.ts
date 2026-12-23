@@ -265,7 +265,7 @@ export function computeSnapshotDiff(
 export function buildNonMutatingDomScanExpression(maxCandidates = 250): string {
   return `(() => {
   const MAX = ${Math.max(10, Math.min(maxCandidates, 500))};
-  const OVERLAY_SELECTOR = '[data-workspace-browser-zoom="true"], [data-cc-haha-browser-cursor="true"], [data-preview-agent], [data-cc-preview-agent], #__preview_agent_root, #__cc_haha_preview_agent__';
+  const OVERLAY_SELECTOR = '[data-workspace-browser-zoom="true"], [data-cloudspire-browser-cursor="true"], [data-preview-agent], [data-cc-preview-agent], #__preview_agent_root, #__cloudspire_preview_agent__';
 
   const excludedEls = [];
   const candidates = [];
@@ -532,7 +532,7 @@ async function runNonMutatingDomScan(
     hintByBackendNodeId: new Map<number, string>(),
   }
 
-  const objectGroup = `cc_haha_dom_scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  const objectGroup = `cloudspire_dom_scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   try {
     const evaluated = await transport.send<{
       result?: { objectId?: string; value?: unknown }

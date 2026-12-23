@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { CircleCheck, Copy, LogIn, LogOut } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { hahaOpenAIOAuthApi } from '../../api/hahaOpenAIOAuth'
-import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
+import { cloudspireOpenAIOAuthApi } from '../../api/cloudspireOpenAIOAuth'
+import { useCloudspireOpenAIOAuthStore } from '../../stores/cloudspireOpenAIOAuthStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useTranslation } from '../../i18n'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -32,7 +32,7 @@ export function ChatGPTOfficialLogin() {
     logout,
     startPolling,
     stopPolling,
-  } = useHahaOpenAIOAuthStore()
+  } = useCloudspireOpenAIOAuthStore()
 
   useEffect(() => {
     void fetchStatus()
@@ -61,13 +61,13 @@ export function ChatGPTOfficialLogin() {
           await getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
           activeRelayIdRef.current = null
         }
-        useHahaOpenAIOAuthStore.setState({ isLoading: true, error: null })
+        useCloudspireOpenAIOAuthStore.setState({ isLoading: true, error: null })
         try {
           const started = await startRemoteLoopbackOAuthFlow({
             callbackPath: '/auth/callback',
             preferredPort: 1455,
-            startRemote: (opts) => hahaOpenAIOAuthApi.start(opts),
-            completeRemote: (payload) => hahaOpenAIOAuthApi.complete(payload),
+            startRemote: (opts) => cloudspireOpenAIOAuthApi.start(opts),
+            completeRemote: (payload) => cloudspireOpenAIOAuthApi.complete(payload),
             onAuthorized: async () => {
               activeRelayIdRef.current = null
               setAwaitingRemoteCallback(false)
@@ -78,7 +78,7 @@ export function ChatGPTOfficialLogin() {
             onError: (msg) => {
               activeRelayIdRef.current = null
               setRemoteRelayActive(false)
-              useHahaOpenAIOAuthStore.setState({ error: msg })
+              useCloudspireOpenAIOAuthStore.setState({ error: msg })
             },
             onRequireManualPaste: () => {
               setAwaitingRemoteCallback(true)
@@ -89,9 +89,9 @@ export function ChatGPTOfficialLogin() {
           setManualAuthorizeUrl(started.authorizeUrl)
           setRemoteRelayActive(started.usedLocalRelay)
           setAwaitingRemoteCallback(true)
-          useHahaOpenAIOAuthStore.setState({ isLoading: false })
+          useCloudspireOpenAIOAuthStore.setState({ isLoading: false })
         } catch (err) {
-          useHahaOpenAIOAuthStore.setState({
+          useCloudspireOpenAIOAuthStore.setState({
             isLoading: false,
             error: err instanceof Error ? err.message : t('settings.chatgptOfficialLogin.openBrowserFailed'),
           })
@@ -106,7 +106,7 @@ export function ChatGPTOfficialLogin() {
         startPolling()
       } catch (err) {
         console.error('[ChatGPTOfficialLogin] shellOpen failed:', err)
-        useHahaOpenAIOAuthStore.setState({
+        useCloudspireOpenAIOAuthStore.setState({
           error: t('settings.chatgptOfficialLogin.openBrowserFailed'),
         })
       }
@@ -119,9 +119,9 @@ export function ChatGPTOfficialLogin() {
     const trimmed = callbackInput.trim()
     if (!trimmed) return
     setCompletingManual(true)
-    useHahaOpenAIOAuthStore.setState({ error: null })
+    useCloudspireOpenAIOAuthStore.setState({ error: null })
     try {
-      await hahaOpenAIOAuthApi.complete({ callbackUrl: trimmed })
+      await cloudspireOpenAIOAuthApi.complete({ callbackUrl: trimmed })
       if (activeRelayIdRef.current) {
         void getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
         activeRelayIdRef.current = null
@@ -131,7 +131,7 @@ export function ChatGPTOfficialLogin() {
       setCallbackInput('')
       await fetchStatus()
     } catch (err) {
-      useHahaOpenAIOAuthStore.setState({
+      useCloudspireOpenAIOAuthStore.setState({
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
@@ -144,11 +144,11 @@ export function ChatGPTOfficialLogin() {
     const copied = await copyTextToClipboard(manualAuthorizeUrl)
     if (copied) {
       setManualAuthorizeUrl(null)
-      useHahaOpenAIOAuthStore.setState({ error: null })
+      useCloudspireOpenAIOAuthStore.setState({ error: null })
       startPolling()
       return
     }
-    useHahaOpenAIOAuthStore.setState({
+    useCloudspireOpenAIOAuthStore.setState({
       error: t('settings.chatgptOfficialLogin.copyLinkFailed'),
     })
   }

@@ -165,7 +165,7 @@ describe('bundled provider presets', () => {
       baseUrl: 'https://modelflare.dev',
       apiFormat: 'anthropic',
       authStrategy: 'auth_token',
-      apiKeyUrl: 'https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cchaha',
+      apiKeyUrl: 'https://modelflare.dev/sign-up?utm_source=github&utm_campaign=cloudspire',
       featured: true,
       isNew: true,
       needsApiKey: true,
@@ -195,8 +195,8 @@ describe('bundled provider presets', () => {
       apiFormat: 'anthropic',
       authStrategy: 'auth_token',
       websiteUrl: 'https://modelgo.ai',
-      apiKeyUrl: 'https://modelgo.ai/?utm_source=cc-haha&utm_medium=sponsorship&utm_content=app&campaign_id=cc-haha&ad_group_id=app',
-      promoText: '通过 cc-haha 链接注册 ModelGo 并充值最高可享25美元赠金',
+      apiKeyUrl: 'https://modelgo.ai/?utm_source=cloudspire&utm_medium=sponsorship&utm_content=app&campaign_id=cloudspire&ad_group_id=app',
+      promoText: '通过 cloudspire 链接注册 ModelGo 并充值最高可享25美元赠金',
       featured: true,
       isNew: true,
       needsApiKey: true,
@@ -227,7 +227,7 @@ describe('bundled provider presets', () => {
       apiFormat: 'anthropic',
       authStrategy: 'auth_token',
       websiteUrl: 'https://codeduo.ai',
-      apiKeyUrl: 'https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cc_haha_202612&utm_content=app',
+      apiKeyUrl: 'https://codeduo.ai/?utm_source=github&utm_medium=sponsor&utm_campaign=cloudspire_202612&utm_content=app',
       promoText: 'Code Duo 面向开发者和团队提供 Claude、GPT、Gemini、Grok、DeepSeek、Kimi 等主流模型，价格低至官方 1.2 折，添加客服即可领取 5 额度体验金。',
       featured: true,
       isNew: true,
@@ -329,7 +329,7 @@ describe('bundled provider presets', () => {
       { prefixes: ['gemini-'], apiFormat: 'gemini', baseUrl: '/inference/go/google/v1beta' },
     ])
     expect(preset?.upstreamHeaders).toEqual({
-      'User-Agent': 'cc-haha/$VERSION',
+      'User-Agent': 'cloudspire/$VERSION',
       'x-opencode-session': '$SESSION_ID',
     })
     expect(selectableProviderPresets(BUNDLED_PROVIDER_PRESETS).map((candidate) => candidate.id))

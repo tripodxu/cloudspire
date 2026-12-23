@@ -13,7 +13,7 @@ beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'team-workers-'))
   process.env.HOME = home
   process.env.CLAUDE_CONFIG_DIR = home
-  process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = '1'
+  process.env.CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV = '1'
   resetTerminalShellEnvironmentCacheForTests()
 })
 afterEach(async () => {
@@ -106,29 +106,29 @@ test('independent configured providers produce disjoint child credentials and ro
   expect(a.ANTHROPIC_BASE_URL).not.toBe(b.ANTHROPIC_BASE_URL)
   expect(JSON.stringify(a)).not.toContain('fake-key-b')
   expect(JSON.stringify(b)).not.toContain('fake-key-a')
-  expect(a.CC_HAHA_SESSION_COLLABORATION_TOKEN).toBe('a')
-  expect(b.CC_HAHA_SESSION_COLLABORATION_TOKEN).toBe('b')
-  expect(a.CC_HAHA_TEAM_REVIEW_REQUIRED).toBe('1')
+  expect(a.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN).toBe('a')
+  expect(b.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN).toBe('b')
+  expect(a.CLOUDSPIRE_TEAM_REVIEW_REQUIRED).toBe('1')
   expect(process.env.ANTHROPIC_API_KEY).toBe('parent-key')
 })
 
 test('never leaks browser bridge credentials into spawned CLI child environments', async () => {
-  const originalToken = process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN
-  const originalUrl = process.env.CC_HAHA_BROWSER_BRIDGE_URL
-  process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN = 'super-secret-browser-bridge-token'
-  process.env.CC_HAHA_BROWSER_BRIDGE_URL = 'http://127.0.0.1:49999'
+  const originalToken = process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN
+  const originalUrl = process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL
+  process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN = 'super-secret-browser-bridge-token'
+  process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL = 'http://127.0.0.1:49999'
   try {
     const service = new ConversationService() as any
     const childEnv = await service.buildChildEnv(home, 'ws://127.0.0.1/sdk/browser-child?token=sdk-tok')
-    expect(childEnv.CC_HAHA_BROWSER_BRIDGE_TOKEN).toBeUndefined()
-    expect(childEnv.CC_HAHA_BROWSER_BRIDGE_URL).toBeUndefined()
-    expect(process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN).toBe('super-secret-browser-bridge-token')
-    expect(process.env.CC_HAHA_BROWSER_BRIDGE_URL).toBe('http://127.0.0.1:49999')
+    expect(childEnv.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN).toBeUndefined()
+    expect(childEnv.CLOUDSPIRE_BROWSER_BRIDGE_URL).toBeUndefined()
+    expect(process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN).toBe('super-secret-browser-bridge-token')
+    expect(process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL).toBe('http://127.0.0.1:49999')
   } finally {
-    if (originalToken === undefined) delete process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN
-    else process.env.CC_HAHA_BROWSER_BRIDGE_TOKEN = originalToken
-    if (originalUrl === undefined) delete process.env.CC_HAHA_BROWSER_BRIDGE_URL
-    else process.env.CC_HAHA_BROWSER_BRIDGE_URL = originalUrl
+    if (originalToken === undefined) delete process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN
+    else process.env.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN = originalToken
+    if (originalUrl === undefined) delete process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL
+    else process.env.CLOUDSPIRE_BROWSER_BRIDGE_URL = originalUrl
   }
 })
 
@@ -207,7 +207,7 @@ test('real independent CLI processes send their first request to the approved pr
     process.env.CLAUDE_CLI_PATH = join(import.meta.dir, '__fixtures__', 'team-worker-cli.ts')
     process.env.FIXTURE_LOAD_MANAGED_ENV = '1'
     process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'wrong-inherited-model'
-    process.env.CC_HAHA_TEAM_WORKER_OMIT_CLAUDE_MD = '1'
+    process.env.CLOUDSPIRE_TEAM_WORKER_OMIT_CLAUDE_MD = '1'
     const providers = new ProviderService()
     const models = { main: 'cheap', sonnet: 'cheap', opus: 'capable', haiku: 'cheap' }
     const pa = await providers.addProvider({ presetId: 'custom', name: 'A', baseUrl: a.url.toString(), apiKey: 'fake-a', models })

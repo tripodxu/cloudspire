@@ -7,7 +7,7 @@ import {
   ASK_USER_QUESTION_CLARIFY_WITH_QUESTIONS_PREFIX,
 } from '../../constants/messages.js'
 import {
-  acpModeToCcHahaPermissionMode,
+  acpModeToCloudspirePermissionMode,
   acpObject,
   ANTIGRAVITY_DEFAULT_MODEL,
   AntigravityError,
@@ -982,7 +982,7 @@ function buildElicitationResponse(
 function resolveDefaultAppDataDir(): string {
   // Never inherit host Antigravity App/IDE's `ANTIGRAVITY_APP_DATA_DIR`:
   // `agy acp` runs with stripped env and always persists to `~/.gemini/antigravity-cli`.
-  const configured = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR?.trim()
+  const configured = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR?.trim()
   if (configured) return configured
   return join(homedir(), '.gemini', 'antigravity-cli')
 }
@@ -3821,7 +3821,7 @@ export class AntigravityConversation {
       const applied = typeof this.acp.applyObservedAcpMode === 'function'
         ? this.acp.applyObservedAcpMode(modeId)
         : (() => {
-            const mapped = acpModeToCcHahaPermissionMode(modeId)
+            const mapped = acpModeToCloudspirePermissionMode(modeId)
             if (!mapped || this.acp.launchedWithBypassPermissions) return undefined
             if (this.acp.permissionMode === 'bypassPermissions' && mapped === 'default') return undefined
             if (this.acp.permissionMode === mapped) return undefined
@@ -3852,7 +3852,7 @@ export class AntigravityConversation {
           applied = this.acp.permissionMode
         }
       } else {
-        const mapped = acpModeToCcHahaPermissionMode(rawModeId)
+        const mapped = acpModeToCloudspirePermissionMode(rawModeId)
         if (
           mapped &&
           !this.acp.launchedWithBypassPermissions &&

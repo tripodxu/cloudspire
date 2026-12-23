@@ -285,7 +285,7 @@ const MESSAGE_ENTRY_TYPES = new Set([
   'tool_use',
   'tool_result',
 ])
-const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cc-haha-task-notification'
+const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cloudspire-task-notification'
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
 const CONFIRMED_ARCHIVE_WATERMARK_MAX_ENTRIES = 256
 
@@ -1455,7 +1455,7 @@ export class TeamService {
     this.archiveBudgets = resolveArchiveBudgets(options.archiveBudgets)
   }
 
-  /** Live process liveness for reviewed cc-haha workers; never persisted in archives. */
+  /** Live process liveness for reviewed cloudspire workers; never persisted in archives. */
   getStoppedWorkerIds(
     teamName: string,
     incarnationId: string,
@@ -1526,7 +1526,7 @@ export class TeamService {
   }
 
   private getWorkbenchArchiveDir(): string {
-    return path.join(this.getConfigDir(), 'cc-haha', 'agent-teams')
+    return path.join(this.getConfigDir(), 'cloudspire', 'agent-teams')
   }
 
   private getWorkbenchArchivePath(sessionId: string): string {
@@ -2012,7 +2012,7 @@ export class TeamService {
         tasks,
         messages,
       }
-      // Only reviewed cc-haha process workers are tracked by ConversationService.
+      // Only reviewed cloudspire process workers are tracked by ConversationService.
       // A live lead does not tell us whether any of its workers have restarted.
       const stoppedWorkerIds = this.getStoppedWorkerIds(team.name, team.incarnationId, config)
       return { snapshot, stoppedWorkerIds }

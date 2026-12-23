@@ -62,7 +62,7 @@ describe('Electron tray service', () => {
       const quit = vi.fn()
 
       const controller = await installTray({
-        app: { name: 'Claude Code Haha' } as never,
+        app: { name: 'cloudspire' } as never,
         desktopRoot: root,
         show,
         quit,
@@ -79,14 +79,14 @@ describe('Electron tray service', () => {
 
       expect(trayMocks.createFromPath).toHaveBeenCalledWith(iconPath)
       expect(trayMocks.Tray).toHaveBeenCalledTimes(1)
-      expect(trayMocks.tray.setToolTip).toHaveBeenCalledWith('cc-haha')
+      expect(trayMocks.tray.setToolTip).toHaveBeenCalledWith('cloudspire')
       expect(trayMocks.buildFromTemplate).toHaveBeenCalledTimes(1)
 
       const template = trayMocks.buildFromTemplate.mock.calls[0]?.[0] as Array<{ label?: string, click?: () => void, type?: string }>
       expect(template.map(item => item.label ?? item.type)).toEqual([
-        'Show cc-haha',
+        'Show cloudspire',
         'separator',
-        'Quit cc-haha',
+        'Quit cloudspire',
       ])
 
       template[0]?.click?.()
@@ -127,10 +127,10 @@ describe('Electron tray service', () => {
       const labels = (call: number) =>
         (trayMocks.buildFromTemplate.mock.calls[call]?.[0] as Array<{ label?: string, type?: string }>)
           .map(item => item.label ?? item.type)
-      expect(labels(0)).toEqual(['显示 cc-haha', '切换用量小组件', 'separator', '退出 cc-haha'])
+      expect(labels(0)).toEqual(['显示 cloudspire', '切换用量小组件', 'separator', '退出 cloudspire'])
 
       controller.setLocale('en')
-      expect(labels(1)).toEqual(['Show cc-haha', 'Toggle Usage Widget', 'separator', 'Quit cc-haha'])
+      expect(labels(1)).toEqual(['Show cloudspire', 'Toggle Usage Widget', 'separator', 'Quit cloudspire'])
       expect(trayMocks.tray.setContextMenu).toHaveBeenCalledTimes(2)
     } finally {
       rmSync(root, { recursive: true, force: true })

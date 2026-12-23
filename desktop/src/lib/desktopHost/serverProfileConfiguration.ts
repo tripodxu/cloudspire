@@ -159,13 +159,21 @@ export function isServerPairingClaimInput(value: unknown): value is ServerPairin
   return true
 }
 
-const ADMIN_TOKEN_RE = /\bcch_srv_[A-Za-z0-9_-]{16,}\b/
+// Older servers still issue credentials with the original prefix. Never
+// rewrite a pasted credential: the server authenticates the entire token.
+const ADMIN_TOKEN_PREFIXES = ['cloudspire_srv_', 'cch_srv_']
+const ADMIN_TOKEN_RE = new RegExp(`\\b(?:${ADMIN_TOKEN_PREFIXES.join('|')})[A-Za-z0-9_-]{16,}\\b`)
+
+export function getServerAdminTokenPrefix(token: string): string | undefined {
+  return ADMIN_TOKEN_PREFIXES.find(prefix => token.startsWith(prefix))
+}
+
 const GROUPED_PAIR_CODE_RE = /\b[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}\b/i
 const HTTP_URL_RE = /https?:\/\/[^\s"'<>]+/i
-const CCHAHA_URI_RE = /cchaha:\/\/connect[^\s"'<>]*/i
+const CLOUDSPIRE_URI_RE = /\b(?:cloudspire|cchaha):\/\/connect[^\s"'<>]*/i
 
 /**
- * Parse a one-line connect URI (`cchaha://connect?url=...#pair=...` or `#token=...`),
+ * Parse a one-line connect URI (`cloudspire://connect?url=...#pair=...` or `#token=...`),
  * an HTTP(S) URL with `#pair=` / `#token=` fragment, or multi-line terminal output
  * containing a server URL plus a pairing code or admin token.
  */
@@ -173,11 +181,11 @@ export function parseServerConnectInput(raw: string): ParsedServerConnectInput |
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 4_096) return null
 
-  // 1. Direct or embedded `cchaha://connect?...#pair=...` URI
-  const cchahaMatch = trimmed.match(CCHAHA_URI_RE)
-  if (cchahaMatch) {
+  // 1. Direct or embedded `cloudspire://connect?...#pair=...` URI
+  const cloudspireMatch = trimmed.match(CLOUDSPIRE_URI_RE)
+  if (cloudspireMatch) {
     try {
-      const parsed = new URL(cchahaMatch[0])
+      const parsed = new URL(cloudspireMatch[0])
       const targetUrl = normalizeServerProfileUrl(parsed.searchParams.get('url'))
       if (!targetUrl) return null
       const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''))

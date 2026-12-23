@@ -10,7 +10,7 @@ import type { AntigravityMcpServerConfig } from './antigravityAcp.js'
 import { createAntigravityMcpHttpHost } from './antigravityMcpHttpHost.js'
 import type { ThemeService } from './themeService.js'
 
-export const ANTIGRAVITY_THEME_DIY_SERVER_NAME = 'cc-haha-theme-diy'
+export const ANTIGRAVITY_THEME_DIY_SERVER_NAME = 'cloudspire-theme-diy'
 export const THEME_DIY_TOOL_NAME = 'ThemeDiy' as const
 
 export type AntigravityThemeDiyBridgeDeps = {
@@ -31,11 +31,11 @@ export type AntigravityThemeDiyBridge = {
   close(): Promise<void>
 }
 
-const THEME_DIY_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cc[-_]haha[-_]theme[-_]diy_{1,2}themediy$/i
+const THEME_DIY_MCP_TOOL_PREFIX_RE = /^mcp_{1,2}cloudspire[-_]theme[-_]diy_{1,2}themediy$/i
 
 /**
  * Resolve an ACP tool name emitted by `agy acp` for our injected Theme DIY MCP
- * server (e.g. `mcp_cc-haha-theme-diy_ThemeDiy`) back to cc-haha's canonical
+ * server (e.g. `mcp_cloudspire-theme-diy_ThemeDiy`) back to cloudspire's canonical
  * `ThemeDiy` tool name. Returns `undefined` for any unrelated tool.
  */
 export function resolveAntigravityThemeDiyToolName(
@@ -53,15 +53,15 @@ const THEME_DIY_MCP_TOOLS: readonly McpTool[] = [
   {
     name: THEME_DIY_TOOL_NAME,
     description:
-      'Design, live-preview, audit WCAG contrast, save, undo, reset, apply, or delete custom CC-Haha UI color themes in real time.',
+      'Design, live-preview, audit WCAG contrast, save, undo, reset, apply, or delete custom cloudspire UI color themes in real time.',
     inputSchema: themeDiyInputJSONSchema as unknown as McpTool['inputSchema'],
   },
 ]
 
 export function buildAntigravityThemeDiyPrompt(): string {
   return [
-    `# cc-haha Theme DIY MCP (${ANTIGRAVITY_THEME_DIY_SERVER_NAME})`,
-    `Call the \`${THEME_DIY_TOOL_NAME}\` MCP tool provided by \`${ANTIGRAVITY_THEME_DIY_SERVER_NAME}\` (which may appear with an ACP prefix such as \`mcp_cc-haha-theme-diy_ThemeDiy\`) to inspect, hot-reload preview, audit contrast, save, undo, reset, apply, or delete CC-Haha custom UI themes.`,
+    `# cloudspire Theme DIY MCP (${ANTIGRAVITY_THEME_DIY_SERVER_NAME})`,
+    `Call the \`${THEME_DIY_TOOL_NAME}\` MCP tool provided by \`${ANTIGRAVITY_THEME_DIY_SERVER_NAME}\` (which may appear with an ACP prefix such as \`mcp_cloudspire-theme-diy_ThemeDiy\`) to inspect, hot-reload preview, audit contrast, save, undo, reset, apply, or delete cloudspire custom UI themes.`,
     'Always use this MCP tool for theme operations — never edit repository CSS files or ~/.claude/settings.json.',
   ].join('\n')
 }
@@ -84,7 +84,7 @@ export function estimateAntigravityThemeDiyTokens(
 }
 
 /**
- * Create a per-session loopback Streamable HTTP MCP bridge exposing cc-haha's
+ * Create a per-session loopback Streamable HTTP MCP bridge exposing cloudspire's
  * `ThemeDiy` tool to `agy acp` so Antigravity models can hot-reload, inspect,
  * and save custom desktop themes directly from Theme DIY Studio.
  */

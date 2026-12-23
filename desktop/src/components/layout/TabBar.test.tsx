@@ -1310,7 +1310,7 @@ describe('TabBar', () => {
               toolUseId: 'tu-agent-1',
               taskType: 'local_agent',
               status: 'running',
-              description: 'CC-Haha Codebase Researcher',
+              description: 'cloudspire Codebase Researcher',
               startedAt: 1000,
               updatedAt: 1000,
             },
@@ -1353,7 +1353,7 @@ describe('TabBar', () => {
                 toolUseId: 'tu-agent-1',
                 taskType: 'local_agent',
                 status: 'completed',
-                description: 'CC-Haha Codebase Researcher',
+                description: 'cloudspire Codebase Researcher',
                 startedAt: 1000,
                 updatedAt: 2000,
               },
@@ -4343,8 +4343,8 @@ describe('TabBar', () => {
           createdAt: '2026-05-13T00:00:00.000Z',
           modifiedAt: '2026-05-13T00:00:00.000Z',
           messageCount: 3,
-          projectPath: '/Users/dev/cc-haha',
-          workDir: '/Users/dev/cc-haha',
+          projectPath: '/Users/dev/cloudspire',
+          workDir: '/Users/dev/cloudspire',
           workDirExists: true,
         }],
         activeSessionId: 'tab-1',
@@ -4356,7 +4356,7 @@ describe('TabBar', () => {
 
       const sessionTab = screen.getByText('Fix scrollbar').closest('.tab-strip-item') as HTMLElement
       const settingsTab = screen.getByText('Localized Settings').closest('.tab-strip-item') as HTMLElement
-      expect(sessionTab).toHaveAttribute('title', 'Fix scrollbar\ncc-haha · /Users/dev/cc-haha')
+      expect(sessionTab).toHaveAttribute('title', 'Fix scrollbar\ncloudspire · /Users/dev/cloudspire')
       expect(settingsTab).toHaveAttribute('title', 'Localized Settings')
     })
 

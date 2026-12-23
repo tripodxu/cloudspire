@@ -1,8 +1,8 @@
 /**
- * Server-Side CC-Haha Skin Pack (.cchaha-skin.zip) Packager & Safe Importer
+ * Server-Side cloudspire Skin Pack (.cloudspire-skin.zip) Packager & Safe Importer
  *
  * Bundles `theme.json` + local image assets (`assets/*`) into a portable zip,
- * and safely validates, previews (dry-run), and imports `.cchaha-skin.zip` or
+ * and safely validates, previews (dry-run), and imports `.cloudspire-skin.zip` or
  * single-file `.theme.json` uploads with zero arbitrary CSS/JS execution.
  */
 
@@ -442,13 +442,13 @@ async function resolveBundledVisualAssets(
     if (uploadedAssetId) {
       if (zipEntries) {
         throw ApiError.badRequest(
-          `Portable .cchaha-skin.zip cannot reference machine-local "${rawRef}" for ${slot}. Bundle the image under ./assets/ instead.`,
+          `Portable .cloudspire-skin.zip cannot reference machine-local "${rawRef}" for ${slot}. Bundle the image under ./assets/ instead.`,
         )
       }
       const existingAsset = service ? await service.readAsset(uploadedAssetId) : null
       if (!existingAsset) {
         throw ApiError.badRequest(
-          `Referenced local ${slot} asset "${rawRef}" was not found on this machine. Export as .cchaha-skin.zip to bundle images.`,
+          `Referenced local ${slot} asset "${rawRef}" was not found on this machine. Export as .cloudspire-skin.zip to bundle images.`,
         )
       }
       slotObj[field] = rawRef
@@ -464,7 +464,7 @@ async function resolveBundledVisualAssets(
       )
     }
     if (!zipEntries) {
-      throw ApiError.badRequest(`Relative asset path "${rawRef}" requires a .cchaha-skin.zip archive.`)
+      throw ApiError.badRequest(`Relative asset path "${rawRef}" requires a .cloudspire-skin.zip archive.`)
     }
     const bytes = zipEntries.get(relPath)
     if (!bytes) {
@@ -743,7 +743,7 @@ export async function exportSkinPackZip(
   })
   const bytes = buildZipArchive(entries)
   return {
-    filename: `${theme.id}.cchaha-skin.zip`,
+    filename: `${theme.id}.cloudspire-skin.zip`,
     bytes,
   }
 }

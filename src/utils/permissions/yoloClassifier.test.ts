@@ -143,7 +143,7 @@ if (!powerShellAutoModeEnabled) {
   describe('subprocess check: external auto mode PowerShell deny guidance', () => {
     it('enforces external soft_deny + PowerShell deny guidance under feature-off server test runs', async () => {
       const repoRoot = join(import.meta.dir, '../../..')
-      const sandboxHome = await mkdtemp(join(tmpdir(), 'cc-haha-yolo-ps-'))
+      const sandboxHome = await mkdtemp(join(tmpdir(), 'cloudspire-yolo-ps-'))
       const child = Bun.spawn(
         [
           process.execPath,
@@ -182,7 +182,7 @@ if (!powerShellAutoModeEnabled) {
         clearTimeout(timeout)
         child.kill()
         await child.exited.catch(() => {})
-        removeTestSandbox(sandboxHome, 'cc-haha-yolo-ps-')
+        removeTestSandbox(sandboxHome, 'cloudspire-yolo-ps-')
       }
     }, 15_000)
   })

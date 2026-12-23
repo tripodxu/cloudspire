@@ -7,7 +7,7 @@ order: 2
 
 # Connect a model
 
-cc-haha ships without a model. It's the shell that does the work; you have to give it a brain first.
+cloudspire ships without a model. It's the shell that does the work; you have to give it a brain first.
 
 Click "Settings" at the bottom of the sidebar, then pick the first tab, "Providers". From there you have three routes:
 
@@ -32,7 +32,7 @@ Click the sign-in button on the card ("Sign in to Claude" / "Sign in with ChatGP
 
 Three things to watch for:
 
-- Leave cc-haha running for the whole flow — the callback has to land in the running app.
+- Leave cloudspire running for the whole flow — the callback has to land in the running app.
 - If the browser doesn't open by itself, click "Copy authorization link" and paste it in manually.
 - Proxies and blocking browser extensions can intercept either the authorization page or the local callback. Turn them off before retrying.
 
@@ -83,8 +83,8 @@ Whether a local model can complete an agent workflow depends on its tool-calling
 
 [Magpie](https://usemagpie.ai) is a local gateway: the API keys, subscriptions, local models and routing groups you set up in it are served to every agent from one address. If you already use Magpie, there is nothing to enter twice — connect from either side and both share the same Magpie provider entry:
 
-- **From cc-haha**: Open Magpie. "Magpie is running on this computer" appears at the top of the API Key list in Settings → Providers; click "Connect", pick a main model, and click "Connect and make default" (no key, no address).
-- **From Magpie**: Magpie supports `cc-haha` as a built-in agent. You can connect, switch models, or disconnect directly from Magpie's Agents page or via `magpie cc-haha <model>` / `magpie cc-haha default`. Returning to a running desktop window, opening the model picker, or starting a new session syncs the updated provider automatically.
+- **From cloudspire**: Open Magpie. "Magpie is running on this computer" appears at the top of the API Key list in Settings → Providers; click "Connect", pick a main model, and click "Connect and make default" (no key, no address).
+- **From Magpie**: Magpie supports `cloudspire` as a built-in agent. You can connect, switch models, or disconnect directly from Magpie's Agents page or via `magpie cloudspire <model>` / `magpie cloudspire default`. Returning to a running desktop window, opening the model picker, or starting a new session syncs the updated provider automatically.
 
 Once connected, the composer's model picker lists every Magpie model, and each conversation can switch at any time. Each model's context length and reply limit come straight from Magpie, so the compaction point and the context percentage follow the model. A model Magpie gives no context length for (common for local models) is counted as 200K; set its length in Magpie. Compaction happens when the context is nearly full by default; to save usage, choose "At 272K" under the Magpie configuration's "Edit".
 

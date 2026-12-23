@@ -49,9 +49,9 @@ export async function runBrowserUseRefreshScenario(
   })
 
   const workDir = join(sandbox.home, 'project')
-  const configPath = join(sandbox.configDir, 'cc-haha', 'browser-use-config.json')
+  const configPath = join(sandbox.configDir, 'cloudspire', 'browser-use-config.json')
   mkdirSync(workDir, { recursive: true })
-  mkdirSync(join(sandbox.configDir, 'cc-haha'), { recursive: true })
+  mkdirSync(join(sandbox.configDir, 'cloudspire'), { recursive: true })
 
   const setEnabled = (enabled: boolean) => {
     writeFileSync(
@@ -241,14 +241,14 @@ export async function runBrowserUseRefreshScenario(
         env: {
           ...sandbox.env,
           CALLER_DIR: workDir,
-          CC_HAHA_SKIP_DOTENV: '1',
+          CLOUDSPIRE_SKIP_DOTENV: '1',
           ANTHROPIC_BASE_URL: upstream.url,
           ANTHROPIC_API_KEY: 'mock-api-key',
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
           DISABLE_AUTOUPDATER: '1',
-          CC_HAHA_DESKTOP_SERVER_URL: `http://127.0.0.1:${fakeDesktopServer.port}`,
-          CC_HAHA_SESSION_COLLABORATION_TOKEN: 'e2e-sdk-token',
-          CC_HAHA_SESSION_ID: `sess-browser-${profile}`,
+          CLOUDSPIRE_DESKTOP_SERVER_URL: `http://127.0.0.1:${fakeDesktopServer.port}`,
+          CLOUDSPIRE_SESSION_COLLABORATION_TOKEN: 'e2e-sdk-token',
+          CLOUDSPIRE_SESSION_ID: `sess-browser-${profile}`,
           CI: '1',
         },
       },

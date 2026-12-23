@@ -201,7 +201,7 @@ function failingRemoteBridge(upstream: unknown) {
     probe: async () => { throw upstream }, oauth: async () => {}, disconnect: async () => {},
     loadOptions: () => ({}), saveOptions: () => {}, deleteOptions: () => {}, clearOAuth: () => {},
   }
-  return createRemoteConnectorBridge({ id: 'feishu', pluginId: 'office-feishu@haha-connectors', version: '1.0.0', endpoint: 'https://fixture.invalid/mcp', transport: 'http', auth: { type: 'none' } }, dependencies)
+  return createRemoteConnectorBridge({ id: 'feishu', pluginId: 'office-feishu@cloudspire-connectors', version: '1.0.0', endpoint: 'https://fixture.invalid/mcp', transport: 'http', auth: { type: 'none' } }, dependencies)
 }
 
 test.each([
@@ -666,7 +666,7 @@ test('custom connector lifecycle enforces SHA-256 trust gate, detects stale edit
     // 6. Delete removes custom record, state, trust, and secrets
     await service.deleteCustom('intranet-erp')
     expect(() => service.get('intranet-erp')).toThrow('Unknown connector')
-    expect(savedSecrets.has('intranet-erp@haha-custom')).toBe(false)
+    expect(savedSecrets.has('intranet-erp@cloudspire-custom')).toBe(false)
   } finally {
     f.cleanup()
   }
@@ -732,7 +732,7 @@ test('importPreview strips secrets and importCommit stores extracted secrets saf
     expect(committed.items).toHaveLength(1)
     expect(committed.items[0]!.trustState).toBe('trusted')
     expect(committed.items[0]!.configuredSecretKeys).toEqual(['Authorization'])
-    expect(savedSecrets.get('gitlab@haha-custom')).toEqual({ Authorization: 'glpat-secret-xyz' })
+    expect(savedSecrets.get('gitlab@cloudspire-custom')).toEqual({ Authorization: 'glpat-secret-xyz' })
     expect(readFileSync(join(f.deps.root, 'custom.json'), 'utf8')).not.toContain('glpat-secret-xyz')
 
     // List aggregates all 3 sources: builtin + custom + third-party plugin
@@ -757,8 +757,8 @@ test('importPreview strips secrets and importCommit stores extracted secrets saf
       autoApproveTrust: true,
     })
     expect(partial.items.map((item) => item.id)).toEqual(['second'])
-    expect(savedSecrets.get('second@haha-custom')).toEqual({ Authorization: 'secret-second' })
-    expect(savedSecrets.has('first@haha-custom')).toBe(false)
+    expect(savedSecrets.get('second@cloudspire-custom')).toEqual({ Authorization: 'secret-second' })
+    expect(savedSecrets.has('first@cloudspire-custom')).toBe(false)
   } finally {
     f.cleanup()
   }
@@ -996,7 +996,9 @@ test('preserves real non-McpConnectionError messages while redacting secrets and
 
 test('reconciles state.json against settings.json enabledPlugins when plugin is externally disabled or missing', async () => {
   const f = fixture()
-  let enabledPlugins: Record<string, unknown> = { [definition.pluginId]: true }
+  const pluginId = 'office-feishu@cloudspire-connectors'
+  f.deps.definitions = [{ ...definition, pluginId }]
+  let enabledPlugins: Record<string, unknown> = { [pluginId]: true }
   f.deps.readEnabledPlugins = () => enabledPlugins
   try {
     f.service.action('feishu', 'prepare'); await settled(f.service)
@@ -1008,8 +1010,11 @@ test('reconciles state.json against settings.json enabledPlugins when plugin is 
       status: 'ready',
     })
 
+    enabledPlugins = { 'office-feishu@haha-connectors': true }
+    expect(f.service.get('feishu').enabled).toBe(true)
+
     // External disable or missing key in settings.json must NOT falsely report ready
-    enabledPlugins = { [definition.pluginId]: false }
+    enabledPlugins = { [pluginId]: false, 'office-feishu@haha-connectors': true }
     expect(f.service.get('feishu')).toMatchObject({
       installed: true,
       enabled: false,
@@ -1026,7 +1031,7 @@ test('reconciles state.json against settings.json enabledPlugins when plugin is 
     })
 
     // Re-enabled in settings.json restores ready view
-    enabledPlugins = { [definition.pluginId]: true }
+    enabledPlugins = { [pluginId]: true }
     expect(f.service.get('feishu')).toMatchObject({
       installed: true,
       enabled: true,
@@ -1747,7 +1752,7 @@ test('third-party plugin discovery exposes pluginMcpServers runtime names and fl
     })
 
     const cf = service.get('cloudflare@claude-plugins-official')
-    expect(cf.homepage).toBe('https://github.com/NanmiCoder/cc-haha')
+    expect(cf.homepage).toBe('https://github.com/tripodxu/cloudspire')
     expect(cf.pluginMcpServers).toEqual([
       {
         name: 'cloudflare',

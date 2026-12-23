@@ -2,15 +2,15 @@
 //
 // 显示当前 Claude Official OAuth 登录状态,提供 Login / Logout 按钮。
 // 点击 Login 调 desktop host shell.open 打开浏览器走 OAuth flow;浏览器回 callback
-// 到 haha server 后,store 的 polling 自动刷新 UI 展示"已登录"。
+// 到 cloudspire server 后,store 的 polling 自动刷新 UI 展示"已登录"。
 
 import { useEffect, useState } from 'react'
 import { CircleCheck, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { hahaOAuthApi } from '../../api/hahaOAuth'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
+import { cloudspireOAuthApi } from '../../api/cloudspireOAuth'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '../../lib/desktopHost'
@@ -33,7 +33,7 @@ export function ClaudeOfficialLogin() {
     logout,
     startPolling,
     stopPolling,
-  } = useHahaOAuthStore()
+  } = useCloudspireOAuthStore()
 
   useEffect(() => {
     fetchStatus()
@@ -51,22 +51,22 @@ export function ClaudeOfficialLogin() {
     setManualAuthorizeUrl(null)
     try {
       if (remoteMode) {
-        useHahaOAuthStore.setState({ isLoading: true, error: null })
+        useCloudspireOAuthStore.setState({ isLoading: true, error: null })
         try {
-          const { authorizeUrl } = await hahaOAuthApi.start({ manual: true })
-          useHahaOAuthStore.setState({ isLoading: false })
+          const { authorizeUrl } = await cloudspireOAuthApi.start({ manual: true })
+          useCloudspireOAuthStore.setState({ isLoading: false })
           setManualAuthorizeUrl(authorizeUrl)
           setAwaitingManualCode(true)
           try {
             await getDesktopHost().shell.open(authorizeUrl)
           } catch (err) {
             console.error('[ClaudeOfficialLogin] shellOpen failed:', err)
-            useHahaOAuthStore.setState({
+            useCloudspireOAuthStore.setState({
               error: t('settings.claudeOfficialLogin.openBrowserFailed'),
             })
           }
         } catch (err) {
-          useHahaOAuthStore.setState({
+          useCloudspireOAuthStore.setState({
             isLoading: false,
             error: err instanceof Error ? err.message : t('settings.claudeOfficialLogin.openBrowserFailed'),
           })
@@ -80,7 +80,7 @@ export function ClaudeOfficialLogin() {
       } catch (err) {
         console.error('[ClaudeOfficialLogin] shellOpen failed:', err)
         setManualAuthorizeUrl(authorizeUrl)
-        useHahaOAuthStore.setState({
+        useCloudspireOAuthStore.setState({
           error: t('settings.claudeOfficialLogin.openBrowserFailed'),
         })
       }
@@ -93,13 +93,13 @@ export function ClaudeOfficialLogin() {
     if (!manualAuthorizeUrl) return
     const copied = await copyTextToClipboard(manualAuthorizeUrl)
     if (copied) {
-      useHahaOAuthStore.setState({ error: null })
+      useCloudspireOAuthStore.setState({ error: null })
       if (!remoteMode) {
         startPolling()
       }
       return
     }
-    useHahaOAuthStore.setState({
+    useCloudspireOAuthStore.setState({
       error: t('settings.chatgptOfficialLogin.copyLinkFailed'),
     })
   }
@@ -108,15 +108,15 @@ export function ClaudeOfficialLogin() {
     const trimmed = manualCode.trim()
     if (!trimmed) return
     setCompletingManual(true)
-    useHahaOAuthStore.setState({ error: null })
+    useCloudspireOAuthStore.setState({ error: null })
     try {
-      await hahaOAuthApi.complete({ callbackInput: trimmed })
+      await cloudspireOAuthApi.complete({ callbackInput: trimmed })
       setAwaitingManualCode(false)
       setManualAuthorizeUrl(null)
       setManualCode('')
       await fetchStatus()
     } catch (err) {
-      useHahaOAuthStore.setState({
+      useCloudspireOAuthStore.setState({
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {

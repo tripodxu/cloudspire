@@ -149,7 +149,7 @@ export function OpenAILoginFlow({
       setStatus({ state: 'success', warning })
       void sendNotification(
         {
-          message: 'cc-haha OpenAI login successful',
+          message: 'cloudspire OpenAI login successful',
           notificationType: 'auth_success',
         },
         terminal,

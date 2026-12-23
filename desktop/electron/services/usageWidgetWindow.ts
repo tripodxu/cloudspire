@@ -22,7 +22,7 @@ export const USAGE_WIDGET_COMPACT_WIDTH = 376
 export const USAGE_WIDGET_COMPACT_HEIGHT = 44
 export const USAGE_WIDGET_MARGIN = 18
 export const USAGE_WIDGET_TOP_SNAP_THRESHOLD = 12
-export const USAGE_WIDGET_WINDOW_PARTITION = 'cc-haha-usage-widget'
+export const USAGE_WIDGET_WINDOW_PARTITION = 'cloudspire-usage-widget'
 export const USAGE_WIDGET_STATE_FILE = 'usage-widget-window.json'
 
 const MAX_ABSOLUTE_SCREEN_COORDINATE = 1_000_000
@@ -69,7 +69,7 @@ export function usageWidgetStatePath(
   const configRoot = configuredRoot
     ? path.resolve(resolveHomePath(configuredRoot, normalizedHome))
     : path.join(normalizedHome, '.claude')
-  return path.join(configRoot, 'cc-haha', USAGE_WIDGET_STATE_FILE)
+  return path.join(configRoot, 'cloudspire', USAGE_WIDGET_STATE_FILE)
 }
 
 export function readUsageWidgetWindowState(

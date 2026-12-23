@@ -7,7 +7,7 @@ import path from 'node:path'
 import { expect, it } from 'vitest'
 
 it('the real adapter launcher confirms inactivity when migration races credential gating', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'haha-adapter-inactive-'))
+  const root = await mkdtemp(path.join(tmpdir(), 'cloudspire-adapter-inactive-'))
   const data = path.join(root, 'data')
   await mkdir(data)
   const repo = path.resolve(import.meta.dirname, '../..')
@@ -24,8 +24,8 @@ it('the real adapter launcher confirms inactivity when migration races credentia
       TMP: root,
       TEMP: root,
       CLAUDE_CONFIG_DIR: data,
-      CC_HAHA_MIGRATION_CONTROL: '1',
-      CC_HAHA_LOCAL_ACCESS_TOKEN: 'isolated-migration-token',
+      CLOUDSPIRE_MIGRATION_CONTROL: '1',
+      CLOUDSPIRE_LOCAL_ACCESS_TOKEN: 'isolated-migration-token',
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   })

@@ -77,7 +77,7 @@ describe('androidUpdateStorage & support gate', () => {
 
   test('migrates existing v1 state without inventing an available release', async () => {
     const storage = memoryStorage()
-    const key = 'cc-haha.android-update'
+    const key = 'cloudspire.android-update'
     const old = {
       version: 1, lastCheckedAt: 1234, dismissedVersion: '0.1.7',
       pendingInstall: { version: '0.1.7', sha256: 'a'.repeat(64), requestedAt: 5000 },
@@ -102,11 +102,11 @@ describe('androidUpdateStorage & support gate', () => {
       downloaded: {
         version: '0.1.7',
         tag: 'v0.8.1',
-        asset: 'cc-haha-mobile-0.1.7-abc.apk',
+        asset: 'cloudspire-mobile-0.1.7-abc.apk',
         sha256: sha,
         sizeBytes: 70_000_000,
-        releaseUrl: 'https://github.com/NanmiCoder/cc-haha/releases/tag/v0.8.1',
-        downloadUrl: 'https://github.com/NanmiCoder/cc-haha/releases/download/v0.8.1/cc-haha-mobile-0.1.7-abc.apk',
+        releaseUrl: 'https://github.com/tripodxu/cloudspire/releases/tag/v0.8.1',
+        downloadUrl: 'https://github.com/tripodxu/cloudspire/releases/download/v0.8.1/cloudspire-mobile-0.1.7-abc.apk',
         verifiedAt: 1_700_000_005_000,
       },
       pendingInstall: {

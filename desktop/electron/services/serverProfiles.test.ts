@@ -9,7 +9,7 @@ import { getLocalSwitchConfirmation, ServerProfileManager, type SecretCipher } f
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-server-profiles-'))
+  const dir = mkdtempSync(path.join(tmpdir(), 'cloudspire-server-profiles-'))
   tempDirs.push(dir)
   return dir
 }
@@ -167,14 +167,14 @@ describe('ServerProfileManager persistence & connection validation', () => {
       {
         name: 'Cloud Dev',
         baseUrl: 'https://dev.example.test',
-        token: 'cch_srv_secret_dev_token_1111',
+        token: 'cloudspire_srv_secret_dev_token_1111',
         defaultWorkDir: '/workspace',
       },
       true,
     )
     expect(profile.mode).toBe('remote')
     expect(profile.tokenSet).toBe(true)
-    expect(profile.tokenPreview).toBe('cch_srv_...1111')
+    expect(profile.tokenPreview).toBe('cloudspire_srv_...1111')
 
     // Updating name without passing token retains existing encrypted token
     const updated = manager.saveProfile(
@@ -187,7 +187,7 @@ describe('ServerProfileManager persistence & connection validation', () => {
       true,
     )
     expect(updated.profile.name).toBe('Cloud Dev Renamed')
-    expect(manager.getRemoteConnectionById(profile.id)?.token).toBe('cch_srv_secret_dev_token_1111')
+    expect(manager.getRemoteConnectionById(profile.id)?.token).toBe('cloudspire_srv_secret_dev_token_1111')
 
     manager.setActiveProfileId(profile.id)
     expect(manager.getActiveMode()).toBe('remote')
@@ -233,7 +233,7 @@ describe('ServerProfileManager persistence & connection validation', () => {
       {
         name: 'Ubuntu ARM',
         baseUrl: 'http://100.80.10.20:3456',
-        token: 'cch_srv_admin_token_abcd',
+        token: 'cloudspire_srv_admin_token_abcd',
       },
       false,
     )

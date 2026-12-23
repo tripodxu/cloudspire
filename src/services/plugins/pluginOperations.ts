@@ -717,7 +717,7 @@ export async function setPluginEnabledOp(
     }
   }
 
-  // Refuse enabling untrusted or tampered custom connector plugins (*@haha-custom).
+  // Refuse enabling untrusted or tampered custom connector plugins (*@cloudspire-custom).
   if (enabled) {
     const trust = getCustomConnectorPluginTrustStatus(pluginId)
     if (trust.isCustom && !trust.trusted) {

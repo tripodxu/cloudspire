@@ -242,7 +242,7 @@ export const themesApi = {
       throw new Error(`Skin pack export failed (${res.status})`)
     }
     const blob = await res.blob()
-    return { blob, filename: `${id}.cchaha-skin.zip` }
+    return { blob, filename: `${id}.cloudspire-skin.zip` }
   },
   undoPreview(): Promise<{ draft: CustomThemeDraft | null; snapshot: ThemeStateSnapshot }> {
     return api.post('/api/themes/preview/undo', {})

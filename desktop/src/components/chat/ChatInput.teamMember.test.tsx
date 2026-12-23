@@ -93,10 +93,10 @@ import { clearComposerPromptHistoryCacheForTesting } from '@/hooks/useComposerPr
 import { getComposerElement, getComposerText, setComposerText, stubRangeGeometry } from './composerTestUtils'
 import { useChatStore } from '../../stores/chatStore'
 import { useContextUsageStore } from '../../stores/contextUsageStore'
-import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
-import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
-import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
+import { useCloudspireDeepSeekOAuthStore } from '../../stores/cloudspireDeepSeekOAuthStore'
+import { useCloudspireGrokOAuthStore } from '../../stores/cloudspireGrokOAuthStore'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
+import { useCloudspireOpenAIOAuthStore } from '../../stores/cloudspireOpenAIOAuthStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -206,10 +206,10 @@ describe('ChatInput in a team member conversation', () => {
     useContextUsageStore.setState({ bySession: {} })
     useTeamStore.getState().clearTeam()
     useProviderStore.setState({ hasLoadedProviders: true, isLoading: false, providers: [zhipu], activeId: null })
-    useHahaOAuthStore.setState({ fetchStatus: async () => {} })
-    useHahaOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
-    useHahaGrokOAuthStore.setState({ fetchStatus: async () => {} })
-    useHahaDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
+    useCloudspireOAuthStore.setState({ fetchStatus: async () => {} })
+    useCloudspireOpenAIOAuthStore.setState({ fetchStatus: async () => {} })
+    useCloudspireGrokOAuthStore.setState({ fetchStatus: async () => {} })
+    useCloudspireDeepSeekOAuthStore.setState({ fetchStatus: async () => {} })
     mocks.getMemberTranscript.mockResolvedValue({
       messages: [{
         id: 'member-reply',

@@ -18,6 +18,8 @@ import { CHAT_APPEARANCE_STORAGE_KEY, migrateChatAppearance } from './chatAppear
 import { COMPLETION_SOUND_STORAGE_KEY } from './completionSound'
 import { PREVENT_SLEEP_STORAGE_KEY } from './preventSleepPreference'
 import { SIDEBAR_POSITIONS, SIDEBAR_POSITION_STORAGE_KEY } from './sidebarPosition'
+import { TAB_BEHAVIOR_STORAGE_KEY } from './tabBehavior'
+import { RECENT_SKILLS_STORAGE_KEY } from './recentSkills'
 import {
   ANTIGRAVITY_ENABLED_STORAGE_KEY,
   ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY,
@@ -33,8 +35,8 @@ import {
   migrateOpenTargetPreferences,
 } from './openTargetPreferences'
 
-export const CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION = 13
-export const DESKTOP_PERSISTENCE_VERSION_KEY = 'cc-haha.persistence.schemaVersion'
+export const CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION = 14
+export const DESKTOP_PERSISTENCE_VERSION_KEY = 'cloudspire.persistence.schemaVersion'
 
 type DesktopMigrationReport = {
   migratedKeys: string[]
@@ -42,15 +44,48 @@ type DesktopMigrationReport = {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
-export const SERVER_PROFILE_TABS_STORAGE_KEY = 'cc-haha-server-profile-tabs'
-const SESSION_RUNTIME_STORAGE_KEY = 'cc-haha-session-runtime'
-const THEME_STORAGE_KEY = 'cc-haha-theme'
-const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'cc-haha-follow-system-theme'
-const LIGHT_THEME_STORAGE_KEY = 'cc-haha-light-theme'
-const DARK_THEME_STORAGE_KEY = 'cc-haha-dark-theme'
-const LOCALE_STORAGE_KEY = 'cc-haha-locale'
-const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cc-haha-active-settings-tab'
+const TAB_STORAGE_KEY = 'cloudspire-open-tabs'
+export const SERVER_PROFILE_TABS_STORAGE_KEY = 'cloudspire-server-profile-tabs'
+const SESSION_RUNTIME_STORAGE_KEY = 'cloudspire-session-runtime'
+const THEME_STORAGE_KEY = 'cloudspire-theme'
+const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'cloudspire-follow-system-theme'
+const LIGHT_THEME_STORAGE_KEY = 'cloudspire-light-theme'
+const DARK_THEME_STORAGE_KEY = 'cloudspire-dark-theme'
+const LOCALE_STORAGE_KEY = 'cloudspire-locale'
+const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cloudspire-active-settings-tab'
+
+// Doctor clears the schema version. Keep a separate marker so a reset cannot
+// resurrect old preferences. Only copy known UI keys, never tokens or consent.
+const LEGACY_UI_IMPORTED_KEY = 'cloudspire.persistence.legacyUiImported'
+const LEGACY_DESKTOP_NAME = 'cc-haha'
+const RENAMED_UI_KEYS = [
+  THEME_STORAGE_KEY, LIGHT_THEME_STORAGE_KEY, DARK_THEME_STORAGE_KEY, FOLLOW_SYSTEM_THEME_STORAGE_KEY,
+  CUSTOM_THEME_OVERLAY_STORAGE_KEY, LOCALE_STORAGE_KEY, APP_ZOOM_STORAGE_KEY, LEGACY_UI_ZOOM_STORAGE_KEY,
+  CHAT_APPEARANCE_STORAGE_KEY, COMPLETION_SOUND_STORAGE_KEY, ACTIVITY_DISPLAY_MODE_STORAGE_KEY,
+  PREVENT_SLEEP_STORAGE_KEY, OPEN_TARGET_PREFERENCES_STORAGE_KEY, ACTIVE_SETTINGS_TAB_STORAGE_KEY,
+  ANTIGRAVITY_ENABLED_STORAGE_KEY, ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY, ANTIGRAVITY_LAST_SELECTION_STORAGE_KEY,
+  SIDEBAR_POSITION_STORAGE_KEY, 'cloudspire-sidebar-width', 'cloudspire-sidebar-project-order',
+  'cloudspire-sidebar-pinned-projects', 'cloudspire-sidebar-pinned-sessions', 'cloudspire-sidebar-hidden-projects',
+  'cloudspire-sidebar-collapsed-projects', 'cloudspire-sidebar-project-organization', 'cloudspire-sidebar-project-sort',
+  'cloudspire-selection-menu-placement', 'cloudspire-trajectory-detail-width',
+  'cloudspire-voice-input-device', 'cloudspire-voice-input-shortcut', RECENT_SKILLS_STORAGE_KEY,
+  TAB_BEHAVIOR_STORAGE_KEY, TAB_STORAGE_KEY, SERVER_PROFILE_TABS_STORAGE_KEY, SESSION_RUNTIME_STORAGE_KEY,
+  WORKSPACE_STORAGE_KEY,
+]
+
+function importLegacyUi(storage: StorageLike, report: DesktopMigrationReport): void {
+  if (storage.getItem(LEGACY_UI_IMPORTED_KEY) === '1') return
+  for (const key of RENAMED_UI_KEYS) {
+    if (storage.getItem(key) !== null) continue
+    const value = storage.getItem(key.replace(/^cloudspire/, LEGACY_DESKTOP_NAME))
+    if (value === null) continue
+    const legacyEngine = key === ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY && value === LEGACY_DESKTOP_NAME
+    storage.setItem(key, legacyEngine ? 'cloudspire' : value)
+    report.migratedKeys.push(key)
+  }
+  storage.setItem(LEGACY_UI_IMPORTED_KEY, '1')
+}
+
 // Schema 6 retired the standalone Trace page: its list tab, its per-session
 // tabs and its Settings rail entry. Per-session traces now live in the chat's
 // 轨迹 view, so a trace tab reopens as that session's chat tab.
@@ -418,6 +453,8 @@ export function runDesktopPersistenceMigrations(storage: StorageLike | null = ge
   const report: DesktopMigrationReport = { migratedKeys: [] }
   if (!storage) return report
 
+  // Schema 14 imports the old namespace before normalizing the copied values.
+  runMigrationStep(report, LEGACY_UI_IMPORTED_KEY, () => importLegacyUi(storage, report))
   runMigrationStep(report, TAB_STORAGE_KEY, () => migrateTabs(storage, report))
   runMigrationStep(report, SERVER_PROFILE_TABS_STORAGE_KEY, () => migrateServerProfileTabs(storage, report))
   runMigrationStep(report, ACTIVE_SETTINGS_TAB_STORAGE_KEY, () => migrateActiveSettingsTab(storage, report))
@@ -456,12 +493,12 @@ export function runDesktopPersistenceMigrations(storage: StorageLike | null = ge
     }
   })
   // Schema 8 adds local Antigravity dual-engine UI preferences. Unset keys
-  // mean defaults (enabled when installed, cc-haha engine); only invalid values
+  // mean defaults (enabled when installed, cloudspire engine); only invalid values
   // are removed so upgrades stay idempotent and preserve user choices.
   runMigrationStep(report, ANTIGRAVITY_ENABLED_STORAGE_KEY, () =>
     normalizeEnumKey(storage, ANTIGRAVITY_ENABLED_STORAGE_KEY, ['0', '1'], report))
   runMigrationStep(report, ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY, () =>
-    normalizeEnumKey(storage, ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY, ['cc-haha', 'antigravity'], report))
+    normalizeEnumKey(storage, ANTIGRAVITY_LAST_ENGINE_STORAGE_KEY, ['cloudspire', 'antigravity'], report))
   runMigrationStep(report, ANTIGRAVITY_LAST_SELECTION_STORAGE_KEY, () => {
     const raw = storage.getItem(ANTIGRAVITY_LAST_SELECTION_STORAGE_KEY)
     if (raw === null) return

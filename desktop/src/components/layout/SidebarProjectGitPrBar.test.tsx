@@ -24,7 +24,7 @@ const t = (key: TranslationKey, params?: Record<string, string | number>) => {
 function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrStatus {
   return {
     sessionId: 's1',
-    workDir: '/workspace/cc-haha',
+    workDir: '/workspace/cloudspire',
     isGitRepo: true,
     branch: 'release/v0.9.5',
     defaultBranch: 'main',
@@ -35,11 +35,11 @@ function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrSt
     ahead: 0,
     behind: 0,
     mergedLocally: false,
-    repoFullName: 'NanmiCoder/cc-haha',
+    repoFullName: 'tripodxu/cloudspire',
     state: 'pr_open_pending',
     pr: {
       number: 2166,
-      url: 'https://github.com/NanmiCoder/cc-haha/pull/2166',
+      url: 'https://github.com/tripodxu/cloudspire/pull/2166',
       title: 'release: v0.9.5',
       state: 'open',
       isDraft: false,

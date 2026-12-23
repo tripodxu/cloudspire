@@ -22,10 +22,10 @@ import { handleSkillsApi } from './api/skills.js'
 import { handleMarketApi } from './api/market.js'
 import { handleComputerUseApi } from './api/computer-use.js'
 import { handleBrowserUseUiApi } from './api/browser-use.js'
-import { handleHahaOAuthApi } from './api/haha-oauth.js'
-import { handleHahaOpenAIOAuthApi } from './api/haha-openai-oauth.js'
-import { handleHahaGrokOAuthApi } from './api/haha-grok-oauth.js'
-import { handleHahaDeepSeekOAuthApi } from './api/haha-deepseek-oauth.js'
+import { handleCloudspireOAuthApi } from './api/cloudspire-oauth.js'
+import { handleCloudspireOpenAIOAuthApi } from './api/cloudspire-openai-oauth.js'
+import { handleCloudspireGrokOAuthApi } from './api/cloudspire-grok-oauth.js'
+import { handleCloudspireDeepSeekOAuthApi } from './api/cloudspire-deepseek-oauth.js'
 import { handleMcpApi } from './api/mcp.js'
 import { handleDiagnosticsApi } from './api/diagnostics.js'
 import { handleDoctorApi } from './api/doctor.js'
@@ -198,17 +198,17 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
     case 'providers':
       return handleProvidersApi(req, url, segments)
 
-    case 'haha-oauth':
-      return handleHahaOAuthApi(req, url, segments)
+    case 'cloudspire-oauth':
+      return handleCloudspireOAuthApi(req, url, segments)
 
-    case 'haha-openai-oauth':
-      return handleHahaOpenAIOAuthApi(req, url, segments)
+    case 'cloudspire-openai-oauth':
+      return handleCloudspireOpenAIOAuthApi(req, url, segments)
 
-    case 'haha-grok-oauth':
-      return handleHahaGrokOAuthApi(req, url, segments)
+    case 'cloudspire-grok-oauth':
+      return handleCloudspireGrokOAuthApi(req, url, segments)
 
-    case 'haha-deepseek-oauth':
-      return handleHahaDeepSeekOAuthApi(req, url, segments)
+    case 'cloudspire-deepseek-oauth':
+      return handleCloudspireDeepSeekOAuthApi(req, url, segments)
 
     case 'adapters':
       // Adapter protocols pull in platform SDKs that are unnecessary for the

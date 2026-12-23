@@ -238,7 +238,7 @@ describe('ThemeDiyStudio', () => {
       effortLevel: 'high',
     })
 
-    writeLastComposerEngine('cc-haha')
+    writeLastComposerEngine('cloudspire')
     createSpy.mockRestore()
     connectSpy.mockRestore()
   })
@@ -347,11 +347,11 @@ describe('ThemeDiyStudio', () => {
     // Copy external agent prompt
     fireEvent.click(screen.getByRole('button', { name: /Copy AI Authoring Prompt|复制 AI 制作提示词/i }))
     expect(writeText).toHaveBeenCalledTimes(1)
-    expect(writeText.mock.calls[0]?.[0]).toContain('.cchaha-skin.zip')
+    expect(writeText.mock.calls[0]?.[0]).toContain('.cloudspire-skin.zip')
 
     // Select skin pack file -> opens preview & rename dialog -> confirms with custom name
     const fileInput = screen.getByTestId('theme-pack-file-input') as HTMLInputElement
-    const fakeZip = new File(['PK\x03\x04'], 'external.cchaha-skin.zip', { type: 'application/zip' })
+    const fakeZip = new File(['PK\x03\x04'], 'external.cloudspire-skin.zip', { type: 'application/zip' })
     await act(async () => {
       fireEvent.change(fileInput, { target: { files: [fakeZip] } })
     })
@@ -688,7 +688,7 @@ describe('ThemeDiyStudio', () => {
 
     render(<CustomThemeGallery selectedThemeId={null} onSelect={() => {}} />)
     expect(screen.getByTestId('builtin-claude-skins-grid')).toBeTruthy()
-    expect(screen.getByText(/\.cchaha-skin\.zip/i)).toBeTruthy()
+    expect(screen.getByText(/\.cloudspire-skin\.zip/i)).toBeTruthy()
     const ladyCard = within(screen.getByTestId('builtin-theme-card-lady-claude-starlight')).getByRole('button', {
       name: /Lady Claude|Claude 大小姐/i,
     })
@@ -705,21 +705,21 @@ describe('ThemeDiyStudio', () => {
     createSpy.mockRestore()
   })
 
-  it('allows switching from Antigravity back to CC-Haha models with allowCrossEngineSwitch and keeps chosen model on Clear Chat', async () => {
+  it('allows switching from Antigravity back to cloudspire models with allowCrossEngineSwitch and keeps chosen model on Clear Chat', async () => {
     const switchSessionId = 'side-theme-switch-1'
     useProviderStore.setState({
       providers: [
         {
-          id: 'provider-cchaha-test',
+          id: 'provider-cloudspire-test',
           presetId: 'custom',
-          name: 'CC-Haha Provider',
+          name: 'cloudspire Provider',
           apiKey: 'sk-test',
           baseUrl: 'https://example.invalid',
           apiFormat: 'anthropic',
           models: { main: 'claude-sonnet-4-6', haiku: '', sonnet: '', opus: '' },
         },
       ],
-      activeId: 'provider-cchaha-test',
+      activeId: 'provider-cloudspire-test',
       hasLoadedProviders: true,
     })
     useSessionRuntimeStore.getState().setSelection(switchSessionId, {
@@ -728,22 +728,22 @@ describe('ThemeDiyStudio', () => {
     })
     const setRuntimeSpy = vi.spyOn(useChatStore.getState(), 'setSessionRuntime').mockImplementation(() => {})
 
-    // Even when current runtime is Antigravity and includeAntigravity is false, allowCrossEngineSwitch unlocks CC-Haha models
+    // Even when current runtime is Antigravity and includeAntigravity is false, allowCrossEngineSwitch unlocks cloudspire models
     const { unmount } = render(
       <ModelSelector runtimeKey={switchSessionId} allowCrossEngineSwitch />,
     )
     fireEvent.click(screen.getByRole('button', { name: /gemini-4-neon/i }))
-    const cchahaOption = screen.getAllByRole('option').find((btn) => /claude-sonnet-4-6/i.test(btn.textContent ?? ''))
-    expect(cchahaOption).toBeTruthy()
-    fireEvent.click(cchahaOption!)
+    const cloudspireOption = screen.getAllByRole('option').find((btn) => /claude-sonnet-4-6/i.test(btn.textContent ?? ''))
+    expect(cloudspireOption).toBeTruthy()
+    fireEvent.click(cloudspireOption!)
     expect(setRuntimeSpy).toHaveBeenCalledWith(
       switchSessionId,
-      expect.objectContaining({ providerId: 'provider-cchaha-test', modelId: 'claude-sonnet-4-6' }),
+      expect.objectContaining({ providerId: 'provider-cloudspire-test', modelId: 'claude-sonnet-4-6' }),
     )
     unmount()
     setRuntimeSpy.mockRestore()
 
-    // Clicking Clear Chat preserves the user's selected CC-Haha model even when main composer was on Antigravity
+    // Clicking Clear Chat preserves the user's selected cloudspire model even when main composer was on Antigravity
     writeLastComposerEngine('antigravity')
     useSessionRuntimeStore.getState().setSelection('side-theme-test-1', {
       providerId: null,
@@ -972,7 +972,7 @@ describe('ThemeDiyStudio', () => {
       vi.resetModules()
       const modB = await import('@/stores/customThemeStore')
 
-      expect(modA.THEME_STATE_BROADCAST_CHANNEL).toBe('cc-haha-theme-state')
+      expect(modA.THEME_STATE_BROADCAST_CHANNEL).toBe('cloudspire-theme-state')
       expect(typeof modA.attachThemeStateBroadcastSync).toBe('function')
       expect(typeof modB.attachThemeStateBroadcastSync).toBe('function')
 
@@ -1014,12 +1014,12 @@ describe('ThemeDiyStudio', () => {
       expect(modB.useCustomThemeStore.getState().preview?.name).toBe('Starlight v5')
       // Only window A should have posted; window B must not echo the received snapshot back.
       expect(postedMessages).toHaveLength(1)
-      expect(postedMessages[0]?.channel).toBe('cc-haha-theme-state')
+      expect(postedMessages[0]?.channel).toBe('cloudspire-theme-state')
 
       // Stale / equal revision snapshots delivered on the channel must not downgrade or echo.
       const serverProfileId = (postedMessages[0]?.data as { serverProfileId?: string } | undefined)?.serverProfileId
       expect(serverProfileId).toBeTruthy()
-      const observer = new FakeBroadcastChannel('cc-haha-theme-state')
+      const observer = new FakeBroadcastChannel('cloudspire-theme-state')
       observer.postMessage({
         type: 'theme_state_snapshot',
         serverProfileId,

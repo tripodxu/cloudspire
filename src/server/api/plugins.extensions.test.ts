@@ -224,8 +224,10 @@ describe('Plugins API extensions: marketplaces, install, and options', () => {
     expect(JSON.parse(getOpt2Text).configuredSecretKeys).toEqual(['apiSecret'])
 
     // 8. Delete marketplace (and block managed marketplaces)
-    const blockManaged = req('DELETE', '/api/plugins/marketplaces/haha-custom')
-    expect((await handlePluginsApi(blockManaged.req, blockManaged.url, blockManaged.segments)).status).toBe(400)
+    for (const name of ['cloudspire-custom', 'cloudspire-connectors', 'haha-custom', 'haha-connectors']) {
+      const blockManaged = req('DELETE', `/api/plugins/marketplaces/${name}`)
+      expect((await handlePluginsApi(blockManaged.req, blockManaged.url, blockManaged.segments)).status).toBe(400)
+    }
 
     const delReq = req('DELETE', '/api/plugins/marketplaces/corp-local')
     const delRes = await handlePluginsApi(delReq.req, delReq.url, delReq.segments)

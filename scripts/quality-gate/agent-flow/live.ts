@@ -14,7 +14,7 @@
  */
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -448,7 +448,7 @@ export async function executeAgentFlowAgainstProvider(
 
   const port = await getPort()
   const baseUrl = `http://127.0.0.1:${port}`
-  const workRoot = await mkdtemp(join(tmpdir(), `cc-haha-${options.label}-`))
+  const workRoot = await mkdtemp(join(tmpdir(), `cloudspire-${options.label}-`))
   cpSync(join(rootDir, FIXTURE), workRoot, { recursive: true })
 
   // Every write the run makes lands in the throwaway dir. CLAUDE_CLI_PATH is
@@ -458,7 +458,7 @@ export async function executeAgentFlowAgainstProvider(
     seedProviders: options.seedProviders,
     source: options.sandboxSource,
     envOverrides: {
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+      CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
       // This lane stands in for a desktop user's machine, which has no CI flag. With
       // CI set, the CLI insists on ANTHROPIC_API_KEY (src/utils/auth.ts) and exits at
       // startup on the desktop provider path, which hands credentials over differently.
@@ -572,7 +572,8 @@ export async function executeAgentFlowAgainstProvider(
     // not quietly cleaned up.
     const mutations = sandbox.detectUserStateMutations()
     sandbox.cleanup()
-    rmSync(workRoot, { recursive: true, force: true })
+    // Windows can keep a CLI's working directory locked briefly after shutdown.
+    await rm(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 })
     if (mutations.length > 0) {
       throw new Error(`${options.label} mutated real user state:\n  ${mutations.join('\n  ')}`)
     }

@@ -44,14 +44,14 @@ import {
   resolveDefaultRuntimeSelection,
   resolveProviderSlotModelId,
 } from '../../lib/runtimeSelection'
-import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
-import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
-import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
+import { useCloudspireOAuthStore } from '../../stores/cloudspireOAuthStore'
+import { useCloudspireOpenAIOAuthStore } from '../../stores/cloudspireOpenAIOAuthStore'
+import { useCloudspireGrokOAuthStore } from '../../stores/cloudspireGrokOAuthStore'
 import {
   GROK_OFFICIAL_MODELS,
   GROK_OFFICIAL_PROVIDER_ID,
 } from '../../constants/grokOfficialProvider'
-import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
+import { useCloudspireDeepSeekOAuthStore } from '../../stores/cloudspireDeepSeekOAuthStore'
 import {
   DEEPSEEK_ACCOUNT_CATALOG_MODELS,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
@@ -116,7 +116,7 @@ type Props = {
   savedProvidersOnly?: boolean
   /** Include Antigravity ACP models alongside other providers when unlocked (e.g. Theme DIY Studio). */
   includeAntigravity?: boolean
-  /** Allow switching freely between Antigravity ACP and standard CC-Haha providers. */
+  /** Allow switching freely between Antigravity ACP and standard cloudspire providers. */
   allowCrossEngineSwitch?: boolean
   disabled?: boolean
   compact?: boolean
@@ -482,14 +482,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     fetchOfficialCatalog,
     discoverAntigravity,
   } = useProviderStore()
-  const claudeOAuthStatus = useHahaOAuthStore((s) => s.status)
-  const fetchClaudeOAuthStatus = useHahaOAuthStore((s) => s.fetchStatus)
-  const openAIOAuthStatus = useHahaOpenAIOAuthStore((s) => s.status)
-  const fetchOpenAIOAuthStatus = useHahaOpenAIOAuthStore((s) => s.fetchStatus)
-  const grokOAuthStatus = useHahaGrokOAuthStore((s) => s.status)
-  const fetchGrokOAuthStatus = useHahaGrokOAuthStore((s) => s.fetchStatus)
-  const deepSeekOAuthStatus = useHahaDeepSeekOAuthStore((s) => s.status)
-  const fetchDeepSeekOAuthStatus = useHahaDeepSeekOAuthStore((s) => s.fetchStatus)
+  const claudeOAuthStatus = useCloudspireOAuthStore((s) => s.status)
+  const fetchClaudeOAuthStatus = useCloudspireOAuthStore((s) => s.fetchStatus)
+  const openAIOAuthStatus = useCloudspireOpenAIOAuthStore((s) => s.status)
+  const fetchOpenAIOAuthStatus = useCloudspireOpenAIOAuthStore((s) => s.fetchStatus)
+  const grokOAuthStatus = useCloudspireGrokOAuthStore((s) => s.status)
+  const fetchGrokOAuthStatus = useCloudspireGrokOAuthStore((s) => s.fetchStatus)
+  const deepSeekOAuthStatus = useCloudspireDeepSeekOAuthStore((s) => s.status)
+  const fetchDeepSeekOAuthStatus = useCloudspireDeepSeekOAuthStore((s) => s.fetchStatus)
   const runtimeSelection = useSessionRuntimeStore((state) =>
     runtimeKey ? state.selections[runtimeKey] : undefined,
   )
@@ -1261,10 +1261,10 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       return
     }
 
-    const claudeStatus = useHahaOAuthStore.getState().status
-    const openAIStatus = useHahaOpenAIOAuthStore.getState().status
-    const grokStatus = useHahaGrokOAuthStore.getState().status
-    const deepSeekStatus = useHahaDeepSeekOAuthStore.getState().status
+    const claudeStatus = useCloudspireOAuthStore.getState().status
+    const openAIStatus = useCloudspireOpenAIOAuthStore.getState().status
+    const grokStatus = useCloudspireGrokOAuthStore.getState().status
+    const deepSeekStatus = useCloudspireDeepSeekOAuthStore.getState().status
     const statuses = [claudeStatus, openAIStatus, grokStatus, deepSeekStatus]
     const providerState = useProviderStore.getState()
     if (providerState.providers.length > 0) {
@@ -1304,10 +1304,10 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       }
 
       const currentStatuses = [
-        useHahaOAuthStore.getState().status,
-        useHahaOpenAIOAuthStore.getState().status,
-        useHahaGrokOAuthStore.getState().status,
-        useHahaDeepSeekOAuthStore.getState().status,
+        useCloudspireOAuthStore.getState().status,
+        useCloudspireOpenAIOAuthStore.getState().status,
+        useCloudspireGrokOAuthStore.getState().status,
+        useCloudspireDeepSeekOAuthStore.getState().status,
       ]
       if (
         !currentStatuses.some((status) => status?.loggedIn === true) &&
@@ -1317,10 +1317,10 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       }
       if (!mountedRef.current) return
       const hasOfficialLogin = [
-        useHahaOAuthStore.getState().status,
-        useHahaOpenAIOAuthStore.getState().status,
-        useHahaGrokOAuthStore.getState().status,
-        useHahaDeepSeekOAuthStore.getState().status,
+        useCloudspireOAuthStore.getState().status,
+        useCloudspireOpenAIOAuthStore.getState().status,
+        useCloudspireGrokOAuthStore.getState().status,
+        useCloudspireDeepSeekOAuthStore.getState().status,
       ].some((status) => status?.loggedIn === true)
       if (hasOfficialLogin) {
         setOpen(true)

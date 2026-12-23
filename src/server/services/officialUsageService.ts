@@ -2,13 +2,13 @@
  * OfficialUsageService — unified, rate-limit-safe subscription quota aggregator.
  *
  * Design principles (anti-ban guardrails):
- * 1. Never queries any provider unless the user is already signed in inside cc-haha.
+ * 1. Never queries any provider unless the user is already signed in inside cloudspire.
  * 2. Caches each provider's quota for at least 5 minutes so main window, popover,
  *    tray, and floating widget share one cached snapshot without duplicating requests.
  * 3. Deduplicates concurrent in-flight fetches per provider.
  * 4. Enforces a 15-second cooldown on manual force refreshes and strictly honors
  *    HTTP 429 `Retry-After` / exponential backoff (5m -> 10m -> 20m -> 60m).
- * 5. Sends the exact official CLI protocol headers already used by cc-haha's
+ * 5. Sends the exact official CLI protocol headers already used by cloudspire's
  *    OAuth clients and disables cross-host redirects on credentialed requests.
  */
 
@@ -30,10 +30,10 @@ import type {
 } from '../../services/deepseekAuth/types.js'
 import { getProxyFetchOptions } from '../../utils/proxy.js'
 import { getNetworkProxyUrl, loadNetworkSettings } from './networkSettings.js'
-import { hahaOAuthService, type ClaudePlanUsageResult } from './hahaOAuthService.js'
-import { hahaOpenAIOAuthService, type StoredOpenAIOAuthTokens } from './hahaOpenAIOAuthService.js'
-import { hahaGrokOAuthService, type StoredGrokOAuthTokens } from './hahaGrokOAuthService.js'
-import { hahaDeepSeekOAuthService } from './hahaDeepSeekOAuthService.js'
+import { cloudspireOAuthService, type ClaudePlanUsageResult } from './cloudspireOAuthService.js'
+import { cloudspireOpenAIOAuthService, type StoredOpenAIOAuthTokens } from './cloudspireOpenAIOAuthService.js'
+import { cloudspireGrokOAuthService, type StoredGrokOAuthTokens } from './cloudspireGrokOAuthService.js'
+import { cloudspireDeepSeekOAuthService } from './cloudspireDeepSeekOAuthService.js'
 import {
   aggregateRollingLocalTokens,
   type RollingLocalTokenSummary,
@@ -493,11 +493,11 @@ export class OfficialUsageService {
     this.now = deps.now ?? (() => Date.now())
     this.fetchImpl = deps.fetchImpl ?? globalThis.fetch
     this.getProxyUrl = deps.getProxyUrl ?? (async () => getNetworkProxyUrl(await loadNetworkSettings()))
-    this.getClaudeTokens = deps.getClaudeTokens ?? (() => hahaOAuthService.ensureFreshTokens().catch(() => null))
-    this.getClaudePlanUsage = deps.getClaudePlanUsage ?? (() => hahaOAuthService.getPlanUsage())
-    this.getOpenAITokens = deps.getOpenAITokens ?? (() => hahaOpenAIOAuthService.ensureFreshTokens().catch(() => null))
-    this.getGrokTokens = deps.getGrokTokens ?? (() => hahaGrokOAuthService.ensureFreshTokens().catch(() => null))
-    this.getDeepSeekTokens = deps.getDeepSeekTokens ?? (() => hahaDeepSeekOAuthService.loadTokens().catch(() => null))
+    this.getClaudeTokens = deps.getClaudeTokens ?? (() => cloudspireOAuthService.ensureFreshTokens().catch(() => null))
+    this.getClaudePlanUsage = deps.getClaudePlanUsage ?? (() => cloudspireOAuthService.getPlanUsage())
+    this.getOpenAITokens = deps.getOpenAITokens ?? (() => cloudspireOpenAIOAuthService.ensureFreshTokens().catch(() => null))
+    this.getGrokTokens = deps.getGrokTokens ?? (() => cloudspireGrokOAuthService.ensureFreshTokens().catch(() => null))
+    this.getDeepSeekTokens = deps.getDeepSeekTokens ?? (() => cloudspireDeepSeekOAuthService.loadTokens().catch(() => null))
     this.fetchDeepSeekBalanceImpl = deps.fetchDeepSeekBalanceImpl ?? ((token, proxyUrl) =>
       fetchDeepSeekBalance(token, {
         identity: resolveDeepSeekClientIdentity(),

@@ -4,6 +4,7 @@ import { performMCPOAuthFlow, clearServerTokensFromLocalStorage, clearMcpClientC
 import type { MCPServerConnection, McpHTTPServerConfig, McpSSEServerConfig, ScopedMcpServerConfig } from '../mcp/types.js'
 import { savePluginOptions, loadPluginOptions, deletePluginOptions, type PluginOptionSchema, type PluginOptionValues } from '../../utils/plugins/pluginOptionsStorage.js'
 import { resolvePluginMcpEnvironment } from '../../utils/plugins/mcpPluginIntegration.js'
+import { installedConnectorPluginId } from './installedIdentity.js'
 
 import type {
   ConnectorConfiguration,
@@ -34,7 +35,7 @@ export type RemoteConnectorDependencies = {
 }
 
 function ownedName(recipe: RemoteConnectorRecipe): string {
-  if (!/^[a-z][a-z0-9-]*$/.test(recipe.id) || recipe.pluginId !== `office-${recipe.id}@haha-connectors`) throw new Error('Invalid managed remote connector identity')
+  if (!/^[a-z][a-z0-9-]*$/.test(recipe.id) || recipe.pluginId !== `office-${recipe.id}@cloudspire-connectors`) throw new Error('Invalid managed remote connector identity')
   return `office-${recipe.id}`
 }
 
@@ -263,9 +264,9 @@ const defaultDependencies: RemoteConnectorDependencies = {
   },
   oauth: (name, config, onUrl, signal) => performMCPOAuthFlow(name, config, onUrl, signal, { skipBrowserOpen: true }),
   disconnect: clearServerCache,
-  loadOptions: loadPluginOptions,
-  saveOptions: savePluginOptions,
-  deleteOptions: deletePluginOptions,
+  loadOptions: id => loadPluginOptions(installedConnectorPluginId(id)),
+  saveOptions: (id, values, schema) => savePluginOptions(installedConnectorPluginId(id), values, schema),
+  deleteOptions: id => deletePluginOptions(installedConnectorPluginId(id)),
   clearOAuth(name, config) {
     clearServerTokensFromLocalStorage(name, config)
     clearMcpClientConfig(name, config)

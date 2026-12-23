@@ -15,13 +15,13 @@ export type NormalizedSidebarProjectPreferences = SidebarProjectPreferences & {
   pinnedSessions: string[]
 }
 
-const PROJECT_ORDER_STORAGE_KEY = 'cc-haha-sidebar-project-order'
-const PROJECT_PINNED_STORAGE_KEY = 'cc-haha-sidebar-pinned-projects'
-const SESSION_PINNED_STORAGE_KEY = 'cc-haha-sidebar-pinned-sessions'
-const PROJECT_HIDDEN_STORAGE_KEY = 'cc-haha-sidebar-hidden-projects'
-const PROJECT_COLLAPSED_STORAGE_KEY = 'cc-haha-sidebar-collapsed-projects'
-const PROJECT_ORGANIZATION_STORAGE_KEY = 'cc-haha-sidebar-project-organization'
-const PROJECT_SORT_STORAGE_KEY = 'cc-haha-sidebar-project-sort'
+const PROJECT_ORDER_STORAGE_KEY = 'cloudspire-sidebar-project-order'
+const PROJECT_PINNED_STORAGE_KEY = 'cloudspire-sidebar-pinned-projects'
+const SESSION_PINNED_STORAGE_KEY = 'cloudspire-sidebar-pinned-sessions'
+const PROJECT_HIDDEN_STORAGE_KEY = 'cloudspire-sidebar-hidden-projects'
+const PROJECT_COLLAPSED_STORAGE_KEY = 'cloudspire-sidebar-collapsed-projects'
+const PROJECT_ORGANIZATION_STORAGE_KEY = 'cloudspire-sidebar-project-organization'
+const PROJECT_SORT_STORAGE_KEY = 'cloudspire-sidebar-project-sort'
 
 export function readStoredProjectOrder(): string[] {
   if (typeof localStorage === 'undefined') return []

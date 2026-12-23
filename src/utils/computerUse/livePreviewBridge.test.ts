@@ -126,14 +126,14 @@ describe('livePreviewBridge', () => {
   })
 
   test('serializes CLI HTTP preview posts so ended never overtakes in-flight or queued active frames', async () => {
-    const origUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
-    const origToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    const origSession = process.env.CC_HAHA_SESSION_ID
+    const origUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    const origToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    const origSession = process.env.CLOUDSPIRE_SESSION_ID
     const origFetch = globalThis.fetch
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'tok-test'
-    process.env.CC_HAHA_SESSION_ID = 'sess-cli'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'tok-test'
+    process.env.CLOUDSPIRE_SESSION_ID = 'sess-cli'
 
     const received: Array<{ status: string; hasFrame: boolean }> = []
     let releaseFirstPost!: () => void
@@ -199,24 +199,24 @@ describe('livePreviewBridge', () => {
       ])
     } finally {
       globalThis.fetch = origFetch
-      if (origUrl === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-      else process.env.CC_HAHA_DESKTOP_SERVER_URL = origUrl
-      if (origToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-      else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = origToken
-      if (origSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-      else process.env.CC_HAHA_SESSION_ID = origSession
+      if (origUrl === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+      else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = origUrl
+      if (origToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+      else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = origToken
+      if (origSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+      else process.env.CLOUDSPIRE_SESSION_ID = origSession
     }
   })
 
   test('stops CLI preview uploads mid-turn when server responds with enabled: false and isolates non-owning session end', async () => {
-    const origUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
-    const origToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    const origSession = process.env.CC_HAHA_SESSION_ID
+    const origUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    const origToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    const origSession = process.env.CLOUDSPIRE_SESSION_ID
     const origFetch = globalThis.fetch
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'tok-test'
-    process.env.CC_HAHA_SESSION_ID = 'sess-cli-off'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'tok-test'
+    process.env.CLOUDSPIRE_SESSION_ID = 'sess-cli-off'
 
     let postCount = 0
     globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
@@ -255,12 +255,12 @@ describe('livePreviewBridge', () => {
       expect(postCount).toBe(1)
     } finally {
       globalThis.fetch = origFetch
-      if (origUrl === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-      else process.env.CC_HAHA_DESKTOP_SERVER_URL = origUrl
-      if (origToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-      else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = origToken
-      if (origSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-      else process.env.CC_HAHA_SESSION_ID = origSession
+      if (origUrl === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+      else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = origUrl
+      if (origToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+      else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = origToken
+      if (origSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+      else process.env.CLOUDSPIRE_SESSION_ID = origSession
     }
   })
 
@@ -559,14 +559,14 @@ describe('livePreviewBridge', () => {
   })
 
   test('CLI queue coalescing preserves queued frame appName, bundleId, and cursor when a frameless metadata update follows', async () => {
-    const origUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
-    const origToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    const origSession = process.env.CC_HAHA_SESSION_ID
+    const origUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    const origToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    const origSession = process.env.CLOUDSPIRE_SESSION_ID
     const origFetch = globalThis.fetch
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'tok-coalesce'
-    process.env.CC_HAHA_SESSION_ID = 'sess-coalesce'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:41999'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'tok-coalesce'
+    process.env.CLOUDSPIRE_SESSION_ID = 'sess-coalesce'
 
     const received: ComputerUsePreviewEvent[] = []
     let releaseFirst!: () => void
@@ -624,24 +624,24 @@ describe('livePreviewBridge', () => {
       })
     } finally {
       globalThis.fetch = origFetch
-      if (origUrl === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-      else process.env.CC_HAHA_DESKTOP_SERVER_URL = origUrl
-      if (origToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-      else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = origToken
-      if (origSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-      else process.env.CC_HAHA_SESSION_ID = origSession
+      if (origUrl === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+      else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = origUrl
+      if (origToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+      else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = origToken
+      if (origSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+      else process.env.CLOUDSPIRE_SESSION_ID = origSession
     }
   })
 
   test('CLI queue applies latest-frame-wins backpressure when multiple JPEG frames queue while HTTP POST is in flight', async () => {
-    const origUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
-    const origToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    const origSession = process.env.CC_HAHA_SESSION_ID
+    const origUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    const origToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    const origSession = process.env.CLOUDSPIRE_SESSION_ID
     const origFetch = globalThis.fetch
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:41998'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'tok-lfw'
-    process.env.CC_HAHA_SESSION_ID = 'sess-lfw'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:41998'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'tok-lfw'
+    process.env.CLOUDSPIRE_SESSION_ID = 'sess-lfw'
 
     const received: ComputerUsePreviewEvent[] = []
     let releaseFirst!: () => void
@@ -704,12 +704,12 @@ describe('livePreviewBridge', () => {
       expect(frameUrls).toEqual(['data:image/jpeg;base64,FRAME3'])
     } finally {
       globalThis.fetch = origFetch
-      if (origUrl === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-      else process.env.CC_HAHA_DESKTOP_SERVER_URL = origUrl
-      if (origToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-      else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = origToken
-      if (origSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-      else process.env.CC_HAHA_SESSION_ID = origSession
+      if (origUrl === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+      else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = origUrl
+      if (origToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+      else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = origToken
+      if (origSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+      else process.env.CLOUDSPIRE_SESSION_ID = origSession
     }
   })
 

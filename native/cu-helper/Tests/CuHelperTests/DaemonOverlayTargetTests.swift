@@ -1,5 +1,5 @@
 import XCTest
-@testable import cc_haha_computer_use
+@testable import cloudspire_computer_use
 
 final class DaemonOverlayTargetTests: XCTestCase {
     private let textEditIdentity = AXTreeProcessIdentity(
@@ -11,10 +11,10 @@ final class DaemonOverlayTargetTests: XCTestCase {
     func testExplicitBackgroundPIDWinsRegardlessOfCandidateOrder() throws {
         let frontmostHost = AppTargetCandidate(
             pid: 900,
-            bundleIdentifier: "dev.cchaha.host",
-            bundleURL: URL(fileURLWithPath: "/Applications/Claude Code Haha.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            bundleIdentifier: "dev.cloudspire.host",
+            bundleURL: URL(fileURLWithPath: "/Applications/cloudspire.app"),
+            localizedName: "cloudspire",
+            executableName: "cloudspire"
         )
         let backgroundTarget = AppTargetCandidate(
             pid: 4321,
@@ -39,10 +39,10 @@ final class DaemonOverlayTargetTests: XCTestCase {
     func testOmittedTargetNeverFallsBackToFrontmost() throws {
         let host = AppTargetCandidate(
             pid: 900,
-            bundleIdentifier: "dev.cchaha.host",
-            bundleURL: URL(fileURLWithPath: "/Applications/Claude Code Haha.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            bundleIdentifier: "dev.cloudspire.host",
+            bundleURL: URL(fileURLWithPath: "/Applications/cloudspire.app"),
+            localizedName: "cloudspire",
+            executableName: "cloudspire"
         )
 
         XCTAssertNil(try DaemonOverlayTargetResolver.resolve(

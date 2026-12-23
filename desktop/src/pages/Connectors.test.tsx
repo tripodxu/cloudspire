@@ -443,7 +443,7 @@ it('renders custom and third-party plugin badges, filters by scopeFilter, and ap
     ...remote,
     id: 'custom-wiki',
     displayName: 'Custom Wiki',
-    pluginId: 'custom-wiki@haha-custom',
+    pluginId: 'custom-wiki@cloudspire-custom',
     source: 'custom',
     customKind: 'mcp-remote',
     mcpTransport: 'http',
@@ -893,7 +893,7 @@ it('omits pre-populated non-sensitive and boolean configuration when updating an
   const installedCustomUpdate: ConnectorDto = {
     ...remote,
     id: 'custom-update-bool',
-    pluginId: 'custom-update-bool@haha-custom',
+    pluginId: 'custom-update-bool@cloudspire-custom',
     displayName: 'Custom With Bool',
     source: 'custom',
     customKind: 'mcp-stdio',
@@ -925,7 +925,7 @@ it('accepts defaulted required fields, preserves non-sensitive fields across pre
   const defaultedCustom: ConnectorDto = {
     ...remote,
     id: 'defaulted-stdio',
-    pluginId: 'defaulted-stdio@haha-custom',
+    pluginId: 'defaulted-stdio@cloudspire-custom',
     displayName: 'Defaulted Stdio',
     source: 'custom',
     customKind: 'mcp-stdio',
@@ -945,7 +945,7 @@ it('accepts defaulted required fields, preserves non-sensitive fields across pre
   const updateThenAuth: ConnectorDto = {
     ...remote,
     id: 'nonsecret-update',
-    pluginId: 'nonsecret-update@haha-custom',
+    pluginId: 'nonsecret-update@cloudspire-custom',
     displayName: 'NonSecret Update',
     source: 'custom',
     customKind: 'mcp-stdio',

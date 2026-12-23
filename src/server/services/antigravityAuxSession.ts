@@ -37,7 +37,7 @@ const DEFAULT_SNAPSHOT_MAX_CHARS = 14_000
 const DEFAULT_DELTA_MAX_CHARS = 6_000
 const DEFAULT_SUGGESTION_TIMEOUT_MS = 30_000
 const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60_000
-const AUX_MODEL_OVERRIDE_ENV = 'CC_HAHA_ANTIGRAVITY_AUX_MODEL'
+const AUX_MODEL_OVERRIDE_ENV = 'CLOUDSPIRE_ANTIGRAVITY_AUX_MODEL'
 const CONTEXT_CLOSING_TAG = '</conversation_context>'
 const UPDATE_CLOSING_TAG = '</conversation_update>'
 
@@ -263,7 +263,7 @@ function compareAuxModelScores(a: AuxModelScore, b: AuxModelScore): number {
  * models (e.g. `gemini-5-hydrogen`, `gemini-4-flash-lite`) without code edits.
  *
  * Selection order:
- * 1. Explicit `overrideModelId` (`CC_HAHA_ANTIGRAVITY_AUX_MODEL`) if still advertised and not excluded.
+ * 1. Explicit `overrideModelId` (`CLOUDSPIRE_ANTIGRAVITY_AUX_MODEL`) if still advertised and not excluded.
  * 2. Highest-ranked lightweight model from `availableModels` (Gemini ultra-light/hydrogen/flash -> non-Gemini haiku/mini/lite, newest version first).
  * 3. Fallback to `fallbackModelId` (the parent session's model) when no lightweight candidate matches or all are cooling down.
  */

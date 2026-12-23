@@ -9,7 +9,7 @@ import {
   useActivityDisplayModeStore,
 } from './activityDisplayModeStore'
 
-const CHAT_APPEARANCE_KEY = 'cc-haha-chat-appearance'
+const CHAT_APPEARANCE_KEY = 'cloudspire-chat-appearance'
 
 describe('activity display mode preference', () => {
   beforeEach(() => {

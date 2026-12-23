@@ -69,13 +69,13 @@ function withoutHostManagedProviderVars(
 // Internal launch controls are never supplied by settings.env. This also
 // covers sdk-cli/OAuth sessions without host-managed provider routing.
 const HOST_TEAM_ENV_KEYS = new Set([
-  'CC_HAHA_AGENT_TEAMS_ENABLED',
-  'CC_HAHA_AGENT_TEAMS_DEFAULT',
+  'CLOUDSPIRE_AGENT_TEAMS_ENABLED',
+  'CLOUDSPIRE_AGENT_TEAMS_DEFAULT',
 ])
 
 const HOST_OWNED_ENV_KEYS = new Set([
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
-  'CC_HAHA_LOCAL_ACCESS_TOKEN',
+  'CLOUDSPIRE_LOCAL_ACCESS_TOKEN',
 ])
 
 function withoutHostOwnedEnvVars(
@@ -134,15 +134,15 @@ function isDesktopOfficialOAuthMode(): boolean {
 }
 
 /**
- * Read env vars from ~/.claude/cc-haha/settings.json (Haha-specific provider
+ * Read env vars from ~/.claude/cloudspire/settings.json (cloudspire-specific provider
  * config). This file is written by ProviderService.syncToSettings() and
  * contains ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, model defaults, etc.
  * Returns an empty object if the file doesn't exist or is invalid.
  */
-function getCcHahaSettingsEnv(): Record<string, string> {
+function getCloudspireSettingsEnv(): Record<string, string> {
   // Official desktop OAuth sessions get their preferences from original user
-  // settings (~/.claude/settings.json), never from cc-haha's active provider
-  // snapshot (~/.claude/cc-haha/providers.json + settings.json). Otherwise
+  // settings (~/.claude/settings.json), never from cloudspire's active provider
+  // snapshot (~/.claude/cloudspire/providers.json + settings.json). Otherwise
   // selecting Claude Official while another provider is the global default
   // leaks that default provider's routing and model env (or starts its
   // standalone proxy) into the Claude Official subprocess (#2054).
@@ -156,8 +156,8 @@ function getCcHahaSettingsEnv(): Record<string, string> {
       ? ensureStandaloneProviderProxy()
       : undefined
   try {
-    const ccHahaSettings = join(configDir, 'cc-haha', 'settings.json')
-    const raw = readFileSync(ccHahaSettings, 'utf-8')
+    const cloudspireSettings = join(configDir, 'cloudspire', 'settings.json')
+    const raw = readFileSync(cloudspireSettings, 'utf-8')
     const parsed = JSON.parse(raw) as { env?: Record<string, string>; providerEnvOwner?: unknown }
     const settingsEnv = normalizeLegacyDeepSeekManagedEnv(parsed.env ?? {}).env
     return mergeActiveProviderManagedEnv(settingsEnv, configDir, { serverPort, settingsProviderId: parsed.providerEnvOwner })
@@ -224,11 +224,11 @@ export function applySafeConfigEnvironmentVariables(): void {
     )
   }
 
-  // cc-haha provider isolation: apply env from ~/.claude/cc-haha/settings.json
-  // AFTER userSettings so Haha-specific provider config takes priority over
-  // the original Claude Code's settings. This prevents Haha from polluting
+  // cloudspire provider isolation: apply env from ~/.claude/cloudspire/settings.json
+  // AFTER userSettings so cloudspire-specific provider config takes priority over
+  // the original Claude Code's settings. This prevents cloudspire from polluting
   // ~/.claude/settings.json while still allowing it to override provider vars.
-  Object.assign(process.env, filterSettingsEnv(getCcHahaSettingsEnv()))
+  Object.assign(process.env, filterSettingsEnv(getCloudspireSettingsEnv()))
 
   // Compute remote-managed-settings eligibility now, with userSettings and
   // flagSettings env applied. Eligibility reads CLAUDE_CODE_USE_BEDROCK,
@@ -271,9 +271,9 @@ export function applyConfigEnvironmentVariables(): void {
 
   Object.assign(process.env, filterSettingsEnv(getSettings_DEPRECATED()?.env))
 
-  // cc-haha provider isolation: same as in applySafeConfigEnvironmentVariables,
-  // apply Haha-specific env last so it overrides the original settings.
-  Object.assign(process.env, filterSettingsEnv(getCcHahaSettingsEnv()))
+  // cloudspire provider isolation: same as in applySafeConfigEnvironmentVariables,
+  // apply cloudspire-specific env last so it overrides the original settings.
+  Object.assign(process.env, filterSettingsEnv(getCloudspireSettingsEnv()))
 
   // Clear caches so agents are rebuilt with the new env vars
   clearCACertsCache()

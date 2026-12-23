@@ -64,11 +64,11 @@ function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrSt
     ahead: 0,
     behind: 0,
     mergedLocally: false,
-    repoFullName: 'NanmiCoder/cc-haha',
+    repoFullName: 'tripodxu/cloudspire',
     state: 'pr_ci_failed',
     pr: {
       number: 430,
-      url: 'https://github.com/NanmiCoder/cc-haha/pull/430',
+      url: 'https://github.com/tripodxu/cloudspire/pull/430',
       title: 'fix(workspace): avoid blocking watch init',
       state: 'open',
       isDraft: false,
@@ -81,8 +81,8 @@ function makeStatus(overrides: Partial<SessionGitPrStatus> = {}): SessionGitPrSt
       canMerge: false,
       ciStatus: 'failing',
       checks: [
-        { name: 'check:desktop', status: 'failing', detailsUrl: 'https://github.com/NanmiCoder/cc-haha/runs/1', workflow: 'CI' },
-        { name: 'check:server', status: 'passing', detailsUrl: 'https://github.com/NanmiCoder/cc-haha/runs/2', workflow: 'CI' },
+        { name: 'check:desktop', status: 'failing', detailsUrl: 'https://github.com/tripodxu/cloudspire/runs/1', workflow: 'CI' },
+        { name: 'check:server', status: 'passing', detailsUrl: 'https://github.com/tripodxu/cloudspire/runs/2', workflow: 'CI' },
       ],
       checksSummary: {
         total: 2,
@@ -125,7 +125,7 @@ describe('SidebarGitPrPopover', () => {
 
     // Each check row exposes a distinct accessible IconButton label rather than duplicate "Open PR" labels.
     fireEvent.click(screen.getByRole('button', { name: 'Open check:desktop check log' }))
-    expect(openExternalMock).toHaveBeenCalledWith('https://github.com/NanmiCoder/cc-haha/runs/1')
+    expect(openExternalMock).toHaveBeenCalledWith('https://github.com/tripodxu/cloudspire/runs/1')
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Git & PR status' }))
     expect(onRefresh).toHaveBeenCalledTimes(1)

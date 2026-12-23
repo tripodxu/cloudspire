@@ -16,7 +16,7 @@ const imageMimeTypes = {
 
 function docsManifestPlugin() {
   return {
-    name: 'claude-code-haha-docs-manifest',
+    name: 'cloudspire-docs-manifest',
     async buildStart() {
       await generateDocsManifest()
     },

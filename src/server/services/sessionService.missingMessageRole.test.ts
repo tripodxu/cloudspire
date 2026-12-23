@@ -13,7 +13,7 @@ import { SessionService } from './sessionService.js'
 import { projectTrajectoryRows, type ProjectionEntry } from './trajectoryProjection.js'
 
 const sessionId = '2a044b6e-30cf-48cd-869a-86550731887a'
-const environmentKeys = ['CLAUDE_CONFIG_DIR', 'CC_HAHA_LOCAL_INDEX', 'HOME', 'USERPROFILE'] as const
+const environmentKeys = ['CLAUDE_CONFIG_DIR', 'CLOUDSPIRE_LOCAL_INDEX', 'HOME', 'USERPROFILE'] as const
 
 let directory: string
 let transcriptPath: string
@@ -24,7 +24,7 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'session-missing-role-1993-'))
   previous = Object.fromEntries(environmentKeys.map(key => [key, process.env[key]]))
   process.env.CLAUDE_CONFIG_DIR = directory
-  process.env.CC_HAHA_LOCAL_INDEX = 'off'
+  process.env.CLOUDSPIRE_LOCAL_INDEX = 'off'
   process.env.HOME = directory
   process.env.USERPROFILE = directory
   const projectDir = join(directory, 'projects', 'fixture-project')
@@ -44,7 +44,7 @@ afterEach(async () => {
 /**
  * Sanitized transcript fixture from Issue #1993:
  * Third-party Anthropic-compatible streaming endpoint (vLLM with exclude_unset=True)
- * omits `message.role` while cc-haha still persists top-level `type: "assistant"`.
+ * omits `message.role` while cloudspire still persists top-level `type: "assistant"`.
  */
 function buildIssue1993Entries(): Record<string, unknown>[] {
   return [

@@ -1,7 +1,7 @@
 /**
  * Official Built-in Claude Character Skin Presets
  *
- * Complete, WCAG-AA verified declarative skins bundled directly with CC-Haha so
+ * Complete, WCAG-AA verified declarative skins bundled directly with cloudspire so
  * users can click once to preview or switch immediately in both Theme DIY Studio
  * and Settings without waiting for an AI generation round-trip or importing a zip.
  */

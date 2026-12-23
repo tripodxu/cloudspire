@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { parse } from 'yaml'
 import { buildMessage, carryForwardApk, deliverBuild, EAS_CLI_VERSION, findReusableBuild, fingerprintInputs, isBuildInput, parseDelivery, planDelivery, selectReusableBuild, submissionAlreadyFinished, type Delivery } from './mobile-release'
 
@@ -58,7 +58,7 @@ describe('mobile release planning', () => {
     expect(planDelivery(input)).toMatchObject({ build: false, carry: false, previous: delivery })
   })
   test('an unchanged Android APK is carried to the new release, but never re-attached on a retry of the same tag', () => {
-    const apk = { ...delivery, platform: 'android' as const, destination: 'github-release' as const, asset: 'cc-haha-mobile-0.1.0-test.apk', sha256: fingerprint }
+    const apk = { ...delivery, platform: 'android' as const, destination: 'github-release' as const, asset: 'cloudspire-mobile-0.1.0-test.apk', sha256: fingerprint }
     expect(planDelivery({ ...input, platform: 'android', deliveries: [apk] })).toMatchObject({ build: false, carry: true, previous: apk })
     expect(planDelivery({ ...input, platform: 'android', tag: apk.tag, commit, deliveries: [apk] }).carry).toBeFalsy()
   })
@@ -87,12 +87,12 @@ describe('mobile release planning', () => {
     const context = { platform: 'ios' as const, projectId: buildId, owner: 'test', packageManager: 'bun@1.4.3' }
     const base = `100644 blob ${commit}\tmobile/app.json\0`
     const hash = fingerprintInputs(base, context, () => '')
-    for (const path of ['desktop/src/App.tsx', 'mobile/src/core/example.test.ts', 'mobile/README.md', 'mobile/scripts/fixture-server.ts', 'mobile/.env', 'mobile/credentials.json', 'mobile/android/build.gradle', 'mobile/ios/Podfile', 'mobile/modules/cchaha-duty/node_modules/x/index.js']) {
+    for (const path of ['desktop/src/App.tsx', 'mobile/src/core/example.test.ts', 'mobile/README.md', 'mobile/scripts/fixture-server.ts', 'mobile/.env', 'mobile/credentials.json', 'mobile/android/build.gradle', 'mobile/ios/Podfile', 'mobile/modules/cloudspire-duty/node_modules/x/index.js']) {
       expect(isBuildInput(path)).toBe(false)
       expect(fingerprintInputs(`${base}100644 blob ${commit}\t${path}\0`, context, () => '')).toBe(hash)
     }
     // A local Expo module's own native sources ship in the binary, unlike the generated projects.
-    for (const path of ['mobile/src/app/index.tsx', 'mobile/plugins/withPinnedWebSockets.js', 'mobile/bun.lock', 'mobile/eas.json', 'mobile/modules/cchaha-duty/android/src/main/java/app/cchaha/duty/DutyService.kt', 'mobile/modules/cchaha-duty/android/src/main/AndroidManifest.xml']) {
+    for (const path of ['mobile/src/app/index.tsx', 'mobile/plugins/withPinnedWebSockets.js', 'mobile/bun.lock', 'mobile/eas.json', 'mobile/modules/cloudspire-duty/android/src/main/java/app/cloudspire/duty/DutyService.kt', 'mobile/modules/cloudspire-duty/android/src/main/AndroidManifest.xml']) {
       expect(isBuildInput(path)).toBe(true)
       expect(fingerprintInputs(`${base}100644 blob ${commit}\t${path}\0`, context, () => '')).not.toBe(hash)
     }
@@ -158,13 +158,13 @@ describe('mobile delivery outcomes', () => {
     const calls: string[] = []
     await deliverBuild('android', { ...build, platform: 'ANDROID' }, {
       submit: async () => { throw new Error('must not submit Android') },
-      uploadApk: async () => { calls.push('apk'); return { asset: 'cc-haha-mobile-test.apk', sha256: fingerprint } },
+      uploadApk: async () => { calls.push('apk'); return { asset: 'cloudspire-mobile-test.apk', sha256: fingerprint } },
       record: async item => { expect(item.sha256).toBe(fingerprint); calls.push('record') },
     })
     expect(calls).toEqual(['apk', 'record'])
   })
   test('carrying an APK forward re-uses the recorded build and refuses a file that no longer matches its checksum', async () => {
-    const apk: Delivery = { ...delivery, platform: 'android', destination: 'github-release', asset: 'cc-haha-mobile-0.1.0-test.apk', sha256: fingerprint }
+    const apk: Delivery = { ...delivery, platform: 'android', destination: 'github-release', asset: 'cloudspire-mobile-0.1.0-test.apk', sha256: fingerprint }
     const calls: string[] = []
     const effects = (sha256: string) => ({
       download: async (previous: Delivery) => { calls.push(`download:${previous.tag}`); return { path: '/tmp/apk', sha256 } },
@@ -213,9 +213,16 @@ function fixtureRepo(tag: string, gh: string) {
   writeFileSync(join(root, 'mobile/package.json'), JSON.stringify({ version: '0.1.0' }))
   writeFileSync(join(root, 'mobile/app.json'), JSON.stringify({ expo: { version: '0.1.0' } }))
   writeFileSync(join(root, 'mobile/eas.json'), '{}')
-  writeFileSync(join(root, 'bin/gh'), gh, { mode: 0o755 })
-  writeFileSync(join(root, 'bin/bunx'), '#!/usr/bin/env bun\nthrow new Error("EAS must not run here")\n', { mode: 0o755 })
-  const env = { PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: join(root, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', EXPO_PROJECT_ID: buildId, EXPO_OWNER: 'fixture', ASC_APP_ID: '123456789', GITHUB_REPOSITORY: 'fixture/repo', MOBILE_RELEASE_TAG: tag, MOBILE_RELEASE_PLATFORM: 'ios' }
+  function mockCommand(name: string, script: string) {
+    const file = join(root, 'bin', name)
+    if (process.platform === 'win32') {
+      writeFileSync(`${file}.js`, script)
+      writeFileSync(`${file}.cmd`, `@"${process.execPath}" --no-env-file "%~dp0${name}.js" %*\r\n`)
+    } else writeFileSync(file, script, { mode: 0o755 })
+  }
+  mockCommand('gh', gh)
+  mockCommand('bunx', '#!/usr/bin/env bun\nthrow new Error("EAS must not run here")\n')
+  const env = { PATH: `${join(root, 'bin')}${delimiter}${process.env.PATH}`, HOME: join(root, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', EXPO_PROJECT_ID: buildId, EXPO_OWNER: 'fixture', ASC_APP_ID: '123456789', GITHUB_REPOSITORY: 'fixture/repo', MOBILE_RELEASE_TAG: tag, MOBILE_RELEASE_PLATFORM: 'ios' }
   for (const args of [['init', '-q'], ['add', '.'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture'], ['-c', 'tag.gpgsign=false', 'tag', tag]]) {
     const result = Bun.spawnSync(['git', ...args], { cwd: root, env })
     expect(result.exitCode, result.stderr.toString()).toBe(0)
@@ -238,7 +245,7 @@ test('real runner dry-run never builds or mutates EAS config; draft releases fai
 })
 
 test('a desktop release without mobile changes re-attaches the verified APK and its manifest without touching EAS', () => {
-  const apkName = `cc-haha-mobile-0.1.0-${buildId}.apk`
+  const apkName = `cloudspire-mobile-0.1.0-${buildId}.apk`
   const gh = String.raw`#!/usr/bin/env bun
 import { appendFileSync, copyFileSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'

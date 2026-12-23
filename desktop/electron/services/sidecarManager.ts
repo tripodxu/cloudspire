@@ -33,8 +33,8 @@ export const SERVER_STARTUP_TIMEOUT_MS = 30_000
 export const SERVER_STARTUP_LOG_LIMIT = 80
 export const HOST_DIAGNOSTICS_LINE_LIMIT = 80
 export const HOST_DIAGNOSTICS_BYTE_LIMIT = 256 * 1024
-export const ELECTRON_DIAGNOSTICS_FILE_ENV = 'CC_HAHA_ELECTRON_DIAGNOSTICS_FILE'
-export const RIPGREP_PATH_ENV = 'CC_HAHA_RIPGREP_PATH'
+export const ELECTRON_DIAGNOSTICS_FILE_ENV = 'CLOUDSPIRE_ELECTRON_DIAGNOSTICS_FILE'
+export const RIPGREP_PATH_ENV = 'CLOUDSPIRE_RIPGREP_PATH'
 const HOST_DIAGNOSTICS_LINE_BYTE_LIMIT = 4096
 // Shared with the Tauri shell (src-tauri/src/lib.rs) so both desktop builds
 // reuse the same sticky port across restarts (issue #767).
@@ -65,8 +65,8 @@ const PROXY_ENV_KEYS = [
   'ALL_PROXY',
   'all_proxy',
 ] as const
-export const SYSTEM_PROXY_BRIDGE_ENV = 'CC_HAHA_SYSTEM_PROXY_URL'
-export const SYSTEM_PROXY_ERROR_ENV = 'CC_HAHA_SYSTEM_PROXY_ERROR'
+export const SYSTEM_PROXY_BRIDGE_ENV = 'CLOUDSPIRE_SYSTEM_PROXY_URL'
+export const SYSTEM_PROXY_ERROR_ENV = 'CLOUDSPIRE_SYSTEM_PROXY_ERROR'
 const LOOPBACK_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1'] as const
 
 export function resolveHostTriple(platform = process.platform, arch = process.arch): string {
@@ -205,7 +205,7 @@ export type OrphanSidecarCleanupDeps = {
 
 const ORPHAN_SIDECAR_QUERY_TIMEOUT_MS = 5_000
 const ORPHAN_SIDECAR_KILL_TIMEOUT_MS = 5_000
-export const ORPHAN_SIDECAR_EXE_ENV = 'CC_HAHA_ORPHAN_SIDECAR_EXE'
+export const ORPHAN_SIDECAR_EXE_ENV = 'CLOUDSPIRE_ORPHAN_SIDECAR_EXE'
 
 function windowsPowerShellExecutable(env: NodeJS.ProcessEnv): string {
   const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
@@ -319,10 +319,10 @@ export function electronHostDiagnosticsFile(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir(),
 ): string {
-  return path.join(claudeConfigDir(env, homeDir), 'cc-haha', 'diagnostics', 'electron-host.log')
+  return path.join(claudeConfigDir(env, homeDir), 'cloudspire', 'diagnostics', 'electron-host.log')
 }
 
-/** Parse h5Access.fixedPort out of cc-haha/settings.json contents. */
+/** Parse h5Access.fixedPort out of cloudspire/settings.json contents. */
 export function parseH5FixedPort(contents: string): number | null {
   let value: unknown
   try {
@@ -340,7 +340,7 @@ export function parseH5FixedPort(contents: string): number | null {
 
 export function readH5FixedPort(env: NodeJS.ProcessEnv = process.env): number | null {
   try {
-    const settingsPath = path.join(claudeConfigDir(env), 'cc-haha', 'settings.json')
+    const settingsPath = path.join(claudeConfigDir(env), 'cloudspire', 'settings.json')
     return parseH5FixedPort(readFileSync(settingsPath, 'utf-8'))
   } catch {
     return null
@@ -542,7 +542,7 @@ export function appendHostDiagnostic(
 function ensurePrivateHostDiagnosticsDirectory(directory: string): void {
   const parent = path.dirname(directory)
   const rootBoundary = path.basename(directory) === 'diagnostics' &&
-      path.basename(parent) === 'cc-haha'
+      path.basename(parent) === 'cloudspire'
     ? path.dirname(parent)
     : parent
   mkdirSync(rootBoundary, { recursive: true, mode: 0o700 })
@@ -654,7 +654,7 @@ export function sanitizeHostDiagnostic(line: string, homeDir = os.homedir()): st
       /\b((?:(?:[a-z0-9]+_)*(?:api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|password|secret))\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       '$1[REDACTED]',
     )
-    .replace(/\b(?:sk-(?:ant-api03-|proj-)?|ghp_|cch_srv_|cch_pair_)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
+    .replace(/\b(?:sk-(?:ant-api03-|proj-)?|ghp_|cloudspire_srv_|cch_srv_|cch_pair_)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
     .trimEnd()
   if (homeDir) sanitized = sanitized.replaceAll(homeDir, '[HOME]')
   return truncateUtf8(sanitized, HOST_DIAGNOSTICS_LINE_BYTE_LIMIT)
@@ -861,14 +861,14 @@ export function spawnSidecar(plan: SidecarPlan, deps: SpawnSidecarDeps = {}): Si
   try {
     return (deps.spawnFn ?? spawn)(plan.command, plan.args, {
       env: plan.env,
-      stdio: [plan.env.CC_HAHA_MIGRATION_CONTROL === '1' && plan.args[0] === 'adapters' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      stdio: [plan.env.CLOUDSPIRE_MIGRATION_CONTROL === '1' && plan.args[0] === 'adapters' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
     }) as SidecarChild
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
     if (typeof code !== 'string' || !UNEXECUTABLE_SIDECAR_ERROR_CODES.has(code)) throw error
     throw new Error(
-      `Electron sidecar could not be executed (${code}): ${plan.command}. The file may be damaged, incomplete, or blocked by security software. Reinstall cc-haha with the full installer, and allow its install directory in your security software if this keeps happening.`,
+      `Electron sidecar could not be executed (${code}): ${plan.command}. The file may be damaged, incomplete, or blocked by security software. Reinstall cloudspire with the full installer, and allow its install directory in your security software if this keeps happening.`,
       { cause: error },
     )
   }

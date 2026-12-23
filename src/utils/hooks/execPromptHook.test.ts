@@ -64,7 +64,7 @@ function stallUntilAborted({ signal }: { signal?: AbortSignal } = {}) {
 const goalHook = {
   type: 'prompt',
   prompt: [
-    '<cc-haha-goal-hook>',
+    '<cloudspire-goal-hook>',
     '<goal-objective>',
     'ship the goal',
     '</goal-objective>',
@@ -292,7 +292,7 @@ describe('executeStopHooks explicit prompt hook timeout', () => {
       timeoutError?.message?.type === 'attachment' &&
       timeoutError.message.attachment.type === 'hook_non_blocking_error'
     ) {
-      expect(timeoutError.message.attachment.command).toContain('<cc-haha-goal-hook>')
+      expect(timeoutError.message.attachment.command).toContain('<cloudspire-goal-hook>')
       expect(timeoutError.message.attachment.stderr).toContain('evaluation timed out')
     }
   })

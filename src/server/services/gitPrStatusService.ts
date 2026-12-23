@@ -425,7 +425,7 @@ export function resolveTrustedGitHubEnterpriseHosts(env: Record<string, string>)
     trustedHosts.add(ghHost)
   }
 
-  const explicitHosts = env.CC_HAHA_GITHUB_HOSTS?.split(',') ?? []
+  const explicitHosts = env.CLOUDSPIRE_GITHUB_HOSTS?.split(',') ?? []
   for (const item of explicitHosts) {
     const candidate = item.trim().toLowerCase()
     if (candidate && candidate !== 'github.com' && isValidGitHubHostname(candidate)) {
@@ -1080,7 +1080,7 @@ export async function resolveGitHubTokenWithEnv(
   }
 
   // Non-github.com hosts (GitHub Enterprise Server) MUST be explicitly trusted by
-  // the user's gh hosts.yml, GH_HOST, or CC_HAHA_GITHUB_HOSTS before invoking `gh`
+  // the user's gh hosts.yml, GH_HOST, or CLOUDSPIRE_GITHUB_HOSTS before invoking `gh`
   // or sending any credential, preventing arbitrary git remote SSRF/token exfiltration.
   const { trustedHosts, ghHost } = resolveTrustedGitHubEnterpriseHosts(env)
   if (!trustedHosts.has(normalizedHost)) {
@@ -1152,7 +1152,7 @@ async function defaultFetchGraphQL(
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'cc-haha-desktop',
+        'User-Agent': 'cloudspire-desktop',
       },
       body: JSON.stringify({ query, variables }),
       signal: controller.signal,
@@ -1259,7 +1259,7 @@ export class GitPrStatusService {
     this.fetchGraphQL = deps.fetchGraphQL ?? defaultFetchGraphQL
     this.isGitHubDisabled =
       deps.isGitHubDisabled ??
-      (() => process.env.CC_HAHA_DISABLE_GITHUB_PR_STATUS === '1')
+      (() => process.env.CLOUDSPIRE_DISABLE_GITHUB_PR_STATUS === '1')
   }
 
   clearCaches(): void {
@@ -1293,7 +1293,7 @@ export class GitPrStatusService {
     })
 
     // Resolve per-session effective branch / worktree view before Layer 2 batching,
-    // because isolated cc-haha worktrees map synthetic `worktree-desktop-*` branches
+    // because isolated cloudspire worktrees map synthetic `worktree-desktop-*` branches
     // back to their business branch and unmaterialized worktrees must not inherit
     // the main checkout's live branch or dirty state.
     type ResolvedEntry = {

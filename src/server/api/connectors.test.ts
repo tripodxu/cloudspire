@@ -202,8 +202,8 @@ test('custom connector CRUD, trust approval, per-tool toggle, and import preview
     expect(selectedText).not.toContain('keep-secret')
     const selectedBody = JSON.parse(selectedText) as { items: ConnectorDto[] }
     expect(selectedBody.items.map((item) => item.id)).toEqual(['keepme'])
-    expect(savedSecrets.get('keepme@haha-custom')).toEqual({ Authorization: 'keep-secret' })
-    expect(savedSecrets.has('skipme@haha-custom')).toBe(false)
+    expect(savedSecrets.get('keepme@cloudspire-custom')).toEqual({ Authorization: 'keep-secret' })
+    expect(savedSecrets.has('skipme@cloudspire-custom')).toBe(false)
 
     // 7. DELETE /api/connectors/:id removes custom connector
     const delRes = await call('/corp-wiki', 'DELETE')

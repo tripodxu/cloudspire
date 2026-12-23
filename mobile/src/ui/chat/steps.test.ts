@@ -299,7 +299,7 @@ describe('turn folding', () => {
 
 describe('step labels', () => {
   test('maps every documented tool to its verb and object', () => {
-    const workDir = '/Users/me/code/cc-haha'
+    const workDir = '/Users/me/code/cloudspire'
     const label = (name: string, input: unknown) => describeStep(tool('x', name, input), workDir)
     expect(label('Read', { file_path: `${workDir}/src/app/connect.tsx` })).toEqual({
       verb: '读取',
@@ -473,7 +473,7 @@ describe('Browser Use, Computer Use, and Antigravity tool presentation', () => {
         tool('1', 'BrowserNavigate', { url: 'https://example.com' }),
         tool('2', 'BrowserSnapshot', { screenshot: true }),
         tool('3', 'BrowserAct', { steps: [{ action: 'click', ref: '@e4', label: '登录' }] }),
-        tool('4', 'mcp__cc-haha-computer-use__js', { code: 'await cua.getApp("Safari")' }),
+        tool('4', 'mcp__cloudspire-computer-use__js', { code: 'await cua.getApp("Safari")' }),
         tool('5', 'ReadSession', { sessionId: 's-prev' }),
         tool('6', 'Antigravity: Run custom tool', {}),
       ])

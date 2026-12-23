@@ -40,7 +40,7 @@ describe('serverProfileConfiguration', () => {
       isServerProfileSaveInput({
         name: 'Ubuntu Cloud',
         baseUrl: 'https://code.example.com',
-        token: 'cch_srv_secret_token_1234',
+        token: 'cloudspire_srv_secret_token_1234',
         defaultWorkDir: '/workspace',
       }),
     ).toBe(true)
@@ -78,7 +78,7 @@ describe('serverProfileConfiguration', () => {
     expect(
       isServerConnectionTestInput({
         baseUrl: 'https://code.example.com',
-        token: 'cch_srv_123456',
+        token: 'cloudspire_srv_123456',
       }),
     ).toBe(true)
     expect(isServerConnectionTestInput({ baseUrl: 'ftp://invalid.example' })).toBe(false)
@@ -93,10 +93,10 @@ describe('serverProfileConfiguration', () => {
     expect(isServerPairingClaimInput({ baseUrl: 'http://192.168.1.50:3456', code: 'ab' })).toBe(false)
   })
 
-  it('parses cchaha:// connect URIs, fragment URLs, and multi-line terminal snippets', () => {
+  it('parses cloudspire:// connect URIs, fragment URLs, and multi-line terminal snippets', () => {
     expect(
       parseServerConnectInput(
-        'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Ubuntu+Box&workdir=%2Fworkspace#pair=ABCD-EFGH-JKLM-NPQR',
+        'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Ubuntu+Box&workdir=%2Fworkspace#pair=ABCD-EFGH-JKLM-NPQR',
       ),
     ).toEqual({
       baseUrl: 'http://192.168.1.50:3456',
@@ -107,22 +107,27 @@ describe('serverProfileConfiguration', () => {
 
     expect(
       parseServerConnectInput(
-        'http://100.80.1.2:3456#token=cch_srv_abcdefghijklmnopqrstuvwxyz',
+        'http://100.80.1.2:3456#token=cloudspire_srv_abcdefghijklmnopqrstuvwxyz',
       ),
     ).toEqual({
       baseUrl: 'http://100.80.1.2:3456',
-      token: 'cch_srv_abcdefghijklmnopqrstuvwxyz',
-    })
-
-    expect(
-      parseServerConnectInput(
-        '[LAN] http://192.168.1.50:3456\nToken: cch_srv_0123456789abcdef0123456789',
-      ),
-    ).toEqual({
-      baseUrl: 'http://192.168.1.50:3456',
-      token: 'cch_srv_0123456789abcdef0123456789',
+      token: 'cloudspire_srv_abcdefghijklmnopqrstuvwxyz',
     })
 
     expect(parseServerConnectInput('http://192.168.1.50:3456')).toBeNull()
+  })
+
+  it.each(['cloudspire_srv_', 'cch_srv_'])('preserves %s credentials from CLI output', (prefix) => {
+    const baseUrl = 'http://192.168.1.50:3456'
+    const token = `${prefix}0123456789abcdef0123456789`
+    expect(parseServerConnectInput(`[LAN] ${baseUrl}\nToken: ${token}`)).toEqual({ baseUrl, token })
+    expect(parseServerConnectInput(`[LAN] ${baseUrl}\nToken: ${prefix}short`)).toBeNull()
+  })
+
+  it('accepts an older server connect URI without rewriting its token', () => {
+    const token = 'cch_srv_0123456789abcdef0123456789'
+    const baseUrl = 'https://code.example.test'
+    expect(parseServerConnectInput(`cchaha://connect?url=${encodeURIComponent(baseUrl)}#token=${token}`))
+      .toEqual({ baseUrl, token })
   })
 })

@@ -15,7 +15,7 @@ import * as path from 'node:path'
 import { Database } from 'bun:sqlite'
 import type { ModelUsage } from '../../entrypoints/agentSdkTypes.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { getCcHahaDir } from '../../utils/envUtils.js'
+import { getCloudspireDir } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
 import {
   countUtcCalendarDaysInclusive,
@@ -676,10 +676,10 @@ export async function collectAntigravityUsageRoots(
   }
 
   const candidateDirs: string[] = []
-  // Only honor process-level CC_HAHA_ANTIGRAVITY_APP_DATA_DIR when callers did
+  // Only honor process-level CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR when callers did
   // not pass an explicit isolated `homeDir`.
   if (options.homeDir === undefined) {
-    const configuredAppDataDir = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR?.trim()
+    const configuredAppDataDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR?.trim()
     if (configuredAppDataDir) {
       candidateDirs.push(path.resolve(configuredAppDataDir))
     }
@@ -847,7 +847,7 @@ export async function collectAntigravityCandidates(
 // ─── Regenerable incremental disk cache ───────────────────────────────────────
 
 function getDiskCachePath(): string {
-  return path.join(getCcHahaDir(), 'cache', ANTIGRAVITY_DISK_CACHE_FILENAME)
+  return path.join(getCloudspireDir(), 'cache', ANTIGRAVITY_DISK_CACHE_FILENAME)
 }
 
 async function ensureDiskCacheLoaded(): Promise<string> {

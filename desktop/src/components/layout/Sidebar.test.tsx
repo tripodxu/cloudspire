@@ -295,13 +295,13 @@ import { useTeamStore } from '@/stores/teamStore'
 import { useGitPrStatusStore } from '@/stores/gitPrStatusStore'
 import type { TeamMember, TeamWorkbenchTimeline } from '@/types/team'
 
-const PROJECT_ORDER_STORAGE_KEY = 'cc-haha-sidebar-project-order'
-const PROJECT_PINNED_STORAGE_KEY = 'cc-haha-sidebar-pinned-projects'
-const SESSION_PINNED_STORAGE_KEY = 'cc-haha-sidebar-pinned-sessions'
-const PROJECT_HIDDEN_STORAGE_KEY = 'cc-haha-sidebar-hidden-projects'
-const PROJECT_COLLAPSED_STORAGE_KEY = 'cc-haha-sidebar-collapsed-projects'
-const PROJECT_ORGANIZATION_STORAGE_KEY = 'cc-haha-sidebar-project-organization'
-const PROJECT_SORT_STORAGE_KEY = 'cc-haha-sidebar-project-sort'
+const PROJECT_ORDER_STORAGE_KEY = 'cloudspire-sidebar-project-order'
+const PROJECT_PINNED_STORAGE_KEY = 'cloudspire-sidebar-pinned-projects'
+const SESSION_PINNED_STORAGE_KEY = 'cloudspire-sidebar-pinned-sessions'
+const PROJECT_HIDDEN_STORAGE_KEY = 'cloudspire-sidebar-hidden-projects'
+const PROJECT_COLLAPSED_STORAGE_KEY = 'cloudspire-sidebar-collapsed-projects'
+const PROJECT_ORGANIZATION_STORAGE_KEY = 'cloudspire-sidebar-project-organization'
+const PROJECT_SORT_STORAGE_KEY = 'cloudspire-sidebar-project-sort'
 
 function makeSession(
   id: string,
@@ -388,8 +388,8 @@ function makeDesktopUiPreferencesResponse({
       sidebar,
       projectDisplayNames,
       profile: {
-        displayName: 'cc-haha',
-        subtitle: 'github.com/NanmiCoder/cc-haha',
+        displayName: 'cloudspire',
+        subtitle: 'github.com/tripodxu/cloudspire',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -1244,10 +1244,8 @@ describe('Sidebar', () => {
   })
 
   it('keeps every control in the title region clickable on the drag region', async () => {
-    // Only controls inside a drag region are no-drag now, so the rule has to
-    // name every kind the titlebars hold — the repository link here is an <a>,
-    // not a button, and dropping `a` from the rule would let a press on it
-    // drag the window instead.
+    // Only controls inside a drag region are no-drag now, so every interactive
+    // control in the titlebar must stay clickable without dragging the window.
     const root = document.body.appendChild(document.createElement('div'))
     root.id = 'root'
     render(<Sidebar />, { container: root })
@@ -1255,7 +1253,7 @@ describe('Sidebar', () => {
     const titleRegion = screen.getByTestId('sidebar-title-region')
     expect(resolveAppRegion(titleRegion)).toBe('drag')
     const controls = Array.from(titleRegion.querySelectorAll('a, button'))
-    expect(controls.some((control) => control.tagName === 'A')).toBe(true)
+    expect(controls.some((control) => control.tagName === 'A')).toBe(false)
     expect(controls.some((control) => control.tagName === 'BUTTON')).toBe(true)
     for (const control of controls) {
       expect(resolveAppRegion(control), control.outerHTML).toBe('no-drag')
@@ -1397,7 +1395,7 @@ describe('Sidebar', () => {
     expect(createSession).not.toHaveBeenCalled()
   })
 
-  // The header used to render both "Claude Code Haha" and "cc-haha" and hide
+  // The header used to render both "cloudspire" and "cloudspire" and hide
   // one with a container query, so the app answered to two names depending on
   // how far the sidebar had been dragged. Only the short one ships now — and
   // the long one must not linger in the DOM, since a display-hidden copy still
@@ -1407,7 +1405,7 @@ describe('Sidebar', () => {
 
     const region = screen.getByTestId('sidebar-title-region')
 
-    expect(region).toHaveTextContent('cc-haha')
+    expect(region).toHaveTextContent('cloudspire')
     expect(region).not.toHaveTextContent('Claude Code')
   })
 
@@ -3035,7 +3033,7 @@ describe('Sidebar', () => {
     const now = new Date().toISOString()
     useSessionStore.setState({
       sessions: [
-        makeSession('child-1', 'Child Session', 'D:\\workspace\\code\\cc-haha', now),
+        makeSession('child-1', 'Child Session', 'D:\\workspace\\code\\cloudspire', now),
       ],
     })
     useTabStore.setState({
@@ -3050,7 +3048,7 @@ describe('Sidebar', () => {
     })
 
     await waitFor(() => {
-      expect(useUIStore.getState().newSessionDraft?.workDir).toBe('D:\\workspace\\code\\cc-haha')
+      expect(useUIStore.getState().newSessionDraft?.workDir).toBe('D:\\workspace\\code\\cloudspire')
     })
     expect(JSON.parse(window.localStorage.getItem(PROJECT_HIDDEN_STORAGE_KEY) ?? '[]')).toEqual(['D:\\'])
     expect(desktopUiPreferencesApiMock.updateSidebarPreferences).not.toHaveBeenCalled()
@@ -3357,7 +3355,7 @@ describe('Sidebar', () => {
     const brandSlot = () => screen.getByTestId('sidebar-brand-slot')
 
     // Expanded, the wordmark carries the brand and the mark beside it is clutter.
-    expect(brandSlot()).toHaveTextContent('cc-haha')
+    expect(brandSlot()).toHaveTextContent('cloudspire')
     expect(brandSlot().querySelector('svg')).toBeNull()
 
     await act(async () => {
@@ -4552,8 +4550,8 @@ describe('Sidebar', () => {
 
     it('merges task-view exit and hidden-project restore into a single sidebar preference write', async () => {
       const at = new Date(Date.now() - 5 * 60_000).toISOString()
-      localStorage.setItem('cc-haha-sidebar-project-organization', 'time')
-      localStorage.setItem('cc-haha-sidebar-hidden-projects', JSON.stringify(['/workspace/hidden-repo']))
+      localStorage.setItem('cloudspire-sidebar-project-organization', 'time')
+      localStorage.setItem('cloudspire-sidebar-hidden-projects', JSON.stringify(['/workspace/hidden-repo']))
       desktopUiPreferencesApiMock.updateSidebarPreferences.mockClear()
 
       useSessionStore.setState({
@@ -4582,8 +4580,8 @@ describe('Sidebar', () => {
           hiddenProjects: [],
         }),
       )
-      expect(localStorage.getItem('cc-haha-sidebar-project-organization')).toBe('recentProject')
-      expect(localStorage.getItem('cc-haha-sidebar-hidden-projects')).toBe('[]')
+      expect(localStorage.getItem('cloudspire-sidebar-project-organization')).toBe('recentProject')
+      expect(localStorage.getItem('cloudspire-sidebar-hidden-projects')).toBe('[]')
     })
 
     it('expands a collapsed sidebar when a project is selected from global search', async () => {
@@ -5167,11 +5165,11 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'pr_ci_failed',
             pr: {
               number: 430,
-              url: 'https://github.com/NanmiCoder/cc-haha/pull/430',
+              url: 'https://github.com/tripodxu/cloudspire/pull/430',
               title: 'fix: ci',
               state: 'open',
               isDraft: false,
@@ -5184,7 +5182,7 @@ describe('Sidebar', () => {
               canMerge: false,
               ciStatus: 'failing',
               checks: [
-                { name: 'check:desktop', status: 'failing', detailsUrl: 'https://github.com/NanmiCoder/cc-haha/runs/1', workflow: 'CI' },
+                { name: 'check:desktop', status: 'failing', detailsUrl: 'https://github.com/tripodxu/cloudspire/runs/1', workflow: 'CI' },
               ],
               checksSummary: { total: 1, passed: 0, failed: 1, pending: 0, failedNames: ['check:desktop'] },
               mergedAt: null,
@@ -5252,7 +5250,7 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'default_clean',
             pr: null,
             updatedAt: 1_000,
@@ -5299,11 +5297,11 @@ describe('Sidebar', () => {
         ahead: 0,
         behind: 0,
         mergedLocally: false,
-        repoFullName: 'NanmiCoder/cc-haha',
+        repoFullName: 'tripodxu/cloudspire',
         state: 'pr_open_pending' as const,
         pr: {
           number: 2166,
-          url: 'https://github.com/NanmiCoder/cc-haha/pull/2166',
+          url: 'https://github.com/tripodxu/cloudspire/pull/2166',
           title: 'release: v0.9.5',
           state: 'open' as const,
           isDraft: false,
@@ -5345,7 +5343,7 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'default_clean',
             pr: null,
             updatedAt: 2_000,
@@ -5403,7 +5401,7 @@ describe('Sidebar', () => {
 
       const sharedPr = {
         number: 2166,
-        url: 'https://github.com/NanmiCoder/cc-haha/pull/2166',
+        url: 'https://github.com/tripodxu/cloudspire/pull/2166',
         title: 'release: v0.9.5',
         state: 'open' as const,
         isDraft: false,
@@ -5439,7 +5437,7 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'pr_open_pending',
             pr: sharedPr,
             updatedAt: 2_000,
@@ -5458,7 +5456,7 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'pr_open_pending',
             pr: sharedPr,
             updatedAt: 1_000,
@@ -5477,7 +5475,7 @@ describe('Sidebar', () => {
             ahead: 0,
             behind: 0,
             mergedLocally: false,
-            repoFullName: 'NanmiCoder/cc-haha',
+            repoFullName: 'tripodxu/cloudspire',
             state: 'default_clean',
             pr: null,
             updatedAt: 2_000,

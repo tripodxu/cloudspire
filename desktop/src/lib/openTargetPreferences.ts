@@ -1,4 +1,4 @@
-export const OPEN_TARGET_PREFERENCES_STORAGE_KEY = 'cc-haha-open-target-preferences'
+export const OPEN_TARGET_PREFERENCES_STORAGE_KEY = 'cloudspire-open-target-preferences'
 export const OPEN_TARGET_PREFERENCES_VERSION = 1
 
 export const FILE_LINK_OPEN_MODES = ['workspace', 'system', 'fileManager'] as const

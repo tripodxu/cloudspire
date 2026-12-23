@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import { clearMarketplacesCache } from '../../utils/plugins/marketplaceManager.js'
+import { readPluginSecrets, writePluginSecrets } from '../../utils/plugins/pluginSecretStore.js'
+import { installedConnectorPluginId } from './installedIdentity.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { installConnectorPlugin, isConnectorPluginReady, removeConnectorPlugin, renderConnectorSkill, setConnectorPluginEnabled } from './pluginBridge.js'
 import { REMOTE_CONNECTORS } from './remoteCatalog.js'
@@ -15,7 +17,7 @@ import { loadPluginMcpServers, extractMcpServersFromPlugins } from '../../utils/
 import type { ConnectorDefinition, ConnectorInstallation } from './types.js'
 
 const definition: ConnectorDefinition = {
-  id: 'feishu', pluginId: 'office-feishu@haha-connectors', packageName: '@larksuite/cli',
+  id: 'feishu', pluginId: 'office-feishu@cloudspire-connectors', packageName: '@larksuite/cli',
   version: '1.0.95', homepage: 'https://github.com/larksuite/cli',
   credentialMode: 'shared', platforms: ['darwin-arm64', 'win32-x64'],
 }
@@ -69,7 +71,7 @@ describe('managed connector plugin bridge', () => {
       { source: 'skills/upstream-fixture/SKILL.md', target: 'skills/upstream-fixture/SKILL.md', integrity: `sha256-${createHash('sha256').update(text).digest('hex')}` },
       { source: 'skills/upstream-fixture/references/example.md', target: 'skills/upstream-fixture/references/example.md', integrity: `sha256-${createHash('sha256').update(reference).digest('hex')}` },
     ] }
-    const def: ConnectorDefinition = { ...definition, id: recipe.id, pluginId: `office-${recipe.id}@haha-connectors`, version: recipe.version, transport: 'skills', collection: 'tools', credentialMode: 'isolated' }
+    const def: ConnectorDefinition = { ...definition, id: recipe.id, pluginId: `office-${recipe.id}@cloudspire-connectors`, version: recipe.version, transport: 'skills', collection: 'tools', credentialMode: 'isolated' }
     SKILL_RECIPES.push(recipe)
     try {
       const adapter = createSkillBundleAdapter(def, join(directory, 'connectors'), recipe, async urls => urls[0]!.endsWith('SKILL.md') ? text : reference)
@@ -92,7 +94,7 @@ describe('managed connector plugin bridge', () => {
   })
 
   it('retains both plugins when preparations share the local marketplace', async () => {
-    const second = { ...definition, id: 'dingtalk' as const, pluginId: 'office-dingtalk@haha-connectors' }
+    const second = { ...definition, id: 'dingtalk' as const, pluginId: 'office-dingtalk@cloudspire-connectors' }
     await Promise.all([installConnectorPlugin(definition, installation), installConnectorPlugin(second, installation)])
     await setConnectorPluginEnabled(definition, true)
     await setConnectorPluginEnabled(second, true)
@@ -100,10 +102,44 @@ describe('managed connector plugin bridge', () => {
     expect(await isConnectorPluginReady(second)).toBe(true)
   })
 
+  it('upgrades only an owned marketplace entry, preserving unrelated settings and existing credentials', async () => {
+    const root = join(directory, 'connectors', 'marketplace')
+    const legacyId = 'office-feishu@haha-connectors'
+    const marketPath = join(root, '.claude-plugin', 'marketplace.json')
+    await mkdir(join(root, '.claude-plugin'), { recursive: true })
+    await mkdir(join(directory, 'plugins'), { recursive: true })
+    await writeFile(marketPath, JSON.stringify({
+      name: 'haha-connectors', owner: { name: 'legacy' },
+      plugins: [{ name: 'office-feishu', source: './plugins/office-feishu', version: '1.0.0' }],
+    }))
+    await writeFile(join(directory, 'plugins', 'known_marketplaces.json'), JSON.stringify({
+      'haha-connectors': { source: { source: 'directory', path: root }, installLocation: root, lastUpdated: new Date(0).toISOString() },
+    }))
+    await writeFile(join(directory, 'settings.json'), JSON.stringify({
+      enabledPlugins: { [legacyId]: true, 'other@team': true },
+      pluginConfigs: { [legacyId]: { options: { region: 'test' } } }, unknownUserField: true,
+    }))
+    writePluginSecrets(legacyId, { apiKey: 'fixture' })
+    resetSettingsCache()
+    expect(installedConnectorPluginId(definition.pluginId)).toBe(legacyId)
+    await setConnectorPluginEnabled(definition, false)
+    expect(JSON.parse(await readFile(join(directory, 'settings.json'), 'utf8')).enabledPlugins[legacyId]).toBe(false)
+    await installConnectorPlugin(definition, installation)
+    expect(installedConnectorPluginId(definition.pluginId)).toBe(definition.pluginId)
+    const settings = JSON.parse(await readFile(join(directory, 'settings.json'), 'utf8'))
+    expect(settings.enabledPlugins).toMatchObject({ [legacyId]: false, [definition.pluginId]: false, 'other@team': true })
+    expect(settings.unknownUserField).toBe(true)
+    expect(settings.pluginConfigs[definition.pluginId].options).toEqual({ region: 'test' })
+    expect(readPluginSecrets(definition.pluginId)).toEqual({ apiKey: 'fixture' })
+    expect(JSON.parse(await readFile(marketPath, 'utf8')).name).toBe('cloudspire-connectors')
+    await setConnectorPluginEnabled(definition, true)
+    expect(await isConnectorPluginReady(definition)).toBe(true)
+  })
+
   it('refuses a marketplace collision instead of overwriting a user source', async () => {
     await mkdir(join(directory, 'plugins'), { recursive: true })
     const file = join(directory, 'plugins', 'known_marketplaces.json')
-    const existing = { 'haha-connectors': { source: { source: 'directory', path: '/some/user/source' }, installLocation: '/some/user/source', lastUpdated: new Date(0).toISOString() } }
+    const existing = { 'cloudspire-connectors': { source: { source: 'directory', path: '/some/user/source' }, installLocation: '/some/user/source', lastUpdated: new Date(0).toISOString() } }
     await writeFile(file, JSON.stringify(existing))
     await expect(installConnectorPlugin(definition, installation)).rejects.toThrow('already used')
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(existing)

@@ -36,11 +36,11 @@ describe('buildSlackAppManifest', () => {
     expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
   })
 
-  it('defaults the app name to cc-haha in both places Slack shows it', () => {
+  it('defaults the app name to cloudspire in both places Slack shows it', () => {
     const manifest = buildSlackAppManifest() as any
 
-    expect(manifest.display_information.name).toBe('cc-haha')
-    expect(manifest.features.bot_user.display_name).toBe('cc-haha')
+    expect(manifest.display_information.name).toBe('cloudspire')
+    expect(manifest.features.bot_user.display_name).toBe('cloudspire')
   })
 
   it('uses the caller-supplied app name in both places Slack shows it', () => {

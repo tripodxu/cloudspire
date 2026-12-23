@@ -3,6 +3,7 @@ import type {
   ConnectorUserConfigField,
 } from '../../services/connectors/types.js'
 import { installPluginOp } from '../../services/plugins/pluginOperations.js'
+import { managedConnectorMarketplace } from '../../shared/connectorMarketplaces.js'
 import { runWithCwdOverride } from '../../utils/cwd.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import {
@@ -33,7 +34,6 @@ import { PluginService } from '../services/pluginService.js'
 import { reloadSessionComponents } from '../services/sessionComponentReloadService.js'
 
 const pluginService = new PluginService()
-const MANAGED_CONNECTOR_MARKETPLACES = new Set(['haha-connectors', 'haha-custom'])
 const OPTION_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
 
 function schemaToUserConfigFields(schema?: PluginOptionSchema): ConnectorUserConfigField[] {
@@ -213,7 +213,7 @@ export async function handlePluginsApi(
         )
       }
       if (method === 'DELETE' && subArg && !subAction) {
-        if (MANAGED_CONNECTOR_MARKETPLACES.has(subArg)) {
+        if (managedConnectorMarketplace(subArg)) {
           throw ApiError.badRequest(`Managed marketplace "${subArg}" cannot be removed directly`)
         }
         const known = await loadKnownMarketplacesConfig()

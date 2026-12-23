@@ -1,11 +1,11 @@
 import type { Storage } from './storage'
 import { parseAndroidReleaseManifest, type AndroidReleaseManifest, type UpdateSource } from '../core/androidUpdateModel'
 
-const STORAGE_KEY = 'cc-haha.android-update'
+const STORAGE_KEY = 'cloudspire.android-update'
 const SHA256_RE = /^[a-f0-9]{64}$/
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const TAG_RE = /^v\d+\.\d+\.\d+$/
-const ASSET_RE = /^cc-haha-mobile-[\w.-]+\.apk$/
+const ASSET_RE = /^cloudspire-mobile-[\w.-]+\.apk$/
 
 export type PersistedDownloadedApk = {
   version: string

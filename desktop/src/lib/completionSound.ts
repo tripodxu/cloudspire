@@ -1,4 +1,4 @@
-export const COMPLETION_SOUND_STORAGE_KEY = 'cc-haha-completion-sound'
+export const COMPLETION_SOUND_STORAGE_KEY = 'cloudspire-completion-sound'
 
 const DEFAULT_COOLDOWN_MS = 750
 const PLAYED_HISTORY_LIMIT = 1024

@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { isLoopbackHost } from '../h5AccessPolicy.js'
 import type { ServerMode } from './serverRuntimeMode.js'
 
-export const SERVER_ADMIN_TOKEN_ENV = 'CC_HAHA_SERVER_ADMIN_TOKEN'
+export const SERVER_ADMIN_TOKEN_ENV = 'CLOUDSPIRE_SERVER_ADMIN_TOKEN'
 export const CURRENT_SERVER_AUTH_SCHEMA_VERSION = 1
 
 export type ServerAdminTokenRecord = {
@@ -32,7 +32,7 @@ export type BootstrapServerAdminTokenResult =
   | ({ created: true } & CreateServerAdminTokenResult)
 
 const TOKEN_HASH_RE = /^[a-f0-9]{64}$/
-const TOKEN_PREFIX = 'cch_srv_'
+const TOKEN_PREFIX = 'cloudspire_srv_'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -43,7 +43,7 @@ function getConfigDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export function getServerAuthFilePath(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(getConfigDir(env), 'cc-haha', 'server-auth.json')
+  return path.join(getConfigDir(env), 'cloudspire', 'server-auth.json')
 }
 
 export function hashAdminToken(token: string): string {
@@ -51,6 +51,9 @@ export function hashAdminToken(token: string): string {
 }
 
 export function createAdminTokenPreview(token: string): string {
+  if (token.startsWith(TOKEN_PREFIX)) {
+    return `${TOKEN_PREFIX}...${token.length > TOKEN_PREFIX.length + 4 ? token.slice(-4) : ''}`
+  }
   if (token.length <= 14) return `${token.slice(0, 4)}...`
   return `${token.slice(0, 11)}...${token.slice(-4)}`
 }
@@ -83,7 +86,7 @@ function normalizeTokenRecord(value: unknown): ServerAdminTokenRecord | null {
   const name = typeof value.name === 'string' && value.name.trim() ? value.name.trim().slice(0, 80) : 'default'
   const tokenPreview = typeof value.tokenPreview === 'string' && value.tokenPreview.trim()
     ? value.tokenPreview.trim()
-    : derivedPreview ?? 'cch_srv_...'
+    : derivedPreview ?? `${TOKEN_PREFIX}...`
   const createdAt = typeof value.createdAt === 'string' && value.createdAt.trim()
     ? value.createdAt
     : new Date(0).toISOString()
@@ -190,7 +193,7 @@ export class ServerAdminAuthService {
     const dir = path.dirname(target)
     await fs.mkdir(dir, { recursive: true, mode: 0o700 })
     const temp = `${target}.tmp.${process.pid}.${Date.now()}-${randomBytes(4).toString('hex')}`
-    // If a CLI subcommand runs as root (e.g. `docker exec` without `-u cchaha`),
+    // If a CLI subcommand runs as root (e.g. `docker exec` without `-u cloudspire`),
     // preserve the existing non-root owner of server-auth.json (or its parent dir)
     // so the unprivileged server process does not lose read access (EACCES -> 401).
     let preserveOwner: { uid: number; gid: number } | null = null

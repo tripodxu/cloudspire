@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { CircleCheck, Copy, LogIn, LogOut } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
+import { useCloudspireGrokOAuthStore } from '../../stores/cloudspireGrokOAuthStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useTranslation } from '../../i18n'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getDesktopHost } from '../../lib/desktopHost'
-import { hahaGrokOAuthApi } from '../../api/hahaGrokOAuth'
+import { cloudspireGrokOAuthApi } from '../../api/cloudspireGrokOAuth'
 import { startRemoteLoopbackOAuthFlow } from '../../lib/remoteOAuthFlow'
 import { OfficialLoginRiskDialog } from './OfficialLoginRiskDialog'
 
@@ -23,7 +23,7 @@ export function GrokOfficialLogin() {
   const [completingManual, setCompletingManual] = useState(false)
   const activeRelayIdRef = useRef<string | null>(null)
   const { status, isLoading, error, fetchStatus, login, logout, startPolling, stopPolling } =
-    useHahaGrokOAuthStore()
+    useCloudspireGrokOAuthStore()
 
   useEffect(() => {
     void fetchStatus()
@@ -48,7 +48,7 @@ export function GrokOfficialLogin() {
     if (!status?.loggedIn || !isAwaitingAuthorization) return
     setIsAwaitingAuthorization(false)
     if (remoteMode) return
-    void getDesktopHost().shell.open(hahaGrokOAuthApi.successUrl()).catch((err) => {
+    void getDesktopHost().shell.open(cloudspireGrokOAuthApi.successUrl()).catch((err) => {
       console.error('[GrokOfficialLogin] success page open failed:', err)
     })
   }, [isAwaitingAuthorization, remoteMode, status?.loggedIn])
@@ -61,12 +61,12 @@ export function GrokOfficialLogin() {
           await getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
           activeRelayIdRef.current = null
         }
-        useHahaGrokOAuthStore.setState({ isLoading: true, error: null })
+        useCloudspireGrokOAuthStore.setState({ isLoading: true, error: null })
         try {
           const started = await startRemoteLoopbackOAuthFlow({
             callbackPath: '/callback',
-            startRemote: (opts) => hahaGrokOAuthApi.start(opts),
-            completeRemote: (payload) => hahaGrokOAuthApi.complete(payload),
+            startRemote: (opts) => cloudspireGrokOAuthApi.start(opts),
+            completeRemote: (payload) => cloudspireGrokOAuthApi.complete(payload),
             onAuthorized: async () => {
               activeRelayIdRef.current = null
               setAwaitingRemoteCallback(false)
@@ -77,7 +77,7 @@ export function GrokOfficialLogin() {
             onError: (msg) => {
               activeRelayIdRef.current = null
               setRemoteRelayActive(false)
-              useHahaGrokOAuthStore.setState({ error: msg })
+              useCloudspireGrokOAuthStore.setState({ error: msg })
             },
             onRequireManualPaste: () => {
               setAwaitingRemoteCallback(true)
@@ -88,9 +88,9 @@ export function GrokOfficialLogin() {
           setManualAuthorizeUrl(started.authorizeUrl)
           setRemoteRelayActive(started.usedLocalRelay)
           setAwaitingRemoteCallback(true)
-          useHahaGrokOAuthStore.setState({ isLoading: false })
+          useCloudspireGrokOAuthStore.setState({ isLoading: false })
         } catch (err) {
-          useHahaGrokOAuthStore.setState({
+          useCloudspireGrokOAuthStore.setState({
             isLoading: false,
             error: err instanceof Error ? err.message : t('settings.grokOfficialLogin.openBrowserFailed'),
           })
@@ -106,7 +106,7 @@ export function GrokOfficialLogin() {
         startPolling()
       } catch (err) {
         console.error('[GrokOfficialLogin] shellOpen failed:', err)
-        useHahaGrokOAuthStore.setState({
+        useCloudspireGrokOAuthStore.setState({
           error: t('settings.grokOfficialLogin.openBrowserFailed'),
         })
       }
@@ -119,9 +119,9 @@ export function GrokOfficialLogin() {
     const trimmed = callbackInput.trim()
     if (!trimmed) return
     setCompletingManual(true)
-    useHahaGrokOAuthStore.setState({ error: null })
+    useCloudspireGrokOAuthStore.setState({ error: null })
     try {
-      await hahaGrokOAuthApi.complete({ callbackUrl: trimmed })
+      await cloudspireGrokOAuthApi.complete({ callbackUrl: trimmed })
       if (activeRelayIdRef.current) {
         void getDesktopHost().localSync?.cancelOAuthRelay(activeRelayIdRef.current).catch(() => {})
         activeRelayIdRef.current = null
@@ -131,7 +131,7 @@ export function GrokOfficialLogin() {
       setCallbackInput('')
       await fetchStatus()
     } catch (err) {
-      useHahaGrokOAuthStore.setState({
+      useCloudspireGrokOAuthStore.setState({
         error: err instanceof Error ? err.message : String(err),
       })
     } finally {
@@ -144,10 +144,10 @@ export function GrokOfficialLogin() {
     if (await copyTextToClipboard(manualAuthorizeUrl)) {
       setManualAuthorizeUrl(null)
       setIsAwaitingAuthorization(true)
-      useHahaGrokOAuthStore.setState({ error: null })
+      useCloudspireGrokOAuthStore.setState({ error: null })
       startPolling()
     } else {
-      useHahaGrokOAuthStore.setState({
+      useCloudspireGrokOAuthStore.setState({
         error: t('settings.grokOfficialLogin.copyLinkFailed'),
       })
     }

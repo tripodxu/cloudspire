@@ -33,10 +33,10 @@ describe('themeSkinPackSpec & themeVisualCatalog', () => {
   it('builds bilingual external agent authoring prompts with unique-slug guidance', () => {
     const zh = buildExternalSkinAuthoringPrompt('zh')
     const en = buildExternalSkinAuthoringPrompt('en')
-    expect(zh).toContain('.cchaha-skin.zip')
+    expect(zh).toContain('.cloudspire-skin.zip')
     expect(zh).toContain('claude-fable')
     expect(zh).toContain('replace-with-unique-skin-slug')
-    expect(en).toContain('.cchaha-skin.zip')
+    expect(en).toContain('.cloudspire-skin.zip')
     expect(en).toContain('WCAG AA')
     expect(en).toContain('replace-with-unique-skin-slug')
   })

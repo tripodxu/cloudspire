@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "mobile",
+      "name": "cloudspire-mobile",
       "dependencies": {
         "@expo/ui": "~58.0.22",
         "@expo/vector-icons": "^15.0.2",

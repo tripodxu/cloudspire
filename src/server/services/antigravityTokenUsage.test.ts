@@ -28,7 +28,7 @@ afterEach(async () => {
   }
 })
 
-async function makeTempDir(prefix = 'cc-haha-agy-usage-'): Promise<string> {
+async function makeTempDir(prefix = 'cloudspire-agy-usage-'): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
@@ -391,7 +391,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
   })
 
   it('discovers roots across antigravity & antigravity-cli, deduplicates UUIDs, and aggregates activity & rolling windows', async () => {
-    const fakeHome = await makeTempDir('cc-haha-agy-home-')
+    const fakeHome = await makeTempDir('cloudspire-agy-home-')
     const ideConv = path.join(fakeHome, '.gemini', 'antigravity', 'conversations')
     const cliConv = path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations')
     await fs.mkdir(ideConv, { recursive: true })
@@ -640,7 +640,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
   })
 
   it('reads active WAL databases and merges Antigravity tokens into aggregateRollingLocalTokens', async () => {
-    const root = await makeTempDir('cc-haha-agy-wal-')
+    const root = await makeTempDir('cloudspire-agy-wal-')
     const projectsDir = path.join(root, 'projects')
     const proj = path.join(projectsDir, 'demo')
     const agyRoot = path.join(root, 'antigravity-cli')
@@ -716,7 +716,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
   })
 
   it('invalidates cached session stats when the DB is updated', async () => {
-    const root = await makeTempDir('cc-haha-agy-cache-')
+    const root = await makeTempDir('cloudspire-agy-cache-')
     const convDir = path.join(root, 'conversations')
     await fs.mkdir(convDir, { recursive: true })
     const dbPath = path.join(convDir, 'cache-sess.db')
@@ -768,7 +768,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
     expect(prettyAntigravityModelName('gemini-4-neon')).toBe('gemini-4-neon')
     expect(prettyAntigravityModelName('GPT-OSS 120B (Medium)')).toBe('gpt-oss-120b')
 
-    const root = await makeTempDir('cc-haha-agy-tiered-')
+    const root = await makeTempDir('cloudspire-agy-tiered-')
     const convDir = path.join(root, 'conversations')
     await fs.mkdir(convDir, { recursive: true })
     const dbPath = path.join(convDir, 'tiered-sess.db')
@@ -822,7 +822,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
   })
 
   it('does not cache transient DB read failures so a subsequent retry succeeds with identical stamp', async () => {
-    const root = await makeTempDir('cc-haha-agy-retry-cache-')
+    const root = await makeTempDir('cloudspire-agy-retry-cache-')
     const convDir = path.join(root, 'conversations')
     await fs.mkdir(convDir, { recursive: true })
     const dbPath = path.join(convDir, 'retry-sess.db')
@@ -857,26 +857,26 @@ describe('antigravityTokenUsage SQLite scanning', () => {
     expect(recoveredAttempt.modelUsage['gemini-4-carbon']?.inputTokens).toBe(2500)
   })
 
-  it('ignores CC_HAHA_ANTIGRAVITY_APP_DATA_DIR when an explicit isolated homeDir is passed', async () => {
-    const fakeHome = await makeTempDir('cc-haha-agy-isolated-home-')
-    const leakedDir = await makeTempDir('cc-haha-agy-leaked-env-')
+  it('ignores CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR when an explicit isolated homeDir is passed', async () => {
+    const fakeHome = await makeTempDir('cloudspire-agy-isolated-home-')
+    const leakedDir = await makeTempDir('cloudspire-agy-leaked-env-')
     await fs.mkdir(path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations'), { recursive: true })
     await fs.mkdir(path.join(leakedDir, 'conversations'), { recursive: true })
 
-    const prevEnv = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-    process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = leakedDir
+    const prevEnv = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+    process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = leakedDir
     try {
       const isolatedRoots = await collectAntigravityUsageRoots({ homeDir: fakeHome })
       expect(isolatedRoots).toHaveLength(1)
       expect(isolatedRoots[0]).toBe(path.join(fakeHome, '.gemini', 'antigravity-cli'))
     } finally {
-      if (prevEnv === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevEnv
+      if (prevEnv === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevEnv
     }
   })
 
   it('detects active WAL files behind symlinked DBs and falls back past 0-byte transcript files', async () => {
-    const root = await makeTempDir('cc-haha-agy-edges-')
+    const root = await makeTempDir('cloudspire-agy-edges-')
     const targetDir = path.join(root, 'target')
     const convDir = path.join(root, 'linked', 'conversations')
     const logsDir = path.join(root, 'linked', 'brain', 'empty-fb', '.system_generated', 'logs')
@@ -960,7 +960,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
   })
 
   it('coalesces concurrent scans, persists regenerable disk cache, and weights peakActivityHour by session count', async () => {
-    const fakeHome = await makeTempDir('cc-haha-agy-diskcache-')
+    const fakeHome = await makeTempDir('cloudspire-agy-diskcache-')
     const claudeDir = path.join(fakeHome, '.claude')
     const convDir = path.join(fakeHome, '.gemini', 'antigravity-cli', 'conversations')
     await fs.mkdir(claudeDir, { recursive: true })
@@ -986,11 +986,11 @@ describe('antigravityTokenUsage SQLite scanning', () => {
     const prevHome = process.env.HOME
     const prevUserProfile = process.env.USERPROFILE
     const prevClaudeDir = process.env.CLAUDE_CONFIG_DIR
-    const prevAppData = process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+    const prevAppData = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
     process.env.HOME = fakeHome
     process.env.USERPROFILE = fakeHome
     process.env.CLAUDE_CONFIG_DIR = claudeDir
-    delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
+    delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
     clearAntigravityTokenUsageCache()
 
     try {
@@ -1001,7 +1001,7 @@ describe('antigravityTokenUsage SQLite scanning', () => {
       expect(a).toEqual(b)
       expect(a.modelUsage['gemini-4-carbon']?.inputTokens).toBe(3000)
 
-      const cacheFile = path.join(claudeDir, 'cc-haha', 'cache', 'antigravity-token-usage-v1.json')
+      const cacheFile = path.join(claudeDir, 'cloudspire', 'cache', 'antigravity-token-usage-v1.json')
       const diskPayload = JSON.parse(await fs.readFile(cacheFile, 'utf8')) as {
         version: number
         entries: Record<string, unknown>
@@ -1021,8 +1021,8 @@ describe('antigravityTokenUsage SQLite scanning', () => {
       else process.env.USERPROFILE = prevUserProfile
       if (prevClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = prevClaudeDir
-      if (prevAppData === undefined) delete process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR
-      else process.env.CC_HAHA_ANTIGRAVITY_APP_DATA_DIR = prevAppData
+      if (prevAppData === undefined) delete process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR
+      else process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR = prevAppData
     }
 
     // peakActivityHour picks the side with more sessions.

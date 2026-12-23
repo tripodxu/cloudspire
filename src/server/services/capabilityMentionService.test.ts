@@ -140,18 +140,18 @@ test('lean discovery offers the compatible same-named skill the lean runtime wou
 
 test('exposes enabled custom connectors without static icons and standalone MCP servers as parseable pills', () => {
   const custom = plugin('intranet-erp', {
-    source: 'intranet-erp@haha-custom',
-    repository: 'intranet-erp@haha-custom',
+    source: 'intranet-erp@cloudspire-custom',
+    repository: 'intranet-erp@cloudspire-custom',
     mcpServers: { service: { type: 'http', url: 'http://erp.internal/mcp' } },
   })
   const result = buildCapabilityMentions({
     enabledPlugins: [custom],
     commands: [],
-    brands: [{ id: 'intranet-erp', pluginId: 'intranet-erp@haha-custom', displayName: 'Intranet ERP', description: 'Internal orders', hasStaticIcon: false }],
+    brands: [{ id: 'intranet-erp', pluginId: 'intranet-erp@cloudspire-custom', displayName: 'Intranet ERP', description: 'Internal orders', hasStaticIcon: false }],
     standaloneMcpServers: [{ name: 'local-pg', description: 'MCP (stdio)' }, { name: 'ide' }, { name: 'plugin:foo:bar' }],
   })
-  expect(result.plugins.map((item) => item.id)).toEqual(['intranet-erp@haha-custom', 'local-pg@mcp'])
-  const customMention = result.plugins.find((item) => item.id === 'intranet-erp@haha-custom')!
+  expect(result.plugins.map((item) => item.id)).toEqual(['intranet-erp@cloudspire-custom', 'local-pg@mcp'])
+  const customMention = result.plugins.find((item) => item.id === 'intranet-erp@cloudspire-custom')!
   expect(customMention.displayName).toBe('Intranet ERP')
   expect(customMention.icon).toBeUndefined()
   const mcpMention = result.plugins.find((item) => item.id === 'local-pg@mcp')!

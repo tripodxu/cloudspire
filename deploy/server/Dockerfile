@@ -157,58 +157,58 @@ RUN set -eu; \
     fi && \
     rm -rf /var/lib/apt/lists/*
 
-RUN groupadd --gid 10001 cchaha \
-  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash cchaha \
-  && mkdir -p /app /workspace /home/cchaha/.claude \
-  && chown -R cchaha:cchaha /app /workspace /home/cchaha/.claude
+RUN groupadd --gid 10001 cloudspire \
+  && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash cloudspire \
+  && mkdir -p /app /workspace /home/cloudspire/.claude \
+  && chown -R cloudspire:cloudspire /app /workspace /home/cloudspire/.claude
 
 WORKDIR /app
 
-COPY --from=deps --chown=cchaha:cchaha /app/package.json /app/bun.lock /app/bunfig.toml /app/preload.ts /app/tsconfig.json ./
-COPY --from=deps --chown=cchaha:cchaha /app/node_modules ./node_modules
-COPY --from=deps --chown=cchaha:cchaha /app/bin ./bin
-COPY --from=deps --chown=cchaha:cchaha /app/src ./src
-COPY --from=deps --chown=cchaha:cchaha /app/stubs ./stubs
-COPY --from=deps --chown=cchaha:cchaha /app/adapters ./adapters
-COPY --from=deps --chown=cchaha:cchaha /app/desktop/package.json ./desktop/package.json
-COPY --from=deps --chown=cchaha:cchaha /app/desktop/dist ./desktop/dist
-COPY deploy/server/entrypoint.sh /usr/local/bin/cc-haha-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/cc-haha-entrypoint.sh \
+COPY --from=deps --chown=cloudspire:cloudspire /app/package.json /app/bun.lock /app/bunfig.toml /app/preload.ts /app/tsconfig.json ./
+COPY --from=deps --chown=cloudspire:cloudspire /app/node_modules ./node_modules
+COPY --from=deps --chown=cloudspire:cloudspire /app/bin ./bin
+COPY --from=deps --chown=cloudspire:cloudspire /app/src ./src
+COPY --from=deps --chown=cloudspire:cloudspire /app/stubs ./stubs
+COPY --from=deps --chown=cloudspire:cloudspire /app/adapters ./adapters
+COPY --from=deps --chown=cloudspire:cloudspire /app/desktop/package.json ./desktop/package.json
+COPY --from=deps --chown=cloudspire:cloudspire /app/desktop/dist ./desktop/dist
+COPY deploy/server/entrypoint.sh /usr/local/bin/cloudspire-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/cloudspire-entrypoint.sh \
   && printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
     'if [ "$(id -u)" -eq 0 ]; then' \
-    '  if ! gosu cchaha test -x "$PWD" 2>/dev/null; then' \
+    '  if ! gosu cloudspire test -x "$PWD" 2>/dev/null; then' \
     '    cd /app' \
     '  fi' \
-    '  if [ -n "${CALLER_DIR:-}" ] && ! gosu cchaha test -x "$CALLER_DIR" 2>/dev/null; then' \
+    '  if [ -n "${CALLER_DIR:-}" ] && ! gosu cloudspire test -x "$CALLER_DIR" 2>/dev/null; then' \
     '    unset CALLER_DIR' \
     '  fi' \
-    '  exec gosu cchaha bun --no-env-file run /app/bin/claude-haha "$@"' \
+    '  exec gosu cloudspire bun --no-env-file run /app/bin/cloudspire "$@"' \
     'fi' \
-    'exec bun --no-env-file run /app/bin/claude-haha "$@"' \
-    > /usr/local/bin/claude-haha \
+    'exec bun --no-env-file run /app/bin/cloudspire "$@"' \
+    > /usr/local/bin/cloudspire \
   && printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
-    'exec /usr/local/bin/claude-haha server "$@"' \
-    > /usr/local/bin/cc-haha-server \
-  && chmod 0755 /usr/local/bin/claude-haha /usr/local/bin/cc-haha-server
+    'exec /usr/local/bin/cloudspire server "$@"' \
+    > /usr/local/bin/cloudspire-server \
+  && chmod 0755 /usr/local/bin/cloudspire /usr/local/bin/cloudspire-server
 
 ENV NODE_ENV=production \
     APP_VERSION=${APP_VERSION} \
-    CLAUDE_CONFIG_DIR=/home/cchaha/.claude \
+    CLAUDE_CONFIG_DIR=/home/cloudspire/.claude \
     CLAUDE_H5_DIST_DIR=/app/desktop/dist \
-    CC_HAHA_SERVER_MODE=remote \
-    CC_HAHA_WORKSPACE_ROOTS=/workspace \
-    CC_HAHA_CHROME_NO_SANDBOX=1
+    CLOUDSPIRE_SERVER_MODE=remote \
+    CLOUDSPIRE_WORKSPACE_ROOTS=/workspace \
+    CLOUDSPIRE_CHROME_NO_SANDBOX=1
 
-VOLUME ["/home/cchaha/.claude", "/workspace"]
+VOLUME ["/home/cloudspire/.claude", "/workspace"]
 
 EXPOSE 3456
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD curl --noproxy '*' -fsS http://127.0.0.1:3456/health >/dev/null || exit 1
 
-ENTRYPOINT ["/usr/local/bin/cc-haha-entrypoint.sh"]
-CMD ["bun", "--no-env-file", "run", "./bin/claude-haha", "server", "start", "--host", "0.0.0.0", "--port", "3456", "--workspace-root", "/workspace"]
+ENTRYPOINT ["/usr/local/bin/cloudspire-entrypoint.sh"]
+CMD ["bun", "--no-env-file", "run", "./bin/cloudspire", "server", "start", "--host", "0.0.0.0", "--port", "3456", "--workspace-root", "/workspace"]

@@ -226,14 +226,14 @@ describe('ComputerUsePreviewService & livePreviewBridge', () => {
   })
 
   test('CLI HTTP preview client authenticates through authenticateCollaborationCaller (POST + x-session-id) and publishes frames end-to-end', async () => {
-    const origUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
-    const origToken = process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-    const origSession = process.env.CC_HAHA_SESSION_ID
+    const origUrl = process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+    const origToken = process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+    const origSession = process.env.CLOUDSPIRE_SESSION_ID
     const origFetch = globalThis.fetch
 
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:41998'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'sdk-secret-token'
-    process.env.CC_HAHA_SESSION_ID = 'sess-cli-auth'
+    process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = 'http://127.0.0.1:41998'
+    process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = 'sdk-secret-token'
+    process.env.CLOUDSPIRE_SESSION_ID = 'sess-cli-auth'
 
     const published: ComputerUsePreviewEvent[] = []
     const service = new ComputerUsePreviewService({
@@ -277,12 +277,12 @@ describe('ComputerUsePreviewService & livePreviewBridge', () => {
       expect(published[1]?.frameDataUrl).toBe('data:image/jpeg;base64,/9j/4AAQ')
     } finally {
       globalThis.fetch = origFetch
-      if (origUrl === undefined) delete process.env.CC_HAHA_DESKTOP_SERVER_URL
-      else process.env.CC_HAHA_DESKTOP_SERVER_URL = origUrl
-      if (origToken === undefined) delete process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN
-      else process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = origToken
-      if (origSession === undefined) delete process.env.CC_HAHA_SESSION_ID
-      else process.env.CC_HAHA_SESSION_ID = origSession
+      if (origUrl === undefined) delete process.env.CLOUDSPIRE_DESKTOP_SERVER_URL
+      else process.env.CLOUDSPIRE_DESKTOP_SERVER_URL = origUrl
+      if (origToken === undefined) delete process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN
+      else process.env.CLOUDSPIRE_SESSION_COLLABORATION_TOKEN = origToken
+      if (origSession === undefined) delete process.env.CLOUDSPIRE_SESSION_ID
+      else process.env.CLOUDSPIRE_SESSION_ID = origSession
     }
   })
 })

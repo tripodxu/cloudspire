@@ -80,7 +80,7 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
           baseUrl: 'https://code.example.com',
           defaultWorkDir: '/workspace/app',
           tokenSet: true,
-          tokenPreview: 'cch_srv_...1234',
+          tokenPreview: 'cloudspire_srv_...1234',
           lastConnectedAt: null,
           lastKnownHost: 'ubuntu-node',
           lastKnownOs: 'linux/x64',
@@ -98,7 +98,7 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
         status: 'switched' as const,
         state: remoteState,
         serverUrl: 'https://code.example.com',
-        authToken: 'cch_srv_secret_admin_token',
+        authToken: 'cloudspire_srv_secret_admin_token',
       })
 
     const mockHost: DesktopHost = {
@@ -149,8 +149,8 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
         },
       },
     } as Partial<ReturnType<typeof useTeamStore.getState>>)
-    window.localStorage.setItem('cc-haha-sidebar-pinned-sessions', JSON.stringify(['local-pinned-session']))
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!).openTabs).toHaveLength(1)
+    window.localStorage.setItem('cloudspire-sidebar-pinned-sessions', JSON.stringify(['local-pinned-session']))
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs')!).openTabs).toHaveLength(1)
 
     // 1st attempt with auto policy prompts busy dialog
     const firstSwitch = await useServerConnectionStore.getState().requestSwitchProfile('srv-ubuntu')
@@ -165,7 +165,7 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
     expect(secondSwitch).toBe(true)
     expect(useSessionStore.getState().locallyCreatedEmptySessionIds.size).toBe(0)
     expect(getBaseUrl()).toBe('https://code.example.com')
-    expect(getAuthToken()).toBe('cch_srv_secret_admin_token')
+    expect(getAuthToken()).toBe('cloudspire_srv_secret_admin_token')
     expect(isRemoteServerMode()).toBe(true)
     expect(getActiveTabProfileScope()).toBe('srv-ubuntu')
     expect(useServerConnectionStore.getState().switchGeneration).toBe(1)
@@ -175,16 +175,16 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
     expect(useTeamStore.getState().workbenchesBySession).toEqual({})
     expect(useTeamStore.getState().teamNameBySession).toEqual({})
     expect(useTeamStore.getState().teams).toEqual([])
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-sidebar-pinned-sessions') ?? '[]')).toEqual([])
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-sidebar-pinned-sessions') ?? '[]')).toEqual([])
 
-    // Remote tabs are persisted under cc-haha-server-profile-tabs[srv-ubuntu] without overwriting local tabs
+    // Remote tabs are persisted under cloudspire-server-profile-tabs[srv-ubuntu] without overwriting local tabs
     expect(useTabStore.getState().tabs).toEqual([])
     useTabStore.getState().openTab('__market__', 'Market', 'market')
     const remoteTabsMap = JSON.parse(window.localStorage.getItem(SERVER_PROFILE_TABS_STORAGE_KEY)!)
     expect(remoteTabsMap['srv-ubuntu'].openTabs).toEqual([
       { sessionId: '__market__', title: 'Market', type: 'market' },
     ])
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!).openTabs).toEqual([
+    expect(JSON.parse(window.localStorage.getItem('cloudspire-open-tabs')!).openTabs).toEqual([
       { sessionId: '__scheduled__', title: 'Scheduled', type: 'scheduled' },
     ])
 

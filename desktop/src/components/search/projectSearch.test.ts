@@ -29,25 +29,25 @@ function makeSession(
 describe('projectSearch', () => {
   it('groups non-archived sessions by project, honors custom display names, and retains archive-only projects', () => {
     const sessions = [
-      makeSession('s1', '/Users/dev/code/cc-haha', '2026-06-02T00:00:00.000Z'),
-      makeSession('s2', '/Users/dev/code/cc-haha', '2026-06-03T00:00:00.000Z'),
-      makeSession('s3', '/Users/dev/code/cc-haha', '2026-06-04T00:00:00.000Z', { archived: true }),
+      makeSession('s1', '/Users/dev/code/cloudspire', '2026-06-02T00:00:00.000Z'),
+      makeSession('s2', '/Users/dev/code/cloudspire', '2026-06-03T00:00:00.000Z'),
+      makeSession('s3', '/Users/dev/code/cloudspire', '2026-06-04T00:00:00.000Z', { archived: true }),
       makeSession('s4', '/Users/dev/code/other-app', '2026-06-01T00:00:00.000Z'),
     ]
-    const displayNames = new Map([['/Users/dev/code/cc-haha', 'Main Workspace']])
+    const displayNames = new Map([['/Users/dev/code/cloudspire', 'Main Workspace']])
 
     const projects = buildSearchableProjects(
       sessions,
-      { '/Users/dev/code/cc-haha': 12 },
+      { '/Users/dev/code/cloudspire': 12 },
       { '/Users/dev/code/archived-repo': 3 },
       (key) => displayNames.get(key) ?? null,
     )
 
-    const main = projects.find((p) => p.key === '/Users/dev/code/cc-haha')
+    const main = projects.find((p) => p.key === '/Users/dev/code/cloudspire')
     expect(main).toMatchObject({
       title: 'Main Workspace',
-      defaultTitle: 'cc-haha',
-      path: '/Users/dev/code/cc-haha',
+      defaultTitle: 'cloudspire',
+      path: '/Users/dev/code/cloudspire',
       sessionCount: 12,
       archivedCount: 0,
       modifiedAt: '2026-06-03T00:00:00.000Z',

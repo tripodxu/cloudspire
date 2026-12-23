@@ -6,9 +6,9 @@ import { SettingsService } from './settingsService.js'
 import { getNetworkProxyFetchOptions, normalizeNetworkSettings } from './networkSettings.js'
 
 export const ANDROID_RELEASE_MANIFEST_URL =
-  'https://github.com/NanmiCoder/cc-haha/releases/latest/download/mobile-release-android.json'
-export const GITHUB_RELEASES_BASE_URL = 'https://github.com/NanmiCoder/cc-haha/releases'
-export const MOBILE_UPDATE_HEADER = 'X-CC-Haha-Mobile-Update'
+  'https://github.com/tripodxu/cloudspire/releases/latest/download/mobile-release-android.json'
+export const GITHUB_RELEASES_BASE_URL = 'https://github.com/tripodxu/cloudspire/releases'
+export const MOBILE_UPDATE_HEADER = 'X-Cloudspire-Mobile-Update'
 
 const MAX_MANIFEST_BYTES = 64 * 1024
 const MAX_APK_BYTES = 250 * 1024 * 1024
@@ -33,7 +33,7 @@ const TAG_RE = /^v\d+\.\d+\.\d+$/
 const COMMIT_RE = /^[a-f0-9]{40}$/
 const SHA256_RE = /^[a-f0-9]{64}$/
 const UUID_RE = /^[a-f0-9-]{36}$/
-const ASSET_RE = /^cc-haha-mobile-[\w.-]+\.apk$/
+const ASSET_RE = /^cloudspire-mobile-[\w.-]+\.apk$/
 
 const EXACT_GITHUB_HOSTS = new Set([
   'github.com',
@@ -270,7 +270,7 @@ export function resolveDesktopUpdateProxyFetchOptions(
 
 function defaultCacheDir(): string {
   const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'user'
-  return path.join(os.tmpdir(), `cc-haha-mobile-updates-${uid}`)
+  return path.join(os.tmpdir(), `cloudspire-mobile-updates-${uid}`)
 }
 
 type CachedManifestEntry = {

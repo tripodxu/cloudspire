@@ -114,7 +114,7 @@ function getOrCreateMasterKey(createIfMissing: boolean): Buffer | null {
 }
 
 function aadForPlugin(pluginId: string): Buffer {
-  return Buffer.from(`cc-haha:plugin-secret:v1:${pluginId}`, 'utf8')
+  return Buffer.from(`cloudspire:plugin-secret:v1:${pluginId}`, 'utf8')
 }
 
 function writeAtomicSecure(filePath: string, content: string): void {
@@ -181,15 +181,20 @@ export function readPluginSecrets(pluginId: string): Record<string, string> | nu
     throw new Error(`Invalid encryption parameters for plugin ${pluginId}`)
   }
 
-  const decipher = createDecipheriv(VAULT_ALG, key, iv)
-  decipher.setAAD(aadForPlugin(pluginId))
-  decipher.setAuthTag(tag)
-
-  let plaintext: string
-  try {
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
-    plaintext = decrypted.toString('utf8')
-  } catch {
+  // Both v1 formats authenticate the exact plugin ID. New writes always use cloudspire.
+  let plaintext: string | undefined
+  for (const aad of [aadForPlugin(pluginId), Buffer.from(`cc-haha:plugin-secret:v1:${pluginId}`, 'utf8')]) {
+    const decipher = createDecipheriv(VAULT_ALG, key, iv)
+    decipher.setAAD(aad)
+    decipher.setAuthTag(tag)
+    try {
+      plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
+      break
+    } catch {
+      // Never use unauthenticated plaintext.
+    }
+  }
+  if (plaintext === undefined) {
     throw new Error(`Failed to authenticate encrypted secrets for plugin ${pluginId}`)
   }
 

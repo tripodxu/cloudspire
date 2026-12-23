@@ -3,20 +3,20 @@ set -euo pipefail
 
 # Allow mounting host bind directories (e.g., ./workspace) without EACCES when
 # the container starts as root, then immediately drop privileges to UID/GID
-# PUID/PGID (default 10001:10001, matching user `cchaha`).
+# PUID/PGID (default 10001:10001, matching user `cloudspire`).
 if [ "$(id -u)" -eq 0 ]; then
   TARGET_UID="${PUID:-10001}"
   TARGET_GID="${PGID:-10001}"
 
-  if [ "${TARGET_GID}" != "$(id -g cchaha)" ]; then
-    groupmod -o -g "${TARGET_GID}" cchaha 2>/dev/null || true
+  if [ "${TARGET_GID}" != "$(id -g cloudspire)" ]; then
+    groupmod -o -g "${TARGET_GID}" cloudspire 2>/dev/null || true
   fi
-  if [ "${TARGET_UID}" != "$(id -u cchaha)" ]; then
-    usermod -o -u "${TARGET_UID}" cchaha 2>/dev/null || true
+  if [ "${TARGET_UID}" != "$(id -u cloudspire)" ]; then
+    usermod -o -u "${TARGET_UID}" cloudspire 2>/dev/null || true
   fi
 
-  mkdir -p /home/cchaha/.claude /workspace
-  chown -R "${TARGET_UID}:${TARGET_GID}" /home/cchaha/.claude 2>/dev/null || true
+  mkdir -p /home/cloudspire/.claude /workspace
+  chown -R "${TARGET_UID}:${TARGET_GID}" /home/cloudspire/.claude 2>/dev/null || true
   # Only chown /workspace when it is owned by root (e.g. freshly created
   # anonymous dir/volume) so we never steal ownership of an existing host bind
   # mount owned by another UID (such as host UID 1000).

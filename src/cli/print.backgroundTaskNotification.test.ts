@@ -60,12 +60,12 @@ test('publishes real shell terminals while the model is still working, without r
     }
     return response([{ type: 'text', text: 'Finished developing.' }], 'end_turn')
   } })
-  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/claude-haha'),
+  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/cloudspire'),
     '--bare', '-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--dangerously-skip-permissions'], {
     cwd: home,
     env: createSandboxedTestEnvironment(home, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
+      NODE_ENV: 'production', CI: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
       CALLER_DIR: home, ANTHROPIC_API_KEY: 'loopback-fixture-key',
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`,
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
@@ -171,12 +171,12 @@ test('flushes deferred local_agent follow-up while a local_bash task is still ru
     return response([{ type: 'text', text: 'Acknowledged.' }], 'end_turn')
   } })
 
-  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/claude-haha'),
+  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/cloudspire'),
     '-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--dangerously-skip-permissions'], {
     cwd: home,
     env: createSandboxedTestEnvironment(home, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
+      NODE_ENV: 'production', CI: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
       CALLER_DIR: home, ANTHROPIC_API_KEY: 'loopback-fixture-key',
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`,
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
@@ -352,12 +352,12 @@ test('flushes heldBackResult promptly when local_agent settles without a follow-
     return response([{ type: 'text', text: 'Both tasks running in background.' }], 'end_turn')
   } })
 
-  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/claude-haha'),
+  const child = Bun.spawn([process.execPath, '--no-env-file', resolve('bin/cloudspire'),
     '-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--dangerously-skip-permissions'], {
     cwd: home,
     env: createSandboxedTestEnvironment(home, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
+      NODE_ENV: 'production', CI: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
       CALLER_DIR: home, ANTHROPIC_API_KEY: 'loopback-fixture-key',
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.port}`,
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',

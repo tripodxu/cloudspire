@@ -195,7 +195,7 @@ describe('CustomConnectorModal', () => {
     const trustedConnector: ConnectorDto = {
       ...mockConnector,
       id: 'trusted-api',
-      pluginId: 'trusted-api@haha-custom',
+      pluginId: 'trusted-api@cloudspire-custom',
       displayName: 'Trusted API',
       customKind: 'http-api',
       trustState: 'trusted',
@@ -271,7 +271,7 @@ describe('CustomConnectorModal', () => {
     const oauthWithFixedHeaders: ConnectorDto = {
       ...mockConnector,
       id: 'oauth-fixed-hdr',
-      pluginId: 'oauth-fixed-hdr@haha-custom',
+      pluginId: 'oauth-fixed-hdr@cloudspire-custom',
       displayName: 'OAuth With Fixed Headers',
       customKind: 'mcp-remote',
       mcpTransport: 'http',
@@ -304,7 +304,7 @@ describe('CustomConnectorModal', () => {
     const apiKeyConnector: ConnectorDto = {
       ...mockConnector,
       id: 'switch-to-oauth',
-      pluginId: 'switch-to-oauth@haha-custom',
+      pluginId: 'switch-to-oauth@cloudspire-custom',
       displayName: 'Switch To OAuth',
       customKind: 'mcp-remote',
       mcpTransport: 'http',

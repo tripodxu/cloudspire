@@ -32,11 +32,11 @@ function emptySnapshot(): PinnedSessionsSnapshot {
 }
 
 export function pinnedSessionsFilePath(configDir: string): string {
-  return path.join(path.resolve(configDir), 'cc-haha', 'session-pins.json')
+  return path.join(path.resolve(configDir), 'cloudspire', 'session-pins.json')
 }
 
 function legacyDesktopUiPreferencesPath(configDir: string): string {
-  return path.join(path.resolve(configDir), 'cc-haha', 'desktop-ui.json')
+  return path.join(path.resolve(configDir), 'cloudspire', 'desktop-ui.json')
 }
 
 export function hasPinnedSessionsFile(configDir: string): boolean {
@@ -104,11 +104,11 @@ function parseSessionPinsFile(raw: string): SessionPinsState {
 
 /**
  * Best-effort fallback reader for legacy `desktop-ui.json` `sidebar.pinnedSessions`
- * when `cc-haha/session-pins.json` has not been created yet. Never fails closed
+ * when `cloudspire/session-pins.json` has not been created yet. Never fails closed
  * on corrupt or historical quarantined `desktop-ui.json` files so users with an
  * older `.invalid-*` recovery artifact can still pin conversations and run
  * retention cleanup normally; strict fail-closed protection applies to
- * authoritative `cc-haha/session-pins.json`.
+ * authoritative `cloudspire/session-pins.json`.
  */
 function readLegacyDesktopUiPinnedSessions(legacyPath: string): PinnedSessionsSnapshot {
   let signature: string
@@ -149,15 +149,15 @@ function readLegacyDesktopUiPinnedSessions(legacyPath: string): PinnedSessionsSn
 /**
  * Synchronous read of pinned session IDs.
  *
- * Authoritative durable state lives in `cc-haha/session-pins.json`, which is
+ * Authoritative durable state lives in `cloudspire/session-pins.json`, which is
  * never auto-quarantined or overwritten by unrelated `desktop-ui.json` writes.
  * When `session-pins.json` does not yet exist, falls back to reading legacy
- * `cc-haha/desktop-ui.json` `sidebar.pinnedSessions`.
+ * `cloudspire/desktop-ui.json` `sidebar.pinnedSessions`.
  *
  * - Default (`strict: false`): falls back to an empty set on corrupt JSON
  *   without rewriting files or caching the corrupt result.
  * - Strict (`strict: true`, used by destructive retention cleanup and writes):
- *   throws if authoritative `cc-haha/session-pins.json` is corrupt, malformed,
+ *   throws if authoritative `cloudspire/session-pins.json` is corrupt, malformed,
  *   or an unsupported future schema version so cleanup stops rather than
  *   silently deleting pinned history.
  */
@@ -197,7 +197,7 @@ export function readPinnedSessionIds(
 }
 
 /**
- * Atomically write `cc-haha/session-pins.json` (caller must hold
+ * Atomically write `cloudspire/session-pins.json` (caller must hold
  * `withSessionArchiveLock(configDir)`). Refuses to overwrite a corrupt or
  * unsupported future-version pin file and preserves unknown extension fields.
  */

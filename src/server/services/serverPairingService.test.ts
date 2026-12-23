@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { ServerAdminAuthService } from './serverAdminAuthService.js'
+import { getServerAuthFilePath, hashAdminToken, ServerAdminAuthService } from './serverAdminAuthService.js'
 import {
   SERVER_PUBLIC_URL_ENV,
   ServerPairingService,
@@ -21,12 +21,12 @@ describe('ServerPairingService', () => {
   let authService: ServerAdminAuthService
 
   beforeEach(async () => {
-    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-pairing-'))
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cloudspire-pairing-'))
     env = {
       ...process.env,
       CLAUDE_CONFIG_DIR: path.join(tempRoot, '.claude'),
     }
-    delete env.CC_HAHA_SERVER_ADMIN_TOKEN
+    delete env.CLOUDSPIRE_SERVER_ADMIN_TOKEN
     authService = new ServerAdminAuthService(env)
   })
 
@@ -49,7 +49,7 @@ describe('ServerPairingService', () => {
     )
     expect(claim.ok).toBe(true)
     if (!claim.ok) throw new Error('expected claim success')
-    expect(claim.token).toMatch(/^cch_srv_/)
+    expect(claim.token).toMatch(/^cloudspire_srv_/)
     expect(claim.record.name).toBe('MacBook Pro')
     expect(await authService.validateToken(claim.token)).toBe(true)
 
@@ -60,6 +60,20 @@ describe('ServerPairingService', () => {
     if (!replay.ok) {
       expect(replay.code).toBe('PAIRING_NOT_ACTIVE')
     }
+  })
+
+  test('accepts a previously issued admin token without treating a renamed prefix as equivalent', async () => {
+    const token = 'cch_srv_legacy_fixture_0123456789'
+    const file = getServerAuthFilePath(env)
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, JSON.stringify({
+      schemaVersion: 1,
+      tokens: [{ id: 'legacy', tokenHash: hashAdminToken(token), tokenPreview: 'cch_srv_...6789' }],
+    }))
+    expect(await authService.validateToken(token)).toBe(true)
+    expect(await authService.validateToken(token.replace('cch_srv_', 'cloudspire_srv_'))).toBe(false)
+    await authService.revokeToken('legacy')
+    expect(await authService.validateToken(token)).toBe(false)
   })
 
   test('expires pairing code after TTL and locks out after 5 invalid attempts', async () => {
@@ -100,7 +114,7 @@ describe('ServerPairingService', () => {
       pairCode: 'ABCD-EFGH-JKLM-NPQR',
     })
     expect(uri).toBe(
-      'cchaha://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Mac+mini&workdir=%2Fworkspace#pair=ABCD-EFGH-JKLM-NPQR',
+      'cloudspire://connect?url=http%3A%2F%2F192.168.1.50%3A3456&name=Mac+mini&workdir=%2Fworkspace#pair=ABCD-EFGH-JKLM-NPQR',
     )
     expect(uri.split('#')[0]).not.toContain('ABCD-EFGH')
 

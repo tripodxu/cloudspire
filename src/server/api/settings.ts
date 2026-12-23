@@ -11,7 +11,7 @@
  * PUT  /api/permissions/mode    — 设置权限模式
  */
 
-import { getCcHahaFallbackKeys, SettingsService } from '../services/settingsService.js'
+import { getCloudspireFallbackKeys, SettingsService } from '../services/settingsService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ensureDesktopCliLauncherInstalled } from '../services/desktopCliLauncherService.js'
 import { conversationService } from '../services/conversationService.js'
@@ -102,10 +102,10 @@ export async function handleSettingsApi(
 async function handleUserSettings(req: Request): Promise<Response> {
   if (req.method === 'GET') {
     const userSettings = await settingsService.getUserSettings()
-    const fallbackKeys = getCcHahaFallbackKeys(userSettings)
+    const fallbackKeys = getCloudspireFallbackKeys(userSettings)
     return Response.json({
       ...userSettings,
-      ...(fallbackKeys.length > 0 ? { ccHahaFallbackKeys: fallbackKeys } : {}),
+      ...(fallbackKeys.length > 0 ? { cloudspireFallbackKeys: fallbackKeys } : {}),
       leanModeEnabled: await settingsService.getLeanModeEnabled(userSettings),
       autoUpdateEnabled: await settingsService.getAutoUpdateEnabled(userSettings),
       agentTeamsEnabled: await settingsService.getAgentTeamsEnabled(),

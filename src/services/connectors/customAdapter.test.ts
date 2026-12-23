@@ -19,7 +19,7 @@ const baseRecord = (
   overrides: Partial<CustomConnectorRecord> = {},
 ): CustomConnectorRecord => ({
   id: 'corp-jira',
-  pluginId: 'corp-jira@haha-custom',
+  pluginId: 'corp-jira@cloudspire-custom',
   displayName: 'Corp Jira',
   description: 'Intranet Jira MCP',
   kind: 'mcp-remote',
@@ -145,7 +145,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
   test('supports mcp-stdio, http-api (delegated bridge script), and intranet OAuth', async () => {
     const stdioRecord = baseRecord({
       id: 'local-git',
-      pluginId: 'local-git@haha-custom',
+      pluginId: 'local-git@cloudspire-custom',
       kind: 'mcp-stdio',
       mcpTransport: 'stdio',
       command: 'npx',
@@ -165,7 +165,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
 
     const httpApiRecord = baseRecord({
       id: 'corp-orders',
-      pluginId: 'corp-orders@haha-custom',
+      pluginId: 'corp-orders@cloudspire-custom',
       kind: 'http-api',
       mcpTransport: 'stdio',
       httpApi: {
@@ -181,12 +181,12 @@ describe('customAdapter & multi-transport custom connectors', () => {
     expect(httpApiBuilt.mcpConfig.mcpServers.service).toMatchObject({
       type: 'stdio',
       args: ['/srv/custom/bridge.mjs'],
-      env: { HAHA_HTTP_API_CFG_apiKey: '${user_config.apiKey}' },
+      env: { CLOUDSPIRE_HTTP_API_CFG_apiKey: '${user_config.apiKey}' },
     })
 
     const oauthRecord = baseRecord({
       id: 'intranet-oauth',
-      pluginId: 'intranet-oauth@haha-custom',
+      pluginId: 'intranet-oauth@cloudspire-custom',
       mcpTransport: 'sse',
       auth: {
         type: 'oauth',
@@ -295,10 +295,10 @@ describe('customAdapter & multi-transport custom connectors', () => {
     ])
   })
 
-  test('http-api headers and auth.headers user_config references populate schema and HAHA_HTTP_API_CFG_* env', () => {
+  test('http-api headers and auth.headers user_config references populate schema and CLOUDSPIRE_HTTP_API_CFG_* env', () => {
     const record = baseRecord({
       id: 'erp-headers-api',
-      pluginId: 'erp-headers-api@haha-custom',
+      pluginId: 'erp-headers-api@cloudspire-custom',
       kind: 'http-api',
       mcpTransport: 'stdio',
       httpApi: {
@@ -332,15 +332,15 @@ describe('customAdapter & multi-transport custom connectors', () => {
     expect(built.mcpConfig.mcpServers.service).toMatchObject({
       type: 'stdio',
       env: {
-        HAHA_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
-        HAHA_HTTP_API_CFG_region: '${user_config.region}',
-        HAHA_HTTP_API_CFG_apiToken: '${user_config.apiToken}',
+        CLOUDSPIRE_HTTP_API_CFG_tenantId: '${user_config.tenantId}',
+        CLOUDSPIRE_HTTP_API_CFG_region: '${user_config.region}',
+        CLOUDSPIRE_HTTP_API_CFG_apiToken: '${user_config.apiToken}',
       },
     })
   })
 
   test('resolveDefaultBridgeRuntimeCommand probes PATH and standard macOS/home locations for packaged sidecars', () => {
-    const sidecarExec = '/Applications/CC-Haha.app/Contents/Resources/claude-sidecar-darwin-arm64'
+    const sidecarExec = '/Applications/cloudspire.app/Contents/Resources/claude-sidecar-darwin-arm64'
 
     // Finds executable in PATH first
     expect(
@@ -390,7 +390,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
     // 1. Custom OAuth check fails closed when no OAuth token is stored
     const oauthRec = baseRecord({
       id: 'oauth-custom',
-      pluginId: 'oauth-custom@haha-custom',
+      pluginId: 'oauth-custom@cloudspire-custom',
       kind: 'mcp-remote',
       mcpTransport: 'http',
       endpoint: 'https://oauth.example.invalid/mcp',
@@ -435,7 +435,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
     // 2. Auto-extracts ${user_config.*} from mcp-remote headers and mcp-stdio env/args
     const remoteHeaderRec = baseRecord({
       id: 'remote-hdr',
-      pluginId: 'remote-hdr@haha-custom',
+      pluginId: 'remote-hdr@cloudspire-custom',
       kind: 'mcp-remote',
       mcpTransport: 'http',
       endpoint: 'https://dns.example.invalid/mcp',
@@ -449,7 +449,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
 
     const stdioRec = baseRecord({
       id: 'stdio-defaults',
-      pluginId: 'stdio-defaults@haha-custom',
+      pluginId: 'stdio-defaults@cloudspire-custom',
       kind: 'mcp-stdio',
       mcpTransport: 'stdio',
       command: 'node',
@@ -481,10 +481,10 @@ describe('customAdapter & multi-transport custom connectors', () => {
     expect(stdioBridge.isConfigured()).toBe(true)
     expect((await stdioBridge.check(new AbortController().signal)).authenticated).toBe(true)
 
-    // 3. http-api does not inject HAHA_HTTP_API_CFG_* for unreferenced optional fields
+    // 3. http-api does not inject CLOUDSPIRE_HTTP_API_CFG_* for unreferenced optional fields
     const httpApiOptional = baseRecord({
       id: 'api-opt',
-      pluginId: 'api-opt@haha-custom',
+      pluginId: 'api-opt@cloudspire-custom',
       kind: 'http-api',
       httpApi: {
         baseUrl: 'https://api.example.invalid',
@@ -498,13 +498,13 @@ describe('customAdapter & multi-transport custom connectors', () => {
     })
     const builtApi = buildCustomConnectorPlugin(httpApiOptional)
     const apiEnv = builtApi.mcpConfig.mcpServers.service.type === 'stdio' ? builtApi.mcpConfig.mcpServers.service.env : {}
-    expect(apiEnv?.HAHA_HTTP_API_CFG_apiKey).toBe('${user_config.apiKey}')
-    expect(apiEnv?.HAHA_HTTP_API_CFG_unusedOpt).toBeUndefined()
+    expect(apiEnv?.CLOUDSPIRE_HTTP_API_CFG_apiKey).toBe('${user_config.apiKey}')
+    expect(apiEnv?.CLOUDSPIRE_HTTP_API_CFG_unusedOpt).toBeUndefined()
 
     // 4. Extracts ${user_config.*} from mcp-stdio cwd/command and mcp-remote headersHelper
     const stdioCwdRec = baseRecord({
       id: 'stdio-cwd-ref',
-      pluginId: 'stdio-cwd-ref@haha-custom',
+      pluginId: 'stdio-cwd-ref@cloudspire-custom',
       kind: 'mcp-stdio',
       mcpTransport: 'stdio',
       command: '${user_config.BIN_PATH}',
@@ -516,7 +516,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
 
     const helperRec = baseRecord({
       id: 'remote-helper-ref',
-      pluginId: 'remote-helper-ref@haha-custom',
+      pluginId: 'remote-helper-ref@cloudspire-custom',
       kind: 'mcp-remote',
       mcpTransport: 'http',
       endpoint: 'https://mcp.example.invalid/mcp',
@@ -532,7 +532,7 @@ describe('customAdapter & multi-transport custom connectors', () => {
     const clearedByName: string[] = []
     const editedToApiKey = baseRecord({
       id: 'was-oauth',
-      pluginId: 'was-oauth@haha-custom',
+      pluginId: 'was-oauth@cloudspire-custom',
       kind: 'mcp-remote',
       mcpTransport: 'http',
       endpoint: 'https://new.example.invalid/mcp',

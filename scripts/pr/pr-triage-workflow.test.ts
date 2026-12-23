@@ -144,7 +144,7 @@ function createHarness(options: {
   async function run(eventName: string, payload: Record<string, unknown>) {
     const { script } = parseWorkflow()
     const fn = new AsyncFunction('github', 'context', 'core', script)
-    await fn(github, { eventName, payload, repo: { owner: 'NanmiCoder', repo: 'cc-haha' } }, core)
+    await fn(github, { eventName, payload, repo: { owner: 'tripodxu', repo: 'cloudspire' } }, core)
   }
 
   return { pulls, commentsByPr, calls, logs, warnings, run }
@@ -231,7 +231,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'deadbeef', repo: { full_name: 'fork-user/cc-haha' } },
+          head: { sha: 'deadbeef', repo: { full_name: 'fork-user/cloudspire' } },
           user: { login: 'fork-user' },
         },
         {
@@ -239,7 +239,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'deadbeef', repo: { full_name: 'other-fork/cc-haha' } },
+          head: { sha: 'deadbeef', repo: { full_name: 'other-fork/cloudspire' } },
           user: { login: 'other-fork' },
         },
       ],
@@ -252,7 +252,7 @@ describe('PR triage workflow comment', () => {
       workflow_run: {
         event: 'pull_request',
         head_sha: 'deadbeef',
-        head_repository: { full_name: 'fork-user/cc-haha' },
+        head_repository: { full_name: 'fork-user/cloudspire' },
         pull_requests: [],
       },
     })
@@ -275,7 +275,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'sha-7', repo: { full_name: 'NanmiCoder/cc-haha' } },
+          head: { sha: 'sha-7', repo: { full_name: 'tripodxu/cloudspire' } },
           user: { login: 'contributor' },
         },
       ],
@@ -288,7 +288,7 @@ describe('PR triage workflow comment', () => {
       workflow_run: {
         event: 'pull_request',
         head_sha: 'sha-7',
-        head_repository: { full_name: 'NanmiCoder/cc-haha' },
+        head_repository: { full_name: 'tripodxu/cloudspire' },
         pull_requests: [{ number: 7 }],
       },
     }
@@ -319,7 +319,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [{ name: 'area:cli-core' }, { name: 'needs-maintainer-approval' }, { name: 'allow-cli-core-change' }],
           base: { ref: 'release/1.0' },
-          head: { sha: 'sha-11', repo: { full_name: 'fork/cc-haha' } },
+          head: { sha: 'sha-11', repo: { full_name: 'fork/cloudspire' } },
           user: { login: 'contributor' },
         },
         {
@@ -327,7 +327,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'sha-12', repo: { full_name: 'NanmiCoder/cc-haha' } },
+          head: { sha: 'sha-12', repo: { full_name: 'tripodxu/cloudspire' } },
           user: { login: 'maintainer-user' },
         },
       ],
@@ -356,7 +356,7 @@ describe('PR triage workflow comment', () => {
           state: 'closed',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'sha-99', repo: { full_name: 'NanmiCoder/cc-haha' } },
+          head: { sha: 'sha-99', repo: { full_name: 'tripodxu/cloudspire' } },
           user: { login: 'contributor' },
         },
       ],
@@ -391,7 +391,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'sha-20', repo: { full_name: 'NanmiCoder/cc-haha' } },
+          head: { sha: 'sha-20', repo: { full_name: 'tripodxu/cloudspire' } },
           user: { login: 'user-a' },
         },
         {
@@ -399,7 +399,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'sha-21', repo: { full_name: 'NanmiCoder/cc-haha' } },
+          head: { sha: 'sha-21', repo: { full_name: 'tripodxu/cloudspire' } },
           user: { login: 'user-b' },
         },
       ],
@@ -440,7 +440,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'shared-sha', repo: { full_name: 'fork/cc-haha' } },
+          head: { sha: 'shared-sha', repo: { full_name: 'fork/cloudspire' } },
           user: { login: 'fork' },
         },
         {
@@ -448,7 +448,7 @@ describe('PR triage workflow comment', () => {
           state: 'open',
           labels: [],
           base: { ref: 'main' },
-          head: { sha: 'shared-sha', repo: { full_name: 'fork/cc-haha' } },
+          head: { sha: 'shared-sha', repo: { full_name: 'fork/cloudspire' } },
           user: { login: 'fork' },
         },
       ],
@@ -462,7 +462,7 @@ describe('PR triage workflow comment', () => {
       workflow_run: {
         event: 'pull_request',
         head_sha: 'shared-sha',
-        head_repository: { full_name: 'fork/cc-haha' },
+        head_repository: { full_name: 'fork/cloudspire' },
         pull_requests: [],
       },
     })

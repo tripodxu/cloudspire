@@ -74,7 +74,7 @@ describe('archived session retention', () => {
   it('excludes old archived transcripts and backing files from preview and actual cleanup, then resumes cleanup after restore', async () => {
     const archived = await fixture(archivedId)
     const ordinary = await fixture(ordinaryId)
-    const archivePath = join(configDir, 'cc-haha', 'session-archives.json')
+    const archivePath = join(configDir, 'cloudspire', 'session-archives.json')
     await mkdir(dirname(archivePath))
     // Old unversioned metadata is also a retention promise.
     await writeFile(archivePath, JSON.stringify({ sessions: { [archivedId]: { archived: true, extension: 'keep' } }, rootExtension: true }))
@@ -96,7 +96,7 @@ describe('archived session retention', () => {
 
   it('stops destructive cleanup when archive metadata is unreadable', async () => {
     const archived = await fixture(archivedId)
-    const archivePath = join(configDir, 'cc-haha', 'session-archives.json')
+    const archivePath = join(configDir, 'cloudspire', 'session-archives.json')
     await mkdir(dirname(archivePath))
     await writeFile(archivePath, '{broken')
     await expect(cleanupOldSessionFiles(new Date())).rejects.toThrow()
@@ -111,7 +111,7 @@ describe('pinned session retention', () => {
   const pinnedId = '00000002-aaaa-bbbb-cccc-dddddddddddd'
 
   async function writePinnedSessions(pinnedSessions: unknown) {
-    const prefsPath = join(configDir, 'cc-haha', 'desktop-ui.json')
+    const prefsPath = join(configDir, 'cloudspire', 'desktop-ui.json')
     await mkdir(dirname(prefsPath), { recursive: true })
     await writeFile(prefsPath, JSON.stringify({
       schemaVersion: 10,
@@ -203,7 +203,7 @@ describe('pinned session retention', () => {
     const { DesktopUiPreferencesService } = await import('../server/services/desktopUiPreferencesService.js')
     const ordinary = await fixture(ordinaryId)
     const pinned = await fixture(pinnedId)
-    const prefsPath = join(configDir, 'cc-haha', 'desktop-ui.json')
+    const prefsPath = join(configDir, 'cloudspire', 'desktop-ui.json')
     await mkdir(dirname(prefsPath), { recursive: true })
     await writeFile(prefsPath, '{corrupt-legacy-v9')
 
@@ -229,9 +229,9 @@ describe('pinned session retention', () => {
     const ordinary = await fixture(ordinaryId)
     const service = new DesktopUiPreferencesService()
 
-    // Authoritative pin write creates durable cc-haha/session-pins.json.
+    // Authoritative pin write creates durable cloudspire/session-pins.json.
     await service.setSessionPinned(pinnedId, true)
-    const prefsPath = join(configDir, 'cc-haha', 'desktop-ui.json')
+    const prefsPath = join(configDir, 'cloudspire', 'desktop-ui.json')
     await mkdir(dirname(prefsPath), { recursive: true })
     await writeFile(prefsPath, '{corrupt')
 

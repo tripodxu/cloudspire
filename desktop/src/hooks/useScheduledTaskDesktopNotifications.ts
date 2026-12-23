@@ -7,9 +7,9 @@ import type { CronTask, TaskRun } from '../types/task'
 
 const POLL_INTERVAL_MS = 30_000
 const POLL_MAX_BACKOFF_MS = 120_000
-const NOTIFIED_RUNS_STORAGE_KEY = 'cc-haha.notifiedDesktopTaskRuns.v1'
-const SOUND_NOTIFIED_RUNS_STORAGE_KEY = 'cc-haha.soundNotifiedTaskRuns.v1'
-const NOTIFICATION_SCAN_STORAGE_KEY = 'cc-haha.scheduledTaskNotificationScan.v1'
+const NOTIFIED_RUNS_STORAGE_KEY = 'cloudspire.notifiedDesktopTaskRuns.v1'
+const SOUND_NOTIFIED_RUNS_STORAGE_KEY = 'cloudspire.soundNotifiedTaskRuns.v1'
+const NOTIFICATION_SCAN_STORAGE_KEY = 'cloudspire.scheduledTaskNotificationScan.v1'
 const MAX_STORED_RUN_IDS = 200
 const NOTIFICATION_PAGE_SIZE = 50
 

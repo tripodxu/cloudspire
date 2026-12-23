@@ -12,7 +12,8 @@ import type { TunnelGateway } from './p2p/mux.js'
 import { remoteAccessDiagnosticContext, type RemoteAccessDiagnosticContext } from './services/remoteAccessConnectivity.js'
 
 const PREFIX = '/api/public-access'
-const COOKIE = '__Host-haha-remote'
+const COOKIE = '__Host-cloudspire-remote'
+const LEGACY_COOKIE = '__Host-haha-remote'
 const NATIVE_TOKEN_PREFIX = 'native_'
 const PAIR_TTL = 5 * 60_000
 const SESSION_TTL = 30 * 24 * 60 * 60_000
@@ -23,6 +24,17 @@ type Pending = { id: string, name: string, expiresAt: number, claimHash: string,
 /** `lastPublicUrl`: the address phones were last given, so a new one can be announced. */
 type Stored = Record<string, unknown> & { version: number, devices: Device[], lastPublicUrl?: unknown }
 type RemoteData = WebSocketData & { remoteDeviceId: string }
+
+function readDeviceCookie(request: Request): string | undefined {
+  const cookies = request.headers.get('Cookie')?.split(';').map(part => part.trim())
+  if (!cookies) return undefined
+  // Existing pairings expire normally. An explicit current cookie always wins.
+  for (const name of [COOKIE, LEGACY_COOKIE]) {
+    const cookie = cookies.find(part => part.startsWith(`${name}=`))
+    if (cookie) return cookie.slice(name.length + 1)
+  }
+  return undefined
+}
 
 /**
  * Proof that a computer holding this device's pairing produced `message`. The
@@ -234,7 +246,7 @@ export class PublicAccessServer {
 
   constructor(private deps: Dependencies) {
     this.now = deps.now ?? Date.now
-    this.storePath = deps.storePath ?? path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'cc-haha', 'public-access-devices.json')
+    this.storePath = deps.storePath ?? path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'cloudspire', 'public-access-devices.json')
   }
 
   private load() {
@@ -314,7 +326,7 @@ export class PublicAccessServer {
     // must not silently fall back to an ambient cookie belonging to another device.
     const token = authorization !== null
       ? /^Bearer (native_[A-Za-z0-9_-]{43})$/i.exec(authorization)?.[1]
-      : request.headers.get('Cookie')?.split(';').map(s => s.trim()).find(s => s.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1)
+      : readDeviceCookie(request)
     if (authorization === null && /^native_[A-Za-z0-9_-]{43}$/.test(token ?? '')) return undefined
     if (!token || token.length > 128 || !this.server) return undefined
     return this.stored.devices.find(d => d.tokenHash === hash(token) && d.expiresAt > this.now())
@@ -363,7 +375,7 @@ export class PublicAccessServer {
         isCurrent: () => this.server !== null && this.verifiedPublicUrl === origin && this.gatewayId === gatewayId,
         sign: deviceId => {
           const device = this.stored.devices.find(d => d.id === deviceId && d.expiresAt > this.now())
-          return device && deviceMac(device.tokenHash, `cc-haha-host-url\n${origin}`)
+          return device && deviceMac(device.tokenHash, `cloudspire-host-url\n${origin}`)
         },
       })
     } catch { /* announcing is best-effort; the gateway is up either way */ }
@@ -568,7 +580,7 @@ export class PublicAccessServer {
       const publicUrl = this.verifiedPublicUrl
       const device = this.stored.devices.find(d => d.expiresAt > this.now() && hash(d.tokenHash) === id)
       if (!device || !publicUrl) return json({ error: 'Not found' }, 404)
-      return json({ url: publicUrl, mac: deviceMac(device.tokenHash, `cc-haha-locate\n${nonce}\n${publicUrl}`) })
+      return json({ url: publicUrl, mac: deviceMac(device.tokenHash, `cloudspire-locate\n${nonce}\n${publicUrl}`) })
     } catch { return json({ error: 'Invalid request' }, 400) }
   }
 
@@ -651,7 +663,7 @@ export class PublicAccessServer {
         const response = await this.deps.handleApiRequest(request, url, { remoteBrowser: true, remoteDeviceId: device.id, remoteDeviceExpiresAt: device.expiresAt })
         if (route === 'api/providers/auth-status' && response.ok) {
           const status = await response.json() as Record<string, unknown>
-          const sources = ['cc-haha-provider', 'claude-oauth', 'openai-oauth', 'grok-oauth', 'deepseek-oauth', 'original-settings', 'env', 'none']
+          const sources = ['cloudspire-provider', 'claude-oauth', 'openai-oauth', 'grok-oauth', 'deepseek-oauth', 'original-settings', 'env', 'none']
           return json({
             hasAuth: status.hasAuth === true,
             source: typeof status.source === 'string' && sources.includes(status.source) ? status.source : 'none',

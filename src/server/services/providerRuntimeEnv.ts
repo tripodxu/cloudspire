@@ -657,7 +657,7 @@ function readActiveProviderSnapshot(
   options?: { serverPort?: number },
 ): { providerId: string; schemaVersion: number; env: Record<string, string> } | null {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cc-haha', 'providers.json'), 'utf-8')
+    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
     const value = JSON.parse(raw)
     const index = normalizeProvidersIndex(value)
     if (!index?.activeId) return null
@@ -713,7 +713,7 @@ export function readSavedProviderRuntime(
   providerId: string,
 ): SavedProviderRuntime | null {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cc-haha', 'providers.json'), 'utf-8')
+    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
     const index = normalizeProvidersIndex(JSON.parse(raw))
     const provider = index?.providers.find((entry) => entry.id === providerId)
     if (
@@ -735,7 +735,7 @@ export function readSavedProviderRuntime(
 
 export function activeProviderNeedsProxy(configDir: string): boolean {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cc-haha', 'providers.json'), 'utf-8')
+    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
     const index = normalizeProvidersIndex(JSON.parse(raw))
     if (
       !index?.activeId ||
@@ -779,7 +779,7 @@ export function resolveManagedSettingsModelForActiveProvider(
       activeProvider.model1mSupport,
     ).main
     // When providers.json is updated externally (for example Magpie switches the
-    // active model without rewriting cc-haha/settings.json), env.ANTHROPIC_MODEL
+    // active model without rewriting cloudspire/settings.json), env.ANTHROPIC_MODEL
     // still reflects the previous main model. Ignore stale settings overrides so
     // the updated providers.json entry wins.
     if (envModel && expectedMain && envModel !== expectedMain) {
@@ -801,7 +801,7 @@ export function mergeActiveProviderManagedEnv(
   options?: { serverPort?: number; settingsProviderId?: unknown },
 ): Record<string, string> {
   // Official desktop OAuth gets its preferences from original user settings,
-  // never the active custom/built-in provider's shared Haha env (#2054).
+  // never the active custom/built-in provider's shared cloudspire env (#2054).
   if (
     process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop' &&
     !isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)
@@ -824,7 +824,7 @@ export function mergeActiveProviderManagedEnv(
     }
   } else if (typeof options?.settingsProviderId === 'string') {
     // A failed switch to Official or an external Disconnect back to activeId: null
-    // may leave the previous provider's managed env behind in cc-haha/settings.json.
+    // may leave the previous provider's managed env behind in cloudspire/settings.json.
     for (const key of getManagedEnvKeys()) {
       delete cleanedEnv[key]
     }

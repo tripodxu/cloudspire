@@ -87,15 +87,15 @@ const BROWSER_TOOLS = new Set([
   'BrowserTakeover',
 ])
 const COMPUTER_USE_TOOLS = new Set([
-  'mcp__cc-haha-computer-use__js',
-  'mcp__cc-haha-computer-use__js_reset',
-  'mcp__cc-haha-computer-use__desktop',
+  'mcp__cloudspire-computer-use__js',
+  'mcp__cloudspire-computer-use__js_reset',
+  'mcp__cloudspire-computer-use__desktop',
 ])
 const SESSION_REF_TOOLS = new Set([
   'ReadSession',
   'ListSessions',
-  'mcp__cc-haha-session-reference__ReadSession',
-  'mcp__cc-haha-session-reference__ListSessions',
+  'mcp__cloudspire-session-reference__ReadSession',
+  'mcp__cloudspire-session-reference__ListSessions',
 ])
 const AGENT_COORD_TOOLS = new Set([
   'Task',
@@ -718,19 +718,19 @@ export function describeStep(item: ChatItem, workDir?: string | null): StepLabel
     }
     case 'BrowserTakeover':
       return { verb: '等待接管浏览器', object: str(input?.message) ?? str(input?.reason), mono: false }
-    case 'mcp__cc-haha-computer-use__js':
-    case 'mcp__cc-haha-computer-use__desktop': {
+    case 'mcp__cloudspire-computer-use__js':
+    case 'mcp__cloudspire-computer-use__desktop': {
       const code = str(input?.code)
       const appMatch = code?.match(/getApp\(["']([^"']+)["']\)/)
       return { verb: '操作电脑', object: appMatch?.[1] ?? str(input?.action), mono: false }
     }
-    case 'mcp__cc-haha-computer-use__js_reset':
+    case 'mcp__cloudspire-computer-use__js_reset':
       return { verb: '重置桌面会话', mono: false }
     case 'ReadSession':
-    case 'mcp__cc-haha-session-reference__ReadSession':
+    case 'mcp__cloudspire-session-reference__ReadSession':
       return { verb: '读取历史会话', object: str(input?.sessionId), mono: true }
     case 'ListSessions':
-    case 'mcp__cc-haha-session-reference__ListSessions':
+    case 'mcp__cloudspire-session-reference__ListSessions':
       return { verb: '列出历史会话', mono: false }
     case 'Task':
     case 'Agent':

@@ -28,8 +28,8 @@ import {
   loadNetworkSettings,
   type NetworkSettings,
 } from './networkSettings.js'
-import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
-import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
+import { cloudspireOpenAIOAuthService } from './cloudspireOpenAIOAuthService.js'
+import { cloudspireGrokOAuthService } from './cloudspireGrokOAuthService.js'
 import { isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
 import { isGrokOfficialProviderId } from './grokOfficialProvider.js'
 import {
@@ -344,7 +344,7 @@ async function completeWithOpenAIOfficial(
   overall: AbortSignal | undefined,
   attemptTimeoutMs: number,
 ): Promise<ProviderTextCompletionResult> {
-  const tokens = await hahaOpenAIOAuthService.ensureFreshTokens()
+  const tokens = await cloudspireOpenAIOAuthService.ensureFreshTokens()
   if (!tokens?.accessToken) return failure('auth', 'ChatGPT is not signed in')
 
   const mappedModel = resolveOpenAICodexModel(request.modelId)
@@ -391,7 +391,7 @@ async function completeWithGrokOfficial(
   overall: AbortSignal | undefined,
   attemptTimeoutMs: number,
 ): Promise<ProviderTextCompletionResult> {
-  const tokens = await hahaGrokOAuthService.ensureFreshTokens()
+  const tokens = await cloudspireGrokOAuthService.ensureFreshTokens()
   if (!tokens?.accessToken) return failure('auth', 'Grok is not signed in')
 
   const model = normalizeModelStringForAPI(request.modelId)

@@ -1,6 +1,6 @@
 import { getDesktopHost } from '@/lib/desktopHost'
 
-export const DOCS_ORIGIN = 'https://cchaha.ai'
+export const DOCS_ORIGIN = 'https://cloudspire.logicc.top'
 
 export const SERVER_DOCS_PATHS = {
   overview: '/server',
@@ -33,7 +33,7 @@ function isChineseDocsLocale(locale?: string): boolean {
 }
 
 /**
- * Build an absolute documentation URL for the official cchaha.ai docs site.
+ * Build an absolute documentation URL for the official cloudspire.logicc.top docs site.
  * Chinese locales (`zh`, `zh-TW`, `zh-*`) use root routes; all other locales
  * route under `/en/...`.
  */

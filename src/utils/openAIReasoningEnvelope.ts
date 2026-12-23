@@ -1,5 +1,6 @@
 export const OPENAI_REASONING_ENVELOPE_PREFIX =
-  'cc-haha:openai-reasoning:v1:'
+  'cloudspire:openai-reasoning:v1:'
+const LEGACY_ENVELOPE_PREFIX = 'cc-haha:openai-reasoning:v1:'
 
 export type OpenAIReasoningEnvelopeData = {
   id?: string
@@ -9,12 +10,13 @@ export type OpenAIReasoningEnvelopeData = {
 export function parseOpenAIReasoningEnvelope(
   data: string,
 ): OpenAIReasoningEnvelopeData | null {
-  if (!data.startsWith(OPENAI_REASONING_ENVELOPE_PREFIX)) return null
+  // Saved conversations can contain both namespaces after an upgrade.
+  const prefix = [OPENAI_REASONING_ENVELOPE_PREFIX, LEGACY_ENVELOPE_PREFIX]
+    .find(candidate => data.startsWith(candidate))
+  if (!prefix) return null
 
   try {
-    const value = JSON.parse(
-      data.slice(OPENAI_REASONING_ENVELOPE_PREFIX.length),
-    ) as unknown
+    const value = JSON.parse(data.slice(prefix.length)) as unknown
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null
 
     const envelope = value as Record<string, unknown>

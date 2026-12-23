@@ -342,7 +342,7 @@ final class LivePreviewStreamMailbox: NSObject, SCStreamOutput, SCStreamDelegate
 @MainActor
 final class ScreenCaptureKitDesktopIndependentPreviewSource: LivePreviewWindowStreamSource {
     private static let sampleQueue = DispatchQueue(
-        label: "dev.cchaha.cu-helper.live-preview.frames",
+        label: "dev.cloudspire.cu-helper.live-preview.frames",
         qos: .utility
     )
     private static let startTimeout: TimeInterval = 2.5

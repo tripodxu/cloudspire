@@ -65,7 +65,7 @@ describe('uiStore theme handling', () => {
   })
 
   it('hydrates and applies the pure white theme as a light color scheme', async () => {
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
 
     const { initializeTheme, useUIStore } = await import('./uiStore')
 
@@ -124,7 +124,7 @@ describe('uiStore theme handling', () => {
     const first = await import('./uiStore')
     first.useUIStore.getState().setFollowSystemTheme(false)
     first.useUIStore.getState().setTheme('dark')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('dark')
+    expect(window.localStorage.getItem('cloudspire-theme')).toBe('dark')
     first.teardownTheme()
 
     vi.resetModules()
@@ -215,7 +215,7 @@ describe('uiStore following the system appearance', () => {
   })
 
   it('leaves an existing install on its fixed theme', async () => {
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('cloudspire-theme', 'white')
     stubMatchMedia(true)
 
     const { useUIStore } = await import('./uiStore')
@@ -262,8 +262,8 @@ describe('uiStore following the system appearance', () => {
 
     useUIStore.getState().setFollowSystemTheme(false)
     expect(useUIStore.getState().theme).toBe('dark')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('dark')
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBe('0')
+    expect(window.localStorage.getItem('cloudspire-theme')).toBe('dark')
+    expect(window.localStorage.getItem('cloudspire-follow-system-theme')).toBe('0')
     teardownTheme()
   })
 
@@ -277,7 +277,7 @@ describe('uiStore following the system appearance', () => {
 
     expect(useUIStore.getState().theme).toBe('dark')
     expect(useUIStore.getState().lightTheme).toBe('white')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('white')
+    expect(window.localStorage.getItem('cloudspire-light-theme')).toBe('white')
     teardownTheme()
   })
 
@@ -291,7 +291,7 @@ describe('uiStore following the system appearance', () => {
 
     expect(useUIStore.getState().theme).toBe('white')
     expect(useUIStore.getState().darkTheme).toBe('dark')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('dark')
+    expect(window.localStorage.getItem('cloudspire-dark-theme')).toBe('dark')
     teardownTheme()
   })
 
@@ -315,7 +315,7 @@ describe('uiStore following the system appearance', () => {
     first.useUIStore.getState().setTheme('white')
     first.useUIStore.getState().setTheme('dark')
     expect(first.useUIStore.getState().theme).toBe('white')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('dark')
+    expect(window.localStorage.getItem('cloudspire-dark-theme')).toBe('dark')
 
     media.emit(true)
     expect(first.useUIStore.getState().theme).toBe('dark')
@@ -386,11 +386,11 @@ describe('uiStore following the system appearance', () => {
     expect(useUIStore.getState().followSystemTheme).toBe(true)
 
     // Another window opted out; only storage reflects it.
-    window.localStorage.setItem('cc-haha-follow-system-theme', '0')
+    window.localStorage.setItem('cloudspire-follow-system-theme', '0')
 
     media.emit(true)
 
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBe('0')
+    expect(window.localStorage.getItem('cloudspire-follow-system-theme')).toBe('0')
     expect(useUIStore.getState().theme).toBe('white')
     teardownTheme()
   })
@@ -402,8 +402,8 @@ describe('uiStore following the system appearance', () => {
     initializeTheme()
     expect(useUIStore.getState().theme).toBe('dark')
 
-    window.localStorage.setItem('cc-haha-light-theme', 'white')
-    window.localStorage.setItem('cc-haha-dark-theme', 'dark')
+    window.localStorage.setItem('cloudspire-light-theme', 'white')
+    window.localStorage.setItem('cloudspire-dark-theme', 'dark')
 
     media.emit(false)
     expect(useUIStore.getState().theme).toBe('white')
@@ -422,9 +422,9 @@ describe('uiStore following the system appearance', () => {
     initializeTheme()
     expect(useUIStore.getState().theme).toBe('white')
 
-    window.localStorage.setItem('cc-haha-follow-system-theme', '0')
-    window.localStorage.setItem('cc-haha-theme', 'dark')
-    window.dispatchEvent(new StorageEvent('storage', { key: 'cc-haha-theme' }))
+    window.localStorage.setItem('cloudspire-follow-system-theme', '0')
+    window.localStorage.setItem('cloudspire-theme', 'dark')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'cloudspire-theme' }))
 
     expect(useUIStore.getState().theme).toBe('dark')
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
@@ -438,8 +438,8 @@ describe('uiStore following the system appearance', () => {
     const { initializeTheme, useUIStore, teardownTheme } = await import('./uiStore')
     initializeTheme()
 
-    window.localStorage.setItem('cc-haha-theme', 'dark')
-    window.dispatchEvent(new StorageEvent('storage', { key: 'cc-haha-open-tabs' }))
+    window.localStorage.setItem('cloudspire-theme', 'dark')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'cloudspire-open-tabs' }))
 
     expect(useUIStore.getState().theme).toBe('white')
     teardownTheme()
@@ -457,7 +457,7 @@ describe('uiStore settings tab persistence', () => {
 
     first.useUIStore.getState().setActiveSettingsTab('general')
 
-    expect(window.localStorage.getItem('cc-haha-active-settings-tab')).toBe('general')
+    expect(window.localStorage.getItem('cloudspire-active-settings-tab')).toBe('general')
 
     vi.resetModules()
     const recreated = await import('./uiStore')
@@ -470,7 +470,7 @@ describe('uiStore settings tab persistence', () => {
 
     first.useUIStore.getState().setActiveSettingsTab('pets')
 
-    expect(window.localStorage.getItem('cc-haha-active-settings-tab')).toBe('pets')
+    expect(window.localStorage.getItem('cloudspire-active-settings-tab')).toBe('pets')
 
     vi.resetModules()
     const recreated = await import('./uiStore')
@@ -479,7 +479,7 @@ describe('uiStore settings tab persistence', () => {
   })
 
   it('ignores an invalid persisted Settings tab', async () => {
-    window.localStorage.setItem('cc-haha-active-settings-tab', 'not-a-settings-tab')
+    window.localStorage.setItem('cloudspire-active-settings-tab', 'not-a-settings-tab')
 
     const { useUIStore } = await import('./uiStore')
 
@@ -487,7 +487,7 @@ describe('uiStore settings tab persistence', () => {
   })
 
   it('lands a stale persisted Trace entry on General, where the capture toggle moved', async () => {
-    window.localStorage.setItem('cc-haha-active-settings-tab', 'trace')
+    window.localStorage.setItem('cloudspire-active-settings-tab', 'trace')
 
     const { useUIStore } = await import('./uiStore')
 
@@ -566,18 +566,18 @@ describe('uiStore primary sidebar position persistence', () => {
 
     first.useUIStore.getState().setSidebarPosition('right')
     expect(first.useUIStore.getState().sidebarPosition).toBe('right')
-    expect(window.localStorage.getItem('cc-haha-sidebar-position')).toBe('right')
+    expect(window.localStorage.getItem('cloudspire-sidebar-position')).toBe('right')
 
     vi.resetModules()
     const reloaded = await import('./uiStore')
     expect(reloaded.useUIStore.getState().sidebarPosition).toBe('right')
 
     reloaded.useUIStore.getState().setSidebarPosition('left')
-    expect(window.localStorage.getItem('cc-haha-sidebar-position')).toBe('left')
+    expect(window.localStorage.getItem('cloudspire-sidebar-position')).toBe('left')
   })
 
   it('falls back to left when storage holds an invalid value', async () => {
-    window.localStorage.setItem('cc-haha-sidebar-position', 'bottom')
+    window.localStorage.setItem('cloudspire-sidebar-position', 'bottom')
     const { useUIStore } = await import('./uiStore')
     expect(useUIStore.getState().sidebarPosition).toBe('left')
   })
