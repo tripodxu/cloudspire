@@ -596,12 +596,13 @@ describe('packaged artifact inspection', () => {
     writeFile(rootDir, 'desktop/build-artifacts/electron/mac-arm64/cloudspire.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/pty.node')
     writeFile(rootDir, 'desktop/build-artifacts/electron/mac-arm64/cloudspire.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper')
     writeFile(rootDir, 'desktop/build-artifacts/electron/cloudspire-0.3.1-arm64-mac.zip')
-    writeFile(rootDir, 'desktop/build-artifacts/electron/latest-mac.yml', 'path: cloudspire-0.3.1-arm64-mac.zip\n')
+    const missingArchive = 'cloudspire-0.3.2-arm64-mac.zip'
+    writeFile(rootDir, 'desktop/build-artifacts/electron/latest-mac.yml', `path: ${missingArchive}\n`)
 
     const report = await inspectPackagedArtifacts(rootDir, { platform: 'macos' })
 
     expect(report.passed).toBe(false)
-    expect(report.missingChecks.some((check) => check.label.includes('update metadata referenced artifact'))).toBe(true)
+    expect(report.missingChecks.map((check) => check.label)).toContain(`update metadata referenced artifact (${missingArchive})`)
   })
 
   test('fails macOS inspection when the installed updater metadata is missing from Resources', async () => {

@@ -14,6 +14,9 @@ type WorkflowJob = {
   strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: number[] } }
   steps?: Array<{
     name?: string
+    id?: string
+    if?: string
+    'continue-on-error'?: boolean
     run?: string
     uses?: string
     with?: Record<string, unknown>
@@ -481,6 +484,24 @@ describe('PR quality workflow', () => {
 })
 
 describe('full quality workflow', () => {
+  test('manual full runs can continue independent checks without hiding failures', () => {
+    const workflow = readFileSync('.github/workflows/nightly-quality.yml', 'utf8')
+    const inputs = parse(workflow).on.workflow_dispatch.inputs
+    expect(inputs.run_all_checks).toMatchObject({ type: 'boolean', default: false })
+    const job = workflowJobs(workflow)['full-deterministic']
+    const steps = job.steps ?? []
+    expect(job['continue-on-error']).not.toBe(true)
+    expect(steps.find(step => step.id === 'dependencies')?.['working-directory']).toBe('mobile')
+    for (const step of steps.filter(step => step.run?.startsWith('bun run check:'))) {
+      const dependency = step.run === 'bun run check:agent-desktop' ? 'native_deps' : 'dependencies'
+      expect(step['continue-on-error'], step.run).toBeUndefined()
+      expect(step.if, step.run).toContain('!cancelled()')
+      expect(step.if, step.run).toContain(`steps.${dependency}.outcome == 'success'`)
+      expect(step.if, step.run).toContain('success() || inputs.run_all_checks')
+    }
+    expect(steps.find(step => step.run === 'bun run check:coverage')?.if).toContain('!inputs.skip_coverage')
+  })
+
   test('runs every deterministic lane on demand without secrets or live providers', () => {
     const workflow = readFileSync('.github/workflows/nightly-quality.yml', 'utf8')
     const jobs = workflowJobs(workflow)
