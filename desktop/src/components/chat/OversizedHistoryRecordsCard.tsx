@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, FileText, LoaderCircle, RotateCcw, X } from 'lucide-react'
 import { sessionsApi, type OversizedRecordSummary } from '@/api/sessions'
 import { Button } from '@/components/ui/Button'
+import { useTranslation } from '@/i18n'
 import { formatBytes } from '@/lib/formatBytes'
 
 type RecordChunkState = {
@@ -43,6 +44,7 @@ type Props = {
 }
 
 export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion }: Props) {
+  const t = useTranslation()
   const [stateByKey, setStateByKey] = useState<Record<string, RecordChunkState>>({})
   const stateRef = useRef<Record<string, RecordChunkState>>({})
   stateRef.current = stateByKey
@@ -241,7 +243,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
               <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--color-text-primary)]">
                 <FileText size={13} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
                 <span className="truncate">
-                  Large output ({formatBytes(record.lineBytes)})
+                  {t('chat.history.oversized.title', { size: formatBytes(record.lineBytes) })}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
@@ -252,7 +254,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                     icon={<X size={12} aria-hidden="true" />}
                     onClick={() => cancelLoad(record)}
                   >
-                    Cancel
+                    {t('chat.history.oversized.cancel')}
                   </Button>
                 ) : !state.expanded ? (
                   <Button
@@ -260,7 +262,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                     size="xs"
                     onClick={() => { void loadChunk(record, 'initial') }}
                   >
-                    Load chunk
+                    {t('chat.history.oversized.loadChunk')}
                   </Button>
                 ) : (
                   <>
@@ -270,7 +272,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                         size="xs"
                         onClick={() => { void loadChunk(record, state.chunks.length > 0 ? 'next' : 'initial') }}
                       >
-                        Load next chunk
+                        {t('chat.history.oversized.loadNextChunk')}
                       </Button>
                     ) : null}
                     {state.chunks.length > 0 ? (
@@ -280,7 +282,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                         icon={state.copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                         onClick={() => { void copyLoaded(record) }}
                       >
-                        {state.copied ? 'Copied' : 'Copy'}
+                        {state.copied ? t('chat.history.oversized.copied') : t('chat.history.oversized.copy')}
                       </Button>
                     ) : null}
                     <Button
@@ -288,7 +290,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                       size="xs"
                       onClick={() => collapseRecord(record)}
                     >
-                      Collapse
+                      {t('chat.history.oversized.collapse')}
                     </Button>
                   </>
                 )}
@@ -309,7 +311,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
             {state.loading ? (
               <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-text-tertiary)]" role="status">
                 <LoaderCircle size={12} className="animate-spin" />
-                Loading chunk…
+                {t('chat.history.oversized.loadingChunk')}
               </div>
             ) : null}
 
@@ -322,7 +324,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
                   icon={<RotateCcw size={12} aria-hidden="true" />}
                   onClick={() => { void loadChunk(record, 'retry') }}
                 >
-                  Retry
+                  {t('chat.history.oversized.retry')}
                 </Button>
               </div>
             ) : null}
@@ -338,7 +340,10 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
 
             {state.expanded && state.loadedBytes > 0 ? (
               <div className="text-[11px] text-[var(--color-text-tertiary)]">
-                Loaded {formatBytes(state.loadedBytes)}{state.hasMore ? ' (more available)' : ' (complete)'}
+                {t(
+                  state.hasMore ? 'chat.history.oversized.loadedMore' : 'chat.history.oversized.loadedComplete',
+                  { size: formatBytes(state.loadedBytes) },
+                )}
               </div>
             ) : null}
           </div>

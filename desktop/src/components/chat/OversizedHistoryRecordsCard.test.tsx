@@ -1,7 +1,8 @@
 import '@testing-library/jest-dom'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionsApi, type OversizedRecordSummary } from '@/api/sessions'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { OversizedHistoryRecordsCard } from './OversizedHistoryRecordsCard'
 
 const RECORD: OversizedRecordSummary = {
@@ -13,6 +14,10 @@ const RECORD: OversizedRecordSummary = {
   headPreview: 'AAAAA_HEAD',
   tailPreview: 'ZZZZZ_TAIL',
 }
+
+beforeEach(() => {
+  useSettingsStore.setState({ locale: 'en' })
+})
 
 afterEach(() => {
   cleanup()
