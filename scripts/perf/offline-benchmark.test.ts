@@ -211,6 +211,74 @@ describe('offline benchmark comparator', () => {
     expect(result.valid).toBe(false)
     expect(result.errors.some(error => error.code === 'mismatched-input' && error.message.includes('seed'))).toBe(true)
   })
+
+  it('rejects round-count mismatch, placeholder commit SHA, and unverified S1 minimize (Codex counterexample)', () => {
+    const tenRoundBaseline = report({
+      commit: 'd60676b04145c465399f163c1dbc0d4b919bf542',
+      options: { seed: 96, rounds: 10, warmup: 1, scenarios: ['S0', 'S1'], fixture: 'fixture.jsonl' },
+      scenarios: {
+        S0: scenario({
+          metrics: {
+            readyMedianMs: { value: 2000, unit: 'ms', direction: 'lower', samples: Array(10).fill(2000) },
+            readyMaxMs: { value: 2100, unit: 'ms', direction: 'lower', samples: Array(10).fill(2100) },
+            peakPrivateBytes: { value: 400 * 1048576, unit: 'bytes', direction: 'lower', samples: Array(10).fill(400 * 1048576) },
+          },
+          extra: {
+            rounds: [
+              { round: 1, phase: 'warmup' },
+              ...Array.from({ length: 10 }, (_, idx) => ({ round: idx + 2, phase: 'measured' })),
+            ],
+          },
+        }),
+        S1: scenario({
+          extra: {
+            minimize: { ok: true, hwnd: 1234, wasIconicBefore: false, isIconicAfter: true },
+            launch: { errors: [] },
+          },
+        }),
+      },
+    })
+    const spoofedCandidate = report({
+      commit: 'wrong-build',
+      options: { seed: 96, rounds: 10, warmup: 1, scenarios: ['S0', 'S1'], fixture: 'fixture.jsonl' },
+      scenarios: {
+        S0: scenario({
+          metrics: {
+            readyMedianMs: { value: 1500, unit: 'ms', direction: 'lower', samples: [1500] },
+            readyMaxMs: { value: 1500, unit: 'ms', direction: 'lower', samples: [1500] },
+            peakPrivateBytes: { value: 300 * 1048576, unit: 'bytes', direction: 'lower', samples: [300 * 1048576] },
+          },
+          extra: {
+            rounds: [{ round: 1, phase: 'measured' }],
+          },
+        }),
+        S1: scenario({
+          extra: {
+            minimize: { ok: false, hwnd: 0, wasIconicBefore: false, isIconicAfter: false },
+            launch: { errors: ["minimize: Error: 'Browser.getWindowForTarget' wasn't found"] },
+          },
+        }),
+      },
+    })
+
+    const compared = compareReports(tenRoundBaseline, spoofedCandidate)
+    expect(compared.valid).toBe(false)
+    expect(compared.errors.some(e => e.code === 'invalid-metadata')).toBe(true)
+    expect(compared.errors.some(e => e.code === 'missing-sample' && e.scenario === 'S0')).toBe(true)
+    expect(compared.errors.some(e => e.code === 'assertion-failed' && e.scenario === 'S1')).toBe(true)
+
+    const dir = mkdtempSync(join(tmpdir(), 'compare-counterexample-'))
+    try {
+      const bPath = join(dir, 'baseline.json')
+      const cPath = join(dir, 'candidate.json')
+      writeFileSync(bPath, JSON.stringify(tenRoundBaseline))
+      writeFileSync(cPath, JSON.stringify(spoofedCandidate))
+      const { exitCode } = compareFiles({ baselinePath: bPath, candidatePath: cPath, outDir: dir })
+      expect(exitCode).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('launch readiness', () => {

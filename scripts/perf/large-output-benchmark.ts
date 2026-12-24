@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { createQualityGateSandbox } from '../quality-gate/sandbox.js'
@@ -17,9 +18,10 @@ import { startProcessTreeSampler, summarizeTreeSamples, type TreeSample } from '
 const SESSION_A = '00000000-0000-4000-8000-000000000004'
 const SESSION_B = '00000000-0000-4000-8000-000000000005'
 const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-const SIZES: Array<{ name: string; mib: number; toolUseId: string }> = [
+const SIZES: Array<{ name: string; mib: number; toolUseId: string; multiBlock?: boolean }> = [
   { name: '1MiB', mib: 1, toolUseId: 's4-tool-1m' },
   { name: '10MiB', mib: 10, toolUseId: 's4-tool-10m' },
+  { name: '9MiB-multiblock', mib: 9, toolUseId: 's4-tool-9m-multi', multiBlock: true },
   { name: '50MiB', mib: 50, toolUseId: 's4-tool-50m' },
 ]
 
@@ -77,18 +79,24 @@ function writeFixtureLines(workDir: string) {
       message: { role: 'assistant', content: [{ type: 'tool_use', id: size.toolUseId, name: 'Bash', input: { command: `emit-${size.mib}mib` } }] },
     })))
     const body = makeBody(size.mib)
-    const blocks: Array<Record<string, unknown>> = [
-      { type: 'text', text: body },
-      ...(size.mib === 1 ? [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: TINY_PNG } }] : []),
-    ]
+    const blocks: Array<Record<string, unknown>> = size.multiBlock
+      ? [
+          { type: 'text', text: 'A'.repeat(5000) },
+          { type: 'text', text: body },
+        ]
+      : [
+          { type: 'text', text: body },
+          ...(size.mib === 1 ? [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: TINY_PNG } }] : []),
+        ]
+    const expectedStreamed = size.multiBlock ? `${'A'.repeat(5000)}${body}` : body
     const line = record({
       type: 'user',
-      uuid: `s4-u-result-${size.mib}`,
+      uuid: `s4-u-result-${size.name}`,
       timestamp: nextStamp(),
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: size.toolUseId, content: blocks }] },
     })
     lines.push(Buffer.from(line))
-    digests[size.toolUseId] = { sha256: sha256(body), bytes: Buffer.byteLength(body), lineBytes: Buffer.byteLength(line) }
+    digests[size.toolUseId] = { sha256: sha256(expectedStreamed), bytes: Buffer.byteLength(expectedStreamed), lineBytes: Buffer.byteLength(line) }
   }
   lines.push(Buffer.from(record({ type: 'user', uuid: 's4-u-tail', timestamp: nextStamp(), message: { role: 'user', content: 'S4 large output tail' } })))
   return { content: Buffer.concat(lines), digests }
@@ -154,9 +162,10 @@ async function walk(base: string, sessionId: string, mode: string, name: string,
   const pageIds: string[][] = []
   const oversizedByStart = new Map<number, OversizedSummary>()
   while (pages < 40) {
-    const query = new URLSearchParams({ mode, limit: '100' })
+    const query = cursor
+      ? new URLSearchParams(mode === 'full' ? { cursor, batch: 'large' } : { cursor, limit: '100' })
+      : new URLSearchParams({ mode, limit: '100' })
     if (media) query.set('media', media)
-    if (cursor) query.set('cursor', cursor)
     const started = performance.now()
     const { response, text, bytes } = await getJson(`${base}/api/sessions/${sessionId}/messages?${query}`)
     const ms = performance.now() - started
@@ -257,13 +266,13 @@ async function main() {
     }
     const orderA = pageText.indexOf('S4 large output start')
     const orderZ = pageText.indexOf('S4 large output tail')
-    const expectedUuidOrder = ['s4-u-start', 's4-a-1', 's4-u-result-1', 's4-a-10', 's4-a-50', 's4-u-tail']
+    const expectedUuidOrder = ['s4-u-start', 's4-a-1', 's4-u-result-1MiB', 's4-a-10', 's4-a-9', 's4-a-50', 's4-u-tail']
     // The API returns newest cursor pages first; each page is chronological
     // oldest-first. Reassemble history order by walking pages back-to-front.
     const reconstructed = pageWalk.pageIds.slice().reverse().flat()
     const forward = JSON.stringify(reconstructed) === JSON.stringify(expectedUuidOrder)
     assertions['neighbor-messages-preserved-in-order'] = {
-      ok: forward && pageWalk.messages.length === 6 && new Set(reconstructed).size === reconstructed.length && orderA >= 0 && orderZ >= 0,
+      ok: forward && pageWalk.messages.length === expectedUuidOrder.length && new Set(reconstructed).size === reconstructed.length && orderA >= 0 && orderZ >= 0,
       detail: `messages=${pageWalk.messages.length} unique=${new Set(reconstructed).size} reconstructed=${reconstructed.join(',')} pageIds=${JSON.stringify(pageWalk.pageIds)}`,
     }
 
@@ -325,9 +334,9 @@ async function main() {
       detail: `abortError=${abortError ? 'observed' : 'request-finished-before-abort'} retryDigest=${retryBody1 ? sha256(retryBody1) : 'missing'} health=${healthy}`,
     }
 
-    // Stream 10MiB and 50MiB oversized records through the bounded detail/expand API when available.
+    // Stream 9MiB multi-block, 10MiB and 50MiB oversized records through the bounded detail/expand API when available.
     const oversizedLocators = pageWalk.oversizedRecords.length > 0 ? pageWalk.oversizedRecords : fullWalk.oversizedRecords
-    const oversizedTargets = SIZES.filter(size => size.mib >= 10)
+    const oversizedTargets = SIZES.filter(size => size.mib >= 9)
     if (oversizedLocators.length >= oversizedTargets.length) {
       let crossSessionRejected = true
       for (const size of oversizedTargets) {
@@ -337,7 +346,7 @@ async function main() {
           continue
         }
         const previewOk =
-          locator.headPreview.includes(`S4_${size.mib}M_START|`) &&
+          (size.multiBlock ? locator.headPreview.includes('AAAAA') : locator.headPreview.includes(`S4_${size.mib}M_START|`)) &&
           locator.tailPreview.includes(`|S4_${size.mib}M_END`) &&
           !locator.headPreview.includes('\uFFFD') &&
           !locator.tailPreview.includes('\uFFFD')
@@ -432,7 +441,11 @@ async function main() {
   }
 
   const peakPrivate = samples.length ? Math.max(...samples.map(sample => sample.privateBytes)) : 0
-  const summary = samples.length ? summarizeTreeSamples(samples, { cores: 16 }) : null
+  const summary = samples.length ? summarizeTreeSamples(samples, { cores: cpus().length }) : null
+  assertions['private-working-set-sampling-complete'] = {
+    ok: samples.length > 0 && measurementIssues.length === 0 && peakPrivate > 0,
+    detail: `samples=${samples.length} peakPrivate=${peakPrivate} issues=${JSON.stringify(measurementIssues)}`,
+  }
   const failed = Object.entries(assertions).filter(([, value]) => !value.ok).map(([name]) => name)
   const status = failed.length > 0 || measurementIssues.length > 0 ? 'failed' : (limitations.length > 0 ? 'partial' : 'passed')
   const report = {
@@ -470,7 +483,7 @@ async function main() {
   }
   writeFileSync(join(options.out, 'S4.json'), `${JSON.stringify(report, null, 2)}\n`)
   console.log(`S4 ${options.label}: ${status} assertions=${Object.keys(assertions).length - failed.length}/${Object.keys(assertions).length} duration=${((Date.now() - startedAt) / 1000).toFixed(1)}s peakPrivate=${(peakPrivate / 1048576).toFixed(1)}MiB`)
-  if (failed.length) process.exitCode = 1
+  if (status !== 'passed') process.exitCode = 1
 }
 
 await main()

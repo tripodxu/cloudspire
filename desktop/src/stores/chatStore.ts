@@ -9,7 +9,7 @@ import { normalizeSessionReferences, splitSessionReferenceContext } from '@/lib/
 import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL, didBoundActivityEvict } from '../lib/chatHistoryBudget'
 import { wsManager } from '../api/websocket'
-import { sessionsApi, type SessionHistoryPage } from '../api/sessions'
+import { sessionsApi, type OversizedRecordSummary, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
 import { useTeamPlanStore } from './teamPlanStore'
@@ -2643,6 +2643,21 @@ function needsTranscriptIdHydrationRetry(session: PerSessionState | undefined): 
   return false
 }
 
+function mergeOversizedRecords(
+  existing?: OversizedRecordSummary[],
+  incoming?: OversizedRecordSummary[],
+): OversizedRecordSummary[] | undefined {
+  if (!existing?.length && !incoming?.length) return undefined
+  const byRange = new Map<string, OversizedRecordSummary>()
+  for (const record of existing ?? []) {
+    byRange.set(`${record.byteStart}:${record.byteEnd}`, record)
+  }
+  for (const record of incoming ?? []) {
+    byRange.set(`${record.byteStart}:${record.byteEnd}`, record)
+  }
+  return [...byRange.values()].sort((a, b) => a.byteStart - b.byteStart)
+}
+
 function refreshCompletedTranscriptHistory(
   get: () => ChatStore,
   sessionId: string,
@@ -2732,6 +2747,7 @@ function refreshCompletedTranscriptHistory(
                   tailComplete: response.page!.tailComplete,
                   sourceVersion: response.page!.sourceVersion,
                   omittedOversizedEntries: (s.historyPage.omittedOversizedEntries ?? 0) + (response.page!.omittedOversizedEntries ?? 0),
+                  oversizedRecords: mergeOversizedRecords(s.historyPage.oversizedRecords, response.page!.oversizedRecords),
                 }
               : response.page,
           }
@@ -3684,9 +3700,14 @@ async function loadOlderHistoryPage(
       const messages = older.length ? [...older, ...current.messages] : current.messages
       if (older.length) mergeDurableHistoryRows(sessionId, older, messages, true)
       const page = result.page && current.historyPage
-        ? { ...current.historyPage, nextCursor: result.page.nextCursor, hasMore: result.page.hasMore,
+        ? {
+            ...current.historyPage,
+            nextCursor: result.page.nextCursor,
+            hasMore: result.page.hasMore,
             historyComplete: result.page.historyComplete && current.historyPage.previousCursor == null,
-            omittedOversizedEntries: (current.historyPage.omittedOversizedEntries ?? 0) + (result.page.omittedOversizedEntries ?? 0) }
+            omittedOversizedEntries: (current.historyPage.omittedOversizedEntries ?? 0) + (result.page.omittedOversizedEntries ?? 0),
+            oversizedRecords: mergeOversizedRecords(current.historyPage.oversizedRecords, result.page.oversizedRecords),
+          }
         : current.historyPage
       return {
         messages,
@@ -3896,12 +3917,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   connectToSession: (sessionId, options) => {
     if (isSideChatSession(sessionId)) options = { ...options, minimalBootstrap: true }
-    if (!options?.minimalBootstrap) {
-      void useCLITaskStore.getState().fetchSessionTasks(sessionId)
-    }
 
     const existing = get().sessions[sessionId]
     if (existing && existing.connectionState !== 'disconnected') {
+      if (!options?.minimalBootstrap) {
+        void useCLITaskStore.getState().fetchSessionTasks(sessionId)
+      }
       const enableHistoryBootstrap =
         existing.historyBootstrapDisabled === true &&
         options?.minimalBootstrap !== true
@@ -3930,7 +3951,21 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       return
     }
 
-    advanceHistoryLifecycle(sessionId)
+    const lifecycleGeneration = advanceHistoryLifecycle(sessionId)
+    // When returning to an open tab whose socket was released during idle
+    // (keepTranscript: true), render its hydrated transcript immediately and
+    // run incremental tail synchronization right after paint so tab switch-back
+    // latency stays flat without losing any durable rows written offline.
+    const hasWarmTranscript =
+      !isSideChatSession(sessionId) &&
+      options?.minimalBootstrap !== true &&
+      existing?.historyHydrated === true &&
+      existing.messages.length > 0 &&
+      Boolean(existing.historyPage?.tailCursor)
+
+    if (!options?.minimalBootstrap && !hasWarmTranscript) {
+      void useCLITaskStore.getState().fetchSessionTasks(sessionId)
+    }
 
     set((s) => ({
       sessions: {
@@ -3941,11 +3976,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           connectionSnapshotReady: false,
           messages: existing?.messages ?? [],
           // A new connection lifecycle may have durable transcript rows that
-          // were persisted while this renderer was offline. Keep the visible
-          // cache, but require one lossless durable backfill for this lifecycle.
-          historyHydrated: isSideChatSession(sessionId),
+          // were persisted while this renderer was offline. Warm caches render
+          // immediately and incrementally tail-sync right after paint; cold
+          // caches require one lossless durable backfill for this lifecycle.
+          historyHydrated: isSideChatSession(sessionId) || hasWarmTranscript,
           confirmedEmptyHistory: isSideChatSession(sessionId),
-          ...(isSideChatSession(sessionId) ? { historyStatus: 'ready' as const } : {}),
+          ...(isSideChatSession(sessionId)
+            ? { historyStatus: 'ready' as const }
+            : hasWarmTranscript
+              ? {
+                  historyStatus: 'ready' as const,
+                  historyPage: existing?.historyPage,
+                  historyWindowed: existing?.historyWindowed ?? false,
+                  historyRecoveryStatus: existing?.historyRecoveryStatus ?? 'ready',
+                  tokenUsage: existing?.tokenUsage ?? null,
+                }
+              : {}),
           awaitingReconnectSync: false,
           preHydrationSocketGapPending: false,
           historyBootstrapDisabled: options?.minimalBootstrap === true,
@@ -4134,22 +4180,34 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
 
     if (!options?.minimalBootstrap || isSideChatSession(sessionId)) {
-      if (!options?.minimalBootstrap) get().loadHistory(sessionId)
       const slashGeneration = advanceSlashCommandGeneration(sessionId)
-      sessionsApi.getSlashCommands(sessionId)
-        .then(({ commands }) => {
-          if (!isCurrentSlashCommandGeneration(sessionId, slashGeneration)) return
-          if (get().sessions[sessionId]) {
-            set((s) => ({
-              sessions: updateSessionIn(s.sessions, sessionId, () => ({
-                slashCommands: normalizeSlashCommandList(commands),
-              })),
-            }))
-          }
-        })
-        .catch(() => {
-          // Keep existing slashCommands when initial discovery fails.
-        })
+      const loadSlashCommands = () => {
+        sessionsApi.getSlashCommands(sessionId)
+          .then(({ commands }) => {
+            if (!isCurrentSlashCommandGeneration(sessionId, slashGeneration)) return
+            if (get().sessions[sessionId]) {
+              set((s) => ({
+                sessions: updateSessionIn(s.sessions, sessionId, () => ({
+                  slashCommands: normalizeSlashCommandList(commands),
+                })),
+              }))
+            }
+          })
+          .catch(() => {
+            // Keep existing slashCommands when initial discovery fails.
+          })
+      }
+      if (hasWarmTranscript) {
+        setTimeout(() => {
+          if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return
+          void useCLITaskStore.getState().fetchSessionTasks(sessionId)
+          refreshCompletedTranscriptHistory(get, sessionId)
+          loadSlashCommands()
+        }, 0)
+      } else {
+        if (!options?.minimalBootstrap) get().loadHistory(sessionId)
+        loadSlashCommands()
+      }
     }
   },
 
@@ -4221,6 +4279,16 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       if (key.startsWith(permPrefix)) pendingAttachmentPermissionStash.delete(key)
     }
     dropVirtualHeightSession(sessionId)
+    if (typeof performance !== 'undefined' && typeof performance.clearResourceTimings === 'function') {
+      performance.clearResourceTimings()
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        window.dispatchEvent(new Event('cloudspire:trim-memory-cache'))
+      } catch {
+        // Ignore in minimal test shims.
+      }
+    }
   },
 
   sendMessage: (sessionId, content, attachments, options) => {

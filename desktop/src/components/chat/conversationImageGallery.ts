@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import type { ToolResultImage } from '@/lib/toolResultContent'
+import { sameToolResultImage, type ToolResultImage } from '@/lib/toolResultContent'
 
 export type GalleryImage = {
   src: string
@@ -24,7 +24,7 @@ function hasCapturedPixels(image: GalleryImage): boolean {
 
 export function sameGalleryImage(left: GalleryImage, right: GalleryImage): boolean {
   if (left.inline && right.inline) {
-    return left.inline.mediaType === right.inline.mediaType && left.inline.data === right.inline.data
+    return sameToolResultImage(left.inline, right.inline)
   }
   if (left.fullSrc || right.fullSrc) {
     const leftSource = left.fullSrc ?? left.src

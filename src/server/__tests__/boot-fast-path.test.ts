@@ -442,10 +442,158 @@ describe('server boot fast paths', () => {
     const missing = await getRoute('/api/definitely-unknown-route')
     expect(missing.status).toBe(404)
 
+    // Invalid absolute and relative cwd on /api/skills/commands must return HTTP 400.
+    const missingAbsCwd = path.join(tmpRoot, 'does-not-exist')
+    expect((await getRoute(`/api/skills/commands?cwd=${encodeURIComponent(missingAbsCwd)}`)).status).toBe(400)
+    expect((await getRoute('/api/skills/commands?cwd=relative-dir')).status).toBe(400)
+    const filePath = path.join(workspaceDir, 'not-a-dir.txt')
+    writeFileSync(filePath, 'hi', 'utf8')
+    expect((await getRoute(`/api/skills/commands?cwd=${encodeURIComponent(filePath)}`)).status).toBe(400)
+
     // Exercise rollingTokenUsage and OfficialUsageService default local aggregator in isolated tmpRoot.
     const rolling = await aggregateRollingLocalTokens({ windowHours: 5, now: new Date('2026-12-24T12:00:00Z') })
     expect(rolling.totalTokens).toBe(0)
     const usageService = new OfficialUsageService({ fetchImpl: async () => new Response('{}', { status: 200 }) })
     expect(usageService).toBeTruthy()
+  })
+
+  it('streams multi-block oversized tool_result records completely without duplicating toolUseResult', async () => {
+    const file = path.join(tmpRoot, 'multiblock-oversized.jsonl')
+    const block1 = 'A'.repeat(5000)
+    const block2 = 'B'.repeat(200_000) + 'TAIL_END'
+    const record = JSON.stringify({
+      type: 'user',
+      uuid: 'multi-1',
+      cwd: '/long/metadata/' + 'm'.repeat(6000),
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-multi',
+            content: [
+              { type: 'text', text: block1 },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD'.repeat(2000) } },
+              { type: 'text', text: block2 },
+            ],
+          },
+        ],
+      },
+      toolUseResult: { stdout: 'DUPLICATE_SHOULD_NOT_APPEND' },
+    })
+    writeFileSync(file, `${record}\n`, 'utf8')
+    const byteEnd = Buffer.byteLength(record, 'utf8')
+
+    let assembled = ''
+    let cursor: string | undefined
+    let pages = 0
+    while (true) {
+      const page = await readOversizedHistoryRecordChunk(file, cursor
+        ? { cursor, length: 65_536 }
+        : { byteStart: 0, byteEnd, offset: 0, length: 65_536 })
+      assembled += page.chunk
+      pages += 1
+      if (!page.hasMore) {
+        expect(page.nextCursor).toBeNull()
+        break
+      }
+      cursor = page.nextCursor!
+      if (pages > 30) throw new Error('Too many pages')
+    }
+    expect(assembled).toBe(block1 + block2)
+    expect(assembled.endsWith('TAIL_END')).toBe(true)
+    expect(assembled).not.toContain('DUPLICATE_SHOULD_NOT_APPEND')
+
+    // Direct offset into second block without cursor also lands accurately.
+    const direct = await readOversizedHistoryRecordChunk(file, {
+      byteStart: 0,
+      byteEnd,
+      offset: block1.length + block2.length - 8,
+      length: 64,
+    })
+    expect(direct.chunk).toBe('TAIL_END')
+    expect(direct.hasMore).toBe(false)
+
+    // Non-standard key falls back to longest-string scanning cleanly.
+    const fallbackFile = path.join(tmpRoot, 'fallback-oversized.jsonl')
+    const fallbackBody = `FB_${'z'.repeat(6000)}_END`
+    const fallbackRecord = JSON.stringify({ type: 'custom', uuid: 'fb-1', customBlob: fallbackBody })
+    writeFileSync(fallbackFile, `${fallbackRecord}\n`, 'utf8')
+    const fbChunk = await readOversizedHistoryRecordChunk(fallbackFile, {
+      byteStart: 0,
+      byteEnd: Buffer.byteLength(fallbackRecord, 'utf8'),
+      offset: 0,
+      length: 8192,
+    })
+    expect(fbChunk.chunk).toBe(fallbackBody)
+    expect(fbChunk.hasMore).toBe(false)
+  })
+
+  it('starts CronScheduler and configures its executor on cold server boot when scheduled_tasks.json exists', async () => {
+    const net = await import('node:net')
+    const srv = net.createServer()
+    const port = await new Promise<number>((resolvePort) => {
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address() as { port: number }
+        srv.close(() => resolvePort(addr.port))
+      })
+    })
+    writeFileSync(
+      path.join(configDir, 'scheduled_tasks.json'),
+      JSON.stringify({
+        tasks: [{
+          id: 'cold-boot-disabled',
+          name: 'cold boot test',
+          enabled: false,
+          cron: '0 0 1 1 *',
+          prompt: 'noop',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        }],
+      }),
+      'utf8',
+    )
+    const logPath = path.join(tmpRoot, 'cold-cron-server.log')
+    const proc = Bun.spawn(
+      ['bun', 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(port)],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          HOME: tmpRoot,
+          USERPROFILE: tmpRoot,
+          CLAUDE_CONFIG_DIR: configDir,
+          SERVER_PORT: String(port),
+          DISABLE_TELEMETRY: '1',
+        },
+        stdout: Bun.file(logPath),
+        stderr: 'ignore',
+      },
+    )
+    try {
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
+        try {
+          if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break
+        } catch { /* booting */ }
+        await Bun.sleep(50)
+      }
+      let started = false
+      const cronDeadline = Date.now() + 5_000
+      while (Date.now() < cronDeadline) {
+        const logText = await Bun.file(logPath).text().catch(() => '')
+        if (logText.includes('[CronScheduler] Starting')) {
+          started = true
+          break
+        }
+        await Bun.sleep(100)
+      }
+      expect(started).toBe(true)
+      const listRes = await fetch(`http://127.0.0.1:${port}/api/scheduled-tasks`)
+      expect(listRes.status).toBe(200)
+      expect(await listRes.text()).toContain('cold-boot-disabled')
+    } finally {
+      proc.kill()
+      await proc.exited
+    }
   })
 })

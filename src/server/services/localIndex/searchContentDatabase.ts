@@ -238,7 +238,9 @@ export function openSearchContentDatabase(options?: {
     },
     shrinkMemory() {
       if (closed) return
+      try { database.exec('PRAGMA wal_checkpoint(PASSIVE)') } catch { /* best-effort checkpoint */ }
       try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
+      try { database.clearQueryCache() } catch { /* best-effort query cache trim */ }
     },
     close() {
       if (closed) return

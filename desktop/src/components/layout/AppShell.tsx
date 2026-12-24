@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { LOCAL_SERVER_PROFILE_ID } from '@/lib/desktopHost/serverProfileConfiguration'
 import { Sidebar } from './Sidebar'
-import { ContentRouter } from './ContentRouter'
+import { ContentRouter, preloadActiveSession } from './ContentRouter'
 import { ToastContainer } from '@/components/layout/Toast'
 import { UpdateChecker } from '@/components/layout/UpdateChecker'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -39,7 +39,7 @@ import { TabBar } from './TabBar'
 import { WindowControls, hasCustomWindowControls } from './WindowControls'
 import { WorkspaceHeaderProvider } from './WorkspaceHeaderContext'
 import { StartupErrorView } from './StartupErrorView'
-import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
+import { useTabStore, SETTINGS_TAB_ID, hasPersistedTabsToRestore } from '../../stores/tabStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -175,6 +175,8 @@ export function AppShell() {
         if (desktopRuntime) {
           void useServerConnectionStore.getState().refreshServerStatus()
         }
+        const shouldRestoreTabsBeforeReady = hasPersistedTabsToRestore()
+        const activeSessionPreload = shouldRestoreTabsBeforeReady ? preloadActiveSession() : null
         await fetchSettings()
         if (cancelled || abortController.signal.aborted) return
 
@@ -210,18 +212,33 @@ export function AppShell() {
           })
           .catch(() => undefined)
 
-        setReady(true)
-        void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
-
-        void (async () => {
-          await useTabStore.getState().restoreTabs()
-          if (cancelled) return
-          const { activeTabId: activeId, tabs } = useTabStore.getState()
-          const activeTab = tabs.find((tab) => tab.sessionId === activeId)
-          if (activeId && activeTab?.type === 'session') {
-            useChatStore.getState().connectToSession(activeId)
+        if (shouldRestoreTabsBeforeReady) {
+          await Promise.all([
+            useTabStore.getState().restoreTabs().catch(() => undefined),
+            activeSessionPreload,
+          ])
+          if (cancelled || abortController.signal.aborted) return
+          const { activeTabId: restoredActiveId, tabs: restoredTabs } = useTabStore.getState()
+          const restoredActiveTab = restoredTabs.find((tab) => tab.sessionId === restoredActiveId)
+          if (restoredActiveId && restoredActiveTab?.type === 'session') {
+            useChatStore.getState().connectToSession(restoredActiveId)
           }
-        })().catch(() => {})
+          setReady(true)
+          void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
+        } else {
+          setReady(true)
+          void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
+
+          void (async () => {
+            await useTabStore.getState().restoreTabs()
+            if (cancelled) return
+            const { activeTabId: activeId, tabs } = useTabStore.getState()
+            const activeTab = tabs.find((tab) => tab.sessionId === activeId)
+            if (activeId && activeTab?.type === 'session') {
+              useChatStore.getState().connectToSession(activeId)
+            }
+          })().catch(() => {})
+        }
       } catch (error) {
         if (!cancelled && !abortController.signal.aborted) {
           if (!desktopRuntime && isH5ConnectionRequiredError(error)) {

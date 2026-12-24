@@ -7,6 +7,8 @@ import {
   TOOL_RESULT_IMAGE_MEDIA_TYPES,
   extractToolResultImages,
   hasToolResultImageBlock,
+  sameToolResultImage,
+  toolResultImageFullUrl,
   toolResultImageToBlob,
   toolResultImagesFor,
 } from './toolResultContent'
@@ -251,7 +253,7 @@ describe('extractToolResultImages · limits', () => {
     const result = extractToolResultImages(blocks)
 
     expect(result.images).toHaveLength(TOOL_RESULT_IMAGE_MAX_COUNT)
-    expect(result.images.map((image) => Buffer.from(image.data, 'base64').toString())).toEqual(
+    expect(result.images.map((image) => Buffer.from(image.data ?? '', 'base64').toString())).toEqual(
       Array.from({ length: TOOL_RESULT_IMAGE_MAX_COUNT }, (_, index) => `image-${index}`),
     )
     expect(result.dropped).toBe(3)
@@ -311,7 +313,7 @@ describe('extractToolResultImages · limits', () => {
     const result = extractToolResultImages(blocks)
 
     // Which images, not just how many: the trailing byte must be the one left out.
-    expect(result.images.map((image) => image.data.length)).toEqual(Array(fitting).fill(full.length))
+    expect(result.images.map((image) => image.data?.length)).toEqual(Array(fitting).fill(full.length))
     expect(result.dropped).toBe(1)
   })
 
@@ -327,7 +329,7 @@ describe('extractToolResultImages · limits', () => {
       imageBlock(one), // 22 MiB: fits
     ])
 
-    expect(result.images.map((image) => image.data.length)).toEqual([seven.length, seven.length, seven.length, one.length])
+    expect(result.images.map((image) => image.data?.length)).toEqual([seven.length, seven.length, seven.length, one.length])
     expect(result.dropped).toBe(1)
   })
 
@@ -573,5 +575,70 @@ describe('toolResultImageToBlob', () => {
 
   it('throws on data atob cannot decode, so the caller can drop the thumbnail', () => {
     expect(() => toolResultImageToBlob({ mediaType: 'image/png', data: 'Q' })).toThrow()
+  })
+})
+
+describe('extractToolResultImages · paginated ref images', () => {
+  it('accepts local server tool-image ref blocks produced by mode=page&media=ref', () => {
+    const result = extractToolResultImages([
+      { type: 'text', text: 'image captured' },
+      {
+        type: 'image',
+        source: {
+          type: 'ref',
+          media_type: 'image/png',
+          url: '/api/sessions/sess-1/tool-images/tool-1/0?variant=thumb',
+          bytes: 4096,
+        },
+      },
+    ])
+
+    expect(result).toEqual({
+      images: [
+        {
+          mediaType: 'image/png',
+          url: '/api/sessions/sess-1/tool-images/tool-1/0?variant=thumb',
+          bytes: 4096,
+        },
+      ],
+      dropped: 0,
+    })
+  })
+
+  it.each([
+    ['external origin url', 'https://evil.example/api/sessions/s1/tool-images/t1/0?variant=thumb', 'image/png', 100],
+    ['non-tool-images api route', '/api/settings', 'image/png', 100],
+    ['svg media type', '/api/sessions/s1/tool-images/t1/0?variant=thumb', 'image/svg+xml', 100],
+    ['oversized byte count', '/api/sessions/s1/tool-images/t1/0?variant=thumb', 'image/png', TOOL_RESULT_IMAGE_MAX_BYTES + 1],
+    ['invalid query parameter', '/api/sessions/s1/tool-images/t1/0?variant=evil', 'image/png', 100],
+  ])('rejects ref block with %s and counts it as dropped', (_label, url, mediaType, bytes) => {
+    const result = extractToolResultImages([
+      {
+        type: 'image',
+        source: { type: 'ref', media_type: mediaType, url, bytes },
+      },
+    ])
+    expect(result).toEqual({ images: [], dropped: 1 })
+  })
+
+  it('converts thumbnail ref URLs to full variant and compares ref equality', () => {
+    expect(toolResultImageFullUrl('/api/sessions/s1/tool-images/t1/0?variant=thumb')).toBe(
+      '/api/sessions/s1/tool-images/t1/0?variant=full',
+    )
+    expect(toolResultImageFullUrl('/api/sessions/s1/tool-images/t1/0')).toBe(
+      '/api/sessions/s1/tool-images/t1/0?variant=full',
+    )
+    expect(
+      sameToolResultImage(
+        { mediaType: 'image/png', url: '/api/sessions/s1/tool-images/t1/0?variant=thumb' },
+        { mediaType: 'image/png', url: '/api/sessions/s1/tool-images/t1/0?variant=thumb' },
+      ),
+    ).toBe(true)
+    expect(
+      sameToolResultImage(
+        { mediaType: 'image/png', url: '/api/sessions/s1/tool-images/t1/0?variant=thumb' },
+        { mediaType: 'image/png', url: '/api/sessions/s1/tool-images/t1/1?variant=thumb' },
+      ),
+    ).toBe(false)
   })
 })

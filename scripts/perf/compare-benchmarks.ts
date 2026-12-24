@@ -24,7 +24,7 @@ import {
 } from './offline-benchmark.js'
 
 export type CompareError = {
-  code: 'missing-input' | 'invalid-json' | 'wrong-version' | 'mismatched-input' | 'missing-sample' | 'missing-process' | 'assertion-failed' | 'regression'
+  code: 'missing-input' | 'invalid-json' | 'wrong-version' | 'invalid-metadata' | 'mismatched-input' | 'missing-sample' | 'missing-process' | 'assertion-failed' | 'regression'
   message: string
   scenario?: string
   metric?: string
@@ -111,6 +111,13 @@ export function compareReports(
         message: `${role} report has schemaVersion=${String(report.schemaVersion)} benchmark=${String(report.benchmark)}; expected ${BENCHMARK_SCHEMA_VERSION}/${BENCHMARK_NAME}`,
       })
     }
+    const commit = typeof report.commit === 'string' ? report.commit.trim() : ''
+    if (!commit || !/^[0-9a-f]{6,40}$/i.test(commit)) {
+      errors.push({
+        code: 'invalid-metadata',
+        message: `${role} report has invalid or placeholder commit identity: ${JSON.stringify(report.commit ?? '')}`,
+      })
+    }
   }
   validateVersion(baseline, 'baseline')
   validateVersion(candidate, 'candidate')
@@ -177,6 +184,64 @@ export function compareReports(
     if (missingCandidate.length > 0) {
       errors.push({ code: 'missing-process', message: `candidate scenario ${scenarioName} is missing process breakdown: ${missingCandidate.join(', ')}`, scenario: scenarioName, detail: missingCandidate })
     }
+
+    const validateRoundIntegrity = (
+      role: 'baseline' | 'candidate',
+      report: BenchmarkRunReport,
+      scenario: ScenarioResult,
+    ) => {
+      const declaredRounds = report.options?.rounds
+      const extra = isRecord(scenario.extra) ? scenario.extra : null
+      if (extra && Array.isArray(extra.rounds) && typeof declaredRounds === 'number' && declaredRounds > 0) {
+        const measuredRounds = extra.rounds.filter(
+          item => isRecord(item) && (item.phase === undefined || item.phase === 'measured'),
+        )
+        if (measuredRounds.length !== declaredRounds) {
+          errors.push({
+            code: 'missing-sample',
+            message: `${role} scenario ${scenarioName} recorded ${measuredRounds.length} measured rounds but options.rounds=${declaredRounds}`,
+            scenario: scenarioName,
+            detail: { declaredRounds, actualMeasuredRounds: measuredRounds.length },
+          })
+        }
+        for (const [metricName, metric] of Object.entries(scenario.metrics ?? {})) {
+          if (metric && metric.samples.length !== declaredRounds && metric.samples.length > 0 && (metricName.startsWith('ready') || metricName === 'peakPrivateBytes' || metricName === 'peakWorkingSetBytes' || metricName === 'startupProcessCountMax')) {
+            if (metric.samples.length < declaredRounds) {
+              errors.push({
+                code: 'missing-sample',
+                message: `${role} scenario ${scenarioName}/${metricName} has ${metric.samples.length} sample(s) but options.rounds=${declaredRounds}`,
+                scenario: scenarioName,
+                metric: metricName,
+                detail: { declaredRounds, actualSamples: metric.samples.length },
+              })
+            }
+          }
+        }
+      }
+      if (scenarioName === 'S1' && extra) {
+        const minimize = isRecord(extra.minimize) ? extra.minimize : null
+        if (minimize && (minimize.ok !== true || minimize.isIconicAfter !== true)) {
+          errors.push({
+            code: 'assertion-failed',
+            message: `${role} scenario S1 minimized window state was not verified iconic`,
+            scenario: scenarioName,
+            detail: minimize,
+          })
+        }
+        const launch = isRecord(extra.launch) ? extra.launch : null
+        const launchErrors = Array.isArray(launch?.errors) ? launch.errors.map(String) : []
+        if (launchErrors.some(err => err.includes('Browser.getWindowForTarget') || err.startsWith('minimize:'))) {
+          errors.push({
+            code: 'assertion-failed',
+            message: `${role} scenario S1 recorded minimize errors`,
+            scenario: scenarioName,
+            detail: launchErrors.filter(err => err.includes('Browser.getWindowForTarget') || err.startsWith('minimize:')),
+          })
+        }
+      }
+    }
+    validateRoundIntegrity('baseline', baseline, baselineScenario)
+    validateRoundIntegrity('candidate', candidate, candidateScenario)
 
     const baselineMetrics = baselineScenario.metrics ?? {}
     const candidateMetrics = candidateScenario.metrics ?? {}

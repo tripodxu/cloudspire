@@ -457,3 +457,111 @@ describe('desktop performance optimizations regression & coverage', () => {
     expect(screen.queryByText('body 0')).not.toBeInTheDocument()
   })
 })
+
+describe('startup tab restoration & warm reconnect regressions', () => {
+  it('hasPersistedTabsToRestore only blocks ready when open tabs exist and restoreOnLaunch is enabled', async () => {
+    const { hasPersistedTabsToRestore } = await import('@/stores/tabStore')
+    localStorage.removeItem('cloudspire-open-tabs')
+    expect(hasPersistedTabsToRestore()).toBe(false)
+
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({
+      openTabs: [{ sessionId: 's-restore', title: 'Restored', type: 'session' }],
+      activeTabId: 's-restore',
+    }))
+    expect(hasPersistedTabsToRestore()).toBe(true)
+
+    localStorage.removeItem('cloudspire-open-tabs')
+  })
+
+  it('connectToSession keeps hydrated transcript warm on return from idle disconnect and runs tail sync after paint', async () => {
+    const { useChatStore } = await import('@/stores/chatStore')
+    const { sessionsApi } = await import('@/api/sessions')
+    const { wsManager } = await import('@/api/websocket')
+
+    vi.spyOn(wsManager, 'clearHandlers').mockImplementation(() => {})
+    vi.spyOn(wsManager, 'connect').mockImplementation(() => {})
+    vi.spyOn(wsManager, 'disconnect').mockImplementation(() => {})
+    vi.spyOn(wsManager, 'onConnectionState').mockImplementation(() => () => {})
+    vi.spyOn(wsManager, 'onMessage').mockImplementation(() => () => {})
+    const fullHistorySpy = vi.spyOn(sessionsApi, 'getFullHistory').mockResolvedValue({
+      messages: [],
+      page: {
+        nextCursor: null,
+        hasMore: false,
+        historyComplete: true,
+        sourceVersion: 'v1',
+        scannedBytes: 100,
+        omittedOversizedEntries: 0,
+        tailCursor: 'tail-1',
+        tailComplete: true,
+      },
+    })
+    const tailPageSpy = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValue({
+      messages: [],
+      page: {
+        nextCursor: null,
+        hasMore: false,
+        historyComplete: true,
+        sourceVersion: 'v1',
+        scannedBytes: 0,
+        omittedOversizedEntries: 0,
+        tailCursor: 'tail-1',
+        tailComplete: true,
+      },
+    })
+    vi.spyOn(sessionsApi, 'getSlashCommands').mockResolvedValue({ commands: [] })
+
+    const sid = 'warm-reconnect-session'
+    useChatStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [sid]: {
+          ...useChatStore.getState().getSession(sid),
+          connectionState: 'connected',
+          historyHydrated: true,
+          historyStatus: 'ready',
+          messages: [
+            { id: 'm1', type: 'assistant_text', content: 'Echo: preserved', timestamp: 1 },
+          ],
+          historyPage: {
+            nextCursor: null,
+            hasMore: false,
+            historyComplete: true,
+            sourceVersion: 'v1',
+            scannedBytes: 128,
+            omittedOversizedEntries: 0,
+            tailCursor: 'tail-1',
+            tailComplete: true,
+          },
+        },
+      },
+    }))
+
+    useChatStore.getState().disconnectSession(sid, { keepTranscript: true })
+    expect(useChatStore.getState().sessions[sid]?.connectionState).toBe('disconnected')
+
+    // Reconnecting must keep messages & ready status synchronously without full reload.
+    useChatStore.getState().connectToSession(sid)
+    const immediate = useChatStore.getState().sessions[sid]
+    expect(immediate?.historyHydrated).toBe(true)
+    expect(immediate?.historyStatus).toBe('ready')
+    expect(immediate?.messages[0]).toMatchObject({ content: 'Echo: preserved' })
+    expect(fullHistorySpy).not.toHaveBeenCalled()
+
+    await waitFor(() => {
+      expect(tailPageSpy).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({ cursor: 'tail-1', media: 'ref' }),
+        expect.anything(),
+      )
+    })
+    expect(fullHistorySpy).not.toHaveBeenCalled()
+
+    // Closing the tab (without keepTranscript) dispatches memory trim signal.
+    const trimSpy = vi.fn()
+    window.addEventListener('cloudspire:trim-memory-cache', trimSpy)
+    useChatStore.getState().disconnectSession(sid)
+    window.removeEventListener('cloudspire:trim-memory-cache', trimSpy)
+    expect(trimSpy).toHaveBeenCalledTimes(1)
+  })
+})

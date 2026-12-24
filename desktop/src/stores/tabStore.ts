@@ -62,6 +62,16 @@ function writeScopedTabPersistence(data: TabPersistence | null): void {
     localStorage.setItem(SERVER_PROFILE_TABS_STORAGE_KEY, JSON.stringify(map))
   }
 }
+
+export function hasPersistedTabsToRestore(): boolean {
+  if (!readTabBehavior().restoreOnLaunch) return false
+  try {
+    const saved = readScopedTabPersistence()
+    return Array.isArray(saved?.openTabs) && saved.openTabs.length > 0
+  } catch {
+    return false
+  }
+}
 const MAX_CLOSED_SESSION_TABS = 10
 // Session ids are never reused, so a deleted one can be kept out of the closed
 // list for the life of the page. Delete flows close the tab after deleting.

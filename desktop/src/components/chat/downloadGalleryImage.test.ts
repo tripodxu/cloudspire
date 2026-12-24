@@ -115,4 +115,16 @@ describe('downloadGalleryImage', () => {
     vi.runOnlyPendingTimers()
     expect(URL.revokeObjectURL).not.toHaveBeenCalled()
   })
+
+  it('downloads full-variant authenticated image for paginated media=ref inline images', async () => {
+    await downloadGalleryImage({
+      src: 'blob:thumb-1',
+      name: 'Screenshot',
+      inline: { mediaType: 'image/png', url: '/api/sessions/s1/tool-images/t1/0?variant=thumb', bytes: 100 },
+    })
+    expect(fetchServerImageBlobUrl).toHaveBeenCalledWith('/api/sessions/s1/tool-images/t1/0?variant=full')
+    expect(downloads).toEqual([{ href: 'blob:download-server', name: 'Screenshot.png' }])
+    vi.runOnlyPendingTimers()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:download-server')
+  })
 })

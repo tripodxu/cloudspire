@@ -23,6 +23,13 @@ import { createQualityGateSandbox } from '../quality-gate/sandbox.js'
 import { createServer } from 'node:net'
 import { WebSocket } from 'ws'
 import { median, startProcessTreeSampler, summarizeTreeSamples, type TreeSummary } from './process-tree-sampler.js'
+import {
+  checkWindowIconic,
+  minimizeWindowForPid,
+  terminateAppProcessTree,
+  type MinimizeResult,
+  type TerminateTreeResult,
+} from './windows-process-control.js'
 
 export const BENCHMARK_NAME = 'cloudspire-offline-benchmark'
 export const BENCHMARK_SCHEMA_VERSION = 1
@@ -498,7 +505,16 @@ async function launchAppOnce(
   idleSeconds: number,
   minimizedSeconds: number,
   rawPath: string,
-): Promise<{ launch: LaunchRoundResult; processSummary?: TreeSummary; normalSummary?: TreeSummary; minimizedSummary?: TreeSummary; sampleCount: number; measurementIssues: string[] }> {
+): Promise<{
+  launch: LaunchRoundResult
+  processSummary?: TreeSummary
+  normalSummary?: TreeSummary
+  minimizedSummary?: TreeSummary
+  minimize?: MinimizeResult & { isIconicAtEnd?: boolean }
+  exitInfo?: TerminateTreeResult
+  sampleCount: number
+  measurementIssues: string[]
+}> {
   createAppSandboxEnv(sandboxHome)
   const userDataDir = join(sandboxHome, 'userData')
   mkdirSync(userDataDir, { recursive: true })
@@ -593,25 +609,40 @@ async function launchAppOnce(
     if (healthMs === null) errors.push('sidecar /health did not return a successful response')
     let normalSummary: TreeSummary | undefined
     let minimizedSummary: TreeSummary | undefined
+    let minimizeResult: (MinimizeResult & { isIconicAtEnd?: boolean }) | undefined
     if (mode === 'idle' && cdps) {
-      // Wait for the normal-window idle window, then minimize for the second window.
+      // Wait for the normal-window idle window, then minimize via Win32 and verify IsIconic.
       await new Promise(done => setTimeout(done, idleSeconds * 1000))
       const normalSamples = sampler.current()
-      normalSummary = summarizeTreeSamples(normalSamples, { steadyWindowSeconds: Math.min(180, idleSeconds), steadySkipInitialSeconds: Math.max(0, idleSeconds - Math.min(180, idleSeconds)), cores: cpus().length })
-      try {
-        const windowInfo = await cdps.client.send('Browser.getWindowForTarget', { targetId: cdps.targetId })
-        const windowId = (windowInfo.windowId as number | undefined)
-        if (windowId !== undefined) {
-          await cdps.client.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } })
-        }
-      } catch (error) {
-        errors.push(`minimize: ${String(error)}`)
+      const normalSteadySec = Math.min(180, idleSeconds)
+      normalSummary = summarizeTreeSamples(normalSamples, {
+        steadyWindowSeconds: normalSteadySec,
+        steadySkipInitialSeconds: Math.max(0, idleSeconds - normalSteadySec),
+        cpuSteadyWindowOnly: true,
+        cores: cpus().length,
+      })
+      const winMin = minimizeWindowForPid(child.pid ?? 0, 10_000)
+      minimizeResult = { ...winMin }
+      if (!winMin.ok) {
+        errors.push(`minimize: ${winMin.error ?? 'IsIconic returned false'}`)
       }
       const beforeMinimized = sampler.current().length
       await new Promise(done => setTimeout(done, minimizedSeconds * 1000))
+      if (winMin.hwnd > 0) {
+        minimizeResult.isIconicAtEnd = checkWindowIconic(winMin.hwnd)
+        if (!minimizeResult.isIconicAtEnd) {
+          errors.push('minimize: window was no longer iconic at end of minimized window')
+        }
+      }
       const minimizedSamples = sampler.current().slice(beforeMinimized)
       if (minimizedSamples.length) {
-        minimizedSummary = summarizeTreeSamples(minimizedSamples, { steadyWindowSeconds: Math.min(180, minimizedSeconds), steadySkipInitialSeconds: Math.max(0, minimizedSeconds - Math.min(180, minimizedSeconds)), cores: cpus().length })
+        const minSteadySec = Math.min(180, minimizedSeconds)
+        minimizedSummary = summarizeTreeSamples(minimizedSamples, {
+          steadyWindowSeconds: minSteadySec,
+          steadySkipInitialSeconds: Math.max(0, minimizedSeconds - minSteadySec),
+          cpuSteadyWindowOnly: true,
+          cores: cpus().length,
+        })
       }
     } else if (mode === 'launch') {
       // Brief steady observation after input becomes ready.
@@ -620,6 +651,18 @@ async function launchAppOnce(
     const samples = await sampler.stop()
     writeRawSamples(rawPath, samples)
     const processSummary = samples.length ? summarizeTreeSamples(samples, { steadyWindowSeconds: mode === 'launch' ? 5 : undefined, cores: cpus().length }) : undefined
+    const exitInfo = await terminateAppProcessTree({
+      child,
+      gracefulClose: cdps
+        ? async () => {
+            try { await cdps!.client.send('Browser.close') } catch { /* ignore */ }
+            cdps!.client.close()
+            cdps = undefined
+          }
+        : undefined,
+      exePath: executable,
+      userDataDir,
+    })
     return {
       launch: {
         readyMs: launchReadyMs(windowVisibleMs, inputReadyMs, healthMs),
@@ -634,16 +677,16 @@ async function launchAppOnce(
       processSummary,
       normalSummary,
       minimizedSummary,
+      minimize: minimizeResult,
+      exitInfo,
       sampleCount: samples.length,
       measurementIssues: sampler.measurementIssues(),
     }
   } finally {
-    cdps?.client.close()
-    try { child.kill() } catch { /* ignore */ }
-    if (child.pid && process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    if (cdps) cdps.client.close()
+    if (child.exitCode === null && child.signalCode === null) {
+      await terminateAppProcessTree({ child, exePath: executable, userDataDir })
     }
-    await new Promise(done => setTimeout(done, 500))
   }
 }
 
@@ -674,6 +717,7 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
         launchLabel: round === 1 ? 'process-restart-first-launch' : 'process-restart-warm-disk',
         ...result.launch,
         process: result.processSummary,
+        exitInfo: result.exitInfo,
         samples: result.sampleCount,
         measurementIssues: result.measurementIssues,
       })
@@ -706,22 +750,49 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
       ok: measured.length > 0 && measured.every(entry => entry.inputAccepted === true),
       detail: measured.map(entry => ({ round: entry.round, inputAccepted: entry.inputAccepted })),
     })
-    const lastProcess = measured[measured.length - 1]?.process as TreeSummary | undefined
+    assertions.push({
+      name: 'zero-orphan-processes-after-exit',
+      ok: measured.length > 0 && measured.every(entry => {
+        const info = entry.exitInfo as TerminateTreeResult | undefined
+        return !info || info.leftoverPids.length === 0
+      }),
+      detail: measured.map(entry => ({ round: entry.round, exitInfo: entry.exitInfo })),
+    })
+    const measuredProcesses = measured
+      .map(entry => entry.process as TreeSummary | undefined)
+      .filter((item): item is TreeSummary => Boolean(item))
+    const lastProcess = measuredProcesses[measuredProcesses.length - 1]
     const metrics: Record<string, Metric> = {
       readyMedianMs: medianMetric(readySamples, 'ms', 'lower'),
       readyMaxMs: { value: readySamples.length ? Math.max(...readySamples) : null, unit: 'ms', direction: 'lower', samples: readySamples },
     }
-    if (lastProcess) {
-      metrics['peakPrivateBytes'] = { value: lastProcess.peakPrivateBytes, unit: 'bytes', direction: 'lower', samples: [lastProcess.peakPrivateBytes] }
-      metrics['peakWorkingSetBytes'] = { value: lastProcess.peakWorkingSetBytes, unit: 'bytes', direction: 'lower', samples: [lastProcess.peakWorkingSetBytes] }
-      metrics['startupProcessCountMax'] = { value: lastProcess.processCountMax, unit: 'count', direction: 'lower', samples: [lastProcess.processCountMax] }
+    if (measuredProcesses.length > 0) {
+      const peakPrivateSamples = measuredProcesses.map(item => item.peakPrivateBytes)
+      const peakWorkingSetSamples = measuredProcesses.map(item => item.peakWorkingSetBytes)
+      const processCountSamples = measuredProcesses.map(item => item.processCountMax)
+      metrics['peakPrivateBytes'] = medianMetric(peakPrivateSamples, 'bytes', 'lower')
+      metrics['peakWorkingSetBytes'] = medianMetric(peakWorkingSetSamples, 'bytes', 'lower')
+      metrics['startupProcessCountMax'] = {
+        value: Math.max(...processCountSamples),
+        unit: 'count',
+        direction: 'lower',
+        samples: processCountSamples,
+      }
     }
+    const aggregateProcess: TreeSummary | undefined = lastProcess
+      ? {
+          ...lastProcess,
+          peakPrivateBytes: Math.round(median(measuredProcesses.map(item => item.peakPrivateBytes))),
+          peakWorkingSetBytes: Math.round(median(measuredProcesses.map(item => item.peakWorkingSetBytes))),
+          processCountMax: Math.max(...measuredProcesses.map(item => item.processCountMax)),
+        }
+      : undefined
     return {
       status: assertions.every(item => item.ok) ? 'passed' : 'failed',
       assertions,
       metrics,
       requiredProcessClasses: ['main', 'service'],
-      ...(lastProcess ? { process: lastProcess } : {}),
+      ...(aggregateProcess ? { process: aggregateProcess } : {}),
       extra: { executable, rounds: perRound, launchLabel: 'process restart (not VM cold snapshot)' },
     }
   } finally {
@@ -756,8 +827,24 @@ async function runS1Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
     })
     assertions.push({
       name: 'minimized-window-sampled',
-      ok: Boolean(result.minimizedSummary && result.minimizedSummary.samples >= 3),
-      detail: result.minimizedSummary ? { samples: result.minimizedSummary.samples, windowSeconds: result.minimizedSummary.windowSeconds } : null,
+      ok: Boolean(
+        result.minimize?.ok === true &&
+        result.minimize.isIconicAfter === true &&
+        result.minimize.isIconicAtEnd !== false &&
+        result.minimizedSummary &&
+        result.minimizedSummary.samples >= 3,
+      ),
+      detail: {
+        minimize: result.minimize ?? null,
+        summary: result.minimizedSummary
+          ? { samples: result.minimizedSummary.samples, windowSeconds: result.minimizedSummary.windowSeconds }
+          : null,
+      },
+    })
+    assertions.push({
+      name: 'zero-orphan-processes-after-exit',
+      ok: !result.exitInfo || result.exitInfo.leftoverPids.length === 0,
+      detail: result.exitInfo ?? null,
     })
     const metrics: Record<string, Metric> = {}
     if (result.normalSummary) {
@@ -787,6 +874,8 @@ async function runS1Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
         minimizedSeconds: options.minimizedSeconds,
         normal: result.normalSummary ?? null,
         minimized: result.minimizedSummary ?? null,
+        minimize: result.minimize ?? null,
+        exitInfo: result.exitInfo ?? null,
         launch: result.launch,
       },
     }

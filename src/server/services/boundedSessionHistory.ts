@@ -523,6 +523,7 @@ type OversizedChunkCursor = {
   rawPos: number
   offset: number
   sourceVersion: string
+  mode?: 'payload' | 'fallback'
 }
 
 function encodeOversizedChunkCursor(cursor: OversizedChunkCursor): string {
@@ -539,7 +540,8 @@ function decodeOversizedChunkCursor(raw: string): OversizedChunkCursor {
       !Number.isSafeInteger(parsed.byteEnd) || parsed.byteEnd <= parsed.byteStart ||
       !Number.isSafeInteger(parsed.rawPos) || parsed.rawPos < parsed.byteStart || parsed.rawPos > parsed.byteEnd ||
       !Number.isSafeInteger(parsed.offset) || parsed.offset < 0 ||
-      typeof parsed.sourceVersion !== 'string' || !parsed.sourceVersion
+      typeof parsed.sourceVersion !== 'string' || !parsed.sourceVersion ||
+      (parsed.mode !== undefined && parsed.mode !== 'payload' && parsed.mode !== 'fallback')
     ) throw new Error('invalid cursor')
     return parsed
   } catch {
@@ -628,112 +630,165 @@ async function validateLineBounds(
   }
 }
 
+const PAYLOAD_TEXT_KEYS = new Set(['text', 'content', 'stdout', 'stderr', 'output', 'thinking'])
+const METADATA_ONLY_KEYS = new Set([
+  'uuid', 'parentUuid', 'type', 'role', 'timestamp', 'cwd', 'sessionId',
+  'tool_use_id', 'id', 'name', 'version', 'gitBranch', 'slug', 'requestId',
+  'media_type', 'data', 'signature', 'subtype', 'source',
+])
+
 /**
- * Locate the file byte offset right after the opening `"` of the primary large
- * string value inside a JSONL record `[byteStart, byteEnd)`. Streams in 64 KiB
- * buffers without materializing the line.
+ * Scan forward from `scanStart` within `[scanStart, byteEnd)` in bounded 64 KiB
+ * buffers to locate the file byte offset right after the opening `"` of the
+ * next payload text string value (e.g., `"text":"..."`, `"content":"..."`,
+ * `"stdout":"..."`, `"stderr":"..."`, `"output":"..."`, `"thinking":"..."`).
+ * Stops before a trailing top-level `"toolUseResult"` sibling when `stopAtToolUseResult`
+ * is true so duplicate tool output mirrors are not streamed twice.
  */
-async function findPrimaryJsonStringStart(
+async function findNextPayloadStringStart(
+  handle: Awaited<ReturnType<typeof open>>,
+  scanStart: number,
+  byteEnd: number,
+  options: { stopAtToolUseResult: boolean; signal?: AbortSignal },
+): Promise<number | null> {
+  const BUF_SIZE = 64 * 1024
+  let buf = Buffer.alloc(0)
+  let bufFileStart = scanStart
+  let cursor = 0
+
+  const ensureBytes = async (needed: number): Promise<boolean> => {
+    while (buf.length - cursor < needed) {
+      const nextReadPos = bufFileStart + buf.length
+      if (nextReadPos >= byteEnd) return buf.length - cursor >= needed
+      aborted(options.signal)
+      const remaining = buf.subarray(cursor)
+      const toRead = Math.min(BUF_SIZE, byteEnd - nextReadPos)
+      const fresh = Buffer.allocUnsafe(remaining.length + toRead)
+      if (remaining.length > 0) remaining.copy(fresh, 0)
+      let got = 0
+      while (got < toRead) {
+        aborted(options.signal)
+        const part = await handle.read(fresh, remaining.length + got, toRead - got, nextReadPos + got)
+        if (!part.bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+        got += part.bytesRead
+      }
+      bufFileStart += cursor
+      buf = fresh.subarray(0, remaining.length + got)
+      cursor = 0
+    }
+    return true
+  }
+
+  const skipWhitespace = async (): Promise<number | null> => {
+    while (await ensureBytes(1)) {
+      const b = buf[cursor]!
+      if (b === 0x20 || b === 0x09 || b === 0x0d || b === 0x0a) {
+        cursor++
+        continue
+      }
+      return b
+    }
+    return null
+  }
+
+  let yieldCount = 0
+  while (await ensureBytes(1)) {
+    const b = buf[cursor]!
+    if (b !== 0x22) { // wait for '"'
+      cursor++
+      continue
+    }
+    // Opening '"' of a JSON string (either an object key or a string value).
+    cursor++
+    let keyCapture = ''
+    let keyOverflow = false
+    let escaped = false
+    while (true) {
+      if (!(await ensureBytes(1))) return null
+      const c = buf[cursor]!
+      cursor++
+      if (escaped) {
+        escaped = false
+        if (!keyOverflow) {
+          keyCapture += String.fromCharCode(c)
+          if (keyCapture.length > 48) keyOverflow = true
+        }
+        continue
+      }
+      if (c === 0x5c) { // '\\'
+        escaped = true
+        continue
+      }
+      if (c === 0x22) { // closing '"'
+        break
+      }
+      if (!keyOverflow) {
+        keyCapture += String.fromCharCode(c)
+        if (keyCapture.length > 48) keyOverflow = true
+      }
+      // Fast-skip long non-key string runs once past 48 bytes.
+      if (keyOverflow) {
+        while (cursor < buf.length) {
+          const nb = buf[cursor]!
+          if (nb === 0x5c || nb === 0x22) break
+          cursor++
+        }
+      }
+    }
+    if (++yieldCount % 256 === 0) await new Promise<void>(resolve => setImmediate(resolve))
+
+    const nextByte = await skipWhitespace()
+    if (nextByte !== 0x3a) { // not ':' -> was a value string, keep scanning
+      continue
+    }
+    // Consume ':' and inspect the value token.
+    cursor++
+    const valueByte = await skipWhitespace()
+    if (valueByte === null) return null
+
+    if (!keyOverflow && options.stopAtToolUseResult && keyCapture === 'toolUseResult') {
+      return null
+    }
+    if (!keyOverflow && PAYLOAD_TEXT_KEYS.has(keyCapture) && valueByte === 0x22) {
+      return bufFileStart + cursor + 1
+    }
+    // If value is a non-payload string, skip over it cleanly so its contents
+    // cannot look like JSON tokens; if array/object/primitive, keep scanning inside.
+    if (valueByte === 0x22) {
+      cursor++
+      let valEsc = false
+      while (true) {
+        if (!(await ensureBytes(1))) return null
+        const vc = buf[cursor]!
+        cursor++
+        if (valEsc) { valEsc = false; continue }
+        if (vc === 0x5c) { valEsc = true; continue }
+        if (vc === 0x22) break
+        while (cursor < buf.length) {
+          const nb = buf[cursor]!
+          if (nb === 0x5c || nb === 0x22) break
+          cursor++
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Fallback locator for custom JSONL records that have no standard text/content
+ * payload key: returns the longest non-metadata string value inside `[byteStart, byteEnd)`.
+ */
+async function findLongestFallbackStringStart(
   handle: Awaited<ReturnType<typeof open>>,
   byteStart: number,
   byteEnd: number,
   signal?: AbortSignal,
 ): Promise<number | null> {
-  const THRESHOLD_BYTES = 4096
-  const chunk = Buffer.allocUnsafe(64 * 1024)
-  let pos = byteStart
-  let inString = false
-  let escaped = false
-  let stringContentStart = -1
-  let stringLen = 0
-  let longestStart: number | null = null
-  let longestLen = -1
-  let pendingKey = false
-
-  while (pos < byteEnd) {
-    aborted(signal)
-    const toRead = Math.min(chunk.length, byteEnd - pos)
-    const { bytesRead } = await handle.read(chunk, 0, toRead, pos)
-    if (!bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
-    for (let i = 0; i < bytesRead; i++) {
-      const b = chunk[i]!
-      const fileOffset = pos + i
-      if (!inString) {
-        if (b === 0x22) { // '"'
-          inString = true
-          escaped = false
-          stringContentStart = fileOffset + 1
-          stringLen = 0
-        }
-        continue
-      }
-      if (escaped) {
-        escaped = false
-        stringLen++
-        continue
-      }
-      if (b === 0x5c) { // '\\'
-        escaped = true
-        stringLen++
-        continue
-      }
-      if (b === 0x22) { // closing '"'
-        inString = false
-        // Peek whether this string was a value (not an object key followed by ':')
-        // For short strings we check longest fallback; oversized (>4096B) already returned below.
-        if (stringLen > longestLen) {
-          // Check next non-whitespace byte if inside current buffer; otherwise assume value for long strings.
-          let isKey = false
-          for (let j = i + 1; j < bytesRead; j++) {
-            const nb = chunk[j]!
-            if (nb === 0x20 || nb === 0x09 || nb === 0x0d || nb === 0x0a) continue
-            isKey = nb === 0x3a // ':'
-            break
-          }
-          if (!isKey && !pendingKey) {
-            longestLen = stringLen
-            longestStart = stringContentStart
-          }
-        }
-        pendingKey = false
-        continue
-      }
-      stringLen++
-      if (stringLen >= THRESHOLD_BYTES) {
-        return stringContentStart
-      }
-    }
-    pos += bytesRead
-  }
-  return longestStart
-}
-
-/**
- * Stream-decode a JSON string value starting at `rawPos` (inside the opening `"`)
- * within `[byteStart, byteEnd)` in bounded memory. Emits a UTF-8 codepoint-aligned
- * chunk for `[targetOffset, targetOffset + maxLength)` and returns exact file/byte
- * continuation positions so callers can stream multi-tens-of-MiB payloads in O(N)
- * time and O(chunk) memory with zero U+FFFD corruption.
- */
-async function decodeJsonStringChunk(
-  handle: Awaited<ReturnType<typeof open>>,
-  options: {
-    byteEnd: number
-    startRawPos: number
-    startDecodedOffset: number
-    targetOffset: number
-    maxLength: number
-    signal?: AbortSignal
-  },
-): Promise<{ chunk: string; chunkBytes: number; hasMore: boolean; nextOffset: number | null; nextRawPos: number | null }> {
-  const { byteEnd, targetOffset, maxLength, signal } = options
   const BUF_SIZE = 64 * 1024
   let buf = Buffer.alloc(0)
-  let bufFileStart = options.startRawPos
-  let cursor = 0 // index within buf
-  let decodedOffset = options.startDecodedOffset
-  const outParts: Buffer[] = []
-  let outBytes = 0
+  let bufFileStart = byteStart
+  let cursor = 0
 
   const ensureBytes = async (needed: number): Promise<boolean> => {
     while (buf.length - cursor < needed) {
@@ -758,6 +813,177 @@ async function decodeJsonStringChunk(
     return true
   }
 
+  const skipWhitespace = async (): Promise<number | null> => {
+    while (await ensureBytes(1)) {
+      const b = buf[cursor]!
+      if (b === 0x20 || b === 0x09 || b === 0x0d || b === 0x0a) { cursor++; continue }
+      return b
+    }
+    return null
+  }
+
+  let longestStart: number | null = null
+  let longestLen = -1
+  let lastKey: string | null = null
+  while (await ensureBytes(1)) {
+    const b = buf[cursor]!
+    if (b !== 0x22) { cursor++; continue }
+    const contentStart = bufFileStart + cursor + 1
+    cursor++
+    let preview = ''
+    let overflow = false
+    let len = 0
+    let esc = false
+    while (true) {
+      if (!(await ensureBytes(1))) return longestStart
+      const c = buf[cursor]!
+      cursor++
+      if (esc) { esc = false; len++; continue }
+      if (c === 0x5c) { esc = true; len++; continue }
+      if (c === 0x22) break
+      len++
+      if (!overflow) {
+        preview += String.fromCharCode(c)
+        if (preview.length > 48) overflow = true
+      } else {
+        while (cursor < buf.length) {
+          const nb = buf[cursor]!
+          if (nb === 0x5c || nb === 0x22) break
+          cursor++
+          len++
+        }
+      }
+    }
+    const nextByte = await skipWhitespace()
+    if (nextByte === 0x3a) {
+      lastKey = overflow ? null : preview
+      cursor++
+      continue
+    }
+    if ((!lastKey || !METADATA_ONLY_KEYS.has(lastKey)) && len > longestLen) {
+      longestLen = len
+      longestStart = contentStart
+    }
+    lastKey = null
+  }
+  return longestStart
+}
+
+async function locateInitialOversizedPayload(
+  handle: Awaited<ReturnType<typeof open>>,
+  byteStart: number,
+  byteEnd: number,
+  signal?: AbortSignal,
+): Promise<{ rawPos: number; mode: 'payload' | 'fallback' } | null> {
+  const payloadStart = await findNextPayloadStringStart(handle, byteStart, byteEnd, {
+    stopAtToolUseResult: false,
+    signal,
+  })
+  if (payloadStart !== null) {
+    return { rawPos: payloadStart, mode: 'payload' }
+  }
+  const fallbackStart = await findLongestFallbackStringStart(handle, byteStart, byteEnd, signal)
+  if (fallbackStart !== null) {
+    return { rawPos: fallbackStart, mode: 'fallback' }
+  }
+  return null
+}
+
+/**
+ * Stream-decode one or more JSON payload string values starting at `rawPos`
+ * (inside the opening `"`) within `[byteStart, byteEnd)` in bounded memory.
+ * In `'payload'` mode, hitting a closing `"` seamlessly advances to any
+ * subsequent payload text block (e.g. multi-block `tool_result.content`),
+ * emitting UTF-8 codepoint-aligned chunks in O(N) total time and O(chunk) memory.
+ */
+async function decodeJsonStringChunk(
+  handle: Awaited<ReturnType<typeof open>>,
+  options: {
+    byteEnd: number
+    startRawPos: number
+    startDecodedOffset: number
+    targetOffset: number
+    maxLength: number
+    mode: 'payload' | 'fallback'
+    signal?: AbortSignal
+  },
+): Promise<{ chunk: string; chunkBytes: number; hasMore: boolean; nextOffset: number | null; nextRawPos: number | null }> {
+  const { byteEnd, targetOffset, maxLength, mode, signal } = options
+  const BUF_SIZE = 64 * 1024
+  let buf = Buffer.alloc(0)
+  let bufFileStart = options.startRawPos
+  let cursor = 0 // index within buf
+  let decodedOffset = options.startDecodedOffset
+  const outParts: Buffer[] = []
+  let outBytes = 0
+
+  const seekTo = (filePos: number) => {
+    buf = Buffer.alloc(0)
+    bufFileStart = filePos
+    cursor = 0
+  }
+
+  const ensureBytes = async (needed: number): Promise<boolean> => {
+    while (buf.length - cursor < needed) {
+      const nextReadPos = bufFileStart + buf.length
+      if (nextReadPos >= byteEnd) return buf.length - cursor >= needed
+      aborted(signal)
+      const remaining = buf.subarray(cursor)
+      const toRead = Math.min(BUF_SIZE, byteEnd - nextReadPos)
+      const fresh = Buffer.allocUnsafe(remaining.length + toRead)
+      if (remaining.length > 0) remaining.copy(fresh, 0)
+      let got = 0
+      while (got < toRead) {
+        aborted(signal)
+        const part = await handle.read(fresh, remaining.length + got, toRead - got, nextReadPos + got)
+        if (!part.bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+        got += part.bytesRead
+      }
+      bufFileStart += cursor
+      buf = fresh.subarray(0, remaining.length + got)
+      cursor = 0
+    }
+    return true
+  }
+
+  const findNextSegment = async (afterClosingQuotePos: number): Promise<number | null> => {
+    if (mode !== 'payload' || afterClosingQuotePos >= byteEnd) return null
+    return findNextPayloadStringStart(handle, afterClosingQuotePos, byteEnd, {
+      stopAtToolUseResult: true,
+      signal,
+    })
+  }
+
+  const finishAtCapacity = async (): Promise<{ chunk: string; chunkBytes: number; hasMore: boolean; nextOffset: number | null; nextRawPos: number | null }> => {
+    const hasNextByte = await ensureBytes(1)
+    if (!hasNextByte) {
+      return {
+        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+        chunkBytes: outBytes,
+        hasMore: false,
+        nextOffset: null,
+        nextRawPos: null,
+      }
+    }
+    if (buf[cursor] === 0x22) {
+      const nextSeg = await findNextSegment(bufFileStart + cursor + 1)
+      return {
+        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+        chunkBytes: outBytes,
+        hasMore: nextSeg !== null,
+        nextOffset: nextSeg !== null ? decodedOffset : null,
+        nextRawPos: nextSeg,
+      }
+    }
+    return {
+      chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+      chunkBytes: outBytes,
+      hasMore: true,
+      nextOffset: decodedOffset,
+      nextRawPos: bufFileStart + cursor,
+    }
+  }
+
   const parseHex4 = (offset: number): number | null => {
     let val = 0
     for (let i = 0; i < 4; i++) {
@@ -775,11 +1001,15 @@ async function decodeJsonStringChunk(
   let yieldCount = 0
   while (true) {
     if (!(await ensureBytes(1))) {
-      // Unexpected EOF before closing quote
       break
     }
     const b = buf[cursor]!
     if (b === 0x22) { // closing '"'
+      const nextSeg = await findNextSegment(bufFileStart + cursor + 1)
+      if (nextSeg !== null) {
+        seekTo(nextSeg)
+        continue
+      }
       return {
         chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
         chunkBytes: outBytes,
@@ -811,13 +1041,7 @@ async function decodeJsonStringChunk(
         }
         const room = maxLength - outBytes
         if (room <= 0) {
-          return {
-            chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-            chunkBytes: outBytes,
-            hasMore: true,
-            nextOffset: decodedOffset,
-            nextRawPos: bufFileStart + cursor,
-          }
+          return finishAtCapacity()
         }
         const take = Math.min(consume, room)
         outParts.push(Buffer.from(buf.subarray(cursor, cursor + take)))
@@ -825,15 +1049,7 @@ async function decodeJsonStringChunk(
         decodedOffset += take
         cursor += take
         if (outBytes >= maxLength) {
-          const hasNextByte = await ensureBytes(1)
-          const done = !hasNextByte || buf[cursor] === 0x22
-          return {
-            chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-            chunkBytes: outBytes,
-            hasMore: !done,
-            nextOffset: done ? null : decodedOffset,
-            nextRawPos: done ? null : bufFileStart + cursor,
-          }
+          return finishAtCapacity()
         }
       }
       if (++yieldCount % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve))
@@ -910,15 +1126,7 @@ async function decodeJsonStringChunk(
     decodedOffset += atomUtf8.length
     cursor += atomRawLen
     if (outBytes >= maxLength) {
-      const hasNextByte = await ensureBytes(1)
-      const done = !hasNextByte || buf[cursor] === 0x22
-      return {
-        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-        chunkBytes: outBytes,
-        hasMore: !done,
-        nextOffset: done ? null : decodedOffset,
-        nextRawPos: done ? null : bufFileStart + cursor,
-      }
+      return finishAtCapacity()
     }
   }
 
@@ -979,14 +1187,15 @@ export async function summarizeOversizedHistoryRecord(
     const metaBytes = await readExactRange(handle, record.byteStart, Math.min(8192, lineBytes), signal)
     const metadata = extractHeadMetadata(trimUtf8End(metaBytes).toString('utf8'))
     let headPreview = ''
-    const stringStart = await findPrimaryJsonStringStart(handle, record.byteStart, record.byteEnd, signal)
-    if (stringStart !== null) {
+    const initial = await locateInitialOversizedPayload(handle, record.byteStart, record.byteEnd, signal)
+    if (initial !== null) {
       const headChunk = await decodeJsonStringChunk(handle, {
         byteEnd: record.byteEnd,
-        startRawPos: stringStart,
+        startRawPos: initial.rawPos,
         startDecodedOffset: 0,
         targetOffset: 0,
         maxLength: 2048,
+        mode: initial.mode,
         signal,
       })
       headPreview = headChunk.chunk
@@ -1055,19 +1264,20 @@ export async function readOversizedHistoryRecordChunk(
       const metaBytes = await readExactRange(handle, byteStart, Math.min(8192, lineBytes), options.signal)
       const metadata = extractHeadMetadata(trimUtf8End(metaBytes).toString('utf8'))
 
-      const startRawPos = parsedCursor
-        ? parsedCursor.rawPos
-        : await findPrimaryJsonStringStart(handle, byteStart, byteEnd, options.signal)
-      if (startRawPos === null) {
+      const located = parsedCursor
+        ? { rawPos: parsedCursor.rawPos, mode: parsedCursor.mode ?? ('payload' as const) }
+        : await locateInitialOversizedPayload(handle, byteStart, byteEnd, options.signal)
+      if (located === null) {
         throw ApiError.notFound('Oversized record has no expandable text payload')
       }
 
       const decoded = await decodeJsonStringChunk(handle, {
         byteEnd,
-        startRawPos,
+        startRawPos: located.rawPos,
         startDecodedOffset: parsedCursor ? parsedCursor.offset : 0,
         targetOffset: offset,
         maxLength,
+        mode: located.mode,
         signal: options.signal,
       })
 
@@ -1084,6 +1294,7 @@ export async function readOversizedHistoryRecordChunk(
             rawPos: decoded.nextRawPos,
             offset: decoded.nextOffset,
             sourceVersion: expectedVersion ?? currentVersion,
+            mode: located.mode,
           })
         : null
 

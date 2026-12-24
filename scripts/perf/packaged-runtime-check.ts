@@ -19,7 +19,8 @@ import { WebSocket } from 'ws'
 import { createQualityGateSandbox } from '../quality-gate/sandbox.js'
 import { sanitizePath } from '../../src/utils/sessionStoragePortable.js'
 import { seedDesktopUiSmokeProvider } from '../quality-gate/desktop-smoke/deterministic.js'
-import { startProcessTreeSampler, summarizeTreeSamples, type TreeSummary } from './process-tree-sampler.js'
+import { median, startProcessTreeSampler, summarizeTreeSamples, type TreeSample, type TreeSummary } from './process-tree-sampler.js'
+import { terminateAppProcessTree, type TerminateTreeResult } from './windows-process-control.js'
 import { generateHistoryFixture } from './history-fixture.js'
 
 const TINY_PNG_BASE64 =
@@ -228,18 +229,22 @@ async function launchPackagedApp(options: {
   // Wait for desktop composer to render
   await waitForFn(cdp, `Boolean(document.querySelector('[data-composer-editor], textarea'))`, 60_000)
 
-  const cleanup = async () => {
-    cdp.close()
+  const cleanup = async (): Promise<{ samples: TreeSample[]; issues: string[]; exitInfo: TerminateTreeResult }> => {
     const samples = await sampler.stop()
-    try { child.kill() } catch { /* ignore */ }
-    if (child.pid && process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    }
-    await Bun.sleep(500)
-    return { samples, issues: sampler.measurementIssues() }
+    const exitInfo = await terminateAppProcessTree({
+      child,
+      gracefulClose: async () => {
+        try { await cdp.send('Browser.close') } catch { /* ignore */ }
+        cdp.close()
+      },
+      exePath: options.appExe,
+      userDataDir,
+    })
+    cdp.close()
+    return { samples, issues: sampler.measurementIssues(), exitInfo }
   }
 
-  return { child, cdp, sampler, base, serverPort, cleanup }
+  return { child, cdp, sampler, base, serverPort, userDataDir, cleanup }
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +340,7 @@ async function runW1Offline(opts: ReturnType<typeof parseArgs>) {
 
   // 2. Launch packaged cloudspire.exe and test sharp, rg.exe, Mermaid, KaTeX, CodeViewer, and lazy locale switch
   const app = await launchPackagedApp({ appExe: opts.appExe, sandbox })
-  let samplerStats: { samples: unknown[]; issues: string[] } = { samples: [], issues: [] }
+  let samplerStats: { samples: unknown[]; issues: string[]; exitInfo?: TerminateTreeResult } = { samples: [], issues: [] }
   try {
     // 2a. sharp thumbnail processing via /api/sessions/:id/tool-images/...?variant=thumb
     const thumbRes = await fetch(`${app.base}/api/sessions/${sessionId}/tool-images/w1-img-tool/0?variant=thumb`)
@@ -443,6 +448,11 @@ async function runW1Offline(opts: ReturnType<typeof parseArgs>) {
     samplerStats = await app.cleanup()
   }
 
+  assertions.push({
+    name: 'zero-orphan-processes-after-exit',
+    ok: !samplerStats.exitInfo || samplerStats.exitInfo.leftoverPids.length === 0,
+    detail: samplerStats.exitInfo ?? null,
+  })
   const mutations = sandbox.detectUserStateMutations()
   assertions.push({ name: 'zero-user-state-mutations', ok: mutations.length === 0, detail: mutations })
   sandbox.cleanup()
@@ -565,19 +575,25 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
         })()`)
         await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${marker}`)})`, 60_000)
       }
-      // Return to tab 1 (index 0) as the active tab
+      // Return to tab 1 (index 0) as the active tab and collect a 15s steady window
       await app.cdp.evaluate(`(() => {
         const tabs = [...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')];
         if (tabs[0]) tabs[0].click();
       })()`)
-      await Bun.sleep(3000)
-      const recent = app.sampler.current().slice(-3)
-      const latest = recent.at(-1)
+      const scaleStartIdx = app.sampler.current().length
+      await Bun.sleep(15_000)
+      const scaleSamples = app.sampler.current().slice(scaleStartIdx)
+      const scaleSummary = scaleSamples.length
+        ? summarizeTreeSamples(scaleSamples, { steadyWindowSeconds: 10, cpuSteadyWindowOnly: true, cores: cpus().length })
+        : undefined
+      const latest = scaleSamples.at(-1) ?? app.sampler.current().at(-1)
       return {
+        steadyPrivateBytesMedian: scaleSummary?.steadyPrivateBytesMedian ?? latest?.privateBytes ?? 0,
         privateBytes: latest?.privateBytes ?? 0,
         workingSetBytes: latest?.workingSetBytes ?? 0,
         processCount: latest?.processCount ?? 0,
         cliCount: latest?.byClass.cli.count ?? 0,
+        cpuPercent: scaleSummary?.cpuPercent ?? 0,
         byClass: latest?.byClass ?? {},
       }
     }
@@ -591,12 +607,21 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
     const idleStartIdx = app.sampler.current().length
     await Bun.sleep(opts.idleSeconds * 1000)
     const idleSamples = app.sampler.current().slice(idleStartIdx)
+    const idleSteadySec = Math.min(180, opts.idleSeconds)
     const idleSummary = idleSamples.length
-      ? summarizeTreeSamples(idleSamples, { steadyWindowSeconds: Math.min(60, opts.idleSeconds), cores: cpus().length })
+      ? summarizeTreeSamples(idleSamples, {
+          steadyWindowSeconds: idleSteadySec,
+          steadySkipInitialSeconds: Math.max(0, opts.idleSeconds - idleSteadySec),
+          cpuSteadyWindowOnly: true,
+          cores: cpus().length,
+        })
       : undefined
     const postIdleLatest = idleSamples.at(-1)
     scaleMetrics['tabs_10_after_idle'] = {
       steadyPrivateBytesMedian: idleSummary?.steadyPrivateBytesMedian ?? 0,
+      steadyWorkingSetBytesMedian: idleSummary?.steadyWorkingSetBytesMedian ?? 0,
+      steadyCpuPercent: idleSummary?.cpuPercent ?? 0,
+      steadyWindowSeconds: idleSteadySec,
       endPrivateBytes: postIdleLatest?.privateBytes ?? 0,
       endProcessCount: postIdleLatest?.processCount ?? 0,
       endCliCount: postIdleLatest?.byClass.cli.count ?? 0,
@@ -604,16 +629,52 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
       idleSeconds: opts.idleSeconds,
     }
 
-    // Switch back to Tab 10 (index 9) after idle and verify transcript & Q&A reply are preserved
-    const switchStarted = performance.now()
+    // Switch back to Tab 10 (index 9) after idle with high-precision (10ms) timing
+    // and verify transcript + follow-up Q&A work after background release.
+    const measureTabSwitch = async (tabIndex: number, expectedText: string) => {
+      const started = performance.now()
+      await app.cdp.evaluate(`(() => {
+        const tabs = [...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')];
+        if (tabs[${tabIndex}]) tabs[${tabIndex}].click();
+      })()`)
+      await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(expectedText)})`, 30_000, 10)
+      return performance.now() - started
+    }
+
+    const switchBackMs = await measureTabSwitch(9, 'Echo: S2_QA_S10_T10')
+    // Run 3 warm round-trip switches to separate first-paint variance from steady latency
+    const warmSwitchSamples: number[] = []
+    for (let r = 0; r < 3; r++) {
+      await measureTabSwitch(0, 'Echo: S2_QA_S10_T1')
+      warmSwitchSamples.push(await measureTabSwitch(9, 'Echo: S2_QA_S10_T10'))
+    }
+    scaleMetrics['switch_back_tab10_ms'] = {
+      value: switchBackMs,
+      warmMedianMs: median(warmSwitchSamples),
+      warmSamplesMs: warmSwitchSamples,
+    }
+    assertions.push({ name: 'background-tab-restores-after-idle', ok: true, detail: scaleMetrics['switch_back_tab10_ms'] })
+
+    // Send a follow-up prompt on Tab 10 after idle release to verify transparent reconnect
+    const followUpMarker = 'S2_QA_AFTER_IDLE_RECONNECT_T10'
     await app.cdp.evaluate(`(() => {
-      const tabs = [...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')];
-      if (tabs[9]) tabs[9].click();
+      const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
+      if (!el) return false;
+      el.focus();
+      document.execCommand('selectAll', false);
+      document.execCommand('insertText', false, ${JSON.stringify(followUpMarker)});
+      return true;
     })()`)
-    await waitForFn(app.cdp, `document.body.innerText.includes('Echo: S2_QA_S10_T10')`, 30_000)
-    const switchBackMs = performance.now() - switchStarted
-    scaleMetrics['switch_back_tab10_ms'] = { value: switchBackMs }
-    assertions.push({ name: 'background-tab-restores-after-idle', ok: true, detail: { switchBackMs } })
+    await Bun.sleep(150)
+    await app.cdp.evaluate(`(() => {
+      const btn = document.querySelector('button[aria-label="Run"], button[aria-label="运行"], button[aria-label="Send"], button[title*="Send"], [data-testid="send-button"]');
+      if (btn && !btn.disabled) { btn.click(); return true; }
+      const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
+      if (el) { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; }
+      return false;
+    })()`)
+    await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${followUpMarker}`)})`, 60_000)
+    assertions.push({ name: 'background-tab-followup-qa-after-idle', ok: true })
 
     // Close Tab 10 (index 9)
     await app.cdp.evaluate(`(() => {
@@ -627,6 +688,9 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
   } finally {
     const cleaned = await app.cleanup()
     issues = cleaned.issues
+    mkdirSync(opts.out, { recursive: true })
+    writeFileSync(join(opts.out, 'S2-raw-samples.jsonl'), cleaned.samples.map(s => JSON.stringify(s)).join('\n') + '\n')
+    assertions.push({ name: 'zero-orphan-processes-after-exit', ok: cleaned.exitInfo.leftoverPids.length === 0, detail: cleaned.exitInfo })
     if (cleaned.samples.length) finalSummary = summarizeTreeSamples(cleaned.samples, { cores: cpus().length })
   }
 
@@ -856,17 +920,21 @@ async function runS3HistoryUi(opts: ReturnType<typeof parseArgs>) {
     const startText = await searchStart.text()
     const end10kText = await searchEnd10k.text()
     const end100kText = await searchEnd100k.text()
-    const startOk = searchStart.status === 200 && startText.includes(sid10k)
+    const start10kOk = searchStart.status === 200 && startText.includes(sid10k)
+    const start100kOk = searchStart.status === 200 && startText.includes(sid100k)
     const end10kOk = searchEnd10k.status === 200 && end10kText.includes(sid10k)
     const end100kOk = searchEnd100k.status === 200 && end100kText.includes(sid100k)
     assertions.push({
       name: 'history-search-start-and-end',
-      ok: startOk && end10kOk && end100kOk,
-      detail: { startOk, end10kOk, end100kOk, meta10k, meta100k },
+      ok: start10kOk && start100kOk && end10kOk && end100kOk,
+      detail: { start10kOk, start100kOk, end10kOk, end100kOk, meta10k, meta100k },
     })
   } finally {
     const cleaned = await app.cleanup()
     issues = cleaned.issues
+    mkdirSync(opts.out, { recursive: true })
+    writeFileSync(join(opts.out, 'S3-raw-samples.jsonl'), cleaned.samples.map(s => JSON.stringify(s)).join('\n') + '\n')
+    assertions.push({ name: 'zero-orphan-processes-after-exit', ok: cleaned.exitInfo.leftoverPids.length === 0, detail: cleaned.exitInfo })
     if (cleaned.samples.length) summary = summarizeTreeSamples(cleaned.samples, { cores: cpus().length })
   }
 

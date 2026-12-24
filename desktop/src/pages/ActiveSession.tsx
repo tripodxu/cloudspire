@@ -528,11 +528,11 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   )
 
   useEffect(() => {
-    if (activeTabId) {
+    if (activeTabId && active) {
       connectToSession(activeTabId)
       void fetchTeamForSession(activeTabId)
     }
-  }, [activeTabId, connectToSession, fetchTeamForSession])
+  }, [active, activeTabId, connectToSession, fetchTeamForSession])
 
   useEffect(() => {
     if (!activeTabId || !isSessionTabState(activeTabId, activeTabType)) return

@@ -25,9 +25,13 @@ const electronHost = createElectronHost({
 contextBridge.exposeInMainWorld('desktopHost', electronHost)
 
 // Release decoded Blink caches (fonts/images/stylesheets/scripts) once startup
-// settles and whenever the window is minimized/hidden, keeping idle RAM low
-// without disturbing live React state.
-function trimRendererMemoryCache() {
+// settles, whenever the window is minimized/hidden, and (throttled) after
+// closing sessions so long multi-session runs do not retain dead native buffers.
+let lastRendererTrimAt = 0
+function trimRendererMemoryCache(force = false) {
+  const now = Date.now()
+  if (!force && now - lastRendererTrimAt < 10_000) return
+  lastRendererTrimAt = now
   try {
     webFrame.clearCache()
   } catch {
@@ -35,14 +39,23 @@ function trimRendererMemoryCache() {
   }
 }
 
-const startupTrimTimer = setTimeout(trimRendererMemoryCache, 25_000)
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      trimRendererMemoryCache()
-    }
-  })
+const startupTrimTimer = setTimeout(() => trimRendererMemoryCache(true), 25_000)
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    trimRendererMemoryCache(true)
+  }
 }
+const onTrimMemoryCache = () => {
+  trimRendererMemoryCache(false)
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+window.addEventListener('cloudspire:trim-memory-cache', onTrimMemoryCache)
 window.addEventListener('unload', () => {
   clearTimeout(startupTrimTimer)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+  window.removeEventListener('cloudspire:trim-memory-cache', onTrimMemoryCache)
 })

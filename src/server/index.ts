@@ -98,6 +98,7 @@ type LazySessionRuntime = {
   revokeSessionAdmissionsForMigration: () => void
   drainSessionWritesForMigration: () => Promise<void>
   conversationService: typeof import('./services/conversationService.js').conversationService
+  sessionService: typeof import('./services/sessionService.js').sessionService
   getBrowserUseService: typeof import('./services/browserUseService.js').getBrowserUseService
   configureSessionCollaborationHost: typeof import('./services/sessionCollaborationHost.js').configureSessionCollaborationHost
   configureScheduledTaskHost: typeof import('./services/scheduledTaskHost.js').configureScheduledTaskHost
@@ -114,6 +115,7 @@ const activeHostBindings = new Set<{
   host: string
   port: number
   configured: boolean
+  scheduledTaskConfigured: boolean
   disposers: Array<() => void>
 }>()
 
@@ -123,10 +125,26 @@ function configureLoadedHosts(runtime: LazySessionRuntime): void {
     binding.configured = true
     binding.disposers.push(
       runtime.configureSessionCollaborationHost(binding.host, binding.port),
-      runtime.configureScheduledTaskHost(binding.host, binding.port),
       runtime.configureBrowserUseHost(binding.host, binding.port),
     )
+    if (!binding.scheduledTaskConfigured) {
+      binding.scheduledTaskConfigured = true
+      binding.disposers.push(runtime.configureScheduledTaskHost(binding.host, binding.port))
+    }
     runtime.initComputerUsePreviewService()
+  }
+}
+
+export async function ensureScheduledTaskHostConfigured(): Promise<void> {
+  const needsConfig = [...activeHostBindings].filter(
+    (binding) => !binding.scheduledTaskConfigured && binding.port > 0,
+  )
+  if (needsConfig.length === 0) return
+  const { configureScheduledTaskHost } = await import('./services/scheduledTaskHost.js')
+  for (const binding of needsConfig) {
+    if (binding.scheduledTaskConfigured || binding.port <= 0) continue
+    binding.scheduledTaskConfigured = true
+    binding.disposers.push(configureScheduledTaskHost(binding.host, binding.port))
   }
 }
 
@@ -139,6 +157,7 @@ async function ensureSessionRuntimeLoaded(): Promise<LazySessionRuntime> {
     const [
       wsMod,
       convMod,
+      sessionMod,
       browserMod,
       collabHostMod,
       schedHostMod,
@@ -146,6 +165,7 @@ async function ensureSessionRuntimeLoaded(): Promise<LazySessionRuntime> {
     ] = await Promise.all([
       import('./ws/handler.js'),
       import('./services/conversationService.js'),
+      import('./services/sessionService.js'),
       import('./services/browserUseService.js'),
       import('./services/sessionCollaborationHost.js'),
       import('./services/scheduledTaskHost.js'),
@@ -156,6 +176,7 @@ async function ensureSessionRuntimeLoaded(): Promise<LazySessionRuntime> {
       revokeSessionAdmissionsForMigration: wsMod.revokeSessionAdmissionsForMigration,
       drainSessionWritesForMigration: wsMod.drainSessionWritesForMigration,
       conversationService: convMod.conversationService,
+      sessionService: sessionMod.sessionService,
       getBrowserUseService: browserMod.getBrowserUseService,
       configureSessionCollaborationHost: collabHostMod.configureSessionCollaborationHost,
       configureScheduledTaskHost: schedHostMod.configureScheduledTaskHost,
@@ -203,13 +224,16 @@ function startTeamWatcherIfNeeded(): void {
 
 function startCronSchedulerIfNeeded(): void {
   const configDir = getServerConfigDir()
-  const hasTasksFile = existsSync(path.join(configDir, 'scheduled-tasks.json'))
-  const hasRunsDir = existsSync(path.join(configDir, 'scheduled-task-runs'))
-  const hasReceiptsDir = existsSync(path.join(configDir, 'scheduled-task-receipts'))
-  if (!hasTasksFile && !hasRunsDir && !hasReceiptsDir) return
+  const hasTasksFile = existsSync(path.join(configDir, 'scheduled_tasks.json'))
+  const hasRunsLog = existsSync(path.join(configDir, 'scheduled_tasks_log.json'))
+  const hasReceiptsDir = existsSync(path.join(configDir, 'scheduled_task_receipts'))
+  if (!hasTasksFile && !hasRunsLog && !hasReceiptsDir) return
   cronSchedulerLoaded = true
-  void import('./services/cronScheduler.js')
-    .then(({ cronScheduler }) => {
+  void Promise.all([
+    ensureScheduledTaskHostConfigured(),
+    import('./services/cronScheduler.js'),
+  ])
+    .then(([, { cronScheduler }]) => {
       if (!migrationMaintenance.isActive) cronScheduler.start()
     })
     .catch(() => {})
@@ -458,6 +482,7 @@ export function startServer(port = PORT, host = HOST) {
     },
     close(ws, code, reason) {
       cachedSessionRuntime?.handleWebSocket.close?.(ws, code, reason)
+      schedulePostDisconnectIdleMemoryTrim()
     },
     drain(ws) {
       cachedSessionRuntime?.handleWebSocket.drain?.(ws)
@@ -1339,6 +1364,7 @@ export function startServer(port = PORT, host = HOST) {
       host: localConnectHost,
       port: server.port,
       configured: false,
+      scheduledTaskConfigured: false,
       disposers: [] as Array<() => void>,
     }
     activeHostBindings.add(hostBinding)
@@ -1400,9 +1426,12 @@ export function startServer(port = PORT, host = HOST) {
 }
 
 const IDLE_MEMORY_TRIM_DELAYS_MS = [12_000, 45_000] as const
+const POST_DISCONNECT_TRIM_DELAY_MS = 4_000
 const idleMemoryTrimTimers = new Set<ReturnType<typeof setTimeout>>()
+let postDisconnectTrimTimer: ReturnType<typeof setTimeout> | null = null
 
 export function trimIdleServerMemory(): void {
+  cachedSessionRuntime?.sessionService.trimIdleCaches()
   localIndexCoordinator.shrinkMemory?.()
   searchContentCoordinator.shrinkMemory?.()
   if (typeof Bun !== 'undefined' && typeof Bun.gc === 'function') {
@@ -1413,6 +1442,21 @@ export function trimIdleServerMemory(): void {
 function clearIdleMemoryTrimTimers(): void {
   for (const timer of idleMemoryTrimTimers) clearTimeout(timer)
   idleMemoryTrimTimers.clear()
+  if (postDisconnectTrimTimer) {
+    clearTimeout(postDisconnectTrimTimer)
+    postDisconnectTrimTimer = null
+  }
+}
+
+function schedulePostDisconnectIdleMemoryTrim(): void {
+  if (postDisconnectTrimTimer) clearTimeout(postDisconnectTrimTimer)
+  postDisconnectTrimTimer = setTimeout(() => {
+    postDisconnectTrimTimer = null
+    if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
+      trimIdleServerMemory()
+    }
+  }, POST_DISCONNECT_TRIM_DELAY_MS)
+  postDisconnectTrimTimer.unref?.()
 }
 
 function scheduleIdleMemoryTrim(): void {

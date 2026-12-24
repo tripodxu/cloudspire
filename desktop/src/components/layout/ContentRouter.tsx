@@ -8,9 +8,13 @@ import {
   useWorkspaceBrowserEventBridge,
 } from '../workbench/WorkspaceSurface'
 
-const ActiveSession = lazy(() =>
-  import('../../pages/ActiveSession').then((mod) => ({ default: mod.ActiveSession })),
-)
+const loadActiveSessionModule = () =>
+  import('../../pages/ActiveSession').then((mod) => ({ default: mod.ActiveSession }))
+const ActiveSession = lazy(loadActiveSessionModule)
+
+export function preloadActiveSession(): Promise<unknown> {
+  return loadActiveSessionModule().catch(() => undefined)
+}
 const ScheduledTasks = lazy(() =>
   import('../../pages/ScheduledTasks').then((mod) => ({ default: mod.ScheduledTasks })),
 )

@@ -259,7 +259,12 @@ export function median(values: number[]): number {
  */
 export function summarizeTreeSamples(
   samples: TreeSample[],
-  options: { steadyWindowSeconds?: number; cores?: number; steadySkipInitialSeconds?: number } = {},
+  options: {
+    steadyWindowSeconds?: number
+    cores?: number
+    steadySkipInitialSeconds?: number
+    cpuSteadyWindowOnly?: boolean
+  } = {},
 ): TreeSummary {
   if (samples.length === 0) throw new Error('cannot summarize an empty sample set')
   const cores = options.cores ?? cpus().length
@@ -297,11 +302,13 @@ export function summarizeTreeSamples(
       byClassPeak[cls] = entry
     }
   }
-  const cpuStart = samples[0]!.cpuSeconds
-  const cpuEnd = samples[samples.length - 1]!.cpuSeconds
+  const cpuSource = options.cpuSteadyWindowOnly && steady.length >= 2 ? steady : samples
+  const cpuWallSeconds = Math.max(0, (cpuSource[cpuSource.length - 1]!.wall - cpuSource[0]!.wall) / 1000)
+  const cpuStart = cpuSource[0]!.cpuSeconds
+  const cpuEnd = cpuSource[cpuSource.length - 1]!.cpuSeconds
   const cpuSecondsDelta = Math.max(0, cpuEnd - cpuStart)
-  const readBytes = Math.max(0, samples[samples.length - 1]!.readBytes - samples[0]!.readBytes)
-  const writeBytes = Math.max(0, samples[samples.length - 1]!.writeBytes - samples[0]!.writeBytes)
+  const readBytes = Math.max(0, cpuSource[cpuSource.length - 1]!.readBytes - cpuSource[0]!.readBytes)
+  const writeBytes = Math.max(0, cpuSource[cpuSource.length - 1]!.writeBytes - cpuSource[0]!.writeBytes)
   return {
     samples: samples.length,
     windowSeconds,
@@ -310,7 +317,7 @@ export function summarizeTreeSamples(
     peakWorkingSetBytes,
     steadyPrivateBytesMedian: Math.round(median(steady.map(sample => sample.privateBytes))),
     steadyWorkingSetBytesMedian: Math.round(median(steady.map(sample => sample.workingSetBytes))),
-    cpuPercent: windowSeconds > 0 ? (cpuSecondsDelta / windowSeconds / cores) * 100 : 0,
+    cpuPercent: cpuWallSeconds > 0 ? (cpuSecondsDelta / cpuWallSeconds / cores) * 100 : 0,
     cpuSecondsDelta,
     readBytes,
     writeBytes,

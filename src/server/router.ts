@@ -210,11 +210,22 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
         }
       }
       if (req.method === 'GET' && segments[2] === 'commands') {
-        const [{ tryFastBundledSlashCommands }, { getCwd }] = await Promise.all([
+        const [{ tryFastBundledSlashCommands }, { getCwd }, { ApiError, errorResponse }, fsPromises, nodePath] = await Promise.all([
           import('./services/capabilityMentionService.js'),
           import('../utils/cwd.js'),
+          import('./middleware/errorHandler.js'),
+          import('node:fs/promises'),
+          import('node:path'),
         ])
-        const fastCommands = tryFastBundledSlashCommands(url.searchParams.get('cwd') || getCwd(), {
+        const cwd = url.searchParams.get('cwd') || getCwd()
+        if (!nodePath.isAbsolute(cwd) || cwd.includes('\0')) {
+          return errorResponse(ApiError.badRequest('cwd must be an absolute directory path'))
+        }
+        const directory = await fsPromises.stat(cwd).catch(() => null)
+        if (!directory?.isDirectory()) {
+          return errorResponse(ApiError.badRequest('cwd must be an existing directory'))
+        }
+        const fastCommands = tryFastBundledSlashCommands(cwd, {
           providerId: url.searchParams.get('providerId') || undefined,
           agentProfile: url.searchParams.get('agentProfile') || undefined,
         })

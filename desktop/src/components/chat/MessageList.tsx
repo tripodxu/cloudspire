@@ -43,6 +43,7 @@ import {
   type ResolveAgentActivityTarget,
 } from './ToolCallGroup'
 import { SessionBrowserTakeoverBanner } from './BrowserActivityCard'
+import { OversizedHistoryRecordsCard } from './OversizedHistoryRecordsCard'
 import {
   classifyTurnToolErrors,
   type ActivityStep,
@@ -4056,7 +4057,11 @@ export function MessageList({
         return false
       })
     }
-    if (matchedIndex < 0 && pendingMessageJump.query) {
+    const hasMorePages = Boolean(sessionState?.historyPage?.hasMore && sessionState.historyPage.nextCursor)
+    // When an exact messageId was requested and older pages remain unloaded,
+    // keep paging before falling back to a keyword match so an earlier duplicate
+    // keyword in a newer page never hijacks the jump.
+    if (matchedIndex < 0 && pendingMessageJump.query && (!pendingMessageJump.messageId || !hasMorePages)) {
       const found = findConversationMatches(items, conversationFindStreamingTextRef.current, pendingMessageJump.query)
       if (found.length > 0) matchedIndex = found[0]!.renderIndex
     }
@@ -4081,11 +4086,11 @@ export function MessageList({
       return
     }
 
-    if (sessionState?.historyPage?.hasMore && sessionState.historyPage.nextCursor) {
+    if (hasMorePages) {
       if (searchJumpPagingRef.current.nonce !== pendingMessageJump.nonce) {
         searchJumpPagingRef.current = { nonce: pendingMessageJump.nonce, pagesLoaded: 0 }
       }
-      if (searchJumpPagingRef.current.pagesLoaded < 25) {
+      if (searchJumpPagingRef.current.pagesLoaded < 600) {
         searchJumpPagingRef.current.pagesLoaded += 1
         void loadOlderHistory(resolvedSessionId)
         return
@@ -4478,6 +4483,13 @@ export function MessageList({
                 <Button variant="ghost" size="xs" onClick={loadEarlierMessages}>{t('chat.history.loadMore')}</Button>
               )}
             </div>
+          ) : null}
+          {sessionState?.historyPage?.oversizedRecords?.length && resolvedSessionId ? (
+            <OversizedHistoryRecordsCard
+              sessionId={resolvedSessionId}
+              records={sessionState.historyPage.oversizedRecords}
+              sourceVersion={sessionState.historyPage.sourceVersion}
+            />
           ) : null}
           {virtualTranscriptWindow.enabled ? (
             <VirtualSpacer height={virtualTranscriptWindow.beforeHeight} position="top" />

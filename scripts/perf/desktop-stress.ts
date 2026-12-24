@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
@@ -6,6 +6,7 @@ import { createServer as createTcpServer, connect as connectTcp, type Server as 
 import { once } from 'node:events'
 import { tmpdir, cpus } from 'node:os'
 import { join, resolve } from 'node:path'
+import { WebSocket as WsClient } from 'ws'
 import { createQualityGateSandbox, applyUserStateGuard } from '../quality-gate/sandbox'
 import {
   agentBrowserCommand,
@@ -26,6 +27,7 @@ import {
 } from '../quality-gate/desktop-smoke/execute'
 import { buildDesktopUiSmokePrompt, DESKTOP_UI_SMOKE_ALLOW_SELECTOR, seedDesktopUiSmokeProvider } from '../quality-gate/desktop-smoke/deterministic'
 import { median, ProcessTreeTracker, startProcessTreeSampler, summarizeTreeSamples, type ProcessSnapshot, type TreeSample, type TreeSummary } from './process-tree-sampler'
+import { terminateAppProcessTree } from './windows-process-control'
 
 type Scenario = 'S5' | 'S6'
 type Options = {
@@ -37,6 +39,9 @@ type Options = {
   cycleSeconds: number
   idleMinutes: number
   smoke: boolean
+  appExe?: string
+  commit?: string
+  packageSha256?: string
 }
 type BrowserResult = { stdout: string; stderr: string; exitCode: number }
 type Assertion = { name: string; ok: boolean; detail?: unknown }
@@ -68,6 +73,7 @@ export function parseStressArgs(argv: string[]): Options {
     return value
   }
   const smoke = map.get('--smoke') === 'true'
+  const appExeRaw = map.get('--app-exe')
   const options: Options = {
     scenario,
     label,
@@ -77,6 +83,12 @@ export function parseStressArgs(argv: string[]): Options {
     cycleSeconds: positive('--cycle-seconds', smoke ? 1 : 60),
     idleMinutes: positive('--idle-minutes', smoke ? 1 : 10),
     smoke,
+    ...(appExeRaw ? { appExe: resolve(appExeRaw) } : {}),
+    ...(map.get('--commit') ? { commit: map.get('--commit') } : {}),
+    ...(map.get('--package-sha256') ? { packageSha256: map.get('--package-sha256') } : {}),
+  }
+  if (options.appExe && !existsSync(options.appExe)) {
+    throw new Error(`--app-exe not found: ${options.appExe}`)
   }
   if (!smoke && (options.streamSeconds !== 60 || options.soakCycles !== 120 || options.cycleSeconds !== 60 || options.idleMinutes !== 10)) {
     throw new Error('Formal runs require S5=60 seconds and S6=120 one-minute cycles plus 10 idle minutes; use --smoke only for preflight')
@@ -290,7 +302,357 @@ export function evaluateSoak(rounds: Array<{ cycle: number; privateBytes: number
   }
 }
 
+async function runPackagedElectronS6(options: Options) {
+  const rootDir = process.cwd()
+  const appExe = options.appExe!
+  const telemetryPath = join(rootDir, 'scripts', 'perf', 'browser-telemetry.js')
+  if (!existsSync(telemetryPath)) throw new Error('browser telemetry script is required')
+  const telemetrySource = readFileSync(telemetryPath, 'utf8')
+  const artifactDir = options.out
+  mkdirSync(artifactDir, { recursive: true })
+  const workRoot = mkdtempSync(join(tmpdir(), 'cloudspire-perf-s6-electron-'))
+  const userDataDir = join(workRoot, 'userData')
+  mkdirSync(userDataDir, { recursive: true })
+
+  const sandbox = createQualityGateSandbox({
+    label: 'perf-s6-electron',
+    seedProviders: false,
+    envOverrides: {
+      CLAUDE_CLI_PATH: resolve(rootDir, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      MOCK_SDK_PERSIST_TRANSCRIPT: '1',
+      CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
+      CLOUDSPIRE_DISABLE_UPDATE_CHECK: '1',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      DISABLE_AUTOUPDATER: '1',
+    },
+  })
+  seedDesktopUiSmokeProvider(sandbox.configDir)
+
+  const debugPort = await getPort()
+  const child = spawn(
+    appExe,
+    [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${userDataDir}`, '--no-sandbox'],
+    {
+      cwd: workRoot,
+      env: { ...sandbox.env, ELECTRON_ENABLE_LOGGING: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  )
+  const appLog = join(artifactDir, 'electron.log')
+  child.stdout?.on('data', chunk => appendFileSync(appLog, String(chunk)))
+  child.stderr?.on('data', chunk => appendFileSync(appLog, String(chunk)))
+
+  type CdpConn = {
+    send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>
+    evaluate: <T = unknown>(expression: string) => Promise<T>
+    close: () => void
+  }
+  const connectCdp = async (): Promise<CdpConn> => {
+    const deadline = Date.now() + 90_000
+    let wsUrl = ''
+    while (Date.now() < deadline) {
+      try {
+        const targets = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1500) })).json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>
+        const page = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl)
+        if (page?.webSocketDebuggerUrl) { wsUrl = page.webSocketDebuggerUrl; break }
+      } catch { /* booting */ }
+      await Bun.sleep(150)
+    }
+    if (!wsUrl) throw new Error('Packaged Electron CDP target did not appear')
+    const ws = new WsClient(wsUrl)
+    await new Promise<void>((res, rej) => { ws.once('open', () => res()); ws.once('error', rej) })
+    let nextId = 1
+    const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>()
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw)) as { id?: number; result?: Record<string, unknown>; error?: { message?: string } }
+      if (msg.id === undefined) return
+      const w = pending.get(msg.id)
+      if (!w) return
+      pending.delete(msg.id)
+      if (msg.error) w.reject(new Error(msg.error.message ?? 'CDP error'))
+      else w.resolve(msg.result ?? {})
+    })
+    const send = (method: string, params: Record<string, unknown> = {}) =>
+      new Promise<Record<string, unknown>>((resolveSend, rejectSend) => {
+        const id = nextId++
+        pending.set(id, { resolve: resolveSend, reject: rejectSend })
+        ws.send(JSON.stringify({ id, method, params }))
+      })
+    await send('Runtime.enable')
+    await send('Page.enable')
+    await send('Performance.enable')
+    const evaluate = async <T = unknown>(expression: string): Promise<T> => {
+      const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      if (res.exceptionDetails) throw new Error(`CDP evaluate failed: ${JSON.stringify(res.exceptionDetails)}`)
+      return (res.result as { value?: T } | undefined)?.value as T
+    }
+    return { send, evaluate, close: () => { try { ws.close() } catch { /* ignore */ } } }
+  }
+
+  const waitForFn = async (cdp: CdpConn, expr: string, timeoutMs = 60_000, pollMs = 100) => {
+    const deadline = Date.now() + timeoutMs
+    let last: unknown
+    while (Date.now() < deadline) {
+      try {
+        const val = await cdp.evaluate(expr)
+        if (val) return val
+        last = val
+      } catch (err) {
+        last = String(err)
+      }
+      await Bun.sleep(pollMs)
+    }
+    throw new Error(`waitForFn timed out (${timeoutMs}ms): ${expr.slice(0, 120)}; last=${JSON.stringify(last)}`)
+  }
+
+  const result: Record<string, unknown> = {
+    schemaVersion: 1,
+    scenario: 'S6',
+    runtime: 'packaged-electron',
+    appExe,
+    ...(options.commit ? { commit: options.commit } : {}),
+    ...(options.packageSha256 ? { packageSha256: options.packageSha256 } : {}),
+    label: options.label,
+    mode: options.smoke ? 'smoke-not-acceptance' : 'formal',
+    startedAt: new Date().toISOString(),
+    options,
+    assertions: [] as Assertion[],
+  }
+  const assertions = result.assertions as Assertion[]
+  let cdp: CdpConn | undefined
+
+  try {
+    cdp = await connectCdp()
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: telemetrySource })
+
+    // Discover compiled sidecar server port from live process tree
+    let serverPort = 0
+    const portDeadline = Date.now() + 60_000
+    while (!serverPort && Date.now() < portDeadline) {
+      const snap = sampleWindowsOnce(rootDir)
+      for (const proc of snap.processes) {
+        if (proc.cmd && /claude-sidecar/i.test(proc.cmd) && /\bserver\b/i.test(proc.cmd)) {
+          const m = proc.cmd.match(/--port\s+(\d+)/)
+          if (m) serverPort = Number(m[1])
+        }
+      }
+      if (!serverPort) await Bun.sleep(200)
+    }
+    if (!serverPort) throw new Error('Packaged sidecar server port not detected')
+    const base = `http://127.0.0.1:${serverPort}`
+    await waitForHttp(`${base}/health`, 60_000)
+
+    await cdp.evaluate(`localStorage.setItem('cloudspire-locale', 'en'); location.reload();`)
+    await waitForFn(cdp, `Boolean(document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}'))`, 60_000)
+    await cdp.evaluate(telemetrySource)
+    await waitForFn(cdp, `Boolean(window.__cloudspirePerfTelemetry)`, 15_000)
+
+    const tracker = new ProcessTreeTracker(child.pid!)
+    result.processRoots = { electron: child.pid }
+
+    const project = join(workRoot, 'project-soak')
+    cpSync(join(rootDir, 'scripts/quality-gate/agent-flow/fixtures/workspace'), project, { recursive: true })
+    const session = await createSession(base, project, `PERF S6 ${process.pid}`)
+    const title = session.title
+    const cyclesPath = join(options.out, 'cycles.jsonl')
+    const rounds: Array<Record<string, unknown> & { cycle: number; privateBytes: number; processCount: number; handles: number; listeners: number }> = []
+    const garbageCollections: boolean[] = []
+    let previousMutations = (await cdp.evaluate<{ mutations?: number }>(`window.__cloudspirePerfTelemetry.snapshot()`)).mutations ?? 0
+
+    const runCdpGc = async () => {
+      try {
+        await cdp!.send('HeapProfiler.collectGarbage')
+        await cdp!.send('Memory.simulatePressureNotification', { level: 'critical' })
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const collectPerfMetrics = async () => {
+      try {
+        const res = await cdp!.send('Performance.getMetrics')
+        const list = (res.metrics as Array<{ name: string; value: number }> | undefined) ?? []
+        const picked: Record<string, number> = {}
+        for (const m of list) {
+          if (['Documents', 'Frames', 'JSEventListeners', 'Nodes', 'LayoutCount', 'RecalcStyleCount', 'JSHeapUsedSize', 'JSHeapTotalSize'].includes(m.name)) {
+            picked[m.name] = m.value
+          }
+        }
+        return picked
+      } catch {
+        return {}
+      }
+    }
+
+    for (let cycle = 1; cycle <= options.soakCycles; cycle++) {
+      const cycleStarted = Date.now()
+      const refreshed = await cdp.evaluate<string>(`(() => { const button = [...document.querySelectorAll('button[aria-label]')].find(node => node.getAttribute('aria-label') === 'Refresh sessions'); if (!button) return 'missing'; button.click(); return 'clicked' })()`)
+      if (refreshed !== 'clicked') throw new Error('Sidebar refresh button not found')
+      await waitForFn(cdp, `Boolean(document.querySelector('[data-sidebar-session-id="${session.sessionId}"] button'))`, 30_000)
+      await cdp.evaluate(`document.querySelector('[data-sidebar-session-id="${session.sessionId}"] button').click()`)
+      await waitForFn(cdp, `[...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')].some(node => node.textContent.includes(${JSON.stringify(title)})) && Boolean(document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}'))`, 30_000)
+
+      const prompt = `SOAK_CYCLE_${cycle}_PRESERVE_UTF8_中文_🙂`
+      await cdp.evaluate(`(() => {
+        const el = document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}');
+        if (!el) return false;
+        el.focus();
+        document.execCommand('selectAll', false);
+        document.execCommand('insertText', false, ${JSON.stringify(prompt)});
+        window.__cloudspirePerfTelemetry.countSubmission();
+        return true;
+      })()`)
+      await Bun.sleep(100)
+      await cdp.evaluate(`(() => {
+        const btn = document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
+        if (btn && !btn.disabled) { btn.click(); return true; }
+        return false;
+      })()`)
+      await waitForFn(cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${prompt}`)})`, 60_000)
+
+      const history = await readFullHistory(base, session.sessionId)
+      const output = assistantText(history).find(text => text.includes(prompt))
+      if (output !== `Echo: ${prompt}`) throw new Error(`cycle ${cycle} response mismatch`)
+
+      await cdp.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid="tab-bar"] .tab-strip-item button[aria-label^="Close "]');
+        if (btn) btn.click();
+      })()`)
+      await waitForFn(cdp, `![...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')].some(node => node.textContent.includes(${JSON.stringify(title)}))`, 30_000)
+      await Bun.sleep(200)
+
+      const gcOk = await runCdpGc()
+      garbageCollections.push(gcOk)
+      const snapshot = sampleWindowsOnce(rootDir)
+      const sample = tracker.push(snapshot)
+      const perfMetrics = await collectPerfMetrics()
+      const telemetryValue = await cdp.evaluate<{ listeners?: number; connectedListeners?: number; detachedListeners?: number; mutations?: number; timeouts?: number; intervals?: number; animationFrames?: number; domNodes?: number; heapBytes?: number | null }>(`window.__cloudspirePerfTelemetry.snapshot()`)
+      const totalMutations = telemetryValue.mutations ?? 0
+      const activeListeners = telemetryValue.connectedListeners ?? telemetryValue.listeners ?? -1
+      const round = {
+        cycle,
+        startedAt: new Date(cycleStarted).toISOString(),
+        finishedAt: new Date().toISOString(),
+        sessionId: session.sessionId,
+        historyIdsDigest: history.idsDigest,
+        responseDigest: createHash('sha256').update(output).digest('hex'),
+        privateBytes: sample.privateBytes,
+        workingSetBytes: sample.workingSetBytes,
+        handles: sample.handles,
+        threads: sample.threads,
+        processCount: sample.processCount,
+        byClass: sample.byClass,
+        processes: sample.processes,
+        listeners: telemetryValue.listeners ?? activeListeners,
+        activeListeners,
+        rawListeners: telemetryValue.listeners ?? -1,
+        detachedListeners: telemetryValue.detachedListeners ?? -1,
+        cycleMutations: Math.max(0, totalMutations - previousMutations),
+        domNodes: telemetryValue.domNodes ?? null,
+        timeouts: telemetryValue.timeouts ?? -1,
+        intervals: telemetryValue.intervals ?? -1,
+        animationFrames: telemetryValue.animationFrames ?? -1,
+        jsHeapBytes: telemetryValue.heapBytes ?? perfMetrics.JSHeapUsedSize ?? null,
+        cdpMetrics: perfMetrics,
+        telemetry: telemetryValue,
+        durationMs: Date.now() - cycleStarted,
+      }
+      previousMutations = totalMutations
+      rounds.push(round)
+      appendFileSync(cyclesPath, `${JSON.stringify(round)}\n`)
+      const waitMs = Math.max(0, cycleStarted + options.cycleSeconds * 1000 - Date.now())
+      if (waitMs) await Bun.sleep(waitMs)
+    }
+
+    assertions.push({
+      name: 's6-garbage-collection-before-sampling',
+      ok: garbageCollections.length === options.soakCycles && garbageCollections.every(Boolean),
+      detail: { cycles: garbageCollections.filter(Boolean).length, total: options.soakCycles },
+    })
+    result.cycles = rounds
+    const evaluation = options.smoke ? { skippedForSmoke: true } : evaluateSoak(rounds)
+    result.soakGate = evaluation
+    assertions.push({
+      name: 'all-cycles-complete-in-order',
+      ok: rounds.length === options.soakCycles && rounds.every((round, index) => round.cycle === index + 1 && round.listeners >= 0),
+      detail: { rounds: rounds.length },
+    })
+    if (!options.smoke) {
+      const gate = evaluation as ReturnType<typeof evaluateSoak>
+      assertions.push({ name: 'G6-memory', ok: gate.memoryWithinGate, detail: gate })
+      assertions.push({ name: 'G6-no-sustained-resource-accumulation', ok: !gate.sustainedProcessGrowth && !gate.sustainedHandleGrowth && !gate.sustainedListenerGrowth, detail: gate })
+    }
+
+    const idle: Array<Record<string, unknown>> = []
+    for (let minute = 1; minute <= options.idleMinutes; minute++) {
+      await Bun.sleep(options.smoke ? 1000 : 60_000)
+      garbageCollections.push(await runCdpGc())
+      const snapshot = sampleWindowsOnce(rootDir)
+      const sample = tracker.push(snapshot)
+      const perfMetrics = await collectPerfMetrics()
+      const telemetry = await cdp.evaluate(`window.__cloudspirePerfTelemetry.snapshot()`)
+      idle.push({
+        minute,
+        at: new Date().toISOString(),
+        privateBytes: sample.privateBytes,
+        workingSetBytes: sample.workingSetBytes,
+        handles: sample.handles,
+        threads: sample.threads,
+        processCount: sample.processCount,
+        byClass: sample.byClass,
+        processes: sample.processes,
+        cdpMetrics: perfMetrics,
+        telemetry,
+      })
+    }
+    result.idle = idle
+    result.garbageCollections = { attempted: garbageCollections.length, succeeded: garbageCollections.filter(Boolean).length }
+    const files = readdirSync(workRoot, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(workRoot.length + 1))
+    result.residualFiles = files
+    result.resourceInventory = { final: rounds.at(-1), idleFinal: idle.at(-1), residualFileCount: files.length }
+  } catch (error) {
+    assertions.push({ name: 'scenario-completed', ok: false, detail: error instanceof Error ? error.stack : String(error) })
+  } finally {
+    const exitInfo = await terminateAppProcessTree({
+      child,
+      gracefulClose: cdp
+        ? async () => {
+            try { await cdp!.send('Browser.close') } catch { /* ignore */ }
+            cdp!.close()
+          }
+        : undefined,
+      exePath: appExe,
+      userDataDir,
+    })
+    cdp?.close()
+    result.exitInfo = exitInfo
+    assertions.push({ name: 'zero-orphan-processes-after-exit', ok: exitInfo.leftoverPids.length === 0, detail: exitInfo })
+    result.status = assertions.every(assertion => assertion.ok) ? 'passed' : 'failed'
+    result.finishedAt = new Date().toISOString()
+    const guarded = applyUserStateGuard({
+      id: 'S6',
+      title: `Cloudspire S6 ${options.label} (packaged Electron)`,
+      status: result.status === 'passed' ? 'passed' as const : 'failed' as const,
+      durationMs: Date.parse(String(result.finishedAt)) - Date.parse(String(result.startedAt)),
+      artifactDir,
+      ...(result.status === 'passed' ? {} : { error: assertions.filter(assertion => !assertion.ok).map(assertion => assertion.name).join(', ') }),
+    }, sandbox, artifactDir)
+    result.userStateGuard = guarded
+    if (guarded.status === 'failed') result.status = 'failed'
+    writeFileSync(join(artifactDir, 'S6.json'), `${JSON.stringify(result, null, 2)}\n`)
+    removeDesktopSmokeTree(workRoot)
+    sandbox.cleanup()
+  }
+  if (result.status !== 'passed') throw new Error(`S6 packaged Electron failed; see ${artifactDir}`)
+}
+
 async function run(options: Options) {
+  if (options.appExe && options.scenario === 'S6') {
+    await runPackagedElectronS6(options)
+    return
+  }
   const rootDir = process.cwd()
   const telemetryPath = join(rootDir, 'scripts', 'perf', 'browser-telemetry.js')
   const agentBrowser = resolveAgentBrowserExecutable()

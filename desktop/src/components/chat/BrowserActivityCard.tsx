@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronRight,
@@ -22,7 +22,8 @@ import { Modal } from '@/components/ui/Modal'
 import { useTranslation } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { getDisclosure, setDisclosure } from '@/lib/disclosureMemory'
-import { extractToolResultImages } from '@/lib/toolResultContent'
+import { fetchServerImageBlobUrl } from '@/lib/authedImage'
+import { extractToolResultImages, toolResultImageFullUrl } from '@/lib/toolResultContent'
 import { workspaceOpen } from '@/lib/workspace/openTarget'
 import { useActivityDisplayModeStore } from '@/stores/activityDisplayModeStore'
 import { useBrowserUseStore } from '@/stores/browserUseStore'
@@ -79,7 +80,7 @@ function extractScreenshotFromResults(
     const extracted = extractToolResultImages(result.content)
     const lastImage = extracted.images.at(-1)
     if (lastImage) {
-      return `data:${lastImage.mediaType};base64,${lastImage.data}`
+      return lastImage.url ?? `data:${lastImage.mediaType};base64,${lastImage.data}`
     }
     const text = extractResultText(result.content)
     const dataUrlMatch = /data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+/.exec(text)
@@ -272,6 +273,66 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
     () => extractScreenshotFromResults(toolCalls, resultMap, isActive ? liveActivities : EMPTY_ACTIVITIES),
     [isActive, liveActivities, resultMap, toolCalls],
   )
+  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | null>(null)
+  const [resolvedFullSrc, setResolvedFullSrc] = useState<string | null>(null)
+  useEffect(() => {
+    if (!latestScreenshot) {
+      setResolvedThumbSrc(null)
+      return
+    }
+    if (latestScreenshot.startsWith('data:') || latestScreenshot.startsWith('blob:')) {
+      setResolvedThumbSrc(latestScreenshot)
+      return
+    }
+    let cancelled = false
+    let objectUrl: string | null = null
+    setResolvedThumbSrc(null)
+    void fetchServerImageBlobUrl(latestScreenshot)
+      .then((blobUrl) => {
+        if (cancelled) {
+          URL.revokeObjectURL(blobUrl)
+          return
+        }
+        objectUrl = blobUrl
+        setResolvedThumbSrc(blobUrl)
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedThumbSrc(null)
+      })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [latestScreenshot])
+  useEffect(() => {
+    if (!previewOpen || !latestScreenshot) {
+      setResolvedFullSrc(null)
+      return
+    }
+    if (latestScreenshot.startsWith('data:') || latestScreenshot.startsWith('blob:')) {
+      setResolvedFullSrc(latestScreenshot)
+      return
+    }
+    const fullUrl = toolResultImageFullUrl(latestScreenshot)
+    let cancelled = false
+    let objectUrl: string | null = null
+    void fetchServerImageBlobUrl(fullUrl)
+      .then((blobUrl) => {
+        if (cancelled) {
+          URL.revokeObjectURL(blobUrl)
+          return
+        }
+        objectUrl = blobUrl
+        setResolvedFullSrc(blobUrl)
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedFullSrc(null)
+      })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [latestScreenshot, previewOpen])
 
   const latestActivity = isActive ? liveActivities.at(-1) : undefined
   if (latestActivity) {
@@ -444,7 +505,7 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
         </div>
 
         {/* Compact screenshot preview thumbnail */}
-        {latestScreenshot ? (
+        {resolvedThumbSrc ? (
           <div className="mt-1.5">
             <button
               type="button"
@@ -453,7 +514,7 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
               className="group relative block overflow-hidden rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
             >
               <img
-                src={latestScreenshot}
+                src={resolvedThumbSrc}
                 alt={t('browserUse.chat.screenshotAlt')}
                 className="max-h-36 w-auto object-contain"
               />
@@ -501,11 +562,13 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
           width={920}
         >
           <div className="flex justify-center p-2">
-            <img
-              src={latestScreenshot}
-              alt={t('browserUse.chat.screenshotAlt')}
-              className="max-h-[70vh] w-auto rounded-[var(--radius-md)] border border-[var(--color-border)] object-contain"
-            />
+            {(resolvedFullSrc ?? resolvedThumbSrc) ? (
+              <img
+                src={resolvedFullSrc ?? resolvedThumbSrc ?? ''}
+                alt={t('browserUse.chat.screenshotAlt')}
+                className="max-h-[70vh] w-auto rounded-[var(--radius-md)] border border-[var(--color-border)] object-contain"
+              />
+            ) : null}
           </div>
         </Modal>
       ) : null}

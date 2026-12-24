@@ -127,7 +127,10 @@ export async function handleScheduledTasksApi(
       if (!body.prompt) throw ApiError.badRequest('prompt is required')
       const task = await cronService.createTask({ ...body, prompt: body.prompt })
       if (isServerStarted()) {
-        void getCronScheduler().then((scheduler) => scheduler.start()).catch(() => {})
+        void Promise.all([
+          import('../index.js').then(({ ensureScheduledTaskHostConfigured }) => ensureScheduledTaskHostConfigured()),
+          getCronScheduler(),
+        ]).then(([, scheduler]) => scheduler.start()).catch(() => {})
       }
       return Response.json({ task }, { status: 201 })
     }
@@ -139,6 +142,9 @@ export async function handleScheduledTasksApi(
       const tasks = await cronService.listTasks()
       const task = tasks.find((t) => t.id === taskId)
       if (!task) throw ApiError.notFound(`Task ${taskId} not found`)
+      if (isServerStarted()) {
+        await import('../index.js').then(({ ensureScheduledTaskHostConfigured }) => ensureScheduledTaskHostConfigured())
+      }
       const scheduler = await getCronScheduler()
       scheduler.executeTask(task, { createSession: true }).catch((err) => {
         console.error(`[ScheduledTasks] Manual run failed for task ${taskId}:`, err)

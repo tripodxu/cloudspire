@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom'
 import { StrictMode } from 'react'
 import { renderToString } from 'react-dom/server'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import * as authedImage from '@/lib/authedImage'
 
 import type { ToolResultImage } from '@/lib/toolResultContent'
 import type { GalleryImage } from '@/components/chat/conversationImageGallery'
@@ -458,5 +460,49 @@ describe('ToolResultImages · omitted images', () => {
     render(<ToolResultImages images={[]} omitted={2} />)
 
     expect(screen.getByText('另有 2 张图片未显示')).toBeInTheDocument()
+  })
+})
+
+describe('ToolResultImages · paginated ref images', () => {
+  it('fetches authenticated blob URLs for ref images, passes fullSrc to lightbox, and revokes on unmount', async () => {
+    const fetchSpy = vi
+      .spyOn(authedImage, 'fetchServerImageBlobUrl')
+      .mockResolvedValue('blob:authed-ref-1')
+
+    const refImage: ToolResultImage = {
+      mediaType: 'image/png',
+      url: '/api/sessions/s1/tool-images/t1/0?variant=thumb',
+      bytes: 128,
+    }
+    const { unmount } = render(<ToolResultImages images={[refImage]} toolName="Bash" />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open image 1 of 1' })).toBeInTheDocument()
+    })
+    expect(fetchSpy).toHaveBeenCalledWith('/api/sessions/s1/tool-images/t1/0?variant=thumb')
+    expect(screen.getByRole('img', { name: 'Image 1 of 1' })).toHaveAttribute('src', 'blob:authed-ref-1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open image 1 of 1' }))
+    expect(lightbox.latest?.images[0]).toMatchObject({
+      src: 'blob:authed-ref-1',
+      fullSrc: '/api/sessions/s1/tool-images/t1/0?variant=full',
+    })
+
+    unmount()
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:authed-ref-1')
+  })
+
+  it('drops a ref image cleanly when authenticated fetch fails', async () => {
+    vi.spyOn(authedImage, 'fetchServerImageBlobUrl').mockRejectedValue(new Error('401 Unauthorized'))
+
+    const refImage: ToolResultImage = {
+      mediaType: 'image/png',
+      url: '/api/sessions/s1/tool-images/t1/0?variant=thumb',
+    }
+    render(<ToolResultImages images={[refImage]} />)
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button')).toBeNull()
+    })
   })
 })

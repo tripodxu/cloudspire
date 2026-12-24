@@ -1147,6 +1147,19 @@ export class SessionService {
     this.observedSharedMutationEpoch = sharedState.epoch
   }
 
+  /**
+   * Drop pure regenerable read caches during idle memory trims so long-running
+   * sessions do not retain stale metadata/recovery/list projections in heap.
+   */
+  trimIdleCaches(): void {
+    this.historyRecoveryCache.clear()
+    this.metadataProjectionCache.clear()
+    this.subagentLookupCache.clear()
+    this.sessionListCache.clear()
+    this.sessionListSummaryCache.clear()
+    this.sessionReferencedIdsCache.clear()
+  }
+
   private syncIndexedSessionTitle(sessionId: string, title: string): void {
     // Title entries are tiny, authoritative mutations. Patch an existing index
     // row immediately so a cold restart cannot briefly serve the older title

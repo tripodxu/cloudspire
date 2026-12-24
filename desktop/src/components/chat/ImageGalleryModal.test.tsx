@@ -438,4 +438,42 @@ describe('ImageGalleryModal · open the original', () => {
 
     await waitFor(() => expect(reportOpenFailure).toHaveBeenCalledWith('/Users/me/chart.png'))
   })
+
+  it('fetches authenticated full-variant blob URLs for inline paginated ref images and revokes on unmount', async () => {
+    const authed = await import('@/lib/authedImage')
+    const savedRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const fetchSpy = vi.spyOn(authed, 'fetchServerImageBlobUrl').mockResolvedValue('blob:gallery-full-1')
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeSpy })
+    try {
+      const refGalleryImages = [
+        {
+          src: '',
+          name: 'ref.png',
+          inline: {
+            mediaType: 'image/png' as const,
+            url: '/api/sessions/s1/tool-images/t1/0?variant=thumb',
+            bytes: 256,
+          },
+        },
+      ]
+      const { unmount } = render(
+        <ImageGalleryModal open images={refGalleryImages} activeIndex={0} onClose={() => {}} onSelect={() => {}} />,
+      )
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledWith('/api/sessions/s1/tool-images/t1/0?variant=full')
+      })
+      await waitFor(() => {
+        expect(screen.getByRole('img', { name: 'ref.png' })).toHaveAttribute('src', 'blob:gallery-full-1')
+      })
+
+      unmount()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:gallery-full-1')
+    } finally {
+      fetchSpy.mockRestore()
+      if (savedRevoke) Object.defineProperty(URL, 'revokeObjectURL', savedRevoke)
+      else delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+    }
+  })
 })
