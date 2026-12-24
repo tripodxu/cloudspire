@@ -28,7 +28,7 @@ export const HISTORY_FULL_ROWS = 250_000
  * size to what is on disk now, through complete lines only. A reconnecting
  * client uses it to fetch just what was appended since its last page.
  */
-type Cursor = { version: 1; dev: string; ino: string; size: number; mtime: string; offset: number; skipping: boolean; direction?: 'older' | 'newer'; follow?: true; fingerprints?: { prefix: string; tail: string; boundary: string } }
+type Cursor = { version: 1; dev: string; ino: string; size: number; mtime: string; offset: number; skipping: boolean; skipAnchor?: number; direction?: 'older' | 'newer'; follow?: true; fingerprints?: { prefix: string; tail: string; boundary: string } }
 export type HistoryPageInfo = {
   previousCursor?: string | null
   nextCursor: string | null
@@ -47,6 +47,7 @@ export type HistoryPageInfo = {
   scannedBytes: number
   contextScanBytes?: number
   omittedOversizedEntries: number
+  oversizedRecords?: OversizedRecordSummary[]
 }
 export type BoundedHistoryEntry = { entry: Record<string, unknown>; byteStart: number; byteEnd: number }
 
@@ -61,7 +62,7 @@ const pools = {
   page: { active: 0, capacity: 2, queueCapacity: 8, waiting: [] as Waiter[] },
   context: { active: 0, capacity: 1, queueCapacity: 4, waiting: [] as Waiter[] },
   recovery: { active: 0, capacity: 1, queueCapacity: 2, waiting: [] as Waiter[] },
-  metadata: { active: 0, capacity: 2, queueCapacity: 128, waiting: [] as Waiter[] },
+  metadata: { active: 0, capacity: 8, queueCapacity: 128, waiting: [] as Waiter[] },
 }
 async function acquire(signal: AbortSignal | undefined, lane: keyof typeof pools): Promise<() => void> {
   aborted(signal)
@@ -98,7 +99,7 @@ function decodeCursor(value: string): Cursor {
     if (value.length > 2048) throw new Error('long cursor')
     const cursor = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Cursor
     if (cursor.version !== 1 || typeof cursor.dev !== 'string' || typeof cursor.ino !== 'string' || typeof cursor.mtime !== 'string' ||
-      !Number.isSafeInteger(cursor.size) || cursor.size < 0 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0 || cursor.offset > cursor.size || typeof cursor.skipping !== 'boolean' || (cursor.direction !== undefined && cursor.direction !== 'older' && cursor.direction !== 'newer')) throw new Error('invalid cursor')
+      !Number.isSafeInteger(cursor.size) || cursor.size < 0 || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0 || cursor.offset > cursor.size || typeof cursor.skipping !== 'boolean' || (cursor.skipAnchor !== undefined && (!Number.isSafeInteger(cursor.skipAnchor) || cursor.skipAnchor < 0 || cursor.skipAnchor > cursor.size)) || (cursor.direction !== undefined && cursor.direction !== 'older' && cursor.direction !== 'newer')) throw new Error('invalid cursor')
     if (cursor.fingerprints && !['prefix', 'tail', 'boundary'].every(key => /^[a-f0-9]{64}$/.test((cursor.fingerprints as Record<string, string>)[key] ?? ''))) throw new Error('invalid cursor fingerprints')
     if (cursor.follow !== undefined && (cursor.follow !== true || cursor.direction !== 'newer' || !cursor.fingerprints)) throw new Error('invalid follow cursor')
     return cursor
@@ -153,6 +154,35 @@ export const HISTORY_OVERSIZED_HEAD_BYTES = 64 * 1024
  * exact line range and the first `HISTORY_OVERSIZED_HEAD_BYTES` of the line,
  * which may end mid-character or mid-token. */
 export type OversizedHistoryRecord = { byteStart: number; byteEnd: number; head: string }
+export type OversizedRecordSummary = {
+  byteStart: number
+  byteEnd: number
+  lineBytes: number
+  uuid?: string
+  type?: string
+  timestamp?: string
+  toolUseId?: string
+  headPreview: string
+  tailPreview: string
+}
+export type OversizedRecordChunk = {
+  byteStart: number
+  byteEnd: number
+  lineBytes: number
+  sourceVersion: string
+  offset: number
+  chunk: string
+  chunkBytes: number
+  hasMore: boolean
+  nextOffset: number | null
+  nextCursor: string | null
+  uuid?: string
+  type?: string
+  timestamp?: string
+  toolUseId?: string
+}
+export const HISTORY_OVERSIZED_CHUNK_DEFAULT_BYTES = 256 * 1024
+export const HISTORY_OVERSIZED_CHUNK_MAX_BYTES = 1024 * 1024
 
 function firstBytes(parts: Buffer[], limit: number): Buffer {
   const picked: Buffer[] = []
@@ -222,9 +252,11 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       let bufferStart = -1
       let bufferEnd = -1
       let skipping = cursor.skipping
+      let skipAnchor = cursor.skipAnchor
       let omitted = 0
       let outputBytes = 0
       let renderedRows = 0
+      let yieldCounter = 0
       const entries: BoundedHistoryEntry[] = []
       const oversizedRecords: OversizedHistoryRecord[] = []
       const capture = options.captureOversized === true
@@ -315,7 +347,13 @@ export async function readBoundedHistoryPage(filePath: string, options: {
         if (!complete) {
           // An oversized line is counted once and skipped, across requests when
           // the scan budget runs out inside it (`skipping` in the cursor).
-          if (oversized) { if (!skipping) omitted++; skipping = true }
+          if (oversized) {
+            if (!skipping) {
+              omitted++
+              skipAnchor = newer ? boundary : end
+            }
+            skipping = true
+          }
           else {
             // Only a follow read that reached what is on disk stopped at the
             // writer's unfinished line; one out of scan budget has not reached the tail.
@@ -331,8 +369,15 @@ export async function readBoundedHistoryPage(filePath: string, options: {
               const lineHead = newer ? head : firstBytes(headParts, HISTORY_OVERSIZED_HEAD_BYTES)
               oversizedRecords.push({ byteStart: newer ? boundary : start, byteEnd: end, head: lineHead?.toString('utf8') ?? '' })
             }
+          } else if (capture && skipAnchor !== undefined) {
+            const byteStart = newer ? skipAnchor : start
+            const byteEnd = newer ? end : skipAnchor
+            if (byteEnd > byteStart) {
+              oversizedRecords.push({ byteStart, byteEnd, head: '' })
+            }
           }
           skipping = false
+          skipAnchor = undefined
           continue
         }
         if (!bytes) continue
@@ -353,7 +398,7 @@ export async function readBoundedHistoryPage(filePath: string, options: {
         renderedRows += rowCost
         entries.push({ entry, byteStart: newer ? boundary : start, byteEnd: end })
         outputBytes += entryBytes
-        await new Promise<void>(resolve => setImmediate(resolve))
+        if (++yieldCounter % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve))
       }
       const after = await handle.stat({ bigint: true })
       if (after.ino !== stat.ino || after.size < stat.size || (after.size === stat.size && after.mtimeNs !== stat.mtimeNs)) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
@@ -361,7 +406,7 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       const upper = newer ? position : cursor.offset
       const afterAnchors = await sourceFingerprints()
       if (sourceAnchors.prefix !== afterAnchors.prefix || sourceAnchors.tail !== afterAnchors.tail) throw new ApiError(409, 'Session history was rewritten during read', 'HISTORY_CHANGED')
-      const encode = async (offset: number, direction: 'older' | 'newer', continuation = false) => Buffer.from(JSON.stringify({ ...cursor, follow: undefined, offset, direction, skipping: continuation, fingerprints: { ...sourceAnchors, boundary: await boundaryFingerprint(offset) } })).toString('base64url')
+      const encode = async (offset: number, direction: 'older' | 'newer', continuation = false) => Buffer.from(JSON.stringify({ ...cursor, follow: undefined, offset, direction, skipping: continuation, ...(continuation && skipAnchor !== undefined ? { skipAnchor } : { skipAnchor: undefined }), fingerprints: { ...sourceAnchors, boundary: await boundaryFingerprint(offset) } })).toString('base64url')
       const nextCursor = lower > 0 ? await encode(lower, 'older', !newer && skipping) : null
       const previousCursor = upper < cursor.size ? await encode(upper, 'newer', newer && skipping) : null
       // A follow cursor is its own snapshot: its size is the end of the last
@@ -369,7 +414,7 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       // Inside an oversized line it carries `skipping`, so the next read continues past it.
       const encodeTail = async (offset: number, continuation = false) => Buffer.from(JSON.stringify({
         version: 1, dev: cursor.dev, ino: cursor.ino, size: offset, mtime: current.mtime, offset,
-        skipping: continuation, direction: 'newer', follow: true,
+        skipping: continuation, ...(continuation && skipAnchor !== undefined ? { skipAnchor } : {}), direction: 'newer', follow: true,
         fingerprints: {
           prefix: await fingerprintAt(0, offset, false),
           tail: await fingerprintAt(Math.max(0, offset - 4096), offset, false),
@@ -426,6 +471,7 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
     let skipping = false
     let omittedRecords = 0
     let oversizedRecords = 0
+    let lineYieldCounter = 0
     const flush = (completeLine = true) => {
       if (skipping) { omittedRecords++; oversizedRecords++; options.onSkipped?.() }
       else if (length) {
@@ -459,7 +505,7 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
           flush()
           lineStart = offset - bytesRead + end + 1
           nextOffset = lineStart
-          await new Promise<void>(resolve => setImmediate(resolve))
+          if (++lineYieldCounter % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve))
         }
       }
     }
@@ -468,4 +514,594 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
     if (after.size < stat.size || (after.size === stat.size && after.mtimeNs !== stat.mtimeNs)) throw new ApiError(409, 'Session changed during recovery; retry', 'HISTORY_CHANGED')
     return { sourceVersion: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`, omittedRecords, oversizedRecords, scannedBytes: size - firstOffset, nextOffset }
   } finally { await handle.close() }
+}
+
+type OversizedChunkCursor = {
+  version: 1
+  byteStart: number
+  byteEnd: number
+  rawPos: number
+  offset: number
+  sourceVersion: string
+}
+
+function encodeOversizedChunkCursor(cursor: OversizedChunkCursor): string {
+  return Buffer.from(JSON.stringify(cursor)).toString('base64url')
+}
+
+function decodeOversizedChunkCursor(raw: string): OversizedChunkCursor {
+  try {
+    if (raw.length > 2048) throw new Error('long cursor')
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as OversizedChunkCursor
+    if (
+      parsed.version !== 1 ||
+      !Number.isSafeInteger(parsed.byteStart) || parsed.byteStart < 0 ||
+      !Number.isSafeInteger(parsed.byteEnd) || parsed.byteEnd <= parsed.byteStart ||
+      !Number.isSafeInteger(parsed.rawPos) || parsed.rawPos < parsed.byteStart || parsed.rawPos > parsed.byteEnd ||
+      !Number.isSafeInteger(parsed.offset) || parsed.offset < 0 ||
+      typeof parsed.sourceVersion !== 'string' || !parsed.sourceVersion
+    ) throw new Error('invalid cursor')
+    return parsed
+  } catch {
+    throw ApiError.badRequest('Invalid oversized record cursor')
+  }
+}
+
+function trimUtf8End(buffer: Buffer): Buffer {
+  let end = buffer.length
+  if (end === 0) return buffer
+  // Inspect up to the last 3 bytes for an incomplete UTF-8 sequence.
+  let i = end - 1
+  let continuations = 0
+  while (i >= Math.max(0, end - 4) && (buffer[i]! & 0xc0) === 0x80) {
+    continuations++
+    i--
+  }
+  if (i < 0) return buffer.subarray(0, 0)
+  const lead = buffer[i]!
+  let expected = 1
+  if (lead < 0x80) expected = 1
+  else if ((lead & 0xe0) === 0xc0) expected = 2
+  else if ((lead & 0xf0) === 0xe0) expected = 3
+  else if ((lead & 0xf8) === 0xf0) expected = 4
+  else return buffer.subarray(0, i)
+  if (continuations + 1 < expected) return buffer.subarray(0, i)
+  return buffer
+}
+
+function trimUtf8Start(buffer: Buffer): Buffer {
+  let start = 0
+  while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++
+  return buffer.subarray(start)
+}
+
+function extractHeadMetadata(headText: string): { uuid?: string; type?: string; timestamp?: string; toolUseId?: string } {
+  const matchString = (key: string): string | undefined => {
+    const pattern = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\]){1,512})"`)
+    const match = pattern.exec(headText)
+    if (!match) return undefined
+    try { return JSON.parse(`"${match[1]}"`) as string } catch { return undefined }
+  }
+  return {
+    ...(matchString('uuid') ? { uuid: matchString('uuid') } : {}),
+    ...(matchString('type') ? { type: matchString('type') } : {}),
+    ...(matchString('timestamp') ? { timestamp: matchString('timestamp') } : {}),
+    ...(matchString('tool_use_id') ? { toolUseId: matchString('tool_use_id') } : {}),
+  }
+}
+
+async function readExactRange(
+  handle: Awaited<ReturnType<typeof open>>,
+  start: number,
+  length: number,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0)
+  const buf = Buffer.allocUnsafe(length)
+  let total = 0
+  while (total < length) {
+    aborted(signal)
+    const part = await handle.read(buf, total, length - total, start + total)
+    if (!part.bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+    total += part.bytesRead
+  }
+  return buf
+}
+
+async function validateLineBounds(
+  handle: Awaited<ReturnType<typeof open>>,
+  fileSize: number,
+  byteStart: number,
+  byteEnd: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!Number.isSafeInteger(byteStart) || !Number.isSafeInteger(byteEnd) || byteStart < 0 || byteEnd <= byteStart || byteEnd > fileSize) {
+    throw ApiError.notFound('Oversized history record not found')
+  }
+  if (byteStart > 0) {
+    const prev = await readExactRange(handle, byteStart - 1, 1, signal)
+    if (prev[0] !== 10) throw ApiError.notFound('Oversized history record boundary mismatch')
+  }
+  if (byteEnd < fileSize) {
+    const next = await readExactRange(handle, byteEnd, 1, signal)
+    if (next[0] !== 10 && next[0] !== 13) throw ApiError.notFound('Oversized history record boundary mismatch')
+  }
+}
+
+/**
+ * Locate the file byte offset right after the opening `"` of the primary large
+ * string value inside a JSONL record `[byteStart, byteEnd)`. Streams in 64 KiB
+ * buffers without materializing the line.
+ */
+async function findPrimaryJsonStringStart(
+  handle: Awaited<ReturnType<typeof open>>,
+  byteStart: number,
+  byteEnd: number,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const THRESHOLD_BYTES = 4096
+  const chunk = Buffer.allocUnsafe(64 * 1024)
+  let pos = byteStart
+  let inString = false
+  let escaped = false
+  let stringContentStart = -1
+  let stringLen = 0
+  let longestStart: number | null = null
+  let longestLen = -1
+  let pendingKey = false
+
+  while (pos < byteEnd) {
+    aborted(signal)
+    const toRead = Math.min(chunk.length, byteEnd - pos)
+    const { bytesRead } = await handle.read(chunk, 0, toRead, pos)
+    if (!bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+    for (let i = 0; i < bytesRead; i++) {
+      const b = chunk[i]!
+      const fileOffset = pos + i
+      if (!inString) {
+        if (b === 0x22) { // '"'
+          inString = true
+          escaped = false
+          stringContentStart = fileOffset + 1
+          stringLen = 0
+        }
+        continue
+      }
+      if (escaped) {
+        escaped = false
+        stringLen++
+        continue
+      }
+      if (b === 0x5c) { // '\\'
+        escaped = true
+        stringLen++
+        continue
+      }
+      if (b === 0x22) { // closing '"'
+        inString = false
+        // Peek whether this string was a value (not an object key followed by ':')
+        // For short strings we check longest fallback; oversized (>4096B) already returned below.
+        if (stringLen > longestLen) {
+          // Check next non-whitespace byte if inside current buffer; otherwise assume value for long strings.
+          let isKey = false
+          for (let j = i + 1; j < bytesRead; j++) {
+            const nb = chunk[j]!
+            if (nb === 0x20 || nb === 0x09 || nb === 0x0d || nb === 0x0a) continue
+            isKey = nb === 0x3a // ':'
+            break
+          }
+          if (!isKey && !pendingKey) {
+            longestLen = stringLen
+            longestStart = stringContentStart
+          }
+        }
+        pendingKey = false
+        continue
+      }
+      stringLen++
+      if (stringLen >= THRESHOLD_BYTES) {
+        return stringContentStart
+      }
+    }
+    pos += bytesRead
+  }
+  return longestStart
+}
+
+/**
+ * Stream-decode a JSON string value starting at `rawPos` (inside the opening `"`)
+ * within `[byteStart, byteEnd)` in bounded memory. Emits a UTF-8 codepoint-aligned
+ * chunk for `[targetOffset, targetOffset + maxLength)` and returns exact file/byte
+ * continuation positions so callers can stream multi-tens-of-MiB payloads in O(N)
+ * time and O(chunk) memory with zero U+FFFD corruption.
+ */
+async function decodeJsonStringChunk(
+  handle: Awaited<ReturnType<typeof open>>,
+  options: {
+    byteEnd: number
+    startRawPos: number
+    startDecodedOffset: number
+    targetOffset: number
+    maxLength: number
+    signal?: AbortSignal
+  },
+): Promise<{ chunk: string; chunkBytes: number; hasMore: boolean; nextOffset: number | null; nextRawPos: number | null }> {
+  const { byteEnd, targetOffset, maxLength, signal } = options
+  const BUF_SIZE = 64 * 1024
+  let buf = Buffer.alloc(0)
+  let bufFileStart = options.startRawPos
+  let cursor = 0 // index within buf
+  let decodedOffset = options.startDecodedOffset
+  const outParts: Buffer[] = []
+  let outBytes = 0
+
+  const ensureBytes = async (needed: number): Promise<boolean> => {
+    while (buf.length - cursor < needed) {
+      const nextReadPos = bufFileStart + buf.length
+      if (nextReadPos >= byteEnd) return buf.length - cursor >= needed
+      aborted(signal)
+      const remaining = buf.subarray(cursor)
+      const toRead = Math.min(BUF_SIZE, byteEnd - nextReadPos)
+      const fresh = Buffer.allocUnsafe(remaining.length + toRead)
+      if (remaining.length > 0) remaining.copy(fresh, 0)
+      let got = 0
+      while (got < toRead) {
+        aborted(signal)
+        const part = await handle.read(fresh, remaining.length + got, toRead - got, nextReadPos + got)
+        if (!part.bytesRead) throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+        got += part.bytesRead
+      }
+      bufFileStart += cursor
+      buf = fresh.subarray(0, remaining.length + got)
+      cursor = 0
+    }
+    return true
+  }
+
+  const parseHex4 = (offset: number): number | null => {
+    let val = 0
+    for (let i = 0; i < 4; i++) {
+      const c = buf[offset + i]!
+      let d: number
+      if (c >= 0x30 && c <= 0x39) d = c - 0x30
+      else if (c >= 0x41 && c <= 0x46) d = c - 0x41 + 10
+      else if (c >= 0x61 && c <= 0x66) d = c - 0x61 + 10
+      else return null
+      val = (val << 4) | d
+    }
+    return val
+  }
+
+  let yieldCount = 0
+  while (true) {
+    if (!(await ensureBytes(1))) {
+      // Unexpected EOF before closing quote
+      break
+    }
+    const b = buf[cursor]!
+    if (b === 0x22) { // closing '"'
+      return {
+        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+        chunkBytes: outBytes,
+        hasMore: false,
+        nextOffset: null,
+        nextRawPos: null,
+      }
+    }
+
+    // Fast path for contiguous plain ASCII runs inside the current buffer
+    if (b < 0x80 && b !== 0x5c) {
+      let runEnd = cursor + 1
+      while (runEnd < buf.length) {
+        const nb = buf[runEnd]!
+        if (nb >= 0x80 || nb === 0x5c || nb === 0x22) break
+        runEnd++
+      }
+      const runLen = runEnd - cursor
+      if (decodedOffset + runLen <= targetOffset) {
+        decodedOffset += runLen
+        cursor = runEnd
+      } else {
+        let consume = runLen
+        if (decodedOffset < targetOffset) {
+          const skip = targetOffset - decodedOffset
+          decodedOffset += skip
+          cursor += skip
+          consume -= skip
+        }
+        const room = maxLength - outBytes
+        if (room <= 0) {
+          return {
+            chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+            chunkBytes: outBytes,
+            hasMore: true,
+            nextOffset: decodedOffset,
+            nextRawPos: bufFileStart + cursor,
+          }
+        }
+        const take = Math.min(consume, room)
+        outParts.push(Buffer.from(buf.subarray(cursor, cursor + take)))
+        outBytes += take
+        decodedOffset += take
+        cursor += take
+        if (outBytes >= maxLength) {
+          const hasNextByte = await ensureBytes(1)
+          const done = !hasNextByte || buf[cursor] === 0x22
+          return {
+            chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+            chunkBytes: outBytes,
+            hasMore: !done,
+            nextOffset: done ? null : decodedOffset,
+            nextRawPos: done ? null : bufFileStart + cursor,
+          }
+        }
+      }
+      if (++yieldCount % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve))
+      continue
+    }
+
+    const atomRawStart = bufFileStart + cursor
+    let atomUtf8: Buffer
+    let atomRawLen: number
+
+    if (b === 0x5c) { // JSON escape sequence
+      if (!(await ensureBytes(2))) throw new ApiError(422, 'Truncated escape in oversized history record', 'INVALID_HISTORY_RECORD')
+      const esc = buf[cursor + 1]!
+      if (esc === 0x22) { atomUtf8 = Buffer.from('"'); atomRawLen = 2 }
+      else if (esc === 0x5c) { atomUtf8 = Buffer.from('\\'); atomRawLen = 2 }
+      else if (esc === 0x2f) { atomUtf8 = Buffer.from('/'); atomRawLen = 2 }
+      else if (esc === 0x62) { atomUtf8 = Buffer.from('\b'); atomRawLen = 2 }
+      else if (esc === 0x66) { atomUtf8 = Buffer.from('\f'); atomRawLen = 2 }
+      else if (esc === 0x6e) { atomUtf8 = Buffer.from('\n'); atomRawLen = 2 }
+      else if (esc === 0x72) { atomUtf8 = Buffer.from('\r'); atomRawLen = 2 }
+      else if (esc === 0x74) { atomUtf8 = Buffer.from('\t'); atomRawLen = 2 }
+      else if (esc === 0x75) { // \uXXXX (possibly surrogate pair)
+        if (!(await ensureBytes(6))) throw new ApiError(422, 'Truncated unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
+        const codeUnit = parseHex4(cursor + 2)
+        if (codeUnit === null) throw new ApiError(422, 'Invalid unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
+        if (codeUnit >= 0xd800 && codeUnit <= 0xdbff && (await ensureBytes(12)) && buf[cursor + 6] === 0x5c && buf[cursor + 7] === 0x75) {
+          const lowUnit = parseHex4(cursor + 8)
+          if (lowUnit !== null && lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
+            const codePoint = 0x10000 + ((codeUnit - 0xd800) << 10) + (lowUnit - 0xdc00)
+            atomUtf8 = Buffer.from(String.fromCodePoint(codePoint), 'utf8')
+            atomRawLen = 12
+          } else {
+            atomUtf8 = Buffer.from(String.fromCharCode(codeUnit), 'utf8')
+            atomRawLen = 6
+          }
+        } else {
+          atomUtf8 = Buffer.from(String.fromCharCode(codeUnit), 'utf8')
+          atomRawLen = 6
+        }
+      } else {
+        throw new ApiError(422, 'Invalid escape sequence in oversized history record', 'INVALID_HISTORY_RECORD')
+      }
+    } else {
+      // Raw multi-byte UTF-8 character
+      let expected = 1
+      if ((b & 0xe0) === 0xc0) expected = 2
+      else if ((b & 0xf0) === 0xe0) expected = 3
+      else if ((b & 0xf8) === 0xf0) expected = 4
+      if (!(await ensureBytes(expected))) {
+        atomRawLen = buf.length - cursor
+        atomUtf8 = Buffer.from(buf.subarray(cursor, cursor + atomRawLen))
+      } else {
+        atomRawLen = expected
+        atomUtf8 = Buffer.from(buf.subarray(cursor, cursor + expected))
+      }
+    }
+
+    if (decodedOffset < targetOffset) {
+      decodedOffset += atomUtf8.length
+      cursor += atomRawLen
+      continue
+    }
+    if (outBytes + atomUtf8.length > maxLength && outBytes > 0) {
+      return {
+        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+        chunkBytes: outBytes,
+        hasMore: true,
+        nextOffset: decodedOffset,
+        nextRawPos: atomRawStart,
+      }
+    }
+    outParts.push(atomUtf8)
+    outBytes += atomUtf8.length
+    decodedOffset += atomUtf8.length
+    cursor += atomRawLen
+    if (outBytes >= maxLength) {
+      const hasNextByte = await ensureBytes(1)
+      const done = !hasNextByte || buf[cursor] === 0x22
+      return {
+        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+        chunkBytes: outBytes,
+        hasMore: !done,
+        nextOffset: done ? null : decodedOffset,
+        nextRawPos: done ? null : bufFileStart + cursor,
+      }
+    }
+  }
+
+  return {
+    chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
+    chunkBytes: outBytes,
+    hasMore: false,
+    nextOffset: null,
+    nextRawPos: null,
+  }
+}
+
+function unescapeJsonPreviewTail(rawTail: string): string {
+  // Trim any dangling leading half-escape (e.g. "n" after an omitted backslash, or stray trailing "\")
+  let candidate = rawTail
+  // Find the closing unescaped quote of the final string before trailing JSON brackets/braces.
+  const closingMatch = /(?<!\\)"[\s}\],]*$/.exec(candidate)
+  if (closingMatch) {
+    candidate = candidate.slice(0, closingMatch.index)
+  }
+  // Drop any partial escape sequence at the very beginning (up to 6 chars after an unmatched backslash or partial \uXXXX)
+  const firstSafe = candidate.indexOf('\n')
+  if (firstSafe >= 0 && firstSafe < 16) candidate = candidate.slice(firstSafe + 1)
+  candidate = candidate.replace(/^[^"\\]{0,5}(?=\\)/, '')
+  if (candidate.startsWith('\\')) {
+    const afterEscape = /^\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/.exec(candidate)
+    if (!afterEscape) candidate = candidate.slice(1)
+  }
+  // Safely unescape standard JSON sequences without throwing on any truncated edge
+  return candidate.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_m, hex: string | undefined, ch: string | undefined) => {
+    if (hex) return String.fromCharCode(parseInt(hex, 16))
+    switch (ch) {
+      case 'n': return '\n'
+      case 'r': return '\r'
+      case 't': return '\t'
+      case 'b': return '\b'
+      case 'f': return '\f'
+      case '"': return '"'
+      case '\\': return '\\'
+      case '/': return '/'
+      default: return ch ?? ''
+    }
+  })
+}
+
+export async function summarizeOversizedHistoryRecord(
+  filePath: string,
+  record: OversizedHistoryRecord,
+  signal?: AbortSignal,
+): Promise<OversizedRecordSummary> {
+  const handle = await open(filePath, 'r')
+  try {
+    aborted(signal)
+    const stat = await handle.stat({ bigint: true })
+    const fileSize = Number(stat.size)
+    await validateLineBounds(handle, fileSize, record.byteStart, record.byteEnd, signal)
+    const lineBytes = record.byteEnd - record.byteStart
+    const metaBytes = await readExactRange(handle, record.byteStart, Math.min(8192, lineBytes), signal)
+    const metadata = extractHeadMetadata(trimUtf8End(metaBytes).toString('utf8'))
+    let headPreview = ''
+    const stringStart = await findPrimaryJsonStringStart(handle, record.byteStart, record.byteEnd, signal)
+    if (stringStart !== null) {
+      const headChunk = await decodeJsonStringChunk(handle, {
+        byteEnd: record.byteEnd,
+        startRawPos: stringStart,
+        startDecodedOffset: 0,
+        targetOffset: 0,
+        maxLength: 2048,
+        signal,
+      })
+      headPreview = headChunk.chunk
+    }
+    const tailReadLen = Math.min(2048, lineBytes)
+    const tailBytes = await readExactRange(handle, record.byteEnd - tailReadLen, tailReadLen, signal)
+    const tailPreview = unescapeJsonPreviewTail(trimUtf8Start(tailBytes).toString('utf8')).slice(-1024)
+    return {
+      byteStart: record.byteStart,
+      byteEnd: record.byteEnd,
+      lineBytes,
+      ...metadata,
+      headPreview,
+      tailPreview,
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function readOversizedHistoryRecordChunk(
+  filePath: string,
+  options: {
+    byteStart?: number
+    byteEnd?: number
+    offset?: number
+    length?: number
+    cursor?: string
+    sourceVersion?: string
+    signal?: AbortSignal
+  },
+): Promise<OversizedRecordChunk> {
+  const parsedCursor = options.cursor ? decodeOversizedChunkCursor(options.cursor) : null
+  const byteStart = parsedCursor ? parsedCursor.byteStart : options.byteStart
+  const byteEnd = parsedCursor ? parsedCursor.byteEnd : options.byteEnd
+  if (byteStart === undefined || byteEnd === undefined) {
+    throw ApiError.badRequest('Either cursor or byteStart and byteEnd are required')
+  }
+  const offset = parsedCursor ? parsedCursor.offset : (options.offset ?? 0)
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw ApiError.badRequest('Invalid oversized record offset')
+  }
+  const requestedLength = options.length ?? HISTORY_OVERSIZED_CHUNK_DEFAULT_BYTES
+  if (!Number.isFinite(requestedLength) || requestedLength < 1) {
+    throw ApiError.badRequest('Invalid oversized record length')
+  }
+  const maxLength = Math.min(HISTORY_OVERSIZED_CHUNK_MAX_BYTES, Math.floor(requestedLength))
+
+  return withHistoryReadBudget(options.signal, async () => {
+    const handle = await open(filePath, 'r')
+    try {
+      aborted(options.signal)
+      const stat = await handle.stat({ bigint: true })
+      const fileSize = Number(stat.size)
+      const currentVersion = `${stat.dev}:${stat.ino}:${fileSize}:${stat.mtimeNs}`
+      const expectedVersion = parsedCursor?.sourceVersion ?? options.sourceVersion
+      if (expectedVersion) {
+        const [dev, ino, prevSizeStr, prevMtime] = expectedVersion.split(':')
+        const prevSize = Number(prevSizeStr)
+        if (dev !== String(stat.dev) || ino !== String(stat.ino) || fileSize < prevSize || (fileSize === prevSize && prevMtime !== String(stat.mtimeNs))) {
+          throw new ApiError(409, 'Session history changed; reload the page', 'HISTORY_CHANGED')
+        }
+      }
+      await validateLineBounds(handle, fileSize, byteStart, byteEnd, options.signal)
+      const lineBytes = byteEnd - byteStart
+      const metaBytes = await readExactRange(handle, byteStart, Math.min(8192, lineBytes), options.signal)
+      const metadata = extractHeadMetadata(trimUtf8End(metaBytes).toString('utf8'))
+
+      const startRawPos = parsedCursor
+        ? parsedCursor.rawPos
+        : await findPrimaryJsonStringStart(handle, byteStart, byteEnd, options.signal)
+      if (startRawPos === null) {
+        throw ApiError.notFound('Oversized record has no expandable text payload')
+      }
+
+      const decoded = await decodeJsonStringChunk(handle, {
+        byteEnd,
+        startRawPos,
+        startDecodedOffset: parsedCursor ? parsedCursor.offset : 0,
+        targetOffset: offset,
+        maxLength,
+        signal: options.signal,
+      })
+
+      const after = await handle.stat({ bigint: true })
+      if (after.ino !== stat.ino || after.size < stat.size || (after.size === stat.size && after.mtimeNs !== stat.mtimeNs)) {
+        throw new ApiError(409, 'Session history changed during read', 'HISTORY_CHANGED')
+      }
+
+      const nextCursor = decoded.hasMore && decoded.nextRawPos !== null && decoded.nextOffset !== null
+        ? encodeOversizedChunkCursor({
+            version: 1,
+            byteStart,
+            byteEnd,
+            rawPos: decoded.nextRawPos,
+            offset: decoded.nextOffset,
+            sourceVersion: expectedVersion ?? currentVersion,
+          })
+        : null
+
+      return {
+        byteStart,
+        byteEnd,
+        lineBytes,
+        sourceVersion: expectedVersion ?? currentVersion,
+        offset,
+        chunk: decoded.chunk,
+        chunkBytes: decoded.chunkBytes,
+        hasMore: decoded.hasMore,
+        nextOffset: decoded.nextOffset,
+        nextCursor,
+        ...metadata,
+      }
+    } finally {
+      await handle.close()
+    }
+  }, 'page')
 }

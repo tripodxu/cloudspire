@@ -60,6 +60,7 @@ export interface LocalIndexCoordinator extends LocalIndexGateway {
   getSchedulingMetrics(): LocalIndexSchedulingMetrics
   isActivityScopeReady(): boolean
   getActivityStats(range: StatsDateRange, now?: Date): ClaudeCodeStats | null
+  shrinkMemory?(): void
 }
 
 export type SourceDiscoveryResult = {
@@ -1973,6 +1974,10 @@ export function createLocalIndexCoordinator(
 
     getSchedulingMetrics(): LocalIndexSchedulingMetrics {
       return { ...scheduling }
+    },
+
+    shrinkMemory(): void {
+      database?.shrinkMemory?.()
     },
   }
 

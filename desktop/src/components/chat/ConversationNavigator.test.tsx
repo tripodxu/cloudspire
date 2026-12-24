@@ -297,4 +297,28 @@ describe('ConversationNavigator', () => {
     fireEvent.blur(marker)
     expect(markerVisualWidth(marker)).toBe(14)
   })
+
+  it('caps rendered marker DOM nodes for large 100k-scale histories while preserving first, active, and last turns', () => {
+    const items = Array.from({ length: 5000 }, (_, index) => ({
+      id: `user-${index}`,
+      renderItemKey: `user-${index}`,
+      renderIndex: index * 2,
+      turnNumber: index + 1,
+      preview: `Prompt ${index + 1}`,
+      attachmentCount: 0,
+    }))
+    render(
+      <ConversationNavigator
+        mode="full"
+        items={items}
+        activeItemId="user-2500"
+        onNavigate={vi.fn()}
+      />,
+    )
+    const markers = screen.getAllByRole('button')
+    expect(markers.length).toBeLessThanOrEqual(240)
+    expect(markers[0]!.getAttribute('data-turn-number')).toBe('1')
+    expect(markers.at(-1)!.getAttribute('data-turn-number')).toBe('5000')
+    expect(markers.some((m) => m.getAttribute('data-turn-number') === '2501')).toBe(true)
+  })
 })

@@ -11,12 +11,14 @@
  */
 
 import { readTeamPlan } from '../../utils/swarm/teamPlanStore.js'
+import { markTeamWatcherImported } from '../runtimeLoadState.js'
+
+markTeamWatcherImported()
 import { readMemberFailure } from '../../utils/swarm/turnFailure.js'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import * as crypto from 'node:crypto'
-import { sendToSession, getActiveSessionIds } from '../ws/handler.js'
 import type { ServerMessage, TeamMemberStatus } from '../ws/events.js'
 import {
   teamIncarnationId,
@@ -59,11 +61,15 @@ export class TeamWatcher {
 
   constructor(
     private readonly emit: (message: ServerMessage, leadSessionId?: string) => void = (message, leadSessionId) => {
-      if (leadSessionId) {
-        sendToSession(leadSessionId, message)
-        return
-      }
-      for (const id of getActiveSessionIds()) sendToSession(id, message)
+      void import('../ws/handler.js')
+        .then(({ sendToSession, getActiveSessionIds }) => {
+          if (leadSessionId) {
+            sendToSession(leadSessionId, message)
+            return
+          }
+          for (const id of getActiveSessionIds()) sendToSession(id, message)
+        })
+        .catch(() => {})
     },
     private readonly archive: Pick<
       TeamService,

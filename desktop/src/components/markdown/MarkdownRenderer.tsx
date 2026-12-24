@@ -1,9 +1,7 @@
-import { memo, useMemo, useCallback } from 'react'
+import { memo, useMemo, useCallback, useEffect, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
-import 'katex/dist/katex.min.css'
 import { marked, type Tokens } from 'marked'
 // The `md-code-link` variant below is spelled out literally so Tailwind can see
 // it; MarkdownRenderer.test.tsx asserts it against CODE_LINK_CLASS.
@@ -32,6 +30,7 @@ import { CodeViewer } from '../chat/CodeViewer'
 import { MermaidRenderer } from '../chat/MermaidRenderer'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { MarkdownHtml, originalMarkdownImageSource } from '@/components/markdown/MarkdownHtml'
+import { ensureKatexLoaded, getLoadedKatex, subscribeKatexLoaded } from './katexLoader'
 import { t } from '../../i18n'
 
 type Props = {
@@ -365,8 +364,14 @@ function renderMath(block: MathBlock): string {
   const cached = mathRenderCache.get(cacheKey)
   if (cached) return cached
 
+  const katexApi = getLoadedKatex()
+  if (!katexApi) {
+    void ensureKatexLoaded()
+    return DOMPurify.sanitize(block.tex)
+  }
+
   try {
-    const rendered = katex.renderToString(block.tex, {
+    const rendered = katexApi.renderToString(block.tex, {
       displayMode: block.displayMode,
       output: 'html',
       throwOnError: false,
@@ -766,12 +771,24 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
     () => cache ? getCachedMarkdownParse(content, streaming) : parseMarkdown(content),
     [cache, content, streaming],
   )
+  const [katexReady, setKatexReady] = useState(() => Boolean(getLoadedKatex()))
+  const hasMath = mathBlocks.length > 0
+
+  useEffect(() => {
+    if (!hasMath || getLoadedKatex()) return
+    const onLoaded = () => setKatexReady(true)
+    const unsubscribe = subscribeKatexLoaded(onLoaded)
+    void ensureKatexLoaded().then(onLoaded).catch(() => {})
+    return unsubscribe
+  }, [hasMath])
+
   const proseClasses = useMemo(
     () => getProseClasses(variant, className, Boolean(onImageClick)),
     [variant, className, onImageClick],
   )
 
   const parts = useMemo(() => {
+    void katexReady
     // A reference may only become a link where a click can actually be handled.
     // Most of this component's callers (release notes, agent prompts, thinking
     // blocks, plan previews, the markdown file preview) pass no handler at all,
@@ -815,7 +832,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
     }
 
     return result
-  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc, resolveAudioSrc])
+  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc, resolveAudioSrc, katexReady])
 
   // A guessed link is a promise the file is there. Ask once the markup is final;
   // the guesses look like plain code until then, and stay so if the file is not.

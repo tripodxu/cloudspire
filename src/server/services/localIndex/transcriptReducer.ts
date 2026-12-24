@@ -1,6 +1,7 @@
 import { cleanSessionTitleSource } from '../../../utils/sessionTitleText.js'
-import { SYNTHETIC_MODEL } from '../../../utils/messages.js'
 import { extractShotCountFromAssistantContent } from '../../../utils/shotStats.js'
+
+const SYNTHETIC_MODEL = '<synthetic>'
 import { normalizeDriveRootPathForPlatform } from '../windowsDrivePath.js'
 import {
   activeGapMs,

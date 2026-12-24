@@ -19,22 +19,22 @@
 
 import * as os from 'node:os'
 import { z } from 'zod/v4'
-import { themeDiyInputSchema, type ThemeDiyInput } from '../../tools/ThemeDiyTool/schema.js'
-import { THEME_DIY_SKILL_GUIDE } from '../../skills/bundled/themeDiy.js'
+import type { ThemeDiyInput } from '../../tools/ThemeDiyTool/schema.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { themeService, type ThemeService } from '../services/themeService.js'
-import { exportSkinPackZip, importSkinPack, inspectSkinPack } from '../services/themeSkinPack.js'
 import type { CustomThemeVisuals, ThemeStateSnapshot } from '../services/themeSpec.js'
 import {
   BUILTIN_THEME_MASCOTS,
   BUILTIN_THEME_WALLPAPERS,
   sanitizeCustomThemeVisuals,
 } from '../../shared/themeVisualCatalog.js'
-import { getActiveSessionIds, sendToSession } from '../ws/handler.js'
 import { deleteSideChat, getSideChat, registerSideChat, SIDE_CHAT_PREFIX, THEME_DIY_PARENT_SENTINEL, type SideChat } from '../services/sideChatRegistry.js'
-import { conversationService } from '../services/conversationService.js'
 import { SettingsService } from '../services/settingsService.js'
-import { ANTIGRAVITY_PROVIDER_ID, isAntigravitySupportedPermissionMode } from '../services/antigravityAcp.js'
+
+const ANTIGRAVITY_PROVIDER_ID = 'antigravity-acp'
+function isAntigravitySupportedPermissionMode(mode: string | undefined): boolean {
+  return mode === 'default' || mode === 'acceptEdits' || mode === 'auto' || mode === 'plan' || mode === 'bypassPermissions'
+}
 
 const settingsService = new SettingsService()
 
@@ -81,12 +81,16 @@ export function ensureThemeBroadcastInstalled(service: ThemeService = themeServi
   if (subscribedServices.has(service)) return
   subscribedServices.add(service)
   service.subscribe((snapshot: ThemeStateSnapshot) => {
-    for (const sessionId of getActiveSessionIds()) {
-      sendToSession(sessionId, {
-        type: 'theme_state_updated',
-        snapshot,
+    void import('../ws/handler.js')
+      .then(({ getActiveSessionIds, sendToSession }) => {
+        for (const sessionId of getActiveSessionIds()) {
+          sendToSession(sessionId, {
+            type: 'theme_state_updated',
+            snapshot,
+          })
+        }
       })
-    }
+      .catch(() => {})
   })
 }
 
@@ -270,9 +274,11 @@ export async function handleThemesApi(
         if (q.get('dryRun') === 'true') dryRun = true
       }
       if (dryRun) {
+        const { inspectSkinPack } = await import('../services/themeSkinPack.js')
         const preview = await inspectSkinPack(bytes, { name: nameOverride, id: idOverride, service })
         return Response.json({ preview })
       }
+      const { importSkinPack } = await import('../services/themeSkinPack.js')
       const imported = await importSkinPack(bytes, service, {
         name: nameOverride,
         id: idOverride,
@@ -352,6 +358,7 @@ export async function handleThemesApi(
           throw ApiError.notFound('Theme DIY session not found')
         }
         entry.closed = true
+        const { conversationService } = await import('../services/conversationService.js')
         await conversationService.stopSessionAndWait(subAction)
         deleteSideChat(subAction)
         return Response.json({ sessionId: subAction, closed: true })
@@ -388,6 +395,7 @@ export async function handleThemesApi(
               : parsed.data.permissionMode
           )
         : resolveThemeDiyPermissionMode(storedGeneralMode, parsed.data.runtimeProviderId)
+      const { THEME_DIY_SKILL_GUIDE } = await import('../../skills/bundled/themeDiy.js')
       const entry: SideChat = {
         sessionId,
         parentSessionId: THEME_DIY_PARENT_SENTINEL,
@@ -432,6 +440,7 @@ export async function handleThemesApi(
     }
     if (subAction === 'export-pack') {
       if (req.method !== 'GET') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
+      const { exportSkinPackZip } = await import('../services/themeSkinPack.js')
       const pack = await exportSkinPackZip(themeId, service)
       return new Response(Buffer.from(pack.bytes), {
         headers: {
@@ -681,6 +690,7 @@ export async function handleThemeDiyToolsApi(
   try {
     if (req.method !== 'POST') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
     const raw: unknown = await req.json().catch(() => { throw ApiError.badRequest('A JSON object is required') })
+    const { themeDiyInputSchema } = await import('../../tools/ThemeDiyTool/schema.js')
     const parsed = themeDiyInputSchema.safeParse(raw)
     if (!parsed.success) {
       throw ApiError.badRequest(

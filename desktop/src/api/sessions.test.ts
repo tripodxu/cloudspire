@@ -694,6 +694,38 @@ describe('full session history assembly', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
+  it('fetches only the newest paged media=ref slice when initialPageOnly is enabled', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(page('newest', 'older-cursor')))
+    const result = await sessionsApi.getFullHistory('fixture', { initialPageOnly: true })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:3456/api/sessions/fixture/messages?mode=page&media=ref',
+      expect.anything(),
+    )
+    expect(result.page?.nextCursor).toBe('older-cursor')
+  })
+
+  it('fetches oversized record chunks from /api/sessions/:id/messages/oversized', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
+      byteStart: 100,
+      byteEnd: 20000000,
+      lineBytes: 19999900,
+      sourceVersion: 'v1',
+      offset: 0,
+      chunk: 'hello',
+      chunkBytes: 5,
+      hasMore: true,
+      nextOffset: 5,
+      nextCursor: 'c2',
+    }))
+    const result = await sessionsApi.getOversizedRecordChunk('fixture', { start: 100, end: 20000000, offset: 0, length: 65536 })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:3456/api/sessions/fixture/messages/oversized?start=100&end=20000000&offset=0&length=65536',
+      expect.anything(),
+    )
+    expect(result.nextCursor).toBe('c2')
+  })
+
   it('posts immediate session stop to /api/sessions/:id/chat/stop', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ ok: true }))
     await expect(sessionsApi.stopChat('session-1917')).resolves.toEqual({ ok: true })

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react'
 import DOMPurify from 'dompurify'
-import mermaid from 'mermaid'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Modal } from '@/components/ui/Modal'
@@ -216,7 +215,40 @@ function getMermaidThemeColors(theme: ThemeMode): MermaidThemeColors {
   }
 }
 
-function initMermaid(theme: ThemeMode) {
+type MermaidApi = typeof import('mermaid').default
+let mermaidModulePromise: Promise<MermaidApi> | null = null
+const MAX_MERMAID_SVG_CACHE = 64
+const mermaidSvgCache = new Map<string, string>()
+
+function loadMermaid(): Promise<MermaidApi> {
+  if (!mermaidModulePromise) {
+    mermaidModulePromise = import('mermaid').then((mod) => mod.default)
+  }
+  return mermaidModulePromise
+}
+
+export function clearMermaidSvgCache(): void {
+  mermaidSvgCache.clear()
+}
+
+function getCachedMermaidSvg(key: string): string | undefined {
+  const hit = mermaidSvgCache.get(key)
+  if (hit === undefined) return undefined
+  mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, hit)
+  return hit
+}
+
+function setCachedMermaidSvg(key: string, svg: string): void {
+  if (mermaidSvgCache.has(key)) mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, svg)
+  while (mermaidSvgCache.size > MAX_MERMAID_SVG_CACHE) {
+    const oldest = mermaidSvgCache.keys().next().value
+    if (oldest !== undefined) mermaidSvgCache.delete(oldest)
+  }
+}
+
+function initMermaid(mermaidApi: MermaidApi, theme: ThemeMode) {
   const {
     textColor,
     mutedTextColor,
@@ -227,7 +259,7 @@ function initMermaid(theme: ThemeMode) {
     isDark,
   } = getMermaidThemeColors(theme)
 
-  mermaid.initialize({
+  mermaidApi.initialize({
     startOnLoad: false,
     theme: 'base',
     htmlLabels: false,
@@ -457,25 +489,42 @@ export function MermaidRenderer({ code }: Props) {
 
   useEffect(() => {
     let cancelled = false
-    const { lineColor } = initMermaid(theme)
+    const cacheKey = `${theme}\0${code}`
+    const cached = getCachedMermaidSvg(cacheKey)
+    if (cached) {
+      setSvg(cached)
+      setError(null)
+      return () => { cancelled = true }
+    }
 
     const id = `mermaid-${++mermaidIdCounter}`
     const renderCode = normalizeGeneratedFlowchartSyntax(code)
 
-    mermaid.render(id, renderCode).then(
-      ({ svg: renderedSvg }) => {
-        if (!cancelled) {
-          setSvg(normalizeMermaidSvg(renderedSvg, lineColor))
-          setError(null)
-        }
-      },
-      (err) => {
-        if (!cancelled) {
-          setError(String(err?.message || err))
-          setSvg(null)
-        }
-      },
-    )
+    void loadMermaid().then((mermaidApi) => {
+      if (cancelled) return
+      const { lineColor } = initMermaid(mermaidApi, theme)
+      return mermaidApi.render(id, renderCode).then(
+        ({ svg: renderedSvg }) => {
+          if (!cancelled) {
+            const normalized = normalizeMermaidSvg(renderedSvg, lineColor)
+            setCachedMermaidSvg(cacheKey, normalized)
+            setSvg(normalized)
+            setError(null)
+          }
+        },
+        (err) => {
+          if (!cancelled) {
+            setError(String(err?.message || err))
+            setSvg(null)
+          }
+        },
+      )
+    }).catch((err) => {
+      if (!cancelled) {
+        setError(String(err?.message || err))
+        setSvg(null)
+      }
+    })
 
     return () => { cancelled = true }
   }, [code, theme])

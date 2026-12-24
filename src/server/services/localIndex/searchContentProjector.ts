@@ -420,6 +420,7 @@ export function createSearchContentProjector(
               })()
             },
           })
+          insert.finalize()
           const after = await handle.stat()
           if (!snapshotMatchesFingerprint(after, readSnapshot)) {
             return { kind: 'retry', reason: 'changed-during-read' }
@@ -469,15 +470,21 @@ export function createSearchContentProjector(
             updatedAtMs: now(),
           }
           if (options.database.path) {
+            spool.clearQueryCache()
             spool.close()
             spool = undefined
             await commitSearchContentSpool({ databasePath: options.database.path, spoolPath, source, append: action === 'append', signal: options.signal, onStarted: options.onCommitStarted })
           } else {
             // Custom/in-memory databases cannot be reopened in another thread.
             // They retain the same bounded iterator and atomic transaction API.
-            const documents = spool.query('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM documents ORDER BY seq').iterate() as Iterable<SearchContentDocumentWrite>
-            if (action === 'append') options.index.appendSource(source, documents)
-            else options.index.replaceSource(source, documents)
+            const selectStmt = spool.query('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM documents ORDER BY seq')
+            try {
+              const documents = selectStmt.iterate() as Iterable<SearchContentDocumentWrite>
+              if (action === 'append') options.index.appendSource(source, documents)
+              else options.index.replaceSource(source, documents)
+            } finally {
+              selectStmt.finalize()
+            }
           }
           return {
             kind: 'indexed',
@@ -492,7 +499,10 @@ export function createSearchContentProjector(
           return retry()
         } finally {
           await handle?.close().catch(() => {})
-          spool?.close()
+          if (spool) {
+            try { spool.clearQueryCache() } catch { /* ignore */ }
+            spool.close()
+          }
           if (spoolDirectory) await rm(spoolDirectory, { recursive: true, force: true })
         }
       })

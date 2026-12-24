@@ -346,13 +346,32 @@ export function installWindowLifecycle({
   window: BrowserWindow
   shouldQuit: () => boolean
 }) {
+  let saveTimer: ReturnType<typeof setTimeout> | null = null
+  const flushSave = () => {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (!window.isDestroyed()) saveWindowState(app, window)
+  }
+  const scheduleSave = () => {
+    if (saveTimer !== null) clearTimeout(saveTimer)
+    saveTimer = setTimeout(flushSave, 250)
+  }
+
   window.on('close', (event) => {
-    saveWindowState(app, window)
+    flushSave()
     if (shouldQuit()) return
     event.preventDefault()
     hideWindowSafely(window)
   })
+  window.on('closed', () => {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+  })
 
-  window.on('move', () => saveWindowState(app, window))
-  window.on('resize', () => saveWindowState(app, window))
+  window.on('move', scheduleSave)
+  window.on('resize', scheduleSave)
 }

@@ -1,50 +1,14 @@
-import { handleSessionCollaborationUiApi } from './api/sessionCollaboration.js'
-import { getSessionCollaborationService } from './services/sessionCollaborationHost.js'
 /**
  * API Router — 将请求路由到对应的 API handler
+ *
+ * Route modules are loaded on demand via dynamic import() so an idle server
+ * does not eagerly parse, evaluate, and retain unused API trees and their
+ * CLI/SDK dependencies in memory.
  */
 
-import { handleSessionsApi } from './api/sessions.js'
-import { handleMobilePushApi } from './api/mobilePush.js'
-import { handleMobileUpdateApi } from './api/mobileUpdate.js'
-import { handleSettingsApi } from './api/settings.js'
-import { handleModelsApi } from './api/models.js'
-import { handleScheduledTasksApi } from './api/scheduled-tasks.js'
-import { handleSearchApi } from './api/search.js'
-import { handleAgentsApi } from './api/agents.js'
-import { handleStatusApi } from './api/status.js'
-import { handleConversationsApi } from './api/conversations.js'
-import { handleTeamsApi } from './api/teams.js'
-import { handleFilesystemRoute } from './api/filesystem.js'
-import { handleProvidersApi } from './api/providers.js'
-import { handlePluginsApi } from './api/plugins.js'
-import { handleSkillsApi } from './api/skills.js'
-import { handleMarketApi } from './api/market.js'
-import { handleComputerUseApi } from './api/computer-use.js'
-import { handleBrowserUseUiApi } from './api/browser-use.js'
-import { handleCloudspireOAuthApi } from './api/cloudspire-oauth.js'
-import { handleCloudspireOpenAIOAuthApi } from './api/cloudspire-openai-oauth.js'
-import { handleCloudspireGrokOAuthApi } from './api/cloudspire-grok-oauth.js'
-import { handleCloudspireDeepSeekOAuthApi } from './api/cloudspire-deepseek-oauth.js'
-import { handleMcpApi } from './api/mcp.js'
-import { handleDiagnosticsApi } from './api/diagnostics.js'
-import { handleDoctorApi } from './api/doctor.js'
-import { handleH5AccessApi } from './api/h5-access.js'
-import { handleServerAuthApi, handleServerPairApi } from './api/server-auth.js'
-import { handleActivityStatsApi } from './api/activityStats.js'
-import { handleUsageSummaryApi } from './api/usage-summary.js'
-import { handleOpenTargetsApi } from './api/open-targets.js'
-import { handleMemoryApi } from './api/memory.js'
-import { handleDesktopUiApi } from './api/desktop-ui.js'
-import { handleThemesApi } from './api/themes.js'
-import { handleTracesApi } from './api/traces.js'
-import { handleWorkflowsApi } from './api/workflows.js'
-import { handleVoiceApi } from './api/voice.js'
-import { handleDraftPromptOptimizeRoute } from './api/promptOptimize.js'
 import { apiPerformanceMonitor } from './services/apiPerformanceMonitor.js'
 
 import { hasOnlyRemoteBrowserUsePatchKeys, projectRemoteBrowserUseConfig, projectRemoteConnectors, projectRemoteProvider, projectRemoteSettings, remoteBrowserUseRouteAllowed, remoteProviderRouteAllowed, remoteSettingsRouteAllowed, replaceRemoteCompatibility, validateRemoteBrowserUseConfigPatch, validateRemoteSettingsPatch, type ApiRequestContext } from './remoteBrowserPolicy.js'
-import { ProviderService } from './services/providerService.js'
 import type { SavedProvider } from './types/provider.js'
 import { remoteProviderNeedsCredentials } from './remoteProviderCredentials.js'
 
@@ -60,7 +24,9 @@ export async function handleApiRequest(req: Request, url: URL, context: ApiReque
 
 async function handleApiRequestWithoutPerformance(req: Request, url: URL, context: ApiRequestContext = {}): Promise<Response> {
   const mobileParts = url.pathname.split('/').filter(Boolean)
-  if (mobileParts[1] === 'sessions' && mobileParts[2] === 'mobile-push') return handleMobilePushApi(req, mobileParts, context)
+  if (mobileParts[1] === 'sessions' && mobileParts[2] === 'mobile-push') {
+    return (await import('./api/mobilePush.js')).handleMobilePushApi(req, mobileParts, context)
+  }
   if (!context.remoteBrowser) return routeApiRequest(req, url, context)
   const parts = url.pathname.split('/').filter(Boolean)
   if (
@@ -104,6 +70,7 @@ async function handleApiRequestWithoutPerformance(req: Request, url: URL, contex
         }
       }
       if (isProvider) {
+        const { ProviderService } = await import('./services/providerService.js')
         const saved = createsProvider ? undefined : await new ProviderService().getProvider(parts[2]!)
         if (saved && remoteProviderNeedsCredentials(saved, input)) {
           return Response.json({ error: 'Changing a credential destination requires an explicit API key', code: 'REMOTE_PROVIDER_CREDENTIAL_REQUIRED' }, { status: 400 })
@@ -152,137 +119,181 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
   const resource = segments[1]
 
   switch (resource) {
-    case 'session-collaboration':
+    case 'session-collaboration': {
+      const [{ handleSessionCollaborationUiApi }, { getSessionCollaborationService }] = await Promise.all([
+        import('./api/sessionCollaboration.js'),
+        import('./services/sessionCollaborationHost.js'),
+      ])
       return handleSessionCollaborationUiApi(req, url, await getSessionCollaborationService())
+    }
     case 'sessions': {
       // Route /api/sessions/:id/chat/* to conversations handler
       const subResource = segments[3]
       if (subResource === 'chat') {
-        return handleConversationsApi(req, url, segments)
+        return (await import('./api/conversations.js')).handleConversationsApi(req, url, segments)
       }
-      return handleSessionsApi(req, url, segments)
+      const fast = await (await import('./api/sessionsReadRoutes.js')).tryHandleSessionsReadFastPath(req, url, segments)
+      if (fast) return fast
+      return (await import('./api/sessions.js')).handleSessionsApi(req, url, segments)
     }
 
     case 'conversations':
-      return handleConversationsApi(req, url, segments)
+      return (await import('./api/conversations.js')).handleConversationsApi(req, url, segments)
 
     case 'settings':
-      return handleSettingsApi(req, url, segments)
+      return (await import('./api/settings.js')).handleSettingsApi(req, url, segments)
 
     case 'models':
     case 'effort':
-      return handleModelsApi(req, url, segments)
+      return (await import('./api/models.js')).handleModelsApi(req, url, segments)
 
     case 'permissions':
-      return handleSettingsApi(req, url, segments) // permissions under settings
+      return (await import('./api/settings.js')).handleSettingsApi(req, url, segments) // permissions under settings
 
     case 'scheduled-tasks':
-      return handleScheduledTasksApi(req, url, segments)
+      return (await import('./api/scheduled-tasks.js')).handleScheduledTasksApi(req, url, segments)
 
     case 'search':
-      return handleSearchApi(req, url, segments)
+      return (await import('./api/search.js')).handleSearchApi(req, url, segments)
 
-    case 'agents':
+    case 'agents': {
+      const fast = await (await import('./api/agentsReadFastPath.js')).tryHandleAgentsReadFastPath(req, url, segments)
+      if (fast) return fast
+      return (await import('./api/agents.js')).handleAgentsApi(req, url, segments)
+    }
     case 'tasks':
-      return handleAgentsApi(req, url, segments)
+      return (await import('./api/agents.js')).handleAgentsApi(req, url, segments)
 
     case 'status':
-      return handleStatusApi(req, url, segments, context.requestKind ?? (context.remoteBrowser ? 'h5-browser' : 'local-trusted'))
+      return (await import('./api/status.js')).handleStatusApi(req, url, segments, context.requestKind ?? (context.remoteBrowser ? 'h5-browser' : 'local-trusted'))
 
     case 'teams':
-      return handleTeamsApi(req, url, segments)
+      return (await import('./api/teams.js')).handleTeamsApi(req, url, segments)
 
     case 'workflows':
-      return handleWorkflowsApi(req, url, segments)
+      return (await import('./api/workflows.js')).handleWorkflowsApi(req, url, segments)
 
     case 'providers':
-      return handleProvidersApi(req, url, segments)
+      return (await import('./api/providers.js')).handleProvidersApi(req, url, segments)
 
     case 'cloudspire-oauth':
-      return handleCloudspireOAuthApi(req, url, segments)
+      return (await import('./api/cloudspire-oauth.js')).handleCloudspireOAuthApi(req, url, segments)
 
     case 'cloudspire-openai-oauth':
-      return handleCloudspireOpenAIOAuthApi(req, url, segments)
+      return (await import('./api/cloudspire-openai-oauth.js')).handleCloudspireOpenAIOAuthApi(req, url, segments)
 
     case 'cloudspire-grok-oauth':
-      return handleCloudspireGrokOAuthApi(req, url, segments)
+      return (await import('./api/cloudspire-grok-oauth.js')).handleCloudspireGrokOAuthApi(req, url, segments)
 
     case 'cloudspire-deepseek-oauth':
-      return handleCloudspireDeepSeekOAuthApi(req, url, segments)
+      return (await import('./api/cloudspire-deepseek-oauth.js')).handleCloudspireDeepSeekOAuthApi(req, url, segments)
 
     case 'adapters':
       // Adapter protocols pull in platform SDKs that are unnecessary for the
       // core server path. Load them only when this API is actually used.
       return (await import('./api/adapters.js')).handleAdaptersApi(req, url, segments)
 
-    case 'skills':
-      return handleSkillsApi(req, url, segments)
+    case 'skills': {
+      if (req.method === 'GET' && segments[2] === 'mentions') {
+        const [{ listCapabilityMentions }, { getCwd }, { errorResponse }] = await Promise.all([
+          import('./services/capabilityMentionService.js'),
+          import('../utils/cwd.js'),
+          import('./middleware/errorHandler.js'),
+        ])
+        try {
+          return Response.json(await listCapabilityMentions(url.searchParams.get('cwd') || getCwd(), {
+            providerId: url.searchParams.get('providerId') || undefined,
+            agentProfile: url.searchParams.get('agentProfile') === 'lean' ? 'lean' : undefined,
+          }))
+        } catch (error) {
+          return errorResponse(error)
+        }
+      }
+      if (req.method === 'GET' && segments[2] === 'commands') {
+        const [{ tryFastBundledSlashCommands }, { getCwd }] = await Promise.all([
+          import('./services/capabilityMentionService.js'),
+          import('../utils/cwd.js'),
+        ])
+        const fastCommands = tryFastBundledSlashCommands(url.searchParams.get('cwd') || getCwd(), {
+          providerId: url.searchParams.get('providerId') || undefined,
+          agentProfile: url.searchParams.get('agentProfile') || undefined,
+        })
+        if (fastCommands) {
+          return Response.json({ commands: fastCommands })
+        }
+      }
+      return (await import('./api/skills.js')).handleSkillsApi(req, url, segments)
+    }
 
     case 'market':
-      return handleMarketApi(req, url, segments)
+      return (await import('./api/market.js')).handleMarketApi(req, url, segments)
 
     case 'mcp':
-      return handleMcpApi(req, url, segments)
+      return (await import('./api/mcp.js')).handleMcpApi(req, url, segments)
 
     case 'connectors':
       return (await import('./api/connectors.js')).handleConnectorsApi(req, url, segments)
 
     case 'plugins':
-      return handlePluginsApi(req, url, segments)
+      return (await import('./api/plugins.js')).handlePluginsApi(req, url, segments)
 
     case 'computer-use':
-      return handleComputerUseApi(req, url, segments)
+      return (await import('./api/computer-use.js')).handleComputerUseApi(req, url, segments)
 
     case 'browser-use':
-      return handleBrowserUseUiApi(req, url, segments)
+      if (req.method === 'GET' && segments[2] === 'config' && !segments[3]) {
+        const { loadBrowserUseConfig } = await import('../services/browserUse/config.js')
+        return Response.json(loadBrowserUseConfig({ bypassCache: true }))
+      }
+      return (await import('./api/browser-use.js')).handleBrowserUseUiApi(req, url, segments)
 
     case 'diagnostics':
-      return handleDiagnosticsApi(req, url, segments)
+      return (await import('./api/diagnostics.js')).handleDiagnosticsApi(req, url, segments)
 
     case 'doctor':
-      return handleDoctorApi(req, url, segments)
+      return (await import('./api/doctor.js')).handleDoctorApi(req, url, segments)
 
     case 'h5-access':
-      return handleH5AccessApi(req, url, segments)
+      return (await import('./api/h5-access.js')).handleH5AccessApi(req, url, segments)
 
     case 'server-pair':
-      return handleServerPairApi(req, url, segments, { serverPort: context.serverPort ?? 3456 })
+      return (await import('./api/server-auth.js')).handleServerPairApi(req, url, segments, { serverPort: context.serverPort ?? 3456 })
 
     case 'server-auth':
-      return handleServerAuthApi(req, url, segments, { serverPort: context.serverPort ?? 3456 })
+      return (await import('./api/server-auth.js')).handleServerAuthApi(req, url, segments, { serverPort: context.serverPort ?? 3456 })
 
     case 'activity-stats':
-      return handleActivityStatsApi(req, url, segments)
+      return (await import('./api/activityStats.js')).handleActivityStatsApi(req, url, segments)
 
     case 'usage-summary':
-      return handleUsageSummaryApi(req, url, segments)
+      return (await import('./api/usage-summary.js')).handleUsageSummaryApi(req, url, segments)
 
     case 'open-targets':
-      return handleOpenTargetsApi(req, url, segments)
+      return (await import('./api/open-targets.js')).handleOpenTargetsApi(req, url, segments)
 
     case 'memory':
-      return handleMemoryApi(req, url, segments)
+      return (await import('./api/memory.js')).handleMemoryApi(req, url, segments)
 
     case 'desktop-ui':
-      return handleDesktopUiApi(req, url, segments)
+      return (await import('./api/desktop-ui.js')).handleDesktopUiApi(req, url, segments)
 
     case 'themes':
-      return handleThemesApi(req, url, segments)
+      return (await import('./api/themes.js')).handleThemesApi(req, url, segments)
 
     case 'voice':
-      return handleVoiceApi(req, url, segments)
+      return (await import('./api/voice.js')).handleVoiceApi(req, url, segments)
 
     case 'prompt-optimize':
-      return handleDraftPromptOptimizeRoute(req, url, segments)
+      return (await import('./api/promptOptimize.js')).handleDraftPromptOptimizeRoute(req, url, segments)
 
     case 'traces':
-      return handleTracesApi(req, url, segments)
+      return (await import('./api/traces.js')).handleTracesApi(req, url, segments)
 
     case 'filesystem':
-      return handleFilesystemRoute(url.pathname, url, req.signal, req.headers, req)
+      return (await import('./api/filesystem.js')).handleFilesystemRoute(url.pathname, url, req.signal, req.headers, req)
 
     case 'mobile-update':
-      return handleMobileUpdateApi(req, url, segments)
+      return (await import('./api/mobileUpdate.js')).handleMobileUpdateApi(req, url, segments)
 
     default:
       return Response.json(

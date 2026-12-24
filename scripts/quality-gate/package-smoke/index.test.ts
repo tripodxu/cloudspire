@@ -47,10 +47,54 @@ function createRepoRoot() {
   return rootDir
 }
 
+function writeRuntimeManifestResources(rootDir: string, resourcesDir: string, packagePath: string) {
+  const lower = packagePath.toLowerCase()
+  const platform = lower.includes('.app/contents/resources') ? 'macos' : lower.includes('/win') ? 'windows' : 'linux'
+  const arch = lower.includes('arm64') || (platform === 'macos' && (() => {
+    const appRoot = packagePath.slice(0, lower.indexOf('/contents/resources'))
+    const executable = join(rootDir, appRoot, 'Contents/MacOS/cloudspire')
+    return existsSync(executable) && readFileSync(executable).length >= 8 && readFileSync(executable).readUInt32LE(4) === 0x0100000c
+  })()) ? 'arm64' : 'x64'
+  const nodePlatform = platform === 'macos' ? 'darwin' : platform === 'windows' ? 'win32' : 'linux'
+  const unpacked = 'app.asar.unpacked'
+  const sharp = `sharp-${nodePlatform}-${arch}`
+  const nativeFiles = [
+    `${unpacked}/node_modules/@img/${sharp}/lib/${sharp}.node`,
+    `${unpacked}/node_modules/@img/colour/package.json`,
+    `${unpacked}/node_modules/sharp/package.json`,
+    `${unpacked}/node_modules/detect-libc/package.json`,
+    `${unpacked}/node_modules/semver/package.json`,
+  ]
+  if (platform !== 'windows') nativeFiles.push(`${unpacked}/node_modules/@img/sharp-libvips-${nodePlatform}-${arch}/lib/libvips.so`)
+  else nativeFiles.push(`${unpacked}/node_modules/node-pty/build/Release/conpty/conpty.dll`)
+  const dynamicFiles = [
+    'index.html',
+    'm/index.html',
+    'assets/i18n-fixture.js',
+    'assets/mermaid-fixture.js',
+    'assets/katex-fixture.js',
+    'assets/pdf.worker-fixture.js',
+    'assets/xterm-fixture.js',
+    'assets/workspaceDiffHighlight.worker-fixture.js',
+    'assets/fixture.wasm',
+    'assets/KaTeX_Main-Regular-fixture.woff2',
+    'fonts/ui.woff2',
+  ].map(path => `${unpacked}/dist/${path}`).filter(path => platform !== 'macos' || (!path.endsWith('/dist/index.html') && !path.endsWith('/dist/m/index.html')))
+  for (const path of [...nativeFiles, ...dynamicFiles]) {
+    const target = join(resourcesDir, ...path.split('/'))
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, 'runtime fixture')
+  }
+  mkdirSync(join(resourcesDir, unpacked, 'node_modules', 'node-pty'), { recursive: true })
+}
+
 function writeFile(rootDir: string, relativePath: string, content: string | Uint8Array = 'ok') {
   const fullPath = join(rootDir, relativePath)
   mkdirSync(dirname(fullPath), { recursive: true })
   writeFileSync(fullPath, content)
+  if (relativePath.toLowerCase().endsWith('/resources/app.asar')) {
+    writeRuntimeManifestResources(rootDir, dirname(fullPath), relativePath)
+  }
 
   if (relativePath.endsWith('.app/Contents/MacOS/cloudspire')) {
     for (const framework of ['Electron Framework', 'Squirrel', 'ReactiveObjC', 'Mantle']) {
@@ -908,6 +952,7 @@ describe('packaged artifact inspection', () => {
       artifactsDir: 'desktop/build-artifacts/windows-x64',
     })
 
+    expect(report.missingChecks).toEqual([])
     expect(report.passed).toBe(true)
     expect(report.artifactsDir.replaceAll('\\', '/').endsWith('desktop/build-artifacts/windows-x64')).toBe(true)
   })
@@ -1251,7 +1296,6 @@ describe('packaged artifact inspection', () => {
     tempDirs.push(rootDir)
     writeLinuxRelease(rootDir, {
       'build/Release/pty.node': linuxElf('x64'),
-      'prebuilds/darwin-arm64/pty.node': thinMachO('arm64'),
     })
 
     const report = await inspectPackagedArtifacts(rootDir, {

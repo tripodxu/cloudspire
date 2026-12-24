@@ -21,9 +21,9 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { streamSessionMetadata } from './sessionMetadataReader.js'
-import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, displayPreview, readBoundedHistoryPage, streamBoundedHistory, withHistoryReadBudget, type HistoryPageInfo } from './boundedSessionHistory.js'
+import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, displayPreview, readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, summarizeOversizedHistoryRecord, withHistoryReadBudget, type HistoryPageInfo, type OversizedRecordChunk, type OversizedRecordSummary } from './boundedSessionHistory.js'
 import { measureEntryWithMediaRefs, projectMessageMedia } from './toolImageMedia.js'
-import { constants, createReadStream, createWriteStream, type Stats } from 'node:fs'
+import { constants, createReadStream, createWriteStream, type BigIntStats, type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
@@ -31,7 +31,7 @@ import * as os from 'node:os'
 import { createInterface } from 'node:readline'
 import { ApiError } from '../middleware/errorHandler.js'
 import { sanitizePath as sanitizePortablePath } from '../../utils/sessionStoragePortable.js'
-import { migrateFileHistorySnapshot, type FileHistorySnapshot } from '../../utils/fileHistory.js'
+import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { findCanonicalGitRoot, findCanonicalGitRootPreservingPathIdentity } from '../../utils/git.js'
 import { calculateUSDCost, MODEL_COSTS } from '../../utils/modelCost.js'
 import {
@@ -55,20 +55,17 @@ import {
 } from '../../utils/contextBudget.js'
 import { getCanonicalName } from '../../utils/model/model.js'
 import { isFirstPartyAnthropicBaseUrl } from '../../utils/model/providers.js'
-import {
-  resolveSessionWorkspaceLaunch,
-  type CreateSessionRepositoryOptions,
-  type PreparedSessionWorkspace,
+import type {
+  CreateSessionRepositoryOptions,
+  PreparedSessionWorkspace,
 } from './repositoryLaunchService.js'
 import { registerCanonicalFilesystemAccessRoot } from './filesystemAccessRoots.js'
 import { normalizeDriveRootPathForPlatform } from './windowsDrivePath.js'
 import { cleanSessionTitleSource } from '../../utils/sessionTitleText.js'
-import {
-  roughTokenCountEstimationForMessage,
-} from '../../services/tokenEstimation.js'
 import type { AssistantMessage } from '../../types/message.js'
-import { SYNTHETIC_MODEL } from '../../utils/messages.js'
-import { getTokenUsage, isUsableContextUsage } from '../../utils/tokens.js'
+import type { roughTokenCountEstimationForMessage as RoughTokenEstimator } from '../../services/tokenEstimation.js'
+import type { getTokenUsage as GetTokenUsageFn, isUsableContextUsage as IsUsableContextUsageFn } from '../../utils/tokens.js'
+const SYNTHETIC_MODEL = '<synthetic>'
 import { ProviderService } from './providerService.js'
 import { OPENAI_OFFICIAL_PROVIDER_ID, isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
 import { GROK_OFFICIAL_PROVIDER_ID, isGrokOfficialProviderId } from './grokOfficialProvider.js'
@@ -620,9 +617,16 @@ function createTranscriptContextAccumulator(): TranscriptContextAccumulator {
   }
 }
 
+type TranscriptContextHelpers = {
+  roughTokenCountEstimationForMessage: typeof RoughTokenEstimator
+  getTokenUsage: typeof GetTokenUsageFn
+  isUsableContextUsage: typeof IsUsableContextUsageFn
+}
+
 function accumulateTranscriptContext(
   state: TranscriptContextAccumulator,
   entry: RawEntry,
+  helpers: TranscriptContextHelpers,
 ): void {
   if (entry.type === 'system' && entry.subtype === 'compact_boundary') {
     state.latestUsage = null
@@ -650,7 +654,7 @@ function accumulateTranscriptContext(
     entry.type === 'assistant' ||
     entry.type === 'attachment'
   ) {
-    tokens = roughTokenCountEstimationForMessage(entry)
+    tokens = helpers.roughTokenCountEstimationForMessage(entry)
     state.estimatedTokensFromMessages += tokens
     if (!state.transcriptHasMediaInput && hasMediaInput([entry])) {
       state.transcriptHasMediaInput = true
@@ -674,9 +678,9 @@ function accumulateTranscriptContext(
     state.estimatedTokensAfterUsage += tokens
   }
 
-  const usage = assistant ? getTokenUsage(assistant) : undefined
+  const usage = assistant ? helpers.getTokenUsage(assistant) : undefined
   const model = entry.message?.model
-  if (!usage || typeof model !== 'string' || !isUsableContextUsage(usage)) return
+  if (!usage || typeof model !== 'string' || !helpers.isUsableContextUsage(usage)) return
 
   const inputTokens =
     typeof usage.input_tokens === 'number' ? usage.input_tokens : 0
@@ -745,9 +749,48 @@ function normalizeMessageUsage(usage: RawMessageUsage): MessageUsage | undefined
   return Object.keys(normalized).length > 0 ? normalized : undefined
 }
 
+type SessionFileStat = Stats | BigIntStats
+
+function nsToMs(ns: bigint): number {
+  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1_000_000
+}
+
+function toNumericStats(stat: SessionFileStat): Stats {
+  if (typeof stat.size === 'number') return stat as Stats
+  const big = stat as BigIntStats
+  return {
+    ...big,
+    dev: Number(big.dev),
+    ino: Number(big.ino),
+    mode: Number(big.mode),
+    nlink: Number(big.nlink),
+    uid: Number(big.uid),
+    gid: Number(big.gid),
+    rdev: Number(big.rdev),
+    size: Number(big.size),
+    blksize: Number(big.blksize),
+    blocks: Number(big.blocks),
+    atimeMs: nsToMs(big.atimeNs),
+    mtimeMs: nsToMs(big.mtimeNs),
+    ctimeMs: nsToMs(big.ctimeNs),
+    birthtimeMs: nsToMs(big.birthtimeNs),
+    isFile: () => big.isFile(),
+    isDirectory: () => big.isDirectory(),
+    isBlockDevice: () => big.isBlockDevice(),
+    isCharacterDevice: () => big.isCharacterDevice(),
+    isSymbolicLink: () => big.isSymbolicLink(),
+    isFIFO: () => big.isFIFO(),
+    isSocket: () => big.isSocket(),
+  } as unknown as Stats
+}
+
+function sessionFileStatSignature(stat: SessionFileStat): string {
+  const mtimeNs = 'mtimeNs' in stat ? stat.mtimeNs : BigInt(Math.round(stat.mtimeMs * 1_000_000))
+  return `${stat.dev}:${stat.ino}:${stat.size}:${mtimeNs}`
+}
+
 type SessionListSummaryCacheEntry = {
-  mtimeMs: number
-  size: number
+  signature: string
   summary: SessionListSummary
 }
 
@@ -768,6 +811,26 @@ function compareIndexedListRows(left: IndexedSessionRow, right: IndexedSessionRo
 
 const DEFAULT_SESSION_LIST_CACHE_MAX_ENTRIES = 16
 const DEFAULT_SESSION_LIST_SUMMARY_CACHE_MAX_ENTRIES = 20_000
+
+/** Run an async mapper over a bounded number of in-flight items, preserving input order. */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, concurrency), items.length)
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex
+      nextIndex += 1
+      if (index >= items.length) return
+      results[index] = await mapper(items[index]!, index)
+    }
+  }))
+  return results
+}
 
 const VALID_SESSION_PERMISSION_MODES = new Set([
   'default',
@@ -1369,17 +1432,18 @@ export class SessionService {
   private async getCachedSessionListSummary(
     filePath: string,
     projectDir: string,
-    stat: Stats,
+    stat: SessionFileStat,
     scope: string,
   ): Promise<SessionListSummary> {
+    const signature = sessionFileStatSignature(stat)
     const cached = this.sessionListSummaryCache.get(filePath)
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (cached && cached.signature === signature) {
       this.sessionListSummaryCache.delete(filePath)
       this.sessionListSummaryCache.set(filePath, cached)
       return this.cloneSessionListSummary(cached.summary)
     }
 
-    const requestKey = `${filePath}:${stat.mtimeMs}:${stat.size}`
+    const requestKey = `${filePath}:${signature}`
     const inFlight = this.sessionListSummaryRequests.get(requestKey)
     if (inFlight) {
       return this.cloneSessionListSummary(await inFlight)
@@ -1388,7 +1452,7 @@ export class SessionService {
     // Share the read-only fallback with the reference picker and saved tabs
     // outside the recent page. The gateway checks scope, mode and the full
     // stat signature on each hit, so don't copy these rows into the file cache.
-    const compatible = this.localIndexGateway.getFileListSummary?.(filePath, stat)
+    const compatible = this.localIndexGateway.getFileListSummary?.(filePath, toNumericStats(stat))
     if (compatible) return compatible
 
     const request = this.scanSessionListSummary(filePath, projectDir, stat)
@@ -1397,8 +1461,7 @@ export class SessionService {
       const summary = await request
       if (this.activeSessionListCacheScope === scope) {
         this.sessionListSummaryCache.set(filePath, {
-          mtimeMs: stat.mtimeMs,
-          size: stat.size,
+          signature,
           summary: this.cloneSessionListSummary(summary),
         })
         this.enforceSessionListSummaryCacheCapacity()
@@ -1614,13 +1677,15 @@ export class SessionService {
   private async scanSessionListSummary(
     filePath: string,
     projectDir: string,
-    _stat: { birthtime: Date; mtime: Date },
+    stat: SessionFileStat,
   ): Promise<SessionListSummary> {
-    return (await this.getMetadataProjection(filePath, projectDir)).summary
+    return (await this.getMetadataProjection(filePath, projectDir, stat)).summary
   }
 
-  private async getMetadataProjection(filePath: string, projectDir: string): Promise<SessionMetadataProjection> {
-    const stat = await fs.stat(filePath, { bigint: true })
+  private async getMetadataProjection(filePath: string, projectDir: string, knownStat?: SessionFileStat): Promise<SessionMetadataProjection> {
+    // The cold session list already stat'ed every source. Reuse only bigint
+    // stats so the nanosecond signature cannot alias a same-ms replacement.
+    const stat = knownStat && 'mtimeNs' in knownStat ? knownStat : await fs.stat(filePath, { bigint: true })
     const signature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
     const key = `${this.getConfigDir()}\0${filePath}`
     const cached = this.metadataProjectionCache.get(key)
@@ -3722,6 +3787,18 @@ export class SessionService {
 
     const contextState = createTranscriptContextAccumulator()
     const usageLedger: UsageLedger = new Map()
+    const [
+      { roughTokenCountEstimationForMessage },
+      { getTokenUsage, isUsableContextUsage },
+    ] = await Promise.all([
+      import('../../services/tokenEstimation.js'),
+      import('../../utils/tokens.js'),
+    ])
+    const contextHelpers: TranscriptContextHelpers = {
+      roughTokenCountEstimationForMessage,
+      getTokenUsage,
+      isUsableContextUsage,
+    }
 
     await this.streamJsonlFile(found.filePath, (entry) => {
       if (typeof entry.message?.model === 'string') {
@@ -3796,7 +3873,7 @@ export class SessionService {
         transcriptMessageCount += 1
       }
 
-      accumulateTranscriptContext(contextState, entry)
+      accumulateTranscriptContext(contextState, entry, contextHelpers)
 
       const usage = entry.message?.usage
       const model = entry.message?.model
@@ -4831,32 +4908,37 @@ export class SessionService {
         if (!discoveredPaths.has(filePath)) this.sessionListSummaryCache.delete(filePath)
       }
     }
-    const filesWithStats = (await Promise.all(sessionFiles.map(async (sessionFile) => {
+    // Bound both filesystem fan-out and memory: a large history used to issue
+    // one stat per session at once and then scan transcripts strictly serially,
+    // which spent seconds in per-file open/close overhead on Windows.
+    const filesWithStats = (await mapWithConcurrency(sessionFiles, 64, async (sessionFile) => {
       try {
         return {
           ...sessionFile,
-          stat: await fs.stat(sessionFile.filePath),
+          stat: await fs.stat(sessionFile.filePath, { bigint: true }),
         }
       } catch {
         return null
       }
-    }))).filter((item): item is NonNullable<typeof item> => item !== null)
+    })).filter((item): item is NonNullable<typeof item> => item !== null)
 
-    const summarizedFiles: Array<{
+    const summarizedFiles = (await mapWithConcurrency(filesWithStats, 8, async (item) => {
+      try {
+        const summary = await this.getCachedSessionListSummary(item.filePath, item.projectDir, item.stat, scope)
+        if (summary.isTeamWorker) return null
+        return { ...item, summary }
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'HISTORY_BUSY') throw error
+        // Skip unreadable files
+        return null
+      }
+    })).filter((item): item is {
       filePath: string
       projectDir: string
       sessionId: string
-      stat: Stats
+      stat: SessionFileStat
       summary: SessionListSummary
-    }> = []
-    for (const item of filesWithStats) {
-      try {
-        const summary = await this.getCachedSessionListSummary(item.filePath, item.projectDir, item.stat, scope)
-        if (!summary.isTeamWorker) summarizedFiles.push({ ...item, summary })
-      } catch {
-        // Skip unreadable files
-      }
-    }
+    } => item !== null)
 
     summarizedFiles.sort((a, b) => {
       const modifiedAtDifference =
@@ -5179,6 +5261,7 @@ export class SessionService {
           ...options,
           signal: controller.signal,
           budget: options.largeBatch ? HISTORY_PAGE_BUDGET_MAX : undefined,
+          captureOversized: true,
           measure: mediaRefs ? measureEntryWithMediaRefs : undefined,
         })
         // A referenced-session read only needs the records on this page. Building
@@ -5189,10 +5272,31 @@ export class SessionService {
           : await this.projectHistoryPageEntries(found.filePath, result, controller.signal)
         const entries = result.entries.map(item => item.entry as RawEntry)
         const messages = this.entriesToMessages(projection.entries)
+        let oversizedRecords: OversizedRecordSummary[] | undefined
+        if (result.oversized?.length) {
+          oversizedRecords = []
+          for (const item of result.oversized) {
+            try {
+              oversizedRecords.push(await summarizeOversizedHistoryRecord(found.filePath, item, controller.signal))
+            } catch {
+              oversizedRecords.push({
+                byteStart: item.byteStart,
+                byteEnd: item.byteEnd,
+                lineBytes: item.byteEnd - item.byteStart,
+                headPreview: '',
+                tailPreview: '',
+              })
+            }
+          }
+        }
         const response = {
           messages: mediaRefs ? messages.map(message => projectMessageMedia(message, sessionId)) : messages,
           taskNotifications: this.taskNotificationsFromEntries(entries),
-          page: { ...result.page, contextScanBytes: projection.contextScanBytes },
+          page: {
+            ...result.page,
+            contextScanBytes: projection.contextScanBytes,
+            ...(oversizedRecords?.length ? { oversizedRecords } : {}),
+          },
         }
         // The full-history path is already bounded by the reader's own byte budget,
         // so only the single-record page path needs the "one oversized record"
@@ -5212,6 +5316,24 @@ export class SessionService {
     entry.promise.catch(() => {})
     this.sessionHistoryPageRequests.set(requestKey, entry)
     return this.attachHistoryPageWaiter(requestKey, entry, options.signal)
+  }
+
+  async getOversizedHistoryRecordChunk(
+    sessionId: string,
+    options: {
+      byteStart?: number
+      byteEnd?: number
+      offset?: number
+      length?: number
+      cursor?: string
+      sourceVersion?: string
+      signal?: AbortSignal
+    },
+  ): Promise<OversizedRecordChunk> {
+    if (isSideChatId(sessionId)) throw ApiError.notFound('Oversized history record not found')
+    const found = await this.findSessionFile(sessionId)
+    if (!found) throw ApiError.notFound(`Session not found: ${sessionId}`)
+    return readOversizedHistoryRecordChunk(found.filePath, options)
   }
 
   async getSessionHistory(sessionId: string): Promise<{
@@ -5675,6 +5797,7 @@ export class SessionService {
     // expand relative paths — in bundled sidecar mode the server's cwd is
     // typically '/'. Callers (IM adapters) already send absolute realPath,
     // but we log here so cwd regressions are caught early.
+    const { resolveSessionWorkspaceLaunch } = await import('./repositoryLaunchService.js')
     const preparedWorkspace = await resolveSessionWorkspaceLaunch(
       resolvedWorkDir,
       repositoryOptions,
@@ -6818,6 +6941,7 @@ export class SessionService {
         })).entries
     }
     const snapshotsByMessageId = new Map<string, FileHistorySnapshot>()
+    let migrateFileHistorySnapshot: typeof import('../../utils/fileHistory.js').migrateFileHistorySnapshot | null = null
 
     for (const entry of entries) {
       if (entry.type !== 'file-history-snapshot' || !entry.snapshot) continue
@@ -6831,6 +6955,7 @@ export class SessionService {
 
       if (!snapshotMessageId) continue
 
+      migrateFileHistorySnapshot ??= (await import('../../utils/fileHistory.js')).migrateFileHistorySnapshot
       const beforeMapValid = !!entry.snapshot.trackedFileBackups && typeof entry.snapshot.trackedFileBackups === 'object' && !Array.isArray(entry.snapshot.trackedFileBackups)
       snapshotsByMessageId.set(snapshotMessageId, migrateFileHistorySnapshot({
         messageId: snapshotMessageId as FileHistorySnapshot['messageId'],

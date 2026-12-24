@@ -43,6 +43,7 @@ function ConnectedApp() {
   useEffect(
     () => installHiddenSessionRelease(useChatStore, {
       scope: shellLayout === 'desktop' ? 'open-tabs' : 'active-tab',
+      inactiveTabIdleMs: shellLayout === 'desktop' ? 180_000 : null,
     }),
     [shellLayout],
   )

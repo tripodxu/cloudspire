@@ -53,6 +53,7 @@ export type SearchContentDatabase = {
   transaction<T>(operation: (database: SearchContentWriteOperation) => T): T
   checkpointPassive(): SearchContentCheckpointResult
   getStorageStats(): SearchContentStorageStats
+  shrinkMemory?(): void
   close(): void
 }
 
@@ -88,6 +89,8 @@ function configureConnection(database: Database): void {
   database.exec('PRAGMA foreign_keys = ON')
   database.exec('PRAGMA wal_autocheckpoint = 1000')
   database.exec(`PRAGMA journal_size_limit = ${16 * 1024 * 1024}`)
+  database.exec('PRAGMA cache_size = -4096')
+  database.exec('PRAGMA temp_store = FILE')
 }
 
 function isThenable(value: unknown): boolean {
@@ -127,6 +130,7 @@ export function openSearchContentDatabase(options?: {
     throw error
   }
 
+  const MAX_STATEMENT_CACHE_ENTRIES = 128
   const statements = new Map<string, OwnedStatement>()
   let closed = false
   let transactionDepth = 0
@@ -136,9 +140,21 @@ export function openSearchContentDatabase(options?: {
   }
   const statement = (sql: string): OwnedStatement => {
     const cached = statements.get(sql)
-    if (cached) return cached
+    if (cached) {
+      statements.delete(sql)
+      statements.set(sql, cached)
+      return cached
+    }
     const created = database.query(sql) as unknown as OwnedStatement
     statements.set(sql, created)
+    if (statements.size > MAX_STATEMENT_CACHE_ENTRIES) {
+      const oldestKey = statements.keys().next().value
+      if (oldestKey !== undefined) {
+        const evicted = statements.get(oldestKey)
+        statements.delete(oldestKey)
+        evicted?.finalize?.()
+      }
+    }
     return created
   }
   const createReadOperation = (): SearchContentReadOperation => ({
@@ -206,6 +222,7 @@ export function openSearchContentDatabase(options?: {
         log: number
         checkpointed: number
       }, []>('PRAGMA wal_checkpoint(PASSIVE)').get()
+      try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
       return {
         busy: row?.busy ?? 0,
         logFrames: row?.log ?? 0,
@@ -218,6 +235,10 @@ export function openSearchContentDatabase(options?: {
         databaseBytes: fileSize(databasePath),
         walBytes: fileSize(`${databasePath}-wal`),
       }
+    },
+    shrinkMemory() {
+      if (closed) return
+      try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
     },
     close() {
       if (closed) return

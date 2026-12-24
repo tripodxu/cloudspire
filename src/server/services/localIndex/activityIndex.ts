@@ -1,16 +1,18 @@
 import { feature } from 'bun:bundle'
 import type { ModelUsage } from '../../../entrypoints/agentSdkTypes.js'
+import type {
+  ClaudeCodeStats,
+  DailyActivity,
+  DailyModelTokens,
+  ProcessedStats,
+  SessionStats,
+  StatsDateRange,
+} from '../../../utils/stats.js'
 import {
   countUtcCalendarDaysInclusive,
   processedStatsToClaudeCodeStats,
   resolveStatsDateRange,
-  type ClaudeCodeStats,
-  type DailyActivity,
-  type DailyModelTokens,
-  type ProcessedStats,
-  type SessionStats,
-  type StatsDateRange,
-} from '../../../utils/stats.js'
+} from './statsMath.js'
 import { estimateCostUSD } from '../../../utils/usageAccounting.js'
 import type {
   LocalIndexDatabase,

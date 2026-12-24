@@ -12,7 +12,7 @@ import {
 } from '../../utils/fileHistory.js'
 import { ANTIGRAVITY_PROVIDER_ID } from './antigravityAcp.js'
 import { conversationService } from './conversationService.js'
-import { canonicalizeFilesystemAccessPath } from './filesystemAccessRoots.js'
+import { canonicalizeFilesystemAccessPath, canonicalizeFilesystemAccessPathWithCache } from './filesystemAccessRoots.js'
 import { createTranscriptReadBudget, hasMalformedFileHistoryBefore, sessionService, type MessageEntry, type TranscriptReadBudget } from './sessionService.js'
 import {
   collectErroredToolUseIds,
@@ -634,6 +634,8 @@ function normalizeTranscriptRelativePath(filePath: string): string {
 function resolveTranscriptToolPath(
   filePath: unknown,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): { path: string; absolutePath: string; identityPath: string } | null {
   if (typeof filePath !== 'string' || !filePath.trim()) return null
   const normalizedBaseDir = resolve(baseDir)
@@ -647,7 +649,7 @@ function resolveTranscriptToolPath(
       ? normalizeTranscriptRelativePath(relative(normalizedBaseDir, absolutePath))
       : normalizeComparablePath(absolutePath),
     absolutePath,
-    identityPath: toFileIdentityPath(absolutePath),
+    identityPath: toScannedFileIdentityPath(absolutePath, frozen, scanCache),
   }
 }
 
@@ -700,6 +702,8 @@ function buildTranscriptEditChange(
 function extractApplyPatchTranscriptChanges(
   patch: unknown,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): TranscriptFileChange[] {
   if (typeof patch !== 'string') return []
   const changes: TranscriptFileChange[] = []
@@ -708,7 +712,7 @@ function extractApplyPatchTranscriptChanges(
     const match = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/) ??
       line.match(/^\*\*\* Move to: (.+)$/)
     if (!match?.[1]) continue
-    const filePath = resolveTranscriptToolPath(match[1], baseDir)
+    const filePath = resolveTranscriptToolPath(match[1], baseDir, frozen, scanCache)
     if (!filePath) continue
     changes.push({
       path: filePath.path,
@@ -726,10 +730,12 @@ function extractTranscriptChangesFromTool(
   toolName: string,
   input: Record<string, unknown>,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): TranscriptFileChange[] {
   const normalizedToolName = toolName.toLowerCase()
   if (normalizedToolName === 'write') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath) return []
     const content = typeof input.content === 'string' ? input.content : ''
     return [{
@@ -743,13 +749,13 @@ function extractTranscriptChangesFromTool(
   }
 
   if (normalizedToolName === 'edit') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath) return []
     return [buildTranscriptEditChange(filePath, input)]
   }
 
   if (normalizedToolName === 'multiedit') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath || !Array.isArray(input.edits)) return []
     return input.edits
       .filter((edit): edit is Record<string, unknown> => !!edit && typeof edit === 'object')
@@ -760,6 +766,8 @@ function extractTranscriptChangesFromTool(
     const filePath = resolveTranscriptToolPath(
       input.notebook_path ?? input.file_path ?? input.path,
       baseDir,
+      frozen,
+      scanCache,
     )
     if (!filePath) return []
     const oldString = typeof input.old_source === 'string' ? input.old_source : ''
@@ -775,7 +783,7 @@ function extractTranscriptChangesFromTool(
   }
 
   if (normalizedToolName === 'apply_patch') {
-    return extractApplyPatchTranscriptChanges(input.patch, baseDir)
+    return extractApplyPatchTranscriptChanges(input.patch, baseDir, frozen, scanCache)
   }
 
   return []
@@ -954,6 +962,7 @@ function collectTranscriptFileChanges(
   turnMessages: MessageEntry[],
   baseDir: string,
   frozen = false,
+  scanCache?: TurnScanCache,
 ): TranscriptTurnFileEvidence {
   if (turnMessages.length === 0) {
     return { confirmedChanges: [], uncertainChanges: [], unverifiedChangeSources: [] }
@@ -998,11 +1007,13 @@ function collectTranscriptFileChanges(
         record.name,
         input as Record<string, unknown>,
         message.cwd ?? baseDir,
+        frozen,
+        scanCache,
       )
       if (extractedChanges.length === 0) unverifiedChangeSources.add(record.name)
 
       for (const extracted of extractedChanges) {
-        const change = frozen ? { ...extracted, identityPath: toFileIdentityPath(extracted.absolutePath, true) } : extracted
+        const change = frozen ? { ...extracted, identityPath: toScannedFileIdentityPath(extracted.absolutePath, true, scanCache) } : extracted
         const existing = changes.get(change.identityPath)
         if (!existing) {
           changes.set(change.identityPath, change)
@@ -1247,12 +1258,13 @@ function findTranscriptTurnDiff(
 /** Memo for one checkpoint listing, where every turn revisits carried-forward paths. */
 type TurnScanCache = {
   identityPath: Map<string, string>
+  canonicalPaths: Map<string, string>
   backupReadable: Map<string, Promise<boolean>>
   safeTrackedPath: Map<string, Promise<boolean>>
 }
 
 function createTurnScanCache(): TurnScanCache {
-  return { identityPath: new Map(), backupReadable: new Map(), safeTrackedPath: new Map() }
+  return { identityPath: new Map(), canonicalPaths: new Map(), backupReadable: new Map(), safeTrackedPath: new Map() }
 }
 
 /** Each identity costs a realpath call; a listing resolves the same paths every turn. */
@@ -1264,7 +1276,10 @@ function toScannedFileIdentityPath(
   const key = `${frozen}\0${filePath}`
   const cached = cache?.identityPath.get(key)
   if (cached !== undefined) return cached
-  const identityPath = toFileIdentityPath(filePath, frozen)
+  const canonicalPath = frozen
+    ? resolve(filePath)
+    : canonicalizeFilesystemAccessPathWithCache(filePath, cache?.canonicalPaths)
+  const identityPath = process.platform === 'win32' ? canonicalPath.toLowerCase() : canonicalPath
   cache?.identityPath.set(key, identityPath)
   return identityPath
 }
@@ -2073,6 +2088,7 @@ async function buildTurnCheckpointStateFromContext(
     turnMessages,
     checkpointBaseDir,
     frozen,
+    scanCache,
   )
   const { preview, restoreAvailable, unverifiedChangeSources } = mergeTurnCodePreviews(
     snapshotPreview,

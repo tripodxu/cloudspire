@@ -1885,48 +1885,61 @@ app.whenReady().then(async () => {
     !validation && typeof getServerProfileManager !== 'undefined'
       ? getServerProfileManager().getActiveRemoteConnection()
       : null
+  let backgroundServerStart = Promise.resolve()
   if (startupRemoteConnection) {
     console.log(`[desktop] starting in remote server mode (${startupRemoteConnection.serverUrl}); skipping local sidecar`)
   } else {
-    try {
-      // A sidecar orphaned by an earlier crash/exit can keep the fixed server
-      // port (and the public-access gateway port) bound; sweep our own
-      // leftover binaries before reserving the port. Best effort: a cleanup
-      // failure must never block server startup.
+    const startLocalServer = async () => {
       try {
-        const swept = killOrphanSidecars(unpackedRoot())
-        if (swept > 0) {
-          console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
-          appendHostDiagnostic(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
-        }
-      } catch (cleanupError) {
-        console.error('[desktop] orphan sidecar cleanup failed before server start', cleanupError)
-      }
-      await getServerRuntime().startServer()
-      if (validation) {
-        await getServerRuntime().validateMigrationStartup()
-        await getDataMigration().completeValidation()
-        validation = false
-        await getServerRuntime().activateAfterMigrationValidation()
-        delete process.env.CLOUDSPIRE_MIGRATION_VALIDATION
-      }
-    } catch (error) {
-      if (validation) {
+        // A sidecar orphaned by an earlier crash/exit can keep the fixed server
+        // port (and the public-access gateway port) bound; sweep our own
+        // leftover binaries before reserving the port. Best effort: a cleanup
+        // failure must never block server startup.
         try {
-          await getServerRuntime().stopAllAndWait()
-          await getDataMigration().failValidation(error)
-          delete process.env.CLOUDSPIRE_MIGRATION_VALIDATION
-          clearAppManagedPortableEnv()
-          applyStartupPortableMode(app)
-          serverRuntime = null
-          await getServerRuntime().startServer().catch(startError => console.error('[desktop] original directory restart failed', startError))
-        } catch (recoveryError) {
-          setStorageWritesFrozen(true)
-          dialog.showErrorBox('数据目录不可用 / Data directory unavailable', recoveryError instanceof Error ? recoveryError.message : 'Migration recovery failed')
-          await createMainWindow()
-          return
+          const swept = killOrphanSidecars(unpackedRoot())
+          if (swept > 0) {
+            console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+            appendHostDiagnostic(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+          }
+        } catch (cleanupError) {
+          console.error('[desktop] orphan sidecar cleanup failed before server start', cleanupError)
         }
-      } else console.error('[desktop] failed to start Electron server sidecar', error)
+        await getServerRuntime().startServer()
+        if (validation) {
+          await getServerRuntime().validateMigrationStartup()
+          await getDataMigration().completeValidation()
+          validation = false
+          await getServerRuntime().activateAfterMigrationValidation()
+          delete process.env.CLOUDSPIRE_MIGRATION_VALIDATION
+        }
+      } catch (error) {
+        if (validation) {
+          try {
+            await getServerRuntime().stopAllAndWait()
+            await getDataMigration().failValidation(error)
+            delete process.env.CLOUDSPIRE_MIGRATION_VALIDATION
+            clearAppManagedPortableEnv()
+            applyStartupPortableMode(app)
+            serverRuntime = null
+            await getServerRuntime().startServer().catch(startError => console.error('[desktop] original directory restart failed', startError))
+          } catch (recoveryError) {
+            setStorageWritesFrozen(true)
+            dialog.showErrorBox('数据目录不可用 / Data directory unavailable', recoveryError instanceof Error ? recoveryError.message : 'Migration recovery failed')
+            await createMainWindow()
+            return 'recovered-stop'
+          }
+        } else console.error('[desktop] failed to start Electron server sidecar', error)
+      }
+      return 'ok'
+    }
+
+    if (validation) {
+      const outcome = await startLocalServer()
+      if (outcome === 'recovered-stop') return
+    } else {
+      // Overlap sidecar boot with main BrowserWindow creation and renderer
+      // asset parse; renderer IPC `runtimeGetServerUrl` joins `startPromise`.
+      backgroundServerStart = startLocalServer().then(() => undefined)
     }
   }
   await installApplicationMenu(app, () => mainWindow)
@@ -1949,6 +1962,7 @@ app.whenReady().then(async () => {
     })
   }
   await createMainWindow()
+  await backgroundServerStart
   scheduleNotificationSmoke({
     env: process.env,
     NotificationClass: Notification,

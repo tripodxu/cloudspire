@@ -13,15 +13,10 @@
 
 import { getCloudspireFallbackKeys, SettingsService } from '../services/settingsService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
-import { ensureDesktopCliLauncherInstalled } from '../services/desktopCliLauncherService.js'
-import { conversationService } from '../services/conversationService.js'
-import {
-  DEFAULT_OUTPUT_STYLE_NAME,
-  getAllOutputStyles,
-  type OutputStyleConfig,
-} from '../../constants/outputStyles.js'
+import type { OutputStyleConfig } from '../../constants/outputStyles.js'
 import { getCwd } from '../../utils/cwd.js'
-import { cleanupOldSessionFiles } from '../../utils/cleanup.js'
+
+const DEFAULT_OUTPUT_STYLE_NAME = 'default'
 
 const settingsService = new SettingsService()
 
@@ -87,6 +82,7 @@ export async function handleSettingsApi(
 
       case 'cli-launcher':
         if (method !== 'GET') throw methodNotAllowed(method)
+        const { ensureDesktopCliLauncherInstalled } = await import('../services/desktopCliLauncherService.js')
         return Response.json(await ensureDesktopCliLauncherInstalled())
 
       default:
@@ -116,12 +112,14 @@ async function handleUserSettings(req: Request): Promise<Response> {
   if (req.method === 'PUT') {
     const body = await parseJsonBody(req)
     await settingsService.updateUserSettings(body)
-    syncThinkingSettingToActiveSessions(body)
-    syncFastModeSettingToActiveSessions(body)
+    await syncThinkingSettingToActiveSessions(body)
+    await syncFastModeSettingToActiveSessions(body)
     if (Object.prototype.hasOwnProperty.call(body, 'autoQuestion')) {
+      const { conversationService } = await import('../services/conversationService.js')
       conversationService.refreshAutoQuestionSettings()
     }
     if (Object.prototype.hasOwnProperty.call(body, 'nextPromptSuggestionsEnabled')) {
+      const { conversationService } = await import('../services/conversationService.js')
       await conversationService.refreshPromptSuggestionsSetting()
     }
     return Response.json({ ok: true })
@@ -240,6 +238,7 @@ async function handleSessionCleanup(req: Request): Promise<Response> {
 
   const dryRun = body.dryRun === true
   const cutoffDate = new Date(Date.now() - days * MS_PER_DAY)
+  const { cleanupOldSessionFiles } = await import('../../utils/cleanup.js')
   const result = await cleanupOldSessionFiles(cutoffDate, { dryRun })
 
   return Response.json({
@@ -294,6 +293,7 @@ function getWorkDirFromUrl(url: URL): string | undefined {
 
 async function listOutputStyles(workDir?: string): Promise<OutputStyleListItem[]> {
   const cwd = workDir ?? getCwd()
+  const { getAllOutputStyles } = await import('../../constants/outputStyles.js')
   const styles = await getAllOutputStyles(cwd)
   return Object.entries(styles).map(([value, config]) => ({
     value,
@@ -303,7 +303,7 @@ async function listOutputStyles(workDir?: string): Promise<OutputStyleListItem[]
   }))
 }
 
-function syncThinkingSettingToActiveSessions(settings: Record<string, unknown>): void {
+async function syncThinkingSettingToActiveSessions(settings: Record<string, unknown>): Promise<void> {
   if (
     !Object.prototype.hasOwnProperty.call(settings, 'alwaysThinkingEnabled') ||
     typeof settings.alwaysThinkingEnabled !== 'boolean'
@@ -311,12 +311,13 @@ function syncThinkingSettingToActiveSessions(settings: Record<string, unknown>):
     return
   }
 
+  const { conversationService } = await import('../services/conversationService.js')
   conversationService.setMaxThinkingTokensForActiveSessions(
     settings.alwaysThinkingEnabled ? null : 0,
   )
 }
 
-function syncFastModeSettingToActiveSessions(settings: Record<string, unknown>): void {
+async function syncFastModeSettingToActiveSessions(settings: Record<string, unknown>): Promise<void> {
   if (!Object.prototype.hasOwnProperty.call(settings, 'fastMode')) {
     return
   }
@@ -325,5 +326,6 @@ function syncFastModeSettingToActiveSessions(settings: Record<string, unknown>):
     return
   }
 
+  const { conversationService } = await import('../services/conversationService.js')
   conversationService.setFastModeForActiveSessions(value === true)
 }

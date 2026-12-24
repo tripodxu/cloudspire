@@ -212,6 +212,42 @@ function windowsPowerShellExecutable(env: NodeJS.ProcessEnv): string {
   return path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
 
+function windowsTasklistExecutable(env: NodeJS.ProcessEnv): string {
+  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
+  return path.win32.join(systemRoot, 'System32', 'tasklist.exe')
+}
+
+/**
+ * Fast native Win32 check to avoid paying ~500-1500ms of PowerShell CLR/WMI
+ * cold startup when no process with the sidecar image name is running at all.
+ * Returns `false` only when tasklist confirms zero matching image names; any
+ * error or ambiguity returns `true` so the full PowerShell path/parent check
+ * runs safely.
+ */
+export function hasRunningWindowsImage(
+  imageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  spawnSyncFn: typeof spawnSync = spawnSync,
+): boolean {
+  try {
+    const result = spawnSyncFn(
+      windowsTasklistExecutable(env),
+      ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env,
+      },
+    )
+    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') return true
+    return result.stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`)
+  } catch {
+    return true
+  }
+}
+
 /**
  * PIDs of sidecars launched from this installation (the server sidecar and its
  * adapter children) whose parent process is gone, excluding the current
@@ -239,6 +275,9 @@ export function listOrphanSidecarPids(
   const platform = deps.platform ?? process.platform
   if (platform !== 'win32') return []
   const executable = resolveSidecarExecutable(desktopRoot)
+  if (!deps.spawnSyncFn && !hasRunningWindowsImage(path.win32.basename(executable), deps.env ?? process.env)) {
+    return []
+  }
   // The path travels through the environment instead of the script text:
   // PowerShell also treats U+2018/U+2019 as quote characters, so escaping only
   // ASCII single quotes could let a path with a smart quote break out.

@@ -1,0 +1,330 @@
+import { describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { generateHistoryFixture, parseHistoryFixtureArgs } from './history-fixture'
+import { classifyProcess, ProcessTreeTracker, summarizeTreeSamples, type ProcessSnapshot } from './process-tree-sampler'
+import {
+  BENCHMARK_NAME,
+  BENCHMARK_SCHEMA_VERSION,
+  type BenchmarkRunReport,
+  type ScenarioResult,
+  launchReadyMs,
+} from './offline-benchmark'
+import { compareReports, compareFiles, renderCompareMarkdown } from './compare-benchmarks'
+
+function scenario(overrides: Partial<ScenarioResult> = {}): ScenarioResult {
+  return {
+    status: 'passed',
+    assertions: [{ name: 'ok', ok: true }],
+    metrics: {
+      peakPrivateBytes: { value: 100 * 1048576, unit: 'bytes', direction: 'lower', samples: [100 * 1048576] },
+      readyMedianMs: { value: 1000, unit: 'ms', direction: 'lower', samples: [1000] },
+    },
+    requiredProcessClasses: ['main'],
+    process: {
+      samples: 1, windowSeconds: 1, cores: 20,
+      peakPrivateBytes: 100, peakWorkingSetBytes: 120,
+      steadyPrivateBytesMedian: 90, steadyWorkingSetBytesMedian: 100,
+      cpuPercent: 0.5, cpuSecondsDelta: 0.5, readBytes: 0, writeBytes: 0,
+      processCountMax: 2, handlesMax: 100, threadsMax: 20,
+      byClassPeak: { main: { privateBytes: 10, workingSetBytes: 12, maxCount: 1 } },
+    },
+    ...overrides,
+  }
+}
+
+function report(overrides: Partial<BenchmarkRunReport> = {}): BenchmarkRunReport {
+  return {
+    schemaVersion: BENCHMARK_SCHEMA_VERSION,
+    benchmark: BENCHMARK_NAME,
+    label: 'test',
+    commit: 'abc123',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: '2026-01-01T00:01:00.000Z',
+    environment: {},
+    options: { seed: 96, rounds: 5, warmup: 1, scenarios: ['index'], fixture: 'fixture.jsonl' },
+    fixtures: {},
+    scenarios: { index: scenario() },
+    assertions: [{ scenario: 'index', name: 'ok', ok: true }],
+    ...overrides,
+  }
+}
+
+describe('offline benchmark comparator', () => {
+  it('passes identical reports with 0% change and writes markdown', () => {
+    const result = compareReports(report(), report())
+    expect(result.valid).toBe(true)
+    expect(result.rows.every(row => row.changePercent === 0)).toBe(true)
+    const md = renderCompareMarkdown(result)
+    expect(md).toContain('PASS')
+    expect(md).toContain('peakPrivateBytes')
+  })
+
+  it('reports improvement with the documented formula', () => {
+    const candidate = report({
+      scenarios: {
+        index: scenario({
+          metrics: {
+            peakPrivateBytes: { value: 50 * 1048576, unit: 'bytes', direction: 'lower', samples: [50 * 1048576] },
+            readyMedianMs: { value: 1000, unit: 'ms', direction: 'lower', samples: [1000] },
+          },
+        }),
+      },
+    })
+    const result = compareReports(report(), candidate)
+    const row = result.rows.find(item => item.metric === 'peakPrivateBytes')!
+    expect(row.changePercent).toBeCloseTo(50, 5)
+    expect(row.status).toBe('improved')
+    expect(result.valid).toBe(true)
+  })
+
+  it('fails non-zero on a memory increase beyond the threshold', () => {
+    const candidate = report({
+      scenarios: {
+        index: scenario({
+          metrics: { peakPrivateBytes: { value: 120 * 1048576, unit: 'bytes', direction: 'lower', samples: [120 * 1048576] } },
+        }),
+      },
+    })
+    const result = compareReports(report(), candidate)
+    expect(result.valid).toBe(false)
+    expect(result.errors.map(error => error.code)).toContain('regression')
+    const dir = mkdtempSync(join(tmpdir(), 'compare-test-'))
+    try {
+      const baselinePath = join(dir, 'baseline.json')
+      const candidatePath = join(dir, 'candidate.json')
+      writeFileSync(baselinePath, JSON.stringify(report()))
+      writeFileSync(candidatePath, JSON.stringify(candidate))
+      const { exitCode } = compareFiles({ baselinePath, candidatePath, outDir: dir })
+      expect(exitCode).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns non-zero for missing input files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'compare-missing-'))
+    try {
+      const { exitCode, result } = compareFiles({
+        baselinePath: join(dir, 'nope-baseline.json'),
+        candidatePath: join(dir, 'nope-candidate.json'),
+        outDir: dir,
+      })
+      expect(exitCode).toBe(1)
+      expect(result.errors.some(error => error.code === 'missing-input')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns non-zero for wrong versions', () => {
+    const candidate = report({ schemaVersion: 2 })
+    const result = compareReports(report(), candidate)
+    expect(result.valid).toBe(false)
+    expect(result.errors.map(error => error.code)).toContain('wrong-version')
+  })
+
+  it('returns non-zero when a sample is missing', () => {
+    const candidate = report({
+      scenarios: {
+        index: scenario({ metrics: { readyMedianMs: { value: 900, unit: 'ms', direction: 'lower', samples: [900] } } }),
+      },
+    })
+    const result = compareReports(report(), candidate)
+    expect(result.valid).toBe(false)
+    expect(result.errors.some(error => error.code === 'missing-sample' && error.metric === 'peakPrivateBytes')).toBe(true)
+    expect(result.rows.find(row => row.metric === 'peakPrivateBytes')?.status).toBe('missing')
+  })
+
+  it('returns non-zero when the process breakdown is missing', () => {
+    const candidate = report({
+      scenarios: { index: scenario({ process: undefined }) },
+    })
+    const result = compareReports(report(), candidate)
+    expect(result.valid).toBe(false)
+    expect(result.errors.map(error => error.code)).toContain('missing-process')
+
+    const missingClass = report({
+      scenarios: {
+        index: scenario({
+          requiredProcessClasses: ['main', 'service'],
+          process: {
+            ...scenario().process!,
+            byClassPeak: { main: { privateBytes: 10, workingSetBytes: 12, maxCount: 1 } },
+          },
+        }),
+      },
+    })
+    const second = compareReports(report(), missingClass)
+    expect(second.errors.some(error => error.code === 'missing-process' && error.message.includes('service'))).toBe(true)
+  })
+
+  it('returns non-zero when a business assertion failed', () => {
+    const candidate = report({
+      scenarios: {
+        index: scenario({ assertions: [{ name: 'corpus-validated', ok: false, detail: 'mismatch' }] }),
+      },
+    })
+    const result = compareReports(report(), candidate)
+    expect(result.valid).toBe(false)
+    expect(result.errors.map(error => error.code)).toContain('assertion-failed')
+  })
+
+  it('reports absolute change without division when the baseline is zero', () => {
+    const baseline = report({
+      scenarios: {
+        index: scenario({ metrics: { peakPrivateBytes: { value: 0, unit: 'bytes', direction: 'lower', samples: [0] } } }),
+      },
+    })
+    const candidate = report({
+      scenarios: {
+        index: scenario({ metrics: { peakPrivateBytes: { value: 1024, unit: 'bytes', direction: 'lower', samples: [1024] } } }),
+      },
+    })
+    const result = compareReports(baseline, candidate, { maxRegressionPercent: 2048 })
+    const row = result.rows.find(item => item.metric === 'peakPrivateBytes')!
+    expect(row.zeroBaseline).toBe(true)
+    expect(row.changePercent).toBeNull()
+    expect(row.absoluteChange).toBe(1024)
+    expect(result.valid).toBe(true)
+    expect(renderCompareMarkdown(result)).toContain('1024')
+  })
+
+  it('rejects zero-baseline regressions beyond the absolute threshold', () => {
+    const baseline = report({ scenarios: { index: scenario({ metrics: { readyMedianMs: { value: 0, unit: 'ms', direction: 'lower', samples: [0] } } }) } })
+    const candidate = report({ scenarios: { index: scenario({ metrics: { readyMedianMs: { value: 11, unit: 'ms', direction: 'lower', samples: [11] } } }) } })
+    const result = compareReports(baseline, candidate)
+    expect(result.valid).toBe(false)
+    expect(result.rows.find(row => row.metric === 'readyMedianMs')?.withinThreshold).toBe(false)
+    expect(result.errors.some(error => error.code === 'regression' && error.metric === 'readyMedianMs')).toBe(true)
+  })
+
+  it('rejects missing baseline samples and mismatched deterministic inputs', () => {
+    const baseline = report({ scenarios: { index: scenario({ metrics: { readyMedianMs: { value: null, unit: 'ms', direction: 'lower', samples: [] } } }) } })
+    const missing = compareReports(baseline, report())
+    expect(missing.valid).toBe(false)
+    expect(missing.errors.some(error => error.code === 'missing-sample' && error.message.startsWith('baseline'))).toBe(true)
+
+    const mismatched = report({ options: { ...report().options, seed: 97 } })
+    const result = compareReports(report(), mismatched)
+    expect(result.valid).toBe(false)
+    expect(result.errors.some(error => error.code === 'mismatched-input' && error.message.includes('seed'))).toBe(true)
+  })
+})
+
+describe('launch readiness', () => {
+  it('requires window, input and health milestones', () => {
+    expect(launchReadyMs(100, 200, 300)).toBe(300)
+    expect(launchReadyMs(100, Number.POSITIVE_INFINITY, 300)).toBe(Number.POSITIVE_INFINITY)
+    expect(launchReadyMs(100, 200, null)).toBe(Number.POSITIVE_INFINITY)
+  })
+})
+
+describe('history fixture generator', () => {
+  it('is byte-identical for the same seed and differs for another seed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'history-fixture-'))
+    try {
+      const first = await generateHistoryFixture({ messages: 40, seed: 96 }, join(dir, 'a.jsonl'))
+      const second = await generateHistoryFixture({ messages: 40, seed: 96 }, join(dir, 'b.jsonl'))
+      const other = await generateHistoryFixture({ messages: 40, seed: 97 }, join(dir, 'c.jsonl'))
+      expect(first.manifest.sha256).toBe(second.manifest.sha256)
+      expect(first.manifest.bytes).toBe(second.manifest.bytes)
+      expect(first.manifest.expectedIds).toEqual(second.manifest.expectedIds)
+      expect(first.manifest.sha256).not.toBe(other.manifest.sha256)
+      expect(first.manifest.records).toBe(40)
+      expect(first.manifest.expectedIds).toHaveLength(40)
+      expect(first.manifest.expectedIdsDigest).toMatch(/^[a-f0-9]{64}$/)
+      expect(first.manifest.toolCallCount).toBeGreaterThan(0)
+      expect(first.manifest.toolResultCount).toBeGreaterThanOrEqual(first.manifest.toolCallCount - 1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('parses CLI arguments with seed 096 preserved as 96', () => {
+    const parsed = parseHistoryFixtureArgs(['--out', 'x', '--seed', '096', '--messages', '100,200'])
+    expect(parsed.seed).toBe(96)
+    expect(parsed.sizes).toEqual([100, 200])
+  })
+})
+
+describe('process tree sampler aggregation', () => {
+  const proc = (pid: number, ppid: number, overrides: Partial<ProcessSnapshot['processes'][number]> = {}) => ({
+    pid, ppid, name: 'cloudspire.exe', cmd: '', created: '2026-01-01T00:00:00.000Z',
+    ws: 1000, private: 800, handles: 10, threads: 2, cpu: 0, read: 0, write: 0, ...overrides,
+  })
+
+  it('classifies Electron helpers and sidecars', () => {
+    expect(classifyProcess('cloudspire.exe', 'cloudspire.exe app.asar')).toBe('main')
+    expect(classifyProcess('cloudspire.exe', 'cloudspire.exe --type=renderer')).toBe('renderer')
+    expect(classifyProcess('cloudspire.exe', 'cloudspire.exe --type=gpu-process')).toBe('gpu')
+    expect(classifyProcess('claude-sidecar.exe', 'claude-sidecar server --port 1')).toBe('service')
+    expect(classifyProcess('rg.exe', 'rg')).toBe('helper')
+    expect(classifyProcess('powershell.exe', 'powershell -File x')).toBe('sampler')
+  })
+
+  it('tracks descendants across exit, sums private bytes and accumulates CPU once', () => {
+    const tracker = new ProcessTreeTracker(10)
+    const first = tracker.push({
+      t: 0, wall: 0, root: 10,
+      processes: [
+        proc(10, 1, { cpu: 1 }),
+        proc(11, 10, { name: 'claude-sidecar.exe', cmd: 'claude-sidecar server', private: 500, ws: 600, cpu: 0.5 }),
+        proc(99, 1, { name: 'unrelated.exe', private: 99999 }),
+      ],
+    })
+    expect(first.processCount).toBe(2)
+    expect(first.privateBytes).toBe(1300)
+    expect(first.byClass.main.count).toBe(1)
+    expect(first.byClass.service.count).toBe(1)
+    expect(first.cpuSeconds).toBeCloseTo(1.5, 5)
+
+    // Short-lived helper spawns and exits between samples; its last CPU is kept.
+    const second = tracker.push({
+      t: 1000, wall: 1000, root: 10,
+      processes: [
+        proc(10, 1, { cpu: 2.5 }),
+        proc(12, 10, { name: 'rg.exe', cmd: 'rg', private: 300, ws: 350, cpu: 0.25 }),
+      ],
+    })
+    expect(second.processCount).toBe(2)
+    expect(second.privateBytes).toBe(1100)
+    expect(second.byClass.helper.count).toBe(1)
+    // The exited sidecar's last observed CPU (0.5s) remains part of the total.
+    expect(second.cpuSeconds).toBeCloseTo(3.25, 5)
+
+    // Pid reuse with a new creation time is a different process; the old CPU
+    // does not shrink and the new process joins when its parent is a member.
+    const third = tracker.push({
+      t: 2000, wall: 2000, root: 10,
+      processes: [
+        proc(10, 1, { cpu: 3 }),
+        proc(11, 10, { name: 'claude-sidecar.exe', created: '2026-01-01T00:01:00.000Z', private: 400, ws: 450, cpu: 0.1 }),
+      ],
+    })
+    expect(third.cpuSeconds).toBeCloseTo(3.85, 5)
+    expect(third.processCount).toBe(2)
+
+    const summary = summarizeTreeSamples([first, second, third], { cores: 4 })
+    expect(summary.peakPrivateBytes).toBe(1300)
+    expect(summary.cpuPercent).toBeCloseTo(((3.85 - 1.5) / 2 / 4) * 100, 5)
+    expect(summary.processCountMax).toBe(2)
+    expect(summary.byClassPeak.service?.maxCount).toBe(1)
+  })
+
+  it('keeps descendants first observed after their known parent exits', () => {
+    const tracker = new ProcessTreeTracker(10)
+    tracker.push({
+      t: 0, wall: 0, root: 10,
+      processes: [proc(10, 1), proc(11, 10, { name: 'claude-sidecar.exe' })],
+    })
+    const next = tracker.push({
+      t: 100, wall: 100, root: 10,
+      processes: [proc(10, 1), proc(12, 11, { name: 'rg.exe', private: 300, ws: 350 })],
+    })
+    expect(next.processes.map(process => process.pid)).toEqual([10, 12])
+    expect(next.privateBytes).toBe(1100)
+    expect(next.byClass.helper.count).toBe(1)
+  })
+})

@@ -325,6 +325,18 @@ export class MobilePushService {
    * phones that pull.
    */
   async tick() {
+    this.load()
+    const before = this.stored!.registrations.length
+    this.stored!.registrations = this.stored!.registrations.filter(row => this.retained(row))
+    if (before !== this.stored!.registrations.length) this.persist()
+    if (
+      this.stored!.registrations.length === 0 &&
+      this.previous.size === 0 &&
+      this.retries.size === 0 &&
+      this.liveDeliveredAt.size === 0
+    ) {
+      return
+    }
     const lanes = (['pull', 'relay'] as const).filter(lane => !this.lanes[lane].ticking)
     if (!lanes.length) return
     for (const lane of lanes) {

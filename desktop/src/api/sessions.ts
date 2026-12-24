@@ -51,16 +51,46 @@ type MessagesResponse = {
   messages: MessageEntry[]
   taskNotifications?: AgentTaskNotification[]
 }
+export type OversizedRecordSummary = {
+  byteStart: number
+  byteEnd: number
+  lineBytes: number
+  uuid?: string
+  type?: string
+  timestamp?: string
+  toolUseId?: string
+  headPreview: string
+  tailPreview: string
+}
+export type OversizedRecordChunk = {
+  byteStart: number
+  byteEnd: number
+  lineBytes: number
+  sourceVersion: string
+  offset: number
+  chunk: string
+  chunkBytes: number
+  hasMore: boolean
+  nextOffset: number | null
+  nextCursor: string | null
+  uuid?: string
+  type?: string
+  timestamp?: string
+  toolUseId?: string
+}
 export type SessionHistoryPage = MessagesResponse & {
   page?: {
     nextCursor: string | null
     previousCursor?: string | null
+    tailCursor?: string
+    tailComplete?: boolean
     hasMore: boolean
     contentTruncated?: boolean
     historyComplete: boolean
     sourceVersion: string
     scannedBytes: number
     omittedOversizedEntries: number
+    oversizedRecords?: OversizedRecordSummary[]
   }
 }
 export type SessionHistoryRecovery = MessagesResponse & {
@@ -652,7 +682,16 @@ export const sessionsApi = {
 
   // The timeline receives one assembled transcript. Ordinary sessions fit in
   // `mode=full`; larger sessions continue within the server's request budgets.
-  async getFullHistory(sessionId: string, options?: ApiRequestOptions): Promise<SessionHistoryPage> {
+  // Callers that want fast first-paint on large histories pass `initialPageOnly`
+  // to fetch only the newest page (`mode=page&media=ref`) and load older pages on demand.
+  async getFullHistory(
+    sessionId: string,
+    options?: ApiRequestOptions & { initialPageOnly?: boolean },
+  ): Promise<SessionHistoryPage> {
+    if (options?.initialPageOnly) {
+      const { initialPageOnly: _initialPageOnly, ...requestOptions } = options
+      return api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages?mode=page&media=ref`, requestOptions)
+    }
     const newest = await api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages?mode=full`, options)
     if (!newest.page?.nextCursor) return newest
 
@@ -721,10 +760,38 @@ export const sessionsApi = {
     }
   },
 
-  getHistoryPage(sessionId: string, page?: { cursor?: string }, options?: ApiRequestOptions) {
+  getHistoryPage(
+    sessionId: string,
+    page?: { cursor?: string; media?: 'ref' | 'inline'; limit?: number },
+    options?: ApiRequestOptions,
+  ) {
     const query = new URLSearchParams()
     if (page?.cursor) query.set('cursor', page.cursor)
+    if (page?.media !== 'inline') query.set('media', 'ref')
+    if (page?.limit !== undefined) query.set('limit', String(page.limit))
     return api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages${query.size ? `?${query}` : ''}`, options)
+  },
+
+  getOversizedRecordChunk(
+    sessionId: string,
+    params: {
+      cursor?: string
+      start?: number
+      end?: number
+      offset?: number
+      length?: number
+      sourceVersion?: string
+    },
+    options?: ApiRequestOptions,
+  ) {
+    const query = new URLSearchParams()
+    if (params.cursor) query.set('cursor', params.cursor)
+    if (params.start !== undefined) query.set('start', String(params.start))
+    if (params.end !== undefined) query.set('end', String(params.end))
+    if (params.offset !== undefined) query.set('offset', String(params.offset))
+    if (params.length !== undefined) query.set('length', String(params.length))
+    if (params.sourceVersion) query.set('sourceVersion', params.sourceVersion)
+    return api.get<OversizedRecordChunk>(`/api/sessions/${sessionId}/messages/oversized?${query.toString()}`, options)
   },
 
   getHistoryRecovery(sessionId: string, options?: ApiRequestOptions) {

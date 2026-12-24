@@ -1,4 +1,7 @@
 import { sanitizeRetryDiagnosticText } from '../../services/api/errorUtils.js'
+import { markConversationServiceImported } from '../runtimeLoadState.js'
+
+markConversationServiceImported()
 import { closeSideChatsForParent, getSideChat, isSideChatId, SIDE_CHAT_BOUNDARY, THEME_DIY_PARENT_SENTINEL } from './sideChatRegistry.js'
 import { migrationMaintenance, waitForMigrationExit } from '../migrationMaintenance.js'
 import { powerActivityClock } from './powerActivityClock.js'
@@ -357,6 +360,8 @@ function networkRoutingFingerprint(
 }
 
 type SessionProcess = {
+  /** Monotonic per-process identity so stale timers can never stop a newer CLI instance. */
+  instanceId: number
   /** A terminating process cannot accept a late permission or user turn. */
   controlRevoked?: boolean
   startedAt?: number
@@ -534,6 +539,7 @@ export type ConversationServiceProcessDeps = {
 }
 
 export class ConversationService {
+  private nextInstanceId = 1
   private sessionStopPromises = new Map<string, Promise<void>>()
   private sessions = new Map<string, SessionProcess>()
   private readonly teamWorkerPermissionOrigins = new WeakMap<object, { sessionId: string; process: SessionProcess }>()
@@ -1163,6 +1169,7 @@ export class ConversationService {
       resolveSdkAttached = resolve
     })
     const session: SessionProcess = {
+      instanceId: this.nextInstanceId++,
       proc,
       startedAt: Date.now(),
       sdkConnectedAt: null,
@@ -1520,6 +1527,7 @@ export class ConversationService {
       slash_commands: acp.initialAvailableCommands,
     }
     const session: SessionProcess = {
+      instanceId: this.nextInstanceId++,
       proc: acp.proc,
       workDir,
       permissionMode: acp.permissionMode,
@@ -3387,19 +3395,32 @@ export class ConversationService {
     pending.clear()
   }
 
+  getSessionInstanceId(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.instanceId ?? null
+  }
+
   /**
    * `keepTeamWorkers` is for restarting a lead's process (runtime or
    * permission change): approved team members are independent processes and
    * keep working while the lead's process is replaced.
+   *
+   * When `expectedInstanceId` is provided, only stops if the currently
+   * registered process matches that exact instance (stale timer guard).
    */
-  stopSession(sessionId: string, options?: { keepTeamWorkers?: boolean }): void {
+  stopSession(
+    sessionId: string,
+    options?: { keepTeamWorkers?: boolean; expectedInstanceId?: number },
+  ): boolean {
+    const session = this.sessions.get(sessionId)
+    if (!session) return false
+    if (options?.expectedInstanceId !== undefined && session.instanceId !== options.expectedInstanceId) {
+      return false
+    }
     if (!options?.keepTeamWorkers) {
       for (const [childId, child] of this.sessions) {
         if (child.teamWorker?.parentSessionId === sessionId) this.stopSession(childId)
       }
     }
-    const session = this.sessions.get(sessionId)
-    if (!session) return
 
     this.cancelAntigravityPromptSuggestion(sessionId, session)
     this.cancelPendingControlRequests(session)
@@ -3413,6 +3434,7 @@ export class ConversationService {
       void antigravityAuxSessionManager.disposeSession(sessionId)
     }
     this.killProcess(sessionId, session)
+    return true
   }
 
   async stopSessionAndWait(
@@ -3568,6 +3590,7 @@ export class ConversationService {
     await Promise.all(activeSessions.map(async ([sessionId, session]) => {
       this.cancelAntigravityPromptSuggestion(sessionId, session)
       this.cancelPendingControlRequests(session)
+      this.clearSessionAutoAnswerWaits(session)
       if (session.antigravity) {
         // 先撤销控制和实时输出（不能在关停时触发延迟重启），但保留历史写入所有权。
         session.controlRevoked = true
@@ -3597,16 +3620,18 @@ export class ConversationService {
   ): Promise<void> {
     this.killProcess(sessionId, session, 'SIGTERM')
 
+    let termTimer: ReturnType<typeof setTimeout> | undefined
     const exited = await Promise.race([
       session.proc.exited.then(() => true, () => !requireExit),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-    ])
+      new Promise<boolean>((resolve) => { termTimer = setTimeout(() => resolve(false), timeoutMs) }),
+    ]).finally(() => { if (termTimer !== undefined) clearTimeout(termTimer) })
     if (!exited) {
       this.killProcess(sessionId, session, 'SIGKILL')
+      let killTimer: ReturnType<typeof setTimeout> | undefined
       const killed = await Promise.race([
         session.proc.exited.then(() => true, () => !requireExit),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500)),
-      ])
+        new Promise<boolean>((resolve) => { killTimer = setTimeout(() => resolve(false), 500) }),
+      ]).finally(() => { if (killTimer !== undefined) clearTimeout(killTimer) })
       if (requireExit && !killed) throw new Error(`CLI process did not confirm exit for session: ${sessionId}`)
     }
     await this.waitForProcessOutputDrain(session, timeoutMs)
@@ -3762,10 +3787,11 @@ export class ConversationService {
     timeoutMs = 250,
   ): Promise<void> {
     const outputDrain = session.outputDrain ?? Promise.resolve()
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       outputDrain.catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-    ])
+      new Promise<void>((resolve) => { drainTimer = setTimeout(resolve, timeoutMs) }),
+    ]).finally(() => { if (drainTimer !== undefined) clearTimeout(drainTimer) })
   }
 
   private sendSdkMessage(

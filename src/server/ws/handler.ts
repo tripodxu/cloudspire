@@ -693,6 +693,8 @@ function hasActiveSessionWork(sessionId: string): boolean {
     hasActiveCliRun(sessionId) ||
     hasActiveBackgroundTasks(sessionId) ||
     conversationService.isAntigravityResponding(sessionId) ||
+    Boolean(peekBrowserUseService()?.hasPendingTakeover(sessionId)) ||
+    computerUseApprovalService.getPendingRequests(sessionId).length > 0 ||
     // An idle lead still owns a working team; reaping it after the renderer
     // disconnects (sleep, reload) would strand every member mid-task.
     hasActiveTeamWorkForParent(sessionId)
@@ -899,7 +901,55 @@ const lastResolvedStartupWorkDirs = new Map<string, string>()
 const prewarmPendingSessions = new Set<string>()
 const prewarmedSessions = new Set<string>()
 const prewarmIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const stopGenerationTimers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
 const DEFAULT_PREWARM_IDLE_TIMEOUT_MS = 5 * 60_000
+const MAX_STREAMED_ASSISTANT_IDS = 2_000
+
+function trackStopGenerationTimer(
+  sessionId: string,
+  fn: () => void,
+  delayMs: number,
+): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(() => {
+    const bucket = stopGenerationTimers.get(sessionId)
+    bucket?.delete(timer)
+    if (bucket && bucket.size === 0) stopGenerationTimers.delete(sessionId)
+    fn()
+  }, delayMs)
+  let bucket = stopGenerationTimers.get(sessionId)
+  if (!bucket) {
+    bucket = new Set()
+    stopGenerationTimers.set(sessionId, bucket)
+  }
+  bucket.add(timer)
+  return timer
+}
+
+function clearStopGenerationTimers(sessionId: string): void {
+  const bucket = stopGenerationTimers.get(sessionId)
+  if (!bucket) return
+  for (const timer of bucket) clearTimeout(timer)
+  stopGenerationTimers.delete(sessionId)
+}
+
+function cancelPendingDisconnectCleanup(sessionId: string): void {
+  const pendingTimer = sessionCleanupTimers.get(sessionId)
+  if (pendingTimer) {
+    clearTimeout(pendingTimer)
+    sessionCleanupTimers.delete(sessionId)
+  }
+  startupDeferredDisconnectCleanups.delete(sessionId)
+  cancelSessionDisconnectWatcher(sessionId)
+  clearBackgroundTaskDisconnectCeiling(sessionId)
+}
+
+function stopSessionIfMatchingInstance(sessionId: string, expectedInstanceId: number | null): void {
+  if (expectedInstanceId !== null) {
+    conversationService.stopSession(sessionId, { expectedInstanceId })
+  } else {
+    conversationService.stopSession(sessionId)
+  }
+}
 const VALID_CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 
 async function sendRepositoryStartupStatus(
@@ -1060,16 +1110,7 @@ export const handleWebSocket = {
     console.log(`[WS] Client connected for session: ${sessionId}`)
 
     // Cancel pending cleanup timer if client reconnects
-    const pendingTimer = sessionCleanupTimers.get(sessionId)
-    if (pendingTimer) {
-      clearTimeout(pendingTimer)
-      sessionCleanupTimers.delete(sessionId)
-    }
-    startupDeferredDisconnectCleanups.delete(sessionId)
-    // Cancel any "let the running turn finish, then clean up" watcher too —
-    // the session is observed again (issue #764).
-    cancelSessionDisconnectWatcher(sessionId)
-    clearBackgroundTaskDisconnectCeiling(sessionId)
+    cancelPendingDisconnectCleanup(sessionId)
 
     addActiveClient(sessionId, ws)
     if (prewarmPendingSessions.has(sessionId) || prewarmedSessions.has(sessionId)) {
@@ -1362,6 +1403,7 @@ async function handleUserMessage(
 ) {
   const persistTitleSource = sessionService.shouldPersistSession()
   const { sessionId } = ws.data
+  cancelPendingDisconnectCleanup(sessionId)
   const collaboration = delivery && !delivery.scheduledTask
 
   const desktopSlashCommand = delivery ? null : getDesktopSlashCommand(message.content)
@@ -3830,8 +3872,12 @@ function handleStopGeneration(
     conversationService.hasSession(sessionId) &&
     conversationService.getSessionRuntimeSelection(sessionId)?.providerId !== ANTIGRAVITY_PROVIDER_ID
   ) {
+    const expectedInstanceId = conversationService.getSessionInstanceId(sessionId)
     // Force-kill if still running after 3 seconds
-    setTimeout(() => {
+    trackStopGenerationTimer(sessionId, () => {
+      if (expectedInstanceId !== null && conversationService.getSessionInstanceId(sessionId) !== expectedInstanceId) {
+        return
+      }
       const stoppedForegroundStillCurrent = Boolean(
         stoppedTurn &&
         stoppedTurn.cancelled &&
@@ -3988,10 +4034,14 @@ function stopLateNonAgentTaskIfRequested(
     return
   }
   const stoppedTurn = activeUserTurns.get(sessionId)
+  const expectedInstanceId = conversationService.getSessionInstanceId(sessionId)
   stopTrackedBackgroundTask(sessionId, lifecycle.taskId)
   // A queued shell start can arrive after the original Stop's task snapshot.
   // Its fallback belongs to that Stop, never to a newly admitted user turn.
-  setTimeout(() => {
+  trackStopGenerationTimer(sessionId, () => {
+    if (expectedInstanceId !== null && conversationService.getSessionInstanceId(sessionId) !== expectedInstanceId) {
+      return
+    }
     const currentTurn = activeUserTurns.get(sessionId)
     if (migrationMaintenance.isActive || !nonAgentStopRequestedSessions.has(sessionId) ||
       (currentTurn && currentTurn !== stoppedTurn) || currentTurn?.replacementAfterStop ||
@@ -5012,6 +5062,7 @@ function cleanupSessionRuntimeState(
   cancelSessionDisconnectWatcher(sessionId)
   startupDeferredDisconnectCleanups.delete(sessionId)
   clearBackgroundTaskDisconnectCeiling(sessionId)
+  clearStopGenerationTimers(sessionId)
   clearSessionTurnObserver(sessionId)
   clearAgentRuntimeState(sessionId, {
     preserveRetryableStops: options?.preserveRetryableAgentStops,
@@ -5040,6 +5091,7 @@ function cleanupSessionRuntimeState(
   lastResolvedStartupWorkDirs.delete(sessionId)
   taskNotificationPersistence.delete(sessionId)
   clearPrewarmState(sessionId)
+  if (!hasActiveClients(sessionId)) clearAuthorizedSessionReferences(sessionId)
 }
 
 function getPrewarmIdleTimeoutMs(): number {
@@ -5069,8 +5121,10 @@ function markPrewarmed(sessionId: string) {
 
   const existingTimer = prewarmIdleTimers.get(sessionId)
   if (existingTimer) clearTimeout(existingTimer)
+  const expectedInstanceId = conversationService.getSessionInstanceId(sessionId)
 
   const timer = setTimeout(() => {
+    if (prewarmIdleTimers.get(sessionId) !== timer) return
     prewarmIdleTimers.delete(sessionId)
     if (!prewarmedSessions.has(sessionId)) return
     const turnActive = hasPendingOrActiveUserTurn(sessionId)
@@ -5085,8 +5139,8 @@ function markPrewarmed(sessionId: string) {
       return
     }
     console.log(`[WS] Prewarmed session ${sessionId} idle for ${timeoutMs}ms, stopping CLI subprocess`)
-    conversationService.stopSession(sessionId)
-    prewarmedSessions.delete(sessionId)
+    stopSessionIfMatchingInstance(sessionId, expectedInstanceId)
+    cleanupSessionRuntimeState(sessionId)
   }, timeoutMs)
   prewarmIdleTimers.set(sessionId, timer)
 }
@@ -5327,6 +5381,7 @@ export async function ensureCliSessionStartedForControl(
   sessionId: string,
   requestUrl: URL,
 ): Promise<void> {
+  cancelPendingDisconnectCleanup(sessionId)
   while (runtimeTransitionPromises.has(sessionId)) {
     await runtimeTransitionPromises.get(sessionId)
   }
@@ -5639,6 +5694,10 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
             : undefined
           if (messageId) {
             streamState.streamedAssistantMessageIds.add(messageId)
+            if (streamState.streamedAssistantMessageIds.size > MAX_STREAMED_ASSISTANT_IDS) {
+              const oldest = streamState.streamedAssistantMessageIds.values().next().value
+              if (oldest !== undefined) streamState.streamedAssistantMessageIds.delete(oldest)
+            }
             streamState.activeMessageIdsByScope.set(scope, messageId)
             streamState.unidentifiedStreamScopes.delete(scope)
           } else {
@@ -6211,7 +6270,11 @@ function sendError(ws: SessionConnection, message: string, code: string) {
  * user-configured grace period (issue #764).
  */
 function getDisconnectCleanupDelayMs(sessionId: string): number {
-  return conversationService.getPendingPermissionRequests(sessionId).length > 0
+  return (
+    conversationService.getPendingPermissionRequests(sessionId).length > 0 ||
+    computerUseApprovalService.getPendingRequests(sessionId).length > 0 ||
+    Boolean(peekBrowserUseService()?.hasPendingTakeover(sessionId))
+  )
     ? PENDING_PERMISSION_DISCONNECT_CLEANUP_MS
     : getDisconnectGraceMs()
 }
@@ -6251,9 +6314,11 @@ function scheduleDisconnectCleanup(sessionId: string): void {
   if (existing) clearTimeout(existing)
 
   const cleanupDelayMs = getDisconnectCleanupDelayMs(sessionId)
+  const expectedInstanceId = conversationService.getSessionInstanceId(sessionId)
   const cleanupTimer = setTimeout(() => {
+    if (sessionCleanupTimers.get(sessionId) !== cleanupTimer) return
     sessionCleanupTimers.delete(sessionId)
-    finishDisconnectCleanup(sessionId, cleanupDelayMs)
+    finishDisconnectCleanup(sessionId, cleanupDelayMs, undefined, expectedInstanceId)
   }, cleanupDelayMs)
   sessionCleanupTimers.set(sessionId, cleanupTimer)
 }
@@ -6269,6 +6334,7 @@ function finishDisconnectCleanup(
   sessionId: string,
   cleanupDelayMs: number,
   settledStartup?: Promise<void>,
+  expectedInstanceId: number | null = null,
 ): void {
   if (migrationMaintenance.isActive || hasActiveClients(sessionId)) return
 
@@ -6280,10 +6346,17 @@ function finishDisconnectCleanup(
     const decideAfterStartup = () => {
       if (startupDeferredDisconnectCleanups.get(sessionId) !== decision) return
       startupDeferredDisconnectCleanups.delete(sessionId)
-      finishDisconnectCleanup(sessionId, cleanupDelayMs, pendingStartup)
+      finishDisconnectCleanup(sessionId, cleanupDelayMs, pendingStartup, null)
     }
     void pendingStartup.then(decideAfterStartup, decideAfterStartup)
     return
+  }
+
+  if (expectedInstanceId !== null) {
+    const currentInstanceId = conversationService.getSessionInstanceId(sessionId)
+    if (currentInstanceId !== null && currentInstanceId !== expectedInstanceId) {
+      return
+    }
   }
 
   const permissionBoundExpired = conversationService
@@ -7538,6 +7611,7 @@ export function __resetWebSocketHandlerStateForTests(): void {
   for (const timer of sessionCleanupTimers.values()) clearTimeout(timer)
   for (const timer of backgroundTaskCleanupTimers.values()) clearTimeout(timer)
   for (const timer of prewarmIdleTimers.values()) clearTimeout(timer)
+  for (const sessionId of [...stopGenerationTimers.keys()]) clearStopGenerationTimers(sessionId)
   for (const remove of sessionDisconnectWatchers.values()) remove()
   for (const tasks of activeAgentTasks.values()) {
     for (const task of tasks.values()) clearAgentStopFinalizationRetry(task)

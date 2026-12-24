@@ -4,6 +4,7 @@ import type { ScheduledTaskTrigger } from '@/types/task'
 import { isInlineImagePath } from '@/lib/attachmentImages'
 import { isSideChatSession } from '@/lib/sideChatSessions'
 import { CHAT_HISTORY_CACHE_BYTES, historyCacheBytes } from '../lib/chatHistoryCache'
+import { dropSession as dropVirtualHeightSession } from '../components/chat/virtualHeightCache'
 import { normalizeSessionReferences, splitSessionReferenceContext } from '@/lib/sessionReferences'
 import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL, didBoundActivityEvict } from '../lib/chatHistoryBudget'
@@ -638,10 +639,20 @@ const pendingGuidedMessageStash = new Map<
   Array<{ messageId: string; queued: QueuedUserMessage }>
 >()
 
+export type PendingMessageJump = {
+  messageId: string | null
+  snippet?: string
+  query?: string
+  nonce: number
+}
+
 type ChatStore = {
   applyBoundedUpdate: (update: (state: ChatStore) => Partial<ChatStore>) => void
   /** Test-only: register fixture rows as durable so eviction can exercise them. */
   markHistoryRowsDurable: (sessionId: string, rows: UIMessage[]) => void
+  pendingMessageJumps: Record<string, PendingMessageJump>
+  requestMessageJump: (sessionId: string, target: { messageId?: string | null; snippet?: string; query?: string }) => void
+  consumeMessageJump: (sessionId: string, nonce?: number) => void
   sessions: Record<string, PerSessionState>
   /** Kept independently of transcripts so releasing a background socket keeps its unread reply. */
   unreadCompletions: ReadonlyMap<string, UnreadCompletion>
@@ -2637,24 +2648,109 @@ function refreshCompletedTranscriptHistory(
   sessionId: string,
 ): void {
   const lifecycleGeneration = currentHistoryLifecycle(sessionId)
-  void get().loadHistory(sessionId).then(() => {
-    const session = get().sessions[sessionId]
-    if (
-      !isCurrentHistoryLifecycle(sessionId, lifecycleGeneration) ||
-      session?.historyBootstrapDisabled === true ||
-      session?.awaitingReconnectSync === true ||
-      !needsTranscriptIdHydrationRetry(session)
-    ) return
-    setTimeout(() => {
-      const retrySession = get().sessions[sessionId]
+  const existingSession = get().sessions[sessionId]
+  const tailCursor = existingSession?.historyHydrated === true
+    ? existingSession.historyPage?.tailCursor
+    : undefined
+
+  const finishWithFullLoad = () => {
+    void get().loadHistory(sessionId).then(() => {
+      const session = get().sessions[sessionId]
       if (
         !isCurrentHistoryLifecycle(sessionId, lifecycleGeneration) ||
-        retrySession?.historyBootstrapDisabled === true ||
-        retrySession?.awaitingReconnectSync === true ||
-        !needsTranscriptIdHydrationRetry(retrySession)
+        session?.historyBootstrapDisabled === true ||
+        session?.awaitingReconnectSync === true ||
+        !needsTranscriptIdHydrationRetry(session)
       ) return
-      void get().loadHistory(sessionId)
-    }, 750)
+      setTimeout(() => {
+        const retrySession = get().sessions[sessionId]
+        if (
+          !isCurrentHistoryLifecycle(sessionId, lifecycleGeneration) ||
+          retrySession?.historyBootstrapDisabled === true ||
+          retrySession?.awaitingReconnectSync === true ||
+          !needsTranscriptIdHydrationRetry(retrySession)
+        ) return
+        void get().loadHistory(sessionId)
+      }, 750)
+    })
+  }
+
+  if (!tailCursor) {
+    finishWithFullLoad()
+    return
+  }
+
+  const controller = new AbortController()
+  void sessionsApi.getHistoryPage(
+    sessionId,
+    { cursor: tailCursor, media: 'ref' },
+    { signal: controller.signal },
+  ).then((response) => {
+    if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return
+    const current = get().sessions[sessionId]
+    if (
+      !current ||
+      current.historyBootstrapDisabled === true ||
+      current.awaitingReconnectSync === true
+    ) return
+    if (!response.page?.tailCursor || response.page.tailComplete === false) {
+      finishWithFullLoad()
+      return
+    }
+    const tailUiMessages = mapHistoryMessagesToUiMessages(response.messages)
+    if (tailUiMessages.length === 0) {
+      if (needsTranscriptIdHydrationRetry(current)) {
+        finishWithFullLoad()
+      } else {
+        get().applyBoundedUpdate((state) => ({
+          sessions: updateSessionIn(state.sessions, sessionId, (s) => ({
+            historyPage: s.historyPage
+              ? {
+                  ...s.historyPage,
+                  tailCursor: response.page!.tailCursor,
+                  tailComplete: response.page!.tailComplete,
+                  sourceVersion: response.page!.sourceVersion,
+                }
+              : response.page,
+          })),
+        }))
+      }
+      return
+    }
+    get().applyBoundedUpdate((state) => {
+      if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return state
+      return {
+        sessions: updateSessionIn(state.sessions, sessionId, (s) => {
+          const merged = mergeRestoredHistoryIntoLiveMessages(s.messages, tailUiMessages)
+          mergeDurableHistoryRows(sessionId, tailUiMessages, merged, true)
+          return {
+            messages: merged,
+            historyPage: s.historyPage
+              ? {
+                  ...s.historyPage,
+                  tailCursor: response.page!.tailCursor,
+                  tailComplete: response.page!.tailComplete,
+                  sourceVersion: response.page!.sourceVersion,
+                  omittedOversizedEntries: (s.historyPage.omittedOversizedEntries ?? 0) + (response.page!.omittedOversizedEntries ?? 0),
+                }
+              : response.page,
+          }
+        }),
+      }
+    })
+    const after = get().sessions[sessionId]
+    if (
+      isCurrentHistoryLifecycle(sessionId, lifecycleGeneration) &&
+      after &&
+      after.historyBootstrapDisabled !== true &&
+      after.awaitingReconnectSync !== true &&
+      needsTranscriptIdHydrationRetry(after)
+    ) {
+      finishWithFullLoad()
+    }
+  }).catch(() => {
+    if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return
+    finishWithFullLoad()
   })
 }
 
@@ -2959,8 +3055,12 @@ async function fetchAndMapSessionHistory(
   sessionId: string,
   existingOwnedToolUseIds = new Set<string>(),
   signal?: AbortSignal,
+  options?: { requireFull?: boolean },
 ) {
-  const response = await sessionsApi.getFullHistory(sessionId, { signal })
+  const response = await sessionsApi.getFullHistory(sessionId, {
+    signal,
+    ...(options?.requireFull ? {} : { initialPageOnly: true }),
+  })
   const { page } = response
   const historyComplete = !page || page.historyComplete
   const messages = historyComplete ? response.messages : []
@@ -3133,6 +3233,39 @@ const durableHistoryRows = new Map<string, WeakSet<UIMessage>>()
 function markHistoryRowsDurable(sessionId: string, rows: UIMessage[]) {
   durableHistoryRows.set(sessionId, new WeakSet(rows))
 }
+/**
+ * Record every row in `finalRows` that is backed by `durableSlice` (either by
+ * object identity or by strong transcript/tool identity) or was already durable
+ * in the previous snapshot. Unpersisted live-only rows remain excluded so idle
+ * cache eviction cannot discard unsynced turns before REST catches up.
+ */
+function mergeDurableHistoryRows(
+  sessionId: string,
+  durableSlice: readonly UIMessage[],
+  finalRows: readonly UIMessage[],
+  preservePreviousDurable = false,
+): void {
+  const previous = preservePreviousDurable ? durableHistoryRows.get(sessionId) : undefined
+  const direct = new WeakSet<UIMessage>(durableSlice)
+  const durableIdentities = new Set<string>()
+  for (const row of durableSlice) {
+    for (const identity of strongHistoryMessageIdentities(row)) {
+      durableIdentities.add(identity)
+    }
+  }
+  const next = new WeakSet<UIMessage>()
+  for (const row of finalRows) {
+    if (
+      direct.has(row) ||
+      previous?.has(row) ||
+      strongHistoryMessageIdentities(row).some((identity) => durableIdentities.has(identity))
+    ) {
+      next.add(row)
+    }
+  }
+  durableHistoryRows.set(sessionId, next)
+}
+let nextMessageJumpNonce = 0
 // Older-than-budget history is loaded on explicit request only. The timeline
 // mounts one array, so every page is prepended to `session.messages` directly.
 async function fetchOlderHistoryPage(sessionId: string, cursor: string, signal: AbortSignal): Promise<{ messages: UIMessage[]; page: SessionHistoryPage['page'] }> {
@@ -3549,6 +3682,7 @@ async function loadOlderHistoryPage(
       const known = new Set(current.messages.flatMap(strongHistoryMessageIdentities))
       const older = result.messages.filter(message => !strongHistoryMessageIdentities(message).some(identity => known.has(identity)))
       const messages = older.length ? [...older, ...current.messages] : current.messages
+      if (older.length) mergeDurableHistoryRows(sessionId, older, messages, true)
       const page = result.page && current.historyPage
         ? { ...current.historyPage, nextCursor: result.page.nextCursor, hasMore: result.page.hasMore,
             historyComplete: result.page.historyComplete && current.historyPage.previousCursor == null,
@@ -3584,6 +3718,15 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     if (tabState.activeTabId === previousTabState.activeTabId) return
     const previousTab = previousTabState.tabs.find(tab => tab.sessionId === previousTabState.activeTabId)
     if (previousTab?.type === 'session') lastViewedSessionId = previousTab.sessionId
+    const currentSessions = get().sessions
+    let retainedBytes = 0
+    for (const session of Object.values(currentSessions)) {
+      retainedBytes += historyCacheBytes(session)
+      if (retainedBytes > CHAT_HISTORY_CACHE_BYTES) break
+    }
+    if (retainedBytes > CHAT_HISTORY_CACHE_BYTES) {
+      set((state) => ({ sessions: { ...state.sessions } }))
+    }
   })
   const set = (update: Partial<ChatStore> | ((state: ChatStore) => Partial<ChatStore>)) => {
     setState((previous) => {
@@ -3654,6 +3797,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyWindowed: false,
           }
           durableHistoryRows.delete(id)
+          dropVirtualHeightSession(id)
           retainedBytes -= cacheSizes.get(id)!
         }
       }
@@ -3677,6 +3821,29 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   return ({
   applyBoundedUpdate: set,
   markHistoryRowsDurable,
+  pendingMessageJumps: {},
+  requestMessageJump: (sessionId, target) => {
+    const nonce = ++nextMessageJumpNonce
+    setState((state) => ({
+      pendingMessageJumps: {
+        ...state.pendingMessageJumps,
+        [sessionId]: {
+          messageId: target.messageId ?? null,
+          snippet: target.snippet,
+          query: target.query,
+          nonce,
+        },
+      },
+    }))
+  },
+  consumeMessageJump: (sessionId, nonce) => {
+    setState((state) => {
+      const existing = state.pendingMessageJumps[sessionId]
+      if (!existing || (nonce !== undefined && existing.nonce !== nonce)) return state
+      const { [sessionId]: _removed, ...rest } = state.pendingMessageJumps
+      return { pendingMessageJumps: rest }
+    })
+  },
   sessions: {},
   unreadCompletions: new Map(),
   markSessionCompletionRead: (sessionId, expected) => {
@@ -4029,8 +4196,31 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     set((s) => {
       const { [sessionId]: _, ...rest } = s.sessions
       const { [sessionId]: _drafts, ...remainingDrafts } = s.askUserQuestionDrafts
-      return { sessions: rest, askUserQuestionDrafts: remainingDrafts }
+      const { [sessionId]: _jump, ...remainingJumps } = s.pendingMessageJumps
+      return {
+        sessions: rest,
+        askUserQuestionDrafts: remainingDrafts,
+        pendingMessageJumps: remainingJumps,
+      }
     })
+    durableHistoryRows.delete(sessionId)
+    historyLifecycleGenerations.delete(sessionId)
+    historyReloadGenerations.delete(sessionId)
+    historyReloadCompletionGenerations.delete(sessionId)
+    slashCommandGenerations.delete(sessionId)
+    terminalReconnectHistoryBoundaries.delete(sessionId)
+    pendingGuidedMessageStash.delete(sessionId)
+    taskBarBeforeAttemptBySession.delete(sessionId)
+    const collabTimer = collaborationHistoryRefreshTimers.get(sessionId)
+    if (collabTimer) {
+      clearTimeout(collabTimer)
+      collaborationHistoryRefreshTimers.delete(sessionId)
+    }
+    const permPrefix = `${sessionId}:`
+    for (const key of pendingAttachmentPermissionStash.keys()) {
+      if (key.startsWith(permPrefix)) pendingAttachmentPermissionStash.delete(key)
+    }
+    dropVirtualHeightSession(sessionId)
   },
 
   sendMessage: (sessionId, content, attachments, options) => {
@@ -4790,6 +4980,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                     mergeBackgroundTaskMessages(s.messages, backgroundAgentTasks),
                     uiMessages,
                   )
+              mergeDurableHistoryRows(sessionId, uiMessages, messages, !discardBaselineMessages)
               const agentTaskNotifications = mergeAgentTaskNotificationRecords(
                 currentAgentTaskNotifications,
                 applicableRestoredNotifications,
@@ -4880,6 +5071,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                   restoredBackgroundTasks,
                 )
             const messages = mergeBackgroundTaskMessages(uiMessages, backgroundAgentTasks)
+            mergeDurableHistoryRows(sessionId, uiMessages, messages, false)
             const agentTaskNotifications = mergeAgentTaskNotificationRecords(
               currentAgentTaskNotifications,
               applicableRestoredNotifications,
@@ -5120,6 +5312,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         sessionId,
         sessionOwnedActivityToolUseIds(get().sessions[sessionId]),
         controller.signal,
+        { requireFull: requireApplied },
       )
       // A partial reload merges existing rows. It cannot prove that a rewound
       // turn disappeared, so strict callers must keep their draft for retry.
@@ -5197,6 +5390,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           reloadedMessages,
           backgroundAgentTasks,
         )
+        mergeDurableHistoryRows(sessionId, uiMessages, messages, !historyComplete)
         const agentTaskNotifications = mergeAgentTaskNotificationRecords(
           session.agentTaskNotifications,
           restoredNotifications,
@@ -6610,6 +6804,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           target: { type: 'session', sessionId },
         })
         update((s) => {
+          const bufferedThinking = consumePendingThinkingDelta(sessionId)
+          const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
+          const withThinking = applyPendingThinkingDeltaToMessages(s.messages, bufferedThinking)
+          const baseMessages = pendingText.trim()
+            ? appendAssistantTextMessage(withThinking, pendingText, Date.now())
+            : withThinking
           const pendingPermission: PendingPermission = {
             requestId: msg.requestId,
             toolName: msg.toolName,
@@ -6626,7 +6826,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ...getPendingPermissionRecord(s),
             [msg.requestId]: pendingPermission,
           }
-          const hasPermissionMessage = s.messages.some((message) =>
+          const hasPermissionMessage = baseMessages.some((message) =>
             message.type === 'permission_request' && message.requestId === msg.requestId)
           const isAskUserQuestion = msg.toolName === 'AskUserQuestion'
           const allDelegated = hasOnlyDelegatedPendingPermissions({
@@ -6646,11 +6846,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             chatState: 'permission_pending',
             restoreIdleAfterPermissions,
             activeThinkingId: null,
+            streamingText: '',
+            ...(bufferedThinking ? { streamingResponseChars: s.streamingResponseChars + bufferedThinking.length } : {}),
             apiRetry: null,
             streamingFallback: null,
             messages:
               isAskUserQuestion && msg.toolUseId
-                ? upsertToolUseMessage(s.messages, msg.toolUseId, (existing) => ({
+                ? upsertToolUseMessage(baseMessages, msg.toolUseId, (existing) => ({
                     id: existing?.id ?? nextId(),
                     type: 'tool_use',
                     toolName: msg.toolName,
@@ -6663,8 +6865,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                     partialInput: undefined,
                   }))
                 : isAskUserQuestion || hasPermissionMessage
-                  ? s.messages
-                : [...s.messages, {
+                  ? baseMessages
+                : [...baseMessages, {
                     id: nextId(),
                     type: 'permission_request',
                     requestId: msg.requestId,
@@ -6701,6 +6903,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           target: { type: 'session', sessionId },
         })
         update((session) => {
+          const bufferedThinking = consumePendingThinkingDelta(sessionId)
+          const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
+          const withThinking = applyPendingThinkingDeltaToMessages(session.messages, bufferedThinking)
+          const baseMessages = pendingText.trim()
+            ? appendAssistantTextMessage(withThinking, pendingText, Date.now())
+            : withThinking
           const pendingComputerUsePermission = {
             requestId: msg.requestId,
             request: msg.request,
@@ -6710,6 +6918,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             [msg.requestId]: pendingComputerUsePermission,
           }
           return {
+            ...(baseMessages !== session.messages ? { messages: baseMessages } : {}),
+            ...(pendingText ? { streamingText: '' } : {}),
+            ...(bufferedThinking ? { streamingResponseChars: session.streamingResponseChars + bufferedThinking.length } : {}),
             pendingComputerUsePermission: getCurrentComputerUsePermission(
               pendingComputerUsePermissions,
               session.pendingComputerUsePermission,

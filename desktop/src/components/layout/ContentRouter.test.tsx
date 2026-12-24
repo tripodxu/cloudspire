@@ -134,7 +134,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(screen.getByLabelText('Draft text')).toHaveValue('unsent edits')
   })
 
-  it('renders the active terminal tab as main content', () => {
+  it('renders the active terminal tab as main content', async () => {
     useTabStore.setState({
       tabs: [{ sessionId: '__terminal__1', title: 'Terminal 1', type: 'terminal', status: 'idle', terminalCwd: '/tmp/project' }],
       activeTabId: '__terminal__1',
@@ -142,9 +142,10 @@ describe('ContentRouter tab surfaces', () => {
 
     render(<ContentRouter />)
 
-    expect(screen.getByTestId('terminal-host-__terminal__1')).toHaveAttribute('data-active', 'true')
-    expect(screen.getByTestId('terminal-host-__terminal__1')).toHaveAttribute('data-cwd', '/tmp/project')
-    expect(screen.getByTestId('terminal-host-__terminal__1')).toHaveAttribute('data-runtime-id', '__terminal__1')
+    const host = await screen.findByTestId('terminal-host-__terminal__1')
+    expect(host).toHaveAttribute('data-active', 'true')
+    expect(host).toHaveAttribute('data-cwd', '/tmp/project')
+    expect(host).toHaveAttribute('data-runtime-id', '__terminal__1')
     expect(screen.queryByTestId('active-session')).not.toBeInTheDocument()
   })
 
@@ -231,7 +232,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(useTabStore.getState().tabs.find((tab) => tab.sessionId === useTabStore.getState().activeTabId)?.terminalCwd).toBe('/tmp/project')
   })
 
-  it('renders SubAgent run tabs', () => {
+  it('renders SubAgent run tabs', async () => {
     useTabStore.setState({
       tabs: [{
         sessionId: '__subagent__session-1__tool-1',
@@ -247,7 +248,7 @@ describe('ContentRouter tab surfaces', () => {
 
     render(<ContentRouter />)
 
-    expect(screen.getByTestId('subagent-run-page')).toHaveTextContent('session-1:tool-1:agent-1:Kuhn')
+    expect(await screen.findByTestId('subagent-run-page')).toHaveTextContent('session-1:tool-1:agent-1:Kuhn')
     expect(screen.queryByTestId('active-session')).not.toBeInTheDocument()
   })
 
@@ -268,7 +269,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(screen.queryByTestId('subagent-run-page')).not.toBeInTheDocument()
   })
 
-  it('renders Agent Teams members through the shared agent run desktop route', () => {
+  it('renders Agent Teams members through the shared agent run desktop route', async () => {
     useTabStore.setState({
       tabs: [{
         sessionId: 'team-member:reviewer@review-team',
@@ -285,7 +286,7 @@ describe('ContentRouter tab surfaces', () => {
 
     render(<ContentRouter />)
 
-    expect(screen.getByTestId('team-member-run-page')).toHaveTextContent(
+    expect(await screen.findByTestId('team-member-run-page')).toHaveTextContent(
       'team-member:reviewer@review-team:lead-session:reviewer@review-team:Reviewer',
     )
     expect(screen.queryByTestId('active-session')).not.toBeInTheDocument()

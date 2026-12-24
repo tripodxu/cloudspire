@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { createElectronHost } from '../src/lib/desktopHost/electronHost'
 import type { DesktopHostUnlisten } from '../src/lib/desktopHost/types'
 import type { ElectronEventChannel, ElectronIpcChannel } from './ipc/channels'
@@ -23,3 +23,26 @@ const electronHost = createElectronHost({
 })
 
 contextBridge.exposeInMainWorld('desktopHost', electronHost)
+
+// Release decoded Blink caches (fonts/images/stylesheets/scripts) once startup
+// settles and whenever the window is minimized/hidden, keeping idle RAM low
+// without disturbing live React state.
+function trimRendererMemoryCache() {
+  try {
+    webFrame.clearCache()
+  } catch {
+    // Ignore when frame is already tearing down.
+  }
+}
+
+const startupTrimTimer = setTimeout(trimRendererMemoryCache, 25_000)
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      trimRendererMemoryCache()
+    }
+  })
+}
+window.addEventListener('unload', () => {
+  clearTimeout(startupTrimTimer)
+})

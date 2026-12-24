@@ -46,7 +46,13 @@ import {
   transcriptMentionsAnyPath,
 } from '../services/toolImageMedia.js'
 import { resolveAntigravityAppDataDir } from '../services/antigravityTranscriptAdapter.js'
-import { expandTilde } from '../../utils/permissions/pathValidation.js'
+function expandTilde(input: string): string {
+  if (input === '~') return os.homedir()
+  if (input.startsWith('~/') || input.startsWith('~\\')) {
+    return path.join(os.homedir(), input.slice(2))
+  }
+  return input
+}
 import { activeStorageRoot, resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
 import {
   canonicalizeFilesystemAccessPath,
@@ -102,7 +108,7 @@ import {
   createSessionBranch,
   SessionBranchingError,
 } from '../../utils/sessionBranching.js'
-import { registerChangedFileAccessRoot, registerFilesystemAccessRoot } from '../services/filesystemAccessRoots.js'
+import { registerChangedFileAccessRoots, registerFilesystemAccessRoot } from '../services/filesystemAccessRoots.js'
 import { findExplicitProjectRoot, readProjectIdentity } from '../services/projectIdentity.js'
 import { findGitRoot } from '../../utils/git.js'
 import { gitPrStatusService, type SessionGitPrEntry } from '../services/gitPrStatusService.js'
@@ -378,6 +384,10 @@ export async function handleSessionsApi(
           { status: 405 }
         )
       }
+      if (segments.length === 5 && segments[4] === 'oversized') {
+        return await getSessionOversizedMessageChunk(req, sessionId, url)
+      }
+      if (segments.length !== 4) throw ApiError.notFound('Session messages route not found')
       return await getSessionMessages(req, sessionId, url)
     }
 
@@ -784,8 +794,16 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
   const media = url.searchParams.get('media')
   if (media !== null && media !== 'ref') throw ApiError.badRequest('Invalid history media mode')
   if (media === 'ref' && mode === 'full') throw ApiError.badRequest('media=ref is only available for paged history')
+  const rawLimit = url.searchParams.get('limit')
+  let limit: number | undefined
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) throw ApiError.badRequest('Invalid history limit')
+    limit = Number(rawLimit)
+    if (!Number.isSafeInteger(limit) || limit < 1) throw ApiError.badRequest('Invalid history limit')
+  }
   return Response.json(await sessionService.getSessionHistoryPage(sessionId, {
     cursor,
+    ...(limit !== undefined ? { limit } : {}),
     // `mode=full` returns the whole transcript up to the reader's byte budget in
     // one response so the desktop timeline never stitches pages together.
     full: mode === 'full',
@@ -795,6 +813,34 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
     mediaRefs: media === 'ref',
     signal: req.signal,
   }))
+}
+
+async function getSessionOversizedMessageChunk(req: Request, sessionId: string, url: URL): Promise<Response> {
+  const cursor = url.searchParams.get('cursor') ?? undefined
+  const parseNonNegativeInt = (name: string): number | undefined => {
+    const raw = url.searchParams.get(name)
+    if (raw === null) return undefined
+    if (!/^\d+$/.test(raw)) throw ApiError.badRequest(`Invalid ${name} parameter`)
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed)) throw ApiError.badRequest(`Invalid ${name} parameter`)
+    return parsed
+  }
+  const byteStart = parseNonNegativeInt('start')
+  const byteEnd = parseNonNegativeInt('end')
+  const offset = parseNonNegativeInt('offset')
+  const length = parseNonNegativeInt('length')
+  const sourceVersion = url.searchParams.get('sourceVersion') ?? undefined
+  return Response.json(await sessionService.getOversizedHistoryRecordChunk(sessionId, {
+    cursor,
+    byteStart,
+    byteEnd,
+    offset,
+    length,
+    sourceVersion,
+    signal: req.signal,
+  }), {
+    headers: { 'Cache-Control': 'no-store' },
+  })
 }
 
 async function getToolImage(sessionId: string, rawToolUseId: string | undefined, rawIndex: string | undefined, url: URL): Promise<Response> {
@@ -2410,11 +2456,9 @@ async function getTurnCheckpoints(req: Request, sessionId: string): Promise<Resp
   // Make this turn's real changed files previewable even when they live outside
   // the session workdir (e.g. the user told the model to write to an absolute
   // path on another drive). Writing them was authorized, so previewing is too.
-  for (const checkpoint of checkpoints) {
-    for (const filePath of checkpoint.code.filesChanged) {
-      registerChangedFileAccessRoot(filePath, checkpoint.workDir)
-    }
-  }
+  registerChangedFileAccessRoots(checkpoints.flatMap(checkpoint =>
+    checkpoint.code.filesChanged.map(filePath => ({ filePath, workDir: checkpoint.workDir })),
+  ))
   return Response.json({ checkpoints })
 }
 

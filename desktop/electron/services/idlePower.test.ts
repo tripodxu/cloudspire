@@ -162,6 +162,39 @@ describe('all-idle power completion edge', () => {
     await advanceTime(40_000)
     expect(f.dispatch).not.toHaveBeenCalled()
   })
+  it('arms zero timers when idle power action is none and activates when reconfigured', async () => {
+    vi.useFakeTimers()
+    const readActivity = vi.fn(async () => ({
+      epoch: 'server-a', revision: 0, busy: false, completionSequence: 0, scheduledCompletionSequence: 0,
+    }))
+    const service = new IdlePowerService({
+      settings: { ...DEFAULT_IDLE_POWER_SETTINGS, action: 'none' },
+      lastAction: null,
+      capabilities: { lock: true, sleep: true, hibernate: false, shutdown: true },
+      readActivity,
+      execute: vi.fn(),
+      save: vi.fn(),
+      notifyCountdown: vi.fn(() => true),
+      notifyNotice: vi.fn(),
+      onChange: vi.fn(),
+      getIdleSeconds: () => 100,
+      pollIntervalMs: 100,
+      quietPeriodMs: 500,
+    })
+    services.push(service)
+    service.start()
+    expect(vi.getTimerCount()).toBe(0)
+    await advanceTime(5_000)
+    expect(readActivity).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+
+    service.configure({ action: 'sleep', scope: 'any', countdownSeconds: 30 })
+    await advanceTime(200)
+    expect(readActivity).toHaveBeenCalled()
+
+    service.configure({ action: 'none', scope: 'any', countdownSeconds: 60 })
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('power activity transport', () => {

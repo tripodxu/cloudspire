@@ -5,23 +5,34 @@ import * as os from 'os'
 import * as path from 'path'
 import { randomBytes } from 'node:crypto'
 import { normalizeLegacyDeepSeekManagedEnv } from '../../utils/providerManagedEnvCompat.js'
-import { isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
-import { isGrokOfficialProviderId } from './grokOfficialProvider.js'
-import {
-  isDeepSeekAccountProviderId,
-  migrateLegacyDeepSeekAccountModels,
-} from './deepseekAccountProvider.js'
 import {
   isModelReasoningEffort,
 } from '../../shared/modelReasoning.js'
 import {
   BUILT_IN_PROVIDER_IDS,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
+  GROK_OFFICIAL_PROVIDER_ID,
+  OPENAI_OFFICIAL_PROVIDER_ID,
   PROVIDER_AUTO_COMPACT_PERCENT_SCHEMA_VERSION,
   PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION,
   PROVIDER_IMAGE_PROTOCOL_SCHEMA_VERSION,
   PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION,
 } from '../types/provider.js'
+
+const LEGACY_DEEPSEEK_ACCOUNT_FLASH_MODEL = 'deepseek-v4-flash'
+const CURRENT_DEEPSEEK_ACCOUNT_FLASH_MODEL = 'deepseek-flash'
+
+function migrateLegacyDeepSeekAccountModelMap(models: JsonObject): JsonObject {
+  let changed = false
+  const migrated: JsonObject = { ...models }
+  for (const [slot, value] of Object.entries(models)) {
+    if (typeof value === 'string' && value.trim() === LEGACY_DEEPSEEK_ACCOUNT_FLASH_MODEL) {
+      migrated[slot] = CURRENT_DEEPSEEK_ACCOUNT_FLASH_MODEL
+      changed = true
+    }
+  }
+  return changed ? migrated : models
+}
 
 export const CURRENT_PROVIDER_INDEX_SCHEMA_VERSION = PROVIDER_AUTO_COMPACT_PERCENT_SCHEMA_VERSION
 
@@ -92,7 +103,7 @@ function normalizeOfficialProviderModels(value: unknown, sourceSchemaVersion: nu
     sourceSchemaVersion < PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION &&
     isRecord(deepSeekAccountModels)
   ) {
-    normalized[DEEPSEEK_ACCOUNT_PROVIDER_ID] = migrateLegacyDeepSeekAccountModels(deepSeekAccountModels)
+    normalized[DEEPSEEK_ACCOUNT_PROVIDER_ID] = migrateLegacyDeepSeekAccountModelMap(deepSeekAccountModels)
   }
   return normalized
 }
@@ -233,9 +244,9 @@ function migrateProvidersIndex(value: unknown): JsonObject {
         : null
   const activeId = rawActiveId && (
     providers.some((provider) => provider.id === rawActiveId) ||
-    isOpenAIOfficialProviderId(rawActiveId) ||
-    isGrokOfficialProviderId(rawActiveId) ||
-    isDeepSeekAccountProviderId(rawActiveId)
+    rawActiveId === OPENAI_OFFICIAL_PROVIDER_ID ||
+    rawActiveId === GROK_OFFICIAL_PROVIDER_ID ||
+    rawActiveId === DEEPSEEK_ACCOUNT_PROVIDER_ID
   )
     ? rawActiveId
     : null

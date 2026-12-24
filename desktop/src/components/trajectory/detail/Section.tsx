@@ -3,7 +3,17 @@ import { ChevronRight } from 'lucide-react'
 
 import { Badge } from '@/components/ui/Badge'
 
+const MAX_SECTION_OPEN_STATE_ENTRIES = 256
 const sectionOpenState = new Map<string, boolean>()
+
+function setSectionOpenState(key: string, value: boolean): void {
+  if (sectionOpenState.has(key)) sectionOpenState.delete(key)
+  sectionOpenState.set(key, value)
+  while (sectionOpenState.size > MAX_SECTION_OPEN_STATE_ENTRIES) {
+    const oldest = sectionOpenState.keys().next().value
+    if (oldest !== undefined) sectionOpenState.delete(oldest)
+  }
+}
 const TraceSectionScopeContext = createContext('default')
 
 export function resetTraceSectionState(): void {
@@ -52,7 +62,7 @@ export function Section({
 
   const toggle = () => {
     setOpen((previous) => {
-      sectionOpenState.set(stateKey, !previous)
+      setSectionOpenState(stateKey, !previous)
       return !previous
     })
   }

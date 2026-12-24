@@ -341,4 +341,159 @@ describe('session messages HTTP surface', () => {
     expect(JSON.stringify(body)).not.toContain(SUBAGENT_SENTINEL)
     expect(body.messages.some((message) => message.parentToolUseId === 'Agent:0')).toBe(false)
   })
+
+  it('honors the limit query parameter on paged history and rejects invalid limits', async () => {
+    const sessionId = await seedSessionWithSubagent()
+    const filePath = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)
+    for (let i = 0; i < 5; i++) {
+      await fs.appendFile(
+        filePath,
+        JSON.stringify({
+          type: 'assistant',
+          uuid: `limit-msg-${i}`,
+          timestamp: `2026-01-03T00:00:0${i}Z`,
+          message: { role: 'assistant', content: `reply ${i}` },
+        }) + '\n',
+      )
+    }
+
+    const limited = await api('GET', `/api/sessions/${sessionId}/messages?mode=page&limit=2`)
+    expect(limited.status).toBe(200)
+    const limitedBody = await limited.json() as { messages: Array<{ id: string }>; page: { hasMore: boolean } }
+    expect(limitedBody.messages.map((m) => m.id)).toEqual(['limit-msg-3', 'limit-msg-4'])
+    expect(limitedBody.page.hasMore).toBe(true)
+
+    expect((await api('GET', `/api/sessions/${sessionId}/messages?mode=page&limit=0`)).status).toBe(400)
+    expect((await api('GET', `/api/sessions/${sessionId}/messages?mode=page&limit=abc`)).status).toBe(400)
+  })
+
+  it('surfaces oversized record summaries and streams exact UTF-8 chunks with session isolation', async () => {
+    const { createHash } = await import('node:crypto')
+    const sessionId = await seedSessionWithSubagent()
+    const otherSessionId = 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'
+    await writeJsonl(path.join(tmpDir, 'projects', '-tmp-http-invariant', `${otherSessionId}.jsonl`), [
+      {
+        type: 'user',
+        uuid: 'other-session-msg',
+        timestamp: '2026-01-04T00:00:00.000Z',
+        message: { role: 'user', content: 'other session only' },
+      },
+    ])
+    const filePath = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)
+
+    // Build an >18 MiB tool_result record (exceeds both 8 MiB semantic cap and 16 MiB page scan cap)
+    // with CJK, 4-byte emoji, JSON escapes, and a 256 KiB single line.
+    const prefix = 'OVERSIZED_START|中文摘要🙂\t\\"escaped\\"\n'
+    const longLine = `${'L'.repeat(256 * 1024)}\n`
+    const chunkUnit = '0123456789abcdef🙂中文\n'.repeat(256)
+    const targetBytes = 18 * 1024 * 1024
+    const filler = chunkUnit.repeat(Math.ceil(targetBytes / Buffer.byteLength(chunkUnit)))
+    const suffix = '|OVERSIZED_END'
+    const payload = `${prefix}${longLine}${filler}${suffix}`
+    const expectedSha = createHash('sha256').update(payload).digest('hex')
+
+    await fs.appendFile(
+      filePath,
+      JSON.stringify({
+        type: 'user',
+        uuid: 'oversized-tool-result',
+        timestamp: '2026-01-04T00:00:00.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tool-oversized-18m', content: [{ type: 'text', text: payload }] }],
+        },
+      }) + '\n' +
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'after-oversized',
+        timestamp: '2026-01-04T00:00:01.000Z',
+        message: { role: 'assistant', content: 'after oversized ok' },
+      }) + '\n',
+    )
+
+    // Walk paged history backward until we discover the oversized record locator.
+    let cursor: string | null = null
+    const summaries: Array<{
+      byteStart: number
+      byteEnd: number
+      lineBytes: number
+      uuid?: string
+      toolUseId?: string
+      headPreview: string
+      tailPreview: string
+    }> = []
+    let sourceVersion = ''
+    for (let pages = 0; pages < 12; pages++) {
+      const qs = new URLSearchParams({ mode: 'page' })
+      if (cursor) qs.set('cursor', cursor)
+      const res = await api('GET', `/api/sessions/${sessionId}/messages?${qs}`)
+      expect(res.status).toBe(200)
+      const body = await res.json() as {
+        page: { nextCursor: string | null; sourceVersion: string; oversizedRecords?: typeof summaries }
+      }
+      sourceVersion = body.page.sourceVersion
+      if (body.page.oversizedRecords?.length) summaries.push(...body.page.oversizedRecords)
+      cursor = body.page.nextCursor
+      if (!cursor) break
+    }
+
+    expect(summaries).toHaveLength(1)
+    const locator = summaries[0]!
+    expect(locator.uuid).toBe('oversized-tool-result')
+    expect(locator.toolUseId).toBe('tool-oversized-18m')
+    expect(locator.headPreview).toContain('OVERSIZED_START|中文摘要🙂')
+    expect(locator.tailPreview).toContain('|OVERSIZED_END')
+    expect(locator.headPreview).not.toContain('\uFFFD')
+    expect(locator.tailPreview).not.toContain('\uFFFD')
+
+    // Cross-session isolation must reject reading sessionId's locator from otherSessionId.
+    const crossSession = await api(
+      'GET',
+      `/api/sessions/${otherSessionId}/messages/oversized?start=${locator.byteStart}&end=${locator.byteEnd}&length=4096`,
+    )
+    expect(crossSession.status).toBe(404)
+
+    // Stream the entire >18 MiB payload in bounded 1 MiB chunks using nextCursor and verify exact SHA-256.
+    const hasher = createHash('sha256')
+    let totalBytes = 0
+    let chunkCursor: string | null = null
+    let chunkCount = 0
+    let sawReplacement = false
+    while (true) {
+      const qs = chunkCursor
+        ? new URLSearchParams({ cursor: chunkCursor, length: String(1024 * 1024) })
+        : new URLSearchParams({
+            start: String(locator.byteStart),
+            end: String(locator.byteEnd),
+            offset: '0',
+            length: String(1024 * 1024),
+            sourceVersion,
+          })
+      const chunkRes = await api('GET', `/api/sessions/${sessionId}/messages/oversized?${qs}`)
+      expect(chunkRes.status).toBe(200)
+      const body = await chunkRes.json() as {
+        chunk: string
+        chunkBytes: number
+        hasMore: boolean
+        nextCursor: string | null
+      }
+      if (body.chunk.includes('\uFFFD')) sawReplacement = true
+      expect(Buffer.byteLength(body.chunk)).toBe(body.chunkBytes)
+      expect(body.chunkBytes).toBeLessThanOrEqual(1024 * 1024)
+      hasher.update(body.chunk)
+      totalBytes += body.chunkBytes
+      chunkCount++
+      if (!body.hasMore) {
+        expect(body.nextCursor).toBeNull()
+        break
+      }
+      expect(body.nextCursor).toBeTruthy()
+      chunkCursor = body.nextCursor
+      expect(chunkCount).toBeLessThan(40)
+    }
+
+    expect(sawReplacement).toBe(false)
+    expect(totalBytes).toBe(Buffer.byteLength(payload))
+    expect(hasher.digest('hex')).toBe(expectedSha)
+  }, 30_000)
 })

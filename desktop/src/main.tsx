@@ -7,6 +7,7 @@ import { initializeTouchH5 } from './lib/touchH5'
 import { runDesktopPersistenceMigrations } from './lib/persistenceMigrations'
 import { getDesktopHost } from './lib/desktopHost'
 import { initializeLocale } from './i18n/locale'
+import { ensureLocaleLoaded } from './i18n/catalog'
 import { initializeActivityDisplayMode } from './stores/activityDisplayModeStore'
 import { initializeChatAppearance } from './stores/chatAppearanceStore'
 
@@ -88,8 +89,14 @@ export async function bootstrapDesktopApp(
   loadModules: () => Promise<DesktopBootstrapModules> = loadDesktopBootstrapModules,
 ) {
   try {
-    await initializeLocale(getDesktopHost().app)
-    const [{ App }, { ErrorBoundary }, { installClientDiagnosticsCapture }, { initializeTheme }] = await loadModules()
+    const [resolvedLocale, [{ App }, { ErrorBoundary }, { installClientDiagnosticsCapture }, { initializeTheme }]] = await Promise.all([
+      initializeLocale(getDesktopHost().app).then(async (locale) => {
+        await ensureLocaleLoaded(locale)
+        return locale
+      }),
+      loadModules(),
+    ])
+    void resolvedLocale
     initializeTheme()
     installClientDiagnosticsCapture()
 

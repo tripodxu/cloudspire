@@ -531,8 +531,16 @@ export function Sidebar({
   // a minute tick keeps them current without that.
   const [clockMinute, setClockMinute] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setClockMinute(Date.now()), 60_000)
-    return () => window.clearInterval(timer)
+    const refreshClock = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setClockMinute(Date.now())
+    }
+    const timer = window.setInterval(refreshClock, 60_000)
+    document.addEventListener('visibilitychange', refreshClock)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshClock)
+    }
   }, [])
   const taskGroups = useMemo(() => {
     if (!isTaskView) return []

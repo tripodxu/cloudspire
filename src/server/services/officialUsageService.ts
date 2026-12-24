@@ -34,10 +34,7 @@ import { cloudspireOAuthService, type ClaudePlanUsageResult } from './cloudspire
 import { cloudspireOpenAIOAuthService, type StoredOpenAIOAuthTokens } from './cloudspireOpenAIOAuthService.js'
 import { cloudspireGrokOAuthService, type StoredGrokOAuthTokens } from './cloudspireGrokOAuthService.js'
 import { cloudspireDeepSeekOAuthService } from './cloudspireDeepSeekOAuthService.js'
-import {
-  aggregateRollingLocalTokens,
-  type RollingLocalTokenSummary,
-} from './rollingTokenUsage.js'
+import type { RollingLocalTokenSummary } from './rollingTokenUsage.js'
 
 export type OfficialUsageProviderId =
   | 'claude-official'
@@ -505,7 +502,10 @@ export class OfficialUsageService {
         proxyUrl,
         timeoutMs: UPSTREAM_TIMEOUT_MS,
       }))
-    this.aggregateLocalTokens = deps.aggregateLocalTokens ?? ((now) => aggregateRollingLocalTokens({ windowHours: 5, now }))
+    this.aggregateLocalTokens = deps.aggregateLocalTokens ?? (async (now) => {
+      const { aggregateRollingLocalTokens } = await import('./rollingTokenUsage.js')
+      return aggregateRollingLocalTokens({ windowHours: 5, now })
+    })
   }
 
   clearCache(): void {

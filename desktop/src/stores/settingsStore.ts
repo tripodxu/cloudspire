@@ -28,7 +28,7 @@ import {
 } from '../types/settings'
 import type { TraceCaptureSettings } from '../types/trace'
 import { getDesktopHost } from '../lib/desktopHost'
-import type { Locale } from '../i18n'
+import { ensureLocaleLoaded, type Locale } from '../i18n/catalog'
 import {
   APP_ZOOM_CONTROL_STEP,
   DEFAULT_APP_ZOOM,
@@ -683,6 +683,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   },
 
   setLocale: (locale) => {
+    void ensureLocaleLoaded(locale)
     set({ locale })
     applyDocumentLocale(locale)
     try { localStorage.setItem(LOCALE_STORAGE_KEY, locale) } catch { /* noop */ }

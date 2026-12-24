@@ -7771,4 +7771,56 @@ describe('resumable streams over the real session handler', () => {
       __resetWebSocketHandlerStateForTests()
     }
   })
+
+  it('guards disconnect cleanup timers with process instance identity so a stale timer cannot stop a newer CLI instance', () => {
+    const sessionId = `instance-guard-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    let instanceId = 101
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+    spyOn(conversationService, 'getSessionInstanceId').mockImplementation(() => instanceId)
+    const stopSession = spyOn(conversationService, 'stopSession').mockImplementation(() => true)
+    const timers: Array<() => void> = []
+    spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      timers.push(fn)
+      return timers.length
+    }) as unknown as typeof setTimeout)
+
+    try {
+      handleWebSocket.open(ws)
+      handleWebSocket.close(ws, 1005, '')
+      expect(timers.length).toBeGreaterThanOrEqual(1)
+
+      // A newer process instance replaced the old CLI before the stale disconnect timer fired.
+      instanceId = 102
+      timers.at(-1)!()
+      expect(stopSession).not.toHaveBeenCalled()
+    } finally {
+      __resetWebSocketHandlerStateForTests()
+    }
+  })
+
+  it('cancels a pending disconnect cleanup timer when headless control startup resumes the session', async () => {
+    const sessionId = `control-cancel-timer-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+    spyOn(conversationService, 'getSessionInstanceId').mockReturnValue(201)
+    const stopSession = spyOn(conversationService, 'stopSession').mockImplementation(() => true)
+    const clearSpy = spyOn(globalThis, 'clearTimeout')
+    __setDisconnectGraceMsForTests(60_000)
+
+    try {
+      handleWebSocket.open(ws)
+      handleWebSocket.close(ws, 1005, '')
+      clearSpy.mockClear()
+
+      await ensureCliSessionStartedForControl(sessionId, new URL('http://127.0.0.1:3001/api/sessions/control'))
+      expect(clearSpy).toHaveBeenCalled()
+      expect(stopSession).not.toHaveBeenCalled()
+    } finally {
+      __resetDisconnectGraceMsForTests()
+      __resetWebSocketHandlerStateForTests()
+    }
+  })
 })

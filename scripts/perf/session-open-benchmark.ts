@@ -9,6 +9,7 @@
  * into one session, with `sessionId`/`cwd` rewritten so nothing points back at
  * the source. The sandbox is deleted afterwards.
  */
+import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -27,16 +28,24 @@ function parseArgs(argv: string[]) {
   let rounds = 2
   let sidebar = false
   let keep = false
+  let json: string | undefined
+  let warmup = 0
+  let checkpoints = false
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === '--transcript') transcripts.push(resolve(argv[++index]!))
     else if (arg === '--rounds') rounds = Number(argv[++index])
+    else if (arg === '--warmup') warmup = Number(argv[++index])
+    else if (arg === '--json') json = resolve(argv[++index]!)
     else if (arg === '--sidebar') sidebar = true
+    else if (arg === '--checkpoints') checkpoints = true
     else if (arg === '--keep') keep = true
     else throw new Error(`Unknown argument: ${arg}`)
   }
   if (transcripts.length === 0) throw new Error('Pass at least one --transcript <path>')
-  return { transcripts, rounds, sidebar, keep }
+  if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error('--rounds must be a positive integer')
+  if (!Number.isSafeInteger(warmup) || warmup < 0) throw new Error('--warmup must be a non-negative integer')
+  return { transcripts, rounds, sidebar, keep, json, warmup, checkpoints }
 }
 
 async function freePort(): Promise<number> {
@@ -93,8 +102,66 @@ async function timed(base: string, name: string, path: string): Promise<{ timing
 
 type HistoryPage = { messages?: unknown[]; page?: { nextCursor?: string | null } }
 
+export function validateHistoryPages(pages: Array<{ status: number | 'timeout' | 'error'; body: unknown }>, expectedIds: string[]) {
+  const ids: string[] = []
+  const cursors: string[] = []
+  const failures: string[] = []
+  const seenCursors = new Set<string>()
+  for (const [index, page] of pages.entries()) {
+    if (page.status !== 200) {
+      failures.push(`page ${index + 1} returned ${page.status}`)
+      continue
+    }
+    if (!page.body || typeof page.body !== 'object' || !Array.isArray((page.body as HistoryPage).messages)) {
+      failures.push(`page ${index + 1} has no messages array`)
+      continue
+    }
+    for (const message of (page.body as HistoryPage).messages!) {
+      if (!message || typeof message !== 'object' || typeof (message as { id?: unknown }).id !== 'string') {
+        failures.push(`page ${index + 1} contains a message without a string id`)
+        continue
+      }
+      if ('sessionId' in message && (message as { sessionId?: unknown }).sessionId !== SESSION_ID) {
+        failures.push(`message ${(message as { id: string }).id} has the wrong session identity`)
+      }
+      ids.push((message as { id: string }).id)
+    }
+    const nextCursor = (page.body as HistoryPage).page?.nextCursor ?? null
+    if (nextCursor !== null && typeof nextCursor !== 'string') failures.push(`page ${index + 1} has an invalid cursor`)
+    if (typeof nextCursor === 'string') {
+      if (seenCursors.has(nextCursor)) failures.push(`cursor cycle detected at ${nextCursor}`)
+      seenCursors.add(nextCursor)
+      cursors.push(nextCursor)
+    }
+  }
+  if (expectedIds.length === 0) failures.push('fixture manifest expectedIds is missing')
+  if (new Set(ids).size !== ids.length) failures.push('history contains duplicate message ids')
+  if (ids.length !== expectedIds.length || ids.some((id, index) => id !== expectedIds[index])) failures.push(`history id sequence differs: expected ${expectedIds.length}, received ${ids.length}`)
+  return {
+    ids,
+    cursors,
+    failures,
+    idsDigest: createHash('sha256').update(ids.join('\n')).digest('hex'),
+    expectedIdsDigest: createHash('sha256').update(expectedIds.join('\n')).digest('hex'),
+  }
+}
+
+export function validateCheckpointSequence(body: unknown, expectedUserIds: string[]) {
+  const failures: string[] = []
+  const checkpoints = body && typeof body === 'object' && Array.isArray((body as { checkpoints?: unknown[] }).checkpoints)
+    ? (body as { checkpoints: Array<{ target?: { targetUserMessageId?: unknown; userMessageIndex?: unknown } }> }).checkpoints
+    : []
+  if (!body || typeof body !== 'object' || !Array.isArray((body as { checkpoints?: unknown[] }).checkpoints)) failures.push('turn-checkpoints response has no checkpoints array')
+  const ids = checkpoints.map(checkpoint => typeof checkpoint?.target?.targetUserMessageId === 'string' ? checkpoint.target.targetUserMessageId : '')
+  if (ids.some(id => !id) || ids.length !== expectedUserIds.length || ids.some((id, index) => id !== expectedUserIds[index])) failures.push(`checkpoint turn sequence differs: expected ${expectedUserIds.length}, received ${ids.length}`)
+  checkpoints.forEach((checkpoint, index) => {
+    if (checkpoint.target?.userMessageIndex !== index) failures.push(`checkpoint ${index} has invalid userMessageIndex ${String(checkpoint.target?.userMessageIndex)}`)
+  })
+  return { ids, failures }
+}
+
 /** Mirrors desktop/src/api/sessions.ts getFullHistory: mode=full, then every cursor page. */
-async function fullHistory(base: string, timings: Timing[]) {
+export async function fullHistory(base: string, timings: Timing[], expectedIds: string[]) {
   const started = performance.now()
   const first = await timed(base, 'messages?mode=full', `/api/sessions/${SESSION_ID}/messages?mode=full`)
   timings.push(first.timing)
@@ -103,9 +170,15 @@ async function fullHistory(base: string, timings: Timing[]) {
   let pages = 0
   let slowestPage = 0
   let failed = first.timing.status !== 200
+  const historyPages = [{ status: first.timing.status, body: first.body }]
   while (cursor && !failed) {
+    if (pages > expectedIds.length + 1) {
+      failed = true
+      break
+    }
     const page = await timed(base, 'messages?cursor', `/api/sessions/${SESSION_ID}/messages?${new URLSearchParams({ cursor })}`)
     pages++
+    historyPages.push({ status: page.timing.status, body: page.body })
     slowestPage = Math.max(slowestPage, page.timing.ms)
     if (page.timing.status !== 200) {
       timings.push(page.timing)
@@ -115,14 +188,18 @@ async function fullHistory(base: string, timings: Timing[]) {
     messages += (page.body as HistoryPage | null)?.messages?.length ?? 0
     cursor = (page.body as HistoryPage | null)?.page?.nextCursor ?? null
   }
+  const validation = validateHistoryPages(historyPages, expectedIds)
+  if (validation.failures.length > 0) failed = true
   timings.push({ name: `history total (${pages} cursor pages, slowest ${Math.round(slowestPage)}ms, ${messages} msgs)`, ms: performance.now() - started, status: failed ? 'error' : 200, bytes: 0 })
+  return { ...validation, messages }
 }
 
-async function openSession(base: string, sidebar: boolean): Promise<Timing[]> {
+async function openSession(base: string, sidebar: boolean, expectedIds: string[], expectedCheckpointUserIds: string[]) {
   const timings: Timing[] = []
   const id = SESSION_ID
+  let history: Awaited<ReturnType<typeof fullHistory>> | undefined
   const burst: Array<Promise<void>> = [
-    fullHistory(base, timings),
+    fullHistory(base, timings, expectedIds).then(result => { history = result }),
     ...[
       ['summary', `/api/sessions/${id}/summary`],
       ['git-info', `/api/sessions/${id}/git-info`],
@@ -136,11 +213,13 @@ async function openSession(base: string, sidebar: boolean): Promise<Timing[]> {
   if (sidebar) burst.push(timed(base, 'sidebar list', '/api/sessions?limit=60&perProjectLimit=6').then(result => { timings.push(result.timing) }))
   await Promise.all(burst)
   // MessageList asks for these only after history is ready.
-  await Promise.all([
+  const postHistory = await Promise.all([
     timed(base, 'turn-checkpoints', `/api/sessions/${id}/turn-checkpoints`),
     timed(base, 'workspace/status#2', `/api/sessions/${id}/workspace/status`),
-  ].map(request => request.then(result => { timings.push(result.timing) })))
-  return timings
+  ])
+  for (const result of postHistory) timings.push(result.timing)
+  const checkpoints = validateCheckpointSequence(postHistory[0]!.body, expectedCheckpointUserIds)
+  return { timings, checkpoints, history: history ?? { ids: [], cursors: [], failures: ['history promise did not complete'], idsDigest: '', expectedIdsDigest: '', messages: 0 } }
 }
 
 async function main() {
@@ -148,6 +227,12 @@ async function main() {
   for (const transcript of options.transcripts) {
     if (!existsSync(transcript)) throw new Error(`Transcript not found: ${transcript}`)
   }
+  const manifestPath = options.transcripts.length === 1 ? `${options.transcripts[0]}.manifest.json` : undefined
+  const fixtureManifest = manifestPath && existsSync(manifestPath)
+    ? JSON.parse(readFileSync(manifestPath, 'utf8')) as { expectedIds?: string[]; expectedCheckpointUserIds?: string[]; records?: number; sha256?: string; seed?: number }
+    : undefined
+  const expectedIds = Array.isArray(fixtureManifest?.expectedIds) ? fixtureManifest.expectedIds.filter((id): id is string => typeof id === 'string') : []
+  const expectedCheckpointUserIds = Array.isArray(fixtureManifest?.expectedCheckpointUserIds) ? fixtureManifest.expectedCheckpointUserIds.filter((id): id is string => typeof id === 'string') : []
   const sandbox = createQualityGateSandbox({ label: 'session-open' })
   const workDir = join(sandbox.home, 'workdir')
   mkdirSync(workDir, { recursive: true })
@@ -176,14 +261,73 @@ async function main() {
       await Bun.sleep(200)
     }
 
-    for (let round = 1; round <= options.rounds; round++) {
+    const roundReports: Array<{ phase: 'warmup' | 'measured'; round: number; wallMs: number; timings: Timing[]; history: Awaited<ReturnType<typeof fullHistory>>; checkpoints: ReturnType<typeof validateCheckpointSequence> }> = []
+    for (let round = 1; round <= options.warmup + options.rounds; round++) {
+      const phase = round <= options.warmup ? 'warmup' : 'measured'
       const started = performance.now()
-      const timings = await openSession(base, options.sidebar)
-      console.log(`\nround ${round}: ${((performance.now() - started) / 1000).toFixed(1)}s wall`)
-      for (const timing of timings.sort((a, b) => b.ms - a.ms)) {
+      const { timings, history, checkpoints } = await openSession(base, options.sidebar, expectedIds, expectedCheckpointUserIds)
+      const wallMs = performance.now() - started
+      roundReports.push({ phase, round: phase === 'warmup' ? round : round - options.warmup, wallMs, timings, history, checkpoints })
+      console.log(`\n${phase} round ${phase === 'warmup' ? round : round - options.warmup}: ${(wallMs / 1000).toFixed(1)}s wall`)
+      for (const timing of [...timings].sort((a, b) => b.ms - a.ms)) {
         const flag = timing.status === 'timeout' || timing.ms >= REQUEST_TIMEOUT_MS ? '  <-- exceeds 120s' : ''
         console.log(`  ${(timing.ms / 1000).toFixed(2).padStart(8)}s  ${String(timing.status).padEnd(7)} ${timing.name}${flag}`)
       }
+    }
+
+    const measured = roundReports.filter(report => report.phase === 'measured')
+    const requestNames = [...new Set(measured.flatMap(report => report.timings.map(timing => timing.name)))]
+    const median = (values: number[]) => {
+      const sorted = [...values].sort((a, b) => a - b)
+      const middle = Math.floor(sorted.length / 2)
+      return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!
+    }
+    const summary = {
+      wallMs: { median: median(measured.map(report => report.wallMs)) },
+      requests: Object.fromEntries(requestNames.map(name => {
+        const values = measured.flatMap(report => report.timings.filter(timing => timing.name === name))
+        return [name, {
+          samples: values.length,
+          statuses: [...new Set(values.map(value => value.status))],
+          medianMs: median(values.map(value => value.ms)),
+          maxMs: Math.max(...values.map(value => value.ms)),
+        }]
+      })),
+    }
+    const failures = roundReports.flatMap(report => report.timings
+      .filter(timing => timing.status !== 200)
+      .map(timing => ({ phase: report.phase, round: report.round, name: timing.name, status: timing.status, ms: timing.ms })))
+    const output = {
+      schemaVersion: 1,
+      benchmark: 'session-open',
+      fixture: {
+        files: options.transcripts,
+        records: copied.records,
+        conversationMessages: copied.conversation,
+        bytes: copied.bytes,
+        seed: fixtureManifest?.seed ?? null,
+        expectedIds: expectedIds.length,
+        expectedIdsDigest: createHash('sha256').update(expectedIds.join('\n')).digest('hex'),
+        manifest: manifestPath ?? null,
+      },
+      options: { rounds: options.rounds, warmup: options.warmup, sidebar: options.sidebar },
+      reports: roundReports,
+      summary,
+      assertions: [
+        { name: 'all-requests-http-200', ok: failures.length === 0, detail: failures.length ? failures : 'ok' },
+        { name: 'history-loaded', ok: (summary.requests['messages?mode=full']?.samples ?? 0) === options.rounds && measured.every(report => report.history.messages === expectedIds.length), detail: `rounds=${options.rounds} expectedIds=${expectedIds.length}` },
+        { name: 'history-exact-id-sequence', ok: measured.length === options.rounds && measured.every(report => report.history.failures.length === 0 && report.history.idsDigest === report.history.expectedIdsDigest), detail: measured.map(report => ({ round: report.round, failures: report.history.failures, idsDigest: report.history.idsDigest, expectedIdsDigest: report.history.expectedIdsDigest, cursors: report.history.cursors.length })) },
+        { name: 'checkpoint-turn-sequence', ok: measured.length === options.rounds && measured.every(report => report.checkpoints.failures.length === 0), detail: measured.map(report => ({ round: report.round, expectedTurns: expectedCheckpointUserIds.length, actualTurns: report.checkpoints.ids.length, failures: report.checkpoints.failures })) },
+        { name: 'fixture-record-count', ok: fixtureManifest?.records === copied.records, detail: { expected: fixtureManifest?.records ?? null, actual: copied.records } },
+      ],
+      failures,
+    }
+    if (options.json) {
+      await Bun.write(options.json, `${JSON.stringify(output, null, 2)}\n`)
+    }
+    if (output.assertions.some(assertion => !assertion.ok)) {
+      console.error(`\n${failures.length} request(s) failed business assertions: ${failures.map(failure => `${failure.name}=${String(failure.status)}`).join(', ')}`)
+      process.exitCode = 1
     }
 
     const diagnostics = join(sandbox.configDir, 'cloudspire', 'diagnostics', 'diagnostics.jsonl')
@@ -202,4 +346,4 @@ async function main() {
   }
 }
 
-await main()
+if (import.meta.main) await main()

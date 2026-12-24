@@ -101,6 +101,7 @@ export async function streamSessionMetadata(
     let decoder: StringDecoder | undefined
     let omittedRecords = 0
     let projectedRecords = 0
+    let lineYieldCounter = 0
     const feed = async (part: Buffer) => {
       if (!active || parseError || projectionError) return
       const text = decoder!.write(part)
@@ -180,7 +181,7 @@ export async function streamSessionMetadata(
           await flush(true)
           lineStart = offset - bytesRead + end + 1
           nextOffset = lineStart
-          await new Promise<void>(resolve => setImmediate(resolve))
+          if (++lineYieldCounter % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve))
         }
       }
     }

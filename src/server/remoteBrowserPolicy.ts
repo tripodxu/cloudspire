@@ -1,7 +1,8 @@
 import type { RequestCompatibility, SavedProvider } from './types/provider.js'
 import type { H5RequestKind } from './h5AccessPolicy.js'
 import { AUTO_QUESTION_TIMEOUT_OPTIONS, normalizeAutoQuestionSettings } from '../shared/autoQuestionSettings.js'
-import { ANTIGRAVITY_PROVIDER_ID } from './services/antigravityAcp.js'
+
+const ANTIGRAVITY_PROVIDER_ID = 'antigravity-acp'
 
 export type ApiRequestContext = {
   remoteBrowser?: boolean

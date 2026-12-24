@@ -1,7 +1,99 @@
+import { existsSync, readFileSync } from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { getImageGenerationRuntimeConfig } from '../../services/imageGeneration/config.js'
 import { isLeanCompatibleSkill } from '../../utils/agentProfile.js'
 import type { Command } from '../../types/command.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import type { CapabilityMentionCandidate, CapabilityMentionResponse } from '../../types/composerMention.js'
+
+const BUNDLED_DEFAULT_SKILLS: readonly CapabilityMentionCandidate[] = [
+  {
+    kind: 'skill',
+    id: 'simplify',
+    name: 'simplify',
+    displayName: 'simplify',
+    description: 'Review changed code for reuse, quality, and efficiency, then fix any issues found.',
+    source: 'bundled',
+    modelText: 'Use the Skill tool with skill: "simplify" for this request.',
+  },
+  {
+    kind: 'skill',
+    id: 'update-config',
+    name: 'update-config',
+    displayName: 'update-config',
+    description:
+      'Use this skill to configure the Claude Code harness via settings.json. Automated behaviors ("from now on when X", "each time X", "whenever X", "before/after X") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions ("allow X", "add permission", "move permission to"), env vars ("set X=Y"), hook troubleshooting, or any changes to settings.json/settings.local.json files. Examples: "allow npm commands", "add bq permission to global settings", "move permission to user settings", "set DEBUG=true", "when claude stops show X". For simple settings like theme/model, use Config tool.',
+    source: 'bundled',
+    modelText: 'Use the Skill tool with skill: "update-config" for this request.',
+  },
+]
+
+function hasPotentialLocalCapabilities(
+  cwd: string,
+  runtimeEnv: Record<string, string>,
+): boolean {
+  // Any imagegen-capable runtime env needs full bundled skill evaluation.
+  if (
+    getImageGenerationRuntimeConfig(runtimeEnv) !== null ||
+    getImageGenerationRuntimeConfig(process.env) !== null
+  ) {
+    return true
+  }
+  const home = os.homedir()
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude')
+  const quickPaths = [
+    path.join(configDir, 'skills'),
+    path.join(configDir, 'commands'),
+    path.join(configDir, 'plugins'),
+    path.join(configDir, 'mcp.json'),
+    path.join(configDir, 'cloudspire', 'custom-connectors.json'),
+    path.join(configDir, 'cloudspire', 'computer-use-config.json'),
+    path.join(home, '.agents', 'skills'),
+    path.join(home, '.claude.json'),
+  ]
+  for (const candidate of quickPaths) {
+    if (existsSync(candidate)) return true
+  }
+  const settingsFile = path.join(configDir, 'settings.json')
+  if (existsSync(settingsFile)) {
+    try {
+      const text = readFileSync(settingsFile, 'utf8')
+      if (
+        text.includes('mcpServers') ||
+        text.includes('enabledPlugins') ||
+        text.includes('extraKnownMarketplaces') ||
+        text.includes('computerUse')
+      ) {
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+  // Walk up from cwd to home checking project skill/command/plugin/mcp directories.
+  if (cwd) {
+    let dir = path.resolve(cwd)
+    const homeResolved = path.resolve(home)
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (
+        existsSync(path.join(dir, '.claude', 'skills')) ||
+        existsSync(path.join(dir, '.claude', 'commands')) ||
+        existsSync(path.join(dir, '.claude', 'settings.json')) ||
+        existsSync(path.join(dir, '.claude', 'settings.local.json')) ||
+        existsSync(path.join(dir, '.agents', 'skills')) ||
+        existsSync(path.join(dir, '.mcp.json'))
+      ) {
+        return true
+      }
+      if (dir === homeResolved) break
+      const parent = path.dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+  }
+  return false
+}
 
 type Brand = { pluginId: string, id: string, displayName?: string, description?: string, hasStaticIcon?: boolean }
 export type StandaloneMcpMention = {
@@ -109,8 +201,54 @@ export async function resolveMentionRuntimeEnv(providerId?: string): Promise<Rec
   }
 }
 
+const BUNDLED_DEFAULT_SLASH_COMMANDS: ReadonlyArray<{
+  name: string
+  description: string
+  argumentHint?: string
+}> = [
+  {
+    name: 'batch',
+    description: 'Research and plan a large-scale change, then execute it in parallel across 5–30 isolated worktree agents that each open a PR.',
+    argumentHint: '<instruction>',
+  },
+  {
+    name: 'debug',
+    description: 'Enable debug logging for this session and help diagnose issues',
+    argumentHint: '[issue description]',
+  },
+  {
+    name: 'simplify',
+    description: 'Review changed code for reuse, quality, and efficiency, then fix any issues found.',
+  },
+  {
+    name: 'update-config',
+    description:
+      'Use this skill to configure the Claude Code harness via settings.json. Automated behaviors ("from now on when X", "each time X", "whenever X", "before/after X") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions ("allow X", "add permission", "move permission to"), env vars ("set X=Y"), hook troubleshooting, or any changes to settings.json/settings.local.json files. Examples: "allow npm commands", "add bq permission to global settings", "move permission to user settings", "set DEBUG=true", "when claude stops show X". For simple settings like theme/model, use Config tool.',
+  },
+]
+
+export function tryFastBundledSlashCommands(
+  cwd: string,
+  options: { providerId?: string; agentProfile?: string },
+): Array<{ name: string; description: string; argumentHint?: string }> | null {
+  if (options.providerId === 'antigravity-acp' || options.agentProfile === 'lean') {
+    return null
+  }
+  if (hasPotentialLocalCapabilities(cwd, {})) {
+    return null
+  }
+  return BUNDLED_DEFAULT_SLASH_COMMANDS.map((cmd) => ({ ...cmd }))
+}
+
 /** Cache-only local discovery: never installs packages, connects MCP, or logs in. */
 export async function listCapabilityMentions(cwd: string, options: { providerId?: string; agentProfile?: 'lean' } = {}): Promise<CapabilityMentionResponse> {
+  const runtimeEnv = await resolveMentionRuntimeEnv(options.providerId)
+  if (options.agentProfile !== 'lean' && !hasPotentialLocalCapabilities(cwd, runtimeEnv)) {
+    return {
+      skills: BUNDLED_DEFAULT_SKILLS.map((skill) => ({ ...skill })),
+      plugins: [],
+    }
+  }
   const [
     local,
     plugins,
@@ -124,7 +262,6 @@ export async function listCapabilityMentions(cwd: string, options: { providerId?
     { clearInstalledPluginsCache },
     { getInitializedBundledSkills },
     { IMAGEGEN_SKILL_NAME, isImagegenAvailable },
-    runtimeEnv,
   ] = await Promise.all([
     import('../../skills/loadSkillsDir.js'),
     import('../../utils/plugins/loadPluginCommands.js'),
@@ -138,7 +275,6 @@ export async function listCapabilityMentions(cwd: string, options: { providerId?
     import('../../utils/plugins/installedPluginsManager.js'),
     import('../../skills/bundled/index.js'),
     import('../../skills/bundled/imagegen.js'),
-    resolveMentionRuntimeEnv(options.providerId),
   ])
   // Reuse the runtime's installed-skill loaders, without importing built-in
   // login commands (which require provider credentials even for discovery).

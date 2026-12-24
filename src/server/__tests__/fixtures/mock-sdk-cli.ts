@@ -2,6 +2,7 @@ import { mkdir, appendFile, readFile, writeFile, readdir } from 'node:fs/promise
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { formatSessionCollaborationPrompt } from '../../../utils/sessionCollaborationEnvelope.js'
+import { sanitizePath } from '../../../utils/sessionStoragePortable.js'
 
 const args = process.argv.slice(2)
 
@@ -25,6 +26,71 @@ function extractUserText(message: any): string {
     .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
     .map((block: any) => block.text)
     .join(' ')
+}
+
+type PersistEntry = {
+  role: 'user' | 'assistant'
+  content: unknown
+  stopReason?: 'end_turn' | 'tool_use'
+  uuid?: string
+}
+
+let transcriptTip: string | null | undefined
+
+/**
+ * Opt-in transcript persistence for desktop performance scenarios
+ * (`MOCK_SDK_PERSIST_TRANSCRIPT=1`). Real Claude Code writes these records
+ * itself; the mock otherwise only emits live WebSocket events, which leaves
+ * /api/sessions/:id/messages empty. Existing tests do not set this flag, so
+ * their behavior is unchanged.
+ */
+async function persistTranscript(entries: PersistEntry[]) {
+  if (process.env.MOCK_SDK_PERSIST_TRANSCRIPT !== '1' || !process.env.CLAUDE_CONFIG_DIR) return
+  const file = join(process.env.CLAUDE_CONFIG_DIR, 'projects', sanitizePath(process.cwd()), `${sessionId}.jsonl`)
+  if (transcriptTip === undefined) {
+    transcriptTip = null
+    try {
+      const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean)
+      const last = lines.length ? JSON.parse(lines[lines.length - 1]!) : null
+      transcriptTip = typeof last?.uuid === 'string' ? last.uuid : null
+    } catch {
+      transcriptTip = null
+    }
+  }
+  await mkdir(dirname(file), { recursive: true })
+  let chunk = ''
+  for (const entry of entries) {
+    const uuid = entry.uuid || crypto.randomUUID()
+    const base = {
+      parentUuid: transcriptTip,
+      isSidechain: false,
+      userType: 'external',
+      cwd: process.cwd(),
+      sessionId,
+      version: '0.9.6',
+      gitBranch: '',
+      uuid,
+      timestamp: new Date().toISOString(),
+    }
+    const record = entry.role === 'user'
+      ? { ...base, type: 'user', message: { role: 'user', content: entry.content } }
+      : {
+          ...base,
+          type: 'assistant',
+          message: {
+            id: `msg_${uuid}`,
+            type: 'message',
+            role: 'assistant',
+            model: 'mock-sdk',
+            content: Array.isArray(entry.content) ? entry.content : [{ type: 'text', text: String(entry.content) }],
+            stop_reason: entry.stopReason ?? 'end_turn',
+            usage: { input_tokens: 3, output_tokens: 2 },
+          },
+        }
+    transcriptTip = uuid
+    chunk += `${JSON.stringify(record)}\n`
+  }
+  await appendFile(file, chunk, 'utf8')
 }
 
 const sdkUrl = getArg('--sdk-url')
@@ -151,7 +217,52 @@ function parseMockToolStep(text: string): MockToolStep | null {
   return { ...parsed, input: parsed.input ?? {} }
 }
 
-async function runToolStep(ws: WebSocket, step: MockToolStep) {
+type MockStreamSpec = { id: string; chunks: number; delayMs: number }
+
+function parseMockStreamSpec(text: string): MockStreamSpec | null {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('MOCK_STREAM ')) return null
+  const parsed = JSON.parse(trimmed.slice('MOCK_STREAM '.length)) as Partial<MockStreamSpec>
+  if (typeof parsed.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(parsed.id)
+    || !Number.isSafeInteger(parsed.chunks) || (parsed.chunks ?? 0) < 1 || (parsed.chunks ?? 0) > 10_000
+    || !Number.isSafeInteger(parsed.delayMs) || (parsed.delayMs ?? 0) < 0 || (parsed.delayMs ?? 0) > 1_000) {
+    throw new Error('MOCK_STREAM requires id, chunks=1..10000 and delayMs=0..1000')
+  }
+  return parsed as MockStreamSpec
+}
+
+async function runStreamSpec(ws: WebSocket, spec: MockStreamSpec, promptText: string, promptUuid?: string) {
+  await persistTranscript([{ role: 'user', content: promptText, uuid: promptUuid }])
+  emit(ws, { type: 'stream_event', event: { type: 'message_start' }, session_id: sessionId })
+  emit(ws, {
+    type: 'stream_event',
+    event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    session_id: sessionId,
+  })
+  for (let index = 1; index <= spec.chunks; index += 1) {
+    emit(ws, {
+      type: 'stream_event',
+      event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${spec.id}:${String(index).padStart(4, '0')} ` } },
+      session_id: sessionId,
+    })
+    if (spec.delayMs > 0) await delay(spec.delayMs)
+  }
+  emit(ws, {
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `END_${spec.id}` } },
+    session_id: sessionId,
+  })
+  emit(ws, { type: 'stream_event', event: { type: 'content_block_stop', index: 0 }, session_id: sessionId })
+  const result = `${Array.from({ length: spec.chunks }, (_, index) => `${spec.id}:${String(index + 1).padStart(4, '0')} `).join('')}END_${spec.id}`
+  emit(ws, { type: 'result', subtype: 'success', is_error: false, result, usage: { input_tokens: 3, output_tokens: spec.chunks + 1 }, session_id: sessionId })
+  await persistTranscript([{ role: 'assistant', content: result }])
+  if (process.env.MOCK_SDK_STREAM_AUDIT) {
+    await appendFile(process.env.MOCK_SDK_STREAM_AUDIT, `${JSON.stringify({ sessionId, id: spec.id, scheduledDeltas: spec.chunks, delayMs: spec.delayMs, terminalTail: 1 })}\n`)
+  }
+}
+
+async function runToolStep(ws: WebSocket, step: MockToolStep, promptText?: string, promptUuid?: string) {
+  if (promptText !== undefined) await persistTranscript([{ role: 'user', content: promptText, uuid: promptUuid }])
   const toolUseId = `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`
   const requestId = `req_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
   const inputJson = JSON.stringify(step.input)
@@ -177,6 +288,9 @@ async function runToolStep(ws: WebSocket, step: MockToolStep) {
   })
   emit(ws, { type: 'stream_event', event: { type: 'content_block_stop', index: 0 }, session_id: sessionId })
 
+  if (process.env.MOCK_SDK_PERMISSION_REQUEST_LOG) {
+    await appendFile(process.env.MOCK_SDK_PERMISSION_REQUEST_LOG, `${JSON.stringify({ sessionId, requestId, toolUseId, tool: step.tool })}\n`)
+  }
   const decision = await new Promise<{ allowed: boolean; message?: string }>((resolve) => {
     pendingPermissions.set(requestId, resolve)
     emit(ws, {
@@ -192,7 +306,6 @@ async function runToolStep(ws: WebSocket, step: MockToolStep) {
       session_id: sessionId,
     })
   })
-
   let content = decision.allowed ? (step.reply ?? `${step.tool} ok`) : (decision.message ?? 'denied')
   let isError = !decision.allowed
   if (decision.allowed && step.failWith) {
@@ -202,6 +315,29 @@ async function runToolStep(ws: WebSocket, step: MockToolStep) {
     await mkdir(dirname(step.write.path), { recursive: true })
     await writeFile(step.write.path, step.write.content)
   }
+
+  if (process.env.MOCK_SDK_TOOL_EXECUTION_LOG) {
+    await appendFile(process.env.MOCK_SDK_TOOL_EXECUTION_LOG, `${JSON.stringify({ sessionId, requestId, toolUseId, tool: step.tool, allowed: decision.allowed, isError })}\n`)
+  }
+
+  await persistTranscript([
+    {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: `Requesting ${step.tool}` },
+        { type: 'tool_use', id: toolUseId, name: step.tool, input: step.input },
+      ],
+      stopReason: 'tool_use',
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolUseId, content, is_error: isError }],
+    },
+    {
+      role: 'assistant',
+      content: isError ? `tool failed: ${content}` : `tool done: ${content}`,
+    },
+  ])
 
   emit(ws, {
     type: 'user',
@@ -517,7 +653,12 @@ ws.addEventListener('message', (event) => {
         }
         const toolStep = parseMockToolStep(text)
         if (toolStep) {
-          await runToolStep(ws, toolStep)
+          await runToolStep(ws, toolStep, text, typeof parsed.uuid === 'string' ? parsed.uuid : undefined)
+          continue
+        }
+        const streamSpec = parseMockStreamSpec(text)
+        if (streamSpec) {
+          await runStreamSpec(ws, streamSpec, text, typeof parsed.uuid === 'string' ? parsed.uuid : undefined)
           continue
         }
         const slashCommand = text.trim()
@@ -583,6 +724,7 @@ ws.addEventListener('message', (event) => {
           })
           continue
         }
+        await persistTranscript([{ role: 'user', content: text, uuid: typeof parsed.uuid === 'string' ? parsed.uuid : undefined }])
         emit(ws, {
           type: 'stream_event',
           event: { type: 'message_start' },
@@ -635,6 +777,7 @@ ws.addEventListener('message', (event) => {
           usage: { input_tokens: 3, output_tokens: 2 },
           session_id: sessionId,
         })
+        await persistTranscript([{ role: 'assistant', content: `Echo: ${text}` }])
         if (promptSuggestionsEnabled) {
           emit(ws, { type: 'prompt_suggestion', suggestion: `Next after ${text}`, uuid: crypto.randomUUID(), session_id: sessionId })
         }

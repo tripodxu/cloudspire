@@ -97,7 +97,7 @@ describe('App', () => {
     const { unmount } = render(<App />)
 
     expect(installHiddenSessionRelease).toHaveBeenCalledTimes(1)
-    expect(installHiddenSessionRelease).toHaveBeenCalledWith(useChatStore, { scope: 'open-tabs' })
+    expect(installHiddenSessionRelease).toHaveBeenCalledWith(useChatStore, { scope: 'open-tabs', inactiveTabIdleMs: 180_000 })
     expect(uninstallHiddenSessionRelease).not.toHaveBeenCalled()
 
     unmount()
@@ -107,16 +107,16 @@ describe('App', () => {
   it('treats only the page on screen as shown in the phone and tablet shells', () => {
     shell.layout = 'phone'
     const { rerender } = render(<App />)
-    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'active-tab' })
+    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'active-tab', inactiveTabIdleMs: null })
 
     // Widening into the desktop layout swaps the rule in place.
     shell.layout = 'desktop'
     rerender(<App />)
     expect(uninstallHiddenSessionRelease).toHaveBeenCalledTimes(1)
-    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'open-tabs' })
+    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'open-tabs', inactiveTabIdleMs: 180_000 })
 
     shell.layout = 'tablet'
     rerender(<App />)
-    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'active-tab' })
+    expect(installHiddenSessionRelease).toHaveBeenLastCalledWith(useChatStore, { scope: 'active-tab', inactiveTabIdleMs: null })
   })
 })

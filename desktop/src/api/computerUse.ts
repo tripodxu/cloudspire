@@ -24,8 +24,21 @@ async function withIconSlot<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Resolved icons, including the misses — null means "this bundle has none". */
+const MAX_ICON_CACHE_ENTRIES = 256
 const iconCache = new Map<string, string | null>()
 const iconRequests = new Map<string, Promise<string | null>>()
+
+function cacheIconUrl(key: string, url: string | null): void {
+  if (iconCache.has(key)) iconCache.delete(key)
+  iconCache.set(key, url)
+  while (iconCache.size > MAX_ICON_CACHE_ENTRIES) {
+    const oldestKey = iconCache.keys().next().value
+    if (oldestKey === undefined) break
+    const oldestUrl = iconCache.get(oldestKey)
+    iconCache.delete(oldestKey)
+    if (oldestUrl) URL.revokeObjectURL(oldestUrl)
+  }
+}
 
 function loadAppIconUrl(bundleId: string, size: number): Promise<string | null> {
   const key = `${bundleId}:${size}`
@@ -43,10 +56,10 @@ function loadAppIconUrl(bundleId: string, size: number): Promise<string | null> 
         `/api/computer-use/app-icon?bundleId=${encodeURIComponent(bundleId)}&size=${size}`,
       )
       const url = URL.createObjectURL(blob)
-      iconCache.set(key, url)
+      cacheIconUrl(key, url)
       return url
     } catch {
-      iconCache.set(key, null)
+      cacheIconUrl(key, null)
       return null
     } finally {
       iconRequests.delete(key)

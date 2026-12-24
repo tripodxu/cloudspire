@@ -1,5 +1,9 @@
+import { Suspense, lazy } from 'react'
 import { useCustomThemeStore } from '@/stores/customThemeStore'
-import { ThemeDiyStudio } from './ThemeDiyStudio'
+
+const ThemeDiyStudio = lazy(() =>
+  import('./ThemeDiyStudio').then((mod) => ({ default: mod.ThemeDiyStudio })),
+)
 
 export function ThemeDiyStudioHost() {
   const studioOpen = useCustomThemeStore((s) => s.studioOpen)
@@ -12,7 +16,9 @@ export function ThemeDiyStudioHost() {
       data-testid="theme-diy-drawer"
       className="fixed top-[var(--titlebar-height)] right-3 bottom-3 z-[var(--z-drawer)] flex w-[min(460px,calc(100vw-24px))] flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] shadow-[var(--shadow-overlay)]"
     >
-      <ThemeDiyStudio visible={studioOpen} onClose={closeStudio} />
+      <Suspense fallback={null}>
+        <ThemeDiyStudio visible={studioOpen} onClose={closeStudio} />
+      </Suspense>
     </aside>
   )
 }

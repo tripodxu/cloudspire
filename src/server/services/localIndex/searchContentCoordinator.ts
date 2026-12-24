@@ -57,6 +57,7 @@ export interface SearchContentCoordinator {
     options?: SearchContentQueryOptions & { signal?: AbortSignal },
   ): SearchContentQueryResult | null
   getStatus(): SearchContentCoordinatorStatus
+  shrinkMemory?(): void
 }
 
 type SearchContentCoordinatorDependencies = {
@@ -859,6 +860,9 @@ export function createSearchContentCoordinator(
     },
     getStatus() {
       return { ...status }
+    },
+    shrinkMemory() {
+      database?.shrinkMemory?.()
     },
   }
 

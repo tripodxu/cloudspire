@@ -13,10 +13,13 @@
 
 import { z } from 'zod/v4'
 import { CronService } from '../services/cronService.js'
-import { cronScheduler } from '../services/cronScheduler.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { scheduledTaskEditableSchema } from '../../tools/ScheduledTaskTool/schema.js'
 import { getScheduledTaskNotificationCapabilities } from '../services/scheduledTaskNotificationCapabilities.js'
+
+async function getCronScheduler() {
+  return (await import('../services/cronScheduler.js')).cronScheduler
+}
 
 const cronService = new CronService()
 const taskMutationSchema = scheduledTaskEditableSchema.extend({
@@ -49,7 +52,7 @@ export async function handleScheduledTasksApi(
 
     // ── GET /api/scheduled-tasks/runs ────────────────────────────────────
     if (method === 'GET' && taskId === 'runs' && subResource) {
-      const run = await cronScheduler.getRunDetail(subResource)
+      const run = await (await getCronScheduler()).getRunDetail(subResource)
       if (!run) throw ApiError.notFound(`Scheduled run ${subResource} not found`)
       return Response.json({ run })
     }
@@ -67,11 +70,12 @@ export async function handleScheduledTasksApi(
       if (completedAfterMs !== undefined && (!Number.isFinite(completedAfterMs) || completedAfterMs < 0)) {
         throw ApiError.badRequest('Invalid completedAfterMs parameter')
       }
+      const scheduler = await getCronScheduler()
       if (!cursor && !summaryOnly && !nonterminalOnly && completedAfterMs === undefined) {
-        const runs = await cronScheduler.getRecentRuns(limit)
+        const runs = await scheduler.getRecentRuns(limit)
         return Response.json({ runs })
       }
-      return Response.json(await cronScheduler.getRunsPage({
+      return Response.json(await scheduler.getRunsPage({
         limit,
         cursor,
         summaryOnly,
@@ -94,12 +98,13 @@ export async function handleScheduledTasksApi(
       if (completedAfterMs !== undefined && (!Number.isFinite(completedAfterMs) || completedAfterMs < 0)) {
         throw ApiError.badRequest('Invalid completedAfterMs parameter')
       }
+      const scheduler = await getCronScheduler()
       if (!cursor && !limitParam && !summaryOnly && !nonterminalOnly && completedAfterMs === undefined) {
-        const runs = await cronScheduler.getTaskRuns(taskId)
+        const runs = await scheduler.getTaskRuns(taskId)
         return Response.json({ runs })
       }
       const limit = parseInt(limitParam || '50', 10)
-      return Response.json(await cronScheduler.getRunsPage({
+      return Response.json(await scheduler.getRunsPage({
         taskId,
         limit,
         cursor,
@@ -120,6 +125,7 @@ export async function handleScheduledTasksApi(
       const { expectedRevision: _revision, ...body } = await parseJsonBody(req)
       if (!body.prompt) throw ApiError.badRequest('prompt is required')
       const task = await cronService.createTask({ ...body, prompt: body.prompt })
+      void getCronScheduler().then((scheduler) => scheduler.start()).catch(() => {})
       return Response.json({ task }, { status: 201 })
     }
 
@@ -130,7 +136,8 @@ export async function handleScheduledTasksApi(
       const tasks = await cronService.listTasks()
       const task = tasks.find((t) => t.id === taskId)
       if (!task) throw ApiError.notFound(`Task ${taskId} not found`)
-      cronScheduler.executeTask(task, { createSession: true }).catch((err) => {
+      const scheduler = await getCronScheduler()
+      scheduler.executeTask(task, { createSession: true }).catch((err) => {
         console.error(`[ScheduledTasks] Manual run failed for task ${taskId}:`, err)
       })
       // Small delay to let appendRun() write the "running" entry to disk

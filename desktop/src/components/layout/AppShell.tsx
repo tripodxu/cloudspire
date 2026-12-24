@@ -4,7 +4,7 @@ import { ThemeVisualBackdrop } from '@/features/themeDiy/ThemeVisualBackdrop'
 import { attachThemeStateBroadcastSync, useCustomThemeStore } from '@/stores/customThemeStore'
 import { useScheduledTasksSync } from '@/hooks/useScheduledTasksSync'
 import { Monitor } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { LOCAL_SERVER_PROFILE_ID } from '@/lib/desktopHost/serverProfileConfiguration'
@@ -49,8 +49,11 @@ import { useLivePreviewPipStore } from '../../stores/livePreviewPipStore'
 import { canUseLivePreviewPip } from '../../lib/livePreviewPipCapability'
 import { useTranslation } from '../../i18n'
 import { H5ConnectionView } from './H5ConnectionView'
-import { MobileShell } from '../mobile/MobileShell'
 import { useMobileShellLayout } from '../mobile/mobileShellLayout'
+
+const MobileShell = lazy(() =>
+  import('../mobile/MobileShell').then((mod) => ({ default: mod.MobileShell })),
+)
 import { phoneAppCanAuthenticate, useMobileH5Handoff } from '../mobile/mobileH5Handoff'
 import { getAuthToken, getBaseUrl } from '../../api/client'
 import { isLocalStoragePersistent } from '../../lib/browserStorage'
@@ -433,11 +436,13 @@ export function AppShell() {
   if (shellLayout !== 'desktop') {
     return (
       <>
-        <MobileShell
-          layout={shellLayout}
-          preferencesRequest={desktopUiPreferencesRequest}
-          onPreferencesConsumed={consumeDesktopUiPreferencesRequest}
-        />
+        <Suspense fallback={null}>
+          <MobileShell
+            layout={shellLayout}
+            preferencesRequest={desktopUiPreferencesRequest}
+            onPreferencesConsumed={consumeDesktopUiPreferencesRequest}
+          />
+        </Suspense>
         <TaskEditorHost />
         <ThemeDiyStudioHost />
       </>

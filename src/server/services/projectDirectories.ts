@@ -3,7 +3,6 @@ import { expandPath, normalizePathForConfigKey } from '../../utils/path.js'
 import { getPlatform } from '../../utils/platform.js'
 import { findExplicitProjectRoot } from './projectIdentity.js'
 import { ApiError } from '../middleware/errorHandler.js'
-import { getProjectMcpDirectoryIdentity } from '../../services/mcp/config.js'
 import { ProjectDirectoryIoError, readProjectDirectory } from '../../services/mcp/projectDirectoryIo.js'
 
 export type ProjectAdditionalDirectories = Record<string, string[]>
@@ -49,11 +48,13 @@ export async function resolveProjectDirectories(workDir: unknown, explicitProjec
   // own project. Only a boundary inside the same repository overrides its root.
   const useExplicitRoot = explicitRoot && (!gitRoot || findExplicitProjectRoot(explicitRoot, [root]))
   const projectRoot = createProject ? mainDirectory : useExplicitRoot ? explicitRoot : root
+  const { getProjectMcpDirectoryIdentity } = await import('../../services/mcp/config.js')
   return { projectKey: getProjectMcpDirectoryIdentity(projectRoot), mainDirectory }
 }
 
 export async function validateProjectAdditionalDirectories(mainDirectory: string, value: unknown): Promise<string[]> {
   if (!Array.isArray(value)) throw ApiError.badRequest('additionalDirectories must be an array of directory paths')
+  const { getProjectMcpDirectoryIdentity } = await import('../../services/mcp/config.js')
   const directories: string[] = []
   const seen = new Set([getProjectMcpDirectoryIdentity(mainDirectory)])
   for (const item of value) {
