@@ -1,0 +1,459 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import '@testing-library/jest-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sessionsApi, type SessionHistoryPage } from '@/api/sessions'
+import { MessageList, resetSessionScrollSnapshotsForTests } from '@/components/chat/MessageList'
+import { dropSession as dropVirtualHeightSession, getHeightsForSession } from '@/components/chat/virtualHeightCache'
+import { MarkdownRenderer } from '@/components/markdown/MarkdownRenderer'
+import { ensureKatexLoaded, getLoadedKatex, subscribeKatexLoaded } from '@/components/markdown/katexLoader'
+import { Section, resetTraceSectionState } from '@/components/trajectory/detail/Section'
+import { ThemeDiyStudioHost } from '@/features/themeDiy/ThemeDiyStudioHost'
+import {
+  ensureLocaleLoaded,
+  getLocaleCatalogRevision,
+  isLocaleLoaded,
+  preloadAllLocales,
+  subscribeLocaleCatalog,
+  translate,
+} from '@/i18n/catalog'
+import { t, useTranslation } from '@/i18n'
+import { useChatStore, type PerSessionState } from '@/stores/chatStore'
+import { useCustomThemeStore } from '@/stores/customThemeStore'
+import { useSettingsStore } from '@/stores/settingsStore'
+import { useTabStore } from '@/stores/tabStore'
+import type { UIMessage } from '@/types/chat'
+
+function makeSession(overrides: Partial<PerSessionState> = {}): PerSessionState {
+  return {
+    messages: [],
+    chatState: 'idle',
+    connectionState: 'connected',
+    historyStatus: 'ready',
+    historyHydrated: true,
+    streamingText: '',
+    streamingToolInput: '',
+    activeToolUseId: null,
+    activeToolName: null,
+    activeThinkingId: null,
+    pendingPermission: null,
+    pendingComputerUsePermission: null,
+    tokenUsage: { input_tokens: 0, output_tokens: 0 },
+    streamingResponseChars: 0,
+    elapsedSeconds: 0,
+    statusVerb: '',
+    apiRetry: null,
+    slashCommands: [],
+    agentTaskNotifications: {},
+    elapsedTimer: null,
+    composerPrefill: null,
+    ...overrides,
+  }
+}
+
+describe('desktop performance optimizations regression & coverage', () => {
+  beforeEach(() => {
+    resetSessionScrollSnapshotsForTests()
+    resetTraceSectionState()
+    useCustomThemeStore.setState({ studioOpen: false })
+    useChatStore.setState({ sessions: {}, pendingMessageJumps: {} })
+    useTabStore.setState({ tabs: [], activeTabId: null })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    useChatStore.setState({ sessions: {}, pendingMessageJumps: {} })
+    useTabStore.setState({ tabs: [], activeTabId: null })
+    useCustomThemeStore.setState({ studioOpen: false })
+  })
+
+  it('requests, consumes (with nonce matching), and cleans up pending message jumps', () => {
+    const store = useChatStore.getState()
+    store.requestMessageJump('s-jump', { messageId: 'm-1', query: 'needle', snippet: 'needle' })
+    const jump = useChatStore.getState().pendingMessageJumps['s-jump']
+    expect(jump).toMatchObject({ messageId: 'm-1', query: 'needle', snippet: 'needle' })
+
+    // Mismatched nonce leaves the pending jump intact.
+    store.consumeMessageJump('s-jump', jump!.nonce + 99)
+    expect(useChatStore.getState().pendingMessageJumps['s-jump']).toEqual(jump)
+
+    // Matching nonce clears it.
+    store.consumeMessageJump('s-jump', jump!.nonce)
+    expect(useChatStore.getState().pendingMessageJumps['s-jump']).toBeUndefined()
+
+    // Consuming a missing jump is a no-op; deleteSession removes active jumps and height cache.
+    store.consumeMessageJump('s-jump')
+    store.requestMessageJump('s-del', { query: 'findme' })
+    getHeightsForSession('s-del').set('k1', 120)
+    useChatStore.setState((s) => ({
+      sessions: { ...s.sessions, 's-del': makeSession() },
+    }))
+    store.disconnectSession('s-del')
+    expect(useChatStore.getState().pendingMessageJumps['s-del']).toBeUndefined()
+    expect(getHeightsForSession('s-del').size).toBe(0)
+  })
+
+  it('refreshes completed transcript history incrementally via tailCursor and falls back cleanly', async () => {
+    const basePage: NonNullable<SessionHistoryPage['page']> = {
+      nextCursor: null,
+      tailCursor: 'tail-1',
+      tailComplete: true,
+      hasMore: false,
+      historyComplete: true,
+      sourceVersion: 'v1',
+      scannedBytes: 128,
+      omittedOversizedEntries: 0,
+    }
+    const existingMsg: UIMessage = {
+      id: 'u-1',
+      transcriptMessageId: 'u-1',
+      type: 'user_text',
+      content: 'hello',
+      timestamp: 1,
+    }
+
+    // 1) Incremental tail with new messages avoids getFullHistory.
+    const getHistoryPageSpy = vi.spyOn(sessionsApi, 'getHistoryPage')
+    const getFullHistorySpy = vi.spyOn(sessionsApi, 'getFullHistory').mockResolvedValue({
+      messages: [
+        { id: 'u-1', type: 'user', timestamp: '2026-12-24T00:00:00Z', content: 'hello' },
+        { id: 'a-1', type: 'assistant', timestamp: '2026-12-24T00:00:01Z', content: [{ type: 'text', text: 'world' }] },
+      ],
+      page: { ...basePage, tailCursor: 'tail-full' },
+    })
+
+    useChatStore.setState({
+      sessions: {
+        's-tail': makeSession({
+          chatState: 'streaming',
+          messages: [existingMsg],
+          historyPage: basePage,
+        }),
+      },
+    })
+
+    getHistoryPageSpy.mockResolvedValueOnce({
+      messages: [
+        { id: 'a-1', type: 'assistant', timestamp: '2026-12-24T00:00:01Z', content: [{ type: 'text', text: 'world' }] },
+      ],
+      page: { ...basePage, tailCursor: 'tail-2', sourceVersion: 'v2' },
+    })
+    useChatStore.getState().handleServerMessage('s-tail', {
+      type: 'message_complete',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await waitFor(() => {
+      expect(useChatStore.getState().sessions['s-tail']?.historyPage?.tailCursor).toBe('tail-2')
+    })
+    expect(getFullHistorySpy).not.toHaveBeenCalled()
+
+    // 2) Incremental tail with 0 new messages updates tailCursor directly.
+    getHistoryPageSpy.mockResolvedValueOnce({
+      messages: [],
+      page: { ...basePage, tailCursor: 'tail-3', sourceVersion: 'v3' },
+    })
+    useChatStore.getState().handleServerMessage('s-tail', {
+      type: 'message_complete',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await waitFor(() => {
+      expect(useChatStore.getState().sessions['s-tail']?.historyPage?.tailCursor).toBe('tail-3')
+    })
+    expect(getFullHistorySpy).not.toHaveBeenCalled()
+
+    // 3) tailComplete: false falls back to getFullHistory.
+    getHistoryPageSpy.mockResolvedValueOnce({
+      messages: [],
+      page: { ...basePage, tailCursor: 'tail-4', tailComplete: false },
+    })
+    useChatStore.getState().handleServerMessage('s-tail', {
+      type: 'message_complete',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await waitFor(() => {
+      expect(getFullHistorySpy).toHaveBeenCalledTimes(1)
+    })
+
+    // 4) getHistoryPage error falls back to getFullHistory.
+    useChatStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-tail': {
+          ...s.sessions['s-tail']!,
+          historyPage: { ...basePage, tailCursor: 'tail-err' },
+        },
+      },
+    }))
+    getHistoryPageSpy.mockRejectedValueOnce(new Error('409 history changed'))
+    useChatStore.getState().handleServerMessage('s-tail', {
+      type: 'message_complete',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await waitFor(() => {
+      expect(getFullHistorySpy).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('flushes pending streaming text and thinking deltas on permission and computer-use permission requests', () => {
+    useChatStore.setState({
+      sessions: {
+        's-perm': makeSession({
+          chatState: 'streaming',
+          streamingText: 'Partial assistant answer',
+          messages: [{ id: 'u1', type: 'user_text', content: 'run bash', timestamp: 1 }],
+        }),
+      },
+    })
+
+    useChatStore.getState().handleServerMessage('s-perm', {
+      type: 'permission_request',
+      requestId: 'req-1',
+      toolName: 'Bash',
+      input: { command: 'echo hi' },
+      toolUseId: 'tu-1',
+    })
+    const afterPerm = useChatStore.getState().sessions['s-perm']!
+    expect(afterPerm.streamingText).toBe('')
+    expect(afterPerm.messages.some((m) => m.type === 'assistant_text' && m.content === 'Partial assistant answer')).toBe(true)
+    expect(afterPerm.messages.some((m) => m.type === 'permission_request' && m.requestId === 'req-1')).toBe(true)
+
+    useChatStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-perm': {
+          ...s.sessions['s-perm']!,
+          streamingText: 'Before computer use',
+        },
+      },
+    }))
+    useChatStore.getState().handleServerMessage('s-perm', {
+      type: 'computer_use_permission_request',
+      requestId: 'cu-1',
+      request: {
+        reason: 'click button',
+        apps: [],
+        screenshot: null,
+        flags: {},
+      },
+    } as never)
+    const afterCu = useChatStore.getState().sessions['s-perm']!
+    expect(afterCu.streamingText).toBe('')
+    expect(afterCu.messages.some((m) => m.type === 'assistant_text' && m.content === 'Before computer use')).toBe(true)
+  })
+
+  it('evicts inactive durable history caches and drops virtual height caches when switching tabs over budget', () => {
+    const bigText = 'x'.repeat(2 * 1024 * 1024)
+    const makeBigRows = (prefix: string): UIMessage[] => Array.from({ length: 10 }, (_, idx) => ({
+      id: `${prefix}-${idx}`,
+      transcriptMessageId: `${prefix}-${idx}`,
+      type: 'assistant_text' as const,
+      content: bigText,
+      timestamp: idx + 1,
+    }))
+    const rowsA = makeBigRows('a')
+    const rowsB = makeBigRows('b')
+    const rowsC = makeBigRows('c')
+    const rowsD = makeBigRows('d')
+
+    useTabStore.setState({
+      tabs: [
+        { sessionId: 's-a', title: 'A', type: 'session', status: 'idle' },
+        { sessionId: 's-b', title: 'B', type: 'session', status: 'idle' },
+        { sessionId: 's-c', title: 'C', type: 'session', status: 'idle' },
+        { sessionId: 's-d', title: 'D', type: 'session', status: 'idle' },
+      ],
+      activeTabId: 's-a',
+    })
+    useChatStore.setState({
+      sessions: {
+        's-a': makeSession({ messages: rowsA }),
+        's-b': makeSession({ messages: rowsB }),
+        's-c': makeSession({ messages: rowsC }),
+        's-d': makeSession({ messages: rowsD }),
+      },
+    })
+    const store = useChatStore.getState()
+    store.markHistoryRowsDurable('s-a', rowsA)
+    store.markHistoryRowsDurable('s-b', rowsB)
+    store.markHistoryRowsDurable('s-c', rowsC)
+    store.markHistoryRowsDurable('s-d', rowsD)
+    getHeightsForSession('s-b').set('h1', 88)
+
+    // Switch active tab so the tab subscriber checks retained bytes and triggers eviction.
+    useTabStore.setState({ activeTabId: 's-d' })
+    expect(useChatStore.getState().sessions['s-d']?.messages.length).toBe(10)
+    const evictedAny = ['s-a', 's-b', 's-c'].some(
+      (id) => (useChatStore.getState().sessions[id]?.messages.length ?? 0) === 0,
+    )
+    expect(evictedAny).toBe(true)
+    dropVirtualHeightSession('s-a')
+    dropVirtualHeightSession('s-b')
+    dropVirtualHeightSession('s-c')
+    dropVirtualHeightSession('s-d')
+  })
+
+  it('handles pendingMessageJump by messageId, query, and auto-paging older history in MessageList', async () => {
+    const loadOlderMock = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValue({
+      messages: [
+        { id: 'older-hit', type: 'user', timestamp: '2026-12-24T00:00:00Z', content: 'ancient target phrase' },
+      ],
+      page: {
+        nextCursor: null,
+        hasMore: false,
+        historyComplete: true,
+        sourceVersion: 'v1',
+        scannedBytes: 64,
+        omittedOversizedEntries: 0,
+      },
+    })
+
+    const messages: UIMessage[] = [
+      { id: 'u-1', transcriptMessageId: 'tr-1', type: 'user_text', content: 'first prompt', timestamp: 1 },
+      { id: 'a-1', transcriptMessageId: 'tr-2', type: 'assistant_text', content: 'visible target text', timestamp: 2 },
+    ]
+    useTabStore.setState({
+      tabs: [{ sessionId: 's-ml', title: 'Jump', type: 'session', status: 'idle' }],
+      activeTabId: 's-ml',
+    })
+    useChatStore.setState({
+      sessions: {
+        's-ml': makeSession({
+          messages,
+          historyPage: {
+            nextCursor: 'cursor-older-1',
+            hasMore: true,
+            historyComplete: false,
+            sourceVersion: 'v1',
+            scannedBytes: 64,
+            omittedOversizedEntries: 0,
+          },
+        }),
+      },
+    })
+
+    const { rerender, unmount } = render(<MessageList sessionId="s-ml" />)
+
+    // 1) Jump by transcriptMessageId present on current page.
+    act(() => {
+      useChatStore.getState().requestMessageJump('s-ml', { messageId: 'tr-2' })
+    })
+    await waitFor(() => {
+      expect(useChatStore.getState().pendingMessageJumps['s-ml']).toBeUndefined()
+    })
+
+    // 2) Jump by query text present on current page.
+    act(() => {
+      useChatStore.getState().requestMessageJump('s-ml', { query: 'visible target text' })
+    })
+    await waitFor(() => {
+      expect(useChatStore.getState().pendingMessageJumps['s-ml']).toBeUndefined()
+    })
+
+    // 3) Jump to an older message triggers loadOlderHistory automatically, then resolves.
+    act(() => {
+      useChatStore.getState().requestMessageJump('s-ml', { messageId: 'older-hit', query: 'ancient target phrase' })
+    })
+    await waitFor(() => {
+      expect(loadOlderMock).toHaveBeenCalled()
+      expect(useChatStore.getState().pendingMessageJumps['s-ml']).toBeUndefined()
+    })
+
+    // 4) Exercise VirtualSpacer 32-chunk cap and orphan measured height carry-over on large lists.
+    const largeMessages: UIMessage[] = Array.from({ length: 260 }, (_, idx) => ({
+      id: `orig-${idx}`,
+      type: idx % 2 === 0 ? 'user_text' : 'assistant_text',
+      content: `Large virtual item ${idx}`,
+      timestamp: idx + 1,
+    }))
+    useChatStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-ml': makeSession({ messages: largeMessages }),
+      },
+    }))
+    rerender(<MessageList sessionId="s-ml" />)
+    getHeightsForSession('s-ml').set('orig-0', 142)
+
+    const renamedMessages: UIMessage[] = largeMessages.map((m, idx) => ({
+      ...m,
+      id: `renamed-${idx}`,
+    }))
+    useChatStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        's-ml': makeSession({ messages: renamedMessages }),
+      },
+    }))
+    rerender(<MessageList sessionId="s-ml" />)
+    expect(getHeightsForSession('s-ml').get('renamed-0')).toBe(142)
+    unmount()
+  })
+
+  it('lazy-loads KaTeX and re-renders MarkdownRenderer math blocks cleanly', async () => {
+    const onLoaded = vi.fn()
+    const unsubscribe = subscribeKatexLoaded(onLoaded)
+    render(<MarkdownRenderer content={'Formula: $E = mc^2$'} />)
+    const katexApi = await ensureKatexLoaded()
+    expect(katexApi).toBeTruthy()
+    expect(getLoadedKatex()).toBe(katexApi)
+    unsubscribe()
+    await waitFor(() => {
+      expect(document.querySelector('.katex') || screen.getByText(/mc/)).toBeTruthy()
+    })
+  })
+
+  it('mounts ThemeDiyStudioHost lazily only when studioOpen is true', async () => {
+    const { container, rerender } = render(<ThemeDiyStudioHost />)
+    expect(container.firstChild).toBeNull()
+
+    act(() => {
+      useCustomThemeStore.setState({ studioOpen: true })
+    })
+    rerender(<ThemeDiyStudioHost />)
+    expect(screen.getByTestId('theme-diy-drawer')).toBeInTheDocument()
+  })
+
+  it('loads locale catalogs dynamically, notifies subscribers, and translates via catalog and hook', async () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeLocaleCatalog(listener)
+    const revBefore = getLocaleCatalogRevision()
+    await preloadAllLocales()
+    await ensureLocaleLoaded('en')
+    expect(isLocaleLoaded('zh')).toBe(true)
+    expect(isLocaleLoaded('zh-TW')).toBe(true)
+    expect(isLocaleLoaded('jp')).toBe(true)
+    expect(isLocaleLoaded('kr')).toBe(true)
+    expect(getLocaleCatalogRevision()).toBeGreaterThanOrEqual(revBefore)
+    unsubscribe()
+
+    useSettingsStore.setState({ locale: 'en' })
+    expect(t('common.save')).toBe('Save')
+    expect(translate('zh', 'session.timeMinutes', { n: 3 })).toContain('3')
+
+    function HookProbe() {
+      const translateHook = useTranslation()
+      return <span>{translateHook('common.save')}</span>
+    }
+    render(<HookProbe />)
+    expect(screen.getByText('Save')).toBeInTheDocument()
+  })
+
+  it('caps trajectory Section open-state cache at 256 entries via LRU eviction', () => {
+    for (let i = 0; i < 260; i += 1) {
+      const view = render(
+        <Section scopeId="trace-evict" sectionKey={`sec-${i}`} title={`Section ${i}`}>
+          <div>body {i}</div>
+        </Section>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: `Section ${i}` }))
+      expect(screen.getByText(`body ${i}`)).toBeInTheDocument()
+      view.unmount()
+    }
+    // Re-mounting the evicted first key starts collapsed (defaultOpen=false).
+    render(
+      <Section scopeId="trace-evict" sectionKey="sec-0" title="Section 0">
+        <div>body 0</div>
+      </Section>,
+    )
+    expect(screen.queryByText('body 0')).not.toBeInTheDocument()
+  })
+})

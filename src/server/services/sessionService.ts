@@ -785,8 +785,8 @@ function toNumericStats(stat: SessionFileStat): Stats {
 }
 
 function sessionFileStatSignature(stat: SessionFileStat): string {
-  const mtimeNs = 'mtimeNs' in stat ? stat.mtimeNs : BigInt(Math.round(stat.mtimeMs * 1_000_000))
-  return `${stat.dev}:${stat.ino}:${stat.size}:${mtimeNs}`
+  const mtimeMs = 'mtimeNs' in stat ? Number(stat.mtimeNs / 1_000_000n) : Math.trunc(stat.mtimeMs)
+  return `${Number(stat.dev)}:${Number(stat.ino)}:${Number(stat.size)}:${mtimeMs}`
 }
 
 type SessionListSummaryCacheEntry = {

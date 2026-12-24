@@ -779,4 +779,42 @@ describe('full session history assembly', () => {
       expect.objectContaining({ method: 'DELETE' }),
     )
   })
+
+  it('supports initialPageOnly full history, media/limit paging options, and oversized record chunk queries', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ messages: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'v1', scannedBytes: 0, omittedOversizedEntries: 0 } }))
+      .mockResolvedValueOnce(response({ messages: [] }))
+      .mockResolvedValueOnce(response({ messages: [] }))
+      .mockResolvedValueOnce(response({
+        byteStart: 0,
+        byteEnd: 100,
+        lineBytes: 100,
+        sourceVersion: 'v1',
+        offset: 10,
+        chunk: 'abc',
+        chunkBytes: 3,
+        hasMore: false,
+        nextOffset: null,
+        nextCursor: null,
+      }))
+
+    await sessionsApi.getFullHistory('s-fast', { initialPageOnly: true })
+    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-1', limit: 25 })
+    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-2', media: 'inline' })
+    await sessionsApi.getOversizedRecordChunk('s-fast', {
+      cursor: 'ov-1',
+      start: 0,
+      end: 100,
+      offset: 10,
+      length: 64,
+      sourceVersion: 'v1',
+    })
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?mode=page&media=ref')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-1&media=ref&limit=25')
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-2')
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:3456/api/sessions/s-fast/messages/oversized?cursor=ov-1&start=0&end=100&offset=10&length=64&sourceVersion=v1',
+    )
+  })
 })

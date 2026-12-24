@@ -33,6 +33,9 @@ import {
   isCronSchedulerImported,
   isSessionRuntimeLoaded,
   isTeamWatcherImported,
+  isWsHandlerImported,
+  markServerStarted,
+  markServerStopped,
   markSessionRuntimeLoaded,
 } from './runtimeLoadState.js'
 import {
@@ -888,6 +891,7 @@ export function startServer(port = PORT, host = HOST) {
           ? getPetScopedSessionId(url.pathname)
           : null
         if (petScopedSessionId) {
+          const { sessionService } = await import('./services/sessionService.js')
           const projection = await sessionService.listSessions({
             limit: PET_SESSION_LIMIT,
             offset: 0,
@@ -1388,6 +1392,7 @@ export function startServer(port = PORT, host = HOST) {
       )
     })
 
+  markServerStarted()
   scheduleIdleMemoryTrim()
 
   console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
@@ -1430,9 +1435,14 @@ let shutdownInProgress: Promise<void> | null = null
 let migrationQuiescence: Promise<void> | undefined
 
 async function migrationRuntimePreview() {
+  const conv = cachedSessionRuntime?.conversationService ?? (
+    isConversationServiceImported()
+      ? (await import('./services/conversationService.js')).conversationService
+      : null
+  )
   const owned = [
-    ...(cachedSessionRuntime ? cachedSessionRuntime.conversationService.getProcessIds() : []),
-    ...(cronSchedulerLoaded ? (await import('./services/cronScheduler.js')).cronScheduler.getProcessIds() : []),
+    ...(conv ? conv.getProcessIds() : []),
+    ...(cronSchedulerLoaded || isCronSchedulerImported() ? (await import('./services/cronScheduler.js')).cronScheduler.getProcessIds() : []),
   ]
   const { countExternalMigrationProcesses } = await import('./migrationInventory.js')
   return { activeTasks: owned.length, externalProcesses: await countExternalMigrationProcesses(owned) }
@@ -1443,21 +1453,31 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
   migrationMaintenance.begin()
   cachedSessionRuntime?.revokeSessionAdmissionsForMigration()
   const operation = (async () => {
+    const wsMod = cachedSessionRuntime
+      ? null
+      : (isWsHandlerImported() ? await import('./ws/handler.js') : null)
+    wsMod?.revokeSessionAdmissionsForMigration()
     const inventory = await migrationRuntimePreview()
     if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
     await stopMobilePushServices()
-    if (isSessionRuntimeLoaded()) {
+    if (isSessionRuntimeLoaded() || isConversationServiceImported() || isWsHandlerImported()) {
       const { quiesceTeamPlanRuntimesForMigration } = await import('./services/teamPlanRuntime.js')
       await quiesceTeamPlanRuntimesForMigration()
     }
     const stopTasks: Array<Promise<unknown>> = []
-    if (teamWatcherLoaded) stopTasks.push((await import('./services/teamWatcher.js')).teamWatcher.stopAndWait())
-    if (cronSchedulerLoaded) stopTasks.push((await import('./services/cronScheduler.js')).cronScheduler.stopAndWait())
-    if (cachedSessionRuntime) stopTasks.push(cachedSessionRuntime.conversationService.stopForMigration())
+    if (teamWatcherLoaded || isTeamWatcherImported()) stopTasks.push((await import('./services/teamWatcher.js')).teamWatcher.stopAndWait())
+    if (cronSchedulerLoaded || isCronSchedulerImported()) stopTasks.push((await import('./services/cronScheduler.js')).cronScheduler.stopAndWait())
+    const conv = cachedSessionRuntime?.conversationService ?? (
+      isConversationServiceImported()
+        ? (await import('./services/conversationService.js')).conversationService
+        : null
+    )
+    if (conv) stopTasks.push(conv.stopForMigration())
     await Promise.all(stopTasks)
     await migrationMaintenance.drain()
     if (cachedSessionRuntime) await cachedSessionRuntime.drainSessionWritesForMigration()
+    else if (wsMod) await wsMod.drainSessionWritesForMigration()
     backgroundIndexStartupController?.abort()
     await Promise.all([localIndexCoordinator.stop(), searchContentCoordinator.stop(), backgroundIndexStartup])
     const { sessionService } = await import('./services/sessionService.js')
@@ -1486,6 +1506,7 @@ export async function quiesceServerRuntimeForRecovery(): Promise<void> {
 export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
+  markServerStopped()
   clearIdleMemoryTrimTimers()
   if (teamWatcherPollTimer) {
     clearInterval(teamWatcherPollTimer)

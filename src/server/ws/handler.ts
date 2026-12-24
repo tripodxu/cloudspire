@@ -1,5 +1,8 @@
 import { getMobileActivityTiming, mobileActivityClock } from './mobileActivityClock.js'
+import { markWsHandlerImported } from '../runtimeLoadState.js'
 import { getSideChat, isSideChatId, THEME_DIY_PARENT_SENTINEL, type SideChat } from '../services/sideChatRegistry.js'
+
+markWsHandlerImported()
 
 function isThemeDiySideChat(side: SideChat | undefined): side is SideChat {
   return Boolean(side && side.parentSessionId === THEME_DIY_PARENT_SENTINEL)

@@ -191,7 +191,13 @@ export class IdlePowerService {
   private async read(): Promise<PowerActivitySnapshot> {
     const controller = new AbortController()
     this.request = controller
-    return this.options.readActivity(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
+    const timeout = setTimeout(() => controller.abort(), 5000)
+    try {
+      return await this.options.readActivity(controller.signal)
+    } finally {
+      clearTimeout(timeout)
+      if (this.request === controller) this.request = null
+    }
   }
 
   private hasUserInput(): boolean {

@@ -12,6 +12,7 @@
  */
 
 import { z } from 'zod/v4'
+import { isServerStarted } from '../runtimeLoadState.js'
 import { CronService } from '../services/cronService.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { scheduledTaskEditableSchema } from '../../tools/ScheduledTaskTool/schema.js'
@@ -125,7 +126,9 @@ export async function handleScheduledTasksApi(
       const { expectedRevision: _revision, ...body } = await parseJsonBody(req)
       if (!body.prompt) throw ApiError.badRequest('prompt is required')
       const task = await cronService.createTask({ ...body, prompt: body.prompt })
-      void getCronScheduler().then((scheduler) => scheduler.start()).catch(() => {})
+      if (isServerStarted()) {
+        void getCronScheduler().then((scheduler) => scheduler.start()).catch(() => {})
+      }
       return Response.json({ task }, { status: 201 })
     }
 

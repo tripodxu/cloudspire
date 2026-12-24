@@ -11,10 +11,9 @@
  *   --mode s3-history-ui Measure 10k & 100k UI first-operable latency, page up, search & jump
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { cpus, tmpdir } from 'node:os'
+import { cpus } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { WebSocket } from 'ws'
 import { createQualityGateSandbox } from '../quality-gate/sandbox.js'

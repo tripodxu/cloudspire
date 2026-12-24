@@ -5,10 +5,24 @@
  * before the first live session or WebSocket connection actually starts.
  */
 
+let serverStarted = false
 let sessionRuntimeLoaded = false
 let teamWatcherImported = false
 let cronSchedulerImported = false
 let conversationServiceImported = false
+let wsHandlerImported = false
+
+export function isServerStarted(): boolean {
+  return serverStarted
+}
+
+export function markServerStarted(): void {
+  serverStarted = true
+}
+
+export function markServerStopped(): void {
+  serverStarted = false
+}
 
 export function isSessionRuntimeLoaded(): boolean {
   return sessionRuntimeLoaded
@@ -40,4 +54,12 @@ export function isConversationServiceImported(): boolean {
 
 export function markConversationServiceImported(): void {
   conversationServiceImported = true
+}
+
+export function isWsHandlerImported(): boolean {
+  return wsHandlerImported
+}
+
+export function markWsHandlerImported(): void {
+  wsHandlerImported = true
 }

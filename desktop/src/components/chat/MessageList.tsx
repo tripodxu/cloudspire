@@ -2610,6 +2610,7 @@ export function MessageList({
   const liveFollowFrameRef = useRef<number | null>(null)
   const navigationHighlightTimerRef = useRef<number | null>(null)
   const workspaceOriginRestoreFrameRef = useRef<number | null>(null)
+  const searchJumpFrameRef = useRef<number | null>(null)
   const conversationFindRefreshTimerRef = useRef<number | null>(null)
   const conversationFindLastRefreshAtRef = useRef(0)
   const workspaceOriginSessionRef = useRef(resolvedSessionId)
@@ -2677,6 +2678,10 @@ export function MessageList({
     }
     if (workspaceOriginRestoreFrameRef.current !== null) {
       cancelAnimationFrame(workspaceOriginRestoreFrameRef.current)
+    }
+    if (searchJumpFrameRef.current !== null) {
+      cancelAnimationFrame(searchJumpFrameRef.current)
+      searchJumpFrameRef.current = null
     }
     if (conversationFindRefreshTimerRef.current !== null) {
       window.clearTimeout(conversationFindRefreshTimerRef.current)
@@ -4059,7 +4064,11 @@ export function MessageList({
     if (matchedIndex >= 0) {
       const key = getRenderItemKey(items[matchedIndex]!)
       consumeMessageJump(resolvedSessionId, pendingMessageJump.nonce)
-      requestAnimationFrame(() => {
+      if (searchJumpFrameRef.current !== null) {
+        cancelAnimationFrame(searchJumpFrameRef.current)
+      }
+      searchJumpFrameRef.current = requestAnimationFrame(() => {
+        searchJumpFrameRef.current = null
         handleNavigateToConversationItemRef.current({
           id: key,
           renderItemKey: key,
