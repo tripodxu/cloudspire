@@ -395,4 +395,33 @@ describe('process tree sampler aggregation', () => {
     expect(next.privateBytes).toBe(1100)
     expect(next.byClass.helper.count).toBe(1)
   })
+
+  it('scopes CPU and processCountMax to the trailing steady window when cpuSteadyWindowOnly is set', () => {
+    const tracker = new ProcessTreeTracker(10)
+    const startup = tracker.push({
+      t: 0, wall: 0, root: 10,
+      processes: [
+        proc(10, 1, { cpu: 10 }),
+        proc(11, 10, { name: 'claude-sidecar.exe', cpu: 5 }),
+        proc(12, 10, { name: 'helper.exe', cpu: 2 }),
+      ],
+    })
+    const steady1 = tracker.push({
+      t: 10_000, wall: 10_000, root: 10,
+      processes: [proc(10, 1, { cpu: 10.1 }), proc(11, 10, { name: 'claude-sidecar.exe', cpu: 5.0 })],
+    })
+    const steady2 = tracker.push({
+      t: 20_000, wall: 20_000, root: 10,
+      processes: [proc(10, 1, { cpu: 10.3 }), proc(11, 10, { name: 'claude-sidecar.exe', cpu: 5.0 })],
+    })
+    const summary = summarizeTreeSamples([startup, steady1, steady2], {
+      steadyWindowSeconds: 10,
+      steadySkipInitialSeconds: 10,
+      cpuSteadyWindowOnly: true,
+      cores: 4,
+    })
+    expect(summary.processCountMax).toBe(2)
+    expect(summary.cpuSecondsDelta).toBeCloseTo(0.2, 5)
+    expect(summary.cpuPercent).toBeCloseTo((0.2 / 10 / 4) * 100, 5)
+  })
 })

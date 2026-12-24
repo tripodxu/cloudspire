@@ -492,11 +492,12 @@ async function runPackagedElectronS6(options: Options) {
       if (refreshed !== 'clicked') throw new Error('Sidebar refresh button not found')
       await waitForFn(cdp, `Boolean(document.querySelector('[data-sidebar-session-id="${session.sessionId}"] button'))`, 30_000)
       await cdp.evaluate(`document.querySelector('[data-sidebar-session-id="${session.sessionId}"] button').click()`)
-      await waitForFn(cdp, `[...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')].some(node => node.textContent.includes(${JSON.stringify(title)})) && Boolean(document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}'))`, 30_000)
+      await waitForFn(cdp, `[...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')].some(node => node.textContent.includes(${JSON.stringify(title)})) && Boolean(document.querySelector('[data-testid="session-tab-panel"] ${DESKTOP_SMOKE_COMPOSER_SELECTOR}'))`, 30_000)
 
       const prompt = `SOAK_CYCLE_${cycle}_PRESERVE_UTF8_中文_🙂`
       await cdp.evaluate(`(() => {
-        const el = document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}');
+        const panel = document.querySelector('[data-testid="session-tab-panel"]') || document;
+        const el = panel.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}') || document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}');
         if (!el) return false;
         el.focus();
         document.execCommand('selectAll', false);
@@ -506,7 +507,8 @@ async function runPackagedElectronS6(options: Options) {
       })()`)
       await Bun.sleep(100)
       await cdp.evaluate(`(() => {
-        const btn = document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
+        const panel = document.querySelector('[data-testid="session-tab-panel"]') || document;
+        const btn = panel.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}') || document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
         if (btn && !btn.disabled) { btn.click(); return true; }
         return false;
       })()`)

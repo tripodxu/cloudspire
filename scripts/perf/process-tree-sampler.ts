@@ -303,6 +303,7 @@ export function summarizeTreeSamples(
     }
   }
   const cpuSource = options.cpuSteadyWindowOnly && steady.length >= 2 ? steady : samples
+  const steadyProcessCountMax = cpuSource.reduce((max, sample) => Math.max(max, sample.processCount), 0)
   const cpuWallSeconds = Math.max(0, (cpuSource[cpuSource.length - 1]!.wall - cpuSource[0]!.wall) / 1000)
   const cpuStart = cpuSource[0]!.cpuSeconds
   const cpuEnd = cpuSource[cpuSource.length - 1]!.cpuSeconds
@@ -321,7 +322,7 @@ export function summarizeTreeSamples(
     cpuSecondsDelta,
     readBytes,
     writeBytes,
-    processCountMax,
+    processCountMax: options.cpuSteadyWindowOnly ? steadyProcessCountMax : processCountMax,
     handlesMax,
     threadsMax,
     byClassPeak,
