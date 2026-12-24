@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   mobileHandoffEligible: [] as boolean[],
   fetchAll: vi.fn(),
   restoreTabs: vi.fn(),
+  hasPersistedTabs: false,
+  preloadActiveSession: vi.fn(),
   connectToSession: vi.fn(),
   setActiveTab: vi.fn(),
   openTab: vi.fn(),
@@ -103,6 +105,7 @@ vi.mock('../../stores/tabStore', () => {
   }
   return {
     SETTINGS_TAB_ID: '__settings__',
+    hasPersistedTabsToRestore: () => mocks.hasPersistedTabs,
     useTabStore,
   }
 })
@@ -150,6 +153,7 @@ vi.mock('./Sidebar', () => ({
 
 vi.mock('./ContentRouter', () => ({
   ContentRouter: () => <section>content loaded</section>,
+  preloadActiveSession: () => mocks.preloadActiveSession(),
 }))
 
 vi.mock('./TabBar', () => ({
@@ -190,6 +194,8 @@ describe('AppShell boot flow', () => {
     mocks.initializeDesktopServerUrl.mockResolvedValue('http://127.0.0.1:3456')
     mocks.fetchAll.mockResolvedValue(undefined)
     mocks.restoreTabs.mockResolvedValue(undefined)
+    mocks.hasPersistedTabs = false
+    mocks.preloadActiveSession.mockResolvedValue(undefined)
     mocks.getDesktopUiPreferences.mockResolvedValue({
       exists: true,
       preferences: {
@@ -1052,5 +1058,35 @@ describe('AppShell boot flow', () => {
         Object.defineProperty(document, 'visibilityState', visibilityDescriptor)
       }
     }
+  })
+
+  it('preloads ActiveSession and finishes restoreTabs before setting ready when persisted tabs exist', async () => {
+    mocks.hasPersistedTabs = true
+    let resolveRestore!: () => void
+    mocks.restoreTabs.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        resolveRestore = () => {
+          mocks.tabState.tabs = [{ sessionId: 'sess-restored', title: 'Restored', type: 'session', status: 'idle' }]
+          mocks.tabState.activeTabId = 'sess-restored'
+          resolve()
+        }
+      }),
+    )
+
+    render(<AppShell />)
+
+    await waitFor(() => {
+      expect(mocks.preloadActiveSession).toHaveBeenCalledTimes(1)
+      expect(mocks.restoreTabs).toHaveBeenCalledTimes(1)
+    })
+    // Shell must not mount EmptySession/ContentRouter before restored tabs resolve.
+    expect(screen.queryByText('content loaded')).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveRestore()
+    })
+
+    await screen.findByText('content loaded')
+    expect(mocks.connectToSession).toHaveBeenCalledWith('sess-restored')
   })
 })
