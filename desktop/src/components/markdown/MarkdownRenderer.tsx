@@ -360,9 +360,15 @@ function extractMath(content: string): { markdown: string; mathBlocks: MathBlock
 }
 
 function renderMath(block: MathBlock): string {
-  const cacheKey = `${block.displayMode ? 'block' : 'inline'}\0${block.tex}`
+  // Detach sliced tex substring so caching a short formula never pins a large parent message in V8 heap.
+  const detachedTex = ` ${block.tex}`.slice(1)
+  const cacheKey = `${block.displayMode ? 'block' : 'inline'}\0${detachedTex}`
   const cached = mathRenderCache.get(cacheKey)
-  if (cached) return cached
+  if (cached) {
+    mathRenderCache.delete(cacheKey)
+    mathRenderCache.set(cacheKey, cached)
+    return cached
+  }
 
   const katexApi = getLoadedKatex()
   if (!katexApi) {
@@ -568,6 +574,7 @@ function parseMarkdown(content: string): { html: string; codeBlocks: CodeBlock[]
 type MarkdownParseResult = ReturnType<typeof parseMarkdown>
 
 type CacheEntry = {
+  content: string
   parsed: MarkdownParseResult
   chars: number
 }
@@ -579,6 +586,25 @@ const STREAMING_CACHE_MAX_ENTRIES = 4
 const finalizedMarkdownCache = new Map<string, CacheEntry>()
 const streamingMarkdownCache = new Map<string, CacheEntry>()
 let finalizedMarkdownCacheChars = 0
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('cloudspire:trim-memory-cache', () => {
+    streamingMarkdownCache.clear()
+    // Retain only the most recent 64 finalized entries on memory-trim events.
+    while (finalizedMarkdownCache.size > 64) {
+      const oldestKey = finalizedMarkdownCache.keys().next().value
+      if (typeof oldestKey !== 'string') break
+      const entry = finalizedMarkdownCache.get(oldestKey)
+      finalizedMarkdownCache.delete(oldestKey)
+      if (entry) finalizedMarkdownCacheChars -= entry.chars
+    }
+    while (mathRenderCache.size > 64) {
+      const oldestKey = mathRenderCache.keys().next().value
+      if (typeof oldestKey !== 'string') break
+      mathRenderCache.delete(oldestKey)
+    }
+  })
+}
 
 function fnv1aHash(value: string): number {
   let hash = 2166136261 >>> 0
@@ -618,20 +644,24 @@ function getCachedMarkdownParse(content: string, streaming: boolean): MarkdownPa
   const cache = streaming ? streamingMarkdownCache : finalizedMarkdownCache
   const key = buildMarkdownCacheKey(content)
   const cached = cache.get(key)
-  if (cached) {
+  if (cached && cached.content === content) {
     cache.delete(key)
     cache.set(key, cached)
     return cached.parsed
   }
 
   const parsed = parseMarkdown(content)
-  const entry: CacheEntry = { parsed, chars: content.length }
+  const weight = content.length + parsed.html.length
+  const entry: CacheEntry = { content, parsed, chars: weight }
+  if (cached && !streaming) {
+    finalizedMarkdownCacheChars -= cached.chars
+  }
   cache.set(key, entry)
 
   if (streaming) {
     evictStreamingMarkdownEntries()
   } else {
-    finalizedMarkdownCacheChars += content.length
+    finalizedMarkdownCacheChars += weight
     evictFinalizedMarkdownEntries()
   }
 
@@ -906,6 +936,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
             <CodeViewer
               code={part.block.code}
               language={part.block.language}
+              streaming={streaming}
             />
           </div>
         )

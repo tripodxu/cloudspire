@@ -162,7 +162,7 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
       return (await import('./api/agents.js')).handleAgentsApi(req, url, segments)
     }
     case 'tasks':
-      return (await import('./api/agents.js')).handleAgentsApi(req, url, segments)
+      return (await import('./api/tasks.js')).handleTasksApi(req, segments)
 
     case 'status':
       return (await import('./api/status.js')).handleStatusApi(req, url, segments, context.requestKind ?? (context.remoteBrowser ? 'h5-browser' : 'local-trusted'))

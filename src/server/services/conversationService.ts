@@ -59,24 +59,15 @@ import {
   type AntigravityAccountInfo,
   type AntigravitySlashCommand,
 } from './antigravityAcp.js'
-import {
-  AntigravityConversation,
-  type AntigravityTurnFinishedInfo,
-} from './antigravityConversation.js'
+import type { AntigravityConversation, AntigravityTurnFinishedInfo } from './antigravityConversation.js'
 import { antigravityAuxSessionManager } from './antigravityAuxSession.js'
 import {
   ANTIGRAVITY_FORK_SYSTEM_PROMPT_APPEND,
   ANTIGRAVITY_SIDE_CHAT_SYSTEM_PROMPT_APPEND,
   loadAntigravityForkSeedContext,
 } from './antigravityForkContext.js'
-import {
-  createAntigravityBrowserUseBridge,
-  type AntigravityBrowserUseBridge,
-} from './antigravityBrowserUseBridge.js'
-import {
-  createAntigravityComputerUseBridge,
-  type AntigravityComputerUseBridge,
-} from './antigravityComputerUseBridge.js'
+import type { AntigravityBrowserUseBridge } from './antigravityBrowserUseBridge.js'
+import type { AntigravityComputerUseBridge } from './antigravityComputerUseBridge.js'
 import {
   buildInlineSessionReferenceFallbackContext,
   createAntigravitySessionReferenceBridge,
@@ -872,21 +863,23 @@ export class ConversationService {
       )
     }
     if (this.sessions.has(sessionId)) return
-    // Re-read so an edit made outside the settings API applies to new CLIs.
-    this.promptSuggestionsSettingEnabled = await new SettingsService().getNextPromptSuggestionsEnabled()
-
     const side = getSideChat(sessionId)
     if (isSideChatId(sessionId) && (!side || side.closed || side.started)) {
       throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
     }
-    if (options?.teamWorker && (await sessionService.getSessionLaunchInfo(options.teamWorker.parentSessionId))?.agentProfile === 'lean') {
+    // Both snapshots are independent. A worker must inherit permissions and
+    // directories from the same parent revision, even during a concurrent edit.
+    const [suggestionsEnabled, launchSnapshot] = await Promise.all([
+      new SettingsService().getNextPromptSuggestionsEnabled(),
+      sessionService.getSessionLaunchInfo(options?.teamWorker?.parentSessionId ?? sessionId),
+    ])
+    this.promptSuggestionsSettingEnabled = suggestionsEnabled
+    if (options?.teamWorker && launchSnapshot?.agentProfile === 'lean') {
       throw new ConversationStartupError('Agent teams are unavailable in lean sessions', 'LEAN_CAPABILITY_UNAVAILABLE')
     }
-    const launchInfo = options?.teamWorker ? null : await sessionService.getSessionLaunchInfo(sessionId)
+    const launchInfo = options?.teamWorker ? null : launchSnapshot
     const isAntigravity = options?.providerId === ANTIGRAVITY_PROVIDER_ID
-    const additionalDirectories = (options?.teamWorker
-      ? (await sessionService.getSessionLaunchInfo(options.teamWorker.parentSessionId))?.additionalDirectories
-      : launchInfo?.additionalDirectories) ?? []
+    const additionalDirectories = launchSnapshot?.additionalDirectories ?? []
     const isUnstartedStandaloneSideChat = Boolean(side && !side.started && !side.resumePath)
     if (isAntigravity && (!launchInfo || (side && !isUnstartedStandaloneSideChat && side.launchInfo.runtimeProviderId !== ANTIGRAVITY_PROVIDER_ID) || options?.teamWorker || launchInfo.agentProfile === 'lean')) {
       throw new AntigravityError('ANTIGRAVITY_UNSUPPORTED', 'Antigravity requires a standard chat session.')
@@ -1393,6 +1386,12 @@ export class ConversationService {
     const retainForkSeedPending = forkSeedPending && loadedForkSeed?.status !== 'empty'
 
     const isThemeDiySession = side?.parentSessionId === THEME_DIY_PARENT_SENTINEL
+    // Load ACP and its tools together, before acquiring any bridge resources.
+    const [{ AntigravityConversation }, { createAntigravityComputerUseBridge }, { createAntigravityBrowserUseBridge }] = await Promise.all([
+      import('./antigravityConversation.js'),
+      import('./antigravityComputerUseBridge.js'),
+      import('./antigravityBrowserUseBridge.js'),
+    ])
     let bridge = await createAntigravityComputerUseBridge(sessionId)
     let browserUseBridge: AntigravityBrowserUseBridge | null = null
     let sessionReferenceBridge: AntigravitySessionReferenceBridge | null = null
@@ -4042,8 +4041,10 @@ export class ConversationService {
     // first-byte budget (a lower cap would kill legitimate long responses even
     // earlier); the per-turn hot update below mirrors this for live turns.
     const streamMaxDurationMs = resolveStreamMaxDurationMs(networkEnv.API_TIMEOUT_MS)
-    const traceCaptureEnabled = (await readTraceCaptureSettings()).enabled
-    const agentTeamsEnabled = await new SettingsService().getAgentTeamsEnabled()
+    const [{ enabled: traceCaptureEnabled }, agentTeamsEnabled] = await Promise.all([
+      readTraceCaptureSettings(),
+      new SettingsService().getAgentTeamsEnabled(),
+    ])
     if (explicitProviderEnv && options?.model?.trim()) {
       explicitProviderEnv.ANTHROPIC_MODEL = options.model.trim()
     }

@@ -4,14 +4,8 @@ import { access, lstat, mkdir, open, realpath, unlink, type FileHandle } from 'n
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import { createTwoFilesPatch, diffLines } from 'diff'
 import { ApiError } from '../middleware/errorHandler.js'
-import { recordedCommandIsReadOnly } from '../../tools/BashTool/readOnlyValidation.js'
-import { applyEditToFile } from '../../tools/FileEditTool/utils.js'
-import {
-  type FileHistorySnapshot,
-  readBackupFileSafely,
-} from '../../utils/fileHistory.js'
+import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { ANTIGRAVITY_PROVIDER_ID } from './antigravityAcp.js'
-import { conversationService } from './conversationService.js'
 import { canonicalizeFilesystemAccessPath, canonicalizeFilesystemAccessPathWithCache } from './filesystemAccessRoots.js'
 import { createTranscriptReadBudget, hasMalformedFileHistoryBefore, sessionService, type MessageEntry, type TranscriptReadBudget } from './sessionService.js'
 import {
@@ -360,7 +354,15 @@ function getBackupFileNameForTarget(
   return getEarliestBackupFileName(trackingPath, snapshots)
 }
 
+// Opening a session requests checkpoints even for an empty transcript. Load
+// CLI helpers only when the evidence actually needs the corresponding checks.
+async function readBackupFileSafely(backupFileName: string, sessionId: string) {
+  const history = await import('../../utils/fileHistory.js')
+  return history.readBackupFileSafely(backupFileName, sessionId)
+}
+
 async function resolveSessionWorkDir(sessionId: string): Promise<string> {
+  const { conversationService } = await import('./conversationService.js')
   return (
     (conversationService.hasSession(sessionId)
       ? conversationService.getSessionWorkDir(sessionId)
@@ -830,14 +832,11 @@ function isKnownNonFileTool(toolName: string): boolean {
  * allowlist does not recognize stays unverified, so `bun test` or `npm install`
  * still downgrades coverage while `git status` no longer does.
  */
-function isReadOnlyShellCall(toolName: string, input: unknown): boolean {
-  if (toolName.toLowerCase() !== 'bash') return false
+async function isReadOnlyShellCall(input: unknown): Promise<boolean> {
   const command = (input as { command?: unknown } | null | undefined)?.command
-  return typeof command === 'string' && recordedCommandIsReadOnly(command)
-}
-
-function isNonMutatingToolCall(toolName: string, input: unknown): boolean {
-  return isKnownNonFileTool(toolName) || isReadOnlyShellCall(toolName, input)
+  if (typeof command !== 'string') return false
+  const { recordedCommandIsReadOnly } = await import('../../tools/BashTool/readOnlyValidation.js')
+  return recordedCommandIsReadOnly(command)
 }
 
 function getToolUseIds(messages: MessageEntry[]): Set<string> {
@@ -958,12 +957,12 @@ function buildTranscriptTurnContexts(
   })
 }
 
-function collectTranscriptFileChanges(
+async function collectTranscriptFileChanges(
   turnMessages: MessageEntry[],
   baseDir: string,
   frozen = false,
   scanCache?: TurnScanCache,
-): TranscriptTurnFileEvidence {
+): Promise<TranscriptTurnFileEvidence> {
   if (turnMessages.length === 0) {
     return { confirmedChanges: [], uncertainChanges: [], unverifiedChangeSources: [] }
   }
@@ -986,15 +985,14 @@ function collectTranscriptFileChanges(
       }
       seenToolUseIds.add(record.id)
       const input = record.input
+      if (isKnownNonFileTool(record.name) ||
+        (record.name.toLowerCase() === 'bash' && await isReadOnlyShellCall(input))) continue
       // A failed call can still have written before it failed, and a call whose
       // input did not survive tells us nothing about what it touched.
       if (erroredToolUseIds.has(record.id) || !input || typeof input !== 'object') {
-        if (!isNonMutatingToolCall(record.name, input)) {
-          unverifiedChangeSources.add(record.name)
-        }
+        unverifiedChangeSources.add(record.name)
         continue
       }
-      if (isNonMutatingToolCall(record.name, input)) continue
       if (!isKnownFileMutationTool(record.name)) {
         unverifiedChangeSources.add(record.name)
         continue
@@ -1044,7 +1042,7 @@ function collectTranscriptTurnFileChanges(
   targetUserMessageId: string,
   baseDir: string,
   frozen = false,
-): TranscriptTurnFileEvidence {
+): Promise<TranscriptTurnFileEvidence> {
   return collectTranscriptFileChanges(
     getTranscriptTurnMessages(activeMessages, targetUserMessageId),
     baseDir,
@@ -1236,14 +1234,14 @@ function scopeSnapshotPreviewToTurn(
   }
 }
 
-function findTranscriptTurnDiff(
+async function findTranscriptTurnDiff(
   activeMessages: MessageEntry[],
   targetUserMessageId: string,
   baseDir: string,
   requestedPath: string,
   frozen = false,
-): TranscriptFileChange | null {
-  const { confirmedChanges: changes } = collectTranscriptTurnFileChanges(
+): Promise<TranscriptFileChange | null> {
+  const { confirmedChanges: changes } = await collectTranscriptTurnFileChanges(
     activeMessages,
     targetUserMessageId,
     baseDir,
@@ -1900,13 +1898,13 @@ async function buildCodePreview(
   }
 }
 
-function replayKnownTurnFileContent(
+async function replayKnownTurnFileContent(
   messages: MessageEntry[],
   baseDir: string,
   identity: string,
   before: string | null | undefined,
   frozen = false,
-): string | null | undefined {
+): Promise<string | null | undefined> {
   let content = before
   const successfulIds = collectSuccessfulToolUseIds(messages)
   for (const message of messages) {
@@ -1946,6 +1944,7 @@ function replayKnownTurnFileContent(
           content = undefined
           break
         }
+        const { applyEditToFile } = await import('../../tools/FileEditTool/utils.js')
         content = applyEditToFile(content, edit.old_string, edit.new_string, edit.replace_all === true)
       }
     }
@@ -1979,7 +1978,7 @@ async function scopeCarriedForwardSnapshots(
 
   for (const turn of buildTranscriptTurnContexts(activeMessages)) {
     const baseDir = turn.userMessage.cwd ?? workDir
-    const evidence = collectTranscriptFileChanges(turn.messages, baseDir, frozen)
+    const evidence = await collectTranscriptFileChanges(turn.messages, baseDir, frozen)
     if (evidence.unverifiedChangeSources.length > 0) {
       // Unknown writes break the attribution chain; do not infer their effects.
       attributedBackups.clear()
@@ -2013,7 +2012,7 @@ async function scopeCarriedForwardSnapshots(
           // Full Write supplies exact UTF-8 output even when before is binary.
           // Edit replay must never start from replacement-decoded before bytes.
           const beforeText = checkpointText(beforeBytes, true)
-          const after = replayKnownTurnFileContent(turn.messages, baseDir, identity, beforeText, frozen)
+          const after = await replayKnownTurnFileContent(turn.messages, baseDir, identity, beforeText, frozen)
           if (after !== undefined && !checkpointBytesMatch(beforeBytes, after === null ? null : Buffer.from(after, 'utf-8'))) {
             attributedBackups.set(identity, backup)
           }
@@ -2084,7 +2083,7 @@ async function buildTurnCheckpointStateFromContext(
     )
     : null
   signal?.throwIfAborted()
-  const transcriptEvidence = collectTranscriptFileChanges(
+  const transcriptEvidence = await collectTranscriptFileChanges(
     turnMessages,
     checkpointBaseDir,
     frozen,
@@ -2472,7 +2471,7 @@ export async function getSessionTurnCheckpointDiff(
     path: normalizeComparablePath(requestedPath),
     state: 'missing' as const,
   }
-  const transcriptChange = findTranscriptTurnDiff(
+  const transcriptChange = await findTranscriptTurnDiff(
     activeMessages,
     target.targetUserMessageId,
     checkpointBaseDir,
@@ -2589,7 +2588,10 @@ export async function executeSessionRewind(
   sessionId: string,
   selector: RewindTargetSelector,
   mode: SessionRewindMode = 'both',
-  stopRuntime: () => Promise<void> = () => conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true }),
+  stopRuntime: () => Promise<void> = async () => {
+    const { conversationService } = await import('./conversationService.js')
+    await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
+  },
 ): Promise<SessionRewindExecuteResult> {
   const restoreFiles = mode !== 'conversation'
   const selectedTarget = await resolveRewindTarget(sessionId, selector)

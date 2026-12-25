@@ -61,6 +61,40 @@ describe('gitPrStatusStore', () => {
     useGitPrStatusStore.getState().clearStatuses()
   })
 
+  it('shares a same-turn refresh from the sidebar and the active tab, but never a later refresh', async () => {
+    const { fetchStatuses } = useGitPrStatusStore.getState()
+    let finish!: (value: unknown) => void
+    getGitPrStatusesMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValue({ statuses: { s1: makeStatus({ updatedAt: 3000 }) } })
+    const sidebar = fetchStatuses(['s1'], { force: true })
+    const tab = fetchStatuses(['s1'], { force: true })
+    expect(getGitPrStatusesMock).toHaveBeenCalledTimes(1)
+    expect(useGitPrStatusStore.getState().refreshingSessionIds.s1).toBe(true)
+    await Promise.resolve()
+    await fetchStatuses(['s1'], { force: true })
+    expect(getGitPrStatusesMock).toHaveBeenCalledTimes(2)
+    finish({ statuses: { s1: makeStatus({ updatedAt: 1000 }) } })
+    await Promise.all([sidebar, tab])
+    expect(useGitPrStatusStore.getState().statusesBySessionId.s1?.updatedAt).toBe(3000)
+    expect(useGitPrStatusStore.getState().refreshingSessionIds.s1).toBeUndefined()
+  })
+
+  it('keeps cancellation, forced refresh, and server changes independent', async () => {
+    const { fetchStatuses, clearStatuses } = useGitPrStatusStore.getState()
+    getGitPrStatusesMock.mockResolvedValue({ statuses: { s1: makeStatus() } })
+    const controller = new AbortController()
+    const pending = [
+      fetchStatuses(['s1']),
+      fetchStatuses(['s1'], { signal: controller.signal }),
+      fetchStatuses(['s1'], { force: true }),
+    ]
+    controller.abort()
+    clearStatuses()
+    await Promise.all([...pending, fetchStatuses(['s1'], { force: true })])
+    expect(getGitPrStatusesMock).toHaveBeenCalledTimes(4)
+    expect(useGitPrStatusStore.getState().statusesBySessionId.s1).toEqual(makeStatus())
+  })
+
   it('propagates fresher live checkout snapshots to sibling cached sessions sharing the same workDir', async () => {
     const olderS1 = makeStatus({ sessionId: 's1', updatedAt: 1_000 })
     const olderS2 = makeStatus({ sessionId: 's2', updatedAt: 1_000 })

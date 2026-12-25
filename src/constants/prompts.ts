@@ -476,12 +476,6 @@ export async function getSystemPrompt(
   }
 
   const cwd = getCwd()
-  const [skillToolCommands, outputStyleConfig, envInfo] = await Promise.all([
-    getSkillToolCommands(cwd),
-    getOutputStyleConfig(),
-    computeSimpleEnvInfo(model, additionalWorkingDirectories),
-  ])
-
   const settings = getInitialSettings()
   const enabledTools = new Set(tools.map(_ => _.name))
 
@@ -489,6 +483,7 @@ export async function getSystemPrompt(
     (feature('PROACTIVE') || feature('KAIROS')) &&
     proactiveModule?.isProactiveActive()
   ) {
+    const envInfo = await computeSimpleEnvInfo(model, additionalWorkingDirectories)
     logForDebugging(`[SystemPrompt] path=simple-proactive`)
     return [
       `\nYou are an autonomous agent. Use the available tools to do useful work.${
@@ -512,9 +507,11 @@ export async function getSystemPrompt(
     ].filter(s => s !== null)
   }
 
+  const outputStyleConfig = await getOutputStyleConfig()
+
   const dynamicSections = [
-    systemPromptSection('session_guidance', () =>
-      getSessionSpecificGuidanceSection(enabledTools, skillToolCommands),
+    systemPromptSection('session_guidance', async () =>
+      getSessionSpecificGuidanceSection(enabledTools, await getSkillToolCommands(cwd)),
     ),
     systemPromptSection('memory', () => loadMemoryPrompt()),
     systemPromptSection('ant_model_override', () =>

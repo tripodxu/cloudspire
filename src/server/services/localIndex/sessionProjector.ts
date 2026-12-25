@@ -24,7 +24,7 @@ import {
 } from './sourceFingerprint.js'
 import {
   TranscriptRebuildRequiredError,
-  reduceTranscriptWithLocators,
+  createTranscriptReducerSession,
 } from './transcriptReducer.js'
 import type {
   TranscriptChunk,
@@ -154,7 +154,7 @@ export const MAX_PROJECTION_RECORDS = 50_000
 export const MAX_PROJECTION_METADATA_BYTES = 16 * 1024 * 1024
 const projectionMetadataBytes = new WeakMap<TranscriptProjection, number>()
 const projectionRecordCounts = new WeakMap<TranscriptProjection, number>()
-const MAX_CACHED_PROJECTIONS = 8
+const MAX_CACHED_PROJECTIONS = 32
 
 class ProjectionLimitError extends Error {
   readonly code = 'LOCAL_INDEX_SOURCE_LIMIT'
@@ -419,59 +419,55 @@ async function streamProjection(options: {
     let recordsRead = projectionRecordCounts.get(options.seed) ?? 0
     let metadataBytes = projectionMetadataBytes.get(options.seed) ?? 0
     const entryLocators: TranscriptEntryLocator[] = []
+    const reducerSession = createTranscriptReducerSession(projection, {
+      isSubagent: options.isSubagent,
+      validateRetainedMetadata(entry) {
+        const fields = ['type', 'uuid', 'messageId', 'timestamp', 'parent_tool_use_id',
+          'cwd', 'workDir', 'runtimeProviderId', 'runtimeModelId', 'openAIFastMode', 'customTitle', 'aiTitle',
+          'repository', 'worktreeSession', 'requestId', 'version', 'sessionId']
+        const message = entry.message as Record<string, unknown> | undefined
+        const values: unknown[] = fields.map(field => entry[field])
+        values.push(message?.id, message?.role, message?.model)
+        const content = message?.content
+        if (Array.isArray(content)) for (const block of content) {
+          if (block?.type !== 'tool_use') continue
+          values.push(block.name, block.name === 'Skill' ? block.input?.skill : undefined)
+          if (values.length > 16_384) throw new ProjectionLimitError()
+        }
+        const iterations = (message?.usage as { iterations?: unknown } | undefined)?.iterations
+        if (Array.isArray(iterations)) for (const iteration of iterations) {
+          if (iteration?.type === 'advisor_message') values.push(iteration.model)
+          if (values.length > 16_384) throw new ProjectionLimitError()
+        }
+        // Charge only metadata that the reducer/locators can retain. Large text
+        // and tool bodies are deliberately excluded from this lifetime budget.
+        let visited = 0
+        while (values.length) {
+          const value = values.pop()
+          if (value === undefined || value === null) continue
+          if (++visited > 16_384) throw new ProjectionLimitError()
+          metadataBytes += 64
+          if (typeof value === 'string') {
+            if (value.length > 4096) throw new ProjectionLimitError()
+            metadataBytes += Buffer.byteLength(value)
+          } else if (typeof value === 'object') {
+            for (const key in value) {
+              metadataBytes += Buffer.byteLength(key)
+              values.push((value as Record<string, unknown>)[key])
+              if (values.length > 16_384) throw new ProjectionLimitError()
+            }
+          }
+          if (metadataBytes > MAX_PROJECTION_METADATA_BYTES) throw new ProjectionLimitError()
+        }
+      },
+    })
 
     const flush = (): void => {
       if (chunks.length === 0) return
       work.maxBufferedChunks = Math.max(work.maxBufferedChunks, chunks.length)
       work.maxBufferedBytes = Math.max(work.maxBufferedBytes, chunkBytes)
-      const reduced = reduceTranscriptWithLocators(
-        chunks,
-        projection,
-        {
-          isSubagent: options.isSubagent,
-          validateRetainedMetadata(entry) {
-            const fields = ['type', 'uuid', 'messageId', 'timestamp', 'parent_tool_use_id',
-              'cwd', 'workDir', 'runtimeProviderId', 'runtimeModelId', 'openAIFastMode', 'customTitle', 'aiTitle',
-              'repository', 'worktreeSession', 'requestId', 'version', 'sessionId']
-            const message = entry.message as Record<string, unknown> | undefined
-            const values: unknown[] = fields.map(field => entry[field])
-            values.push(message?.id, message?.role, message?.model)
-            const content = message?.content
-            if (Array.isArray(content)) for (const block of content) {
-              if (block?.type !== 'tool_use') continue
-              values.push(block.name, block.name === 'Skill' ? block.input?.skill : undefined)
-              if (values.length > 16_384) throw new ProjectionLimitError()
-            }
-            const iterations = (message?.usage as { iterations?: unknown } | undefined)?.iterations
-            if (Array.isArray(iterations)) for (const iteration of iterations) {
-              if (iteration?.type === 'advisor_message') values.push(iteration.model)
-              if (values.length > 16_384) throw new ProjectionLimitError()
-            }
-            // Charge only metadata that the reducer/locators can retain. Large text
-            // and tool bodies are deliberately excluded from this lifetime budget.
-            let visited = 0
-            while (values.length) {
-              const value = values.pop()
-              if (value === undefined || value === null) continue
-              if (++visited > 16_384) throw new ProjectionLimitError()
-              metadataBytes += 64
-              if (typeof value === 'string') {
-                if (value.length > 4096) throw new ProjectionLimitError()
-                metadataBytes += Buffer.byteLength(value)
-              } else if (typeof value === 'object') {
-                for (const key in value) {
-                  metadataBytes += Buffer.byteLength(key)
-                  values.push((value as Record<string, unknown>)[key])
-                  if (values.length > 16_384) throw new ProjectionLimitError()
-                }
-              }
-              if (metadataBytes > MAX_PROJECTION_METADATA_BYTES) throw new ProjectionLimitError()
-            }
-          },
-        },
-      )
-      projection = reduced.projection
-      entryLocators.push(...reduced.locators)
+      const locators = reducerSession.push(chunks)
+      if (locators.length > 0) entryLocators.push(...locators)
       chunks = []
       chunkBytes = 0
     }
@@ -570,26 +566,26 @@ async function streamProjection(options: {
       // it again from `indexedBytes` once its newline arrives.
       oversized.discard()
       oversized = undefined
-      projection = reduceTranscriptWithLocators([{
+      reducerSession.push([{
         text: '',
         byteStart: lineByteStart,
         byteLength: oversizedBytes,
         completeLine: false,
-      }], projection, { isSubagent: options.isSubagent }).projection
+      }])
     } else if (pendingSegmentsLength > 0) {
       const pending = pendingSegments.length === 1
         ? pendingSegments[0]!
         : Buffer.concat(pendingSegments, pendingSegmentsLength)
       work.maxBufferedChunks = Math.max(work.maxBufferedChunks, 1)
       work.maxBufferedBytes = Math.max(work.maxBufferedBytes, pending.length)
-      const reduced = reduceTranscriptWithLocators([{
+      reducerSession.push([{
         text: pending.toString('utf8'),
         byteStart: lineByteStart,
         byteLength: pending.length,
         completeLine: false,
-      }], projection, { isSubagent: options.isSubagent })
-      projection = reduced.projection
+      }])
     }
+    projection = reducerSession.finish()
 
     increment(options.metrics, 'statCalls')
     const after = await handle.stat()

@@ -910,6 +910,36 @@ describe('releasing sessions that no tab shows (#1485)', () => {
     expect(disconnectSpy).not.toHaveBeenCalled()
   })
 
+  it('releases only the idle socket while approval, shell and team work survive a five-tab stream', async () => {
+    uninstall()
+    uninstall = installHiddenSessionRelease(useChatStore, { scope: 'open-tabs', inactiveTabIdleMs: 180_000 })
+    const ids = ['front', 'approval', 'shell', 'lead', 'idle']
+    useTabStore.setState({ tabs: ids.map(id => sessionTab(id, id)), activeTabId: 'front' })
+    const front = connect('front')
+    const approval = connect('approval')
+    const shell = connect('shell')
+    connect('lead')
+    const idle = connect('idle')
+    useTeamStore.setState({ teamNameBySession: { lead: 'review-team' } })
+    serverSays(approval, { type: 'permission_request', requestId: 'req', toolName: 'Bash', input: { command: 'echo hi' } })
+    serverSays(shell, shellTask('task_started', 'background'))
+    for (const msg of replyText('preserve')) serverSays(idle, msg)
+    serverSays(idle, TURN_COMPLETE)
+    for (const msg of replyText('one')) serverSays(front, msg)
+    await settle()
+    act(() => { vi.advanceTimersByTime(181_000) })
+    expect(ids.filter(isHeld)).toEqual(['front', 'approval', 'shell', 'lead'])
+    expect(idle.closedByClient).toBe(true)
+    expect(useChatStore.getState().sessions.idle?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'preserve' }),
+    )
+    serverSays(front, { type: 'content_delta', text: ' two' })
+    serverSays(front, TURN_COMPLETE)
+    expect(useChatStore.getState().sessions.front?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'one two' }),
+    )
+  })
+
   it('reclaims idle inactive open desktop tabs after inactiveTabIdleMs while keeping transcripts and protecting active or busy tabs', async () => {
     uninstall()
     uninstall = installHiddenSessionRelease(useChatStore, {

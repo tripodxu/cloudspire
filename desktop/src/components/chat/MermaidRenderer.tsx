@@ -218,7 +218,21 @@ function getMermaidThemeColors(theme: ThemeMode): MermaidThemeColors {
 type MermaidApi = typeof import('mermaid').default
 let mermaidModulePromise: Promise<MermaidApi> | null = null
 const MAX_MERMAID_SVG_CACHE = 64
+const MAX_MERMAID_SVG_CACHE_BYTES = 4 * 1024 * 1024
 const mermaidSvgCache = new Map<string, string>()
+let mermaidSvgCacheBytes = 0
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('cloudspire:trim-memory-cache', () => {
+    while (mermaidSvgCache.size > 16) {
+      const oldest = mermaidSvgCache.keys().next().value
+      if (oldest === undefined) break
+      const oldSvg = mermaidSvgCache.get(oldest)
+      mermaidSvgCache.delete(oldest)
+      if (oldSvg) mermaidSvgCacheBytes -= oldSvg.length * 2
+    }
+  })
+}
 
 function loadMermaid(): Promise<MermaidApi> {
   if (!mermaidModulePromise) {
@@ -229,6 +243,7 @@ function loadMermaid(): Promise<MermaidApi> {
 
 export function clearMermaidSvgCache(): void {
   mermaidSvgCache.clear()
+  mermaidSvgCacheBytes = 0
 }
 
 function getCachedMermaidSvg(key: string): string | undefined {
@@ -240,11 +255,23 @@ function getCachedMermaidSvg(key: string): string | undefined {
 }
 
 function setCachedMermaidSvg(key: string, svg: string): void {
-  if (mermaidSvgCache.has(key)) mermaidSvgCache.delete(key)
-  mermaidSvgCache.set(key, svg)
-  while (mermaidSvgCache.size > MAX_MERMAID_SVG_CACHE) {
+  const detachedKey = ` ${key}`.slice(1)
+  const existing = mermaidSvgCache.get(detachedKey)
+  if (existing !== undefined) {
+    mermaidSvgCache.delete(detachedKey)
+    mermaidSvgCacheBytes -= existing.length * 2
+  }
+  mermaidSvgCache.set(detachedKey, svg)
+  mermaidSvgCacheBytes += svg.length * 2
+  while (
+    mermaidSvgCache.size > MAX_MERMAID_SVG_CACHE ||
+    (mermaidSvgCacheBytes > MAX_MERMAID_SVG_CACHE_BYTES && mermaidSvgCache.size > 1)
+  ) {
     const oldest = mermaidSvgCache.keys().next().value
-    if (oldest !== undefined) mermaidSvgCache.delete(oldest)
+    if (oldest === undefined) break
+    const oldSvg = mermaidSvgCache.get(oldest)
+    mermaidSvgCache.delete(oldest)
+    if (oldSvg) mermaidSvgCacheBytes -= oldSvg.length * 2
   }
 }
 

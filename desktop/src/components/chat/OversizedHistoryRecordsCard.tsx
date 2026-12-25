@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, FileText, LoaderCircle, RotateCcw, X } from 'lucide-react'
 import { oversizedRecordKey as recordKey, sessionsApi, type OversizedRecordSummary } from '@/api/sessions'
 import { Button } from '@/components/ui/Button'
@@ -9,6 +9,7 @@ type RecordChunkState = {
   expanded: boolean
   loading: boolean
   chunks: string[]
+  loadedText: string
   loadedBytes: number
   nextCursor: string | null
   nextOffset: number | null
@@ -24,6 +25,7 @@ function initialChunkState(): RecordChunkState {
     expanded: false,
     loading: false,
     chunks: [],
+    loadedText: '',
     loadedBytes: 0,
     nextCursor: null,
     nextOffset: 0,
@@ -39,7 +41,7 @@ type Props = {
   sourceVersion?: string
 }
 
-export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion }: Props) {
+export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion }: Props) {
   const t = useTranslation()
   const [stateByKey, setStateByKey] = useState<Record<string, RecordChunkState>>({})
   const stateRef = useRef<Record<string, RecordChunkState>>({})
@@ -109,6 +111,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
       setStateByKey((prev) => {
         const current = prev[key] ?? initialChunkState()
         const nextChunks = mode === 'initial' ? [res.chunk] : [...current.chunks, res.chunk]
+        const nextLoadedText = mode === 'initial' ? res.chunk : `${current.loadedText}${res.chunk}`
         return {
           ...prev,
           [key]: {
@@ -116,6 +119,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
             expanded: true,
             loading: false,
             chunks: nextChunks,
+            loadedText: nextLoadedText,
             loadedBytes: (mode === 'initial' ? 0 : current.loadedBytes) + res.chunkBytes,
             nextCursor: res.nextCursor,
             nextOffset: res.nextOffset,
@@ -175,9 +179,9 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
 
   const copyLoaded = useCallback(async (record: OversizedRecordSummary) => {
     const key = recordKey(record)
-    const current = stateByKey[key]
+    const current = stateRef.current[key]
     if (!current || current.chunks.length === 0) return
-    const text = current.chunks.join('')
+    const text = current.loadedText
     try {
       await navigator.clipboard?.writeText(text)
     } catch {
@@ -199,7 +203,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
       })
     }, 1500)
     copyTimersRef.current.set(key, timer)
-  }, [stateByKey])
+  }, [])
 
   if (records.length === 0) return null
 
@@ -211,7 +215,7 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
       {records.map((record) => {
         const key = recordKey(record)
         const state = stateByKey[key] ?? initialChunkState()
-        const loadedText = state.chunks.join('')
+        const loadedText = state.loadedText
         return (
           <div
             key={key}
@@ -331,4 +335,4 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
       })}
     </div>
   )
-}
+})

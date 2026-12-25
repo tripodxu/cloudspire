@@ -104,11 +104,34 @@ function pruneNodePtyPayload(ptyRoot, platform, arch, result) {
       continue
     }
     if (name === 'lib' && entry.isDirectory()) {
-      // Source maps and declaration files are never read by node-pty at runtime.
+      // Source maps, declarations, and unit tests are never loaded by node-pty at runtime.
       for (const libEntry of fs.readdirSync(full, { withFileTypes: true })) {
-        if (libEntry.isFile() && (libEntry.name.endsWith('.map') || libEntry.name.endsWith('.d.ts'))) {
+        if (
+          libEntry.isFile() &&
+          (libEntry.name.endsWith('.map') || libEntry.name.endsWith('.d.ts') || libEntry.name.endsWith('.test.js'))
+        ) {
           removePath(path.join(full, libEntry.name), result.removed)
         }
+      }
+    }
+  }
+  // On Windows prebuilt installs, build/Release/conpty/{conpty.dll,OpenConsole.exe}
+  // is an identical, unreachable copy of prebuilds/<target>/conpty/* whenever
+  // build/Release/conpty.node is absent (node-pty resolves conpty relative to
+  // the loaded prebuilds/<target>/conpty.node).
+  const buildReleaseDir = path.join(ptyRoot, 'build', 'Release')
+  const buildReleaseConpty = path.join(buildReleaseDir, 'conpty')
+  const hasCompiledConptyNode = fs.existsSync(path.join(buildReleaseDir, 'conpty.node'))
+  const hasKeptPrebuildConpty = [...keepPrebuild].some((targetDir) =>
+    fs.existsSync(path.join(ptyRoot, 'prebuilds', targetDir, 'conpty', 'conpty.dll')),
+  )
+  if (!hasCompiledConptyNode && hasKeptPrebuildConpty && fs.existsSync(buildReleaseConpty)) {
+    removePath(buildReleaseConpty, result.removed)
+    if (fs.existsSync(buildReleaseDir) && fs.readdirSync(buildReleaseDir).length === 0) {
+      fs.rmdirSync(buildReleaseDir)
+      const buildDir = path.join(ptyRoot, 'build')
+      if (fs.existsSync(buildDir) && fs.readdirSync(buildDir).length === 0) {
+        fs.rmdirSync(buildDir)
       }
     }
   }
@@ -138,7 +161,8 @@ function pruneRuntimeNatives(nodeModulesDir, target) {
   if (!fs.existsSync(nodeModulesDir)) return result
   pruneSharpPayload(path.join(nodeModulesDir, '@img'), platform, arch, result)
   pruneNodePtyPayload(path.join(nodeModulesDir, 'node-pty'), platform, arch, result)
-  // Source maps of the remaining packages are debug-only.
+  // Source maps of the remaining packages are debug-only, and sharp/src holds C++ headers.
+  removePath(path.join(nodeModulesDir, 'sharp', 'src'), result.removed)
   for (const pkg of ['sharp', 'detect-libc', 'semver', '@img/colour']) {
     pruneMapsAndDeclarations(path.join(nodeModulesDir, ...pkg.split('/')), result, { recurse: true })
   }

@@ -2,19 +2,15 @@ import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { useUIStore } from '@/stores/uiStore'
 import { useTabStore } from '../../stores/tabStore'
 import { EmptySession } from '../../pages/EmptySession'
+import { loadActiveSessionModule } from '../../pages/activeSessionModule'
+export { preloadActiveSession } from '../../pages/activeSessionModule'
 import { WorkspaceBrowserGuestLayer } from '../workbench/WorkspaceBrowserGuestLayer'
 import {
   useBrowserUseEventBridge,
   useWorkspaceBrowserEventBridge,
-} from '../workbench/WorkspaceSurface'
+} from '@/components/workbench/useWorkspaceBrowserEvents'
 
-const loadActiveSessionModule = () =>
-  import('../../pages/ActiveSession').then((mod) => ({ default: mod.ActiveSession }))
 const ActiveSession = lazy(loadActiveSessionModule)
-
-export function preloadActiveSession(): Promise<unknown> {
-  return loadActiveSessionModule().catch(() => undefined)
-}
 const ScheduledTasks = lazy(() =>
   import('../../pages/ScheduledTasks').then((mod) => ({ default: mod.ScheduledTasks })),
 )

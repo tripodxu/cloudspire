@@ -28,6 +28,35 @@ function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
 export function useWorkspaceFileWatch(sessionId: string, enabled: boolean): string | null {
   const t = useTranslation()
   const [error, setError] = useState<string | null>(null)
+  const [windowVisible, setWindowVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+  )
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    let hideTimer: ReturnType<typeof setTimeout> | undefined
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (hideTimer !== undefined) return
+        hideTimer = setTimeout(() => {
+          hideTimer = undefined
+          if (document.visibilityState === 'hidden') setWindowVisible(false)
+        }, 5_000)
+      } else {
+        if (hideTimer !== undefined) {
+          clearTimeout(hideTimer)
+          hideTimer = undefined
+        }
+        setWindowVisible(true)
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => {
+      if (hideTimer !== undefined) clearTimeout(hideTimer)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [])
+
   const openedFileKey = useWorkspaceStore((state) => JSON.stringify(
     (state.bySession[sessionId]?.tabs ?? []).flatMap((tab) => tab.kind === 'file' && tab.path ? [tab.path] : []).sort(),
   ))
@@ -38,9 +67,10 @@ export function useWorkspaceFileWatch(sessionId: string, enabled: boolean): stri
   const directoryKey = useWorkspaceContentStore((state) => JSON.stringify(Object.entries(state.treeByKey)
     .filter(([key]) => key.startsWith(`${sessionId}::`)).map(([key, tree]) => tree?.path ?? key.slice(sessionId.length + 2)).sort()))
   const directoryCount = new Set(['', ...(JSON.parse(fileKey) as string[]).map(parentDirectory), ...(JSON.parse(directoryKey) as string[])]).size
+  const activeWatch = enabled && windowVisible
 
   useEffect(() => {
-    if (!enabled) return
+    if (!activeWatch) return
     const files = JSON.parse(fileKey) as string[]
     const loadedDirectories = JSON.parse(directoryKey) as string[]
     // Open files take priority at the bound; root detects renamed/deleted
@@ -113,7 +143,7 @@ export function useWorkspaceFileWatch(sessionId: string, enabled: boolean): stri
       abort.abort()
       clearTimeout(refreshTimer)
     }
-  }, [directoryKey, enabled, fileKey, sessionId])
+  }, [activeWatch, directoryKey, fileKey, sessionId])
 
   return enabled ? error ?? (directoryCount > 64 ? t('workspace.files.watchLimit', { count: 64 }) : null) : null
 }

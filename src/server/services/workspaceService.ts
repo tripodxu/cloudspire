@@ -8,9 +8,7 @@ import { diffLines } from 'diff'
 import type { MessageEntry } from './sessionService.js'
 import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
-import { expandTilde } from '../../utils/permissions/pathValidation.js'
 import { resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
-import { isAllowedFilesystemPath } from '../api/filesystem.js'
 import { isWithinRegisteredFilesystemRoot } from './filesystemAccessRoots.js'
 import {
   changedWorkspaceWatchEntries,
@@ -405,14 +403,20 @@ type SharedDirectoryWatcher = {
   scan: ReturnType<typeof createWorkspaceWatchScan> | null
   scanAbort: AbortController
   stopped: boolean
+  lastEventAt: number
+  nextReconcileAt: number
+  quietStreak: number
   ready: Promise<void>
   reconcile: () => Promise<void>
   failAll: (error: unknown) => void
   dispose: () => void
 }
 
+const HEALTHY_WATCH_RECONCILE_BACKOFF_MS = [250, 1_000, 3_000, 5_000] as const
+
 export class WorkspaceService {
   private readonly sharedDirWatchers = new Map<string, SharedDirectoryWatcher>()
+  private readonly inFlightStatus = new Map<string, Promise<WorkspaceStatusResult>>()
   private sharedReconciliationTimer: ReturnType<typeof setTimeout> | undefined
   private sharedReconciliationCursor = 0
 
@@ -442,6 +446,14 @@ export class WorkspaceService {
 
   private scheduleSharedReconciliation(): void {
     if (this.sharedReconciliationTimer !== undefined || this.sharedDirWatchers.size === 0) return
+    const now = Date.now()
+    let nextDelay = HEALTHY_WATCH_RECONCILE_BACKOFF_MS[HEALTHY_WATCH_RECONCILE_BACKOFF_MS.length - 1]
+    for (const entry of this.sharedDirWatchers.values()) {
+      if (entry.stopped) continue
+      const remaining = Math.max(0, entry.nextReconcileAt - now)
+      if (remaining < nextDelay) nextDelay = remaining
+    }
+    const delayMs = Math.max(WORKSPACE_WATCH_RECONCILIATION.intervalMs, nextDelay)
     this.sharedReconciliationTimer = setTimeout(async () => {
       this.sharedReconciliationTimer = undefined
       const entries = [...this.sharedDirWatchers.values()].filter(entry => !entry.stopped)
@@ -449,10 +461,12 @@ export class WorkspaceService {
         this.sharedReconciliationCursor = 0
         return
       }
-      const count = Math.min(entries.length, WORKSPACE_WATCH_RECONCILIATION.directoriesPerTick)
+      const tickNow = Date.now()
+      const dueEntries = entries.filter(entry => entry.nextReconcileAt <= tickNow || entry.scan !== null || entry.watcher === null)
+      const count = Math.min(dueEntries.length, WORKSPACE_WATCH_RECONCILIATION.directoriesPerTick)
       for (let index = 0; index < count; index++) {
-        const entry = entries[this.sharedReconciliationCursor % entries.length]!
-        this.sharedReconciliationCursor = (this.sharedReconciliationCursor + 1) % entries.length
+        const entry = dueEntries[this.sharedReconciliationCursor % dueEntries.length]!
+        this.sharedReconciliationCursor = (this.sharedReconciliationCursor + 1) % dueEntries.length
         if (entry.stopped || !this.sharedDirWatchers.has(entry.absolutePath)) continue
         try {
           await entry.reconcile()
@@ -461,7 +475,8 @@ export class WorkspaceService {
         }
       }
       this.scheduleSharedReconciliation()
-    }, WORKSPACE_WATCH_RECONCILIATION.intervalMs)
+    }, delayMs)
+    this.sharedReconciliationTimer.unref?.()
   }
 
   async getStatus(
@@ -469,6 +484,24 @@ export class WorkspaceService {
     options?: WorkspaceStatusOptions,
   ): Promise<WorkspaceStatusResult> {
     const includeChangedFiles = options?.includeChangedFiles !== false
+    const statusKey = `${sessionId}:${includeChangedFiles ? 'full' : 'meta'}`
+    const existing = this.inFlightStatus.get(statusKey)
+    if (existing) return existing
+    const promise = this.getStatusImpl(sessionId, includeChangedFiles)
+    this.inFlightStatus.set(statusKey, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.inFlightStatus.get(statusKey) === promise) {
+        this.inFlightStatus.delete(statusKey)
+      }
+    }
+  }
+
+  private async getStatusImpl(
+    sessionId: string,
+    includeChangedFiles: boolean,
+  ): Promise<WorkspaceStatusResult> {
     const workDir = await this.requireWorkDir(sessionId)
     const workspaceInfo = await this.getWorkspaceRoot(workDir)
     if (workspaceInfo.kind === 'missing') {
@@ -981,6 +1014,9 @@ export class WorkspaceService {
         scan: null,
         scanAbort,
         stopped: false,
+        lastEventAt: Date.now(),
+        nextReconcileAt: Date.now() + WORKSPACE_WATCH_RECONCILIATION.intervalMs,
+        quietStreak: 0,
         ready: Promise.resolve(),
         reconcile: async () => {},
         failAll: () => {},
@@ -1048,9 +1084,21 @@ export class WorkspaceService {
         const changed = names.length > 0 || identityChanged || before.fingerprint !== nextState.fingerprint
         created.state = nextState
         if (changed) {
+          created.quietStreak = 0
+          created.lastEventAt = Date.now()
+          created.nextReconcileAt = created.lastEventAt + WORKSPACE_WATCH_RECONCILIATION.intervalMs
           for (const sub of [...created.subscribers]) {
             const subNames = identityChanged && sub.relativePath !== '' ? [...names, ''] : names
             sub.notify(subNames)
+          }
+        } else {
+          const now = Date.now()
+          if (created.watcher === null || now - created.lastEventAt < 1_500) {
+            created.quietStreak = 0
+            created.nextReconcileAt = now + WORKSPACE_WATCH_RECONCILIATION.intervalMs
+          } else {
+            created.quietStreak = Math.min(created.quietStreak + 1, HEALTHY_WATCH_RECONCILE_BACKOFF_MS.length - 1)
+            created.nextReconcileAt = now + HEALTHY_WATCH_RECONCILE_BACKOFF_MS[created.quietStreak]!
           }
         }
       }
@@ -1065,6 +1113,9 @@ export class WorkspaceService {
           created.state = initialState
           const nativeWatcher = watch(absolutePath, { recursive: false }, (_eventType, filename) => {
             if (created.stopped) return
+            created.lastEventAt = Date.now()
+            created.quietStreak = 0
+            created.nextReconcileAt = created.lastEventAt + WORKSPACE_WATCH_RECONCILIATION.intervalMs
             const name = filename?.toString()
             if (name && isVcsMetadataDirectoryName(name.split(/[\\/]/)[0]!)) return
             const payload = name ? [name] : []
@@ -1079,6 +1130,8 @@ export class WorkspaceService {
               // sibling ancestor watches still report the change cleanly.
               if (created.watcher === nativeWatcher) {
                 created.watcher = null
+                created.quietStreak = 0
+                created.nextReconcileAt = Date.now() + WORKSPACE_WATCH_RECONCILIATION.intervalMs
                 try { nativeWatcher.close() } catch { /* already closed */ }
               }
               for (const sub of [...created.subscribers]) {
@@ -1874,7 +1927,9 @@ export class WorkspaceService {
   ): Promise<WorkspacePathResolution> {
     const isTildePath = this.isTildeRequestPath(requestedPath)
     const requestedAbsolutePath = isTildePath
-      ? resolveRelocatedAttachmentPath(path.resolve(normalizeDriveRootPathForPlatform(expandTilde(requestedPath))))
+      ? resolveRelocatedAttachmentPath(path.resolve(normalizeDriveRootPathForPlatform(
+          (await import('../../utils/permissions/pathValidation.js')).expandTilde(requestedPath),
+        )))
       : path.resolve(workDir, requestedPath || '.')
     if (!this.isWithinRoot(requestedAbsolutePath, workDir)) {
       // Files this session changed outside its workdir (the user pointed the
@@ -1895,7 +1950,7 @@ export class WorkspaceService {
         options?.allowAllowedLocalMedia
         && this.isRootedRequestPath(requestedPath)
         && this.isLocalMediaPreviewPath(requestedAbsolutePath)
-        && isAllowedFilesystemPath(requestedAbsolutePath)
+        && (await import('../api/filesystem.js')).isAllowedFilesystemPath(requestedAbsolutePath)
       ) {
         return this.resolveAllowedOutsideMediaPath(requestedAbsolutePath, requestedPath)
       }
@@ -1986,6 +2041,7 @@ export class WorkspaceService {
     absolutePath: string,
     requestedPath: string,
   ): Promise<WorkspacePathResolution> {
+    const { isAllowedFilesystemPath } = await import('../api/filesystem.js')
     const canonicalTargetPath = await this.resolveCanonicalPathAllowingMissingTail(absolutePath)
     if (
       !isAllowedFilesystemPath(canonicalTargetPath)

@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { getAdditionalDirectoriesForClaudeMd, getInlinePlugins, getUseCoworkPlugins } from '../../bootstrap/state.js'
+import { getManagedFilePath } from '../../utils/settings/managedPath.js'
+import { findGitRoot, findCanonicalGitRoot } from '../../utils/git.js'
 import { getImageGenerationRuntimeConfig } from '../../services/imageGeneration/config.js'
 import { isLeanCompatibleSkill } from '../../utils/agentProfile.js'
 import type { Command } from '../../types/command.js'
@@ -86,13 +89,28 @@ function hasPotentialLocalCapabilities(
       ) {
         return true
       }
-      if (dir === homeResolved) break
+      if (dir === homeResolved) return false
       const parent = path.dirname(dir)
-      if (parent === dir) break
+      if (parent === dir) return false
       dir = parent
     }
+    // An incomplete walk cannot prove there are no inherited capabilities.
+    return true
   }
   return false
+}
+
+/** A live CLI supplies its own built-ins. Only skip the supplementary scan
+ * when there are no local, managed, linked-worktree or plugin sources. */
+export function needsSessionCommandDiscovery(cwd: string): boolean {
+  if (
+    getInlinePlugins().length || getAdditionalDirectoriesForClaudeMd().length ||
+    getUseCoworkPlugins() || process.env.CLAUDE_CODE_USE_COWORK_PLUGINS ||
+    process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR || process.env.CLAUDE_CODE_PLUGIN_SEED_DIR ||
+    existsSync(getManagedFilePath()) || hasPotentialLocalCapabilities(cwd, {})
+  ) return true
+  const gitRoot = findGitRoot(cwd)
+  return !!gitRoot && findCanonicalGitRoot(cwd) !== gitRoot
 }
 
 type Brand = { pluginId: string, id: string, displayName?: string, description?: string, hasStaticIcon?: boolean }

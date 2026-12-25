@@ -6,8 +6,14 @@ import path from 'node:path'
 import type { WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIdlePowerHost, installIdlePowerLifecycle } from './idlePowerHost'
+import { IDLE_POWER_STRINGS } from './idlePowerStrings'
 import { readIdlePowerPreferences } from './idlePowerPersistence'
 import type { IdlePowerService } from './idlePower'
+import { en } from '../../src/i18n/locales/en'
+import { zh } from '../../src/i18n/locales/zh'
+import { zh as zhTW } from '../../src/i18n/locales/zh-TW'
+import { jp } from '../../src/i18n/locales/jp'
+import { kr } from '../../src/i18n/locales/kr'
 
 // Both Bun's native lane and Vitest run these tests. Flush promises between
 // timer steps because Bun does not expose advanceTimersByTimeAsync.
@@ -107,5 +113,16 @@ describe('native idle-power integration with mocked OS and notification boundary
     contents.emit('render-process-gone')
     await advanceTime(60_000)
     expect(f.dispatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps idlePowerStrings in exact parity with all five renderer locale dictionaries', () => {
+    const rendererLocales = { en, zh, 'zh-TW': zhTW, jp, kr } as const
+    for (const [locale, source] of Object.entries(rendererLocales)) {
+      const table = IDLE_POWER_STRINGS[locale as keyof typeof rendererLocales]
+      expect(table).toBeDefined()
+      for (const [key, value] of Object.entries(table)) {
+        expect(value, `${locale}:${key}`).toBe((source as Record<string, string>)[key])
+      }
+    }
   })
 })

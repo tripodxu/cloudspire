@@ -2277,17 +2277,28 @@ export function getActiveConversationNavigationItemId(
   scrollTop: number,
   viewportHeight: number,
 ) {
-  if (items.length === 0) return null
-  if (scrollTop <= 1) return items[0]!.id
+  return items[getActiveConversationNavigationIndex(items, offsets, scrollTop, viewportHeight)]?.id ?? null
+}
+
+function getActiveConversationNavigationIndex(
+  items: ConversationNavigationItem[],
+  offsets: number[],
+  scrollTop: number,
+  viewportHeight: number,
+) {
+  if (items.length === 0) return -1
+  if (scrollTop <= 1) return 0
   const readingAnchor = scrollTop + viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO
-  let activeItem = items[0]!
-
-  for (const item of items) {
-    if ((offsets[item.renderIndex] ?? 0) > readingAnchor) break
-    activeItem = item
+  // Prompts follow transcript order and offsets are cumulative. Find the last
+  // prompt at or above the anchor, retaining the first one above the list.
+  let low = 0
+  let high = items.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if ((offsets[items[middle]!.renderIndex] ?? 0) > readingAnchor) high = middle
+    else low = middle + 1
   }
-
-  return activeItem.id
+  return Math.max(0, low - 1)
 }
 
 export function getConversationNavigationTargetScrollTop(
@@ -2609,6 +2620,7 @@ export function MessageList({
     ? getMetricsForSession(resolvedSessionId)
     : new Map<string, VirtualRenderItemMetric>(), [resolvedSessionId])
   const liveFollowFrameRef = useRef<number | null>(null)
+  const navigationAlignFrameRef = useRef<number | null>(null)
   const navigationHighlightTimerRef = useRef<number | null>(null)
   const workspaceOriginRestoreFrameRef = useRef<number | null>(null)
   const searchJumpFrameRef = useRef<number | null>(null)
@@ -2667,15 +2679,24 @@ export function MessageList({
   const supportsTurnFileChanges = !isDirectAgentSession
   const supportsTurnRewind = !isDirectAgentSession && !isAntigravity
   const branchActionsDisabled = isLean || isDirectAgentSession || turnInProgress || hasRunningBackgroundTasks
-  const hasCompactingDivider = messages.some((message) =>
-    message.type === 'compact_summary' && message.phase === 'compacting')
+  const hasCompactingDivider = useMemo(() => messages.some((message) =>
+    message.type === 'compact_summary' && message.phase === 'compacting'), [messages])
+
+  const cancelNavigation = useCallback(() => {
+    if (navigationAlignFrameRef.current !== null) {
+      cancelAnimationFrame(navigationAlignFrameRef.current)
+      navigationAlignFrameRef.current = null
+    }
+    if (navigationHighlightTimerRef.current !== null) {
+      window.clearTimeout(navigationHighlightTimerRef.current)
+      navigationHighlightTimerRef.current = null
+    }
+  }, [])
+  useLayoutEffect(() => cancelNavigation, [cancelNavigation, resolvedSessionId])
 
   useEffect(() => () => {
     if (liveFollowFrameRef.current !== null) {
       cancelAnimationFrame(liveFollowFrameRef.current)
-    }
-    if (navigationHighlightTimerRef.current !== null) {
-      window.clearTimeout(navigationHighlightTimerRef.current)
     }
     if (workspaceOriginRestoreFrameRef.current !== null) {
       cancelAnimationFrame(workspaceOriginRestoreFrameRef.current)
@@ -3525,21 +3546,22 @@ export function MessageList({
     ignoreProgrammaticScrollTopRef.current = scrollContainerRef.current.scrollTop
   }, [measuredItemsVersion])
 
-  const activeConversationNavigationItemId = useMemo(
-    () => isAwayFromLatest
-      ? getActiveConversationNavigationItemId(
-          conversationNavigationItems,
-          virtualTranscriptWindow.offsets,
-          virtualViewport.scrollTop,
-          virtualViewport.viewportHeight,
-        )
-      : null,
-    [conversationNavigationItems, isAwayFromLatest, virtualTranscriptWindow.offsets, virtualViewport],
+  const programmaticNavigationIndex = useMemo(
+    () => programmaticNavigationItemId
+      ? conversationNavigationItems.findIndex((item) => item.id === programmaticNavigationItemId)
+      : -1,
+    [conversationNavigationItems, programmaticNavigationItemId],
   )
-  const visibleConversationNavigationItemId =
-    programmaticNavigationItemId && conversationNavigationItems.some((item) => item.id === programmaticNavigationItemId)
-      ? programmaticNavigationItemId
-      : activeConversationNavigationItemId
+  const navigationIndex = useMemo(() => {
+    if (programmaticNavigationIndex >= 0) return programmaticNavigationIndex
+    if (!isAwayFromLatest) return -1
+    return getActiveConversationNavigationIndex(
+      conversationNavigationItems,
+      virtualTranscriptWindow.offsets,
+      virtualViewport.scrollTop,
+      virtualViewport.viewportHeight,
+    )
+  }, [conversationNavigationItems, isAwayFromLatest, programmaticNavigationIndex, virtualTranscriptWindow.offsets, virtualViewport])
   const conversationNavigationMode: ConversationNavigationMode =
     messageListWidth === null || messageListWidth >= CONVERSATION_NAVIGATION_FULL_MIN_WIDTH_PX
       ? 'full'
@@ -3895,6 +3917,7 @@ export function MessageList({
     const viewportHeight = container.clientHeight || virtualViewport.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
     restoringScrollAnchorRef.current = null
     userScrollIntentUntilRef.current = 0
+    cancelNavigation()
     setProgrammaticNavigationItemId(item.id)
     setHighlightedNavigationItemKey(item.renderItemKey)
     // A tool call inside the item: its group opens onto it and the call itself
@@ -3902,9 +3925,6 @@ export function MessageList({
     setHighlightedNavigationToolUseId(options.toolUseId ?? null)
 
     const scheduleHighlightClear = () => {
-      if (navigationHighlightTimerRef.current !== null) {
-        window.clearTimeout(navigationHighlightTimerRef.current)
-      }
       navigationHighlightTimerRef.current = window.setTimeout(() => {
         setHighlightedNavigationItemKey((current) => current === item.renderItemKey ? null : current)
         navigationHighlightTimerRef.current = null
@@ -3933,6 +3953,8 @@ export function MessageList({
     setVirtualViewport({ scrollTop: targetScrollTop, viewportHeight })
 
     const alignTarget = (retriesLeft: number) => {
+      navigationAlignFrameRef.current = null
+      if (scrollContainerRef.current !== container) return
       const itemNode = Array.from(
         scrollContentRef.current?.querySelectorAll<HTMLElement>('[data-chat-render-item-key]') ?? [],
       ).find((node) => node.dataset.chatRenderItemKey === item.renderItemKey)
@@ -3944,7 +3966,7 @@ export function MessageList({
           .find((node) => node.dataset.toolUseId === options.toolUseId)
         : undefined
       if (options.toolUseId && itemNode && !toolNode && retriesLeft > 0) {
-        requestAnimationFrame(() => alignTarget(retriesLeft - 1))
+        navigationAlignFrameRef.current = requestAnimationFrame(() => alignTarget(retriesLeft - 1))
         return
       }
       const targetNode = toolNode ?? itemNode
@@ -3963,8 +3985,9 @@ export function MessageList({
 
       scheduleHighlightClear()
     }
-    requestAnimationFrame(() => alignTarget(1))
+    navigationAlignFrameRef.current = requestAnimationFrame(() => alignTarget(1))
   }, [
+    cancelNavigation,
     syncVirtualViewportFromContainer,
     virtualTranscriptWindow.offsets,
     virtualTranscriptWindow.totalHeight,
@@ -4366,7 +4389,11 @@ export function MessageList({
                 item.message.type === 'user_text' && !item.message.teammateFrom && !item.message.scheduledTask
                 && isPlainUserRenderItem(renderItems[index + 1])
               }
-              supersededAskUserQuestionIds={supersededAskUserQuestionIds}
+              supersededByUserMessage={
+                item.message.type === 'tool_use' && item.message.toolName === 'AskUserQuestion'
+                  ? supersededAskUserQuestionIds.has(item.message.toolUseId)
+                  : undefined
+              }
               decisionsInComposer={decisionsInComposer}
               renderUserPromptsAsMarkdown={renderUserPromptsAsMarkdown}
               navigationHighlighted={
@@ -4614,7 +4641,8 @@ export function MessageList({
         <ConversationNavigator
           mode={conversationNavigationMode}
           items={conversationNavigationItems}
-          activeItemId={visibleConversationNavigationItemId}
+          activeItemId={conversationNavigationItems[navigationIndex]?.id ?? null}
+          activeItemIndex={navigationIndex}
           onNavigate={handleNavigateToConversationItem}
         />
       ) : null}
@@ -4694,6 +4722,7 @@ export const MessageBlock = memo(function MessageBlock({
   isLatestTurn = true,
   consecutiveUserBefore = false,
   consecutiveUserAfter = false,
+  supersededByUserMessage,
   supersededAskUserQuestionIds,
   decisionsInComposer = false,
   renderUserPromptsAsMarkdown = false,
@@ -4721,6 +4750,7 @@ export const MessageBlock = memo(function MessageBlock({
   isLatestTurn?: boolean
   consecutiveUserBefore?: boolean
   consecutiveUserAfter?: boolean
+  supersededByUserMessage?: boolean
   supersededAskUserQuestionIds?: ReadonlySet<string>
   decisionsInComposer?: boolean
   renderUserPromptsAsMarkdown?: boolean
@@ -4816,7 +4846,9 @@ export const MessageBlock = memo(function MessageBlock({
             toolUseId={message.toolUseId}
             input={message.input}
             result={toolResult?.content}
-            supersededByUserMessage={supersededAskUserQuestionIds?.has(message.toolUseId)}
+            supersededByUserMessage={
+              supersededByUserMessage ?? supersededAskUserQuestionIds?.has(message.toolUseId)
+            }
             markerWhenPending={decisionsInComposer}
           />
         )

@@ -6,12 +6,6 @@ import { ApiError } from '../middleware/errorHandler.js'
 import { ProjectDirectoryIoError, readProjectDirectory } from '../../services/mcp/projectDirectoryIo.js'
 import { registerCanonicalFilesystemAccessRoot } from './filesystemAccessRoots.js'
 import { normalizeDriveRootPathForPlatform } from './windowsDrivePath.js'
-import {
-  ensureWorktreesDirExcluded,
-  performPostCreationSetup,
-  validateWorktreeSlug,
-  worktreeBranchName,
-} from '../../utils/worktree.js'
 
 const execFile = promisify(execFileCallback)
 const GIT_TIMEOUT_MS = 10_000
@@ -664,14 +658,15 @@ export async function createRepositoryBranch(
   }
 }
 
-function safeWorktreeSlug(branchName: string, sessionId: string): string {
+async function desktopWorktreeNames(branchName: string, sessionId: string) {
+  const { validateWorktreeSlug, worktreeBranchName } = await import('../../utils/worktree.js')
   const safeBranch = branchName
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 38) || 'branch'
   const slug = `desktop-${safeBranch}-${sessionId.slice(0, 8)}`
   validateWorktreeSlug(slug)
-  return slug
+  return { slug, branchName: worktreeBranchName(slug) }
 }
 
 async function createDesktopWorktree(
@@ -686,9 +681,9 @@ async function createDesktopWorktree(
     )
   }
 
-  const slug = safeWorktreeSlug(branch.name, sessionId)
+  const { slug, branchName } = await desktopWorktreeNames(branch.name, sessionId)
   const worktreePath = path.join(context.repoRoot, '.claude', 'worktrees', slug)
-  const branchName = worktreeBranchName(slug)
+  const { ensureWorktreesDirExcluded, performPostCreationSetup } = await import('../../utils/worktree.js')
 
   await ensureWorktreesDirExcluded(context.repoRoot)
   await fs.mkdir(path.dirname(worktreePath), { recursive: true })
@@ -784,11 +779,11 @@ export async function cleanupDesktopWorktree(
   }
 }
 
-function planIsolatedWorktree(
+async function planIsolatedWorktree(
   context: RepositoryContextResult,
   branch: ResolvedBranch,
   sessionId: string,
-): PreparedSessionWorkspace {
+): Promise<PreparedSessionWorkspace> {
   if (context.state !== 'ok' || !context.repoRoot) {
     throw repositoryBadRequest(
       REPOSITORY_ERROR.notGit,
@@ -796,9 +791,8 @@ function planIsolatedWorktree(
     )
   }
 
-  const slug = safeWorktreeSlug(branch.name, sessionId)
+  const { slug, branchName } = await desktopWorktreeNames(branch.name, sessionId)
   const worktreePath = path.join(context.repoRoot, '.claude', 'worktrees', slug)
-  const branchName = worktreeBranchName(slug)
 
   return {
     workDir: context.workDir,

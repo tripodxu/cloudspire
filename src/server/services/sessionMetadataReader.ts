@@ -107,7 +107,7 @@ export async function streamSessionMetadata(
       const text = decoder!.write(part)
       await new Promise<void>(resolve => active!.write(text, () => resolve()))
     }
-    const flush = async (completeLine: boolean) => {
+    const flush = async (completeLine: boolean, directSlice?: Buffer) => {
       let entry: unknown
       if (active) {
         if (!parseError && !projectionError) {
@@ -124,9 +124,10 @@ export async function streamSessionMetadata(
           entry = projection!.result()
           projectedRecords++
         }
-      } else if (length) {
+      } else if (directSlice ? directSlice.length > 0 : length > 0) {
         try {
-          entry = JSON.parse((parts.length === 1 ? parts[0]! : Buffer.concat(parts, length)).toString('utf8'))
+          const slice = directSlice ?? (parts.length === 1 ? parts[0]! : Buffer.concat(parts, length))
+          entry = JSON.parse(slice.toString('utf8'))
         } catch (error) {
           parseError = error as Error
         }
@@ -174,10 +175,18 @@ export async function streamSessionMetadata(
           for (const saved of parts) await feed(saved)
           parts = []
         }
+        const lineComplete = end < bytesRead
         if (active) await feed(part)
-        else parts.push(Buffer.from(part))
+        else if (lineComplete && parts.length === 0) {
+          await flush(true, part)
+          start = end + 1
+          lineStart = offset - bytesRead + end + 1
+          nextOffset = lineStart
+          if (++lineYieldCounter % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve))
+          continue
+        } else parts.push(Buffer.from(part))
         start = end + 1
-        if (end < bytesRead) {
+        if (lineComplete) {
           await flush(true)
           lineStart = offset - bytesRead + end + 1
           nextOffset = lineStart

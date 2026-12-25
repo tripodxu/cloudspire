@@ -17,6 +17,7 @@ import type {
   ServerSwitchResult,
 } from '../src/lib/desktopHost/types'
 import { LOCAL_SERVER_PROFILE_ID } from '../src/lib/desktopHost/serverProfileConfiguration'
+import { desktopRendererTarget } from '../src/lib/desktopHost/rendererEntry'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, safeStorage, screen, session, systemPreferences, WebContentsView, webContents } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import path from 'node:path'
@@ -43,7 +44,7 @@ import { OAuthLocalRelayManager } from './services/oauthLocalRelay'
 import { DataMigration } from './services/dataMigration'
 import { areStorageWritesFrozen, setStorageWritesFrozen } from './services/storageMaintenance'
 import { resolveRelocatedAttachmentPath } from '../../src/utils/storageRelocations'
-import { appendHostDiagnostic, electronHostDiagnosticsFile, killOrphanSidecars, sanitizeHostDiagnostic } from './services/sidecarManager'
+import { appendHostDiagnostic, electronHostDiagnosticsFile, killOrphanSidecars, killOrphanSidecarsAsync, sanitizeHostDiagnostic } from './services/sidecarManager'
 import { openDialog, saveDialog } from './services/dialogs'
 import { openExternalUrl, openSystemPath, openSystemSettingsUrl, showSystemItemInFolder } from './services/shell'
 import {
@@ -334,14 +335,11 @@ async function loadRendererEntry(
   query?: Record<string, string>,
 ) {
   const entry = rendererEntry()
-  if (/^https?:\/\//.test(entry)) {
-    const url = new URL(entry)
-    for (const [key, value] of Object.entries(query ?? {})) {
-      url.searchParams.set(key, value)
-    }
-    await window.loadURL(url.toString())
+  const target = desktopRendererTarget(entry, query)
+  if (target.kind === 'url') {
+    await window.loadURL(target.url)
   } else {
-    await window.loadFile(entry, query ? { query } : undefined)
+    await window.loadFile(entry, { query: target.query })
   }
 }
 
@@ -1896,7 +1894,7 @@ app.whenReady().then(async () => {
         // leftover binaries before reserving the port. Best effort: a cleanup
         // failure must never block server startup.
         try {
-          const swept = killOrphanSidecars(unpackedRoot())
+          const swept = await killOrphanSidecarsAsync(unpackedRoot())
           if (swept > 0) {
             console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
             appendHostDiagnostic(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
@@ -1942,27 +1940,31 @@ app.whenReady().then(async () => {
       backgroundServerStart = startLocalServer().then(() => undefined)
     }
   }
-  await installApplicationMenu(app, () => mainWindow)
-  if (shouldInstallTray(process.platform)) {
-    trayController = await installTray({
-      app,
-      desktopRoot: appRoot(),
-      show: () => showMainWindow(mainWindow, app),
-      toggleUsageWidget: () => {
-        void getUsageWidgetWindowController().toggle()
-      },
-      quit: () => {
-        isQuitting = true
-        app.quit()
-      },
-      locale: currentAppLocale(),
-    }).catch(error => {
-      console.error('[desktop] failed to create Electron tray', error)
-      return null
-    })
-  }
+  const menuAndTrayReady = Promise.all([
+    installApplicationMenu(app, () => mainWindow),
+    shouldInstallTray(process.platform)
+      ? installTray({
+          app,
+          desktopRoot: appRoot(),
+          show: () => showMainWindow(mainWindow, app),
+          toggleUsageWidget: () => {
+            void getUsageWidgetWindowController().toggle()
+          },
+          quit: () => {
+            isQuitting = true
+            app.quit()
+          },
+          locale: currentAppLocale(),
+        }).then(controller => {
+          trayController = controller
+        }).catch(error => {
+          console.error('[desktop] failed to create Electron tray', error)
+          trayController = null
+        })
+      : Promise.resolve(),
+  ])
   await createMainWindow()
-  await backgroundServerStart
+  await Promise.all([menuAndTrayReady, backgroundServerStart])
   scheduleNotificationSmoke({
     env: process.env,
     NotificationClass: Notification,

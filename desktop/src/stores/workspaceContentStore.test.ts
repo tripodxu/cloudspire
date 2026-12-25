@@ -85,6 +85,17 @@ describe('file content', () => {
     expect(store().getFile(SESSION, 'a.ts')).toMatchObject({ state: 'ok', content: 'x' })
   })
 
+  it('counts cache hits as reads for LRU eviction without reloading the payload', async () => {
+    mocks.getWorkspaceFile.mockImplementation(async (_id: string, path: string) => ({
+      state: 'ok', path, content: path[0]!.repeat(5 * 1024 * 1024),
+    }))
+    for (const path of ['a', 'b', 'a', 'c']) await store().loadFile(SESSION, path)
+    expect(mocks.getWorkspaceFile).toHaveBeenCalledTimes(3)
+    expect(store().getFile(SESSION, 'a')?.state).toBe('ok')
+    expect(store().getFile(SESSION, 'b')).toBeUndefined()
+    expect(store().getFile(SESSION, 'c')?.state).toBe('ok')
+  })
+
   it('re-reads when the caller forces it', async () => {
     mocks.getWorkspaceFile.mockResolvedValue({ state: 'ok', path: 'a.ts', content: 'x', language: 'ts', size: 1 })
 
@@ -92,6 +103,48 @@ describe('file content', () => {
     await store().loadFile(SESSION, 'a.ts', { force: true })
 
     expect(mocks.getWorkspaceFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('protects mounted views across late responses and returns to budget after the last reader leaves', async () => {
+    const delayed = deferred<unknown>()
+    const payload = 'a'.repeat(7 * 1024 * 1024)
+    mocks.getWorkspaceFile
+      .mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce({ state: 'ok', path: 'editor', content: payload })
+    const first = store().retainFile(SESSION, 'editor')
+    const second = store().retainFile(SESSION, 'editor')
+    const background = store().retainFile('session-b', 'diff')
+    try {
+      const late = store().loadFile('session-b', 'diff')
+      await store().loadFile(SESSION, 'editor')
+      delayed.resolve({ state: 'ok', path: 'diff', content: payload })
+      await late
+      first()
+      first()
+      expect(store().getFile(SESSION, 'editor')?.content?.length).toBe(payload.length)
+      expect(store().getFile('session-b', 'diff')?.content?.length).toBe(payload.length)
+      second()
+      expect(store().getFile(SESSION, 'editor')).toBeUndefined()
+      expect(store().getFile('session-b', 'diff')?.state).toBe('ok')
+    } finally {
+      first()
+      second()
+      background()
+    }
+  })
+
+  it('drops an unmounted background refresh instead of evicting the foreground view under pressure', async () => {
+    const payload = 'a'.repeat(7 * 1024 * 1024)
+    mocks.getWorkspaceFile.mockImplementation(async (_id: string, path: string) => ({ state: 'ok', path, content: payload }))
+    const release = store().retainFile(SESSION, 'editor')
+    try {
+      await store().loadFile(SESSION, 'editor')
+      await store().loadFile('session-b', 'diff', { force: true })
+      expect(store().getFile(SESSION, 'editor')?.content?.length).toBe(payload.length)
+      expect(store().getFile('session-b', 'diff')).toBeUndefined()
+    } finally {
+      release()
+    }
   })
 
   it('keeps the last good content when a refresh fails', async () => {

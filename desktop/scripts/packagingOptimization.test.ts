@@ -231,13 +231,19 @@ describe('afterPack runtime native pruning', () => {
       '@img/sharp-libvips-darwin-arm64/lib/libvips.dylib',
       'sharp/lib/index.js',
       'sharp/lib/index.d.ts',
+      'sharp/src/common.h',
       'node-pty/package.json',
       'node-pty/lib/index.js',
       'node-pty/lib/index.js.map',
+      'node-pty/lib/terminal.test.js',
       'node-pty/prebuilds/win32-x64/pty.node',
+      'node-pty/prebuilds/win32-x64/conpty/conpty.dll',
+      'node-pty/prebuilds/win32-x64/conpty/OpenConsole.exe',
       'node-pty/prebuilds/win32-arm64/pty.node',
       'node-pty/prebuilds/darwin-arm64/pty.node',
       'node-pty/build/Release/pty.node',
+      'node-pty/build/Release/conpty/conpty.dll',
+      'node-pty/build/Release/conpty/OpenConsole.exe',
       'node-pty/third_party/conpty/conpty.dll',
       'node-pty/deps/winpty/src/foo.cc',
       'node-pty/src/win/foo.cc',
@@ -268,8 +274,12 @@ describe('afterPack runtime native pruning', () => {
       expect(existsSync(join(root, 'node-pty', 'deps'))).toBe(false)
       expect(existsSync(join(root, 'node-pty', 'lib', 'index.js'))).toBe(true)
       expect(existsSync(join(root, 'node-pty', 'lib', 'index.js.map'))).toBe(false)
+      expect(existsSync(join(root, 'node-pty', 'lib', 'terminal.test.js'))).toBe(false)
+      expect(existsSync(join(root, 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'conpty.dll'))).toBe(true)
+      expect(existsSync(join(root, 'node-pty', 'build', 'Release', 'conpty'))).toBe(false)
       expect(existsSync(join(root, 'sharp', 'lib', 'index.js'))).toBe(true)
       expect(existsSync(join(root, 'sharp', 'lib', 'index.d.ts'))).toBe(false)
+      expect(existsSync(join(root, 'sharp', 'src'))).toBe(false)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

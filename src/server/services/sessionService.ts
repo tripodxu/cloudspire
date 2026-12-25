@@ -10,7 +10,7 @@ import { splitSessionReferenceContext } from './sessionReferenceContext.js'
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
 import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
 import { isTeamLeadNotice } from '../../utils/swarm/teamLeadNotice.js'
-import { readHistoryContexts } from './sessionHistoryContext.js'
+import { readHistoryContexts, validateRootHistoryPage, visitCompleteHistoryContexts } from './sessionHistoryContext.js'
 import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './sessionHistoryRecovery.js'
 /**
  * Session Service — 会话文件的读写操作封装
@@ -1732,16 +1732,27 @@ export class SessionService {
       const summary = makeState()
       const transcriptMetadata: TranscriptMetadataSnapshot = {}
       const apply = (state: ReturnType<typeof makeState>, entry: RawEntry) => {
-        if (!state.createdAt && entry.timestamp) state.createdAt = entry.timestamp
+        let metadataFieldMutated = false
+        if (!state.createdAt && entry.timestamp) {
+          state.createdAt = entry.timestamp
+          metadataFieldMutated = true
+        }
         if ((entry.type === 'user' || entry.type === 'assistant') && resolveEntryMessageRole(entry)) {
           state.count++
           if (!entry.isMeta) state.modifiedAt = this.latestTimestamp(state.modifiedAt, entry.timestamp)
         }
         state.launchCount += this.countTranscriptMessages([entry])
-        if (typeof entry.cwd === 'string' && entry.cwd.trim()) state.cwd = normalizeDriveRootPathForPlatform(entry.cwd)
+        if (typeof entry.cwd === 'string' && entry.cwd.trim()) {
+          const nextCwd = normalizeDriveRootPathForPlatform(entry.cwd)
+          if (nextCwd !== state.cwd) {
+            state.cwd = nextCwd
+            metadataFieldMutated = true
+          }
+        }
         const record = entry as Record<string, unknown>
         if (record.entrypoint === 'claude-desktop-team-worker') state.isTeamWorker = true
         if (entry.type === 'session-meta') {
+          metadataFieldMutated = true
           if (record.additionalDirectories !== undefined) state.additionalDirectories = normalizeAdditionalDirectories(record.additionalDirectories)
           if (entry.agentProfile === 'standard' || entry.agentProfile === 'lean') state.agentProfile = entry.agentProfile
           if (typeof record.workDir === 'string') state.workDir = normalizeDriveRootPathForPlatform(record.workDir)
@@ -1763,19 +1774,43 @@ export class SessionService {
             state.antigravityForkSeedPending = record.antigravityForkSeedPending
           }
         }
-        state.repository = this.resolveRepositoryFromEntries([entry]) ?? state.repository
+        const nextRepo = this.resolveRepositoryFromEntries([entry])
+        if (nextRepo !== undefined) {
+          state.repository = nextRepo
+          metadataFieldMutated = true
+        }
         const worktree = this.resolveWorktreeSessionFromEntries([entry])
-        if (worktree !== undefined) state.worktreeSession = worktree
+        if (worktree !== undefined) {
+          state.worktreeSession = worktree
+          metadataFieldMutated = true
+        }
         if (entry.type === 'custom-title') {
-          if (typeof entry.customTitle === 'string') state.customTitle = entry.customTitle
+          if (typeof entry.customTitle === 'string') {
+            state.customTitle = entry.customTitle
+            metadataFieldMutated = true
+          }
           if (typeof entry.customTitle === 'string' && entry.customTitle.trim()) state.nonemptyCustomTitle = entry.customTitle
         }
-        state.goalTitle ??= extractGoalCreationTitle(entry)
-        if (entry.type === 'ai-title' && entry.aiTitle) state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
-        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && resolveEntryMessageRole(entry) === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message?.content)
+        if (!state.goalTitle) {
+          const goalTitle = extractGoalCreationTitle(entry)
+          if (goalTitle) {
+            state.goalTitle = goalTitle
+            metadataFieldMutated = true
+          }
+        }
+        if (entry.type === 'ai-title' && entry.aiTitle) {
+          state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
+          metadataFieldMutated = true
+        }
+        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && resolveEntryMessageRole(entry) === 'user') {
+          state.firstUserTitle = extractTranscriptUserTitle(entry.message?.content)
+          if (state.firstUserTitle) metadataFieldMutated = true
+        }
         // Metadata has a separate fixed bound even when a file contains only
         // a handful of maliciously large scalar values or repository fields.
-        if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
+        if (metadataFieldMutated && Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) {
+          throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
+        }
       }
       const scan = await streamSessionMetadata(filePath, (entry, completeLine) => {
         const record = entry as RawEntry
@@ -3310,22 +3345,24 @@ export class SessionService {
       return []
     }
 
-    const matches: Array<{ filePath: string; projectDir: string; mtimeMs: number }> = []
-    for (const dir of projectDirs) {
+    // A cold index may have hundreds of project roots. Bound outstanding I/O
+    // and keep readdir order for equal timestamps. Strict validation stays serial.
+    const results = await mapWithConcurrency(projectDirs, strict ? 1 : 8, async dir => {
       const filePath = path.join(projectsDir, dir, `${sessionId}.jsonl`)
       try {
         // Project roots can contain ordinary files. They are not uncertain
         // directories, and must not turn a strict absence check into ENOTDIR.
-        if (strict && !(await fs.stat(path.join(projectsDir, dir))).isDirectory()) continue
+        if (strict && !(await fs.stat(path.join(projectsDir, dir))).isDirectory()) return null
         const stat = await fs.stat(filePath)
         if (strict && !stat.isFile()) throw Object.assign(new Error('Session transcript is not a regular file'), { code: 'INVALID_SESSION_TRANSCRIPT' })
-        matches.push({ filePath, projectDir: dir, mtimeMs: stat.mtimeMs })
+        return { filePath, projectDir: dir, mtimeMs: stat.mtimeMs }
       } catch (error) {
         onReadError(error)
-        continue
+        return null
       }
-    }
+    })
 
+    const matches = results.filter(match => match !== null)
     const ranked = await this.rankSessionFileMatches(matches, onReadError)
     return ranked!.map(({ filePath, projectDir }) => ({ filePath, projectDir }))
   }
@@ -5160,20 +5197,39 @@ export class SessionService {
     return recovery
   }
 
-  private async projectHistoryPageEntries(filePath: string, result: Awaited<ReturnType<typeof readBoundedHistoryPage>>, signal?: AbortSignal, includeUnownedSidechains = false): Promise<{ entries: RawEntry[]; contextScanBytes: number }> {
+  private async projectHistoryPageEntries(
+    filePath: string,
+    result: Awaited<ReturnType<typeof readBoundedHistoryPage>>,
+    signal: AbortSignal | undefined,
+    options: { entries: RawEntry[]; includeUnownedSidechains?: boolean; fullSnapshot?: boolean },
+  ): Promise<{ entries: RawEntry[]; contextScanBytes: number }> {
+    const visibleEntries: RawEntry[] = []
+    const agentToolId = (raw: Record<string, unknown>) => this.extractAgentToolUseId(raw as RawEntry)
+    const append = (raw: Record<string, unknown>, state: { hidden: boolean; owner?: string }) => {
+      const entry = raw as RawEntry
+      if (state.hidden && !options.includeUnownedSidechains && !this.isGoalLocalCommandEntry(entry)) return
+      visibleEntries.push(state.owner && state.owner !== entry.parent_tool_use_id
+        ? { ...entry, parent_tool_use_id: state.owner }
+        : entry)
+    }
+    // A complete snapshot can resolve every ancestor in file order. A partial
+    // page only needs the disk index if ownership or validation requires it.
+    if (options.fullSnapshot && result.page.historyComplete) {
+      await visitCompleteHistoryContexts(filePath, result.page.sourceVersion, result.entries, agentToolId, append, signal)
+      return { entries: visibleEntries, contextScanBytes: 0 }
+    }
+    const rootScanBytes = await validateRootHistoryPage(filePath, result.page, result.entries, signal)
+    if (rootScanBytes !== null) {
+      return { entries: options.entries, contextScanBytes: rootScanBytes }
+    }
     const context = await readHistoryContexts({
       filePath,
       sourceVersion: result.page.sourceVersion,
       offsets: result.entries.map(item => item.byteStart),
       signal,
-      includeUnownedSidechains,
-      agentToolId: raw => this.extractAgentToolUseId(raw as RawEntry),
+      agentToolId,
     })
-    const visibleEntries = result.entries.flatMap(item => {
-      const state = context.contexts.get(item.byteStart)!
-      if (state.hidden && !this.isGoalLocalCommandEntry(item.entry as RawEntry)) return []
-      return [{ ...item.entry, ...(state.owner ? { parent_tool_use_id: state.owner } : {}) } as RawEntry]
-    })
+    for (const item of result.entries) append(item.entry, context.contexts.get(item.byteStart)!)
     return { entries: visibleEntries, contextScanBytes: context.scannedBytes }
   }
 
@@ -5280,10 +5336,10 @@ export class SessionService {
         // A referenced-session read only needs the records on this page. Building
         // the ownership index scans the transcript from the start, which is what
         // stalls the shared server while a model pages backward.
-        const projection = options.projectContext === false
-          ? { entries: result.entries.map(item => item.entry as RawEntry), contextScanBytes: 0 }
-          : await this.projectHistoryPageEntries(found.filePath, result, controller.signal)
         const entries = result.entries.map(item => item.entry as RawEntry)
+        const projection = options.projectContext === false
+          ? { entries, contextScanBytes: 0 }
+          : await this.projectHistoryPageEntries(found.filePath, result, controller.signal, { entries, fullSnapshot: options.full && !options.cursor })
         const messages = this.entriesToMessages(projection.entries)
         let oversizedRecords: OversizedRecordSummary[] | undefined
         if (result.oversized?.length) {
@@ -5579,8 +5635,8 @@ export class SessionService {
           })
         }
         const result = await readBoundedHistoryPage(filePath, { signal: options.signal })
-        const projection = await this.projectHistoryPageEntries(filePath, result, options.signal, true)
         const entries = result.entries.map(item => item.entry as RawEntry)
+        const projection = await this.projectHistoryPageEntries(filePath, result, options.signal, { entries, includeUnownedSidechains: true })
         return {
           messages: this.entriesToMessages(projection.entries),
           taskNotifications: this.taskNotificationsFromEntries(entries),

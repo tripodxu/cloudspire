@@ -22,23 +22,42 @@ export function getFallbackIcon(kind: OpenTarget['kind'], size = 16) {
  * The misses are cached too. Without that, every menu render re-requests the
  * bundles that have no icon, and each of those costs a `sips` run on the server.
  */
+const ICON_URL_CACHE_MAX_ENTRIES = 256
 const iconUrlCache = new Map<string, string | null>()
 const inFlight = new Map<string, Promise<string | null>>()
 
+function setIconUrlCacheEntry(iconPath: string, value: string | null): void {
+  iconUrlCache.delete(iconPath)
+  iconUrlCache.set(iconPath, value)
+  while (iconUrlCache.size > ICON_URL_CACHE_MAX_ENTRIES) {
+    const oldestKey = iconUrlCache.keys().next().value
+    if (typeof oldestKey !== 'string') break
+    const oldestUrl = iconUrlCache.get(oldestKey)
+    iconUrlCache.delete(oldestKey)
+    if (oldestUrl && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(oldestUrl)
+    }
+  }
+}
+
 async function loadTargetIconUrl(iconPath: string): Promise<string | null> {
   const cached = iconUrlCache.get(iconPath)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    iconUrlCache.delete(iconPath)
+    iconUrlCache.set(iconPath, cached)
+    return cached
+  }
 
   const pending = inFlight.get(iconPath) ?? (async () => {
     try {
       const blob = await apiGetBlob(iconPath)
       const objectUrl = URL.createObjectURL(blob)
-      iconUrlCache.set(iconPath, objectUrl)
+      setIconUrlCacheEntry(iconPath, objectUrl)
       return objectUrl
     } catch {
       // A bundle with no icon, or a target the server no longer knows about.
       // Either way the row renders its fallback glyph; nothing to report.
-      iconUrlCache.set(iconPath, null)
+      setIconUrlCacheEntry(iconPath, null)
       return null
     } finally {
       inFlight.delete(iconPath)
@@ -50,6 +69,11 @@ async function loadTargetIconUrl(iconPath: string): Promise<string | null> {
 
 /** Exposed for tests; the cache would otherwise leak between cases. */
 export function resetTargetIconCache(): void {
+  for (const url of iconUrlCache.values()) {
+    if (url && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url)
+    }
+  }
   iconUrlCache.clear()
   inFlight.clear()
 }

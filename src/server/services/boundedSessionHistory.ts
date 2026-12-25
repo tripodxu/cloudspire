@@ -390,7 +390,7 @@ export async function readBoundedHistoryPage(filePath: string, options: {
         // tool inputs and trailing reference envelopes must remain parseable.
         // A record above the ordinary page budget owns its page; the reader's
         // semantic record and scan limits still bound memory and I/O.
-        const entryBytes = options.measure && !options.full ? options.measure(entry) : Buffer.byteLength(JSON.stringify(entry))
+        const entryBytes = options.measure && !options.full ? options.measure(entry) : bytes
         const content = (entry.message as { content?: unknown } | undefined)?.content
         // Each assistant block/tool result may become a separate UI row. Stop
         // before the complete record instead of clipping rows behind a cursor.
@@ -413,15 +413,20 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       // A follow cursor is its own snapshot: its size is the end of the last
       // complete line, so the next read validates exactly the bytes seen here.
       // Inside an oversized line it carries `skipping`, so the next read continues past it.
-      const encodeTail = async (offset: number, continuation = false) => Buffer.from(JSON.stringify({
-        version: 1, dev: cursor.dev, ino: cursor.ino, size: offset, mtime: current.mtime, offset,
-        skipping: continuation, ...(continuation && skipAnchor !== undefined ? { skipAnchor } : {}), direction: 'newer', follow: true,
-        fingerprints: {
-          prefix: await fingerprintAt(0, offset, false),
-          tail: await fingerprintAt(Math.max(0, offset - 4096), offset, false),
-          boundary: await fingerprintAt(Math.max(0, offset - 4096), offset, false),
-        },
-      })).toString('base64url')
+      const encodeTail = async (offset: number, continuation = false) => {
+        const tailStart = Math.max(0, offset - 4096)
+        const prefixFp = await fingerprintAt(0, offset, false)
+        const tailFp = tailStart === 0 ? prefixFp : await fingerprintAt(tailStart, offset, false)
+        return Buffer.from(JSON.stringify({
+          version: 1, dev: cursor.dev, ino: cursor.ino, size: offset, mtime: current.mtime, offset,
+          skipping: continuation, ...(continuation && skipAnchor !== undefined ? { skipAnchor } : {}), direction: 'newer', follow: true,
+          fingerprints: {
+            prefix: prefixFp,
+            tail: tailFp,
+            boundary: tailFp,
+          },
+        })).toString('base64url')
+      }
       let tail: { tailCursor: string; tailComplete: boolean } | undefined
       if (follow) {
         tail = { tailCursor: await encodeTail(position, skipping), tailComplete: stoppedAtPartialLine || position >= readLimit }
@@ -473,12 +478,13 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
     let omittedRecords = 0
     let oversizedRecords = 0
     let lineYieldCounter = 0
-    const flush = (completeLine = true) => {
+    const flush = (completeLine = true, directSlice?: Buffer) => {
       if (skipping) { omittedRecords++; oversizedRecords++; options.onSkipped?.() }
-      else if (length) {
+      else if (directSlice ? directSlice.length > 0 : length > 0) {
         let entry: unknown
         try {
-          entry = JSON.parse((parts.length === 1 ? parts[0]! : Buffer.concat(parts, length)).toString('utf8'))
+          const slice = directSlice ?? (parts.length === 1 ? parts[0]! : Buffer.concat(parts, length))
+          entry = JSON.parse(slice.toString('utf8'))
         } catch { omittedRecords++; options.onSkipped?.() }
         // Consumer failures (limits, cancellation, I/O) must propagate. They
         // are not malformed JSON and must never become a successful snapshot.
@@ -496,13 +502,24 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
         aborted(signal)
         const found = chunk.indexOf(10, start)
         const end = found >= 0 && found < bytesRead ? found : bytesRead
+        const lineComplete = end < bytesRead
         if (!skipping) {
-          length += end - start
+          const segLen = end - start
+          length += segLen
           if (length > (options.maxRecordBytes ?? HISTORY_RECORD_BYTES)) { skipping = true; parts = [] }
-          else parts.push(Buffer.from(chunk.subarray(start, end)))
+          else if (lineComplete && parts.length === 0) {
+            flush(true, chunk.subarray(start, end))
+            start = end + 1
+            lineStart = offset - bytesRead + end + 1
+            nextOffset = lineStart
+            if (++lineYieldCounter % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve))
+            continue
+          } else {
+            parts.push(Buffer.from(chunk.subarray(start, end)))
+          }
         }
         start = end + 1
-        if (end < bytesRead) {
+        if (lineComplete) {
           flush()
           lineStart = offset - bytesRead + end + 1
           nextOffset = lineStart
@@ -635,7 +652,16 @@ type Visibility = (
 
 // Remember offsets only, never transcript bodies. Reuse across chunks only for
 // the exact same file version and projection. Appends invalidate the cache.
-let lastLayout: { key: string; visible?: Visibility; layout: RecordLayout } | undefined
+const MAX_RECORD_LAYOUT_CACHE = 8
+const recordLayoutCache = new Map<string, { visible?: Visibility; layout: RecordLayout }>()
+
+function isHexDigitByte(b: number): boolean {
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+function isSimpleEscapeByte(b: number): boolean {
+  return b === 34 || b === 92 || b === 47 || b === 98 || b === 102 || b === 110 || b === 114 || b === 116
+}
 
 async function inspectRecord(
   handle: Awaited<ReturnType<typeof open>>,
@@ -647,7 +673,12 @@ async function inspectRecord(
   signal?: AbortSignal,
 ): Promise<RecordLayout> {
   const key = JSON.stringify([filePath, version, byteStart, byteEnd])
-  if (lastLayout?.key === key && lastLayout.visible === visible) return lastLayout.layout
+  const cachedLayout = recordLayoutCache.get(key)
+  if (cachedLayout && cachedLayout.visible === visible) {
+    recordLayoutCache.delete(key)
+    recordLayoutCache.set(key, cachedLayout)
+    return cachedLayout.layout
+  }
 
   // Substitute numbered string tokens, including keys, then let JSON.parse
   // resolve the structure. Keep a short projection for transcript filters and
@@ -664,7 +695,8 @@ async function inspectRecord(
   let previewBytes = 0
   for (let pos = byteStart; pos < byteEnd; pos += 65536) {
     const bytes = await readExactRange(handle, pos, Math.min(65536, byteEnd - pos), signal)
-    for (let i = 0; i < bytes.length; i++) {
+    const len = bytes.length
+    for (let i = 0; i < len; i++) {
       const b = bytes[i]!
       if (start < 0) {
         if (b === 34) {
@@ -675,6 +707,30 @@ async function inspectRecord(
           if (b === 10 || skeleton.length >= HISTORY_RECORD_BYTES) throw invalid()
           skeleton += String.fromCharCode(b)
         }
+        continue
+      }
+      // Fast interior scan once preview cap (4096) is already filled: avoid
+      // per-byte String.fromCharCode and RegExp overhead across 10-50 MiB strings.
+      if (!escaped && !unicodeDigits && preview.length >= 4096) {
+        while (i < len) {
+          const c = bytes[i]!
+          if (c < 32) throw invalid()
+          if (c === 34 || c === 92) break
+          i++
+        }
+        if (i >= len) break
+        const stopByte = bytes[i]!
+        if (stopByte === 92) {
+          escaped = true
+          continue
+        }
+        const end = pos + i
+        const prefix = trimUtf8End(Buffer.from(preview.slice(0, previewEnd), 'latin1')).toString('utf8')
+        previewBytes += preview.length
+        if (tokens.length >= 16384 || previewBytes > HISTORY_SEMANTIC_RECORD_BYTES) throw invalid()
+        tokens.push({ start, end, value: JSON.parse('"' + prefix + '"') })
+        skeleton += '"' + (tokens.length - 1) + '"'
+        start = -1
         continue
       }
       if (!escaped && !unicodeDigits && b === 34) {
@@ -688,11 +744,11 @@ async function inspectRecord(
       } else {
         if (b < 32) throw invalid()
         if (unicodeDigits) {
-          if (!/[\da-fA-F]/.test(String.fromCharCode(b))) throw invalid()
+          if (!isHexDigitByte(b)) throw invalid()
           unicodeDigits--
         } else if (escaped) {
           if (b === 117) unicodeDigits = 4
-          else if (!'"\\/bfnrt'.includes(String.fromCharCode(b))) throw invalid()
+          else if (!isSimpleEscapeByte(b)) throw invalid()
           escaped = false
         } else escaped = b === 92
         if (preview.length < 4096) {
@@ -781,7 +837,13 @@ async function inspectRecord(
     timestamp: asString(entry.timestamp),
   }
   const layout = { metadata, payloads }
-  lastLayout = { key, visible, layout }
+  recordLayoutCache.delete(key)
+  recordLayoutCache.set(key, { visible, layout })
+  while (recordLayoutCache.size > MAX_RECORD_LAYOUT_CACHE) {
+    const oldest = recordLayoutCache.keys().next()
+    if (oldest.done) break
+    recordLayoutCache.delete(oldest.value)
+  }
   return layout
 }
 
@@ -792,6 +854,15 @@ async function inspectRecord(
  * subsequent text block for this tool (e.g. multi-block `tool_result.content`),
  * emitting UTF-8 codepoint-aligned chunks in O(N) total time and O(chunk) memory.
  */
+const ESC_QUOTE_BUF = Buffer.from('"')
+const ESC_BACKSLASH_BUF = Buffer.from('\\')
+const ESC_SLASH_BUF = Buffer.from('/')
+const ESC_BS_BUF = Buffer.from('\b')
+const ESC_FF_BUF = Buffer.from('\f')
+const ESC_LF_BUF = Buffer.from('\n')
+const ESC_CR_BUF = Buffer.from('\r')
+const ESC_TAB_BUF = Buffer.from('\t')
+
 async function decodeJsonStringChunk(
   handle: Awaited<ReturnType<typeof open>>,
   options: {
@@ -958,14 +1029,14 @@ async function decodeJsonStringChunk(
     if (b === 0x5c) { // JSON escape sequence
       if (!(await ensureBytes(2))) throw new ApiError(422, 'Truncated escape in oversized history record', 'INVALID_HISTORY_RECORD')
       const esc = buf[cursor + 1]!
-      if (esc === 0x22) { atomUtf8 = Buffer.from('"'); atomRawLen = 2 }
-      else if (esc === 0x5c) { atomUtf8 = Buffer.from('\\'); atomRawLen = 2 }
-      else if (esc === 0x2f) { atomUtf8 = Buffer.from('/'); atomRawLen = 2 }
-      else if (esc === 0x62) { atomUtf8 = Buffer.from('\b'); atomRawLen = 2 }
-      else if (esc === 0x66) { atomUtf8 = Buffer.from('\f'); atomRawLen = 2 }
-      else if (esc === 0x6e) { atomUtf8 = Buffer.from('\n'); atomRawLen = 2 }
-      else if (esc === 0x72) { atomUtf8 = Buffer.from('\r'); atomRawLen = 2 }
-      else if (esc === 0x74) { atomUtf8 = Buffer.from('\t'); atomRawLen = 2 }
+      if (esc === 0x22) { atomUtf8 = ESC_QUOTE_BUF; atomRawLen = 2 }
+      else if (esc === 0x5c) { atomUtf8 = ESC_BACKSLASH_BUF; atomRawLen = 2 }
+      else if (esc === 0x2f) { atomUtf8 = ESC_SLASH_BUF; atomRawLen = 2 }
+      else if (esc === 0x62) { atomUtf8 = ESC_BS_BUF; atomRawLen = 2 }
+      else if (esc === 0x66) { atomUtf8 = ESC_FF_BUF; atomRawLen = 2 }
+      else if (esc === 0x6e) { atomUtf8 = ESC_LF_BUF; atomRawLen = 2 }
+      else if (esc === 0x72) { atomUtf8 = ESC_CR_BUF; atomRawLen = 2 }
+      else if (esc === 0x74) { atomUtf8 = ESC_TAB_BUF; atomRawLen = 2 }
       else if (esc === 0x75) { // \uXXXX (possibly surrogate pair)
         if (!(await ensureBytes(6))) throw new ApiError(422, 'Truncated unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
         const codeUnit = parseHex4(cursor + 2)

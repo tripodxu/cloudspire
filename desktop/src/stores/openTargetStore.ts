@@ -52,6 +52,7 @@ function choosePrimaryTarget(targets: OpenTarget[], apiPrimary: string | null, l
 }
 
 const initialPreferences = readOpenTargetPreferences()
+let inFlightOpenTargetsRefresh: Promise<void> | null = null
 
 export const useOpenTargetStore = create<OpenTargetState>((set, get) => ({
   targets: [],
@@ -86,33 +87,49 @@ export const useOpenTargetStore = create<OpenTargetState>((set, get) => ({
 
   ensureTargets: async () => {
     const state = get()
+    if (inFlightOpenTargetsRefresh) {
+      await inFlightOpenTargetsRefresh
+      return
+    }
     if (state.loading) return
     if (state.fetchedAt > 0 && Date.now() - state.fetchedAt < CLIENT_CACHE_TTL_MS) return
     await get().refreshTargets()
   },
 
   refreshTargets: async () => {
-    set({ loading: true, error: null })
+    if (inFlightOpenTargetsRefresh) {
+      await inFlightOpenTargetsRefresh
+      return
+    }
+    const request = (async () => {
+      set({ loading: true, error: null })
+      try {
+        const result = await openTargetsApi.list()
+        const primaryTargetId = choosePrimaryTarget(
+          result.targets,
+          result.primaryTargetId,
+          get().lastSuccessfulTargetId,
+        )
+        set({
+          targets: result.targets,
+          platform: result.platform,
+          primaryTargetId,
+          fetchedAt: Date.now(),
+          loading: false,
+          error: null,
+        })
+      } catch (error) {
+        set({
+          loading: false,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    })()
+    inFlightOpenTargetsRefresh = request
     try {
-      const result = await openTargetsApi.list()
-      const primaryTargetId = choosePrimaryTarget(
-        result.targets,
-        result.primaryTargetId,
-        get().lastSuccessfulTargetId,
-      )
-      set({
-        targets: result.targets,
-        platform: result.platform,
-        primaryTargetId,
-        fetchedAt: Date.now(),
-        loading: false,
-        error: null,
-      })
-    } catch (error) {
-      set({
-        loading: false,
-        error: error instanceof Error ? error.message : String(error),
-      })
+      await request
+    } finally {
+      if (inFlightOpenTargetsRefresh === request) inFlightOpenTargetsRefresh = null
     }
   },
 

@@ -4,6 +4,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+const workspaceViewLoaded = vi.hoisted(() => vi.fn())
+vi.mock('@/components/workbench/WorkspaceSurface', async (importOriginal) => {
+  workspaceViewLoaded()
+  return importOriginal()
+})
+
 vi.mock('../../pages/EmptySession', () => ({
   EmptySession: ({ initialWorkDir, draftRevision }: { initialWorkDir?: string; draftRevision?: number }) => (
     <div data-testid="empty-session" data-workdir={initialWorkDir ?? ''} data-draft-revision={draftRevision ?? ''}>
@@ -71,6 +77,7 @@ describe('ContentRouter tab surfaces', () => {
     const draft = useUIStore.getState().newSessionDraft!
     expect(screen.getByTestId('empty-session')).toHaveAttribute('data-workdir', '/workspace/project')
     expect(screen.getByTestId('empty-session')).toHaveAttribute('data-draft-revision', String(draft.revision))
+    expect(workspaceViewLoaded).not.toHaveBeenCalled()
     expect(useTabStore.getState().tabs[0]?.sessionId).toBe('existing')
   })
 

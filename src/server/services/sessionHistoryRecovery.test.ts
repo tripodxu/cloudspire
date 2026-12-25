@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, appendFile, rm, stat } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionService } from './sessionService.js'
-import { HISTORY_SCAN_BYTES } from './boundedSessionHistory.js'
+import { HISTORY_SCAN_BYTES, HISTORY_SEMANTIC_RECORD_BYTES } from './boundedSessionHistory.js'
 
 let directory: string
 let configBefore: string | undefined
@@ -139,6 +139,108 @@ test('launch metadata, title, work directory and metadata appends never material
   expect(await service.getCustomTitle(id)).toBe('updated title')
 })
 
+
+test('complete full history matches indexed visibility, inherited owners, media and notices without a second scan', async () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } }
+  const notification = '<task-notification><task-id>task</task-id><tool-use-id>agent</tool-use-id><status>completed</status></task-notification>'
+  await writeFile(file, [
+    entry('assistant', 'owner', [{ type: 'tool_use', id: 'agent', name: 'Task', input: {} }]),
+    entry('assistant', 'bridge', 'root response', { parentUuid: 'owner' }),
+    entry('assistant', 'child', 'child response', { isSidechain: true, parentUuid: 'bridge' }),
+    entry('assistant', 'explicit', 'explicit owner', { isSidechain: true, parentUuid: 'child', parent_tool_use_id: 'other' }),
+    entry('assistant', 'bridge', 'new root'),
+    entry('assistant', 'hidden', 'unowned', { isSidechain: true, parentUuid: 'bridge' }),
+    entry('user', 'notice', notification),
+    entry('user', 'media', [image]),
+  ].map(value => JSON.stringify(value)).join('\r\n'))
+  const full = await service.getSessionHistoryPage(id, { full: true })
+  expect(full.page.historyComplete).toBe(true)
+  expect(full.page.contextScanBytes).toBe(0)
+  expect(full.messages.map(message => message.id)).toEqual(['owner', 'child', 'explicit', 'bridge', 'notice', 'media'])
+  expect(full.messages[1]?.parentToolUseId).toBe('agent')
+  expect(full.messages[2]?.parentToolUseId).toBe('other')
+  expect(full.messages.at(-1)?.content).toEqual([image])
+  const indexed = await service.getSessionHistoryPage(id)
+  expect(indexed.page.contextScanBytes).toBeGreaterThan(0)
+  expect(full.messages).toEqual(indexed.messages)
+  expect(full.taskNotifications).toEqual(indexed.taskNotifications)
+})
+
+test('large root pages avoid a transcript scan, even across cursors, and defer unseen Agent ancestry until needed', async () => {
+  const prefix = [
+    entry('assistant', 'owner', [{ type: 'tool_use', id: 'agent', name: 'Agent', input: {} }]),
+    entry('assistant', 'hidden', 'private', { isSidechain: true, parentUuid: 'unknown' }),
+    entry('assistant', 'child', 'child response', { isSidechain: true, parentUuid: 'owner' }),
+    entry('user', 'large', 'x'.repeat(300 * 1024)),
+  ]
+  const tail = [
+    entry('user', 'ordinary', 'continue', { parentUuid: 'child' }),
+    entry('assistant', 'latest', 'answer', { parent_tool_use_id: 'explicit' }),
+  ]
+  await writeFile(file, [...prefix, ...tail].map(value => JSON.stringify(value)).join('\r\n') + '\r\n')
+  const latest = await service.getSessionHistoryPage(id, { limit: 1 })
+  expect(latest.messages).toMatchObject([{ id: 'latest', parentToolUseId: 'explicit' }])
+  expect(latest.page.contextScanBytes).toBeLessThan(1024)
+  const older = await service.getSessionHistoryPage(id, { cursor: latest.page.nextCursor!, limit: 1 })
+  expect(older.messages.map(m => m.id)).toEqual(['ordinary'])
+  expect(older.messages[0]?.parentToolUseId).toBeUndefined()
+  expect(older.page.contextScanBytes).toBeLessThan(1024)
+  const large = await service.getSessionHistoryPage(id, { cursor: older.page.nextCursor! })
+  expect(large.messages).toMatchObject([{ id: 'large', content: 'x'.repeat(300 * 1024) }])
+  const side = await service.getSessionHistoryPage(id, { cursor: large.page.nextCursor! })
+  expect(side.page.contextScanBytes).toBeGreaterThan(300 * 1024)
+  expect(side.messages.map(m => m.id)).toEqual(['owner', 'child'])
+  expect(side.messages[1]?.parentToolUseId).toBe('agent')
+  const suffix = JSON.stringify(entry('assistant', 'followed', 'next', { parentUuid: 'child', isSidechain: true })) + '\n'
+  await appendFile(file, suffix)
+  const followed = await service.getSessionHistoryPage(id, { cursor: latest.page.tailCursor! })
+  expect(followed.messages).toMatchObject([{ id: 'followed', parentToolUseId: 'agent' }])
+  expect(followed.page.contextScanBytes).toBe(Buffer.byteLength(suffix))
+})
+
+test('root pages spanning several record budgets validate line gaps and retain a later append', async () => {
+  // Offset each 16 KiB line by 8 KiB so the first small probe falls inside
+  // a normal record. The wider retry can still prove the line-size bound.
+  const line = (bytes: number) => JSON.stringify(entry('user', 'earlier', 'previous')).padEnd(bytes - 1) + '\n'
+  const prefix = line(8192) + line(16384).repeat(2 * HISTORY_SEMANTIC_RECORD_BYTES / 16384)
+  const latest = entry('assistant', 'latest', 'still here')
+  await writeFile(file, prefix + JSON.stringify(latest) + '\n')
+  const page = await service.getSessionHistoryPage(id, { limit: 1 })
+  expect(page.messages).toMatchObject([{ id: 'latest', content: 'still here' }])
+  expect(page.page.contextScanBytes).toBeGreaterThan(0)
+  expect(page.page.contextScanBytes).toBeLessThan(256 * 1024)
+  const older = await service.getSessionHistoryPage(id, { limit: 1, cursor: page.page.nextCursor! })
+  expect(older.messages).toMatchObject([{ id: 'earlier', content: 'previous' }])
+  expect(older.page.contextScanBytes).toBeLessThanOrEqual(2)
+  await appendFile(file, JSON.stringify(entry('user', 'followed', 'follow-up')) + '\n')
+  const follow = await service.getSessionHistoryPage(id, { cursor: page.page.tailCursor! })
+  expect(follow.messages).toMatchObject([{ id: 'followed', content: 'follow-up' }])
+  expect(follow.page.contextScanBytes).toBeGreaterThan(4096)
+  expect(follow.page.contextScanBytes).toBeLessThan(256 * 1024)
+  await appendFile(file, JSON.stringify({ unused: 'x'.repeat(9 * 1024 * 1024), workDir: 'a'.repeat(129 * 1024) }) +
+    '\n' + JSON.stringify(entry('user', 'after-error', 'visible')) + '\n')
+  await expect(service.getSessionHistoryPage(id, { limit: 1 })).rejects.toMatchObject({ code: 'SESSION_METADATA_TOO_LARGE' })
+})
+
+test('a root page still rejects oversized metadata outside its visible messages', async () => {
+  const excessive = JSON.stringify({ unused: 'x'.repeat(9 * 1024 * 1024), workDir: 'a'.repeat(129 * 1024) })
+  const tail = [entry('user', 'before', 'question'), entry('assistant', 'last', 'ok')]
+  await writeFile(file, excessive + '\n' + tail.map(value => JSON.stringify(value)).join('\n'))
+  await expect(service.getSessionHistoryPage(id, { limit: 1 })).rejects.toMatchObject({ code: 'SESSION_METADATA_TOO_LARGE' })
+})
+
+test('partial full history still resolves owners outside the returned page using the disk index', async () => {
+  await writeFile(file, [
+    entry('assistant', 'owner', [{ type: 'tool_use', id: 'agent', name: 'Agent', input: {} }]),
+    entry('assistant', 'child', 'child response', { isSidechain: true, parentUuid: 'owner' }),
+  ].map(value => JSON.stringify(value)).join('\n') + '\n')
+  const page = await service.getSessionHistoryPage(id, { full: true, limit: 1 })
+  expect(page.page.historyComplete).toBe(false)
+  expect(page.page.contextScanBytes).toBeGreaterThan(0)
+  expect(page.messages).toMatchObject([{ id: 'child', parentToolUseId: 'agent' }])
+  const previous = await service.getSessionHistoryPage(id, { cursor: page.page.nextCursor! })
+  expect(previous.messages.map(message => message.id)).toEqual(['owner'])
+})
 
 test('history pages project the notification turn as a status and keep its reply, preserve sidechain ownership, and index only appended bytes', async () => {
   const notification = '<task-notification><task-id>task</task-id><tool-use-id>agent</tool-use-id><status>completed</status></task-notification>'

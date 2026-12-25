@@ -432,6 +432,32 @@ describe('desktop performance optimizations regression & coverage', () => {
     expect(useChatStore.getState().sessions.jump).toMatchObject({ historyPage: page, historyPageLoading: false })
   })
 
+  it('does not leave a highlight timer when a jump is unmounted before alignment', () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    try {
+      useTabStore.setState({
+        tabs: [{ sessionId: 'jump-close', title: 'Jump', type: 'session', status: 'idle' }],
+        activeTabId: 'jump-close',
+      })
+      useChatStore.setState({
+        sessions: { 'jump-close': makeSession({
+          messages: [{ id: 'hit', transcriptMessageId: 'hit', type: 'user_text', content: 'jump', timestamp: 1 }],
+        }) },
+      })
+      const view = render(<MessageList sessionId="jump-close" />)
+      act(() => useChatStore.getState().requestMessageJump('jump-close', { messageId: 'hit' }))
+      expect(useChatStore.getState().pendingMessageJumps['jump-close']).toBeUndefined()
+      act(() => { vi.advanceTimersByTime(17) })
+      view.unmount()
+      const timeout = vi.spyOn(window, 'setTimeout')
+      act(() => { vi.advanceTimersByTime(80) })
+      expect(timeout.mock.calls.some(([, delay]) => delay === 1400)).toBe(false)
+      timeout.mockRestore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('handles pendingMessageJump by messageId, query, and auto-paging older history in MessageList', async () => {
     const loadOlderMock = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValue({
       messages: [

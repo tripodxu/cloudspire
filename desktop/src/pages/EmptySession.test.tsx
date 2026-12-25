@@ -7,6 +7,7 @@ const originalRangeGetClientRects = Object.getOwnPropertyDescriptor(Range.protot
 const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
 
 const mocks = vi.hoisted(() => ({
+  preload: vi.fn(),
   createSession: vi.fn(),
   listSessions: vi.fn(),
   getRepositoryContext: vi.fn(),
@@ -216,6 +217,7 @@ vi.mock('../components/controls/ModelSelector', async () => {
   }
 })
 
+vi.mock('./activeSessionModule', () => ({ preloadActiveSession: mocks.preload }))
 import { EmptySession } from './EmptySession'
 import { clearComposerPromptHistoryCacheForTesting } from '@/hooks/useComposerPromptHistory'
 import { ApiError } from '../api/client'
@@ -441,6 +443,16 @@ describe('EmptySession', () => {
     } finally {
       document.documentElement.removeAttribute('data-touch-h5')
     }
+  })
+
+  it('warms the conversation view once on actual input without starting a session', () => {
+    render(<EmptySession />)
+    const editor = screen.getByTestId('empty-session-composer-shell').querySelector('[data-composer-editor]')!
+    expect(mocks.preload).not.toHaveBeenCalled()
+    fireEvent.input(editor)
+    fireEvent.input(editor)
+    expect(mocks.preload).toHaveBeenCalledTimes(1)
+    expect(mocks.createSession).not.toHaveBeenCalled()
   })
 
   it('returns focus to the draft composer after selecting a model (#2106)', async () => {

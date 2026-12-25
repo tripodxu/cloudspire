@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import type { PushTransport, MobilePushPlatform, MobilePushProvider, PushDelivery, PulledNotification } from './mobilePushTransport.js'
@@ -169,6 +169,7 @@ export class MobilePushService {
     const remaining = this.stored!.registrations.filter(row => row.id !== id && !(row.owner === owner && row.kind === kind && (kind === 'notification' ? row.platform === input.platform : row.activityId === input.activityId)))
     if (remaining.length >= 64) throw new Error('Mobile push device limit reached')
     this.stored!.registrations = [...remaining, registration]; this.persist()
+    this.syncTimer()
     return { registered: true, status: 'registered' as const, id, expiresAt }
   }
   unregister(id: string, token: string, context: PushOwner) {
@@ -178,7 +179,7 @@ export class MobilePushService {
     // A LAN Live Activity has its parent device's owner hash. Its own opaque
     // activity token still proves single-registration ownership when it ends.
     if (!found || !sameOwner || found.tokenHash !== hash(token)) return false
-    this.stored!.registrations = this.stored!.registrations.filter(row => row !== found); this.previous.delete(id); this.persist(); return true
+    this.stored!.registrations = this.stored!.registrations.filter(row => row !== found); this.previous.delete(id); this.persist(); this.syncTimer(); return true
   }
   unregisterDevice(token: string, hostId: string, context: PushOwner) {
     this.load()
@@ -189,6 +190,7 @@ export class MobilePushService {
       this.stored!.registrations = this.stored!.registrations.filter(row => !removed.includes(row))
       for (const row of removed) this.previous.delete(row.id)
       this.persist()
+      this.syncTimer()
     }
     return removed.length
   }
@@ -308,14 +310,34 @@ export class MobilePushService {
    * or expired) deletes the registration. A tunnel restart stops the listener for
    * a moment and must not make every remote phone register again.
    */
-  start(remoteActive: (id: string) => boolean, remotePaired: (id: string) => boolean = remoteActive) {
-    this.remoteActive = remoteActive
-    this.remotePaired = remotePaired
+  private started = false
+  private syncTimer() {
+    if (!this.started) {
+      if (this.timer) { clearInterval(this.timer); this.timer = undefined }
+      return
+    }
+    // Avoid caching an empty store before a store file is created on disk.
+    if (!this.stored && !existsSync(this.file)) {
+      if (this.timer) { clearInterval(this.timer); this.timer = undefined }
+      return
+    }
+    this.load()
+    const hasRegistrations = (this.stored?.registrations.length ?? 0) > 0
+    if (!hasRegistrations) {
+      if (this.timer) { clearInterval(this.timer); this.timer = undefined }
+      return
+    }
     if (this.timer) return
     this.timer = setInterval(() => { void this.tick() }, 5000)
     this.timer.unref?.()
   }
-  async stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined; this.cancelPendingAddressChange(); this.generation++; this.previous.clear(); this.retries.clear(); this.liveDeliveredAt.clear(); await Promise.all([this.lanes.pull.done, this.lanes.relay.done]) }
+  start(remoteActive: (id: string) => boolean, remotePaired: (id: string) => boolean = remoteActive) {
+    this.remoteActive = remoteActive
+    this.remotePaired = remotePaired
+    this.started = true
+    this.syncTimer()
+  }
+  async stop() { this.started = false; if (this.timer) clearInterval(this.timer); this.timer = undefined; this.cancelPendingAddressChange(); this.generation++; this.previous.clear(); this.retries.clear(); this.liveDeliveredAt.clear(); await Promise.all([this.lanes.pull.done, this.lanes.relay.done]) }
   private active(row: Registration) { return row.expiresAt > this.now() && (!row.owner.startsWith('remote:') || this.remoteActive(row.owner.slice(7))) }
   private retained(row: Registration) { return row.expiresAt > this.now() && (!row.owner.startsWith('remote:') || this.remotePaired(row.owner.slice(7))) }
   /**
@@ -335,6 +357,7 @@ export class MobilePushService {
       this.retries.size === 0 &&
       this.liveDeliveredAt.size === 0
     ) {
+      this.syncTimer()
       return
     }
     const lanes = (['pull', 'relay'] as const).filter(lane => !this.lanes[lane].ticking)

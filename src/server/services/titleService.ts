@@ -12,8 +12,12 @@ import { sessionService } from './sessionService.js'
 import { isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
 import { isDeepSeekAccountProviderId } from './deepseekAccountProvider.js'
 import { providerTextCompletion } from './providerTextCompletion.js'
-import { cleanSessionTitleSource, hasSessionTitleMarkup } from '../../utils/sessionTitleText.js'
-import { extractConversationText, SESSION_TITLE_PROMPT } from '../../utils/sessionTitle.js'
+import {
+  cleanSessionTitleSource,
+  extractConversationText,
+  hasSessionTitleMarkup,
+  SESSION_TITLE_PROMPT,
+} from '../../utils/sessionTitleText.js'
 
 const TITLE_MAX_LEN = 50
 // Thinking models that ignore (or silently drop) `thinking: disabled` spend the

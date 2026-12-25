@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { browserHost } from './browserHost'
-import { createDesktopHost, detectDesktopHostEnvironment } from './index'
+import { desktopRendererTarget, expectsDesktopHost } from './rendererEntry'
+import {
+  createDesktopHost,
+  DesktopHostInitializationError,
+  detectDesktopHostEnvironment,
+} from './index'
 
 describe('desktop host contract', () => {
   it('keeps browser fallback explicit for non-desktop runtimes', () => {
@@ -153,6 +158,46 @@ describe('desktop host contract', () => {
     expect(createDesktopHost({ electronHost: null })).toBe(browserHost)
   })
 
+  it('marks only app renderers, preserving the secondary window and dev-server route', () => {
+    const packaged = desktopRendererTarget('C:/app/index.html', { petWindow: '1' })
+    if (packaged.kind !== 'file') throw new Error('Expected a packaged renderer')
+    const url = new URL('file:///C:/app/index.html')
+    url.search = new URLSearchParams(packaged.query).toString()
+    expect(url.searchParams.get('petWindow')).toBe('1')
+    expect(expectsDesktopHost(url)).toBe(true)
+    expect(expectsDesktopHost(new URL('https://example.org/' + url.search))).toBe(false)
+    expect(expectsDesktopHost(new URL('file:///C:/app/index.html'))).toBe(false)
+    expect(expectsDesktopHost(new URL('http://127.0.0.1:1420/?petWindow=1'))).toBe(false)
+
+    const dev = desktopRendererTarget('http://[::1]:1420/?x=1#route', { usageWidgetWindow: '1' })
+    if (dev.kind !== 'url') throw new Error('Expected a local dev renderer')
+    const devUrl = new URL(dev.url)
+    expect(devUrl.searchParams.get('usageWidgetWindow')).toBe('1')
+    expect(devUrl.searchParams.get('x')).toBe('1')
+    expect(devUrl.hash).toBe('#route')
+    expect(expectsDesktopHost(devUrl)).toBe(true)
+  })
+
+  it('fails closed even if preload never ran or could not expose its error', () => {
+    const target = desktopRendererTarget('http://localhost:1420/')
+    if (target.kind !== 'url') throw new Error('Expected a local dev renderer')
+    vi.stubGlobal('window', { location: new URL(target.url) })
+    try {
+      expect(() => createDesktopHost()).toThrow(DesktopHostInitializationError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['', '   ', undefined, null])('fails closed on a blank error marker (%s)', marker => {
+    vi.stubGlobal('window', { __CLOUDSPIRE_DESKTOP_HOST_ERROR__: marker })
+    try {
+      expect(() => createDesktopHost()).toThrow(DesktopHostInitializationError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('prefers an injected Electron preload host over browser fallback', () => {
     const electronHost = {
       ...browserHost,
@@ -183,6 +228,29 @@ describe('desktop host contract', () => {
       } else {
         window.desktopHost = originalDesktopHost
       }
+    }
+  })
+
+  it('fails closed instead of silently degrading to browserHost when desktop runtime init errored', () => {
+    expect(() => createDesktopHost({
+      electronHost: null,
+      desktopHostError: 'preload bridge failed',
+    })).toThrow(DesktopHostInitializationError)
+
+    const win = window as Window & { __CLOUDSPIRE_DESKTOP_HOST_ERROR__?: string }
+    const originalHost = window.desktopHost
+    const originalError = win.__CLOUDSPIRE_DESKTOP_HOST_ERROR__
+    try {
+      Reflect.deleteProperty(window, 'desktopHost')
+      win.__CLOUDSPIRE_DESKTOP_HOST_ERROR__ = 'ipcRenderer unavailable'
+      const env = detectDesktopHostEnvironment()
+      expect(env).toEqual({ electronHost: null, desktopHostError: 'ipcRenderer unavailable' })
+      expect(() => createDesktopHost(env)).toThrow('ipcRenderer unavailable')
+    } finally {
+      if (typeof originalHost === 'undefined') Reflect.deleteProperty(window, 'desktopHost')
+      else window.desktopHost = originalHost
+      if (typeof originalError === 'undefined') Reflect.deleteProperty(win, '__CLOUDSPIRE_DESKTOP_HOST_ERROR__')
+      else win.__CLOUDSPIRE_DESKTOP_HOST_ERROR__ = originalError
     }
   })
 

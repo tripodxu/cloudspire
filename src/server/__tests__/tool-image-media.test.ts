@@ -3,6 +3,7 @@ import type { ServerWebSocket } from 'bun'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
 
 const tmpDir = path.join(os.tmpdir(), `tool-image-media-${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -352,7 +353,7 @@ describe('session-scoped media-image endpoint', () => {
         const unrefShot = path.join(homeFixtureDir, 'private.png')
         await fs.writeFile(spacedShot, png)
         await fs.writeFile(unrefShot, png)
-        const encodedUri = `file://${spacedShot.split('/').map((s) => (s ? encodeURIComponent(s) : '')).join('/')}`
+        const encodedUri = pathToFileURL(spacedShot).href
         await fs.appendFile(
           path.join(sessionDir, `${sessionId}.jsonl`),
           JSON.stringify({

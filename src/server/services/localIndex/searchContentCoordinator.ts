@@ -398,10 +398,8 @@ export function createSearchContentCoordinator(
     failureCodes: string[],
   ): void => {
     if (!started || expectedLifecycle !== lifecycle || !index) return
-    const sources = index.listSources()
-    const count = sources.length
-    const pendingSources = sources.filter(source => source.state !== 'ready').length
-    const projectionFailures = pendingSources > 0
+    const { count, hasPending } = index.getSourceStatus()
+    const projectionFailures = hasPending
       ? [...failureCodes, 'SEARCH_CONTENT_SOURCE_PENDING']
       : failureCodes
     status = {
@@ -447,7 +445,7 @@ export function createSearchContentCoordinator(
       !activeProjector ||
       !signal
     ) return
-    const existing = new Set(activeIndex.listSources().map(source => resolve(source.path)))
+    const existing = new Set(activeIndex.listSourcePaths().map(path => resolve(path)))
     const seen = new Set<string>()
     const sweepFailures = new Map<string, string>()
     try {
@@ -508,6 +506,18 @@ export function createSearchContentCoordinator(
       !signal
     ) return
     let recoveredOwner = false
+    // Keep the count current across this serialized batch. A restored owner
+    // triggers a sweep only while an orphan still needs reconciliation.
+    let missingOwners = 0
+    for (const code of failedPaths.values()) {
+      if (code === SEARCH_CONTENT_OWNER_MISSING) missingOwners++
+    }
+    const updateFailure = (path: string, code?: string): void => {
+      if (failedPaths.get(path) === SEARCH_CONTENT_OWNER_MISSING) missingOwners--
+      if (code === SEARCH_CONTENT_OWNER_MISSING) missingOwners++
+      if (code === undefined) failedPaths.delete(path)
+      else failedPaths.set(path, code)
+    }
     for (const path of paths) {
       throwIfAborted(signal)
       if (!started || expectedLifecycle !== lifecycle) return
@@ -518,35 +528,30 @@ export function createSearchContentCoordinator(
         if (candidate) {
           result = await activeProjector.projectSource(candidate)
           const parts = pathParts(activeScope, normalizedPath)
-          if (
-            parts?.length === 2 &&
-            [...failedPaths.values()].includes(SEARCH_CONTENT_OWNER_MISSING)
-          ) recoveredOwner = true
+          if (parts?.length === 2 && missingOwners > 0) recoveredOwner = true
         } else {
           const parts = pathParts(activeScope, normalizedPath)
-          const dependentSources = parts?.length === 2
-            ? activeIndex.listSources().filter(source =>
-                resolve(source.ownerTranscriptPath) === normalizedPath &&
-                resolve(source.path) !== normalizedPath)
+          const dependentPaths = parts?.length === 2
+            ? activeIndex.listDependentPaths(normalizedPath)
             : []
           result = await activeProjector.deleteSource(normalizedPath)
-          for (const dependent of dependentSources) {
-            await activeProjector.deleteSource(resolve(dependent.path))
-            failedPaths.set(resolve(dependent.path), SEARCH_CONTENT_OWNER_MISSING)
+          for (const dependentPath of dependentPaths) {
+            await activeProjector.deleteSource(dependentPath)
+            updateFailure(dependentPath, SEARCH_CONTENT_OWNER_MISSING)
           }
         }
         if (result.kind === 'retry') {
-          failedPaths.set(normalizedPath, result.reason === 'changed-during-read'
+          updateFailure(normalizedPath, result.reason === 'changed-during-read'
             ? 'SEARCH_CONTENT_SOURCE_CHANGED'
             : 'SEARCH_CONTENT_TRANSIENT_IO')
         } else {
-          failedPaths.delete(normalizedPath)
+          updateFailure(normalizedPath)
         }
       } catch (error) {
         if (errorCode(error, '') === SEARCH_CONTENT_OWNER_MISSING) {
           await activeProjector.deleteSource(normalizedPath)
         }
-        failedPaths.set(
+        updateFailure(
           normalizedPath,
           errorCode(error, 'SEARCH_CONTENT_RECONCILE_FAILED'),
         )
@@ -682,8 +687,7 @@ export function createSearchContentCoordinator(
           started = true
           watcherHealthy = true
           hasCompleteSweep = false
-          failedPaths = new Map(activeIndex.listSources()
-            .filter(source => source.state === 'degraded')
+          failedPaths = new Map(activeIndex.listDegradedSources()
             .map(source => [resolve(source.path), source.lastErrorCode ?? 'SEARCH_CONTENT_SOURCE_DEGRADED']))
           discoveryFailureCode = null
           dirtyRevision += 1

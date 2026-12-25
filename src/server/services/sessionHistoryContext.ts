@@ -4,7 +4,13 @@ import { mkdtemp, open, rm, stat } from 'node:fs/promises'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { withHistoryReadBudget } from './boundedSessionHistory.js'
+import {
+  HISTORY_PAGE_BYTES,
+  HISTORY_SEMANTIC_RECORD_BYTES,
+  withHistoryReadBudget,
+  type BoundedHistoryEntry,
+  type HistoryPageInfo,
+} from './boundedSessionHistory.js'
 import { streamSessionMetadata } from './sessionMetadataReader.js'
 import { ApiError } from '../middleware/errorHandler.js'
 
@@ -14,10 +20,13 @@ type Cache = { database: Database; directory: string; identity: string; size: nu
 type Flight = { promise: Promise<void>; controller: AbortController; users: number }
 const cache = new Map<string, Cache>()
 const flights = new Map<string, Flight>()
+// A version proves only the maximum gap between LFs. Do not retain records,
+// page visibility, or any ownership decisions between requests.
+const verifiedLineBounds = new Map<string, { version: string; ctime: bigint; fingerprint: string }>()
 process.once('exit', () => { for (const entry of cache.values()) { entry.database.close(); rmSync(entry.directory, { recursive: true, force: true }) } })
 
-async function sourceAnchors(filePath: string, size: number, signal?: AbortSignal): Promise<string> {
-  const handle = await open(filePath, 'r')
+async function sourceAnchors(filePath: string, size: number, signal?: AbortSignal, opened?: Awaited<ReturnType<typeof open>>): Promise<string> {
+  const handle = opened ?? await open(filePath, 'r')
   try {
     const hash = createHash('sha256')
     for (const offset of [0, Math.max(0, size - 4096)]) {
@@ -32,7 +41,127 @@ async function sourceAnchors(filePath: string, size: number, signal?: AbortSigna
       hash.update(bytes)
     }
     return hash.digest('hex')
-  } finally { await handle.close() }
+  } finally { if (!opened) await handle.close() }
+}
+
+function resolveOwnership(entry: Record<string, unknown>, inherited: string | undefined, agentId: string | undefined) {
+  const explicit = typeof entry.parent_tool_use_id === 'string' && entry.parent_tool_use_id ? entry.parent_tool_use_id : undefined
+  const owner = explicit ?? (entry.isSidechain === true ? inherited : undefined)
+  return { owner, hidden: entry.isSidechain === true && !owner, chain: agentId ?? inherited }
+}
+
+async function validateSource(filePath: string, identity: string, targetSize: number, mtime: string | undefined, signal?: AbortSignal) {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+  const current = await stat(filePath, { bigint: true })
+  if (`${current.dev}:${current.ino}` !== identity || Number(current.size) < targetSize || (Number(current.size) === targetSize && String(current.mtimeNs) !== mtime)) {
+    throw new ApiError(409, 'Session history changed during context lookup', 'HISTORY_CHANGED')
+  }
+  return current
+}
+
+/** A complete bounded snapshot already contains every ancestor in file order.
+ * Retain only active Agent chains for this pass, never the transcript or a second index. */
+export async function visitCompleteHistoryContexts(
+  filePath: string,
+  sourceVersion: string,
+  entries: readonly BoundedHistoryEntry[],
+  agentToolId: (entry: Record<string, unknown>) => string | undefined,
+  visit: (entry: Record<string, unknown>, context: Context) => void,
+  signal?: AbortSignal,
+) {
+  const [dev, ino, size, mtime] = sourceVersion.split(':')
+  await validateSource(filePath, `${dev}:${ino}`, Number(size), mtime, signal)
+  const parents = new Map<string, string>()
+  for (const { entry } of entries) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+    const inherited = typeof entry.parentUuid === 'string' ? parents.get(entry.parentUuid) : undefined
+    const context = resolveOwnership(entry, inherited, agentToolId(entry))
+    if (typeof entry.uuid === 'string') {
+      if (context.chain !== undefined) parents.set(entry.uuid, context.chain)
+      else parents.delete(entry.uuid) // A repeated UUID replaces its earlier ancestry.
+    }
+    visit(entry, context)
+  }
+}
+
+/**
+ * Only sidechains can inherit an owner. If a large page needs no ancestors,
+ * avoid indexing the entire transcript just to retrieve its own root records.
+ * An existing index still handles incremental appends, including partial EOFs.
+ * Return null whenever the normal metadata scanner must decide.
+ */
+export async function validateRootHistoryPage(
+  filePath: string,
+  page: HistoryPageInfo,
+  entries: readonly BoundedHistoryEntry[],
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const [dev, ino, size, mtime] = page.sourceVersion.split(':')
+  const targetSize = Number(size)
+  if (targetSize <= HISTORY_PAGE_BYTES || page.historyComplete || page.omittedOversizedEntries || page.contentTruncated
+    || cache.has(filePath) || flights.has(filePath) || !entries.length || entries.some(({ entry }) => entry.isSidechain === true)) return null
+
+  return withHistoryReadBudget(signal, async () => {
+    const identity = `${dev}:${ino}`
+    const before = await validateSource(filePath, identity, targetSize, mtime, signal)
+    const handle = await open(filePath, 'r')
+    try {
+      const fingerprint = await sourceAnchors(filePath, targetSize, signal, handle)
+      let scannedBytes = 0
+      let probe = Buffer.allocUnsafe(4096)
+      const read = async (offset: number, length: number) => {
+        if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+        const { bytesRead } = await handle.read(probe, 0, length, offset)
+        scannedBytes += bytesRead
+        return bytesRead === length
+      }
+      // The reader splits inner lines on LF. Check the outer boundaries too:
+      // a legacy cursor could otherwise point inside another JSON record.
+      const first = entries[0]!.byteStart
+      const last = entries[entries.length - 1]!.byteEnd
+      if (first > 0 && (!await read(first - 1, 1) || probe[0] !== 10)) return null
+      if (last < targetSize && (!await read(last, 1) || probe[0] !== 10)) return null
+
+      // Keep validating cursor boundaries even on a hit. An append, rewrite
+      // or a cursor referring to an older prefix must prove its own bounds.
+      const known = verifiedLineBounds.get(filePath)
+      if (known?.version === page.sourceVersion && Number(before.size) === targetSize &&
+        known.ctime === before.ctimeNs && known.fingerprint === fingerprint) {
+        const after = await validateSource(filePath, identity, targetSize, mtime, signal)
+        if (after.size === before.size && after.ctimeNs === before.ctimeNs) return scannedBytes
+      }
+
+      // A record over the semantic limit invokes the streaming metadata parser
+      // and can raise a metadata-budget error even outside this page. Prove every
+      // gap between known line breaks is within the limit, or fall back. The last
+      // LF in each window becomes the next range's starting boundary.
+      let start = 0
+      while (targetSize - start > HISTORY_SEMANTIC_RECORD_BYTES) {
+        const offset = start + HISTORY_SEMANTIC_RECORD_BYTES - probe.length
+        if (!await read(offset, probe.length)) return null
+        const newline = probe.lastIndexOf(10)
+        if (newline === -1) {
+          // A window can be inside a normal tool result. Retry with one
+          // reader-sized block before paying for an entire index build.
+          if (probe.length === 64 * 1024) return null
+          probe = Buffer.allocUnsafe(64 * 1024)
+          continue
+        }
+        start = offset + newline + 1
+      }
+      if (fingerprint !== await sourceAnchors(filePath, targetSize, signal, handle)) {
+        throw new ApiError(409, 'History was rewritten during context scan', 'HISTORY_CHANGED')
+      }
+      const after = await validateSource(filePath, identity, targetSize, mtime, signal)
+      if (targetSize > HISTORY_SEMANTIC_RECORD_BYTES && Number(after.size) === targetSize &&
+        after.ctimeNs === before.ctimeNs) {
+        verifiedLineBounds.delete(filePath)
+        if (verifiedLineBounds.size >= 16) verifiedLineBounds.delete(verifiedLineBounds.keys().next().value!)
+        verifiedLineBounds.set(filePath, { version: page.sourceVersion, ctime: after.ctimeNs, fingerprint })
+      }
+      return scannedBytes
+    } finally { await handle.close() }
+  }, 'context')
 }
 
 /** Disk-backed visibility/ownership scalars. Payload records never enter this
@@ -51,11 +180,7 @@ export async function readHistoryContexts(options: {
   const identity = `${dev}:${ino}`
   let scannedBytes = 0
   const validate = async (signal?: AbortSignal) => {
-    if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
-    const current = await stat(options.filePath, { bigint: true })
-    if (`${current.dev}:${current.ino}` !== identity || Number(current.size) < targetSize || (Number(current.size) === targetSize && String(current.mtimeNs) !== mtime)) {
-      throw new ApiError(409, 'Session history changed during context lookup', 'HISTORY_CHANGED')
-    }
+    const current = await validateSource(options.filePath, identity, targetSize, mtime, signal)
     const state = cache.get(options.filePath)
     const indexedSize = state?.size
     const rewrittenGrowth = state?.fingerprint && Number(current.size) > state.size
@@ -100,13 +225,11 @@ export async function readHistoryContexts(options: {
       state.database.exec('BEGIN')
       const result = await streamSessionMetadata(options.filePath, (entry, _completeLine, offset) => {
         const inherited = typeof entry.parentUuid === 'string' ? (getParent.get(entry.parentUuid) as { chain?: string } | null)?.chain : undefined
-        const explicit = typeof entry.parent_tool_use_id === 'string' && entry.parent_tool_use_id ? entry.parent_tool_use_id : undefined
-        const owner = explicit ?? (entry.isSidechain === true ? inherited : undefined)
-        const chain = options.agentToolId(entry) ?? inherited
+        const { owner, hidden, chain } = resolveOwnership(entry, inherited ?? undefined, options.agentToolId(entry))
         if (typeof entry.uuid === 'string') saveParent.run(entry.uuid, chain ?? null)
         // Root-only ownership filtering: a dedicated child transcript legitimately
         // lacks its parent's Agent call, so the flag is kept per record.
-        saveContext.run(offset, owner ?? null, entry.isSidechain === true && !owner ? 1 : 0)
+        saveContext.run(offset, owner ?? null, hidden ? 1 : 0)
       }, signal, { startOffset: originalOffset, endOffset: targetSize })
       if (fingerprint !== await sourceAnchors(options.filePath, targetSize, signal)) throw new ApiError(409, 'History was rewritten during context scan', 'HISTORY_CHANGED')
       state.database.exec('COMMIT')

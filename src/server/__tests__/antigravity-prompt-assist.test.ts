@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { resetAntigravityStatusForTests } from '../services/antigravityAcp.js'
 import { antigravityAuxSessionManager } from '../services/antigravityAuxSession.js'
@@ -205,12 +205,14 @@ async function setupFakeAgy(home: string): Promise<{ binDir: string; wireFile: s
   const binDir = join(home, '.local', 'bin')
   await mkdir(binDir, { recursive: true })
   const scriptPath = join(binDir, 'fake-agy.mjs')
-  const wrapperPath = join(binDir, 'agy')
+  const wrapperPath = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
   await writeFile(scriptPath, FAKE_AGY_ASSIST_SCRIPT, 'utf8')
   const bunPath = process.execPath
   await writeFile(
     wrapperPath,
-    `#!/bin/sh\nexec "${bunPath}" "${scriptPath}" "$@"\n`,
+    process.platform === 'win32'
+      ? `@echo off\r\n"${bunPath}" "${scriptPath}" %*\r\n`
+      : `#!/bin/sh\nexec "${bunPath}" "${scriptPath}" "$@"\n`,
     'utf8',
   )
   await chmod(wrapperPath, 0o755)
@@ -298,7 +300,7 @@ describe('Antigravity prompt optimize & next-prompt suggestions E2E', () => {
     const appDataDir = join(home, '.gemini', 'antigravity-cli')
     const { binDir, wireFile } = await setupFakeAgy(home)
     const env = createSandboxedTestEnvironment(home, {
-      PATH: `${binDir}:${originalEnv.PATH ?? ''}`,
+      PATH: `${binDir}${delimiter}${originalEnv.PATH ?? ''}`,
       CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
       CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
       DISABLE_TELEMETRY: '1',
@@ -435,9 +437,18 @@ describe('Antigravity prompt optimize & next-prompt suggestions E2E', () => {
 
     // Stopping/deleting the session cleans up the warm aux session and its brain dir.
     await fetch(`${base}/api/sessions/${sessionId}`, { method: 'DELETE' })
-    await Bun.sleep(150)
+    // The CLI logs before its subprocess exits and the host removes the files.
+    const deadline = Date.now() + 3_000
+    let cleanCalls: WireEntry[] = []
+    while (Date.now() < deadline) {
+      cleanCalls = (await readWireLog(wireFile)).filter(w => w.cli === 'conversations_clean')
+      if (cleanCalls.length >= 2 && cleanCalls.every(call => {
+        const id = call.args?.at(-1)
+        return !id || !existsSync(join(appDataDir, 'brain', id))
+      })) break
+      await Bun.sleep(40)
+    }
     expect(antigravityAuxSessionManager.hasWarmSession(sessionId)).toBe(false)
-    const cleanCalls = (await readWireLog(wireFile)).filter(w => w.cli === 'conversations_clean')
     expect(cleanCalls.length).toBeGreaterThanOrEqual(2)
     for (const call of cleanCalls) {
       const id = call.args?.at(-1)
@@ -451,7 +462,7 @@ describe('Antigravity prompt optimize & next-prompt suggestions E2E', () => {
     const appDataDir = join(home, '.gemini', 'antigravity-cli')
     const { binDir, wireFile } = await setupFakeAgy(home)
     const env = createSandboxedTestEnvironment(home, {
-      PATH: `${binDir}:${originalEnv.PATH ?? ''}`,
+      PATH: `${binDir}${delimiter}${originalEnv.PATH ?? ''}`,
       CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR: appDataDir,
       CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
       DISABLE_TELEMETRY: '1',

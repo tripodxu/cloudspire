@@ -321,6 +321,9 @@ function openTargetError(statusCode: number, message: string, code: string): Api
 }
 
 async function defaultResolveCommand(command: string): Promise<string | null> {
+  if (typeof Bun !== 'undefined' && typeof Bun.which === 'function') {
+    return Bun.which(command)
+  }
   const probe = process.platform === 'win32' ? 'where' : 'which'
   try {
     const { stdout } = await execFile(probe, [command], {
@@ -1351,6 +1354,7 @@ export function createOpenTargetService(overrides: Partial<Runtime> = {}) {
   }
 
   let cache: OpenTargetList | null = null
+  let inFlightList: Promise<OpenTargetList> | null = null
   const iconCache = new Map<string, OpenTargetIconResult>()
   const applicationsByPath = new Map<string, { applications: NativeApplication[]; cachedAt: number }>()
   /**
@@ -1407,23 +1411,35 @@ export function createOpenTargetService(overrides: Partial<Runtime> = {}) {
     if (!forceRefresh && cache && runtime.now() - cache.cachedAt < runtime.ttlMs) {
       return cache
     }
+    if (!forceRefresh && inFlightList) {
+      return inFlightList
+    }
 
-    const targets: OpenTarget[] = []
-    for (const definition of TARGET_DEFINITIONS) {
-      if (await isDetected(definition, runtime)) {
-        targets.push(buildOpenTarget(definition, runtime.platform))
+    const request = (async () => {
+      const targets: OpenTarget[] = []
+      for (const definition of TARGET_DEFINITIONS) {
+        if (await isDetected(definition, runtime)) {
+          targets.push(buildOpenTarget(definition, runtime.platform))
+        }
       }
-    }
 
-    cache = {
-      platform: runtime.platform,
-      targets,
-      primaryTargetId: targets[0]?.id ?? null,
-      cachedAt: runtime.now(),
-      ttlMs: runtime.ttlMs,
-    }
+      cache = {
+        platform: runtime.platform,
+        targets,
+        primaryTargetId: targets[0]?.id ?? null,
+        cachedAt: runtime.now(),
+        ttlMs: runtime.ttlMs,
+      }
 
-    return cache
+      return cache
+    })()
+
+    inFlightList = request
+    try {
+      return await request
+    } finally {
+      if (inFlightList === request) inFlightList = null
+    }
   }
 
   async function listTargetsForPath(targetPath: string): Promise<OpenTargetList> {

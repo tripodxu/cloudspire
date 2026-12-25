@@ -18,7 +18,7 @@ import { migrationMaintenance, migrationUnavailableResponse } from './migrationM
 import { ManagedSettingsService } from './services/managedSettingsService.js'
 import { resolveCors, withCors, type CorsResolution } from './middleware/cors.js'
 import { requireAuth, requireH5Token } from './middleware/auth.js'
-import { ProviderService } from './services/providerService.js'
+import { setServerPort } from './services/serverPort.js'
 import { lookupWorkspaceMediaGrant } from './services/workspaceMediaGrant.js'
 import { localIndexCoordinator } from './services/localIndex/coordinator.js'
 import { searchContentCoordinator } from './services/localIndex/searchContentCoordinator.js'
@@ -186,7 +186,10 @@ async function ensureSessionRuntimeLoaded(): Promise<LazySessionRuntime> {
     markSessionRuntimeLoaded()
     configureLoadedHosts(cachedSessionRuntime)
     return cachedSessionRuntime
-  })()
+  })().catch((error) => {
+    sessionRuntimeLoadPromise = null
+    throw error
+  })
   return sessionRuntimeLoadPromise
 }
 
@@ -1383,6 +1386,7 @@ export function startServer(port = PORT, host = HOST) {
       adminTokenSockets.clear()
       apiPerformanceMonitor.stop()
       activeHostBindings.delete(hostBinding)
+      if (activeHostBindings.size === 0) cancelDesktopCliLauncher()
       for (const dispose of hostBinding.disposers) dispose()
       hostBinding.disposers.length = 0
       disposeMcpHostProxy()
@@ -1392,7 +1396,7 @@ export function startServer(port = PORT, host = HOST) {
       return stop(closeActiveConnections)
     }
     serverPort = server.port
-    ProviderService.setServerPort(serverPort)
+    setServerPort(serverPort)
     apiPerformanceMonitor.start()
   } catch (error) {
     publicAccess.disable()
@@ -1414,14 +1418,22 @@ export function startServer(port = PORT, host = HOST) {
   // Start the cron scheduler to execute scheduled tasks (lazy until tasks/runs exist)
   if (!migrationMaintenance.isActive) startCronSchedulerIfNeeded()
 
-  if (!migrationMaintenance.isActive) void import('./services/desktopCliLauncherService.js')
-    .then(({ ensureDesktopCliLauncherInstalled }) => ensureDesktopCliLauncherInstalled())
-    .catch((error) => {
-      console.error(
-          '[desktop-cli-launcher] failed to install bundled launcher:',
-          error instanceof Error ? error.message : error,
-      )
-    })
+  cancelDesktopCliLauncher()
+  if (!migrationMaintenance.isActive) {
+    desktopCliLauncherTimer = setTimeout(() => {
+      desktopCliLauncherTimer = null
+      if (migrationMaintenance.isActive) return
+      void import('./services/desktopCliLauncherService.js')
+        .then(({ ensureDesktopCliLauncherInstalled }) => ensureDesktopCliLauncherInstalled())
+        .catch((error) => {
+          console.error(
+            '[desktop-cli-launcher] failed to install bundled launcher:',
+            error instanceof Error ? error.message : error,
+          )
+        })
+    }, 6_000)
+    desktopCliLauncherTimer.unref?.()
+  }
 
   markServerStarted()
   scheduleIdleMemoryTrim()
@@ -1434,6 +1446,13 @@ const IDLE_MEMORY_TRIM_DELAYS_MS = [12_000, 45_000] as const
 const POST_DISCONNECT_TRIM_DELAY_MS = 4_000
 const idleMemoryTrimTimers = new Set<ReturnType<typeof setTimeout>>()
 let postDisconnectTrimTimer: ReturnType<typeof setTimeout> | null = null
+let desktopCliLauncherTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelDesktopCliLauncher(): void {
+  if (!desktopCliLauncherTimer) return
+  clearTimeout(desktopCliLauncherTimer)
+  desktopCliLauncherTimer = null
+}
 
 export function trimIdleServerMemory(): void {
   cachedSessionRuntime?.sessionService.trimIdleCaches()
@@ -1556,6 +1575,7 @@ export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
   markServerStopped()
+  cancelDesktopCliLauncher()
   clearIdleMemoryTrimTimers()
   if (teamWatcherPollTimer) {
     clearInterval(teamWatcherPollTimer)

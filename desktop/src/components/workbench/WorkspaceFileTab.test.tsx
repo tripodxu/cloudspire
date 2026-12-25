@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { loadFile, loadStatus } = vi.hoisted(() => ({
@@ -201,6 +201,23 @@ afterEach(() => {
 })
 
 describe('content states', () => {
+  it('keeps a shared preview readable under pressure until both views are unmounted', () => {
+    seedEntry('open.ts', { content: 'keep this file', language: 'typescript' })
+    const left = renderTab('open.ts')
+    const right = renderTab('open.ts')
+    const store = useWorkspaceContentStore.getState()
+    const other = store.retainFile(SESSION, 'big.txt')
+    try {
+      act(() => seedEntry('big.txt', { content: 'a'.repeat(12 * 1024 * 1024) }))
+      left.unmount()
+      expect(useWorkspaceContentStore.getState().getFile(SESSION, 'open.ts')?.content).toBe('keep this file')
+      right.unmount()
+      expect(useWorkspaceContentStore.getState().getFile(SESSION, 'open.ts')).toBeUndefined()
+    } finally {
+      other()
+    }
+  })
+
   it('gives the empty file picker all the space instead of reserving a blank preview', () => {
     renderTab('')
     expect(screen.queryByTestId('workspace-file-preview')).toBeNull()

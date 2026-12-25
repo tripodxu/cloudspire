@@ -1,6 +1,11 @@
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
+import {
+  EMPTY_STREAMING_MARKDOWN_SEGMENTS,
+  splitStreamingMarkdown,
+  type StreamingMarkdownSegments,
+} from '../../lib/streamingMarkdownSegments'
 import { OpenWithMenu } from '@/components/composite/OpenWithMenu'
 import { buildOpenWithMenuItemsForHref } from '../../lib/openWithMenuItems'
 import { fileRefFromElement } from '../../lib/markdownAutolink'
@@ -275,6 +280,17 @@ export const AssistantMessage = memo(function AssistantMessage({
     branchAction: showTurnCompletion ? branchAction : undefined,
   })
 
+  const streamingSegmentsRef = useRef<StreamingMarkdownSegments>(EMPTY_STREAMING_MARKDOWN_SEGMENTS)
+  const streamingSegments = useMemo(() => {
+    if (!isStreaming) {
+      streamingSegmentsRef.current = EMPTY_STREAMING_MARKDOWN_SEGMENTS
+      return null
+    }
+    const next = splitStreamingMarkdown(content, streamingSegmentsRef.current)
+    streamingSegmentsRef.current = next
+    return next
+  }, [content, isStreaming])
+
   if (!content.trim()) return null
 
   const documentLayout = shouldUseDocumentLayout(content)
@@ -301,18 +317,51 @@ export const AssistantMessage = memo(function AssistantMessage({
           // like the tool rows it sits between. The turn rail groups it now.
           className="w-full text-[var(--color-text-primary)]"
         >
-          <MarkdownRenderer
-            key={`${sessionId ?? ''}|${workDir ?? ''}`}
-            className="chat-reading-markdown"
-            content={content}
-            variant={documentLayout ? 'document' : 'default'}
-            streaming={isStreaming}
-            onLinkClick={sessionId ? handleLinkClick : undefined}
-            resolveImageSrc={resolveAssistantImageSrc}
-            resolveAudioSrc={resolveAssistantAudioSrc}
-            onImageClick={resolveAssistantImageSrc ? handleImageClick : undefined}
-            fileLinkVerifier={fileLinkVerifier}
-          />
+          {streamingSegments && streamingSegments.settled.length > 0 ? (
+            <div className="space-y-3" data-assistant-streaming-segments={streamingSegments.settled.length}>
+              {streamingSegments.settled.map((segment, index) => (
+                <MarkdownRenderer
+                  key={`${sessionId ?? ''}|${workDir ?? ''}|s:${index}`}
+                  className="chat-reading-markdown"
+                  content={segment}
+                  variant={documentLayout ? 'document' : 'default'}
+                  streaming={false}
+                  onLinkClick={sessionId ? handleLinkClick : undefined}
+                  resolveImageSrc={resolveAssistantImageSrc}
+                  resolveAudioSrc={resolveAssistantAudioSrc}
+                  onImageClick={resolveAssistantImageSrc ? handleImageClick : undefined}
+                  fileLinkVerifier={fileLinkVerifier}
+                />
+              ))}
+              {streamingSegments.live && (
+                <MarkdownRenderer
+                  key={`${sessionId ?? ''}|${workDir ?? ''}|live`}
+                  className="chat-reading-markdown"
+                  content={streamingSegments.live}
+                  variant={documentLayout ? 'document' : 'default'}
+                  streaming
+                  onLinkClick={sessionId ? handleLinkClick : undefined}
+                  resolveImageSrc={resolveAssistantImageSrc}
+                  resolveAudioSrc={resolveAssistantAudioSrc}
+                  onImageClick={resolveAssistantImageSrc ? handleImageClick : undefined}
+                  fileLinkVerifier={fileLinkVerifier}
+                />
+              )}
+            </div>
+          ) : (
+            <MarkdownRenderer
+              key={`${sessionId ?? ''}|${workDir ?? ''}`}
+              className="chat-reading-markdown"
+              content={content}
+              variant={documentLayout ? 'document' : 'default'}
+              streaming={isStreaming}
+              onLinkClick={sessionId ? handleLinkClick : undefined}
+              resolveImageSrc={resolveAssistantImageSrc}
+              resolveAudioSrc={resolveAssistantAudioSrc}
+              onImageClick={resolveAssistantImageSrc ? handleImageClick : undefined}
+              fileLinkVerifier={fileLinkVerifier}
+            />
+          )}
           {!isStreaming && (
             <InlineImageGallery
               text={content}

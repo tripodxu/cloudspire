@@ -12,7 +12,7 @@ import { useCustomThemeStore } from './customThemeStore'
 import { useTabStore, type Tab } from './tabStore'
 import { useTeamPlanStore } from './teamPlanStore'
 import { useTeamStore } from './teamStore'
-import { isRecoveringSessionCompletion, type PerSessionState } from './chatStore'
+import { changedSessionId, isRecoveringSessionCompletion, type PerSessionState } from './chatStore'
 
 type HiddenSessionChatState = {
   sessions: Record<string, PerSessionState>
@@ -162,11 +162,18 @@ export function installHiddenSessionRelease(
     }
   }
 
+  const isSessionConnected = (sessionId: string): boolean => {
+    if (typeof (wsManager as { hasConnection?: (id: string) => boolean }).hasConnection === 'function') {
+      return (wsManager as { hasConnection: (id: string) => boolean }).hasConnection(sessionId)
+    }
+    return wsManager.getConnectedSessionIds().includes(sessionId)
+  }
+
   const isReleasableSession = (sessionId: string, session: PerSessionState | undefined): boolean => {
     if (
       !session ||
       isActiveEphemeralSideSession(sessionId) ||
-      !wsManager.getConnectedSessionIds().includes(sessionId) ||
+      !isSessionConnected(sessionId) ||
       hasForegroundWork(session) ||
       isRecoveringSessionCompletion(sessionId) ||
       isCliStillWorking(session) ||
@@ -231,14 +238,36 @@ export function installHiddenSessionRelease(
     syncInactiveOpenTabIdleTimer(sessionId)
   }
 
-  // Runs on every chat update, streaming deltas included: compare in place.
+  // Runs on every chat update, streaming deltas included: compare lifecycle fields
+  // in place so pure streaming text / elapsed timer ticks exit in O(1).
+  const hasLifecycleChange = (prev: PerSessionState | undefined, next: PerSessionState | undefined): boolean => {
+    if (!prev || !next) return prev !== next
+    return (
+      prev.chatState !== next.chatState ||
+      prev.connectionState !== next.connectionState ||
+      prev.cliRunState !== next.cliRunState ||
+      prev.pendingPermission !== next.pendingPermission ||
+      prev.pendingPermissions !== next.pendingPermissions ||
+      prev.pendingComputerUsePermission !== next.pendingComputerUsePermission ||
+      prev.pendingComputerUsePermissions !== next.pendingComputerUsePermissions ||
+      prev.activeToolUseId !== next.activeToolUseId ||
+      prev.isPreparingTurn !== next.isPreparingTurn ||
+      (prev.queuedUserMessages?.length ?? 0) !== (next.queuedUserMessages?.length ?? 0) ||
+      prev.backgroundAgentTasks !== next.backgroundAgentTasks
+    )
+  }
+
   const unsubscribeChat = chatStore.subscribe((state, previous) => {
     if (state.sessions === previous.sessions) return
+    const changed = changedSessionId(previous.sessions, state.sessions)
+    if (changed !== undefined) {
+      if (hasLifecycleChange(previous.sessions[changed], state.sessions[changed])) schedule(changed)
+      return
+    }
     for (const sessionId in state.sessions) {
-      if (state.sessions[sessionId] !== previous.sessions[sessionId]) {
-        if (!isShown(sessionId, scope)) schedule(sessionId)
-        else syncInactiveOpenTabIdleTimer(sessionId)
-      }
+      const next = state.sessions[sessionId]
+      const prev = previous.sessions[sessionId]
+      if (next !== prev && hasLifecycleChange(prev, next)) schedule(sessionId)
     }
     for (const sessionId in previous.sessions) {
       if (!(sessionId in state.sessions)) cancelIdleTimer(sessionId)

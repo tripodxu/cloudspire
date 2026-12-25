@@ -115,16 +115,29 @@ describe('listPdfjsAssets', () => {
       'standard_fonts/FoxitSerif.pfb',
       'standard_fonts/LICENSE_FOXIT',
       'standard_fonts/LICENSE_LIBERATION',
+      'wasm/jbig2.wasm',
       'wasm/openjpeg.wasm',
       'wasm/qcms_bg.wasm',
       'wasm/LICENSE_OPENJPEG',
       'iccs/CGATS001Compat-v2-micro.icc',
     ]))
     expect(files.some((file) => file.includes('quickjs-eval'))).toBe(false)
+    expect(files).toContain('wasm/jbig2_nowasm_fallback.js')
+    expect(files).toContain('wasm/openjpeg_nowasm_fallback.js')
   })
 })
 
 describe('the build', () => {
+  it.each(['jbig2', 'openjpeg'])('keeps the offline %s decoder usable when WASM instantiation fails', async name => {
+    const relative = `wasm/${name}_nowasm_fallback.js`
+    const plugin = pdfjsAssets()
+    const emitted = build(plugin).find(file => file.fileName === pdfjsAssetsPrefix(realVersion) + relative)
+    const served = await request(plugin, '/' + relative)
+    expect(served?.headers['content-type']).toBe('text/javascript; charset=utf-8')
+    expect(emitted?.source.equals(fs.readFileSync(path.join(realPackageDir, relative)))).toBe(true)
+    expect(served?.body.equals(emitted!.source)).toBe(true)
+  })
+
   it('emits every file under a folder named for the installed version, with fixed names', () => {
     const dir = fakePackage()
 

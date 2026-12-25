@@ -306,7 +306,32 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const activeTabType = useTabStore((s) =>
     s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.type,
   )
-  const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
+  const sessionState = useChatStore(useShallow((s) => {
+    const cur = activeTabId ? s.sessions[activeTabId] : undefined
+    if (!cur) return undefined
+    return {
+      repositoryLaunchDraft: cur.repositoryLaunchDraft,
+      chatState: cur.chatState,
+      isPreparingTurn: cur.isPreparingTurn,
+      slashCommands: cur.slashCommands,
+      composerPrefill: cur.composerPrefill,
+      composerInsertion: cur.composerInsertion,
+      queuedUserMessages: cur.queuedUserMessages,
+      promptSuggestion: cur.promptSuggestion,
+      messages: cur.messages,
+      clearGeneration: cur.clearGeneration,
+      historyStatus: cur.historyStatus,
+      confirmedEmptyHistory: cur.confirmedEmptyHistory,
+      historyHydrated: cur.historyHydrated,
+      pendingPermission: cur.pendingPermission,
+      pendingPermissions: cur.pendingPermissions,
+      pendingComputerUsePermission: cur.pendingComputerUsePermission,
+      pendingComputerUsePermissions: cur.pendingComputerUsePermissions,
+      historyMutationEpoch: cur.historyMutationEpoch,
+      compactCount: cur.compactCount,
+      runtimeConfigReadyCount: cur.runtimeConfigReadyCount,
+    }
+  }))
   const repositoryLaunchDraft = sessionState?.repositoryLaunchDraft
   const launchWorkDir = repositoryLaunchDraft?.workDir ?? ''
   const launchBranch = repositoryLaunchDraft?.branch ?? null

@@ -120,7 +120,7 @@ describe('component reachability', () => {
     // A typo in ENTRY_HTML, or a renamed entry, would make everything look unreachable
     // and the failure message would send the reader hunting in the wrong place.
     const entries = entryPoints().map((path) => relative(ROOT, path))
-    expect(entries).toContain('src/main.tsx')
+    expect(entries).toContain(join('src', 'main.tsx'))
     expect(entries.length).toBeGreaterThanOrEqual(2)
     // The walk must actually traverse: main.tsx alone proves nothing.
     expect(reachable.size).toBeGreaterThan(100)

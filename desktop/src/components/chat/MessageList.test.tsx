@@ -9954,6 +9954,23 @@ describe('conversation navigation layout', () => {
     expect(getActiveConversationNavigationItemId(items, offsets, 330, 300)).toBe('c')
   })
 
+  it('locates sparse prompts at the exact reading boundary without walking a long transcript', () => {
+    const prompts = Array.from({ length: 8192 }, (_, index) => ({
+      ...items[0]!, id: String(index), renderIndex: index * 3 + 1, turnNumber: index + 1,
+    }))
+    let reads = 0
+    const offsets = new Proxy(Array.from({ length: prompts.length * 3 }, (_, index) => index * 20), {
+      get(target, key, receiver) {
+        reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const boundary = prompts[8000]!.renderIndex * 20 - 100
+    expect(getActiveConversationNavigationItemId(prompts, offsets, boundary - 1, 400)).toBe('7999')
+    expect(getActiveConversationNavigationItemId(prompts, offsets, boundary, 400)).toBe('8000')
+    expect(reads).toBeLessThan(40)
+  })
+
   it('places navigation targets near the upper reading anchor and clamps the range', () => {
     const offsets = [0, 100, 350, 650]
 

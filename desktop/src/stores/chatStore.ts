@@ -1310,13 +1310,15 @@ function buildPartialToolInputPreview(
 ): Record<string, unknown> {
   const previous = isRecord(previousInput) ? previousInput : {}
 
-  try {
-    const complete = JSON.parse(partialInput) as unknown
-    if (isRecord(complete)) {
-      return { ...previous, ...complete }
+  if (partialInput.trimEnd().endsWith('}')) {
+    try {
+      const complete = JSON.parse(partialInput) as unknown
+      if (isRecord(complete)) {
+        return { ...previous, ...complete }
+      }
+    } catch {
+      // Keep exposing useful scalar fields while the JSON object is incomplete.
     }
-  } catch {
-    // Keep exposing useful scalar fields while the JSON object is incomplete.
   }
 
   const preview: Record<string, unknown> = { ...previous }
@@ -1334,10 +1336,14 @@ function upsertToolUseMessage(
   toolUseId: string,
   build: (existing?: ToolCall) => ToolCall,
 ): UIMessage[] {
-  const existingIndex = messages.findIndex(
-    (message): message is ToolCall =>
-      message.type === 'tool_use' && message.toolUseId === toolUseId,
-  )
+  let existingIndex = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.type === 'tool_use' && message.toolUseId === toolUseId) {
+      existingIndex = i
+      break
+    }
+  }
   if (existingIndex < 0) {
     return [...messages, build()]
   }
@@ -1694,6 +1700,15 @@ function dropTailCompactingCompactSummary(messages: UIMessage[]): UIMessage[] {
   return messages
 }
 
+function backgroundTaskMessage(task: BackgroundAgentTask, timestamp: number): UIMessage {
+  return {
+    id: `background-task-${task.taskId}`,
+    type: 'background_task',
+    task,
+    timestamp,
+  }
+}
+
 function upsertBackgroundTaskMessage(
   messages: UIMessage[],
   task: BackgroundAgentTask,
@@ -1712,12 +1727,7 @@ function upsertBackgroundTaskMessage(
   const existingIndex = messages.findIndex((message) =>
     isSameTaskMessage(message))
   if (existingIndex === -1) {
-    return [...messages, {
-      id: `background-task-${task.taskId}`,
-      type: 'background_task',
-      task,
-      timestamp,
-    }]
+    return [...messages, backgroundTaskMessage(task, timestamp)]
   }
 
   const existingMessage = messages[existingIndex]
@@ -1758,11 +1768,36 @@ function mergeBackgroundTaskMessages(
   messages: UIMessage[],
   tasks: Record<string, BackgroundAgentTask>,
 ): UIMessage[] {
-  const merged = Object.values(tasks).reduce(
-    (current, task) => upsertBackgroundTaskMessage(current, task, task.updatedAt),
-    messages,
-  )
-  return [...merged].sort((a, b) => a.timestamp - b.timestamp)
+  const rows = Object.values(tasks)
+  let merged = [...messages]
+  if (rows.length) {
+    // Cold history usually contains no task rows. Append to our owned array
+    // and only pay for ordered reconciliation on a possible identity match.
+    const taskIds = new Set<string>()
+    const tools = new Set<string>()
+    const workflows = new Set<string>()
+    const remember = (task: BackgroundAgentTask) => {
+      taskIds.add(task.taskId)
+      if (task.toolUseId) tools.add(task.toolUseId)
+      if (task.workflowRunId) workflows.add(task.workflowRunId)
+    }
+    for (const message of messages) {
+      if (message.type === 'background_task') remember(message.task)
+    }
+    for (const task of rows) {
+      if (
+        taskIds.has(task.taskId) ||
+        (task.toolUseId && tools.has(task.toolUseId)) ||
+        (task.workflowRunId && workflows.has(task.workflowRunId))
+      ) {
+        merged = upsertBackgroundTaskMessage(merged, task, task.updatedAt)
+      } else if (!isAgentBackgroundTask(task)) {
+        merged.push(backgroundTaskMessage(task, task.updatedAt))
+      }
+      remember(task)
+    }
+  }
+  return merged.sort((a, b) => a.timestamp - b.timestamp)
 }
 
 function isAgentBackgroundTask(task: Pick<BackgroundAgentTask, 'taskType' | 'summary'>): boolean {
@@ -2910,6 +2945,16 @@ function isScheduledTaskTurn(session: PerSessionState): boolean {
   return false
 }
 
+type SessionMap = Record<string, PerSessionState>
+
+// The store and hidden-session subscriber both need the same change hint.
+// Key both immutable snapshots weakly: a live map must never retain its history.
+const singleSessionChanges = new WeakMap<SessionMap, WeakMap<SessionMap, string>>()
+
+export function changedSessionId(previous: SessionMap, next: SessionMap): string | undefined {
+  return singleSessionChanges.get(next)?.get(previous)
+}
+
 /** Helper: immutably update a specific session within the sessions record */
 function updateSessionIn(
   sessions: Record<string, PerSessionState>,
@@ -2918,7 +2963,9 @@ function updateSessionIn(
 ): Record<string, PerSessionState> {
   const session = sessions[sessionId]
   if (!session) return sessions
-  return { ...sessions, [sessionId]: { ...session, ...updater(session) } }
+  const next = { ...sessions, [sessionId]: { ...session, ...updater(session) } }
+  singleSessionChanges.set(next, new WeakMap([[sessions, sessionId]]))
+  return next
 }
 
 type SlashCommandState = PerSessionState['slashCommands'][number]
@@ -3123,6 +3170,7 @@ async function fetchAndMapSessionHistory(
   const restoredActivity = reconstructRunActivityFromTranscript(
     rootRunMessages,
     rootRunNotifications,
+    rootShellTasks,
   )
   const restoredGoalState = deriveActiveGoalStateFromMessages(historyComplete ? uiMessages : [])
   return {
@@ -3791,6 +3839,17 @@ function shouldPrewarmSession(sessionId: string): boolean {
   return knownSession?.messageCount === 0
 }
 
+function canEvictIdleHistory(session: PerSessionState): boolean {
+  return session.chatState === 'idle' && session.historyHydrated === true && session.historyStatus === 'ready' &&
+    !session.historyBootstrapDisabled && !session.historyPageLoading && session.historyRecoveryStatus !== 'loading' &&
+    !session.awaitingReconnectSync && !session.preHydrationSocketGapPending && !session.isPreparingTurn &&
+    !session.streamingText && !session.streamingToolInput && !session.activeToolUseId && !session.activeThinkingId &&
+    !session.pendingPermission && !session.pendingComputerUsePermission &&
+    !Object.keys(session.pendingPermissions ?? {}).length && !Object.keys(session.pendingComputerUsePermissions ?? {}).length &&
+    !session.queuedUserMessages?.length &&
+    !Object.values(session.backgroundAgentTasks ?? {}).some(task => task.status === 'running')
+}
+
 export const useChatStore = create<ChatStore>((setState, get) => {
   let lastViewedSessionId: string | null = null
   useTabStore.subscribe((tabState, previousTabState) => {
@@ -3812,6 +3871,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const patch = typeof update === 'function' ? update(previous) : update
       if (patch === previous || !patch.sessions) return patch
       let sessions = patch.sessions
+      // A cloned map with no changed entry (tab switch), a bulk operation, or
+      // a new/deleted session always needs the complete maintenance pass.
+      const id = changedSessionId(previous.sessions, sessions)
+      if (id !== undefined) {
+        const before = previous.sessions[id]!
+        const after = sessions[id]!
+        if (
+          after.messages === before.messages &&
+          after.backgroundAgentTasks === before.backgroundAgentTasks &&
+          after.agentTaskNotifications === before.agentTaskNotifications &&
+          after.chatState === before.chatState &&
+          after.historyStatus === before.historyStatus &&
+          after.historyHydrated === before.historyHydrated &&
+          (!canEvictIdleHistory(after) || canEvictIdleHistory(before))
+        ) return patch
+      }
       const sessionCount = Math.max(1, Object.keys(sessions).length)
       const budget = Math.min(2 * 1024 * 1024, Math.floor(16 * 1024 * 1024 / sessionCount))
       const terminalLimit = Math.min(CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, Math.floor(CHAT_TERMINAL_ACTIVITY_MAX_TOTAL / (2 * sessionCount)))
@@ -3852,14 +3927,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       if (retainedBytes > CHAT_HISTORY_CACHE_BYTES) {
         for (const [id, session] of Object.entries(sessions)) {
           if (retainedBytes <= CHAT_HISTORY_CACHE_BYTES) break
-          if (activeIds.has(id) || session.chatState !== 'idle' || session.historyHydrated !== true || session.historyStatus !== 'ready' ||
-            session.historyBootstrapDisabled || session.historyPageLoading || session.historyRecoveryStatus === 'loading' ||
-            session.awaitingReconnectSync || session.preHydrationSocketGapPending || session.isPreparingTurn ||
-            session.streamingText || session.streamingToolInput || session.activeToolUseId || session.activeThinkingId ||
-            session.pendingPermission || session.pendingComputerUsePermission ||
-            Object.keys(session.pendingPermissions ?? {}).length || Object.keys(session.pendingComputerUsePermissions ?? {}).length ||
-            session.queuedUserMessages?.length ||
-            Object.values(session.backgroundAgentTasks ?? {}).some(task => task.status === 'running')) continue
+          if (activeIds.has(id) || !canEvictIdleHistory(session)) continue
           const prior = previous.sessions[id]
           if ((historyLoadsInFlight.has(id) || historyReloadControllers.has(id)) && session.messages === prior?.messages) continue
           // historyHydrated can describe an earlier turn. message_complete
@@ -5915,10 +5983,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     let appendedOptimistic = false
     set((state) => ({
       sessions: updateSessionIn(state.sessions, sessionId, (currentSession) => {
+        const bufferedThinking = consumePendingThinkingDelta(sessionId)
         const pendingText = `${currentSession.streamingText}${consumePendingDelta(sessionId)}`
+        const withThinking = applyPendingThinkingDeltaToMessages(currentSession.messages, bufferedThinking)
         const baseMessages = pendingText.trim()
-          ? appendAssistantTextMessage(currentSession.messages, pendingText, now)
-          : currentSession.messages
+          ? appendAssistantTextMessage(withThinking, pendingText, now)
+          : withThinking
         const nextMessages = appendOptimisticQueuedUserMessage(
           baseMessages,
           queuedMessage,
@@ -5946,8 +6016,11 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   clearMessages: (sessionId) => {
+    const existingTimer = get().sessions[sessionId]?.elapsedTimer
+    if (existingTimer) clearInterval(existingTimer)
     get().markSessionCompletionRead(sessionId)
     advanceHistoryLifecycle(sessionId)
+    clearPendingDelta(sessionId)
     clearPendingTaskToolUseIds(sessionId)
     clearPendingToolParentUseIds(sessionId)
     clearPendingToolInputDelta(sessionId)
@@ -5959,9 +6032,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     pendingGuidedMessageStash.delete(sessionId)
     set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, (session) => ({
       messages: [],
+      elapsedTimer: null,
       scheduledTaskTurn: undefined,
       activeGoal: null,
       streamingText: '',
+      streamingToolInput: '',
+      activeToolUseId: null,
+      activeToolName: null,
+      activeThinkingId: null,
+      streamingResponseChars: 0,
+      streamAttemptStartIndex: undefined,
+      streamAttemptStartResponseChars: undefined,
       chatState: 'idle',
       cliRunState: undefined,
       awaitingStopIdle: false,
@@ -6708,8 +6789,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           if (
             last &&
             last.type === 'thinking' &&
-            last.id === currentSession.activeThinkingId &&
-            !currentSession.messages.some((message) => message.type === 'thinking' && message.content === msg.text)
+            last.id === currentSession.activeThinkingId
           ) {
             appendPendingThinkingDelta(sessionId, msg.text)
             if (!thinkingFlushTimerBySession.has(sessionId)) {
@@ -6911,7 +6991,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             state.askUserQuestionDrafts,
             [msg.toolUseId, ...(msg.originalToolUseId ? [msg.originalToolUseId] : [])],
           )
-          return nextDrafts ? { askUserQuestionDrafts: nextDrafts } : {}
+          return nextDrafts ? { askUserQuestionDrafts: nextDrafts } : state
         })
         break
       }
@@ -7216,19 +7296,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const wasAgentRunning = session.chatState !== 'idle'
         const wasScheduledTaskTurn = validScheduledTaskTrigger(msg.scheduledTask) || isScheduledTaskTurn(session)
         const bufferedThinking = consumePendingThinkingDelta(sessionId)
+        clearPendingToolInputDelta(sessionId)
         const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
         let completionMessages = applyPendingThinkingDeltaToMessages(session.messages, bufferedThinking)
+        const nextStreamingText = text.trim() ? '' : text
         if (text.trim()) {
           completionMessages = appendAssistantTextMessage(completionMessages, text, completedAt)
-          update(() => ({
-            messages: completionMessages,
-            streamingText: '',
-          }))
-        } else if (completionMessages !== session.messages || text !== session.streamingText) {
-          update(() => ({
-            ...(completionMessages !== session.messages ? { messages: completionMessages } : {}),
-            streamingText: text,
-          }))
         }
         const appendedCompletionMessage = completionMessages !== session.messages
         const finalMessages = markPendingToolUseMessagesStopped(completionMessages)
@@ -7247,6 +7320,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           unreadCompletions: marker ? new Map(state.unreadCompletions).set(sessionId, marker) : state.unreadCompletions,
           sessions: updateSessionIn(state.sessions, sessionId, current => ({
             messages: finalMessages,
+            streamingText: nextStreamingText,
+            streamingToolInput: '',
             scheduledTaskTurn: false,
             tokenUsage: msg.usage,
             chatState: 'idle',
@@ -7495,6 +7570,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         }
         const hadPendingPermissionMode = Boolean(session?.pendingPermissionMode)
         clearPendingPermissionModeTimer(sessionId)
+        clearPendingToolInputDelta(sessionId)
+        const activeErrorTimer = session?.elapsedTimer
+        if (activeErrorTimer) clearInterval(activeErrorTimer)
         update((s) => {
           const bufferedThinking = consumePendingThinkingDelta(sessionId)
           const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
@@ -7510,6 +7588,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             awaitingStopIdle: false,
             activeThinkingId: null,
             streamingText: '',
+            streamingToolInput: '',
+            elapsedTimer: null,
             statusVerb: '',
             pendingPermission: null,
             pendingPermissions: {},
@@ -7527,13 +7607,6 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         }
         useTabStore.getState().updateTabStatus(sessionId, 'error')
         useLivePreviewPipStore.getState().markSessionTurnEnded(sessionId)
-        {
-          const session = get().sessions[sessionId]
-          if (session?.elapsedTimer) {
-            clearInterval(session.elapsedTimer)
-            update(() => ({ elapsedTimer: null }))
-          }
-        }
         break
       }
 
@@ -7798,6 +7871,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyError: null,
           }))
           clearPendingDelta(sessionId)
+          clearPendingThinkingDelta(sessionId)
+          clearPendingToolInputDelta(sessionId)
           clearPendingTaskToolUseIds(sessionId)
           clearPendingToolParentUseIds(sessionId)
           clearPendingPermissionModeTimer(sessionId)
@@ -8560,14 +8635,37 @@ function normalizeBackgroundAgentTaskEvent(
   }
 }
 
+// Only a private replay batch may mutate its table. Live updates below still
+// copy the store. Negative lookups skip a scan, while collisions (including
+// deleted/reused IDs) retain the original Object.keys ordering and precedence.
+class BackgroundTaskBatch {
+  readonly tasks: Record<string, BackgroundAgentTask>
+  readonly toolUseIds = new Set<string>()
+  readonly workflowRunIds = new Set<string>()
+  changed = false
+
+  constructor(current?: Record<string, BackgroundAgentTask>) {
+    this.tasks = { ...current }
+    for (const task of Object.values(this.tasks)) this.index(task)
+  }
+
+  index(task: BackgroundAgentTask) {
+    if (task.toolUseId) this.toolUseIds.add(task.toolUseId)
+    if (task.workflowRunId) this.workflowRunIds.add(task.workflowRunId)
+  }
+}
+
 function upsertBackgroundAgentTask(
-  current: Record<string, BackgroundAgentTask>,
+  target: Record<string, BackgroundAgentTask> | BackgroundTaskBatch,
   event: Partial<BackgroundAgentTask> & Pick<BackgroundAgentTask, 'taskId' | 'status'>,
   now: number,
   options?: { workflowAttemptBoundary?: boolean },
 ): Record<string, BackgroundAgentTask> {
+  const batch = target instanceof BackgroundTaskBatch ? target : undefined
+  const current = target instanceof BackgroundTaskBatch ? target.tasks : target
   const directExisting = current[event.taskId]
-  const workflowRunPeerKeys = event.workflowRunId
+  const workflowRunPeerKeys = event.workflowRunId &&
+    (!batch || batch.workflowRunIds.has(event.workflowRunId))
     ? Object.keys(current).filter((key) =>
       key !== event.taskId && current[key]?.workflowRunId === event.workflowRunId)
     : []
@@ -8592,7 +8690,8 @@ function upsertBackgroundAgentTask(
     if (!canReplace) return current
   }
 
-  const toolUseMatchKey = !directExisting && !workflowRunMatchKey && event.toolUseId
+  const toolUseMatchKey = !directExisting && !workflowRunMatchKey && event.toolUseId &&
+    (!batch || batch.toolUseIds.has(event.toolUseId) || Object.prototype.hasOwnProperty.call(current, event.toolUseId))
     ? Object.keys(current).find((key) =>
       key === event.toolUseId || current[key]?.toolUseId === event.toolUseId)
     : undefined
@@ -8607,7 +8706,7 @@ function upsertBackgroundAgentTask(
     : existingKey
       ? current[existingKey]
       : undefined
-  const next = { ...current }
+  const next = batch ? current : { ...current }
   if (replacesWorkflowAttempt || options?.workflowAttemptBoundary) {
     for (const key of workflowRunPeerKeys) delete next[key]
   }
@@ -8625,27 +8724,33 @@ function upsertBackgroundAgentTask(
       nextTruncatedFields[field] = true
     }
   }
-  return {
-    ...next,
-    [event.taskId]: {
-      taskId: event.taskId,
-      toolUseId: event.toolUseId ?? existing?.toolUseId,
-      status: event.status,
-      description: event.description ?? existing?.description,
-      taskType: event.taskType ?? existing?.taskType,
-      workflowName: event.workflowName ?? existing?.workflowName,
-      workflowRunId: event.workflowRunId ?? existing?.workflowRunId,
-      prompt: event.prompt ?? existing?.prompt,
-      result: event.result ?? existing?.result,
-      summary: event.summary ?? existing?.summary,
-      lastToolName: event.lastToolName ?? existing?.lastToolName,
-      outputFile: event.outputFile ?? existing?.outputFile,
-      usage: event.usage ?? existing?.usage,
-      startedAt: startsNewLifecycle ? now : existing?.startedAt ?? now,
-      updatedAt: now,
-      ...(Object.keys(nextTruncatedFields).length > 0 ? { truncatedFields: nextTruncatedFields } : {}),
-    },
+  const task: BackgroundAgentTask = {
+    taskId: event.taskId,
+    toolUseId: event.toolUseId ?? existing?.toolUseId,
+    status: event.status,
+    description: event.description ?? existing?.description,
+    taskType: event.taskType ?? existing?.taskType,
+    workflowName: event.workflowName ?? existing?.workflowName,
+    workflowRunId: event.workflowRunId ?? existing?.workflowRunId,
+    prompt: event.prompt ?? existing?.prompt,
+    result: event.result ?? existing?.result,
+    summary: event.summary ?? existing?.summary,
+    lastToolName: event.lastToolName ?? existing?.lastToolName,
+    outputFile: event.outputFile ?? existing?.outputFile,
+    usage: event.usage ?? existing?.usage,
+    startedAt: startsNewLifecycle ? now : existing?.startedAt ?? now,
+    updatedAt: now,
+    ...(Object.keys(nextTruncatedFields).length > 0 ? { truncatedFields: nextTruncatedFields } : {}),
   }
+  // Match computed object properties even for a task named "__proto__".
+  Object.defineProperty(next, event.taskId, {
+    value: task, enumerable: true, configurable: true, writable: true,
+  })
+  if (batch) {
+    batch.index(task)
+    batch.changed = true
+  }
+  return next
 }
 
 function reconcileBackgroundAgentTasksWithActiveSnapshot(
@@ -8885,6 +8990,7 @@ function agentNotificationRecordFromList(
   notifications: AgentTaskNotification[],
 ): Record<string, AgentTaskNotification> {
   const records: Record<string, AgentTaskNotification> = {}
+  const workflowOwners = new Map<string, string>()
   const sorted = [...notifications].sort((a, b) => {
     const aTime = a.timestamp ? new Date(a.timestamp).getTime() : 0
     const bTime = b.timestamp ? new Date(b.timestamp).getTime() : 0
@@ -8892,11 +8998,11 @@ function agentNotificationRecordFromList(
   })
   for (const notification of sorted) {
     if (notification.workflowRunId) {
-      for (const [toolUseId, current] of Object.entries(records)) {
-        if (current.workflowRunId === notification.workflowRunId) {
-          delete records[toolUseId]
-        }
+      const owner = workflowOwners.get(notification.workflowRunId)
+      if (owner !== undefined && records[owner]?.workflowRunId === notification.workflowRunId) {
+        delete records[owner]
       }
+      workflowOwners.set(notification.workflowRunId, notification.toolUseId)
     }
     records[notification.toolUseId] = notification
   }
@@ -8906,86 +9012,92 @@ function agentNotificationRecordFromList(
 function backgroundTaskRecordFromNotifications(
   notifications: AgentTaskNotification[],
 ): Record<string, BackgroundAgentTask> {
-  return [...notifications]
+  if (!notifications.length) return {}
+  const batch = new BackgroundTaskBatch()
+  const sorted = [...notifications]
     .sort((a, b) => {
       const aTime = a.timestamp ? new Date(a.timestamp).getTime() : 0
       const bTime = b.timestamp ? new Date(b.timestamp).getTime() : 0
       return aTime - bTime
     })
-    .reduce<Record<string, BackgroundAgentTask>>((tasks, notification) => {
-      const parsedTimestamp = notification.timestamp
-        ? new Date(notification.timestamp).getTime()
-        : NaN
-      const now = Number.isFinite(parsedTimestamp) ? parsedTimestamp : Date.now()
-      if (notification.workflowRunId) {
-        for (const [taskId, task] of Object.entries(tasks)) {
-          if (task.workflowRunId === notification.workflowRunId) delete tasks[taskId]
-        }
+  for (const notification of sorted) {
+    const parsedTimestamp = notification.timestamp
+      ? new Date(notification.timestamp).getTime()
+      : NaN
+    const now = Number.isFinite(parsedTimestamp) ? parsedTimestamp : Date.now()
+    if (notification.workflowRunId && batch.workflowRunIds.has(notification.workflowRunId)) {
+      for (const [taskId, task] of Object.entries(batch.tasks)) {
+        if (task.workflowRunId === notification.workflowRunId) delete batch.tasks[taskId]
       }
-      return upsertBackgroundAgentTask(tasks, {
-        taskId: notification.taskId,
-        toolUseId: notification.toolUseId,
-        status: notification.status,
-        workflowRunId: notification.workflowRunId,
-        summary: notification.summary,
-        result: notification.result,
-        outputFile: notification.outputFile,
-        usage: notification.usage,
-      }, now)
-    }, {})
+    }
+    upsertBackgroundAgentTask(batch, {
+      taskId: notification.taskId,
+      toolUseId: notification.toolUseId,
+      status: notification.status,
+      workflowRunId: notification.workflowRunId,
+      summary: notification.summary,
+      result: notification.result,
+      outputFile: notification.outputFile,
+      usage: notification.usage,
+    }, now)
+  }
+  return batch.tasks
 }
 
 export function mergeBackgroundAgentTaskRecords(
   current: Record<string, BackgroundAgentTask>,
   restored: Record<string, BackgroundAgentTask>,
 ): Record<string, BackgroundAgentTask> {
-  return Object.values(restored).reduce(
-    (tasks, task) => {
-      const existing =
-        tasks[task.taskId] ??
-        (task.toolUseId
-          ? Object.values(tasks).find((candidate) => candidate.toolUseId === task.toolUseId)
-          : undefined) ??
-        (task.workflowRunId
-          ? Object.values(tasks).find(
-            (candidate) => candidate.workflowRunId === task.workflowRunId,
-          )
-          : undefined)
-      const differentWorkflowAttempt = Boolean(
-        existing &&
-        task.workflowRunId &&
-        existing.workflowRunId === task.workflowRunId &&
-        existing.taskId !== task.taskId,
-      )
-      if (
-        differentWorkflowAttempt &&
-        existing &&
-        task.updatedAt < existing.updatedAt
-      ) {
-        return tasks
-      }
-      if (
-        existing?.status === 'running' &&
-        task.status !== 'running' &&
-        task.updatedAt < existing.startedAt
-      ) {
-        return tasks
-      }
-      if (
-        differentWorkflowAttempt &&
-        existing &&
-        task.workflowRunId
-      ) {
-        const next = { ...tasks }
-        for (const [taskId, candidate] of Object.entries(next)) {
-          if (candidate.workflowRunId === task.workflowRunId) delete next[taskId]
+  const rows = Object.values(restored)
+  if (!rows.length) return current
+  const batch = new BackgroundTaskBatch(current)
+  const { tasks } = batch
+  for (const task of rows) {
+    const existing =
+      tasks[task.taskId] ??
+      (task.toolUseId && batch.toolUseIds.has(task.toolUseId)
+        ? Object.values(tasks).find((candidate) => candidate.toolUseId === task.toolUseId)
+        : undefined) ??
+      (task.workflowRunId && batch.workflowRunIds.has(task.workflowRunId)
+        ? Object.values(tasks).find(
+          (candidate) => candidate.workflowRunId === task.workflowRunId,
+        )
+        : undefined)
+    const differentWorkflowAttempt = Boolean(
+      existing &&
+      task.workflowRunId &&
+      existing.workflowRunId === task.workflowRunId &&
+      existing.taskId !== task.taskId,
+    )
+    if (
+      differentWorkflowAttempt &&
+      existing &&
+      task.updatedAt < existing.updatedAt
+    ) {
+      continue
+    }
+    if (
+      existing?.status === 'running' &&
+      task.status !== 'running' &&
+      task.updatedAt < existing.startedAt
+    ) {
+      continue
+    }
+    if (
+      differentWorkflowAttempt &&
+      existing &&
+      task.workflowRunId
+    ) {
+      for (const [taskId, candidate] of Object.entries(tasks)) {
+        if (candidate.workflowRunId === task.workflowRunId) {
+          delete tasks[taskId]
+          batch.changed = true
         }
-        return upsertBackgroundAgentTask(next, task, task.updatedAt)
       }
-      return upsertBackgroundAgentTask(tasks, task, task.updatedAt)
-    },
-    current,
-  )
+    }
+    upsertBackgroundAgentTask(batch, task, task.updatedAt)
+  }
+  return batch.changed ? tasks : current
 }
 
 function mergeAgentTaskNotificationRecords(
@@ -9118,7 +9230,7 @@ function reconstructBackgroundShellTasks(
 ): Record<string, BackgroundAgentTask> {
   const shellToolUses = new Map<string, TranscriptShellToolUse>()
   const taskStopInputs = new Map<string, Record<string, unknown>>()
-  let tasks: Record<string, BackgroundAgentTask> = {}
+  const batch = new BackgroundTaskBatch()
 
   for (const message of messages) {
     if (
@@ -9161,8 +9273,8 @@ function reconstructBackgroundShellTasks(
         const output = parseJsonRecord(block.content) ?? readRecord(message.toolUseResult) ?? {}
         const taskId = readNonEmptyString(output, 'task_id', 'taskId') ??
           readNonEmptyString(taskStopInput, 'task_id', 'taskId', 'shell_id', 'shellId')
-        if (!taskId || !tasks[taskId]) continue
-        tasks = upsertBackgroundAgentTask(tasks, {
+        if (!taskId || !batch.tasks[taskId]) continue
+        upsertBackgroundAgentTask(batch, {
           taskId,
           status: 'stopped',
           summary: readNonEmptyString(output, 'message'),
@@ -9185,12 +9297,12 @@ function reconstructBackgroundShellTasks(
         description: shellToolUse.description,
         taskType: 'local_bash',
       }
-      tasks = upsertBackgroundAgentTask(tasks, event, shellToolUse.startedAt)
-      tasks = upsertBackgroundAgentTask(tasks, event, transcriptTimestamp(message.timestamp))
+      upsertBackgroundAgentTask(batch, event, shellToolUse.startedAt)
+      upsertBackgroundAgentTask(batch, event, transcriptTimestamp(message.timestamp))
     }
   }
 
-  return tasks
+  return batch.tasks
 }
 
 /**
@@ -9200,6 +9312,7 @@ function reconstructBackgroundShellTasks(
 export function reconstructRunActivityFromTranscript(
   messages: MessageEntry[],
   supplementalNotifications: AgentTaskNotification[] = [],
+  shellTasks = reconstructBackgroundShellTasks(messages),
 ): {
   agentTaskNotifications: Record<string, AgentTaskNotification>
   backgroundAgentTasks: Record<string, BackgroundAgentTask>
@@ -9223,7 +9336,7 @@ export function reconstructRunActivityFromTranscript(
   }
 
   const backgroundAgentTasks = mergeBackgroundAgentTaskRecords(
-    reconstructBackgroundShellTasks(messages),
+    shellTasks,
     backgroundTaskRecordFromNotifications(Object.values(agentTaskNotifications)),
   )
 

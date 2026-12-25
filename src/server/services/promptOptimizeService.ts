@@ -3,7 +3,7 @@ import { z } from 'zod/v4'
 import {
   buildPromptOptimizeUserMessage,
   cleanOptimizedPrompt,
-} from '../../utils/promptOptimize.js'
+} from '../../utils/promptOptimizeText.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import type { SavedProvider } from '../types/provider.js'
 import { ANTIGRAVITY_PROVIDER_ID, AntigravityError } from './antigravityAcp.js'

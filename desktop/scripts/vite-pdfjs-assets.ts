@@ -5,9 +5,8 @@ import type { Plugin } from 'vite'
 import { PDFJS_ASSET_DIRS, pdfjsAssetsPrefix } from '../src/components/workspace/surfaces/document/pdfAssets'
 
 /**
- * Not shipped: pdf.js' scripting sandbox (JavaScript embedded in PDF forms). A
- * read-only preview never runs it, and it is a sizeable wasm the app would carry
- * for nothing.
+ * The read-only preview never runs embedded PDF scripts. Keep the JS image
+ * decoders, which PDF.js imports when WASM fetching or instantiation fails.
  */
 const EXCLUDED = /^wasm\/quickjs-eval\./
 

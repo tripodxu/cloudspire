@@ -422,6 +422,8 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   updateTabTitle: (sessionId, title) => {
+    const existing = get().tabs.find((t) => t.sessionId === sessionId)
+    if (!existing || existing.title === title) return
     set((s) => ({
       tabs: s.tabs.map((t) => (t.sessionId === sessionId ? { ...t, title } : t)),
     }))
@@ -429,6 +431,8 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   updateTabStatus: (sessionId, status) => {
+    const existing = get().tabs.find((t) => t.sessionId === sessionId)
+    if (!existing || existing.status === status) return
     set((s) => ({
       tabs: s.tabs.map((t) => (t.sessionId === sessionId ? { ...t, status } : t)),
     }))

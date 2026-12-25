@@ -1,4 +1,5 @@
 import type { AgentProfile } from '@/types/session'
+import { preloadActiveSession } from './activeSessionModule'
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
 import { isComposerReferenceVisible, isComposerSlashCommandVisible } from '@/lib/composerCapabilityVisibility'
@@ -1097,11 +1098,19 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     workDir,
   ])
 
+  const sessionViewRequested = useRef(false)
+  const prepareSessionView = useCallback(() => {
+    if (sessionViewRequested.current) return
+    sessionViewRequested.current = true
+    void preloadActiveSession()
+  }, [])
+
   const materializeDraftSession = useCallback(() => {
     const revision = draftRevision ?? useUIStore.getState().newSessionDraft?.revision
     const cached = materializingRef.current
     if (cached && cached.revision === revision) return cached.promise
 
+    prepareSessionView()
     const promise = createDraftSession()
     const materialization = { revision, promise }
     materializingRef.current = materialization
@@ -1115,7 +1124,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       if (!draftStillOwnsRequest) materializingRef.current = null
     })
     return promise
-  }, [createDraftSession, draftRevision])
+  }, [createDraftSession, draftRevision, prepareSessionView])
 
   const handleSubmit = async () => {
     const text = input.trim()
@@ -1897,6 +1906,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         <div
           ref={panelRef}
           data-testid="empty-session-composer-panel"
+          onInputCapture={event => {
+            if ((event.target as Element).closest('[data-composer-editor]')) prepareSessionView()
+          }}
           // Kept identical to ChatInput's floating V6C studio card:
           // `.composer-glass` + `--radius-2xl` (16px) + calm `--color-outline` focus edge.
           className={`composer-glass relative z-[var(--z-raised)] flex flex-col overflow-visible rounded-[var(--radius-2xl)] p-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--color-outline)] ${isDragActive ? 'composer-drop-target-active' : ''}`}

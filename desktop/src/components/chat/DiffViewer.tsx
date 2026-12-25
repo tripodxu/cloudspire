@@ -1,4 +1,4 @@
-import ReactDiffViewer, { DiffMethod } from 'react-diff-viewer-continued'
+import { useEffect, useState } from 'react'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import { CircleCheck, Copy, FileCode } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
@@ -11,6 +11,28 @@ type Props = {
   filePath: string
   oldString: string
   newString: string
+}
+
+// The diff engine includes its own worker bundle. Plain chats and drafts never
+// need it. Keep both versions readable during a cold load or a chunk failure,
+// especially when this block is part of a permission prompt.
+type DiffEngine = typeof import('react-diff-viewer-continued')
+let loadedEngine: DiffEngine | undefined
+
+function useDiffEngine() {
+  const [engine, setEngine] = useState(() => loadedEngine)
+  useEffect(() => {
+    if (engine) return
+    let active = true
+    void import('react-diff-viewer-continued').then((module) => {
+      loadedEngine = module
+      if (active) setEngine(module)
+    }).catch(() => {
+      // Leave the text in place and retry on the next mount.
+    })
+    return () => { active = false }
+  }, [engine])
+  return engine
 }
 
 function inferLanguage(filePath: string): string {
@@ -138,6 +160,7 @@ const diffStyles = {
  */
 export function DiffViewer({ filePath, oldString, newString }: Props) {
   const t = useTranslation()
+  const engine = useDiffEngine()
   const theme = useUIStore((state) => state.theme)
   const language = inferLanguage(filePath)
   const { additions, deletions } = countDiffLines(oldString, newString)
@@ -174,17 +197,24 @@ export function DiffViewer({ filePath, oldString, newString }: Props) {
       </div>
 
       <div className="max-h-[340px] overflow-auto">
-        <ReactDiffViewer
-          oldValue={oldString}
-          newValue={newString}
-          splitView={false}
-          compareMethod={DiffMethod.WORDS}
-          renderContent={(str) => highlightSyntax(str, language)}
-          hideLineNumbers={false}
-          hideSummary
-          styles={diffStyles}
-          useDarkTheme={isDarkTheme(theme)}
-        />
+        {engine ? (
+          <engine.default
+            oldValue={oldString}
+            newValue={newString}
+            splitView={false}
+            compareMethod={engine.DiffMethod.WORDS}
+            renderContent={(str) => highlightSyntax(str, language)}
+            hideLineNumbers={false}
+            hideSummary
+            styles={diffStyles}
+            useDarkTheme={isDarkTheme(theme)}
+          />
+        ) : (
+          <pre className="whitespace-pre-wrap break-words font-mono text-[12px]">
+            {oldString && <del className="block bg-[var(--color-diff-removed-bg)] px-2 no-underline"><span>− </span>{oldString}</del>}
+            {newString && <ins className="block bg-[var(--color-diff-added-bg)] px-2 no-underline"><span>+ </span>{newString}</ins>}
+          </pre>
+        )}
       </div>
     </div>
   )

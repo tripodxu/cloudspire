@@ -1,3 +1,49 @@
+import type { Message } from '../types/message.js'
+
+const MAX_CONVERSATION_TEXT = 1000
+
+/**
+ * Flatten a message array into a single text string for Haiku title input.
+ * Skips meta/non-human messages. Tail-slices to the last 1000 chars so
+ * recent context wins when the conversation is long.
+ */
+export function extractConversationText(messages: Message[]): string {
+  const parts: string[] = []
+  for (const msg of messages) {
+    if (msg.type !== 'user' && msg.type !== 'assistant') continue
+    if ('isMeta' in msg && msg.isMeta) continue
+    if ('origin' in msg && msg.origin && msg.origin.kind !== 'human') continue
+    const content = msg.message.content
+    if (typeof content === 'string') {
+      parts.push(content)
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if ('type' in block && block.type === 'text' && 'text' in block) {
+          parts.push(block.text as string)
+        }
+      }
+    }
+  }
+  const text = parts.join('\n')
+  return text.length > MAX_CONVERSATION_TEXT
+    ? text.slice(-MAX_CONVERSATION_TEXT)
+    : text
+}
+
+export const SESSION_TITLE_PROMPT = `Generate a concise, sentence-case title (3-7 words) that captures the main topic or goal of this coding session. The title should be clear enough that the user recognizes the session in a list. Use sentence case: capitalize only the first word and proper nouns.
+
+Return JSON with a single "title" field.
+
+Good examples:
+{"title": "Fix login button on mobile"}
+{"title": "Add OAuth authentication"}
+{"title": "Debug failing CI tests"}
+{"title": "Refactor API client error handling"}
+
+Bad (too vague): {"title": "Code changes"}
+Bad (too long): {"title": "Investigate and fix the issue where the login button does not respond on mobile devices"}
+Bad (wrong case): {"title": "Fix Login Button On Mobile"}`
+
 const XML_TAG_BLOCK_PATTERN = /<([a-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\n?/g
 
 function decodeXmlText(text: string): string {

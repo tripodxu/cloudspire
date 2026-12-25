@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import * as filesystemAccessRoots from './filesystemAccessRoots.js'
 
@@ -43,6 +43,7 @@ async function createSession(options: {
   files: number
   editedFileOfTurn: (turn: number) => number | null
   recordEdits?: boolean
+  omitSnapshots?: boolean
 }) {
   const sessionId = crypto.randomUUID()
   const workDir = join(sandbox, `work-${sessionId}`)
@@ -61,7 +62,7 @@ async function createSession(options: {
   const rows: unknown[] = [{ type: 'session-meta', isMeta: true, workDir, timestamp: '2026-10-14T00:00:00.000Z' }]
   for (let turn = 0; turn < options.turns; turn++) {
     const userId = crypto.randomUUID()
-    rows.push({
+    if (!options.omitSnapshots) rows.push({
       type: 'file-history-snapshot',
       messageId: crypto.randomUUID(),
       snapshot: { messageId: userId, trackedFileBackups: { ...backups }, timestamp: '2026-10-14T00:00:00.000Z' },
@@ -113,6 +114,27 @@ async function createSession(options: {
   await writeFile(join(projectDir, `${sessionId}.jsonl`), rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
   return { sessionId, workDir, historyDir }
 }
+
+test('empty and text-only checkpoints do not initialize CLI file or shell tools', async () => {
+  const fixtures = { files: 0, editedFileOfTurn: () => null, omitSnapshots: true }
+  const empty = await createSession({ ...fixtures, turns: 0 })
+  const text = await createSession({ ...fixtures, turns: 2 })
+  // Other tests intentionally load the real backup reader. Start with a clean
+  // module cache so the assertion is independent of test order.
+  const child = Bun.spawnSync([process.execPath, '--no-env-file', '-e', `
+    import assert from 'node:assert/strict'
+    const { listSessionTurnCheckpoints } = await import('./src/server/services/sessionRewindService.ts')
+    const loaded = path => Boolean(require.cache[require.resolve('./src/' + path + '.ts')])
+    assert.deepEqual(await listSessionTurnCheckpoints('${empty.sessionId}'), [])
+    assert.equal(loaded('server/services/conversationService'), false)
+    const turns = await listSessionTurnCheckpoints('${text.sessionId}')
+    assert.deepEqual(turns.map(turn => turn.code.filesChanged), [[], []])
+    assert.deepEqual([
+      'utils/fileHistory', 'tools/BashTool/readOnlyValidation', 'tools/FileEditTool/utils',
+    ].filter(loaded), [])
+  `], { cwd: resolve(import.meta.dir, '../../..'), env: process.env })
+  expect(child.exitCode, child.stderr.toString()).toBe(0)
+}, 20_000)
 
 test('keeps checkpoint path canonicalization linear in tracked files per turn', async () => {
   const turns = 8

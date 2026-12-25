@@ -287,6 +287,8 @@ function hydrateAntigravityWithCache(status: AntigravityStatus | undefined): Ant
   return status
 }
 
+let inFlightFetchProviders: Promise<void> | null = null
+
 export const useProviderStore = create<ProviderStore>((set, get) => ({
   providers: [],
   providerOrder: [...BUILT_IN_PROVIDER_IDS],
@@ -305,41 +307,50 @@ export const useProviderStore = create<ProviderStore>((set, get) => ({
   error: null,
 
   fetchProviders: async () => {
-    set({ isLoading: true, error: null })
+    if (inFlightFetchProviders) return inFlightFetchProviders
+    const request = (async () => {
+      set({ isLoading: true, error: null })
+      try {
+        const firstLoad = !get().hasLoadedProviders
+        const previousAntigravity = get().antigravity
+        const { providers, activeId, providerOrder, deepSeekAccountModels, antigravity } = await providersApi.list()
+        const hydratedAntigravity = hydrateAntigravityWithCache(antigravity)
+        const shouldUpdateAntigravity = get().antigravity === previousAntigravity && hydratedAntigravity !== undefined
+        set({
+          providers,
+          providerOrder: normalizeProviderOrder(providerOrder, providers),
+          activeId,
+          ...(deepSeekAccountModels && { deepSeekAccountModels }),
+          // A list request started before discovery must not erase its result.
+          ...(shouldUpdateAntigravity ? { antigravity: hydratedAntigravity } : {}),
+          hasLoadedProviders: true,
+          isLoading: false,
+        })
+        if (firstLoad) {
+          for (const provider of providers) refreshSessionsForProvider(provider, activeId, true)
+        }
+        if (
+          shouldUpdateAntigravity &&
+          hydratedAntigravity?.status === 'unchecked' &&
+          get().antigravityEnabled &&
+          typeof providersApi.discoverAntigravity === 'function'
+        ) {
+          // Warm up the live ACP model list in the background on startup so switching
+          // to Antigravity and opening ModelSelector shows all models immediately.
+          void get().discoverAntigravity().catch(() => {})
+        }
+      } catch (err) {
+        set({
+          isLoading: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    inFlightFetchProviders = request
     try {
-      const firstLoad = !get().hasLoadedProviders
-      const previousAntigravity = get().antigravity
-      const { providers, activeId, providerOrder, deepSeekAccountModels, antigravity } = await providersApi.list()
-      const hydratedAntigravity = hydrateAntigravityWithCache(antigravity)
-      const shouldUpdateAntigravity = get().antigravity === previousAntigravity && hydratedAntigravity !== undefined
-      set({
-        providers,
-        providerOrder: normalizeProviderOrder(providerOrder, providers),
-        activeId,
-        ...(deepSeekAccountModels && { deepSeekAccountModels }),
-        // A list request started before discovery must not erase its result.
-        ...(shouldUpdateAntigravity ? { antigravity: hydratedAntigravity } : {}),
-        hasLoadedProviders: true,
-        isLoading: false,
-      })
-      if (firstLoad) {
-        for (const provider of providers) refreshSessionsForProvider(provider, activeId, true)
-      }
-      if (
-        shouldUpdateAntigravity &&
-        hydratedAntigravity?.status === 'unchecked' &&
-        get().antigravityEnabled &&
-        typeof providersApi.discoverAntigravity === 'function'
-      ) {
-        // Warm up the live ACP model list in the background on startup so switching
-        // to Antigravity and opening ModelSelector shows all models immediately.
-        void get().discoverAntigravity().catch(() => {})
-      }
-    } catch (err) {
-      set({
-        isLoading: false,
-        error: err instanceof Error ? err.message : String(err),
-      })
+      await request
+    } finally {
+      if (inFlightFetchProviders === request) inFlightFetchProviders = null
     }
   },
 

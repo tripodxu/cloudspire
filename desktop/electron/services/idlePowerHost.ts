@@ -1,17 +1,13 @@
 import type { PowerMonitor, PowerSaveBlocker, Screen, WebContents } from 'electron'
-import { en } from '../../src/i18n/locales/en'
-import { zh } from '../../src/i18n/locales/zh'
-import { zh as zhTW } from '../../src/i18n/locales/zh-TW'
-import { jp } from '../../src/i18n/locales/jp'
-import { kr } from '../../src/i18n/locales/kr'
 import type { Locale } from '../../src/i18n/locale'
 import type { IdlePowerAction, IdlePowerState } from '../../src/lib/idlePower'
 import { IdlePowerService, type PowerActivitySnapshot } from './idlePower'
 import { detectPowerCapabilities, executePowerAction } from './idlePowerPlatform'
 import { readIdlePowerPreferences, writeIdlePowerPreferences, type PowerPreferenceApp } from './idlePowerPersistence'
+import { IDLE_POWER_STRINGS } from './idlePowerStrings'
 import { sendDesktopNotification, type ElectronNotificationConstructor } from './notifications'
 
-const dictionaries: Record<Locale, Record<string, string>> = { en, zh, 'zh-TW': zhTW, jp, kr }
+const dictionaries = IDLE_POWER_STRINGS
 export async function createIdlePowerHost(options: {
   app: PowerPreferenceApp
   blocker: Pick<PowerSaveBlocker, 'start' | 'stop'>
