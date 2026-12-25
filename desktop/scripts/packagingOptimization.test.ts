@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 const testDir = dirname(fileURLToPath(import.meta.url))
 const afterPack = require('../build/afterPack.cjs') as {
-  pruneRuntimeNatives(nodeModulesDir: string, target: { platform: string; arch: string }): { removed: string[]; kept: string[] }
+  (context: { appOutDir: string; electronPlatformName: string; arch: number }): Promise<void>
+  pruneRuntimeNatives(nodeModulesDir: string, target: { platform: string; arch: string | number }): { removed: string[]; kept: string[] }
 }
 
 function manifest(overrides: Partial<PackageManifest> = {}, runtime: Partial<PackageManifest['runtime']> = {}): PackageManifest {
@@ -214,6 +215,31 @@ describe('package manifest validator', () => {
   })
 })
 
+describe('Windows offline Electron distribution', () => {
+  it('removes the Electron demo only after the application archive is present', async () => {
+    const appOutDir = mkdtempSync(join(tmpdir(), 'electron-offline-'))
+    const resources = join(appOutDir, 'resources')
+    const demo = join(resources, 'default_app.asar')
+    const app = join(resources, 'app.asar')
+    const context = { appOutDir, electronPlatformName: 'win32', arch: 1 }
+    try {
+      mkdirSync(resources)
+      writeFileSync(demo, 'electron')
+      await afterPack(context)
+      expect(existsSync(demo)).toBe(true)
+      writeFileSync(app, 'cloudspire')
+      await afterPack({ ...context, electronPlatformName: 'linux' })
+      expect(existsSync(demo)).toBe(true)
+      await afterPack(context)
+      expect(existsSync(demo)).toBe(false)
+      await afterPack(context)
+      expect(readFileSync(app, 'utf8')).toBe('cloudspire')
+    } finally {
+      rmSync(appOutDir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('afterPack runtime native pruning', () => {
   function createFixture() {
     const root = mkdtempSync(join(tmpdir(), 'afterpack-'))
@@ -261,7 +287,6 @@ describe('afterPack runtime native pruning', () => {
       const result = afterPack.pruneRuntimeNatives(root, { platform: 'win32', arch: 1 })
       expect(result.kept).toContain('@img/sharp-win32-x64')
       expect(result.kept).toContain('node-pty/prebuilds/win32-x64')
-      const { existsSync } = require('node:fs') as typeof import('node:fs')
       expect(existsSync(join(root, '@img', 'sharp-win32-x64', 'lib', 'sharp-win32-x64.node'))).toBe(true)
       expect(existsSync(join(root, '@img', 'sharp-win32-x64', 'lib', 'index.js.map'))).toBe(false)
       expect(existsSync(join(root, '@img', 'sharp-win32-ia32'))).toBe(false)
@@ -286,7 +311,6 @@ describe('afterPack runtime native pruning', () => {
   })
 
   it('keeps Sharp and its matching libvips payload on Linux and macOS', () => {
-    const { existsSync } = require('node:fs') as typeof import('node:fs')
     for (const target of [
       { platform: 'linux', arch: 'x64', sharp: 'sharp-linux-x64', libvips: 'sharp-libvips-linux-x64' },
       { platform: 'linux', arch: 'x64', sharp: 'sharp-linux-x64', libvips: 'sharp-libvips-linuxmusl-x64' },

@@ -185,6 +185,10 @@ async function afterPack(context) {
   const platform = normalizePlatform(context.electronPlatformName)
   const arch = normalizeArch(context.arch)
   const resourcesDir = resolveResourcesDir(context)
+  // A local electronDist skips electron-builder's usual demo archive cleanup.
+  if (platform === 'win32' && fs.statSync(path.join(resourcesDir, 'app.asar'), { throwIfNoEntry: false })?.isFile()) {
+    fs.rmSync(path.join(resourcesDir, 'default_app.asar'), { force: true })
+  }
   const nodeModulesDir = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules')
   if (!fs.existsSync(nodeModulesDir)) return
   const result = pruneRuntimeNatives(nodeModulesDir, { platform, arch })
