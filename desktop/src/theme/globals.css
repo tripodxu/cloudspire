@@ -783,6 +783,7 @@
 
   /* Focused Codex blue interactive accent */
   --cc-ac: #0169CC;
+  --color-spire-facet: #6CC0F0;
   --cc-ac2: #0055A6;
   --cc-ac-soft: #EBF5FF;
   --cc-ac-soft-hover: #D9ECFF;
@@ -879,6 +880,7 @@
 
   /* Focused Codex blue interactive accent */
   --cc-ac: #339CFF;
+  --color-spire-facet: #87CDFF;
   --cc-ac2: #66B5FF;
   --cc-ac-soft: #16273A;
   --cc-ac-soft-hover: #1E344D;
