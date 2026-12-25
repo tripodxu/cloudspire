@@ -481,26 +481,46 @@ it('enters phone connection on Quick and keeps the LAN path available without en
   expect(mocks.start).not.toHaveBeenCalled()
 })
 
-it.each(['Away from home', 'Same Wi-Fi'])('prepares the phone before desktop connection controls for %s', async method => {
+it.each(['Away from home', 'Same Wi-Fi'])('keeps installation instructions available beneath the active %s settings', async method => {
   render(<H5AccessSettings />)
   await waitFor(() => expect(enableButton()).not.toBeDisabled())
   fireEvent.click(screen.getByRole('tab', { name: method }))
-  const installation = screen.getByRole('heading', { name: 'Get cloudspire on your phone' })
+  expect(screen.queryByText('Get cloudspire on your phone')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByText('Install the phone app'))
+  const installation = await screen.findByRole('heading', { name: 'Get cloudspire on your phone' })
   const methods = screen.getByRole('tablist', { name: 'Connection method' })
-  expect(installation.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  const desktop = screen.getByRole('heading', { name: 'Then set up this computer' })
-  expect(installation.compareDocumentPosition(desktop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(methods.compareDocumentPosition(installation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const desktop = screen.getByRole('heading', { name: 'Connection method' })
   expect(desktop.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(screen.getByRole('tab', { name: method })).toHaveAttribute('aria-selected', 'true')
   expect(mocks.start).not.toHaveBeenCalled()
   expect(mocks.configure).not.toHaveBeenCalled()
 })
 
+it('suspends remote polling on the LAN tab and refreshes when returning', async () => {
+  vi.useFakeTimers()
+  try {
+    render(<H5AccessSettings />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const before = mocks.getStatus.mock.calls.length
+    expect(before).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('tab', { name: 'Same Wi-Fi' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+    expect(mocks.getStatus).toHaveBeenCalledTimes(before)
+    fireEvent.click(screen.getByRole('tab', { name: 'Away from home' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(mocks.getStatus).toHaveBeenCalledTimes(before + 1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('moves phone-browser users to LAN and focuses its tab without enabling access', async () => {
   render(<H5AccessSettings />)
   await waitFor(() => expect(enableButton()).not.toBeDisabled())
   const lan = screen.getByRole('tab', { name: 'Same Wi-Fi' })
-  const methods = document.getElementById(screen.getByRole('button', { name: 'Use phone browser' }).getAttribute('aria-controls')!)!
+  fireEvent.click(screen.getByText('Install the phone app'))
+  const methods = document.getElementById((await screen.findByRole('button', { name: 'Use phone browser' })).getAttribute('aria-controls')!)!
   const scrollIntoView = vi.fn()
   methods.scrollIntoView = scrollIntoView
   expect(screen.getByRole('button', { name: 'Download from GitHub' })).not.toBeDisabled()

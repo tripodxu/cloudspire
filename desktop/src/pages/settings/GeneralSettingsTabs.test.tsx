@@ -37,6 +37,31 @@ describe('GeneralSettings five-category tabs, collapsible drawers, and search', 
     useUIStore.setState(useUIStore.getInitialState(), true)
   })
 
+  it('uses the desktop rail search and reveals matching controls without changing disclosure choices', () => {
+    const { rerender } = render(<GeneralSettings searchRequest={{ query: '' }} />)
+    expect(screen.queryByTestId('general-settings-search')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('open-theme-diy-button')).not.toBeInTheDocument()
+    expect(screen.queryByText('选区气泡位置')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '自定义主题' }))
+    expect(screen.getByTestId('open-theme-diy-button')).toBeVisible()
+    rerender(<GeneralSettings searchRequest={{ query: '选区气泡位置' }} />)
+    expect(screen.getByText('选区气泡位置')).toBeVisible()
+    rerender(<GeneralSettings searchRequest={{ query: '' }} />)
+    expect(screen.queryByText('选区气泡位置')).not.toBeInTheDocument()
+    expect(screen.getByTestId('open-theme-diy-button')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '更多阅读选项' }))
+    expect(screen.getByText('执行步骤与思考展示')).toBeVisible()
+  })
+
+  it('switches directly from system appearance to an explicit desktop color mode', () => {
+    useUIStore.setState({ followSystemTheme: true })
+    render(<GeneralSettings searchRequest={{ query: '' }} />)
+    const modes = within(screen.getByRole('radiogroup', { name: '颜色模式' }))
+    expect(modes.getByRole('radio', { name: '系统' })).toBeChecked()
+    fireEvent.click(modes.getByRole('radio', { name: '深色' }))
+    expect(useUIStore.getState()).toMatchObject({ followSystemTheme: false, theme: 'dark' })
+  })
+
   it('renders five category tabs with WAI-ARIA tablist keyboard navigation', () => {
     render(<GeneralSettings />)
 

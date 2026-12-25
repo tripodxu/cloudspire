@@ -8,7 +8,8 @@ import { normalizeSessionReferences } from '@/lib/sessionReferences'
 import { isComposerReferenceVisible, isComposerSlashCommandVisible } from '@/lib/composerCapabilityVisibility'
 import { formatBytes } from '@/lib/formatBytes'
 import { checkUserMessageBudget } from '@/lib/userMessageBudget'
-import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, useId, useContext } from 'react'
+import { SwiftMode } from '@/components/layout/workspaceMode'
 import { useShallow } from 'zustand/react/shallow'
 import { ArrowUp, CornerDownRight, Cpu, Feather, Gauge, Pencil, Plus, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import { useDismissable } from '@/hooks/useDismissable'
@@ -210,6 +211,7 @@ function insertComposerTokenAtRange(value: string, start: number, end: number, t
 export function ChatInput({ variant = 'default', compact = false, sessionId, visible = true }: ChatInputProps) {
   const t = useTranslation()
   const isMobileComposer = useMobileViewport() && !isDesktopRuntime()
+  const swift = useContext(SwiftMode) && !isMobileComposer && !compact
   // The shell, not the panel inside it: the panel's own `max-w` changes with
   // the layout this measurement picks, which would make the observer chase
   // itself across the threshold. The shell just fills the chat column.
@@ -2581,7 +2583,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               className="flex min-w-0 flex-1 items-center justify-end gap-1"
             >
               {!isMobileComposer ? permissionSelector : null}
-              {activeTabId && (!isMemberSession || memberCliSessionId) && (
+              {!swift && activeTabId && (!isMemberSession || memberCliSessionId) && (
                 <ContextUsageIndicator
                   ref={contextUsageRef}
                   // A member page has no "+" sheet to open the breakdown from.
@@ -2643,8 +2645,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   onSelectComplete={focusComposerAfterModelSelect}
                 />
               )}
-              {!questionPending && <VoiceInputButton dictation={dictation} blocked={composerDisabled} mobile={isMobileComposer} />}
-              {!isMemberSession && activeTabId && (
+              {!swift && !questionPending && <VoiceInputButton dictation={dictation} blocked={composerDisabled} mobile={isMobileComposer} />}
+              {(!swift || promptOptimize.isOptimizing) && !isMemberSession && activeTabId && (
                 <PromptOptimizeButton
                   controller={promptOptimize}
                   canOptimize={canOptimizePrompt}
@@ -2671,7 +2673,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 }
                 // 44px on touch is the platform minimum for a primary target;
                 // the desktop key sits at 36×36 (`size="md" shape="key"`).
-                className={`shrink-0 ${
+                className={`composer-submit shrink-0 ${
                   showStopAction
                     ? 'hover:bg-[var(--color-error)] hover:text-[var(--color-on-error)]'
                     : ''

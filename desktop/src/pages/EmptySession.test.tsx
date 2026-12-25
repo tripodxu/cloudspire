@@ -219,6 +219,7 @@ vi.mock('../components/controls/ModelSelector', async () => {
 
 vi.mock('./activeSessionModule', () => ({ preloadActiveSession: mocks.preload }))
 import { EmptySession } from './EmptySession'
+import { SwiftMode } from '../components/layout/workspaceMode'
 import { clearComposerPromptHistoryCacheForTesting } from '@/hooks/useComposerPromptHistory'
 import { ApiError } from '../api/client'
 import { useChatStore } from '../stores/chatStore'
@@ -1048,15 +1049,28 @@ describe('EmptySession', () => {
     expect(mocks.wsSend).not.toHaveBeenCalled()
   })
 
-  // The floating frosted-glass composer stays uncluttered: repository launch
-  // controls tuck cleanly underneath in a bare `.surface-glass` seam strip.
-  it('renders the floating frosted-glass composer with a bare under-card context strip', async () => {
+  it('preserves the editable draft and project picker while swift mode removes the starter', async () => {
+    const view = (swift: boolean) => <SwiftMode.Provider value={swift}><EmptySession /></SwiftMode.Provider>
+    const { rerender } = render(view(false))
+    await pickProject()
+    const editor = getComposerElement()
+    expect(screen.getByTestId('new-session-starter')).toBeInTheDocument()
+    rerender(view(true))
+    expect(screen.queryByTestId('new-session-starter')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Location: project / main' })).toBeInTheDocument()
+    expect(getComposerElement()).toBe(editor)
+    rerender(view(false))
+    expect(getComposerElement()).toBe(editor)
+    expect(screen.getByTestId('new-session-starter')).toBeInTheDocument()
+  })
+
+  it('keeps the project controls under the desktop composer without a default hero', async () => {
     render(<EmptySession />)
 
     const panel = screen.getByTestId('empty-session-composer-panel')
     expect(panel).toHaveClass('composer-glass', 'rounded-[var(--radius-2xl)]', 'p-2')
     expect(panel).not.toHaveClass('rounded-b-none')
-    expect(screen.getByTestId('empty-session-hero')).toBeInTheDocument()
+    expect(screen.queryByTestId('empty-session-hero')).not.toBeInTheDocument()
 
     await pickProject()
 

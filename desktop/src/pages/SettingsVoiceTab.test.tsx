@@ -58,7 +58,8 @@ describe('Voice Input settings tab wiring', () => {
   it('adds a Voice Input entry to the desktop rail that opens the panel and remembers the choice', async () => {
     render(<DesktopSettings />)
 
-    fireEvent.click(within(screen.getByTestId('settings-navigation')).getByRole('button', { name: 'Voice Input' }))
+    fireEvent.click(within(screen.getByTestId('settings-navigation')).getByRole('button', { name: 'Desktop tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Voice Input' }))
 
     expect(await screen.findByRole('heading', { level: 2, name: 'Voice Input' })).toBeInTheDocument()
     expect(useUIStore.getState().activeSettingsTab).toBe('voice')
@@ -71,7 +72,7 @@ describe('Voice Input settings tab wiring', () => {
 
     expect(await screen.findByRole('heading', { level: 2, name: 'Voice Input' })).toBeInTheDocument()
     expect(useUIStore.getState().pendingSettingsTab).toBeNull()
-    expect(screen.getByRole('button', { name: 'Voice Input', current: 'page' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Desktop tools', current: 'page' })).toBeInTheDocument()
   })
 
   it('restores the tab from storage on the next launch', async () => {

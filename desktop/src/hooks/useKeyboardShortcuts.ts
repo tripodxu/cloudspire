@@ -37,6 +37,8 @@ export function useKeyboardShortcuts() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // A focused surface (e.g. Settings search) may already own this chord.
+      if (e.defaultPrevented) return
       const zoomAction = getAppZoomKeyboardAction(e)
       if (zoomAction) {
         e.preventDefault()

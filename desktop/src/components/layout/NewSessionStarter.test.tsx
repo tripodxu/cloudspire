@@ -30,6 +30,12 @@ function session(
 }
 
 describe('pickRecentSessions', () => {
+  it('keeps the original order at the cutoff when several sessions have identical timestamps', () => {
+    const history = [session('first'), session('second'), session('third'), session('newest', { minutesAgo: 0 })]
+    expect(pickRecentSessions(history, null, null, 2).map(item => item.id)).toEqual(['newest', 'first'])
+    expect(pickRecentSessions(history, null, null, 0)).toEqual([])
+  })
+
   it('keeps the project’s threads with content, newest first, three at most', () => {
     const picked = pickRecentSessions([
       session('a', { minutesAgo: 30 }),
@@ -89,6 +95,8 @@ describe('NewSessionStarter', () => {
     const onSuggestion = vi.fn()
     render(<NewSessionStarter projectPath="/workspace/alpha" onSuggestion={onSuggestion} />)
 
+    expect(screen.queryByRole('group', { name: 'Suggestions' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Starter prompts' }))
     const group = screen.getByRole('group', { name: 'Suggestions' })
     const chips = within(group).getAllByRole('button')
     expect(chips.map((chip) => chip.textContent)).toEqual([

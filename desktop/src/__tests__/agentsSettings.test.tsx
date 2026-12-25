@@ -139,10 +139,12 @@ const MOCK_SKILL_DETAIL = {
 // By role, not text: the pane's page title is the nav label verbatim, so once
 // the Agents pane is open "Agents" names both the rail entry and the heading.
 function switchToAgentsTab() {
+  fireEvent.click(screen.getByText('Agents & extensions'))
   fireEvent.click(screen.getByRole('button', { name: 'Agents' }))
 }
 
 function switchToSkillsTab() {
+  fireEvent.click(screen.getByText('Agents & extensions'))
   fireEvent.click(screen.getByText('Skills'))
 }
 
@@ -194,6 +196,7 @@ describe('Settings > Agents tab', () => {
 
   it('renders the Agents tab button in sidebar', () => {
     render(<Settings />)
+    fireEvent.click(screen.getByText('Agents & extensions'))
     expect(screen.getByRole('button', { name: 'Agents' })).toBeInTheDocument()
   })
 

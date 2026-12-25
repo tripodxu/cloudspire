@@ -15,13 +15,14 @@ describe('Settings pet navigation', () => {
     useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
   })
 
-  it('opens the dedicated pet settings tab and persists it as active', () => {
+  it('opens the dedicated pet settings tab and persists it as active', async () => {
     render(<Settings />)
 
+    fireEvent.click(screen.getByRole('button', { name: 'Desktop tools' }))
     fireEvent.click(screen.getByRole('button', { name: 'Pets' }))
 
-    expect(screen.getByText('Pet settings content')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Pets' })).toHaveAttribute('aria-current', 'page')
+    expect(await screen.findByText('Pet settings content')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Desktop tools' })).toHaveAttribute('aria-current', 'page')
     expect(useUIStore.getState().activeSettingsTab).toBe('pets')
   })
 })

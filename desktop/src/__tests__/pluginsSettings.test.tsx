@@ -129,6 +129,7 @@ vi.mock('../stores/mcpStore', () => ({
 const noop = vi.fn()
 
 function switchToPluginsTab() {
+  fireEvent.click(screen.getByText('Agents & extensions'))
   fireEvent.click(screen.getByText('Plugins'))
 }
 

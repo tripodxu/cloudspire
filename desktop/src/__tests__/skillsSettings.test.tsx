@@ -57,6 +57,7 @@ const MOCK_FETCH_SKILL_DETAIL = vi.fn()
 const MOCK_CLEAR_SELECTION = vi.fn()
 
 function switchToSkillsTab() {
+  fireEvent.click(screen.getByText('Agents & extensions'))
   fireEvent.click(screen.getByText('Skills'))
 }
 

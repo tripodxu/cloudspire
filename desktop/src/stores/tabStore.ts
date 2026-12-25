@@ -395,7 +395,10 @@ export const useTabStore = create<TabStore>((set, get) => ({
     let newActiveId = activeTabId
 
     if (activeTabId === sessionId) {
-      if (newTabs.length === 0) {
+      if (sessionId === SETTINGS_TAB_ID && settingsOrigin !== undefined &&
+        (settingsOrigin === null || newTabs.some(tab => tab.sessionId === settingsOrigin))) {
+        newActiveId = settingsOrigin
+      } else if (newTabs.length === 0) {
         newActiveId = null
       } else if (index >= newTabs.length) {
         newActiveId = newTabs[newTabs.length - 1]!.sessionId
@@ -675,8 +678,14 @@ export const useTabStore = create<TabStore>((set, get) => ({
 // the life of the page, so anything reading it (the tab limit) can come and go
 // without losing the order, and pruned as tabs close.
 let viewClock = 0
+// Settings replaces the workspace. Remember even an unsent draft (null)
+// without adding a tab or writing a new persisted preference.
+let settingsOrigin: string | null | undefined
 const lastViewedAt = new Map<string, number>()
 useTabStore.subscribe((state, previous) => {
+  if (state.activeTabId !== previous.activeTabId) {
+    settingsOrigin = state.activeTabId === SETTINGS_TAB_ID ? previous.activeTabId : undefined
+  }
   if (state.activeTabId && state.activeTabId !== previous.activeTabId) {
     lastViewedAt.set(state.activeTabId, ++viewClock)
   }

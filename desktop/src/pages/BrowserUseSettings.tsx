@@ -1,3 +1,4 @@
+import { ConnectionDisclosure } from '@/pages/settings/ConnectionDisclosure'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CircleAlert,
@@ -47,7 +48,7 @@ type NoticeTone = 'info' | 'error' | 'warning' | 'success'
 
 const CHROME_REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging'
 const DETECT_POLL_INTERVAL_MS = 1500
-const PAGE_CLASS = 'min-w-0'
+const PAGE_CLASS = 'min-w-0 connection-detail'
 
 const NOTICE_CLASSES: Record<NoticeTone, string> = {
   info: 'bg-[var(--color-info-container)] text-[var(--color-on-info-container)]',
@@ -377,9 +378,7 @@ export function BrowserUseSettings() {
       ) : null}
 
       {!config.enabled ? (
-        <div className="mt-6">
-          <Notice tone="warning">{t('settings.browserUse.disabledHint')}</Notice>
-        </div>
+        <p className="mt-2 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.browserUse.disabledHint')}</p>
       ) : null}
 
       {isRemoteMode ? (
@@ -392,9 +391,7 @@ export function BrowserUseSettings() {
         </div>
       ) : null}
 
-      <div className="mt-6">
-        <Notice tone="info">{t('settings.browserUse.divisionNotice')}</Notice>
-      </div>
+      <p className="mt-2 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.browserUse.divisionNotice')}</p>
 
       {/* ─── Built-in Workspace Browser (hidden on headless remote servers without a desktop bridge) ─── */}
       {isHeadlessRemote ? (
@@ -451,327 +448,336 @@ export function BrowserUseSettings() {
       )}
 
       {/* ─── System Browser (Chrome / Edge / Brave) ─── */}
-      <SettingsSection
-        title={t('settings.browserUse.sectionChrome')}
-        description={t('settings.browserUse.sectionChromeDesc')}
-        action={(
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => { void fetchStatus() }}
-            icon={<RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />}
-          >
-            {t('settings.browserUse.refreshBtn')}
-          </Button>
-        )}
+      <ConnectionDisclosure
+        name="chrome"
+        label={t('settings.connectionDetail.chrome')}
+        initiallyOpen={isHeadlessRemote || chromeConnected || awaitingApproval || status.chrome.mode === 'error'}
+        onCollapse={() => setWizardOpen(false)}
       >
-        <SettingsGroup>
-          <SettingsRow
-            title={t('settings.browserUse.chromeConnectionTitle')}
-            description={chromeConnected
-              ? [status.chrome.browserName, status.chrome.browserVersion, status.chrome.port ? `:${status.chrome.port}` : null]
-                  .filter(Boolean)
-                  .join(' · ')
-              : t('settings.browserUse.chromeConnectionDesc')}
+        {() => (
+          <SettingsSection
+            title={t('settings.browserUse.sectionChrome')}
+            description={t('settings.browserUse.sectionChromeDesc')}
+            action={(
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => { void fetchStatus() }}
+                icon={<RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />}
+              >
+                {t('settings.browserUse.refreshBtn')}
+              </Button>
+            )}
           >
-            <div className="flex items-center gap-2">
-              <StatusDot tone={chromeBadgeTone} size="sm" pulse={awaitingApproval} />
-              <Badge tone={chromeBadgeTone} size="xs" pill={false}>{chromeBadgeLabel}</Badge>
-              {chromeConnected ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setLiveViewOpen(true)}
-                    icon={<Monitor size={13} strokeWidth={1.75} aria-hidden="true" />}
-                  >
-                    {t('settings.browserUse.liveViewBtn')}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={disconnecting}
-                    onClick={() => { void handleDisconnectChrome() }}
-                    icon={<Unplug size={13} strokeWidth={1.75} aria-hidden="true" />}
-                  >
-                    {t('settings.browserUse.disconnectBtn')}
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          </SettingsRow>
-
-          {/* Detected browsers list */}
-          <SettingsBlock>
-            <div className="space-y-3">
-              <div className="text-[12px] font-medium text-[var(--color-text-secondary)]">
-                {t('settings.browserUse.detectedBrowsersLabel')}
-              </div>
-              {detectedBrowsers.length === 0 ? (
-                isRemoteMode ? (
-                  <div
-                    data-testid="settings-remote-browser-install-guidance"
-                    className="space-y-2 rounded-[var(--radius-card-inner)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
-                  >
-                    <p className="text-xs font-medium text-[var(--color-text-primary)]">
-                      {hostInfo?.hostname
-                        ? t('browserUse.liveView.missingBrowserRemoteNamed', { host: hostInfo.hostname })
-                        : t('browserUse.liveView.missingBrowserRemote')}
-                    </p>
-                    <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
-                      {t('browserUse.liveView.missingBrowserInstallHint')}
-                    </p>
-                    <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-code-bg)] px-2.5 py-2">
-                      <code className="min-w-0 flex-1 break-all font-mono text-[11px] leading-[1.5] text-[var(--color-text-primary)]">
-                        {buildRemoteBrowserInstallCommand(hostInfo)}
-                      </code>
-                      <CopyButton
-                        text={buildRemoteBrowserInstallCommand(hostInfo)}
-                        label={t('browserUse.liveView.copyInstallCommand')}
-                        copiedLabel={t('browserUse.liveView.copiedInstallCommand')}
-                        displayLabel={(
-                          <span className="inline-flex items-center gap-1">
-                            <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-                            {t('browserUse.liveView.copyInstallCommand')}
-                          </span>
-                        )}
-                        displayCopiedLabel={(
-                          <span className="inline-flex items-center gap-1">
-                            <CircleCheck size={12} strokeWidth={1.75} aria-hidden="true" />
-                            {t('browserUse.liveView.copiedInstallCommand')}
-                          </span>
-                        )}
-                        className="v6c-raised v6c-pressable inline-flex h-6 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-border)] px-2 text-[11px] font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-outline)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--color-text-tertiary)]">
-                    {t('settings.browserUse.noBrowsersDetected')}
-                  </p>
-                )
-              ) : (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {detectedBrowsers.map((browser) => {
-                    const selected = browser.id === selectedBrowser?.id
-                    return (
-                      <button
-                        key={browser.id}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => setSelectedBrowserId(browser.id)}
-                        data-testid={`detected-browser-${browser.id}`}
-                        className={`v6c-pressable flex items-center justify-between gap-2 rounded-[var(--radius-card-inner)] border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
-                          selected
-                            ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]'
-                            : 'v6c-raised border-[var(--color-border)] hover:border-[var(--color-outline)]'
-                        }`}
+            <SettingsGroup>
+              <SettingsRow
+                title={t('settings.browserUse.chromeConnectionTitle')}
+                description={chromeConnected
+                  ? [status.chrome.browserName, status.chrome.browserVersion, status.chrome.port ? `:${status.chrome.port}` : null]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : t('settings.browserUse.chromeConnectionDesc')}
+              >
+                <div className="flex items-center gap-2">
+                  <StatusDot tone={chromeBadgeTone} size="sm" pulse={awaitingApproval} />
+                  <Badge tone={chromeBadgeTone} size="xs" pill={false}>{chromeBadgeLabel}</Badge>
+                  {chromeConnected ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setLiveViewOpen(true)}
+                        icon={<Monitor size={13} strokeWidth={1.75} aria-hidden="true" />}
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Globe size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-secondary)]" />
-                          <span className="truncate text-[13px] font-medium text-[var(--color-text-primary)]">
-                            {browser.name}
+                        {t('settings.browserUse.liveViewBtn')}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={disconnecting}
+                        onClick={() => { void handleDisconnectChrome() }}
+                        icon={<Unplug size={13} strokeWidth={1.75} aria-hidden="true" />}
+                      >
+                        {t('settings.browserUse.disconnectBtn')}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </SettingsRow>
+
+              {/* Detected browsers list */}
+              <SettingsBlock>
+                <div className="space-y-3">
+                  <div className="text-[12px] font-medium text-[var(--color-text-secondary)]">
+                    {t('settings.browserUse.detectedBrowsersLabel')}
+                  </div>
+                  {detectedBrowsers.length === 0 ? (
+                    isRemoteMode ? (
+                      <div
+                        data-testid="settings-remote-browser-install-guidance"
+                        className="space-y-2 rounded-[var(--radius-card-inner)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
+                      >
+                        <p className="text-xs font-medium text-[var(--color-text-primary)]">
+                          {hostInfo?.hostname
+                            ? t('browserUse.liveView.missingBrowserRemoteNamed', { host: hostInfo.hostname })
+                            : t('browserUse.liveView.missingBrowserRemote')}
+                        </p>
+                        <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
+                          {t('browserUse.liveView.missingBrowserInstallHint')}
+                        </p>
+                        <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-code-bg)] px-2.5 py-2">
+                          <code className="min-w-0 flex-1 break-all font-mono text-[11px] leading-[1.5] text-[var(--color-text-primary)]">
+                            {buildRemoteBrowserInstallCommand(hostInfo)}
+                          </code>
+                          <CopyButton
+                            text={buildRemoteBrowserInstallCommand(hostInfo)}
+                            label={t('browserUse.liveView.copyInstallCommand')}
+                            copiedLabel={t('browserUse.liveView.copiedInstallCommand')}
+                            displayLabel={(
+                              <span className="inline-flex items-center gap-1">
+                                <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                                {t('browserUse.liveView.copyInstallCommand')}
+                              </span>
+                            )}
+                            displayCopiedLabel={(
+                              <span className="inline-flex items-center gap-1">
+                                <CircleCheck size={12} strokeWidth={1.75} aria-hidden="true" />
+                                {t('browserUse.liveView.copiedInstallCommand')}
+                              </span>
+                            )}
+                            className="v6c-raised v6c-pressable inline-flex h-6 shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-border)] px-2 text-[11px] font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-outline)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[var(--color-text-tertiary)]">
+                        {t('settings.browserUse.noBrowsersDetected')}
+                      </p>
+                    )
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {detectedBrowsers.map((browser) => {
+                        const selected = browser.id === selectedBrowser?.id
+                        return (
+                          <button
+                            key={browser.id}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setSelectedBrowserId(browser.id)}
+                            data-testid={`detected-browser-${browser.id}`}
+                            className={`v6c-pressable flex items-center justify-between gap-2 rounded-[var(--radius-card-inner)] border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
+                              selected
+                                ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]'
+                                : 'v6c-raised border-[var(--color-border)] hover:border-[var(--color-outline)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Globe size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-secondary)]" />
+                              <span className="truncate text-[13px] font-medium text-[var(--color-text-primary)]">
+                                {browser.name}
+                              </span>
+                            </div>
+                            <Badge tone={browser.hasDevToolsActivePort ? 'success' : 'neutral'} size="xs" pill={false}>
+                              {browser.hasDevToolsActivePort
+                                ? t('settings.browserUse.debugPortReady')
+                                : t('settings.browserUse.debugPortOff')}
+                            </Badge>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </SettingsBlock>
+
+              {/* Live Attach 2-step interactive wizard (GUI hosts only; headless remote servers have no chrome://inspect UI) */}
+              {!isHeadlessRemote ? (
+              <SettingsBlock>
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--color-text-primary)]">
+                        {t('settings.browserUse.liveAttachTitle')}
+                      </div>
+                      <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+                        {t('settings.browserUse.liveAttachDesc')}
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setWizardOpen((open) => !open)}
+                    >
+                      {wizardOpen
+                        ? t('settings.browserUse.hideWizardBtn')
+                        : t('settings.browserUse.openWizardBtn')}
+                    </Button>
+                  </div>
+
+                  {wizardOpen ? (
+                    <div
+                      data-testid="chrome-live-attach-wizard"
+                      className="space-y-3 rounded-[var(--radius-card-inner)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold text-[var(--color-text-primary)]">
+                          {t('settings.browserUse.wizardStep1Title')}
+                        </div>
+                        <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
+                          {t('settings.browserUse.wizardStep1Desc')}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <code className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container)] px-2.5 py-1 font-mono text-xs text-[var(--color-text-primary)]">
+                            {CHROME_REMOTE_DEBUG_URL}
+                          </code>
+                          <CopyButton
+                            text={CHROME_REMOTE_DEBUG_URL}
+                            label={t('settings.browserUse.copyInspectUrl')}
+                            copiedLabel={t('settings.browserUse.copiedInspectUrl')}
+                            displayLabel={(
+                              <span className="inline-flex items-center gap-1.5">
+                                <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                                {t('settings.browserUse.copyInspectUrl')}
+                              </span>
+                            )}
+                            displayCopiedLabel={(
+                              <span className="inline-flex items-center gap-1.5">
+                                <CircleCheck size={12} strokeWidth={1.75} aria-hidden="true" />
+                                {t('settings.browserUse.copiedInspectUrl')}
+                              </span>
+                            )}
+                            className="v6c-raised v6c-pressable inline-flex h-7 items-center rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 text-xs font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-outline)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 border-t border-[var(--color-border)] pt-3">
+                        <div className="text-xs font-semibold text-[var(--color-text-primary)]">
+                          {t('settings.browserUse.wizardStep2Title')}
+                        </div>
+                        <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
+                          {t('settings.browserUse.wizardStep2Desc')}
+                        </p>
+                        <div
+                          data-testid="chrome-debug-port-status"
+                          className={`mt-2 flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs ${
+                            livePortDetected
+                              ? 'bg-[var(--color-success-container)] text-[var(--color-on-success-container)]'
+                              : 'bg-[var(--color-surface-container)] text-[var(--color-text-secondary)]'
+                          }`}
+                        >
+                          <StatusDot tone={livePortDetected ? 'success' : 'info'} size="sm" pulse={!livePortDetected} />
+                          <span>
+                            {livePortDetected
+                              ? t('settings.browserUse.wizardPortDetected')
+                              : t('settings.browserUse.wizardPortWaiting')}
                           </span>
                         </div>
-                        <Badge tone={browser.hasDevToolsActivePort ? 'success' : 'neutral'} size="xs" pill={false}>
-                          {browser.hasDevToolsActivePort
-                            ? t('settings.browserUse.debugPortReady')
-                            : t('settings.browserUse.debugPortOff')}
-                        </Badge>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          </SettingsBlock>
+                      </div>
 
-          {/* Live Attach 2-step interactive wizard (GUI hosts only; headless remote servers have no chrome://inspect UI) */}
-          {!isHeadlessRemote ? (
-          <SettingsBlock>
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[13px] font-medium text-[var(--color-text-primary)]">
-                    {t('settings.browserUse.liveAttachTitle')}
-                  </div>
-                  <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-                    {t('settings.browserUse.liveAttachDesc')}
-                  </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={connecting}
+                          disabled={detectedBrowsers.length === 0 || chromeConnected}
+                          onClick={() => { void handleConnectChrome() }}
+                          icon={<Plug size={13} strokeWidth={1.75} aria-hidden="true" />}
+                        >
+                          {connecting
+                            ? t('settings.browserUse.connectingBtn')
+                            : t('settings.browserUse.connectBtn')}
+                        </Button>
+                        <span className="text-xs text-[var(--color-text-tertiary)]">
+                          {t('settings.browserUse.approvalGuidance')}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {awaitingApproval ? (
+                    <Notice tone="warning">{t('settings.browserUse.awaitingApprovalNotice')}</Notice>
+                  ) : null}
+                  {chromeError ? (
+                    <Notice tone="error">{chromeError}</Notice>
+                  ) : null}
                 </div>
+              </SettingsBlock>
+              ) : chromeError ? (
+                <SettingsBlock>
+                  <Notice tone="error">{chromeError}</Notice>
+                </SettingsBlock>
+              ) : null}
+
+              {/* Managed Isolated Chrome */}
+              <SettingsRow
+                title={t('settings.browserUse.managedChromeTitle')}
+                description={t('settings.browserUse.managedChromeDesc')}
+              >
                 <Button
                   variant="secondary"
-                  size="sm"
-                  onClick={() => setWizardOpen((open) => !open)}
+                  size="base"
+                  loading={launchingManaged}
+                  disabled={detectedBrowsers.length === 0 || chromeConnected}
+                  onClick={() => { void handleLaunchManaged() }}
+                  icon={<Rocket size={14} strokeWidth={1.75} aria-hidden="true" />}
                 >
-                  {wizardOpen
-                    ? t('settings.browserUse.hideWizardBtn')
-                    : t('settings.browserUse.openWizardBtn')}
+                  {launchingManaged
+                    ? t('settings.browserUse.launchingManagedBtn')
+                    : t('settings.browserUse.launchManagedBtn')}
                 </Button>
-              </div>
+              </SettingsRow>
 
-              {wizardOpen ? (
-                <div
-                  data-testid="chrome-live-attach-wizard"
-                  className="space-y-3 rounded-[var(--radius-card-inner)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5"
-                >
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-[var(--color-text-primary)]">
-                      {t('settings.browserUse.wizardStep1Title')}
+              <SettingsSwitchRow
+                title={t('settings.browserUse.managedChromeHeadlessTitle')}
+                description={t('settings.browserUse.managedChromeHeadlessDesc')}
+                checked={Boolean(config.managedChromeHeadless)}
+                onChange={(managedChromeHeadless) => { void patchConfig({ managedChromeHeadless }) }}
+              />
+
+              <SettingsSwitchRow
+                title={t('settings.browserUse.autoLaunchManagedChromeTitle')}
+                description={t('settings.browserUse.autoLaunchManagedChromeDesc')}
+                checked={Boolean(config.autoLaunchManagedChrome)}
+                onChange={(autoLaunchManagedChrome) => { void patchConfig({ autoLaunchManagedChrome }) }}
+              />
+
+              {/* External / Sidecar CDP Endpoint */}
+              <SettingsBlock>
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--color-text-primary)]">
+                      {t('settings.browserUse.chromeCdpUrlTitle')}
                     </div>
-                    <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
-                      {t('settings.browserUse.wizardStep1Desc')}
+                    <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+                      {t('settings.browserUse.chromeCdpUrlDesc')}
                     </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <code className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container)] px-2.5 py-1 font-mono text-xs text-[var(--color-text-primary)]">
-                        {CHROME_REMOTE_DEBUG_URL}
-                      </code>
-                      <CopyButton
-                        text={CHROME_REMOTE_DEBUG_URL}
-                        label={t('settings.browserUse.copyInspectUrl')}
-                        copiedLabel={t('settings.browserUse.copiedInspectUrl')}
-                        displayLabel={(
-                          <span className="inline-flex items-center gap-1.5">
-                            <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-                            {t('settings.browserUse.copyInspectUrl')}
-                          </span>
-                        )}
-                        displayCopiedLabel={(
-                          <span className="inline-flex items-center gap-1.5">
-                            <CircleCheck size={12} strokeWidth={1.75} aria-hidden="true" />
-                            {t('settings.browserUse.copiedInspectUrl')}
-                          </span>
-                        )}
-                        className="v6c-raised v6c-pressable inline-flex h-7 items-center rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 text-xs font-medium text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-outline)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        value={cdpUrlInput}
+                        onChange={(e) => setCdpUrlInput(e.target.value)}
+                        placeholder={t('settings.browserUse.chromeCdpUrlPlaceholder')}
+                        aria-label={t('settings.browserUse.chromeCdpUrlTitle')}
                       />
                     </div>
-                  </div>
-
-                  <div className="space-y-1.5 border-t border-[var(--color-border)] pt-3">
-                    <div className="text-xs font-semibold text-[var(--color-text-primary)]">
-                      {t('settings.browserUse.wizardStep2Title')}
-                    </div>
-                    <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
-                      {t('settings.browserUse.wizardStep2Desc')}
-                    </p>
-                    <div
-                      data-testid="chrome-debug-port-status"
-                      className={`mt-2 flex items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs ${
-                        livePortDetected
-                          ? 'bg-[var(--color-success-container)] text-[var(--color-on-success-container)]'
-                          : 'bg-[var(--color-surface-container)] text-[var(--color-text-secondary)]'
-                      }`}
-                    >
-                      <StatusDot tone={livePortDetected ? 'success' : 'info'} size="sm" pulse={!livePortDetected} />
-                      <span>
-                        {livePortDetected
-                          ? t('settings.browserUse.wizardPortDetected')
-                          : t('settings.browserUse.wizardPortWaiting')}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
-                      loading={connecting}
-                      disabled={detectedBrowsers.length === 0 || chromeConnected}
-                      onClick={() => { void handleConnectChrome() }}
+                      loading={connectingCdp}
+                      onClick={() => { void handleConnectRemoteCdp() }}
                       icon={<Plug size={13} strokeWidth={1.75} aria-hidden="true" />}
                     >
-                      {connecting
-                        ? t('settings.browserUse.connectingBtn')
-                        : t('settings.browserUse.connectBtn')}
+                      {t('settings.browserUse.connectCdpBtn')}
                     </Button>
-                    <span className="text-xs text-[var(--color-text-tertiary)]">
-                      {t('settings.browserUse.approvalGuidance')}
-                    </span>
                   </div>
                 </div>
-              ) : null}
-
-              {awaitingApproval ? (
-                <Notice tone="warning">{t('settings.browserUse.awaitingApprovalNotice')}</Notice>
-              ) : null}
-              {chromeError ? (
-                <Notice tone="error">{chromeError}</Notice>
-              ) : null}
-            </div>
-          </SettingsBlock>
-          ) : chromeError ? (
-            <SettingsBlock>
-              <Notice tone="error">{chromeError}</Notice>
-            </SettingsBlock>
-          ) : null}
-
-          {/* Managed Isolated Chrome */}
-          <SettingsRow
-            title={t('settings.browserUse.managedChromeTitle')}
-            description={t('settings.browserUse.managedChromeDesc')}
-          >
-            <Button
-              variant="secondary"
-              size="base"
-              loading={launchingManaged}
-              disabled={detectedBrowsers.length === 0 || chromeConnected}
-              onClick={() => { void handleLaunchManaged() }}
-              icon={<Rocket size={14} strokeWidth={1.75} aria-hidden="true" />}
-            >
-              {launchingManaged
-                ? t('settings.browserUse.launchingManagedBtn')
-                : t('settings.browserUse.launchManagedBtn')}
-            </Button>
-          </SettingsRow>
-
-          <SettingsSwitchRow
-            title={t('settings.browserUse.managedChromeHeadlessTitle')}
-            description={t('settings.browserUse.managedChromeHeadlessDesc')}
-            checked={Boolean(config.managedChromeHeadless)}
-            onChange={(managedChromeHeadless) => { void patchConfig({ managedChromeHeadless }) }}
-          />
-
-          <SettingsSwitchRow
-            title={t('settings.browserUse.autoLaunchManagedChromeTitle')}
-            description={t('settings.browserUse.autoLaunchManagedChromeDesc')}
-            checked={Boolean(config.autoLaunchManagedChrome)}
-            onChange={(autoLaunchManagedChrome) => { void patchConfig({ autoLaunchManagedChrome }) }}
-          />
-
-          {/* External / Sidecar CDP Endpoint */}
-          <SettingsBlock>
-            <div className="space-y-2.5">
-              <div>
-                <div className="text-[13px] font-medium text-[var(--color-text-primary)]">
-                  {t('settings.browserUse.chromeCdpUrlTitle')}
-                </div>
-                <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
-                  {t('settings.browserUse.chromeCdpUrlDesc')}
-                </p>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1">
-                  <Input
-                    value={cdpUrlInput}
-                    onChange={(e) => setCdpUrlInput(e.target.value)}
-                    placeholder={t('settings.browserUse.chromeCdpUrlPlaceholder')}
-                    aria-label={t('settings.browserUse.chromeCdpUrlTitle')}
-                  />
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  loading={connectingCdp}
-                  onClick={() => { void handleConnectRemoteCdp() }}
-                  icon={<Plug size={13} strokeWidth={1.75} aria-hidden="true" />}
-                >
-                  {t('settings.browserUse.connectCdpBtn')}
-                </Button>
-              </div>
-            </div>
-          </SettingsBlock>
-        </SettingsGroup>
-      </SettingsSection>
+              </SettingsBlock>
+            </SettingsGroup>
+          </SettingsSection>
+        )}
+      </ConnectionDisclosure>
 
       <BrowserUseEnableDialog
         open={enableDialogOpen}

@@ -23,7 +23,7 @@ import { useTranslation } from '@/i18n'
 const CLOUDFLARE_DASHBOARD = 'https://dash.cloudflare.com/?to=/:account/tunnels'
 const CLOUDFLARE_GUIDE = 'https://developers.cloudflare.com/tunnel/get-started/'
 
-export function PublicAccessSettings() {
+export function PublicAccessSettings({ active = true }: { active?: boolean }) {
   const t = useTranslation()
   const host = getDesktopHost()
   const bridge = host.publicAccess
@@ -54,14 +54,14 @@ export function PublicAccessSettings() {
   const [qr, setQr] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState<number | null>(null)
   useEffect(() => {
-    if (host.kind !== 'electron' || !bridge) return
-    let active = true
+    if (!active || host.kind !== 'electron' || !bridge) return
+    let listening = true
     const refresh = async () => {
       const generation = actionGeneration.current
       const sequence = ++refreshSequence.current
       try {
         const [next, details] = await Promise.all([bridge.getStatus(), publicAccessApi.get()])
-        if (active && generation === actionGeneration.current && sequence === refreshSequence.current) {
+        if (listening && generation === actionGeneration.current && sequence === refreshSequence.current) {
           if (!initialized.current) {
             initialized.current = true
             setMode(next.mode)
@@ -70,12 +70,17 @@ export function PublicAccessSettings() {
           updateStatus(next)
           setServer(details)
         }
-      } catch { if (active && generation === actionGeneration.current && sequence === refreshSequence.current) setError(true) }
+      } catch { if (listening && generation === actionGeneration.current && sequence === refreshSequence.current) setError(true) }
     }
     void refresh()
     const timer = setInterval(() => void refresh(), 1000)
-    return () => { active = false; actionGeneration.current += 1; pendingPairing.current = false; clearInterval(timer) }
-  }, [bridge, host.kind, updateStatus])
+    return () => { listening = false; clearInterval(timer) }
+  }, [active, bridge, host.kind, updateStatus])
+  // Changing connection methods pauses polling without abandoning a pending action.
+  useEffect(() => () => {
+    actionGeneration.current += 1
+    pendingPairing.current = false
+  }, [bridge, host.kind])
   useEffect(() => {
     if (!expiresAt) return
     const timer = setTimeout(() => { setQr(null); setExpiresAt(null) }, Math.max(0, expiresAt - Date.now()))
@@ -233,7 +238,12 @@ export function PublicAccessSettings() {
             ]}
           />
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t(mode === 'quick' ? 'publicAccess.quickHint' : 'publicAccess.namedHint')}</p>
-          {mode === 'quick' && <p className="text-xs leading-5 text-[var(--color-text-tertiary)]">{t('publicAccess.quickAddressHint')}</p>}
+          {mode === 'quick' && (
+            <details className="text-xs text-[var(--color-text-secondary)]">
+              <summary className="cursor-pointer">{t('settings.connectionDetail.address')}</summary>
+              <p className="text-xs leading-5 text-[var(--color-text-tertiary)]">{t('publicAccess.quickAddressHint')}</p>
+            </details>
+          )}
           {status?.migrationRequired && <p role="status" className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('publicAccess.migrationNotice')}</p>}
         </SettingsBlock>
         {mode === 'named' && <>

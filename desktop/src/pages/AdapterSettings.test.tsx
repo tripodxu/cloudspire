@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom'
 
 import { AdapterSettings } from './AdapterSettings'
+import { SettingsDestinationContext } from './SettingsDestination'
 import { useAdapterStore } from '../stores/adapterStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import type { AdapterFileConfig } from '../types/adapter'
@@ -89,6 +90,25 @@ afterEach(() => {
 })
 
 describe('AdapterSettings IM setup entry', () => {
+  it('opens search destinations without loading project controls or losing typed fields', () => {
+    const view = renderAdapterSettings({})
+    expect(screen.queryByText('Allowed project directories')).not.toBeInTheDocument()
+    view.rerender(
+      <SettingsDestinationContext.Provider value={{ platform: 'wechat' }}>
+        <AdapterSettings />
+      </SettingsDestinationContext.Provider>,
+    )
+    expect(screen.getByRole('tab', { name: 'WeChat' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'draft' } })
+    view.rerender(
+      <SettingsDestinationContext.Provider value={{ fold: 'pairing' }}>
+        <AdapterSettings />
+      </SettingsDestinationContext.Provider>,
+    )
+    expect(screen.getByText('Pairing code and paired users').parentElement).toHaveAttribute('open')
+    expect(screen.getByRole('textbox')).toHaveValue('draft')
+  })
+
   it('shows Telegram first by default and links to the unified documentation URL', () => {
     renderAdapterSettings({})
 
@@ -115,8 +135,14 @@ describe('AdapterSettings IM setup entry', () => {
 // #1191: the access boundary is its own setting, separate from the default
 // project, and it round-trips through the config patch.
 describe('AdapterSettings allowed project roots', () => {
-  it('explains the default when no roots are configured', () => {
+  async function openDirectories() {
+    fireEvent.click(screen.getByText('Default project and allowed directories'))
+    await screen.findByText('Allowed project directories')
+  }
+
+  it('explains the default when no roots are configured', async () => {
     renderAdapterSettings({})
+    await openDirectories()
 
     expect(screen.getByText('Allowed project directories')).toBeInTheDocument()
     expect(
@@ -131,6 +157,7 @@ describe('AdapterSettings allowed project roots', () => {
       { updateConfig },
     )
 
+    await openDirectories()
     expect(screen.getByText('/Users/me/work')).toBeInTheDocument()
     expect(screen.getByText('/Users/me/side')).toBeInTheDocument()
 
@@ -189,11 +216,12 @@ describe('AdapterSettings allowed project roots', () => {
 
   // A platform-level list replaces the global one, so a save here would silently
   // not apply to that platform.
-  it('warns when a platform overrides the global roots', () => {
+  it('warns when a platform overrides the global roots', async () => {
     renderAdapterSettings({
       allowedProjectRoots: ['/Users/me/work'],
       whatsapp: { allowedProjectRoots: ['/Users/me/work/sandbox'] },
     })
+    await openDirectories()
 
     expect(
       screen.getByText(
@@ -202,8 +230,9 @@ describe('AdapterSettings allowed project roots', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows no override warning when only the global roots are set', () => {
+  it('shows no override warning when only the global roots are set', async () => {
     renderAdapterSettings({ allowedProjectRoots: ['/Users/me/work'] })
+    await openDirectories()
 
     expect(screen.queryByText(/per-platform setting/)).not.toBeInTheDocument()
   })
@@ -336,7 +365,8 @@ describe('AdapterSettings config saving', () => {
       { updateConfig },
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clear default project' }))
+    fireEvent.click(screen.getByText('Default project and allowed directories'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear default project' }))
     fireEvent.change(screen.getByLabelText('Bot Token'), { target: { value: '' } })
 
     fireEvent.click(screen.getByRole('tab', { name: 'Feishu' }))

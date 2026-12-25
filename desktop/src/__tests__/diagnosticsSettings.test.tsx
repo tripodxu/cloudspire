@@ -153,6 +153,11 @@ vi.mock('../components/chat/CodeViewer', () => ({
   CodeViewer: ({ code }: { code: string }) => <pre>{code}</pre>,
 }))
 
+function openDiagnostics() {
+  fireEvent.click(screen.getByText('System'))
+  fireEvent.click(screen.getByText('Diagnostics'))
+}
+
 describe('Settings > Diagnostics tab', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -263,7 +268,7 @@ describe('Settings > Diagnostics tab', () => {
   it('shows diagnostics status, actions, and recent events', async () => {
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
 
     expect(await screen.findByText('Log directory')).toBeInTheDocument()
     expect(screen.getByText('/tmp/claude/cloudspire/diagnostics')).toBeInTheDocument()
@@ -304,7 +309,7 @@ describe('Settings > Diagnostics tab', () => {
     }))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
 
     const section = await screen.findByRole('region', { name: 'Local index' })
     expect(within(section).queryByText('Shadow')).not.toBeInTheDocument()
@@ -326,7 +331,7 @@ describe('Settings > Diagnostics tab', () => {
     }))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: 'Rebuild local index' }))
 
     const dialog = await screen.findByRole('dialog', { name: 'Rebuild local index' })
@@ -348,7 +353,7 @@ describe('Settings > Diagnostics tab', () => {
     diagnosticsApiMock.rebuildLocalIndex.mockReturnValueOnce(request.promise)
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: 'Rebuild local index' }))
     const dialog = await screen.findByRole('dialog', { name: 'Rebuild local index' })
     const confirm = within(dialog).getByRole('button', { name: 'Rebuild local index' })
@@ -376,7 +381,7 @@ describe('Settings > Diagnostics tab', () => {
     }))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     const section = await screen.findByRole('region', { name: 'Local index' })
     expect(within(section).getByText('10 / 10')).toBeInTheDocument()
 
@@ -407,7 +412,7 @@ describe('Settings > Diagnostics tab', () => {
     diagnosticsApiMock.rebuildLocalIndex.mockReturnValueOnce(rebuildRequest.promise)
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     const section = await screen.findByRole('region', { name: 'Local index' })
     expect(within(section).getByText('10 / 10')).toBeInTheDocument()
 
@@ -459,7 +464,7 @@ describe('Settings > Diagnostics tab', () => {
       }))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     const section = await screen.findByRole('region', { name: 'Local index' })
     expect(await within(section).findByText('Indexing runs in the background. Session history remains available.')).toBeInTheDocument()
     expect(useUIStore.getState().toasts).toHaveLength(0)
@@ -473,7 +478,7 @@ describe('Settings > Diagnostics tab', () => {
     diagnosticsApiMock.getLocalIndexStatus.mockRejectedValueOnce(new Error('not found'))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
 
     expect(await screen.findByText('/tmp/claude/cloudspire/diagnostics')).toBeInTheDocument()
     const section = screen.getByRole('region', { name: 'Local index' })
@@ -487,7 +492,7 @@ describe('Settings > Diagnostics tab', () => {
       .mockRejectedValueOnce(new Error('not found'))
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     const section = await screen.findByRole('region', { name: 'Local index' })
     expect(within(section).getByText('120 / 120')).toBeInTheDocument()
 
@@ -538,7 +543,7 @@ describe('Settings > Diagnostics tab', () => {
     })
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
 
     const warning = await screen.findByRole('alert')
     expect(warning).toHaveTextContent('Detected or retained evidence of 2 corrupt diagnostic records.')
@@ -565,7 +570,7 @@ describe('Settings > Diagnostics tab', () => {
     })
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
 
     const warning = await screen.findByRole('alert')
     expect(warning).toHaveTextContent('One or more diagnostic surfaces or active writers temporarily exceed their own retention target.')
@@ -576,8 +581,9 @@ describe('Settings > Diagnostics tab', () => {
   it('marks the active settings tab and its decorative icon accessibly', async () => {
     render(<Settings />)
 
-    const diagnosticsTab = screen.getByRole('button', { name: 'Diagnostics' })
+    const diagnosticsTab = screen.getByRole('button', { name: 'System' })
     fireEvent.click(diagnosticsTab)
+    fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }))
     await screen.findByText('Log directory')
 
     expect(diagnosticsTab).toHaveAttribute('aria-current', 'page')
@@ -589,7 +595,7 @@ describe('Settings > Diagnostics tab', () => {
   it('exports a diagnostics bundle from the settings page', async () => {
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Export Bundle/i }))
 
     await waitFor(() => {
@@ -606,7 +612,7 @@ describe('Settings > Diagnostics tab', () => {
     try {
       render(<Settings />)
 
-      fireEvent.click(screen.getByText('Diagnostics'))
+      openDiagnostics()
       fireEvent.click(await screen.findByRole('button', { name: /Clear Logs/i }))
 
       const dialog = await screen.findByRole('dialog', { name: 'Clear Logs' })
@@ -647,7 +653,7 @@ describe('Settings > Diagnostics tab', () => {
     try {
       render(<Settings />)
 
-      fireEvent.click(screen.getByText('Diagnostics'))
+      openDiagnostics()
       fireEvent.click(await screen.findByRole('button', { name: /Copy Error Summary/i }))
 
       await waitFor(() => {
@@ -687,7 +693,7 @@ describe('Settings > Diagnostics tab', () => {
     try {
       render(<Settings />)
 
-      fireEvent.click(screen.getByText('Diagnostics'))
+      openDiagnostics()
       fireEvent.click(await screen.findByRole('button', { name: /Copy issue report/i }))
 
       await waitFor(() => {
@@ -719,7 +725,7 @@ describe('Settings > Diagnostics tab', () => {
     try {
       render(<Settings />)
 
-      fireEvent.click(screen.getByText('Diagnostics'))
+      openDiagnostics()
       fireEvent.click(await screen.findByRole('button', { name: 'Copy event ID: event-1' }))
 
       await waitFor(() => {
@@ -750,7 +756,7 @@ describe('Settings > Diagnostics tab', () => {
     try {
       render(<Settings />)
 
-      fireEvent.click(screen.getByText('Diagnostics'))
+      openDiagnostics()
       fireEvent.click(await screen.findByRole('button', { name: 'Copy event ID: event-1' }))
 
       await waitFor(() => {
@@ -777,7 +783,7 @@ describe('Settings > Diagnostics tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Run Doctor/i }))
 
     await waitFor(() => {
@@ -852,7 +858,7 @@ describe('Settings > Diagnostics tab', () => {
     })
 
     render(<Settings />)
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Run Doctor/i }))
 
     expect(await screen.findByText('Healthy: 1 · Not configured: 1 · Missing: 0 · Invalid: 1')).toBeInTheDocument()
@@ -867,7 +873,7 @@ describe('Settings > Diagnostics tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     expect(await screen.findByText(/User only/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Run Doctor/i }))
 
@@ -879,7 +885,7 @@ describe('Settings > Diagnostics tab', () => {
   it('clears an existing Doctor report when the active cwd changes', async () => {
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Run Doctor/i }))
     expect(await screen.findByText('~/.claude/cloudspire/providers.json')).toBeInTheDocument()
 
@@ -914,7 +920,7 @@ describe('Settings > Diagnostics tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Run Doctor/i }))
     expect(doctorApiMock.report).toHaveBeenCalledWith('/workspace/project')
 
@@ -964,7 +970,7 @@ describe('Settings > Diagnostics tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Reset safe UI state/i }))
     const dialog = await screen.findByRole('dialog', { name: 'Reset safe UI state' })
     fireEvent.click(within(dialog).getByRole('button', { name: /Reset safe UI state/i }))
@@ -1005,7 +1011,7 @@ describe('Settings > Diagnostics tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Diagnostics'))
+    openDiagnostics()
     fireEvent.click(await screen.findByRole('button', { name: /Reset safe UI state/i }))
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Reset safe UI state' }))
       .getByRole('button', { name: /Reset safe UI state/i }))

@@ -263,6 +263,8 @@ describe('ServerConnectionSettings', () => {
 
     render(<ServerConnectionSettings />)
 
+    expect(screen.queryByTestId('server-profile-add-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('server-empty-add-button')).toBeInTheDocument()
     expect(screen.getByTestId('server-profiles-empty-guide')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('server-empty-guide-button'))
     expect(await screen.findByTestId('server-setup-guide-modal')).toBeInTheDocument()
@@ -398,6 +400,8 @@ describe('ServerConnectionSettings', () => {
 
     render(<ServerConnectionSettings />)
 
+    expect(getAuthTokensSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Host a server on this computer'))
     expect(await screen.findByText('MacBook Air')).toBeInTheDocument()
     expect(getAuthTokensSpy).toHaveBeenCalled()
 

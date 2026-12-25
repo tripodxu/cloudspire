@@ -1,0 +1,29 @@
+.general-compact section.mt-7 {
+  margin-top: 22px;
+}
+
+.general-compact section.mt-7 > .mb-2 {
+  margin-bottom: 2px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.general-compact section.mt-7 > .mb-2 h3 {
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+}
+
+.general-compact section.mt-7 > .v6c-glass-card.divide-y > div {
+  padding-block: 10px;
+}
+
+/* Leave validation, warnings, footers and interactive help available. */
+.general-hide-hints header h2 + p,
+.general-hide-hints .general-appearance section.mt-7 h3 + p,
+.general-hide-hints .general-appearance .v6c-glass-card.divide-y > div > .flex > .min-w-0.flex-1 > .mt-0\.5.text-xs {
+  display: none;
+}
+
+.general-compact .settings-zoom-control {
+  min-width: 235px;
+}

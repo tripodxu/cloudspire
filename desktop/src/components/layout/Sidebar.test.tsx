@@ -1354,8 +1354,7 @@ describe('Sidebar', () => {
     const draft = useUIStore.getState().newSessionDraft
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     act(() => useTabStore.getState().closeTab(useTabStore.getState().activeTabId!))
-    expect(useTabStore.getState().activeTabId).toBe('old')
-    fireEvent.click(screen.getByRole('button', { name: 'New Session' }))
+    expect(useTabStore.getState().activeTabId).toBeNull()
     expect(screen.getByLabelText('Draft text')).toBe(composer)
     expect(composer).toHaveValue('Keep these unsent edits')
     expect(useUIStore.getState().newSessionDraft).toBe(draft)
@@ -1405,7 +1404,7 @@ describe('Sidebar', () => {
 
     const region = screen.getByTestId('sidebar-title-region')
 
-    expect(region).toHaveTextContent('cloudspire')
+    expect(region).toHaveTextContent('Cloudspire')
     expect(region).not.toHaveTextContent('Claude Code')
   })
 
@@ -3347,16 +3346,15 @@ describe('Sidebar', () => {
     expect(screen.getByRole('complementary')).toHaveAttribute('data-state', 'open')
   })
 
-  it('shows the brand mark only on the rail, where the wordmark is replaced', async () => {
+  it('keeps the Cloudspire mark when collapsing the sidebar wordmark', async () => {
     render(<Sidebar />)
 
     // Scope to the active brand slot — the GitHub link in the same header is
     // also an svg and would answer a looser query.
     const brandSlot = () => screen.getByTestId('sidebar-brand-slot')
 
-    // Expanded, the wordmark carries the brand and the mark beside it is clutter.
-    expect(brandSlot()).toHaveTextContent('cloudspire')
-    expect(brandSlot().querySelector('svg')).toBeNull()
+    expect(brandSlot()).toHaveTextContent('Cloudspire')
+    expect(brandSlot().querySelector('svg')).not.toBeNull()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
