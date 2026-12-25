@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { fixture, provenance, head, base, now, session, discovery, mergeSha } from './test-helpers'
+import { routerTest as test, fixture, provenance, head, base, now, session, discovery, mergeSha } from './test-helpers'
 
 const fixtures: ReturnType<typeof fixture>[] = []
 afterEach(() => { for (const f of fixtures.splice(0)) f.cleanup() })

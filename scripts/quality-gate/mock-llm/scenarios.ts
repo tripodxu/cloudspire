@@ -1006,7 +1006,10 @@ export function createMockOnlyRunners(
                 if (ratioOrSize !== (protocol === 'xai_images' ? '16:9' : '1536x1024')) throw new Error('the ordinary image protocol did not preserve its 16:9 ratio')
                 if (protocol === 'xai_images' && imageRequest.body.resolution !== resolution) throw new Error('the xAI image protocol did not preserve its resolution')
               }
-              if (!streamedText(socket.messages.slice(start)).includes(image.path)) throw new Error('image path never reached the client')
+              // The fixture echoes the tool result as JSON, including escaped Windows separators.
+              const clientText = streamedText(socket.messages.slice(start))
+              const clientResult = JSON.parse(clientText.replace(/^Tool result: /, ''))
+              if (clientResult.images?.[0]?.path !== image.path) throw new Error('image path never reached the client')
               source = image.path
             }
           } finally {

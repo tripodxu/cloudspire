@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fixture, now, timestamp, createdSince, discovery, cli, session, head, base, mergeSha, provenance } from './test-helpers'
+import { routerTest as test, checkoutSeparator, fixture, now, timestamp, createdSince, discovery, cli, session, head, base, mergeSha, provenance } from './test-helpers'
 import { listCommandDescriptors } from './commands'
 import { execute } from './router'
 import { resolveLayout } from './git'
@@ -22,7 +22,7 @@ const failure = (fn: () => unknown, message: string) => expect(fn).toThrow(messa
 describe('shared repository identity', () => {
   for (const separate of [false, true]) test(`linked worktrees share the primary database (separate=${separate})`, () => {
     const f = setup([1], separate)
-    const linked = join(f.root, 'linked 空间\nworktree')
+    const linked = join(f.root, 'linked 空间' + checkoutSeparator + 'worktree')
     f.git('worktree', 'add', '--detach', linked, 'HEAD')
     expect(resolveLayout(linked)).toEqual(f.layout())
     f.enqueue(1)

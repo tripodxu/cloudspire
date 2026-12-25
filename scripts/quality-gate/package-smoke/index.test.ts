@@ -333,11 +333,19 @@ describe('final macOS helper cursor resource verification', () => {
     let executed = false
     if (mode !== 'external-frame-symlink') rmSync(source.sequence, { recursive: true })
     if (mode === 'file') writeFileSync(source.sequence, 'not a directory')
-    if (mode === 'external-symlink') symlinkSync(source.rootDir, source.sequence, 'dir')
-    if (mode === 'external-frame-symlink') {
-      const external = join(source.rootDir, 'build-tree-frame.png')
-      writeFileSync(external, 'outside the packaged helper')
-      symlinkSync(external, join(source.sequence, 'frame_0.png'))
+    if (mode === 'external-symlink' || mode === 'external-frame-symlink') {
+      const external = join(source.rootDir, 'build-tree')
+      mkdirSync(external)
+      writeFileSync(join(external, 'frame_0.png'), 'outside the packaged helper')
+      if (mode === 'external-symlink') {
+        symlinkSync(external, source.sequence, process.platform === 'win32' ? 'junction' : 'dir')
+      } else if (process.platform === 'win32') {
+        // Directory junctions exercise realpath traversal without requiring
+        // elevated Windows file-symlink privileges.
+        symlinkSync(external, join(source.sequence, 'frames'), 'junction')
+      } else {
+        symlinkSync(join(external, 'frame_0.png'), join(source.sequence, 'frame_0.png'))
+      }
     }
     const report = await inspectPackage(source.rootDir, {
       platform: 'macos', arch: 'arm64', packageKind: 'dir', hostPlatform: 'macos', hostArch: 'arm64',
@@ -346,6 +354,9 @@ describe('final macOS helper cursor resource verification', () => {
     expect(executed).toBe(false)
     expect(report.passed).toBe(false)
     expect(report.missingChecks.some(check => check.label === structureLabel)).toBe(true)
+    if (mode.includes('symlink')) {
+      expect(report.notes.some(note => note.includes('cursor resource escapes the helper app'))).toBe(true)
+    }
     expect(report.passedChecks.some(check => check.label === executionLabel)).toBe(false)
   })
 
@@ -450,10 +461,18 @@ describe('packaged artifact inspection', () => {
     writeFile(rootDir, `${nodePty}/prebuilds/darwin-arm64/spawn-helper`, thinMachO('arm64'))
 
     const squirrel = `${frameworks}/Squirrel.framework`
-    const squirrelTarget = `${squirrel}/Versions/A/Squirrel`
+    const squirrelTarget = process.platform === 'win32'
+      ? `${frameworks}/Versions/A/Squirrel`
+      : `${squirrel}/Versions/A/Squirrel`
     writeFile(rootDir, squirrelTarget, thinMachO('arm64'))
     rmSync(join(rootDir, squirrel, 'Squirrel'))
-    symlinkSync('Versions/A/Squirrel', join(rootDir, squirrel, 'Squirrel'))
+    if (process.platform === 'win32') {
+      // Link the parent so deleting the target still breaks the binary path.
+      rmSync(join(rootDir, squirrel), { recursive: true })
+      symlinkSync(dirname(join(rootDir, squirrelTarget)), join(rootDir, squirrel), 'junction')
+    } else {
+      symlinkSync('Versions/A/Squirrel', join(rootDir, squirrel, 'Squirrel'))
+    }
     const inspect = () => inspectPackagedArtifacts(rootDir, {
       platform: 'macos',
       arch: 'arm64',

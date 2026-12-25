@@ -1,9 +1,30 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codeOwnerLogins, evaluateChangePolicy } from './change-policy'
 import { createSandboxedTestEnvironment } from './test-environment'
+
+// Exercise the real CLI and dependency graph with deterministic inputs. The
+// checkout's unrelated import edges and size must not alter these decisions.
+async function runPolicyPlan(dir: string, outputPath: string, args: string[]) {
+  mkdirSync(join(dir, 'desktop/src/pages'), { recursive: true })
+  mkdirSync(join(dir, 'src/utils'), { recursive: true })
+  writeFileSync(join(dir, 'src/utils/context.ts'), 'export const context = {}')
+  writeFileSync(join(dir, 'desktop/src/pages/Settings.tsx'), "export { context } from '../../../src/utils/context'")
+  const proc = Bun.spawn([
+    process.execPath, '--no-env-file', 'run', join(import.meta.dir, 'change-policy.ts'), ...args, '--plan-only',
+  ], {
+    cwd: dir, env: createSandboxedTestEnvironment(join(dir, 'home'), { GITHUB_OUTPUT: outputPath }),
+    stdout: 'pipe', stderr: 'pipe',
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text(),
+  ])
+  expect(code, stderr).toBe(0)
+  expect(stdout).not.toContain('(degraded fallback)')
+  return readFileSync(outputPath, 'utf8')
+}
 
 describe('evaluateChangePolicy', () => {
   test.each([
@@ -380,24 +401,7 @@ describe('evaluateChangePolicy', () => {
       writeFileSync(filesPath, 'desktop/src/pages/Settings.tsx\n')
       writeFileSync(labelsPath, '')
 
-      const proc = Bun.spawn([
-        'bun',
-        'run',
-        'scripts/pr/change-policy.ts',
-        '--files',
-        filesPath,
-        '--labels-file',
-        labelsPath,
-        '--plan-only',
-      ], {
-        cwd: process.cwd(),
-        env: { ...process.env, GITHUB_OUTPUT: outputPath },
-        stdout: 'pipe',
-        stderr: 'pipe',
-      })
-
-      expect(await proc.exited).toBe(0)
-      const outputs = readFileSync(outputPath, 'utf8')
+      const outputs = await runPolicyPlan(dir, outputPath, ['--files', filesPath, '--labels-file', labelsPath])
       expect(outputs).toContain('blocked=true')
       expect(outputs).toContain('desktop_checks=true')
       expect(outputs).toContain('desktop_native_checks=false')
@@ -473,20 +477,17 @@ describe('change-policy CLI owner exemption', () => {
         writeFileSync(join(dir, 'labels.txt'), '')
         writeFileSync(join(dir, 'author.txt'), `${author}\n`)
         writeFileSync(join(dir, 'CODEOWNERS'), '/src/utils/ @NanmiCoder\n')
-        const proc = Bun.spawn([
-          'bun', 'run', 'scripts/pr/change-policy.ts',
+        return runPolicyPlan(dir, outputPath, [
           '--files', join(dir, 'files.txt'),
           '--labels-file', join(dir, 'labels.txt'),
           '--author-file', join(dir, 'author.txt'),
           '--codeowners-file', join(dir, 'CODEOWNERS'),
-          '--plan-only',
-        ], { cwd: process.cwd(), env: { ...process.env, GITHUB_OUTPUT: outputPath }, stdout: 'pipe', stderr: 'pipe' })
-        expect(await proc.exited).toBe(0)
-        return readFileSync(outputPath, 'utf8')
+        ])
       }
 
       const owner = await run('NanmiCoder')
       expect(owner).toContain('blocked=false')
+      expect(owner).toContain('desktop_checks=true')
       expect(owner).toContain('cli_core_override=codeowner-author')
       const outsider = await run('someone-else')
       expect(outsider).toContain('blocked=true')

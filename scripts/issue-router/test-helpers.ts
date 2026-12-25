@@ -1,3 +1,4 @@
+import { test } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -16,10 +17,19 @@ export const session = { client: 'test-client', host: 'test-host', session_id: '
 export const provenance = { source: 'fixture', reference: 'fixture://observation/1', observed_at: timestamp }
 export const discovery = { ...provenance, complete: true, sessions: [], prs: [] }
 export const cli = resolve(import.meta.dir, 'cli.ts')
+// Win32 disallows control characters. Exercise the same NUL-delimited Git
+// records with Unicode and spaces there, and embedded newlines on POSIX.
+export const checkoutSeparator = process.platform === 'win32' ? ' ' : '\n'
+
+// Every command revalidates the shared checkout through several real Git
+// processes. Windows process startup alone can exceed Bun's five-second default.
+export function routerTest(name: string, body: () => void | Promise<void>, timeout?: number) {
+  test(name, body, process.platform === 'win32' ? 90_000 : timeout)
+}
 
 export function fixture(separate = false) {
   const root = mkdtempSync(join(tmpdir(), 'issue-router-'))
-  const primary = join(root, 'primary 空间\ncheckout')
+  const primary = join(root, 'primary 空间' + checkoutSeparator + 'checkout')
   const home = join(root, 'isolated-home')
   mkdirSync(home)
   const env = {
@@ -31,6 +41,7 @@ export function fixture(separate = false) {
   }
   function git(...args: string[]) {
     const child = spawnSync('git', ['-C', primary, ...args], { env, encoding: 'utf8' })
+    if (child.error) throw child.error
     if (child.status !== 0) throw new Error(child.stderr)
     return child.stdout
   }
