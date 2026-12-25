@@ -148,6 +148,30 @@ describe('downloadAsset', () => {
     expect(result.resumedFromBytes).toBe(123_456)
   })
 
+  it('restarts a Windows range transfer if its partial file disappears before reopening', async () => {
+    const server = await serve()
+    const destination = join(dir, 'file.bin')
+    const part = partPathFor(destination)
+    await writeFile(part, content.subarray(0, 45_000))
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const result = await downloadAsset(assetFor(content, [`${server.origin}/file`]), destination, {
+        fetch: async (url, init) => {
+          const response = await fetch(url, init as RequestInit)
+          if (response.status === 206) await rm(part)
+          return response
+        },
+        sleep: noSleep,
+      })
+      expect(result.resumedFromBytes).toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+    expect(server.gets().map(request => request.range)).toEqual(['bytes=45000-', undefined])
+    expect(Buffer.compare(await readFile(destination), content)).toBe(0)
+  })
+
   it('restarts from zero when the server ignores Range and answers 200', async () => {
     const server = await serve({ ignoreRange: true })
     const destination = join(dir, 'file.bin')

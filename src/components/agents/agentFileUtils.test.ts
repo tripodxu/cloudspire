@@ -479,6 +479,32 @@ describe('agent file paths and persistence', () => {
     await expect(fs.stat(nestedFile)).rejects.toThrow()
   })
 
+  test('Windows updates preserve the verified agent file and truncate the previous longer body', async () => {
+    const agent: CustomAgentDefinition = {
+      agentType: 'shorter-review',
+      whenToUse: 'Review',
+      rawSystemPrompt: 'A long, obsolete paragraph. '.repeat(40),
+      getSystemPrompt: () => 'Review',
+      source: 'projectSettings',
+    }
+    await saveAgentToFile('projectSettings', agent.agentType, agent.whenToUse, ['Read'], agent.rawSystemPrompt)
+    const file = getNewAgentFilePath(agent)
+    const original = await fs.stat(file, { bigint: true })
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      // Exercise the handle-checking path with actual files on POSIX CI too.
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      await updateAgentFile(agent, 'Review', ['Read'], 'Short.')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+    const updated = await fs.stat(file, { bigint: true })
+    expect(updated.ino).toBe(original.ino)
+    expect(updated.dev).toBe(original.dev)
+    expect(updated.size).toBeLessThan(original.size)
+    expect(parseFrontmatter(await fs.readFile(file, 'utf-8')).content.trim()).toBe('Short.')
+  })
+
   test('rejects a project agent replaced between validation and opening without truncating the replacement', async () => {
     const agent: CustomAgentDefinition = {
       agentType: 'reviewer',
