@@ -39,7 +39,7 @@
       "dist/**",
       "electron-dist/**",
       "node_modules/node-pty/**",
-      "dist/m/assets/node_modules/**",
+      "dist/m/assets/**/node_modules/**",
       "src-tauri/binaries/**",
       "src-tauri/icons/**",
       "!src-tauri/icons/ios/**",
