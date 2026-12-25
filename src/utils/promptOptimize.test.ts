@@ -198,5 +198,5 @@ if (!process.env.PROMPT_OPTIMIZE_LOOPBACK_FIXTURE) {
     } finally {
       server.stop(true)
     }
-  })
+  }, 10_000) // Include cold imports within the 12-second parent watchdog.
 }

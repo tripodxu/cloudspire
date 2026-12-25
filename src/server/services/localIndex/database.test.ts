@@ -1260,18 +1260,18 @@ describe('local index database', () => {
     })
 
     const { Database } = await import('bun:sqlite')
-    type QueryMethod = (
+    type PrepareMethod = (
       sql: string,
-    ) => ReturnType<InstanceType<typeof Database>['query']>
+    ) => ReturnType<InstanceType<typeof Database>['prepare']>
     const databasePrototype = Database.prototype as unknown as {
-      query: QueryMethod
+      prepare: PrepareMethod
     }
-    const originalQuery = databasePrototype.query
+    const originalPrepare = databasePrototype.prepare
     const cachedSql = 'SELECT ? AS value'
     let prepareCount = 0
-    let capturedStatement: ReturnType<QueryMethod> | undefined
-    databasePrototype.query = function (sql: string) {
-      const statement = originalQuery.call(this, sql)
+    let capturedStatement: ReturnType<PrepareMethod> | undefined
+    databasePrototype.prepare = function (sql: string) {
+      const statement = originalPrepare.call(this, sql)
       if (sql === cachedSql) {
         prepareCount += 1
         capturedStatement = statement
@@ -1295,6 +1295,14 @@ describe('local index database', () => {
         'Local index database operation is no longer active',
       )
 
+      const beforeTrim = capturedStatement
+      localIndexDatabase.shrinkMemory()
+      expect(() => beforeTrim?.get(3)).toThrow()
+      expect(localIndexDatabase.read(operation =>
+        operation.get<{ value: number }>(cachedSql, 3)?.value,
+      )).toBe(3)
+      expect(prepareCount).toBe(2)
+      expect(capturedStatement).not.toBe(beforeTrim)
       expect(() => localIndexDatabase.close()).not.toThrow()
       expect(() => capturedStatement?.get(4)).toThrow()
       expect(() => localIndexDatabase.read(() => null)).toThrow(
@@ -1304,7 +1312,7 @@ describe('local index database', () => {
         'Local index database is closed',
       )
     } finally {
-      databasePrototype.query = originalQuery
+      databasePrototype.prepare = originalPrepare
       localIndexDatabase.close()
     }
   })
