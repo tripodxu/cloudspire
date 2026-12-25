@@ -26,6 +26,17 @@ function makeTempDir(): string {
   return dir
 }
 
+function linkPetFile(target: string, link: string) {
+  try {
+    fs.symlinkSync(target, link, 'file')
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    // Without CreateSymbolicLink privilege, use a real reparse point at the
+    // same leaf. The loader must report a symlink before checking file type.
+    fs.symlinkSync(makeTempDir(), link, 'junction')
+  }
+}
+
 function pngHeader(width = 1536, height = 2288): Buffer {
   const data = Buffer.alloc(24)
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(data)
@@ -337,7 +348,7 @@ describe('createCustomPetFromAtlas', () => {
     expect(fs.readFileSync(path.join(root, 'safe-pet', 'spritesheet.png'))).toEqual(pngHeader())
 
     const symlinkPath = path.join(root, 'linked.png')
-    fs.symlinkSync(atlasPath, symlinkPath)
+    linkPetFile(atlasPath, symlinkPath)
     await expect(createCustomPetFromAtlas({
       ...input,
       slug: 'linked-pet',
@@ -419,7 +430,7 @@ describe('createCustomPetFromImage', () => {
     expect(fs.readFileSync(path.join(root, 'safe-image', 'pet.png'))).toEqual(pngHeader(512, 640))
 
     const symlinkPath = path.join(root, 'linked.png')
-    fs.symlinkSync(imagePath, symlinkPath)
+    linkPetFile(imagePath, symlinkPath)
     await expect(createCustomPetFromImage({
       ...input,
       slug: 'linked-image',
@@ -530,7 +541,7 @@ describe('loadCustomPets', () => {
     fs.mkdirSync(linkedDir)
     fs.writeFileSync(path.join(linkedDir, 'pet.json'), JSON.stringify(validSingleImageManifest()))
     fs.writeFileSync(path.join(outside, 'pet.webp'), webpHeader(512, 640))
-    fs.symlinkSync(path.join(outside, 'pet.webp'), path.join(linkedDir, 'pet.webp'))
+    linkPetFile(path.join(outside, 'pet.webp'), path.join(linkedDir, 'pet.webp'))
     writeSingleImagePet(
       root,
       'animated-image',
@@ -683,7 +694,7 @@ describe('loadCustomPets', () => {
     const root = makeTempDir()
     const outside = makeTempDir()
     writePet(outside, 'target')
-    fs.symlinkSync(path.join(outside, 'target'), path.join(root, 'linked-pet'), 'dir')
+    fs.symlinkSync(path.join(outside, 'target'), path.join(root, 'linked-pet'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const result = await loadCustomPets({ root, inspectImageSize: validSizeInspector })
 
@@ -701,19 +712,19 @@ describe('loadCustomPets', () => {
 
     if (target === 'manifest') {
       fs.writeFileSync(path.join(outside, 'pet.json'), JSON.stringify(validManifest()))
-      fs.symlinkSync(path.join(outside, 'pet.json'), path.join(petDir, 'pet.json'))
+      linkPetFile(path.join(outside, 'pet.json'), path.join(petDir, 'pet.json'))
       fs.writeFileSync(path.join(petDir, 'spritesheet.webp'), webpHeader())
     } else if (target === 'image') {
       fs.writeFileSync(path.join(petDir, 'pet.json'), JSON.stringify(validManifest()))
       fs.writeFileSync(path.join(outside, 'spritesheet.webp'), webpHeader())
-      fs.symlinkSync(path.join(outside, 'spritesheet.webp'), path.join(petDir, 'spritesheet.webp'))
+      linkPetFile(path.join(outside, 'spritesheet.webp'), path.join(petDir, 'spritesheet.webp'))
     } else {
       fs.writeFileSync(path.join(petDir, 'pet.json'), JSON.stringify(validManifest({
         spritesheetPath: 'assets/spritesheet.webp',
       })))
       fs.mkdirSync(path.join(outside, 'assets'))
       fs.writeFileSync(path.join(outside, 'assets', 'spritesheet.webp'), webpHeader())
-      fs.symlinkSync(path.join(outside, 'assets'), path.join(petDir, 'assets'), 'dir')
+      fs.symlinkSync(path.join(outside, 'assets'), path.join(petDir, 'assets'), process.platform === 'win32' ? 'junction' : 'dir')
     }
 
     const result = await loadCustomPets({ root, inspectImageSize: validSizeInspector })

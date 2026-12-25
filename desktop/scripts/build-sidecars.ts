@@ -243,6 +243,11 @@ async function compileExecutable({
     ],
     compile: {
       target: bunTarget,
+      // A matching, pre-staged target runtime keeps offline builds from trying
+      // to resolve the cross-compilation executable from the package registry.
+      ...(process.env.CLOUDSPIRE_SIDECAR_BUN_PATH
+        ? { executablePath: process.env.CLOUDSPIRE_SIDECAR_BUN_PATH }
+        : {}),
       outfile: outfileBase,
       autoloadTsconfig: true,
       autoloadPackageJson: true,

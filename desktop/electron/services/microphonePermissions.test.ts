@@ -238,8 +238,11 @@ describe('createRendererUrlMatcher', () => {
 
   it('tolerates percent-encoding differences, and drive-letter case only on Windows', () => {
     const entry = '/Applications/My App/dist/index.html'
-    const encoded = 'file:///Applications/My%20App/dist/index.html'
-    const differentCase = 'file:///applications/my%20app/dist/index.html'
+    // Use a native absolute URL (including the drive on Windows), then vary
+    // the spelling of the same path independently of the host platform.
+    const href = pathToFileURL(entry).href
+    const encoded = href.replace('/Applications/', '/%41pplications/')
+    const differentCase = href.toLowerCase()
     expect(createRendererUrlMatcher(entry, 'darwin')(encoded)).toBe(true)
     expect(createRendererUrlMatcher(entry, 'darwin')(differentCase)).toBe(false)
     expect(createRendererUrlMatcher(entry, 'win32')(differentCase)).toBe(true)

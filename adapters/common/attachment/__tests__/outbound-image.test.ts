@@ -50,9 +50,15 @@ describe('loadSafeOutboundImage', () => {
     const root = makeTempRoot('outbound-root-')
     const outside = makeTempRoot('outbound-outside-')
     const secretPath = path.join(outside, 'secret.png')
-    const symlinkPath = path.join(root, 'escape.png')
+    const symlinkPath = process.platform === 'win32'
+      ? path.join(root, 'escape', 'secret.png')
+      : path.join(root, 'escape.png')
     fs.writeFileSync(secretPath, Buffer.from('secret'))
-    fs.symlinkSync(secretPath, symlinkPath)
+    if (process.platform === 'win32') {
+      fs.symlinkSync(outside, path.dirname(symlinkPath), 'junction')
+    } else {
+      fs.symlinkSync(secretPath, symlinkPath)
+    }
 
     const direct = await loadSafeOutboundImage({
       id: 'outside',
