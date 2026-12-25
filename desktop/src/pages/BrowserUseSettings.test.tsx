@@ -92,6 +92,18 @@ describe('BrowserUseSettings', () => {
     expect(toggle).toBeChecked()
   })
 
+  it('defers browser controls and stops the Live Attach wizard when the section closes', async () => {
+    render(<BrowserUseSettings />)
+    const section = await screen.findByText('System browser and CDP connection')
+    expect(screen.queryByText('Google Chrome')).not.toBeInTheDocument()
+    fireEvent.click(section)
+    fireEvent.click(await screen.findByRole('button', { name: '2-step setup guide' }))
+    expect(screen.getByTestId('chrome-live-attach-wizard')).toBeInTheDocument()
+    fireEvent.click(section)
+    await waitFor(() => expect(screen.queryByTestId('chrome-live-attach-wizard')).not.toBeInTheDocument())
+    expect(screen.getByText('Google Chrome')).not.toBeVisible()
+  })
+
   it('polls every 1.5s in the 2-step Live Attach wizard and connects Chrome', async () => {
     const portReadyStatus: BrowserUseStatus = {
       ...baseStatus,
@@ -123,6 +135,7 @@ describe('BrowserUseSettings', () => {
     })
 
     render(<BrowserUseSettings />)
+    fireEvent.click(await screen.findByText('System browser and CDP connection'))
     await screen.findByText('Google Chrome')
 
     vi.useFakeTimers()
@@ -167,6 +180,7 @@ describe('BrowserUseSettings', () => {
     })
 
     render(<BrowserUseSettings />)
+    fireEvent.click(await screen.findByText('System browser and CDP connection'))
     await screen.findByText('Managed Isolated Chrome')
 
     fireEvent.click(screen.getByRole('button', { name: 'Launch managed browser' }))
@@ -275,6 +289,7 @@ describe('BrowserUseSettings', () => {
     })
 
     render(<BrowserUseSettings />)
+    fireEvent.click(await screen.findByText('System browser and CDP connection'))
     await screen.findByText('Google Chrome')
 
     // SettingsSwitchRow hides duplicate visible switch label while preserving aria-label
@@ -329,6 +344,7 @@ describe('BrowserUseSettings', () => {
     })
 
     render(<BrowserUseSettings />)
+    fireEvent.click(await screen.findByText('System browser and CDP connection'))
     await screen.findByText('Google Chrome')
 
     const headlessToggle = screen.getByLabelText('Run Managed Chrome headless')

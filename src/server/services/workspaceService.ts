@@ -8,9 +8,7 @@ import { diffLines } from 'diff'
 import type { MessageEntry } from './sessionService.js'
 import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
-import { expandTilde } from '../../utils/permissions/pathValidation.js'
 import { resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
-import { isAllowedFilesystemPath } from '../api/filesystem.js'
 import { isWithinRegisteredFilesystemRoot } from './filesystemAccessRoots.js'
 import {
   changedWorkspaceWatchEntries,
@@ -390,7 +388,38 @@ export function parseStatus(code: string): WorkspaceFileStatus {
   return 'unknown'
 }
 
+type SharedWatchSubscriber = {
+  relativePath: string
+  validate: () => Promise<void>
+  notify: (names: string[]) => void
+  fail: (error: Error) => void
+}
+
+type SharedDirectoryWatcher = {
+  absolutePath: string
+  subscribers: Set<SharedWatchSubscriber>
+  watcher: FSWatcher | null
+  state: WorkspaceWatchState | null
+  scan: ReturnType<typeof createWorkspaceWatchScan> | null
+  scanAbort: AbortController
+  stopped: boolean
+  lastEventAt: number
+  nextReconcileAt: number
+  quietStreak: number
+  ready: Promise<void>
+  reconcile: () => Promise<void>
+  failAll: (error: unknown) => void
+  dispose: () => void
+}
+
+const HEALTHY_WATCH_RECONCILE_BACKOFF_MS = [250, 1_000, 3_000, 5_000] as const
+
 export class WorkspaceService {
+  private readonly sharedDirWatchers = new Map<string, SharedDirectoryWatcher>()
+  private readonly inFlightStatus = new Map<string, Promise<WorkspaceStatusResult>>()
+  private sharedReconciliationTimer: ReturnType<typeof setTimeout> | undefined
+  private sharedReconciliationCursor = 0
+
   constructor(
     private readonly resolveSessionWorkDir: (
       sessionId: string,
@@ -403,11 +432,76 @@ export class WorkspaceService {
     ) => Promise<FileHistorySnapshot[]> = async () => [],
   ) {}
 
+  getSharedDirectoryWatcherCountForTests(): number {
+    return this.sharedDirWatchers.size
+  }
+
+  private stopSharedReconciliationIfIdle(): void {
+    if (this.sharedDirWatchers.size === 0 && this.sharedReconciliationTimer !== undefined) {
+      clearTimeout(this.sharedReconciliationTimer)
+      this.sharedReconciliationTimer = undefined
+      this.sharedReconciliationCursor = 0
+    }
+  }
+
+  private scheduleSharedReconciliation(): void {
+    if (this.sharedReconciliationTimer !== undefined || this.sharedDirWatchers.size === 0) return
+    const now = Date.now()
+    let nextDelay = HEALTHY_WATCH_RECONCILE_BACKOFF_MS[HEALTHY_WATCH_RECONCILE_BACKOFF_MS.length - 1]
+    for (const entry of this.sharedDirWatchers.values()) {
+      if (entry.stopped) continue
+      const remaining = Math.max(0, entry.nextReconcileAt - now)
+      if (remaining < nextDelay) nextDelay = remaining
+    }
+    const delayMs = Math.max(WORKSPACE_WATCH_RECONCILIATION.intervalMs, nextDelay)
+    this.sharedReconciliationTimer = setTimeout(async () => {
+      this.sharedReconciliationTimer = undefined
+      const entries = [...this.sharedDirWatchers.values()].filter(entry => !entry.stopped)
+      if (entries.length === 0) {
+        this.sharedReconciliationCursor = 0
+        return
+      }
+      const tickNow = Date.now()
+      const dueEntries = entries.filter(entry => entry.nextReconcileAt <= tickNow || entry.scan !== null || entry.watcher === null)
+      const count = Math.min(dueEntries.length, WORKSPACE_WATCH_RECONCILIATION.directoriesPerTick)
+      for (let index = 0; index < count; index++) {
+        const entry = dueEntries[this.sharedReconciliationCursor % dueEntries.length]!
+        this.sharedReconciliationCursor = (this.sharedReconciliationCursor + 1) % dueEntries.length
+        if (entry.stopped || !this.sharedDirWatchers.has(entry.absolutePath)) continue
+        try {
+          await entry.reconcile()
+        } catch (error) {
+          entry.failAll(error)
+        }
+      }
+      this.scheduleSharedReconciliation()
+    }, delayMs)
+    this.sharedReconciliationTimer.unref?.()
+  }
+
   async getStatus(
     sessionId: string,
     options?: WorkspaceStatusOptions,
   ): Promise<WorkspaceStatusResult> {
     const includeChangedFiles = options?.includeChangedFiles !== false
+    const statusKey = `${sessionId}:${includeChangedFiles ? 'full' : 'meta'}`
+    const existing = this.inFlightStatus.get(statusKey)
+    if (existing) return existing
+    const promise = this.getStatusImpl(sessionId, includeChangedFiles)
+    this.inFlightStatus.set(statusKey, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.inFlightStatus.get(statusKey) === promise) {
+        this.inFlightStatus.delete(statusKey)
+      }
+    }
+  }
+
+  private async getStatusImpl(
+    sessionId: string,
+    includeChangedFiles: boolean,
+  ): Promise<WorkspaceStatusResult> {
     const workDir = await this.requireWorkDir(sessionId)
     const workspaceInfo = await this.getWorkspaceRoot(workDir)
     if (workspaceInfo.kind === 'missing') {
@@ -905,6 +999,171 @@ export class WorkspaceService {
     }
   }
 
+  private acquireSharedDirectoryWatcher(
+    absolutePath: string,
+    subscriber: SharedWatchSubscriber,
+  ): { entry: SharedDirectoryWatcher; release: () => void } {
+    let entry = this.sharedDirWatchers.get(absolutePath)
+    if (!entry || entry.stopped) {
+      const scanAbort = new AbortController()
+      const created: SharedDirectoryWatcher = {
+        absolutePath,
+        subscribers: new Set([subscriber]),
+        watcher: null,
+        state: null,
+        scan: null,
+        scanAbort,
+        stopped: false,
+        lastEventAt: Date.now(),
+        nextReconcileAt: Date.now() + WORKSPACE_WATCH_RECONCILIATION.intervalMs,
+        quietStreak: 0,
+        ready: Promise.resolve(),
+        reconcile: async () => {},
+        failAll: () => {},
+        dispose: () => {
+          if (created.stopped) return
+          created.stopped = true
+          created.scanAbort.abort()
+          if (created.scan) {
+            void created.scan.close().catch(() => {})
+            created.scan = null
+          }
+          if (created.watcher) {
+            created.watcher.close()
+            created.watcher = null
+          }
+          created.subscribers.clear()
+          if (this.sharedDirWatchers.get(absolutePath) === created) {
+            this.sharedDirWatchers.delete(absolutePath)
+          }
+          this.stopSharedReconciliationIfIdle()
+        },
+      }
+      this.sharedDirWatchers.set(absolutePath, created)
+
+      const failAll = (error: unknown) => {
+        if (created.stopped) return
+        const err = error instanceof Error ? error : new Error(String(error))
+        const affected = [...created.subscribers]
+        created.dispose()
+        for (const sub of affected) sub.fail(err)
+      }
+      created.failAll = failAll
+
+      const validateSubscribers = async (): Promise<boolean> => {
+        for (const sub of [...created.subscribers]) {
+          if (created.stopped) return false
+          try {
+            await sub.validate()
+          } catch (error) {
+            created.subscribers.delete(sub)
+            sub.fail(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
+        if (created.subscribers.size === 0) {
+          created.dispose()
+          return false
+        }
+        return !created.stopped
+      }
+
+      const reconcileOnce = async (): Promise<void> => {
+        if (created.stopped) return
+        if (!(await validateSubscribers())) return
+        if (!created.scan) {
+          created.scan = createWorkspaceWatchScan(absolutePath, scanAbort.signal, isVcsMetadataDirectoryName)
+        }
+        const nextState = await created.scan.readChunk()
+        if (created.stopped) return
+        if (!nextState) return
+        created.scan = null
+        if (!(await validateSubscribers())) return
+        const before = created.state!
+        const names = changedWorkspaceWatchEntries(before, nextState)
+        const identityChanged = before.identity !== nextState.identity
+        const changed = names.length > 0 || identityChanged || before.fingerprint !== nextState.fingerprint
+        created.state = nextState
+        if (changed) {
+          created.quietStreak = 0
+          created.lastEventAt = Date.now()
+          created.nextReconcileAt = created.lastEventAt + WORKSPACE_WATCH_RECONCILIATION.intervalMs
+          for (const sub of [...created.subscribers]) {
+            const subNames = identityChanged && sub.relativePath !== '' ? [...names, ''] : names
+            sub.notify(subNames)
+          }
+        } else {
+          const now = Date.now()
+          if (created.watcher === null || now - created.lastEventAt < 1_500) {
+            created.quietStreak = 0
+            created.nextReconcileAt = now + WORKSPACE_WATCH_RECONCILIATION.intervalMs
+          } else {
+            created.quietStreak = Math.min(created.quietStreak + 1, HEALTHY_WATCH_RECONCILE_BACKOFF_MS.length - 1)
+            created.nextReconcileAt = now + HEALTHY_WATCH_RECONCILE_BACKOFF_MS[created.quietStreak]!
+          }
+        }
+      }
+      created.reconcile = reconcileOnce
+
+      created.ready = (async () => {
+        try {
+          await subscriber.validate()
+          const initialState = await readWorkspaceWatchState(absolutePath, scanAbort.signal, isVcsMetadataDirectoryName)
+          await subscriber.validate()
+          if (created.stopped) return
+          created.state = initialState
+          const nativeWatcher = watch(absolutePath, { recursive: false }, (_eventType, filename) => {
+            if (created.stopped) return
+            created.lastEventAt = Date.now()
+            created.quietStreak = 0
+            created.nextReconcileAt = created.lastEventAt + WORKSPACE_WATCH_RECONCILIATION.intervalMs
+            const name = filename?.toString()
+            if (name && isVcsMetadataDirectoryName(name.split(/[\\/]/)[0]!)) return
+            const payload = name ? [name] : []
+            for (const sub of [...created.subscribers]) sub.notify(payload)
+          })
+          created.watcher = nativeWatcher
+          nativeWatcher.on('error', (error) => {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+              // On Windows, deleting a watched child directory emits ENOENT on
+              // the native handle before the parent's watcher delivers the
+              // removal. Drop only the dead native handle so reconciliation and
+              // sibling ancestor watches still report the change cleanly.
+              if (created.watcher === nativeWatcher) {
+                created.watcher = null
+                created.quietStreak = 0
+                created.nextReconcileAt = Date.now() + WORKSPACE_WATCH_RECONCILIATION.intervalMs
+                try { nativeWatcher.close() } catch { /* already closed */ }
+              }
+              for (const sub of [...created.subscribers]) {
+                sub.notify(sub.relativePath !== '' ? [''] : [])
+              }
+              return
+            }
+            failAll(error)
+          })
+          await reconcileOnce()
+        } catch (error) {
+          created.dispose()
+          throw error
+        }
+      })()
+      entry = created
+    } else {
+      entry.subscribers.add(subscriber)
+    }
+
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      entry!.subscribers.delete(subscriber)
+      if (entry!.subscribers.size === 0) {
+        entry!.dispose()
+      }
+    }
+    return { entry, release }
+  }
+
   /** Watch only the requested directory levels, never the whole repository. */
   async watchDirectories(
     sessionId: string,
@@ -938,23 +1197,19 @@ export class WorkspaceService {
     }
     signal.throwIfAborted()
 
-    const watchers: FSWatcher[] = []
+    const releases: Array<() => void> = []
     const paths = new Set<string>()
     const directories = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | undefined
-    let reconciliationTimer: ReturnType<typeof setTimeout> | undefined
-    const scanAbort = new AbortController()
     let stopped = false
     const stop = () => {
       if (stopped) return
       stopped = true
       if (timer !== undefined) clearTimeout(timer)
-      if (reconciliationTimer !== undefined) clearTimeout(reconciliationTimer)
-      scanAbort.abort()
-      for (const scan of scans.values()) void scan.close().catch(() => {})
-      scans.clear()
+      timer = undefined
       signal.removeEventListener('abort', stop)
-      for (const watcher of watchers) watcher.close()
+      for (const release of releases) release()
+      releases.length = 0
       paths.clear()
       directories.clear()
     }
@@ -974,88 +1229,34 @@ export class WorkspaceService {
       }, 60)
     }
     const targetList = [...targets.values()]
-    const states = new Map<string, WorkspaceWatchState>()
-    const scans = new Map<string, ReturnType<typeof createWorkspaceWatchScan>>()
     const validate = async (target: typeof targetList[number]) => {
-      scanAbort.signal.throwIfAborted()
+      if (stopped || signal.aborted) throw new Error('Watch aborted')
       // Use the original workspace spelling too: a replaced symlink or a
       // changed session root must not keep scanning the former watch target.
       const resolved = await this.resolveWorkspacePath(sessionId, target.relativePath)
       if (resolved.canonicalTargetPath !== target.absolutePath) {
         throw new Error(`Watch directory changed its canonical path: ${target.relativePath}`)
       }
-      scanAbort.signal.throwIfAborted()
-    }
-    const snapshot = async (target: typeof targetList[number]) => {
-      await validate(target)
-      const state = await readWorkspaceWatchState(target.absolutePath, scanAbort.signal, isVcsMetadataDirectoryName)
-      await validate(target)
-      return state
-    }
-    const reconcile = async (target: typeof targetList[number]) => {
-      await validate(target)
-      let scan = scans.get(target.absolutePath)
-      if (!scan) {
-        scan = createWorkspaceWatchScan(target.absolutePath, scanAbort.signal, isVcsMetadataDirectoryName)
-        scans.set(target.absolutePath, scan)
-      }
-      const state = await scan.readChunk()
-      await validate(target)
-      if (stopped || signal.aborted) return
-      if (!state) return
-      scans.delete(target.absolutePath)
-      const before = states.get(target.absolutePath)!
-      const names = changedWorkspaceWatchEntries(before, state)
-      // A dead/replaced native watch must move to a live ancestor (and then
-      // back to the restored target). A coarse dirty directory alone is also
-      // used for ordinary child edits, so explicitly name the target itself.
-      if (before.identity !== state.identity && target.relativePath !== '') names.push('')
-      if (names.length || before.identity !== state.identity || before.fingerprint !== state.fingerprint) {
-        notify(target.relativePath, names)
-      }
-      states.set(target.absolutePath, state)
-    }
-    let cursor = 0
-    const scheduleReconciliation = () => {
-      if (stopped || signal.aborted) return
-      reconciliationTimer = setTimeout(async () => {
-        reconciliationTimer = undefined
-        try {
-          const count = Math.min(targetList.length, WORKSPACE_WATCH_RECONCILIATION.directoriesPerTick)
-          for (let index = 0; index < count; index++) {
-            if (stopped || signal.aborted) return
-            await reconcile(targetList[cursor]!)
-            cursor = (cursor + 1) % targetList.length
-          }
-          // Schedule after completion, so slow disks cannot accumulate scans.
-          scheduleReconciliation()
-        } catch (error) {
-          if (stopped || signal.aborted) return
-          stop()
-          onError?.(error instanceof Error ? error : new Error(String(error)))
-        }
-      }, WORKSPACE_WATCH_RECONCILIATION.intervalMs)
     }
     try {
-      // Capture before registration, then reconcile once before ready. Ongoing
-      // reconciliation also covers native stream rebuild gaps after startup.
-      for (const target of targetList) states.set(target.absolutePath, await snapshot(target))
       for (const target of targetList) {
-        scanAbort.signal.throwIfAborted()
-        const watcher = watch(target.absolutePath, { recursive: false }, (_eventType, filename) => {
-          if (stopped || signal.aborted) return
-          const name = filename?.toString()
-          if (name && isVcsMetadataDirectoryName(name.split(/[\\/]/)[0]!)) return
-          notify(target.relativePath, name ? [name] : [])
-        })
-        watchers.push(watcher)
-        watcher.on('error', (error) => {
-          stop()
-          onError?.(error)
-        })
+        signal.throwIfAborted()
+        const subscriber: SharedWatchSubscriber = {
+          relativePath: target.relativePath,
+          validate: () => validate(target),
+          notify: (names) => notify(target.relativePath, names),
+          fail: (error) => {
+            if (stopped || signal.aborted) return
+            stop()
+            onError?.(error)
+          },
+        }
+        const { entry, release } = this.acquireSharedDirectoryWatcher(target.absolutePath, subscriber)
+        releases.push(release)
+        await entry.ready
+        await validate(target)
       }
-      for (const target of targetList) await reconcile(target)
-      scheduleReconciliation()
+      this.scheduleSharedReconciliation()
     } catch (error) {
       stop()
       throw error
@@ -1726,7 +1927,9 @@ export class WorkspaceService {
   ): Promise<WorkspacePathResolution> {
     const isTildePath = this.isTildeRequestPath(requestedPath)
     const requestedAbsolutePath = isTildePath
-      ? resolveRelocatedAttachmentPath(path.resolve(normalizeDriveRootPathForPlatform(expandTilde(requestedPath))))
+      ? resolveRelocatedAttachmentPath(path.resolve(normalizeDriveRootPathForPlatform(
+          (await import('../../utils/permissions/pathValidation.js')).expandTilde(requestedPath),
+        )))
       : path.resolve(workDir, requestedPath || '.')
     if (!this.isWithinRoot(requestedAbsolutePath, workDir)) {
       // Files this session changed outside its workdir (the user pointed the
@@ -1747,7 +1950,7 @@ export class WorkspaceService {
         options?.allowAllowedLocalMedia
         && this.isRootedRequestPath(requestedPath)
         && this.isLocalMediaPreviewPath(requestedAbsolutePath)
-        && isAllowedFilesystemPath(requestedAbsolutePath)
+        && (await import('../api/filesystem.js')).isAllowedFilesystemPath(requestedAbsolutePath)
       ) {
         return this.resolveAllowedOutsideMediaPath(requestedAbsolutePath, requestedPath)
       }
@@ -1838,6 +2041,7 @@ export class WorkspaceService {
     absolutePath: string,
     requestedPath: string,
   ): Promise<WorkspacePathResolution> {
+    const { isAllowedFilesystemPath } = await import('../api/filesystem.js')
     const canonicalTargetPath = await this.resolveCanonicalPathAllowingMissingTail(absolutePath)
     if (
       !isAllowedFilesystemPath(canonicalTargetPath)

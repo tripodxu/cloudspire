@@ -183,6 +183,25 @@ describe('composer attachment payloads', () => {
     expect(attachments[0]?.path).toBe('E:\\Tool\\Temp\\broken.png')
   })
 
+  it('shares an exact path within one batch, retaining order and refreshing on the next selection', async () => {
+    const readImagePreview = vi.fn(async (file: string) => 'data:image/png;base64,' + file)
+    window.desktopHost = {
+      ...browserHost,
+      kind: 'electron',
+      isDesktop: true,
+      files: { ...browserHost.files, readImagePreview },
+    }
+    const input = ['one.png', 'two.png', 'one.png', 'ONE.png'].map(pathToComposerAttachment)
+    const result = await withDesktopImagePreviews(input)
+    expect(readImagePreview.mock.calls).toEqual([['one.png'], ['two.png'], ['ONE.png']])
+    expect(result.map(item => item.id)).toEqual(input.map(item => item.id))
+    expect(result.map(item => item.previewUrl)).toEqual(input.map(item => 'data:image/png;base64,' + item.path))
+    readImagePreview.mockResolvedValue('data:image/png;base64,NEW')
+    const next = await withDesktopImagePreviews([input[0]!])
+    expect(next[0]?.previewUrl).toBe('data:image/png;base64,NEW')
+    expect(readImagePreview).toHaveBeenCalledTimes(4)
+  })
+
   it('refreshes overwritten files and falls back to the cached thumbnail if a temp file is cleaned', async () => {
     let currentPreview: string | null = 'data:image/png;base64,FIRST'
     const readImagePreview = vi.fn(async () => currentPreview)

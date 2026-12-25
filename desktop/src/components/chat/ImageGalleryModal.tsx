@@ -11,7 +11,8 @@ import { openLocalFileWithSystem, reportOpenFailure } from '@/lib/systemFileOpen
 import { useTranslation } from '../../i18n'
 import { downloadGalleryImage } from '@/components/chat/downloadGalleryImage'
 import { useUIStore } from '@/stores/uiStore'
-import { toolResultImageToBlob } from '@/lib/toolResultContent'
+import { fetchServerImageBlobUrl } from '@/lib/authedImage'
+import { toolResultImageFullUrl, toolResultImageToBlob } from '@/lib/toolResultContent'
 import { ConversationImageGalleryContext, sameGalleryImage, type GalleryImage } from '@/components/chat/conversationImageGallery'
 
 type Props = {
@@ -26,6 +27,26 @@ function useGalleryImageSource(image: GalleryImage) {
   const [decoded, setDecoded] = useState<{ image: GalleryImage; url: string | null } | null>(null)
   useEffect(() => {
     if (image.src || !image.inline) return
+    if (image.inline.url) {
+      let cancelled = false
+      let createdUrl: string | null = null
+      void fetchServerImageBlobUrl(toolResultImageFullUrl(image.inline.url))
+        .then((url) => {
+          if (cancelled) {
+            URL.revokeObjectURL(url)
+            return
+          }
+          createdUrl = url
+          setDecoded({ image, url })
+        })
+        .catch(() => {
+          if (!cancelled) setDecoded({ image, url: null })
+        })
+      return () => {
+        cancelled = true
+        if (createdUrl) URL.revokeObjectURL(createdUrl)
+      }
+    }
     try {
       const url = URL.createObjectURL(toolResultImageToBlob(image.inline))
       setDecoded({ image, url })

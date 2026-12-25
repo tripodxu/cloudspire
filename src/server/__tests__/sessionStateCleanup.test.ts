@@ -77,6 +77,7 @@ const CONTAINERS: Record<string, Classification> = {
   sessionStreamStates: { kind: 'cleared' },
   sessionTitleState: { kind: 'cleared' },
   sessionTurnObservers: { kind: 'cleared' },
+  stopGenerationTimers: { kind: 'cleared' },
   taskNotificationPersistence: { kind: 'cleared' },
   terminalSessionChatStates: { kind: 'cleared' },
   userAdmissionQueues: { kind: 'cleared' },

@@ -3,7 +3,7 @@ import os from 'node:os'
 import { ApiError } from '../middleware/errorHandler.js'
 import { isBrowserSafePort } from './browserSafePort.js'
 import { ManagedSettingsService } from './managedSettingsService.js'
-import { ProviderService } from './providerService.js'
+import { getServerPort } from './serverPort.js'
 
 export type H5AccessSettings = {
   enabled: boolean
@@ -160,7 +160,7 @@ function describeH5AccessDiagnostics(stored: StoredH5AccessSettings): H5AccessDi
     effectivePublicBaseUrl,
     suggestedHost,
     localInterfaceHosts,
-    activePort: ProviderService.getServerPort(),
+    activePort: getServerPort(),
   }
 }
 
@@ -265,7 +265,7 @@ function resolveAutoLanPublicBaseUrl(): string | null {
     return null
   }
 
-  return `http://${host}:${ProviderService.getServerPort()}`
+  return `http://${host}:${getServerPort()}`
 }
 
 export function resolveEffectiveH5PublicBaseUrl({
@@ -395,7 +395,19 @@ function refreshLanPublicBaseUrlPort(storedPublicBaseUrl: string, autoPublicBase
 
 type NetworkInterfaces = ReturnType<typeof os.networkInterfaces>
 
-export function collectLocalIPv4Hosts(networkInterfaces: NetworkInterfaces = os.networkInterfaces()): string[] {
+const LOCAL_IPV4_CACHE_TTL_MS = 5_000
+let cachedLocalIPv4Hosts: { hosts: string[]; expiresAt: number } | null = null
+
+export function collectLocalIPv4Hosts(networkInterfaces?: NetworkInterfaces): string[] {
+  if (networkInterfaces === undefined) {
+    const now = Date.now()
+    if (cachedLocalIPv4Hosts && now < cachedLocalIPv4Hosts.expiresAt) {
+      return [...cachedLocalIPv4Hosts.hosts]
+    }
+    const hosts = collectLocalIPv4Hosts(os.networkInterfaces())
+    cachedLocalIPv4Hosts = { hosts, expiresAt: now + LOCAL_IPV4_CACHE_TTL_MS }
+    return [...hosts]
+  }
   const hosts: string[] = []
   for (const entries of Object.values(networkInterfaces)) {
     for (const entry of entries ?? []) {

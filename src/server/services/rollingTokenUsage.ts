@@ -8,8 +8,7 @@
 
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { SYNTHETIC_MODEL } from '../../utils/messages.js'
-import { getProjectsDir } from '../../utils/sessionStorage.js'
+import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import {
   claimUsageIncrement,
   isBillableUsageRecord,
@@ -20,6 +19,12 @@ import {
   aggregateAntigravityRollingTokens,
   mergeRollingLocalTokens,
 } from './antigravityTokenUsage.js'
+
+const SYNTHETIC_MODEL = '<synthetic>'
+
+function getProjectsDir(): string {
+  return path.join(getClaudeConfigHomeDir(), 'projects')
+}
 
 export type RollingModelTokenUsage = {
   model: string

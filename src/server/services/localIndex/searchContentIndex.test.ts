@@ -47,6 +47,55 @@ function source(overrides: Partial<SearchContentSourceWrite> = {}): SearchConten
 }
 
 describe('search content index', () => {
+  it('preserves ownership, match counts and exact locator payloads when many hits are outside a page', async () => {
+    const { database, index } = await setup()
+    try {
+      const owner = source()
+      const child = source({
+        path: '/projects/-repo/session/subagents/worker.jsonl',
+        modifiedAtMs: 300, fingerprint: 'child-fingerprint', fileIdentity: '1:3',
+      })
+      const other = source({
+        path: '/projects/-repo/other.jsonl',
+        ownerTranscriptPath: '/projects/-repo/other.jsonl',
+        ownerSessionId: 'other', modifiedAtMs: 100,
+      })
+      const body = 'Needle 搜索 ' + 'x'.repeat(4096)
+      const docs = Array.from({ length: 8 }, (_, i) => ({
+        jsonlLine: 1 + Math.floor(i / 2), segmentIndex: i % 2,
+        byteStart: i * 100, byteLength: 100,
+        role: 'user' as const, messageId: 'm' + i, timestamp: null,
+        body: body + i, normalizedBody: normalizeSearchContent(body + i),
+      }))
+      for (const item of [owner, child, other]) index.replaceSource(item, docs)
+      index.setReadiness({ state: 'ready', discovered: 3, indexed: 3 })
+      expect(index.listDependentPaths(owner.path)).toEqual([child.path])
+      expect(index.getSourceStatus()).toEqual({ count: 3, hasPending: false })
+      for (const query of ['needle', '搜索']) {
+        const result = index.query(query, { limit: 1, matchesPerSession: 2 })
+        expect(result?.truncated).toBe(true)
+        expect(result?.sessions).toHaveLength(1)
+        expect(result?.sessions[0]).toMatchObject({
+          ownerSessionId: 'session', matchCount: 16, modifiedAtMs: 300,
+        })
+        expect(result?.sessions[0]?.matches.map(hit => [
+          hit.sourcePath, hit.sourceFingerprint, hit.sourceFileIdentity,
+          hit.lineNumber, hit.segmentIndex, hit.messageId, hit.body,
+        ])).toEqual([0, 1].map(i => [
+          child.path, child.fingerprint, child.fileIdentity, 1, i, 'm' + i, body + i,
+        ]))
+      }
+      index.replaceSource({ ...child, state: 'pending' }, [])
+      expect(index.getSourceStatus()).toEqual({ count: 3, hasPending: true })
+      expect(index.listSourcePaths()).toEqual(index.listSources().map(item => item.path))
+      expect(index.listDegradedSources()).toEqual([])
+      index.replaceSource({ ...owner, state: 'degraded', lastErrorCode: 'fixture-error' }, [])
+      expect(index.listDegradedSources()).toEqual([{ path: owner.path, lastErrorCode: 'fixture-error' }])
+    } finally {
+      database.close()
+    }
+  })
+
   it('returns null until the global projection is completely ready', async () => {
     const { database, index } = await setup()
     try {

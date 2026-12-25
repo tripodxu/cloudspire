@@ -1,9 +1,5 @@
 import { resolve } from 'node:path'
-import {
-  aggregateClaudeCodeStatsForRange,
-  type ClaudeCodeStats,
-  type StatsDateRange,
-} from '../../utils/stats.js'
+import type { ClaudeCodeStats, StatsDateRange } from '../../utils/stats.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { loadStatsCache } from '../../utils/statsCache.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -43,6 +39,8 @@ async function aggregateFileStats(
   const key = `${scope}\0${range}\0${now.toISOString().slice(0, 10)}`
   const existing = fallbackInFlight.get(key)
   if (existing) return existing
+  // The fallback must capture the same config root as its key before yielding.
+  const { aggregateClaudeCodeStatsForRange } = require('../../utils/stats.js') as typeof import('../../utils/stats.js')
   const operation = aggregateClaudeCodeStatsForRange(range, { now })
   fallbackInFlight.set(key, operation)
   try {

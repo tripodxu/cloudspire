@@ -1,8 +1,10 @@
 import type { AgentProfile } from '@/types/session'
+import { preloadActiveSession } from './activeSessionModule'
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
 import { isComposerReferenceVisible, isComposerSlashCommandVisible } from '@/lib/composerCapabilityVisibility'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { SwiftMode } from '@/components/layout/workspaceMode'
 import { useDismissable } from '@/hooks/useDismissable'
 import { ArrowUp, Cpu, Feather, Plus, ShieldCheck } from 'lucide-react'
 import { BrandSeal } from '@/components/composite/BrandSeal'
@@ -503,6 +505,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
 
   const draftModelLabel = draftRuntimeSelection?.modelId ?? currentModel?.name ?? currentModel?.id
   const isMobileComposer = useMobileViewport() && !isDesktopRuntime()
+  const swift = useContext(SwiftMode) && !isMobileComposer
   // Picking the Agent mode is a row of the "+" menu (the phone's "+" sheet opens
   // its own sheet from a row); the toolbar only marks a lean draft.
   const changeAgentProfile = (profile: AgentProfile) => {
@@ -1097,11 +1100,19 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     workDir,
   ])
 
+  const sessionViewRequested = useRef(false)
+  const prepareSessionView = useCallback(() => {
+    if (sessionViewRequested.current) return
+    sessionViewRequested.current = true
+    void preloadActiveSession()
+  }, [])
+
   const materializeDraftSession = useCallback(() => {
     const revision = draftRevision ?? useUIStore.getState().newSessionDraft?.revision
     const cached = materializingRef.current
     if (cached && cached.revision === revision) return cached.promise
 
+    prepareSessionView()
     const promise = createDraftSession()
     const materialization = { revision, promise }
     materializingRef.current = materialization
@@ -1115,7 +1126,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       if (!draftStillOwnsRequest) materializingRef.current = null
     })
     return promise
-  }, [createDraftSession, draftRevision])
+  }, [createDraftSession, draftRevision, prepareSessionView])
 
   const handleSubmit = async () => {
     const text = input.trim()
@@ -1897,6 +1908,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         <div
           ref={panelRef}
           data-testid="empty-session-composer-panel"
+          onInputCapture={event => {
+            if ((event.target as Element).closest('[data-composer-editor]')) prepareSessionView()
+          }}
           // Kept identical to ChatInput's floating V6C studio card:
           // `.composer-glass` + `--radius-2xl` (16px) + calm `--color-outline` focus edge.
           className={`composer-glass relative z-[var(--z-raised)] flex flex-col overflow-visible rounded-[var(--radius-2xl)] p-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--color-outline)] ${isDragActive ? 'composer-drop-target-active' : ''}`}
@@ -2147,12 +2161,12 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
                   compact={isMobileComposer}
                   onSelectComplete={focusComposerAfterModelSelect}
                 />
-                <VoiceInputButton dictation={dictation} blocked={isSubmitting} mobile={isMobileComposer} />
-                <PromptOptimizeButton
+                {!swift && <VoiceInputButton dictation={dictation} blocked={isSubmitting} mobile={isMobileComposer} />}
+                {(!swift || promptOptimize.isOptimizing) && <PromptOptimizeButton
                   controller={promptOptimize}
                   canOptimize={canOptimizePrompt}
                   mobile={isMobileComposer}
-                />
+                />}
                 <Button
                   variant="accent"
                   size="md"
@@ -2161,7 +2175,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
                   disabled={!canSubmit}
                   aria-label={t('common.run')}
                   title={t('common.run')}
-                  className={`shrink-0 ${isMobileComposer ? 'h-11 w-11' : ''}`}
+                  className={`composer-submit shrink-0 ${isMobileComposer ? 'h-11 w-11' : ''}`}
                   icon={<ArrowUp data-icon="send" size={isMobileComposer ? 18 : 16} strokeWidth={1.75} aria-hidden="true" />}
                 />
               </div>
@@ -2229,16 +2243,16 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           {composerShell}
         </>
       ) : (
-        <div className="scrollbar-autohide flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-10 pt-[clamp(3rem,14vh,8.5rem)]">
-          {heroBlock}
+        <div data-hero={hasHeroMascot && !swift} className="workspace-draft scrollbar-autohide flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-10">
+          {hasHeroMascot && !swift && heroBlock}
           {composerShell}
-          <div className="mt-6 flex w-full max-w-[var(--chat-content-max-width)] flex-col items-center">
+          {!swift && visible && <div className="mt-6 flex w-full max-w-[var(--chat-content-max-width)] flex-col items-center">
             <NewSessionStarter
               projectPath={workDir || null}
               projectLabel={heroProject}
               onSuggestion={insertSuggestion}
             />
-          </div>
+          </div>}
         </div>
       )}
 

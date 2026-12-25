@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import {
   ANTIGRAVITY_BYPASS_EXIT_REQUIRES_RESTART,
   ANTIGRAVITY_CLIENT_INFO,
@@ -35,6 +35,11 @@ import { handleProvidersApi } from '../api/providers.js'
 import { startServer } from '../index.js'
 import { sessionService } from '../services/sessionService.js'
 import { conversationService } from '../services/conversationService.js'
+import { cronScheduler } from '../services/cronScheduler.js'
+import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
+import { searchContentCoordinator } from '../services/localIndex/searchContentCoordinator.js'
+import { resetScheduledRunReadModelForTests } from '../services/localIndex/scheduledRunReadModel.js'
+import { teamWatcher } from '../services/teamWatcher.js'
 import { getSessionTurnState, stopSessionTurn, submitSessionTurn, translateCliMessage, waitForSessionTurnIdle } from '../ws/handler.js'
 import type { ClientMessage, ServerMessage } from '../ws/events.js'
 
@@ -46,6 +51,7 @@ const BANNED_FLAGS = [
 
 type WireRecord = {
   pid: number
+  parentPid?: number
   argv?: string[]
   hasAnthropicApiKey?: boolean
   envSnapshot?: Record<string, string | undefined>
@@ -70,7 +76,7 @@ if (mode === 'hang-sigterm') {
   process.on('SIGTERM', () => {})
 }
 
-const record = (entry) => appendFileSync(wireFile, JSON.stringify({ pid: process.pid, ...entry }) + '\n')
+const record = (entry) => appendFileSync(wireFile, JSON.stringify({ pid: process.pid, parentPid: process.ppid, ...entry }) + '\n')
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
 const reply = (id, result) => send({ id, result })
 const update = (sessionId, sessionUpdate, data) =>
@@ -1140,12 +1146,14 @@ async function installFakeAgy(sandboxDir: string, mode = 'ready'): Promise<{
   const binDir = join(sandboxDir, 'bin')
   await mkdir(binDir, { recursive: true })
   const scriptPath = join(binDir, 'fake-agy.ts')
-  const wrapperPath = join(binDir, 'agy')
+  const wrapperPath = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
   const modeFile = join(binDir, 'agy-mode')
   const wireFile = join(binDir, 'agy-wire.jsonl')
   await writeFile(scriptPath, FAKE_AGY_SCRIPT, 'utf8')
   await writeFile(modeFile, mode, 'utf8')
-  await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8')
+  await writeFile(wrapperPath, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8')
   await chmod(wrapperPath, 0o755)
   return {
     binDir,
@@ -1160,6 +1168,38 @@ async function installFakeAgy(sandboxDir: string, mode = 'ready'): Promise<{
       }
     },
   }
+}
+
+async function stopFakeAgyProcessesOnWindows(sandboxDir: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  const wireFile = join(sandboxDir, 'bin', 'agy-wire.jsonl')
+  let raw = ''
+  try {
+    raw = await readFile(wireFile, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  const records = raw.split('\n').filter(Boolean).map(line => JSON.parse(line) as WireRecord)
+  const pids = [...new Set(records.flatMap(record => [record.pid, record.parentPid]).filter((pid): pid is number =>
+    Number.isSafeInteger(pid) && (pid ?? 0) > 0,
+  ))]
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    }
+  }
+  const deadline = Date.now() + 2_000
+  while (Date.now() < deadline) {
+    const alive = pids.filter(pid => {
+      try { process.kill(pid, 0); return true } catch { return false }
+    })
+    if (alive.length === 0) return
+    await Bun.sleep(25)
+  }
+  throw new Error('Fake Antigravity CLI processes did not exit after test cleanup')
 }
 
 describe('Antigravity ACP server core & integration', () => {
@@ -1191,6 +1231,12 @@ describe('Antigravity ACP server core & integration', () => {
 
   afterEach(async () => {
     await conversationService.stopAllSessionsAndWait(2_000)
+    await stopFakeAgyProcessesOnWindows(sandboxDir)
+    await localIndexCoordinator.stop()
+    await searchContentCoordinator.stop()
+    teamWatcher.stop()
+    cronScheduler.stop()
+    await resetScheduledRunReadModelForTests()
     resetAntigravityStatusForTests()
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key]
@@ -1220,7 +1266,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('discovery, Providers API contract, compliance guardrails, and login_required detection', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     process.env.ANTHROPIC_API_KEY = 'sk-should-never-leak'
 
     // Before discovery, status is unchecked
@@ -1297,7 +1343,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('openAntigravityAcp passes additionalDirectories, mcpServers, systemPrompt.append, and switches Turbo (bypassPermissions) in-process without --dangerously-skip-permissions', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work')
     const extraDir = join(sandboxDir, 'extra')
     await mkdir(workDir, { recursive: true })
@@ -1383,7 +1429,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('projects Edit/Write/Bash previews, allow_always, invoke_subagent -> Agent with childId, and subagent permission attribution', async () => {
     const fake = await installFakeAgy(sandboxDir, 'write-bash-subagent')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-sub')
     const appDataDir = join(sandboxDir, 'agy-appdata')
     await mkdir(workDir, { recursive: true })
@@ -1465,7 +1511,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('auto-approves injected Computer Use MCP permissions when enabled while prompting for other MCP tools', async () => {
     const fake = await installFakeAgy(sandboxDir, 'cu-auto-approve')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-cu')
     await mkdir(workDir, { recursive: true })
 
@@ -1517,7 +1563,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('end-to-end WS lifecycle: Edit preview + allow_always, in-process config switch, slash commands, usage inspection, /clear detach, and resume', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-project')
     await mkdir(workDir, { recursive: true })
 
@@ -1642,7 +1688,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('fixed-option AskUserQuestion rejects free text and resolves chosen option on wire', async () => {
     const fake = await installFakeAgy(sandboxDir, 'fixed-options')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-q')
     await mkdir(workDir, { recursive: true })
 
@@ -1673,7 +1719,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('ACP elicitation/create projects multi-question single/multi-select + write-in to native AskUserQuestion over WS and supports Chat about this, decline, cancel, subagent attribution, and invalid-schema fallback', async () => {
     const fake = await installFakeAgy(sandboxDir, 'elicitation-multi')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-elicit')
     await mkdir(workDir, { recursive: true })
 
@@ -1960,7 +2006,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('auth-status hasAuth is true ONLY on ready (false on unchecked/error/login_required) and discoverAntigravity enforces bounded SIGKILL exit timeout', async () => {
     const fake = await installFakeAgy(sandboxDir, 'error-discover')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
 
     // Unchecked before discovery -> hasAuth: false
     const uncheckedRes = await handleProvidersApi(
@@ -1998,7 +2044,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('discoverAntigravity tolerates Windows temp-dir EBUSY cleanup errors and terminates Windows process trees via taskkill', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
 
     // 1. A locked temp directory (e.g. Windows EBUSY/EPERM) must not turn a
     // completed discovery into an unhandled rejection / HTTP 500.
@@ -2078,7 +2124,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('openAntigravityAcp rejects non-default mode when mode configOption is absent, allows in-process Turbo, and retains legacy launchedWithBypassPermissions exit guard', async () => {
     const fake = await installFakeAgy(sandboxDir, 'no-mode-config')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-no-mode')
     await mkdir(workDir, { recursive: true })
 
@@ -2189,7 +2235,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('requestPermission merges prior tool_call fields for sparse permission payloads (CU auto-approve + Edit diff)', async () => {
     const fake = await installFakeAgy(sandboxDir, 'sparse-perm')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-sparse')
     await mkdir(workDir, { recursive: true })
 
@@ -2238,7 +2284,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('flushes invoke_subagent tool_use before turn ends, parses conversationId from tool.content, and excludes Swarm workers & mismatched roles', async () => {
     const fake = await installFakeAgy(sandboxDir, 'subagent-filter-flush')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-sub-filter')
     const appDataDir = join(sandboxDir, 'agy-appdata-filter')
     await mkdir(workDir, { recursive: true })
@@ -2308,7 +2354,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('WS bypass enter/leave restarts cleanly with nativeSessionId resume, defers during detached turn, rolls back config failures, handles AntigravityError without leaking callbacks, and returns 409 on subagent POST', async () => {
     const fake = await installFakeAgy(sandboxDir, 'effort-fail')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-review-fixes')
     await mkdir(workDir, { recursive: true })
 
@@ -2639,7 +2685,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('/compact emits compacting status -> compact_boundary over WS, persists reloadable boundary without raw /compact user entry, and clears status on failure or cancel', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-compact-project')
     await mkdir(workDir, { recursive: true })
 
@@ -3403,7 +3449,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('supports mid-turn steering over WS, preserves transcript order, rejects blocked states without ending the turn, and accounts superseded-prompt usage', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-steer-project')
     await mkdir(workDir, { recursive: true })
 
@@ -3590,7 +3636,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('retains late available_commands_update arriving after session/new during model setup and caches discovered AGY skills for draft/cold-start slash menus', async () => {
     const fake = await installFakeAgy(sandboxDir, 'late-commands')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-late-commands')
     await mkdir(join(workDir, '.git'), { recursive: true })
     await mkdir(join(workDir, '.agents', 'skills', 'repo-local-skill'), { recursive: true })
@@ -3908,7 +3954,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('injects cloudspire-browser-use MCP when enabled, supports mid-session enable restart detection, and accepts enqueue_session_message for takeover resume', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-bu-wire')
     await mkdir(workDir, { recursive: true })
 
@@ -4248,7 +4294,7 @@ describe('Antigravity ACP server core & integration', () => {
       resetAntigravitySwarmControlStateForTests,
     } = await import('../services/antigravitySwarmAdapter.js')
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-swarm-stop-resume')
     const appDataDir = join(sandboxDir, 'agy-appdata-swarm-stop')
     await mkdir(workDir, { recursive: true })
@@ -4397,7 +4443,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('v1.5.18 protocol: forwards ADC/compact env vars, calls session/close on discovery, and classifies -32002 & prepaid wallet errors', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const prevAdc = process.env.AGY_ADC_AUTH
     const prevCreds = process.env.GOOGLE_APPLICATION_CREDENTIALS
     const prevProject = process.env.GOOGLE_CLOUD_PROJECT
@@ -4459,7 +4505,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('v1.5.18 end-to-end WS: Orchestrator switch drops stale effort cleanly, deferred switch stays in-process, and config_option_update syncs back to clients', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-v1518-config')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -4552,7 +4598,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('forks an Antigravity session at an arbitrary historical checkpoint via context-seeded session/new, preserves clean UI transcript, supports nested fork, and clears pending seed on /clear', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-fork-e2e')
     await mkdir(workDir, { recursive: true })
 
@@ -4843,7 +4889,7 @@ describe('Antigravity ACP server core & integration', () => {
     // Part B: even if an unprompted nativeSessionId was previously persisted alongside
     // antigravityForkSeedPending: true, starting the session must call session/new rather than session/resume.
     const fake = await installFakeAgy(sandboxDir, 'fresh')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-stale-native-seed')
     await mkdir(workDir, { recursive: true })
 
@@ -4907,7 +4953,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('v1.5.18 end-to-end WS: update_steps & ACP plan -> TodoWrite, subagent <childId>:interaction_ question, scoped allowAlwaysLabel, and subagent usage/baseline protection', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-v1518-features')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -5061,7 +5107,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('review regressions: mode-only config_option_update preserves deferred switch, failed deferred switch rolls back & notifies reconnected WS, plan IDs stay unique across instances, subagent update_steps stays isolated, and approval wait pauses subagent timer', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-review-regressions')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -5240,20 +5286,26 @@ describe('Antigravity ACP server core & integration', () => {
     const repoDir = join(sandboxDir, `agy-multiturn-repo-${crypto.randomUUID().slice(0, 8)}`)
     await mkdir(repoDir, { recursive: true })
     const runGit = async (args: string[]) => {
-      const proc = Bun.spawn(['git', ...args], {
+      const proc = Bun.spawn(['git', '-c', 'commit.gpgsign=false', ...args], {
         cwd: repoDir,
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',
         env: {
           ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
           GIT_AUTHOR_NAME: 'Test Author',
           GIT_AUTHOR_EMAIL: 'test@example.com',
           GIT_COMMITTER_NAME: 'Test Author',
           GIT_COMMITTER_EMAIL: 'test@example.com',
         },
       })
-      expect(await proc.exited).toBe(0)
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      if (exitCode !== 0) throw new Error(`git ${args.join(' ')} failed (${exitCode}): ${stdout}${stderr}`)
     }
     await runGit(['init', '-b', 'main'])
     await writeFile(join(repoDir, 'app.ts'), 'export const version = 1\n', 'utf8')
@@ -5261,7 +5313,7 @@ describe('Antigravity ACP server core & integration', () => {
     await runGit(['commit', '-m', 'init'])
 
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const server = startServer(0, '127.0.0.1')
     const baseUrl = `http://127.0.0.1:${server.port}`
     try {
@@ -5368,7 +5420,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('cross-feature: switching a pending Antigravity fork to Orchestrator before first turn preserves fork seed and drops stale effortLevel', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-fork-orchestrator')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -6097,7 +6149,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('supports ephemeral Antigravity side chats (/btw) with fixed-boundary context snapshot, in-process model/effort updates, isolation, and session/close cleanup', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-side-chat')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -6312,7 +6364,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('ignores prewarm_session, handles set_runtime_config during Turn 1 startup in-process, and rejects /clear without killing a live Antigravity side chat', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-side-chat-edge')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -6412,7 +6464,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('materializes an isolated Git worktree for Antigravity ACP on first turn, broadcasts init cwd, and resumes in the same worktree without overwriting repository.worktree', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const repoDir = await realpath(await mkdtemp(join(sandboxDir, 'ws-agy-worktree-repo-')))
     const git = (...args: string[]) => Bun.spawnSync(['git', ...args], {
       cwd: repoDir,
@@ -6543,7 +6595,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('rolls back a newly created Antigravity worktree when ACP startup fails so retrying succeeds cleanly', async () => {
     const fake = await installFakeAgy(sandboxDir, 'rpc-login')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const repoDir = await realpath(await mkdtemp(join(sandboxDir, 'ws-agy-wt-rollback-')))
     const git = (...args: string[]) => Bun.spawnSync(['git', ...args], {
       cwd: repoDir,
@@ -6618,7 +6670,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('allows set_runtime_config to switch an empty worktree session to Antigravity before first turn', async () => {
     const fake = await installFakeAgy(sandboxDir, 'v1518')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const repoDir = await realpath(await mkdtemp(join(sandboxDir, 'ws-agy-wt-switch-')))
     const git = (...args: string[]) => Bun.spawnSync(['git', ...args], {
       cwd: repoDir,
@@ -6683,7 +6735,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('cleans up worktree, temporary branch, live process, and jsonl when a worktree session is deleted mid-startup', async () => {
     const fake = await installFakeAgy(sandboxDir, 'slow-new')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const repoDir = await realpath(await mkdtemp(join(sandboxDir, 'ws-agy-wt-delete-race-')))
     const git = (...args: string[]) => Bun.spawnSync(['git', ...args], {
       cwd: repoDir,
@@ -6769,7 +6821,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('syncs ACP session_info_update titles (mid-turn, post-turn, and during session/resume) to WS/JSONL while preserving custom titles and deduplicating repeats', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'ws-agy-title-sync')
     await mkdir(workDir, { recursive: true })
     const server = startServer(0, '127.0.0.1')
@@ -7252,7 +7304,7 @@ describe('Antigravity ACP server core & integration', () => {
 
   test('injects cloudspire-session-reference MCP on session/new and session/resume, reads cross-provider sessions over HTTP MCP, and falls back when CLI lacks HTTP MCP', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-sr-e2e')
     await mkdir(workDir, { recursive: true })
 
@@ -7408,7 +7460,7 @@ describe('Antigravity ACP server core & integration', () => {
       const legacyDir = join(sandboxDir, 'legacy-bin-root')
       await mkdir(legacyDir, { recursive: true })
       const legacyFake = await installFakeAgy(legacyDir, 'no-http-mcp')
-      process.env.PATH = `${legacyFake.binDir}:/usr/bin:/bin`
+      process.env.PATH = [legacyFake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
       resetAntigravityStatusForTests()
 
       const legacySession = await sessionService.createSession(workDir, 'Legacy AGY Session', {
@@ -7669,11 +7721,15 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   send({ id: rpc.id, result: {} })
 }
 `
-    const agyBin = join(binDir, 'agy')
-    await writeFile(agyBin, fakeScript, 'utf8')
+    const agyScript = join(binDir, 'agy-account.ts')
+    const agyBin = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(agyScript, fakeScript, 'utf8')
+    await writeFile(agyBin, process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${agyScript}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${agyScript}" "$@"\n`, 'utf8')
     await chmod(agyBin, 0o755)
     await writeFile(stateFile, JSON.stringify({ rejectResume: false }), 'utf8')
-    process.env.PATH = `${binDir}:/usr/bin:/bin`
+    process.env.PATH = [binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
 
     // 1. Sign in as Account A (alice@example.com) and discover status
     await writeFile(tokenFile, JSON.stringify({
@@ -8107,7 +8163,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
 
   test('WS Turbo (bypassPermissions) auto-approves subagent commands on initial launch and after mid-turn switch to Turbo, and restores approval prompts after leaving Turbo', async () => {
     const fake = await installFakeAgy(sandboxDir, 'ready')
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = [fake.binDir, process.platform === 'win32' ? process.env.PATH ?? '' : '/usr/bin:/bin'].join(delimiter)
     const workDir = join(sandboxDir, 'work-turbo-ws')
     const appDataDir = join(sandboxDir, 'agy-appdata-turbo-ws')
     const prevAppDataDir = process.env.CLOUDSPIRE_ANTIGRAVITY_APP_DATA_DIR

@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcessByStdio } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { areStorageWritesFrozen } from './storageMaintenance'
 import {
@@ -212,6 +212,88 @@ function windowsPowerShellExecutable(env: NodeJS.ProcessEnv): string {
   return path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 }
 
+function windowsTasklistExecutable(env: NodeJS.ProcessEnv): string {
+  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
+  return path.win32.join(systemRoot, 'System32', 'tasklist.exe')
+}
+
+/**
+ * Fast native Win32 check to avoid paying ~500-1500ms of PowerShell CLR/WMI
+ * cold startup when no process with the sidecar image name is running at all.
+ * Returns `false` only when tasklist confirms zero matching image names; any
+ * error or ambiguity returns `true` so the full PowerShell path/parent check
+ * runs safely.
+ */
+export function hasRunningWindowsImageAsync(
+  imageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  return new Promise(resolve => {
+    try {
+      execFile(
+        windowsTasklistExecutable(env),
+        ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 2_000,
+          env,
+        },
+        (error, stdout) => {
+          if (error || typeof stdout !== 'string') {
+            resolve(true)
+            return
+          }
+          resolve(stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`))
+        },
+      )
+    } catch {
+      resolve(true)
+    }
+  })
+}
+
+export async function killOrphanSidecarsAsync(
+  desktopRoot: string,
+  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
+): Promise<number> {
+  const platform = deps.platform ?? process.platform
+  if (platform !== 'win32') return 0
+  if (!deps.listPids && !deps.spawnSyncFn) {
+    const executable = resolveSidecarExecutable(desktopRoot)
+    const running = await hasRunningWindowsImageAsync(
+      path.win32.basename(executable),
+      deps.env ?? process.env,
+    )
+    if (!running) return 0
+  }
+  return killOrphanSidecars(desktopRoot, deps)
+}
+
+export function hasRunningWindowsImage(
+  imageName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  spawnSyncFn: typeof spawnSync = spawnSync,
+): boolean {
+  try {
+    const result = spawnSyncFn(
+      windowsTasklistExecutable(env),
+      ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env,
+      },
+    )
+    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') return true
+    return result.stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`)
+  } catch {
+    return true
+  }
+}
+
 /**
  * PIDs of sidecars launched from this installation (the server sidecar and its
  * adapter children) whose parent process is gone, excluding the current
@@ -239,6 +321,9 @@ export function listOrphanSidecarPids(
   const platform = deps.platform ?? process.platform
   if (platform !== 'win32') return []
   const executable = resolveSidecarExecutable(desktopRoot)
+  if (!deps.spawnSyncFn && !hasRunningWindowsImage(path.win32.basename(executable), deps.env ?? process.env)) {
+    return []
+  }
   // The path travels through the environment instead of the script text:
   // PowerShell also treats U+2018/U+2019 as quote characters, so escaping only
   // ASCII single quotes could let a path with a smart quote break out.
@@ -384,6 +469,8 @@ export async function waitForServer(host: string, port: number, timeoutMs = SERV
   const deadline = Date.now() + timeoutMs
   const healthUrl = `http://${host}:${port}/health`
   let lastError: Error | null = null
+  const backoffMs = [25, 40, 60, 100, 150] as const
+  let attempt = 0
 
   while (Date.now() < deadline) {
     try {
@@ -392,7 +479,11 @@ export async function waitForServer(host: string, port: number, timeoutMs = SERV
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error))
     }
-    await sleep(150)
+    const delay = backoffMs[Math.min(attempt, backoffMs.length - 1)]!
+    attempt += 1
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await sleep(Math.min(delay, remaining))
   }
 
   // Which failure this is decides what the user can do about it: a port that

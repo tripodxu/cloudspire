@@ -1,6 +1,7 @@
 import { cleanSessionTitleSource } from '../../../utils/sessionTitleText.js'
-import { SYNTHETIC_MODEL } from '../../../utils/messages.js'
 import { extractShotCountFromAssistantContent } from '../../../utils/shotStats.js'
+
+const SYNTHETIC_MODEL = '<synthetic>'
 import { normalizeDriveRootPathForPlatform } from '../windowsDrivePath.js'
 import {
   activeGapMs,
@@ -845,85 +846,12 @@ function locatorFromEntry(
   }
 }
 
-export function reduceTranscriptWithLocators(
-  chunks: Iterable<TranscriptChunk>,
-  seed?: TranscriptProjection,
-  options: TranscriptReductionOptions = {},
-): { projection: TranscriptProjection; locators: TranscriptEntryLocator[] } {
-  const chunkList = Array.from(chunks)
-  const firstChunk = chunkList[0]
-  const seedState = seed ? projectionStates.get(seed) : undefined
-  const isFullReduction = !firstChunk || firstChunk.byteStart === 0
-
-  if (firstChunk && firstChunk.byteStart !== 0 && !seedState) {
-    throw new TranscriptRebuildRequiredError()
-  }
-
-  if (firstChunk) {
-    let expectedByteStart = isFullReduction ? 0 : seed!.indexedBytes
-    let sawIncompleteTail = false
-    for (const chunk of chunkList) {
-      if (sawIncompleteTail || chunk.byteStart !== expectedByteStart) {
-        throw new TranscriptRebuildRequiredError()
-      }
-      expectedByteStart += chunkByteLength(chunk)
-      sawIncompleteTail = !chunk.completeLine
-    }
-  }
-
-  if (!firstChunk && seed) {
-    const projection = cloneProjection(seed)
-    if (seedState) projectionStates.set(projection, cloneState(seedState))
-    return { projection, locators: [] }
-  }
-
-  const state = isFullReduction
-    ? createInitialState(seed, options)
-    : cloneState(seedState!)
-  if (
-    !isFullReduction &&
-    options.isSubagent !== undefined &&
-    state.activityIsSubagent !== options.isSubagent
-  ) {
-    throw new TranscriptRebuildRequiredError()
-  }
-  let indexedBytes = isFullReduction ? 0 : seed?.indexedBytes ?? 0
-  let pendingTailBytes = 0
-  let malformedLineCount = isFullReduction ? 0 : seed?.malformedLineCount ?? 0
-  const locators: TranscriptEntryLocator[] = []
-
-  for (const chunk of chunkList) {
-    const chunkEnd = chunk.byteStart + chunkByteLength(chunk)
-    if (!chunk.completeLine) {
-      pendingTailBytes = chunkEnd - indexedBytes
-      continue
-    }
-
-    indexedBytes = chunkEnd
-    pendingTailBytes = 0
-    const jsonlLine = state.nextJsonlLine
-    state.nextJsonlLine += 1
-    const trimmed = chunk.text.trim()
-    if (!trimmed) continue
-
-    let entry: ReducerEntry
-    try {
-      entry = JSON.parse(trimmed) as ReducerEntry
-    } catch {
-      malformedLineCount += 1
-      continue
-    }
-    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      options.validateRetainedMetadata?.(entry)
-    }
-    applyEntry(state, entry)
-    const locator = locatorFromEntry(entry, chunk, state, jsonlLine)
-    if (locator) {
-      locators.push(locator)
-      state.nextOrdinal += 1
-    }
-  }
-
+function materializeProjection(
+  state: ReducerState,
+  indexedBytes: number,
+  pendingTailBytes: number,
+  malformedLineCount: number,
+): TranscriptProjection {
   // Antigravity ACP sessions persist wrapper transcripts without `message.usage` while
   // Antigravity's native SQLite DBs hold authoritative token and session records. Exclude
   // pure Antigravity ACP wrappers from Claude activity projections while keeping `summary`
@@ -980,5 +908,125 @@ export function reduceTranscriptWithLocators(
     },
   }
   projectionStates.set(projection, cloneState(state))
-  return { projection, locators }
+  return projection
+}
+
+export interface TranscriptReducerSession {
+  push(chunks: Iterable<TranscriptChunk>, options?: TranscriptReductionOptions): TranscriptEntryLocator[]
+  finish(): TranscriptProjection
+}
+
+/**
+ * Stateful streaming reducer session: clones seed state once and materializes /
+ * sorts activity arrays once on `finish()`, eliminating O(N * K log K) Map
+ * cloning and sorting across every 256-line batch during streaming projection.
+ */
+export function createTranscriptReducerSession(
+  seed?: TranscriptProjection,
+  initialOptions: TranscriptReductionOptions = {},
+): TranscriptReducerSession {
+  const seedState = seed ? projectionStates.get(seed) : undefined
+  let state: ReducerState | null = null
+  let indexedBytes = seed?.indexedBytes ?? 0
+  let pendingTailBytes = seed?.pendingTailBytes ?? 0
+  let malformedLineCount = seed?.malformedLineCount ?? 0
+  let sawAnyChunk = false
+  let expectedByteStart = 0
+  let sawIncompleteTail = false
+
+  return {
+    push(chunks: Iterable<TranscriptChunk>, options: TranscriptReductionOptions = initialOptions): TranscriptEntryLocator[] {
+      const chunkList = Array.from(chunks)
+      const firstChunk = chunkList[0]
+      if (!firstChunk) return []
+
+      if (!sawAnyChunk) {
+        const isFullReduction = firstChunk.byteStart === 0
+        if (!isFullReduction && !seedState) {
+          throw new TranscriptRebuildRequiredError()
+        }
+        state = isFullReduction
+          ? createInitialState(seed, options)
+          : cloneState(seedState!)
+        if (
+          !isFullReduction &&
+          options.isSubagent !== undefined &&
+          state.activityIsSubagent !== options.isSubagent
+        ) {
+          throw new TranscriptRebuildRequiredError()
+        }
+        indexedBytes = isFullReduction ? 0 : seed?.indexedBytes ?? 0
+        pendingTailBytes = 0
+        malformedLineCount = isFullReduction ? 0 : seed?.malformedLineCount ?? 0
+        expectedByteStart = isFullReduction ? 0 : seed!.indexedBytes
+        sawAnyChunk = true
+      }
+
+      for (const chunk of chunkList) {
+        if (sawIncompleteTail || chunk.byteStart !== expectedByteStart) {
+          throw new TranscriptRebuildRequiredError()
+        }
+        expectedByteStart += chunkByteLength(chunk)
+        sawIncompleteTail = !chunk.completeLine
+      }
+
+      const locators: TranscriptEntryLocator[] = []
+      const activeState = state!
+      for (const chunk of chunkList) {
+        const chunkEnd = chunk.byteStart + chunkByteLength(chunk)
+        if (!chunk.completeLine) {
+          pendingTailBytes = chunkEnd - indexedBytes
+          continue
+        }
+
+        indexedBytes = chunkEnd
+        pendingTailBytes = 0
+        const jsonlLine = activeState.nextJsonlLine
+        activeState.nextJsonlLine += 1
+        const trimmed = chunk.text.trim()
+        if (!trimmed) continue
+
+        let entry: ReducerEntry
+        try {
+          entry = JSON.parse(trimmed) as ReducerEntry
+        } catch {
+          malformedLineCount += 1
+          continue
+        }
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+          options.validateRetainedMetadata?.(entry)
+        }
+        applyEntry(activeState, entry)
+        const locator = locatorFromEntry(entry, chunk, activeState, jsonlLine)
+        if (locator) {
+          locators.push(locator)
+          activeState.nextOrdinal += 1
+        }
+      }
+      return locators
+    },
+
+    finish(): TranscriptProjection {
+      if (!sawAnyChunk) {
+        if (seed) {
+          const projection = cloneProjection(seed)
+          if (seedState) projectionStates.set(projection, cloneState(seedState))
+          return projection
+        }
+        const emptyState = createInitialState(undefined, initialOptions)
+        return materializeProjection(emptyState, 0, 0, 0)
+      }
+      return materializeProjection(state!, indexedBytes, pendingTailBytes, malformedLineCount)
+    },
+  }
+}
+
+export function reduceTranscriptWithLocators(
+  chunks: Iterable<TranscriptChunk>,
+  seed?: TranscriptProjection,
+  options: TranscriptReductionOptions = {},
+): { projection: TranscriptProjection; locators: TranscriptEntryLocator[] } {
+  const session = createTranscriptReducerSession(seed, options)
+  const locators = session.push(chunks, options)
+  return { projection: session.finish(), locators }
 }

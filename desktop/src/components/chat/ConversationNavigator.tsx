@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Paperclip } from 'lucide-react'
 import { useTranslation } from '../../i18n'
@@ -111,15 +111,49 @@ export function buildConversationNavigationItems(
   return items
 }
 
-export function ConversationNavigator({
+export const MAX_VISIBLE_CONVERSATION_MARKERS = 240
+
+function selectVisibleNavigationItems(
+  items: ConversationNavigationItem[],
+  activeItemId: string | null,
+  activeItemIndex?: number,
+): ConversationNavigationItem[] {
+  if (items.length <= MAX_VISIBLE_CONVERSATION_MARKERS) return items
+  const lastIndex = items.length - 1
+  const selectedIndexes = new Set<number>([0, lastIndex])
+  if (activeItemId) {
+    // The reading anchor already located the prompt. Keep ID-only callers
+    // working and reject a stale hint if a history reload changed the order.
+    const activeIndex = activeItemIndex !== undefined && items[activeItemIndex]?.id === activeItemId
+      ? activeItemIndex
+      : items.findIndex((item) => item.id === activeItemId)
+    if (activeIndex >= 0) selectedIndexes.add(activeIndex)
+  }
+  const slots = MAX_VISIBLE_CONVERSATION_MARKERS - selectedIndexes.size
+  if (slots > 0) {
+    const step = lastIndex / (slots + 1)
+    for (let i = 1; i <= slots; i++) {
+      selectedIndexes.add(Math.min(lastIndex, Math.max(0, Math.round(i * step))))
+    }
+  }
+  return [...selectedIndexes]
+    .sort((a, b) => a - b)
+    .map((index) => items[index]!)
+}
+
+// Streaming updates belong to the transcript tail. Stable rail props let us
+// retain the mounted markers, their labels and refs across those updates.
+export const ConversationNavigator = memo(function ConversationNavigator({
   mode,
   items,
   activeItemId,
+  activeItemIndex,
   onNavigate,
 }: {
   mode: ConversationNavigationMode
   items: ConversationNavigationItem[]
   activeItemId: string | null
+  activeItemIndex?: number
   onNavigate: (item: ConversationNavigationItem) => void
 }) {
   const t = useTranslation()
@@ -128,7 +162,15 @@ export function ConversationNavigator({
   const [pointerIndex, setPointerIndex] = useState<number | null>(null)
   const [focusIndex, setFocusIndex] = useState<number | null>(null)
   const markerRefs = useRef(new Map<string, HTMLButtonElement>())
-  const previewItem = items.find((item) => item.id === previewItemId) ?? null
+  const displayItems = useMemo(
+    () => selectVisibleNavigationItems(items, activeItemId, activeItemIndex),
+    [items, activeItemId, activeItemIndex],
+  )
+  const previewItem = useMemo(() => previewItemId === null ? null : (
+    displayItems.find((item) => item.id === previewItemId)
+      ?? items.find((item) => item.id === previewItemId)
+      ?? null
+  ), [displayItems, items, previewItemId])
   const modeStyles = NAVIGATION_MODE_STYLES[mode]
   const interactionIndex = pointerIndex ?? focusIndex
 
@@ -161,11 +203,11 @@ export function ConversationNavigator({
           const pointerOffset = event.clientY - rect.top + event.currentTarget.scrollTop
           const nextPointerIndex = (pointerOffset - firstItemCenter) /
             (NAVIGATION_ITEM_HEIGHT_PX + NAVIGATION_ITEM_GAP_PX)
-          setPointerIndex(Math.min(items.length - 1, Math.max(0, nextPointerIndex)))
+          setPointerIndex(Math.min(displayItems.length - 1, Math.max(0, nextPointerIndex)))
         }}
         onMouseLeave={() => setPointerIndex(null)}
       >
-        {items.map((item, itemIndex) => {
+        {displayItems.map((item, itemIndex) => {
           const turnLabel = t('chat.conversationNavigator.turn', {
             current: item.turnNumber,
             total: items.length,
@@ -259,4 +301,4 @@ export function ConversationNavigator({
       ) : null}
     </nav>
   )
-}
+})

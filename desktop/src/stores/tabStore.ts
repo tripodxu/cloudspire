@@ -62,6 +62,16 @@ function writeScopedTabPersistence(data: TabPersistence | null): void {
     localStorage.setItem(SERVER_PROFILE_TABS_STORAGE_KEY, JSON.stringify(map))
   }
 }
+
+export function hasPersistedTabsToRestore(): boolean {
+  if (!readTabBehavior().restoreOnLaunch) return false
+  try {
+    const saved = readScopedTabPersistence()
+    return Array.isArray(saved?.openTabs) && saved.openTabs.length > 0
+  } catch {
+    return false
+  }
+}
 const MAX_CLOSED_SESSION_TABS = 10
 // Session ids are never reused, so a deleted one can be kept out of the closed
 // list for the life of the page. Delete flows close the tab after deleting.
@@ -385,7 +395,10 @@ export const useTabStore = create<TabStore>((set, get) => ({
     let newActiveId = activeTabId
 
     if (activeTabId === sessionId) {
-      if (newTabs.length === 0) {
+      if (sessionId === SETTINGS_TAB_ID && settingsOrigin !== undefined &&
+        (settingsOrigin === null || newTabs.some(tab => tab.sessionId === settingsOrigin))) {
+        newActiveId = settingsOrigin
+      } else if (newTabs.length === 0) {
         newActiveId = null
       } else if (index >= newTabs.length) {
         newActiveId = newTabs[newTabs.length - 1]!.sessionId
@@ -412,6 +425,8 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   updateTabTitle: (sessionId, title) => {
+    const existing = get().tabs.find((t) => t.sessionId === sessionId)
+    if (!existing || existing.title === title) return
     set((s) => ({
       tabs: s.tabs.map((t) => (t.sessionId === sessionId ? { ...t, title } : t)),
     }))
@@ -419,6 +434,8 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   updateTabStatus: (sessionId, status) => {
+    const existing = get().tabs.find((t) => t.sessionId === sessionId)
+    if (!existing || existing.status === status) return
     set((s) => ({
       tabs: s.tabs.map((t) => (t.sessionId === sessionId ? { ...t, status } : t)),
     }))
@@ -661,8 +678,14 @@ export const useTabStore = create<TabStore>((set, get) => ({
 // the life of the page, so anything reading it (the tab limit) can come and go
 // without losing the order, and pruned as tabs close.
 let viewClock = 0
+// Settings replaces the workspace. Remember even an unsent draft (null)
+// without adding a tab or writing a new persisted preference.
+let settingsOrigin: string | null | undefined
 const lastViewedAt = new Map<string, number>()
 useTabStore.subscribe((state, previous) => {
+  if (state.activeTabId !== previous.activeTabId) {
+    settingsOrigin = state.activeTabId === SETTINGS_TAB_ID ? previous.activeTabId : undefined
+  }
   if (state.activeTabId && state.activeTabId !== previous.activeTabId) {
     lastViewedAt.set(state.activeTabId, ++viewClock)
   }

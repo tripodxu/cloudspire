@@ -37,7 +37,9 @@ jobs:
   full-deterministic:
     name: full-deterministic
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # The serial suites can consume 75 minutes before the coverage pass
+    # (another ~50 minutes). Leave time for UI smoke and artifact upload.
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@v4
         with:

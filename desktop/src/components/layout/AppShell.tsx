@@ -4,12 +4,17 @@ import { ThemeVisualBackdrop } from '@/features/themeDiy/ThemeVisualBackdrop'
 import { attachThemeStateBroadcastSync, useCustomThemeStore } from '@/stores/customThemeStore'
 import { useScheduledTasksSync } from '@/hooks/useScheduledTasksSync'
 import { Monitor } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BrandSeal } from '@/components/composite/BrandSeal'
+import { useWorkspaceTools } from './WorkspaceTools'
+import { StandaloneShortcuts } from './StandaloneShortcuts'
+import { SwiftMode } from './workspaceMode'
+import './workspace.css'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { LOCAL_SERVER_PROFILE_ID } from '@/lib/desktopHost/serverProfileConfiguration'
 import { Sidebar } from './Sidebar'
-import { ContentRouter } from './ContentRouter'
+import { ContentRouter, preloadActiveSession } from './ContentRouter'
 import { ToastContainer } from '@/components/layout/Toast'
 import { UpdateChecker } from '@/components/layout/UpdateChecker'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -39,7 +44,7 @@ import { TabBar } from './TabBar'
 import { WindowControls, hasCustomWindowControls } from './WindowControls'
 import { WorkspaceHeaderProvider } from './WorkspaceHeaderContext'
 import { StartupErrorView } from './StartupErrorView'
-import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
+import { useTabStore, SETTINGS_TAB_ID, hasPersistedTabsToRestore } from '../../stores/tabStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -49,8 +54,11 @@ import { useLivePreviewPipStore } from '../../stores/livePreviewPipStore'
 import { canUseLivePreviewPip } from '../../lib/livePreviewPipCapability'
 import { useTranslation } from '../../i18n'
 import { H5ConnectionView } from './H5ConnectionView'
-import { MobileShell } from '../mobile/MobileShell'
 import { useMobileShellLayout } from '../mobile/mobileShellLayout'
+
+const MobileShell = lazy(() =>
+  import('../mobile/MobileShell').then((mod) => ({ default: mod.MobileShell })),
+)
 import { phoneAppCanAuthenticate, useMobileH5Handoff } from '../mobile/mobileH5Handoff'
 import { getAuthToken, getBaseUrl } from '../../api/client'
 import { isLocalStoragePersistent } from '../../lib/browserStorage'
@@ -59,6 +67,9 @@ import type { Tab } from '../../stores/tabStore'
 function isChatTab(tab: Tab | undefined) {
   return tab?.type === 'session'
 }
+
+const WorkspaceContent = memo(ContentRouter)
+const WorkspaceSidebar = memo(Sidebar)
 
 export function AppShell() {
   const fetchSettings = useSettingsStore((s) => s.fetchAll)
@@ -101,10 +112,6 @@ export function AppShell() {
   const shellLayout = useMobileShellLayout(desktopRuntime)
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
-  const sessions = useSessionStore((s) => s.sessions)
-  const activeSession = activeTabId
-    ? sessions.find((session) => session.id === activeTabId) ?? null
-    : null
   const sidebarWidth = useUIStore((s) => s.sidebarWidth)
   const sidebarResize = useSidebarResize(shellLayout === 'desktop')
   // Phones and tablets use the phone app once the connection is ready; this
@@ -124,30 +131,25 @@ export function AppShell() {
   })
   const activeTab = tabs.find((tab) => tab.sessionId === activeTabId)
   const isActiveChatTab = isChatTab(activeTab)
+  const settings = activeTab?.type === 'settings'
+  const { rapid, actions, panel } = useWorkspaceTools(
+    ready && shellLayout === 'desktop', !activeTabId || isActiveChatTab, settings,
+  )
   const isWorkspaceFullscreen = useWorkspaceStore((state) =>
     isActiveChatTab && activeTabId ? state.bySession[activeTabId]?.layout === 'full' : false,
   )
 
+  // Title, timestamp and background activity changes must not repaint the shell.
+  const syncSessionId = useSessionStore(state => {
+    if (activeTabId === state.activeSessionId) return null
+    if (!settings) return activeTabId && state.sessions.some(session => session.id === activeTabId) ? activeTabId : null
+    if (state.activeSessionId) return null
+    const open = new Set(tabs.filter(tab => tab.type === 'session').map(tab => tab.sessionId))
+    return state.sessions.find(session => open.has(session.id))?.id ?? null
+  })
   useEffect(() => {
-    const sessionStore = useSessionStore.getState()
-    if (activeSession) {
-      if (sessionStore.activeSessionId !== activeSession.id) {
-        sessionStore.setActiveSession(activeSession.id)
-      }
-      return
-    }
-    if (sessionStore.activeSessionId || activeTab?.type !== 'settings') return
-
-    const openSessionIds = new Set(
-      tabs.filter((tab) => tab.type === 'session').map((tab) => tab.sessionId),
-    )
-    // SessionStore keeps sessions most-recent-first; intersecting with restored
-    // tabs excludes Settings and synthetic teammate tabs.
-    const fallbackSession = sessions.find((session) => openSessionIds.has(session.id))
-    if (fallbackSession) {
-      sessionStore.setActiveSession(fallbackSession.id)
-    }
-  }, [activeSession, activeTab?.type, sessions, tabs])
+    if (syncSessionId) useSessionStore.getState().setActiveSession(syncSessionId)
+  }, [syncSessionId])
 
   useEffect(() => {
     let cancelled = false
@@ -172,6 +174,8 @@ export function AppShell() {
         if (desktopRuntime) {
           void useServerConnectionStore.getState().refreshServerStatus()
         }
+        const shouldRestoreTabsBeforeReady = hasPersistedTabsToRestore()
+        const activeSessionPreload = shouldRestoreTabsBeforeReady ? preloadActiveSession() : null
         await fetchSettings()
         if (cancelled || abortController.signal.aborted) return
 
@@ -207,18 +211,33 @@ export function AppShell() {
           })
           .catch(() => undefined)
 
-        setReady(true)
-        void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
-
-        void (async () => {
-          await useTabStore.getState().restoreTabs()
-          if (cancelled) return
-          const { activeTabId: activeId, tabs } = useTabStore.getState()
-          const activeTab = tabs.find((tab) => tab.sessionId === activeId)
-          if (activeId && activeTab?.type === 'session') {
-            useChatStore.getState().connectToSession(activeId)
+        if (shouldRestoreTabsBeforeReady) {
+          await Promise.all([
+            useTabStore.getState().restoreTabs().catch(() => undefined),
+            activeSessionPreload,
+          ])
+          if (cancelled || abortController.signal.aborted) return
+          const { activeTabId: restoredActiveId, tabs: restoredTabs } = useTabStore.getState()
+          const restoredActiveTab = restoredTabs.find((tab) => tab.sessionId === restoredActiveId)
+          if (restoredActiveId && restoredActiveTab?.type === 'session') {
+            useChatStore.getState().connectToSession(restoredActiveId)
           }
-        })().catch(() => {})
+          setReady(true)
+          void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
+        } else {
+          setReady(true)
+          void useCustomThemeStore.getState().loadThemes().catch(() => undefined)
+
+          void (async () => {
+            await useTabStore.getState().restoreTabs()
+            if (cancelled) return
+            const { activeTabId: activeId, tabs } = useTabStore.getState()
+            const activeTab = tabs.find((tab) => tab.sessionId === activeId)
+            if (activeId && activeTab?.type === 'session') {
+              useChatStore.getState().connectToSession(activeId)
+            }
+          })().catch(() => {})
+        }
       } catch (error) {
         if (!cancelled && !abortController.signal.aborted) {
           if (!desktopRuntime && isH5ConnectionRequiredError(error)) {
@@ -433,11 +452,13 @@ export function AppShell() {
   if (shellLayout !== 'desktop') {
     return (
       <>
-        <MobileShell
-          layout={shellLayout}
-          preferencesRequest={desktopUiPreferencesRequest}
-          onPreferencesConsumed={consumeDesktopUiPreferencesRequest}
-        />
+        <Suspense fallback={null}>
+          <MobileShell
+            layout={shellLayout}
+            preferencesRequest={desktopUiPreferencesRequest}
+            onPreferencesConsumed={consumeDesktopUiPreferencesRequest}
+          />
+        </Suspense>
         <TaskEditorHost />
         <ThemeDiyStudioHost />
       </>
@@ -445,14 +466,16 @@ export function AppShell() {
   }
 
   const isRightSidebar = sidebarPosition === 'right'
-  const showRightSidebarWindowControls = isRightSidebar && hasCustomWindowControls()
+  const standalone = rapid || settings
+  const showRightSidebarWindowControls = !standalone && isRightSidebar && hasCustomWindowControls()
 
   return (
     <div
       data-sidebar-position={sidebarPosition}
+      data-workspace-mode={settings ? 'settings' : rapid ? 'swift' : 'standard'}
       className={`app-shell app-shell-viewport v6c-ambient-shell flex overflow-hidden${isRightSidebar ? ' flex-row-reverse' : ''}`}
     >
-      <div
+      {!standalone && <div
         id="sidebar-shell"
         ref={sidebarResize.shellRef}
         data-testid="sidebar-shell"
@@ -470,7 +493,7 @@ export function AppShell() {
           className="v6c-sidebar-glass pointer-events-none absolute inset-0"
         />
         <ThemeVisualBackdrop surface="sidebar" />
-        <Sidebar
+        <WorkspaceSidebar
           desktopUiPreferencesRequest={desktopUiPreferencesRequest}
           onDesktopUiPreferencesConsumed={consumeDesktopUiPreferencesRequest}
         />
@@ -484,28 +507,42 @@ export function AppShell() {
           className="sidebar-resize-handle"
           {...sidebarResize.handleProps}
         />
-      </div>
+      </div>}
       <main
         id="content-area"
         data-sidebar-state={sidebarOpen ? 'open' : 'closed'}
         data-sidebar-position={sidebarPosition}
         data-canvas-inset="false"
         className={`relative min-w-0 flex-1 flex flex-col overflow-hidden v6c-main-canvas ${
-          isWorkspaceFullscreen
+          isWorkspaceFullscreen || standalone
             ? ''
             : isRightSidebar
               ? 'border-r border-[var(--color-border)]'
               : 'border-l border-[var(--color-border)]'
         }`}
       >
-        <ThemeVisualBackdrop surface="canvas" hideCornerMascot={!isActiveChatTab && activeTab?.type !== 'settings'} />
+        {!rapid && <ThemeVisualBackdrop surface="canvas" hideCornerMascot={!isActiveChatTab && !settings} />}
         <div className="relative z-[3] flex min-h-0 flex-1 flex-col overflow-hidden">
           <WorkspaceHeaderProvider>
-            <TabBar />
-            <ContentRouter />
+            {standalone ? (
+              <div className="workspace-caption" data-desktop-drag-region>
+                {rapid && <>
+                  <div className="workspace-brand"><BrandSeal size="sm" />Cloudspire</div>
+                  {actions}
+                </>}
+                <WindowControls />
+              </div>
+            ) : <TabBar actions={actions} />}
+            <div className="workspace-body relative flex min-h-0 flex-1">
+              <SwiftMode.Provider value={rapid}>
+                <WorkspaceContent />
+              </SwiftMode.Provider>
+              {panel}
+            </div>
           </WorkspaceHeaderProvider>
         </div>
       </main>
+      {standalone && <StandaloneShortcuts />}
       {showRightSidebarWindowControls && (
         <div
           data-testid="app-shell-window-controls"

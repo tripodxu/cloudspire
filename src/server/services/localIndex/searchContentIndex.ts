@@ -115,6 +115,10 @@ export interface SearchContentIndex {
   querySessionSuggestions(query: string, limit?: number): SearchContentSuggestions | null
   getSource(path: string): SearchContentSource | null
   listSources(): SearchContentSource[]
+  listSourcePaths(): string[]
+  listDegradedSources(): Array<{ path: string; lastErrorCode: string | null }>
+  listDependentPaths(ownerTranscriptPath: string): string[]
+  getSourceStatus(): { count: number; hasPending: boolean }
   countSources(): number
   replaceSource(
     source: SearchContentSourceWrite,
@@ -349,6 +353,36 @@ export function createSearchContentIndex(
         'SELECT * FROM search_sources ORDER BY path',
       )).map(sourceFromRow)
     },
+    listSourcePaths() {
+      return database.read(reader => reader.all<{ path: string }>(
+        'SELECT path FROM search_sources ORDER BY path',
+      )).map(row => row.path)
+    },
+    listDegradedSources() {
+      return database.read(reader => reader.all<{ path: string; lastErrorCode: string | null }>(
+        `SELECT path, last_error_code AS lastErrorCode FROM search_sources
+         WHERE state = 'degraded' ORDER BY path`,
+      ))
+    },
+    listDependentPaths(ownerTranscriptPath) {
+      // Candidate discovery canonicalizes both paths before indexing. The
+      // owner index covers this lookup, including the deterministic path order.
+      return database.read(reader => reader.all<{ path: string }>(
+        `SELECT path FROM search_sources
+         WHERE owner_transcript_path = ? AND path <> ?
+         ORDER BY path`,
+        ownerTranscriptPath, ownerTranscriptPath,
+      )).map(row => row.path)
+    },
+    getSourceStatus() {
+      // Observe both values in one snapshot; never marshal every fingerprint
+      // and source record to JS after a single watcher update.
+      const row = database.read(reader => reader.get<{ total: number; pending: number }>(
+        `SELECT (SELECT COUNT(*) FROM search_sources) AS total,
+           EXISTS(SELECT 1 FROM search_sources WHERE state <> 'ready') AS pending`,
+      ))!
+      return { count: row.total, hasPending: row.pending !== 0 }
+    },
     countSources() {
       return database.read(reader => reader.get<{ total: number }>(
         'SELECT COUNT(*) AS total FROM search_sources',
@@ -496,29 +530,18 @@ export function createSearchContentIndex(
            JOIN search_sources AS source
              ON source.path = document.source_path`
       const ftsFilter = useFts ? 'search_documents_fts MATCH ? AND ' : ''
+      // Rank narrow locators before looking up payloads. A broad match can
+      // otherwise spill every body and source fingerprint to temporary storage
+      // multiple times, even for a page showing only a handful of segments.
       const sql = `
         WITH matched AS MATERIALIZED (
           SELECT
             document.id,
             document.source_path,
-            source.owner_session_id,
             source.owner_transcript_path,
-            source.project_path,
             source.modified_at_ms,
-            source.size_bytes AS source_size_bytes,
-            source.mtime_ms AS source_mtime_ms,
-            source.file_identity AS source_file_identity,
-            source.fingerprint AS source_fingerprint,
-            source.indexed_bytes AS source_indexed_bytes,
-            source.parser_version AS source_parser_version,
             document.jsonl_line,
-            document.byte_start,
-            document.byte_length,
-            document.segment_index,
-            document.role,
-            document.message_id,
-            document.timestamp,
-            document.body
+            document.segment_index
           FROM ${fromClause}
           WHERE ${ftsFilter}${filters.join(' AND ')}
         ),
@@ -543,7 +566,9 @@ export function createSearchContentIndex(
         ),
         ranked_matches AS (
           SELECT
-            matched.*,
+            matched.id,
+            limited_owners.owner_rank,
+            limited_owners.owner_match_count,
             ROW_NUMBER() OVER (
               PARTITION BY matched.owner_transcript_path
               ORDER BY matched.modified_at_ms DESC,
@@ -553,31 +578,32 @@ export function createSearchContentIndex(
           JOIN limited_owners USING (owner_transcript_path)
         )
         SELECT
-          limited_owners.owner_rank,
-          limited_owners.owner_match_count,
-          ranked_matches.source_path,
-          ranked_matches.owner_session_id,
-          ranked_matches.owner_transcript_path,
-          ranked_matches.project_path,
-          ranked_matches.modified_at_ms,
-          ranked_matches.source_size_bytes,
-          ranked_matches.source_mtime_ms,
-          ranked_matches.source_file_identity,
-          ranked_matches.source_fingerprint,
-          ranked_matches.source_indexed_bytes,
-          ranked_matches.source_parser_version,
-          ranked_matches.jsonl_line,
-          ranked_matches.byte_start,
-          ranked_matches.byte_length,
-          ranked_matches.segment_index,
-          ranked_matches.role,
-          ranked_matches.message_id,
-          ranked_matches.timestamp,
-          ranked_matches.body
+          ranked_matches.owner_rank,
+          ranked_matches.owner_match_count,
+          document.source_path,
+          source.owner_session_id,
+          source.owner_transcript_path,
+          source.project_path,
+          source.modified_at_ms,
+          source.size_bytes AS source_size_bytes,
+          source.mtime_ms AS source_mtime_ms,
+          source.file_identity AS source_file_identity,
+          source.fingerprint AS source_fingerprint,
+          source.indexed_bytes AS source_indexed_bytes,
+          source.parser_version AS source_parser_version,
+          document.jsonl_line,
+          document.byte_start,
+          document.byte_length,
+          document.segment_index,
+          document.role,
+          document.message_id,
+          document.timestamp,
+          document.body
         FROM ranked_matches
-        JOIN limited_owners USING (owner_transcript_path)
+        JOIN search_documents AS document ON document.id = ranked_matches.id
+        JOIN search_sources AS source ON source.path = document.source_path
         WHERE ranked_matches.match_rank <= ?
-        ORDER BY limited_owners.owner_rank, ranked_matches.match_rank
+        ORDER BY ranked_matches.owner_rank, ranked_matches.match_rank
       `
 
       const rows = database.read(reader => reader.all<MatchRow>(sql, ...bindings))

@@ -17,6 +17,24 @@ type GitPrStatusStoreState = {
 let requestSequence = 0
 let resetEpoch = 0
 
+// The sidebar and the active tab can observe the same turn ending in one
+// React commit. Never share a cancellable request, a later refresh, or work
+// from a previous server connection.
+function shareTurnRefresh(fetch: GitPrStatusStoreState['fetchStatuses']): GitPrStatusStoreState['fetchStatuses'] {
+  let pending: { id: string; epoch: number; promise: Promise<void> } | undefined
+  return (ids, options) => {
+    if (!options?.force || options.signal || ids.length !== 1) return fetch(ids, options)
+    const id = ids[0]!
+    if (pending?.id === id && pending.epoch === resetEpoch) return pending.promise
+    const request = { id, epoch: resetEpoch, promise: fetch(ids, options) }
+    pending = request
+    queueMicrotask(() => {
+      if (pending === request) pending = undefined
+    })
+    return request.promise
+  }
+}
+
 function normalizeSessionIds(sessionIds: readonly string[]): string[] {
   const unique: string[] = []
   const seen = new Set<string>()
@@ -33,7 +51,7 @@ export const useGitPrStatusStore = create<GitPrStatusStoreState>((set) => ({
   statusesBySessionId: {},
   refreshingSessionIds: {},
 
-  async fetchStatuses(sessionIds, options) {
+  fetchStatuses: shareTurnRefresh(async (sessionIds, options) => {
     if (typeof sessionsApi.getGitPrStatuses !== 'function') return
     const ids = normalizeSessionIds(sessionIds)
     if (ids.length === 0) return
@@ -116,7 +134,7 @@ export const useGitPrStatusStore = create<GitPrStatusStoreState>((set) => ({
         })
       }
     }
-  },
+  }),
 
   clearStatuses() {
     resetEpoch += 1

@@ -1,6 +1,10 @@
 import { useActivityPanelStore } from '../../stores/activityPanelStore'
 import { useBrowserUseStore } from '../../stores/browserUseStore'
+import { useContextUsageStore } from '../../stores/contextUsageStore'
 import { useLivePreviewPipStore } from '../../stores/livePreviewPipStore'
+import { useTrajectoryViewStore } from '../../stores/trajectoryViewStore'
+import { useWorkflowStore } from '../../stores/workflowStore'
+import { useWorkspaceChatContextStore } from '../../stores/workspaceChatContextStore'
 import { useWorkspaceContentStore } from '../../stores/workspaceContentStore'
 import { useWorkspaceReviewStore } from '../../stores/workspaceReviewStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
@@ -18,7 +22,11 @@ export function releaseWorkspaceSession(sessionId: string): void {
   useWorkspaceStore.getState().clearSession(sessionId)
   useWorkspaceContentStore.getState().clearSession(sessionId)
   useWorkspaceReviewStore.getState().clearSession(sessionId)
+  useWorkspaceChatContextStore.getState().clearSession?.(sessionId)
   useBrowserUseStore.getState().clearSession(sessionId)
   useLivePreviewPipStore.getState().clearSession(sessionId)
   useActivityPanelStore.getState().close(sessionId)
+  useContextUsageStore.getState().clearSession?.(sessionId)
+  useTrajectoryViewStore.getState().forgetSession?.(sessionId)
+  useWorkflowStore.getState().clearSession?.(sessionId)
 }

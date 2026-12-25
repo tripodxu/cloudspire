@@ -158,6 +158,12 @@ describe('UsageWidgetWindowController', () => {
       alwaysOnTop: true,
       snappedTop: true,
     }))
+
+    await controller.show()
+    expect(controller.isVisible()).toBe(true)
+    controller.hide()
+    expect(fakeWin.destroy).toHaveBeenCalledTimes(1)
+    expect(controller.isVisible()).toBe(false)
     controller.dispose()
   })
 })

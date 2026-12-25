@@ -1,4 +1,3 @@
-import { handleSideChatsRoute } from './sideChats.js'
 import { clearAuthorizedSessionReferences, emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
 /**
  * Session REST API Routes
@@ -36,8 +35,6 @@ import { clearAuthorizedSessionReferences, emitSessionTurnEvent } from '../servi
 
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { handleSideQuestionRoute } from './sideQuestions.js'
-import { handlePromptOptimizeRoute } from './promptOptimize.js'
 import { sessionService } from '../services/sessionService.js'
 import {
   loadRenderedSessionMediaImage,
@@ -46,7 +43,13 @@ import {
   transcriptMentionsAnyPath,
 } from '../services/toolImageMedia.js'
 import { resolveAntigravityAppDataDir } from '../services/antigravityTranscriptAdapter.js'
-import { expandTilde } from '../../utils/permissions/pathValidation.js'
+function expandTilde(input: string): string {
+  if (input === '~') return os.homedir()
+  if (input.startsWith('~/') || input.startsWith('~\\')) {
+    return path.join(os.homedir(), input.slice(2))
+  }
+  return input
+}
 import { activeStorageRoot, resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
 import {
   canonicalizeFilesystemAccessPath,
@@ -57,10 +60,7 @@ import {
   isSameOrInsidePathForPlatform,
   normalizeDriveRootPathForPlatform,
 } from '../services/windowsDrivePath.js'
-import { isAllowedFilesystemPath } from './filesystem.js'
-import { projectSessionBackgroundActivity, readSessionBackgroundTaskOutputFromTranscript } from '../services/sessionBackgroundActivity.js'
 import { getMobileSessionActivity } from '../services/mobileSessionActivityRuntime.js'
-import { getPowerActivitySnapshot } from '../services/powerActivityRuntime.js'
 import { handlePowerActivityLease } from '../services/powerActivityLease.js'
 import { conversationService } from '../services/conversationService.js'
 import { ANTIGRAVITY_PROVIDER_ID, AntigravityError } from '../services/antigravityAcp.js'
@@ -75,13 +75,10 @@ import {
   assertSessionCanArchive,
   runSessionRewind,
 } from '../ws/handler.js'
-import {
-  listAntigravitySkillSlashCommands,
-  listSkillSlashCommands,
-  type SkillSlashCommand,
-} from './skills.js'
-import { WorkspaceService, type WorkspaceRawFile } from '../services/workspaceService.js'
-import { ReviewService, type ReviewSource } from '../services/reviewService.js'
+import type { SkillSlashCommand } from './skills.js'
+import { needsSessionCommandDiscovery } from '../services/capabilityMentionService.js'
+import type { WorkspaceService, WorkspaceRawFile } from '../services/workspaceService.js'
+import type { ReviewService, ReviewSource } from '../services/reviewService.js'
 import {
   createRepositoryBranch,
   getRepositoryContext,
@@ -89,20 +86,9 @@ import {
   type CreateSessionRepositoryOptions,
   type RepositoryContextResult,
 } from '../services/repositoryLaunchService.js'
-import {
-  executeSessionRewind,
-  getSessionTurnCheckpointDiff,
-  listSessionTurnCheckpoints,
-  parseSessionRewindMode,
-  previewSessionRewind,
-  type RewindTargetSelector,
-} from '../services/sessionRewindService.js'
+import type { RewindTargetSelector } from '../services/sessionRewindService.js'
 import { SessionStore } from '../../../adapters/common/session-store.js'
-import {
-  createSessionBranch,
-  SessionBranchingError,
-} from '../../utils/sessionBranching.js'
-import { registerChangedFileAccessRoot, registerFilesystemAccessRoot } from '../services/filesystemAccessRoots.js'
+import { registerChangedFileAccessRoots, registerFilesystemAccessRoot } from '../services/filesystemAccessRoots.js'
 import { findExplicitProjectRoot, readProjectIdentity } from '../services/projectIdentity.js'
 import { findGitRoot } from '../../utils/git.js'
 import { gitPrStatusService, type SessionGitPrEntry } from '../services/gitPrStatusService.js'
@@ -115,8 +101,6 @@ import {
   parseAgentIdParam,
 } from '../services/trajectoryService.js'
 import { isValidPermissionMode } from '../services/settingsService.js'
-import { handleWorkspaceSearchRoute } from './workspaceSearch.js'
-import { handleWorkspaceWatchRoute } from './workspaceWatch.js'
 import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { isPetAccessAuthorized } from '../localAccessAuth.js'
@@ -132,23 +116,28 @@ const DEFAULT_GIT_INFO_COMMAND_TIMEOUT_MS = 3_000
  */
 const USAGE_ONLY_CONTROL_TIMEOUT_MS = 2_500
 
-const workspaceService = new WorkspaceService(
-  async (sessionId) => (
-    conversationService.getSessionWorkDir(sessionId) ||
-    await sessionService.getSessionWorkDir(sessionId)
-  ),
-  async (sessionId) => {
-    const recovery = await sessionService.getSessionHistoryRecovery(sessionId)
-    if (!(recovery.completeness?.workspace ?? recovery.status === 'ready')) throw new ApiError(413, 'Workspace transcript exceeds the viewing budget', 'HISTORY_WORKSPACE_LIMIT')
-    return recovery.messages
-  },
-  async (sessionId) => sessionService.getSessionFileHistorySnapshots(sessionId, { bounded: true }),
-)
+// Both services pull in CLI filesystem permissions. Keep the same shared
+// instance per service, but only construct it when its route is used.
+let sharedWorkspaceService: WorkspaceService | undefined
+let sharedReviewService: ReviewService | undefined
 
-const reviewService = new ReviewService(async (sessionId) => (
-  conversationService.getSessionWorkDir(sessionId) ||
-  await sessionService.getSessionWorkDir(sessionId)
-))
+async function resolveSessionWorkDir(sessionId: string) {
+  return conversationService.getSessionWorkDir(sessionId) || await sessionService.getSessionWorkDir(sessionId)
+}
+
+async function getWorkspaceService() {
+  if (sharedWorkspaceService) return sharedWorkspaceService
+  const { WorkspaceService } = await import('../services/workspaceService.js')
+  return sharedWorkspaceService ??= new WorkspaceService(
+    resolveSessionWorkDir,
+    async (sessionId) => {
+      const recovery = await sessionService.getSessionHistoryRecovery(sessionId)
+      if (!(recovery.completeness?.workspace ?? recovery.status === 'ready')) throw new ApiError(413, 'Workspace transcript exceeds the viewing budget', 'HISTORY_WORKSPACE_LIMIT')
+      return recovery.messages
+    },
+    async (sessionId) => sessionService.getSessionFileHistorySnapshots(sessionId, { bounded: true }),
+  )
+}
 
 const REVIEW_WRITE_RESOURCES = new Set([
   'stage',
@@ -199,6 +188,7 @@ export async function handleSessionsApi(
     if (sessionId === 'power-activity-lease') return handlePowerActivityLease(req)
     if (sessionId === 'power-activity') {
       if (req.method !== 'GET') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
+      const { getPowerActivitySnapshot } = await import('../services/powerActivityRuntime.js')
       return Response.json(await getPowerActivitySnapshot(), { headers: { 'Cache-Control': 'no-store' } })
     }
 
@@ -378,6 +368,10 @@ export async function handleSessionsApi(
           { status: 405 }
         )
       }
+      if (segments.length === 5 && segments[4] === 'oversized') {
+        return await getSessionOversizedMessageChunk(req, sessionId, url)
+      }
+      if (segments.length !== 4) throw ApiError.notFound('Session messages route not found')
       return await getSessionMessages(req, sessionId, url)
     }
 
@@ -471,16 +465,19 @@ export async function handleSessionsApi(
 
     if (subResource === 'side-chats') {
       if (segments.length > 5) throw ApiError.notFound('Side chat route not found')
+      const { handleSideChatsRoute } = await import('./sideChats.js')
       return await handleSideChatsRoute(req, sessionId, segments[4])
     }
 
     if (subResource === 'side-question') {
       if (segments.length > 5) throw ApiError.notFound('Side question route not found')
+      const { handleSideQuestionRoute } = await import('./sideQuestions.js')
       return await handleSideQuestionRoute(req, url, sessionId, segments[4])
     }
 
     if (subResource === 'optimize-prompt') {
       if (segments.length > 5) throw ApiError.notFound('Prompt optimization route not found')
+      const { handlePromptOptimizeRoute } = await import('./promptOptimize.js')
       return await handlePromptOptimizeRoute(req, url, sessionId, segments[4])
     }
 
@@ -532,6 +529,7 @@ export async function handleSessionsApi(
 
     if (subResource === 'background-tasks') {
       if (req.method !== 'GET') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
+      const { projectSessionBackgroundActivity, readSessionBackgroundTaskOutputFromTranscript } = await import('../services/sessionBackgroundActivity.js')
       if (segments.length === 6 && segments[5] === 'output') {
         if (url.search) throw ApiError.badRequest('Task output accepts only a session and task ID')
         let taskId: string
@@ -784,17 +782,54 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
   const media = url.searchParams.get('media')
   if (media !== null && media !== 'ref') throw ApiError.badRequest('Invalid history media mode')
   if (media === 'ref' && mode === 'full') throw ApiError.badRequest('media=ref is only available for paged history')
+  const rawLimit = url.searchParams.get('limit')
+  let limit: number | undefined
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) throw ApiError.badRequest('Invalid history limit')
+    limit = Number(rawLimit)
+    if (!Number.isSafeInteger(limit) || limit < 1) throw ApiError.badRequest('Invalid history limit')
+  }
   return Response.json(await sessionService.getSessionHistoryPage(sessionId, {
     cursor,
+    ...(limit !== undefined ? { limit } : {}),
     // `mode=full` returns the whole transcript up to the reader's byte budget in
     // one response so the desktop timeline never stitches pages together.
     full: mode === 'full',
-    // Opt in only for continuation requests assembling a complete transcript.
-    largeBatch: Boolean(cursor) && media !== 'ref' && url.searchParams.get('batch') === 'large',
+    // Explicit continuation batches use the same bounded reader for timeline
+    // assembly and history navigation with referenced images.
+    largeBatch: Boolean(cursor) && url.searchParams.get('batch') === 'large',
     // Remote clients fetch tool images by reference instead of inline base64.
     mediaRefs: media === 'ref',
     signal: req.signal,
   }))
+}
+
+async function getSessionOversizedMessageChunk(req: Request, sessionId: string, url: URL): Promise<Response> {
+  const cursor = url.searchParams.get('cursor') ?? undefined
+  const parseNonNegativeInt = (name: string): number | undefined => {
+    const raw = url.searchParams.get(name)
+    if (raw === null) return undefined
+    if (!/^\d+$/.test(raw)) throw ApiError.badRequest(`Invalid ${name} parameter`)
+    const parsed = Number(raw)
+    if (!Number.isSafeInteger(parsed)) throw ApiError.badRequest(`Invalid ${name} parameter`)
+    return parsed
+  }
+  const byteStart = parseNonNegativeInt('start')
+  const byteEnd = parseNonNegativeInt('end')
+  const offset = parseNonNegativeInt('offset')
+  const length = parseNonNegativeInt('length')
+  const sourceVersion = url.searchParams.get('sourceVersion') ?? undefined
+  return Response.json(await sessionService.getOversizedHistoryRecordChunk(sessionId, {
+    cursor,
+    byteStart,
+    byteEnd,
+    offset,
+    length,
+    sourceVersion,
+    signal: req.signal,
+  }), {
+    headers: { 'Cache-Control': 'no-store' },
+  })
 }
 
 async function getToolImage(sessionId: string, rawToolUseId: string | undefined, rawIndex: string | undefined, url: URL): Promise<Response> {
@@ -945,6 +980,7 @@ async function getSessionMediaImage(sessionId: string, url: URL): Promise<Respon
   }
 
   if (!inWorkDir && !inProjectRoot) {
+    const { isAllowedFilesystemPath } = await import('./filesystem.js')
     if (!isAllowedFilesystemPath(canonicalPath)) {
       throw ApiError.forbidden('Access denied: media image outside allowed directory')
     }
@@ -1118,10 +1154,13 @@ async function handleSessionWorkspaceRoute(
   workspaceResource?: string,
 ): Promise<Response> {
   const workDir = await requireSessionWorkspace(sessionId)
+  const workspaceService = await getWorkspaceService()
 
   switch (workspaceResource) {
-    case 'watch':
+    case 'watch': {
+      const { handleWorkspaceWatchRoute } = await import('./workspaceWatch.js')
       return handleWorkspaceWatchRoute(req, sessionId, url, workspaceService)
+    }
     case 'meta':
       return Response.json(await workspaceService.getStatus(sessionId, { includeChangedFiles: false }))
     case 'status': {
@@ -1133,8 +1172,10 @@ async function handleSessionWorkspaceRoute(
         sessionId,
         url.searchParams.get('path') || '',
       ))
-    case 'search':
+    case 'search': {
+      const { handleWorkspaceSearchRoute } = await import('./workspaceSearch.js')
       return handleWorkspaceSearchRoute(workDir, url)
+    }
     case 'stat':
       return await runWorkspaceRequest(() => workspaceService.statFiles(
         sessionId,
@@ -1146,9 +1187,9 @@ async function handleSessionWorkspaceRoute(
         requireWorkspacePath(url, 'file'),
       ))
     case 'raw':
-      return await serveWorkspaceRaw(sessionId, requireWorkspacePath(url, 'raw'))
+      return await serveWorkspaceRaw(workspaceService, sessionId, requireWorkspacePath(url, 'raw'))
     case 'download':
-      return await serveWorkspaceDownload(sessionId, requireWorkspacePath(url, 'download'), req.signal)
+      return await serveWorkspaceDownload(workspaceService, sessionId, requireWorkspacePath(url, 'download'), req.signal)
     case 'diff':
       return await runWorkspaceDiffRequest(() => workspaceService.getDiff(
         sessionId,
@@ -1174,6 +1215,8 @@ async function handleSessionReviewRoute(
   reviewResource?: string,
 ): Promise<Response> {
   await requireSessionWorkspace(sessionId)
+  const { ReviewService } = await import('../services/reviewService.js')
+  const reviewService = sharedReviewService ??= new ReviewService(resolveSessionWorkDir)
 
   if (!reviewResource) {
     if (req.method !== 'GET') return reviewMethodNotAllowed(req)
@@ -1540,7 +1583,7 @@ async function runWorkspaceRequest<T>(operation: () => Promise<T>): Promise<Resp
  * boundary, the extension allowlist, the size cap — lives in
  * `WorkspaceService.resolveRawFile`.
  */
-async function serveWorkspaceRaw(sessionId: string, requestedPath: string): Promise<Response> {
+async function serveWorkspaceRaw(workspaceService: WorkspaceService, sessionId: string, requestedPath: string): Promise<Response> {
   let file: WorkspaceRawFile
   try {
     file = await workspaceService.resolveRawFile(sessionId, requestedPath)
@@ -1564,7 +1607,7 @@ async function serveWorkspaceRaw(sessionId: string, requestedPath: string): Prom
   })
 }
 
-async function serveWorkspaceDownload(sessionId: string, requestedPath: string, signal: AbortSignal): Promise<Response> {
+async function serveWorkspaceDownload(workspaceService: WorkspaceService, sessionId: string, requestedPath: string, signal: AbortSignal): Promise<Response> {
   try {
     const file = await workspaceService.readDownloadFile(sessionId, requestedPath, signal)
     const encodedName = encodeURIComponent(file.name).replace(/['()*]/g,
@@ -1716,6 +1759,17 @@ function mergeSessionSlashCommands(
   return [...merged.values()]
 }
 
+async function listSkillSlashCommands(
+  workDir: string,
+  options: { includeCompiledIn: boolean; agentProfile?: 'lean' },
+): Promise<SkillSlashCommand[]> {
+  if (!options.includeCompiledIn && !options.agentProfile && !needsSessionCommandDiscovery(workDir)) {
+    return []
+  }
+  const skills = await import('./skills.js')
+  return skills.listSkillSlashCommands(workDir, options)
+}
+
 async function getSessionSlashCommands(sessionId: string): Promise<Response> {
   const cachedCommands = getSlashCommands(sessionId)
   const workDir = await sessionService.getSessionWorkDir(sessionId)
@@ -1729,6 +1783,7 @@ async function getSessionSlashCommands(sessionId: string): Promise<Response> {
     if (cachedCommands.length > 0) {
       return Response.json({ commands: cachedCommands })
     }
+    const { listAntigravitySkillSlashCommands } = await import('./skills.js')
     return Response.json({ commands: await listAntigravitySkillSlashCommands(workDir) })
   }
 
@@ -2333,6 +2388,7 @@ async function rewindSession(req: Request, sessionId: string): Promise<Response>
     throw ApiError.badRequest('targetUserMessageId (string) or userMessageIndex (integer) is required')
   }
 
+  const { executeSessionRewind, parseSessionRewindMode, previewSessionRewind } = await import('../services/sessionRewindService.js')
   const mode = parseSessionRewindMode(body.mode)
   const result = body.dryRun
     ? await previewSessionRewind(sessionId, body)
@@ -2367,6 +2423,7 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
     throw ApiError.notFound(`Session not found: ${sessionId}`)
   }
 
+  const { createSessionBranch, SessionBranchingError } = await import('../../utils/sessionBranching.js')
   try {
     const result = await createSessionBranch({
       sourceSessionId: sessionId,
@@ -2406,15 +2463,14 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
 }
 
 async function getTurnCheckpoints(req: Request, sessionId: string): Promise<Response> {
+  const { listSessionTurnCheckpoints } = await import('../services/sessionRewindService.js')
   const checkpoints = await listSessionTurnCheckpoints(sessionId, req.signal, new URL(req.url).searchParams.get('frozen') === 'true')
   // Make this turn's real changed files previewable even when they live outside
   // the session workdir (e.g. the user told the model to write to an absolute
   // path on another drive). Writing them was authorized, so previewing is too.
-  for (const checkpoint of checkpoints) {
-    for (const filePath of checkpoint.code.filesChanged) {
-      registerChangedFileAccessRoot(filePath, checkpoint.workDir)
-    }
-  }
+  registerChangedFileAccessRoots(checkpoints.flatMap(checkpoint =>
+    checkpoint.code.filesChanged.map(filePath => ({ filePath, workDir: checkpoint.workDir })),
+  ))
   return Response.json({ checkpoints })
 }
 
@@ -2436,6 +2492,7 @@ async function getTurnCheckpointDiff(sessionId: string, url: URL): Promise<Respo
     throw ApiError.badRequest('path query parameter is required for turn checkpoint diff')
   }
 
+  const { getSessionTurnCheckpointDiff } = await import('../services/sessionRewindService.js')
   const result = await getSessionTurnCheckpointDiff(
     sessionId,
     {

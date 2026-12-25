@@ -446,9 +446,7 @@ function NativeComputerUse({
         {remoteHostNotice}
         {configErrorNotice}
         {!enabled && (
-          <div className="mt-6">
-            <Notice tone="warning">{t('settings.computerUse.disabledHint')}</Notice>
-          </div>
+          <p className="mt-2 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.computerUse.disabledHint')}</p>
         )}
         <SettingsSection title={t('settings.computerUse.sectionControl')}>
           {available ? (

@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from '@/i18n'
+import { fetchServerImageBlobUrl } from '@/lib/authedImage'
 import { isRootedLocalPath } from '@/lib/handlePreviewLink'
-import { toolResultImageToBlob, type ToolResultImage } from '@/lib/toolResultContent'
+import {
+  sameToolResultImage,
+  toolResultImageFullUrl,
+  toolResultImageToBlob,
+  type ToolResultImage,
+} from '@/lib/toolResultContent'
 import { ImageGalleryModal } from './ImageGalleryModal'
 
 type Props = {
@@ -41,8 +47,10 @@ export function ToolResultImages({ images, omitted = 0, originalPath, toolName, 
 
   useEffect(() => {
     if (sources.length === 0) return
+    let cancelled = false
     const created: string[] = []
-    const urls = sources.map((image) => {
+    const nextUrls: Array<string | null> = sources.map((image) => {
+      if (image.url) return null
       try {
         const url = URL.createObjectURL(toolResultImageToBlob(image))
         created.push(url)
@@ -51,8 +59,32 @@ export function ToolResultImages({ images, omitted = 0, originalPath, toolName, 
         return null
       }
     })
-    setObjectUrls({ sources, urls })
+    const hasPendingRefs = sources.some((image) => Boolean(image.url))
+    if (!hasPendingRefs) {
+      setObjectUrls({ sources, urls: nextUrls })
+    } else {
+      setObjectUrls({ sources, urls: [...nextUrls] })
+      sources.forEach((image, index) => {
+        if (!image.url) return
+        void fetchServerImageBlobUrl(image.url)
+          .then((blobUrl) => {
+            if (cancelled) {
+              URL.revokeObjectURL(blobUrl)
+              return
+            }
+            created.push(blobUrl)
+            nextUrls[index] = blobUrl
+            setObjectUrls({ sources, urls: [...nextUrls] })
+          })
+          .catch(() => {
+            if (cancelled) return
+            nextUrls[index] = null
+            setObjectUrls({ sources, urls: [...nextUrls] })
+          })
+      })
+    }
     return () => {
+      cancelled = true
       for (const url of created) URL.revokeObjectURL(url)
     }
   }, [sources])
@@ -69,12 +101,16 @@ export function ToolResultImages({ images, omitted = 0, originalPath, toolName, 
 
   const galleryPath = originalPath && isRootedLocalPath(originalPath) ? originalPath : undefined
   const originalName = originalPath ? fileNameOf(originalPath) : ''
-  const galleryImages = shown.map(({ index, url }) => ({
-    src: url,
-    name: originalName || t('chat.toolResultImage.alt', { index: index + 1, count }),
-    ...(galleryPath ? { path: galleryPath } : {}),
-    inline: sources[index],
-  }))
+  const galleryImages = shown.map(({ index, url }) => {
+    const source = sources[index]!
+    return {
+      src: url,
+      ...(source.url ? { fullSrc: toolResultImageFullUrl(source.url) } : {}),
+      name: originalName || t('chat.toolResultImage.alt', { index: index + 1, count }),
+      ...(galleryPath ? { path: galleryPath } : {}),
+      inline: source,
+    }
+  })
   const activeIndex = activeUrl === null ? -1 : galleryImages.findIndex((image) => image.src === activeUrl)
 
   if (slots.length === 0 && omitted <= 0) return null
@@ -144,9 +180,7 @@ function useStableImages(images: ToolResultImage[]): ToolResultImage[] {
 }
 
 function sameImages(a: ToolResultImage[], b: ToolResultImage[]): boolean {
-  return a.length === b.length && a.every((image, index) => (
-    image.mediaType === b[index]!.mediaType && image.data === b[index]!.data
-  ))
+  return a.length === b.length && a.every((image, index) => sameToolResultImage(image, b[index]!))
 }
 
 function fileNameOf(filePath: string): string {

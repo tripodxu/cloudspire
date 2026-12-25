@@ -12,7 +12,7 @@ import { useCustomThemeStore } from './customThemeStore'
 import { useTabStore, type Tab } from './tabStore'
 import { useTeamPlanStore } from './teamPlanStore'
 import { useTeamStore } from './teamStore'
-import { isRecoveringSessionCompletion, type PerSessionState } from './chatStore'
+import { changedSessionId, isRecoveringSessionCompletion, type PerSessionState } from './chatStore'
 
 type HiddenSessionChatState = {
   sessions: Record<string, PerSessionState>
@@ -116,6 +116,14 @@ function hasActiveHiddenTeam(sessionId: string): boolean {
 }
 
 /**
+ * Idle timeout after which an inactive (non-active) open desktop tab releases
+ * its WebSocket while retaining its transcript in memory. Releasing the socket
+ * lets the server reclaim idle CLI subprocesses and MCP servers for tabs left
+ * open in the background (W2 / S2), while reconnecting transparently on return.
+ */
+export const DEFAULT_INACTIVE_TAB_IDLE_RELEASE_MS = 180_000
+
+/**
  * A session's socket is what keeps its CLI — and the MCP servers and shells
  * under it — alive: the server reclaims a runtime only after the last client
  * socket of that session closes. "Keep running" on a tab close keeps the
@@ -129,27 +137,56 @@ function hasActiveHiddenTeam(sessionId: string): boolean {
  * background work, and a team lead, whose socket carries every member's
  * approvals and team events. Side chats are shown by their parent's workspace
  * and released with it. A session that still has a tab keeps its transcript.
+ *
+ * When `inactiveTabIdleMs` is set alongside `scope: 'open-tabs'`, open tabs
+ * that are not the active tab and have no foreground/background/team/approval
+ * work release their socket after that idle budget (keeping their transcript),
+ * and cancel the timer immediately if focused or given new work.
  */
 export function installHiddenSessionRelease(
   chatStore: Pick<StoreApi<HiddenSessionChatState>, 'getState' | 'subscribe'>,
-  { scope = 'open-tabs' }: { scope?: SessionDisplayScope } = {},
+  {
+    scope = 'open-tabs',
+    inactiveTabIdleMs = null,
+  }: { scope?: SessionDisplayScope; inactiveTabIdleMs?: number | null } = {},
 ): () => void {
   let installed = true
   const scheduled = new Set<string>()
+  const idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-  const releaseIfDone = (sessionId: string) => {
-    const { sessions, disconnectSession } = chatStore.getState()
-    const session = sessions[sessionId]
+  const cancelIdleTimer = (sessionId: string) => {
+    const timer = idleTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      idleTimers.delete(sessionId)
+    }
+  }
+
+  const isSessionConnected = (sessionId: string): boolean => {
+    if (typeof (wsManager as { hasConnection?: (id: string) => boolean }).hasConnection === 'function') {
+      return (wsManager as { hasConnection: (id: string) => boolean }).hasConnection(sessionId)
+    }
+    return wsManager.getConnectedSessionIds().includes(sessionId)
+  }
+
+  const isReleasableSession = (sessionId: string, session: PerSessionState | undefined): boolean => {
     if (
       !session ||
-      isShown(sessionId, scope) ||
       isActiveEphemeralSideSession(sessionId) ||
-      !wsManager.getConnectedSessionIds().includes(sessionId) ||
+      !isSessionConnected(sessionId) ||
       hasForegroundWork(session) ||
       isRecoveringSessionCompletion(sessionId) ||
       isCliStillWorking(session) ||
       hasActiveHiddenTeam(sessionId)
-    ) return
+    ) return false
+    return true
+  }
+
+  const releaseIfDone = (sessionId: string) => {
+    const { sessions, disconnectSession } = chatStore.getState()
+    const session = sessions[sessionId]
+    if (isShown(sessionId, scope) || !isReleasableSession(sessionId, session)) return
+    cancelIdleTimer(sessionId)
     if (sessionId.startsWith('side-theme-')) {
       void useCustomThemeStore.getState().disposeDiySession()
       return
@@ -158,31 +195,98 @@ export function installHiddenSessionRelease(
     disconnectSession(sessionId, stillOpen ? { keepTranscript: true } : undefined)
   }
 
-  const schedule = (sessionId: string | undefined) => {
-    if (!sessionId || scheduled.has(sessionId)) return
-    scheduled.add(sessionId)
-    // Decide after the current update: the same task may reopen the tab or send
-    // a queued message right after the session first looks done.
-    queueMicrotask(() => {
-      scheduled.delete(sessionId)
-      if (installed) releaseIfDone(sessionId)
-    })
+  const syncInactiveOpenTabIdleTimer = (sessionId: string) => {
+    if (scope !== 'open-tabs' || !inactiveTabIdleMs || inactiveTabIdleMs <= 0) {
+      cancelIdleTimer(sessionId)
+      return
+    }
+    const { sessions } = chatStore.getState()
+    const session = sessions[sessionId]
+    const isInactiveOpenTab = isShown(sessionId, 'open-tabs') && !isShown(sessionId, 'active-tab')
+    if (!isInactiveOpenTab || !isReleasableSession(sessionId, session)) {
+      cancelIdleTimer(sessionId)
+      return
+    }
+    if (idleTimers.has(sessionId)) return
+    const timer = setTimeout(() => {
+      if (idleTimers.get(sessionId) !== timer) return
+      idleTimers.delete(sessionId)
+      if (!installed) return
+      const current = chatStore.getState()
+      const currentSession = current.sessions[sessionId]
+      const stillInactiveOpenTab = isShown(sessionId, 'open-tabs') && !isShown(sessionId, 'active-tab')
+      if (!stillInactiveOpenTab || !isReleasableSession(sessionId, currentSession)) return
+      current.disconnectSession(sessionId, { keepTranscript: true })
+    }, inactiveTabIdleMs)
+    idleTimers.set(sessionId, timer)
   }
 
-  // Runs on every chat update, streaming deltas included: compare in place.
+  const schedule = (sessionId: string | undefined) => {
+    if (!sessionId) return
+    if (!isShown(sessionId, scope)) {
+      cancelIdleTimer(sessionId)
+      if (scheduled.has(sessionId)) return
+      scheduled.add(sessionId)
+      // Decide after the current update: the same task may reopen the tab or send
+      // a queued message right after the session first looks done.
+      queueMicrotask(() => {
+        scheduled.delete(sessionId)
+        if (installed) releaseIfDone(sessionId)
+      })
+      return
+    }
+    syncInactiveOpenTabIdleTimer(sessionId)
+  }
+
+  // Runs on every chat update, streaming deltas included: compare lifecycle fields
+  // in place so pure streaming text / elapsed timer ticks exit in O(1).
+  const hasLifecycleChange = (prev: PerSessionState | undefined, next: PerSessionState | undefined): boolean => {
+    if (!prev || !next) return prev !== next
+    return (
+      prev.chatState !== next.chatState ||
+      prev.connectionState !== next.connectionState ||
+      prev.cliRunState !== next.cliRunState ||
+      prev.pendingPermission !== next.pendingPermission ||
+      prev.pendingPermissions !== next.pendingPermissions ||
+      prev.pendingComputerUsePermission !== next.pendingComputerUsePermission ||
+      prev.pendingComputerUsePermissions !== next.pendingComputerUsePermissions ||
+      prev.activeToolUseId !== next.activeToolUseId ||
+      prev.isPreparingTurn !== next.isPreparingTurn ||
+      (prev.queuedUserMessages?.length ?? 0) !== (next.queuedUserMessages?.length ?? 0) ||
+      prev.backgroundAgentTasks !== next.backgroundAgentTasks
+    )
+  }
+
   const unsubscribeChat = chatStore.subscribe((state, previous) => {
     if (state.sessions === previous.sessions) return
+    const changed = changedSessionId(previous.sessions, state.sessions)
+    if (changed !== undefined) {
+      if (hasLifecycleChange(previous.sessions[changed], state.sessions[changed])) schedule(changed)
+      return
+    }
     for (const sessionId in state.sessions) {
-      if (state.sessions[sessionId] !== previous.sessions[sessionId] && !isShown(sessionId, scope)) schedule(sessionId)
+      const next = state.sessions[sessionId]
+      const prev = previous.sessions[sessionId]
+      if (next !== prev && hasLifecycleChange(prev, next)) schedule(sessionId)
+    }
+    for (const sessionId in previous.sessions) {
+      if (!(sessionId in state.sessions)) cancelIdleTimer(sessionId)
     }
   })
   const unsubscribeTabs = useTabStore.subscribe((state, previous) => {
     if (state.tabs === previous.tabs && state.activeTabId === previous.activeTabId) return
+    const candidateIds = new Set<string>()
     for (const tab of previous.tabs) {
       for (const sessionId of tabReferences(tab)) {
-        if (sessionId && !isShown(sessionId, scope)) schedule(sessionId)
+        if (sessionId) candidateIds.add(sessionId)
       }
     }
+    for (const tab of state.tabs) {
+      for (const sessionId of tabReferences(tab)) {
+        if (sessionId) candidateIds.add(sessionId)
+      }
+    }
+    for (const sessionId of candidateIds) schedule(sessionId)
   })
   const unsubscribeTeams = useTeamStore.subscribe((state, previous) => {
     if (
@@ -190,7 +294,7 @@ export function installHiddenSessionRelease(
       state.workbenchesBySession === previous.workbenchesBySession
     ) return
     for (const sessionId in previous.teamNameBySession) {
-      if (!state.teamNameBySession[sessionId] && !isShown(sessionId, scope)) schedule(sessionId)
+      if (!state.teamNameBySession[sessionId]) schedule(sessionId)
     }
     if (state.workbenchesBySession !== previous.workbenchesBySession) {
       const workbenchSessionIds = new Set([
@@ -198,10 +302,7 @@ export function installHiddenSessionRelease(
         ...Object.keys(state.workbenchesBySession),
       ])
       for (const sessionId of workbenchSessionIds) {
-        if (
-          state.workbenchesBySession[sessionId] !== previous.workbenchesBySession[sessionId] &&
-          !isShown(sessionId, scope)
-        ) {
+        if (state.workbenchesBySession[sessionId] !== previous.workbenchesBySession[sessionId]) {
           schedule(sessionId)
         }
       }
@@ -211,19 +312,20 @@ export function installHiddenSessionRelease(
     if (state.bySession === previous.bySession) return
     const sessionIds = new Set([...Object.keys(previous.bySession), ...Object.keys(state.bySession)])
     for (const sessionId of sessionIds) {
-      if (state.bySession[sessionId] !== previous.bySession[sessionId] && !isShown(sessionId, scope)) {
+      if (state.bySession[sessionId] !== previous.bySession[sessionId]) {
         schedule(sessionId)
       }
     }
   })
-  // Sessions already off screen when this starts, e.g. after the window
-  // narrowed into the phone layout.
+  // Sessions already off screen or inactive when this starts.
   for (const sessionId in chatStore.getState().sessions) {
-    if (!isShown(sessionId, scope)) schedule(sessionId)
+    schedule(sessionId)
   }
 
   return () => {
     installed = false
+    for (const timer of idleTimers.values()) clearTimeout(timer)
+    idleTimers.clear()
     unsubscribeChat()
     unsubscribeTabs()
     unsubscribeTeams()

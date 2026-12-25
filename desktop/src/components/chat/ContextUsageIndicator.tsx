@@ -309,6 +309,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   useEffect(() => {
     if (chatState === 'idle') return
     const timer = setInterval(() => {
+      if (!isDocumentVisible()) return
       void refresh('auto')
     }, ACTIVE_REFRESH_MS)
     return () => clearInterval(timer)

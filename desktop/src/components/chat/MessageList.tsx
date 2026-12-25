@@ -43,6 +43,7 @@ import {
   type ResolveAgentActivityTarget,
 } from './ToolCallGroup'
 import { SessionBrowserTakeoverBanner } from './BrowserActivityCard'
+import { OversizedHistoryRecordsCard } from './OversizedHistoryRecordsCard'
 import {
   classifyTurnToolErrors,
   type ActivityStep,
@@ -2276,17 +2277,28 @@ export function getActiveConversationNavigationItemId(
   scrollTop: number,
   viewportHeight: number,
 ) {
-  if (items.length === 0) return null
-  if (scrollTop <= 1) return items[0]!.id
+  return items[getActiveConversationNavigationIndex(items, offsets, scrollTop, viewportHeight)]?.id ?? null
+}
+
+function getActiveConversationNavigationIndex(
+  items: ConversationNavigationItem[],
+  offsets: number[],
+  scrollTop: number,
+  viewportHeight: number,
+) {
+  if (items.length === 0) return -1
+  if (scrollTop <= 1) return 0
   const readingAnchor = scrollTop + viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO
-  let activeItem = items[0]!
-
-  for (const item of items) {
-    if ((offsets[item.renderIndex] ?? 0) > readingAnchor) break
-    activeItem = item
+  // Prompts follow transcript order and offsets are cumulative. Find the last
+  // prompt at or above the anchor, retaining the first one above the list.
+  let low = 0
+  let high = items.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if ((offsets[items[middle]!.renderIndex] ?? 0) > readingAnchor) high = middle
+    else low = middle + 1
   }
-
-  return activeItem.id
+  return Math.max(0, low - 1)
 }
 
 export function getConversationNavigationTargetScrollTop(
@@ -2304,12 +2316,11 @@ function buildVirtualTranscriptWindow(
   renderItems: RenderItem[],
   itemKeys: string[],
   metrics: VirtualRenderItemMetric[],
-  measuredHeights: Map<string, number>,
+  offsets: number[],
   viewport: VirtualViewport,
   overscanPx: number,
   anchor?: SessionScrollAnchor | null,
 ): VirtualTranscriptWindow {
-  const offsets = buildVirtualItemOffsets(itemKeys, metrics, measuredHeights)
   const totalHeight = offsets[renderItems.length] ?? 0
   if (!shouldVirtualizeRenderItems(metrics)) {
     return {
@@ -2350,6 +2361,7 @@ function buildVirtualTranscriptWindow(
 }
 
 const VIRTUAL_SPACER_CHUNK_PX = 800
+const MAX_VIRTUAL_SPACER_CHUNKS = 32
 
 function VirtualSpacer({ height, position }: { height: number; position: 'top' | 'bottom' }) {
   if (height <= 0) return null
@@ -2366,7 +2378,11 @@ function VirtualSpacer({ height, position }: { height: number; position: 'top' |
   // Splitting the spacer into chunks lets the WebView keep painting placeholder
   // boxes via content-visibility:auto + contain-intrinsic-size, instead of
   // leaving a single huge area unpainted while React reconciles the window.
-  const chunkCount = Math.max(1, Math.ceil(height / VIRTUAL_SPACER_CHUNK_PX))
+  // Cap the chunk count so 100k-message timelines stay O(1) DOM nodes.
+  const chunkCount = Math.min(
+    MAX_VIRTUAL_SPACER_CHUNKS,
+    Math.max(1, Math.ceil(height / VIRTUAL_SPACER_CHUNK_PX)),
+  )
   const chunkHeight = Math.floor(height / chunkCount)
   const remainder = height - chunkHeight * chunkCount
   const chunks: Array<{ key: string; px: number }> = []
@@ -2604,8 +2620,10 @@ export function MessageList({
     ? getMetricsForSession(resolvedSessionId)
     : new Map<string, VirtualRenderItemMetric>(), [resolvedSessionId])
   const liveFollowFrameRef = useRef<number | null>(null)
+  const navigationAlignFrameRef = useRef<number | null>(null)
   const navigationHighlightTimerRef = useRef<number | null>(null)
   const workspaceOriginRestoreFrameRef = useRef<number | null>(null)
+  const searchJumpFrameRef = useRef<number | null>(null)
   const conversationFindRefreshTimerRef = useRef<number | null>(null)
   const conversationFindLastRefreshAtRef = useRef(0)
   const workspaceOriginSessionRef = useRef(resolvedSessionId)
@@ -2661,18 +2679,31 @@ export function MessageList({
   const supportsTurnFileChanges = !isDirectAgentSession
   const supportsTurnRewind = !isDirectAgentSession && !isAntigravity
   const branchActionsDisabled = isLean || isDirectAgentSession || turnInProgress || hasRunningBackgroundTasks
-  const hasCompactingDivider = messages.some((message) =>
-    message.type === 'compact_summary' && message.phase === 'compacting')
+  const hasCompactingDivider = useMemo(() => messages.some((message) =>
+    message.type === 'compact_summary' && message.phase === 'compacting'), [messages])
+
+  const cancelNavigation = useCallback(() => {
+    if (navigationAlignFrameRef.current !== null) {
+      cancelAnimationFrame(navigationAlignFrameRef.current)
+      navigationAlignFrameRef.current = null
+    }
+    if (navigationHighlightTimerRef.current !== null) {
+      window.clearTimeout(navigationHighlightTimerRef.current)
+      navigationHighlightTimerRef.current = null
+    }
+  }, [])
+  useLayoutEffect(() => cancelNavigation, [cancelNavigation, resolvedSessionId])
 
   useEffect(() => () => {
     if (liveFollowFrameRef.current !== null) {
       cancelAnimationFrame(liveFollowFrameRef.current)
     }
-    if (navigationHighlightTimerRef.current !== null) {
-      window.clearTimeout(navigationHighlightTimerRef.current)
-    }
     if (workspaceOriginRestoreFrameRef.current !== null) {
       cancelAnimationFrame(workspaceOriginRestoreFrameRef.current)
+    }
+    if (searchJumpFrameRef.current !== null) {
+      cancelAnimationFrame(searchJumpFrameRef.current)
+      searchJumpFrameRef.current = null
     }
     if (conversationFindRefreshTimerRef.current !== null) {
       window.clearTimeout(conversationFindRefreshTimerRef.current)
@@ -3001,7 +3032,13 @@ export function MessageList({
     if (!resolvedSessionId) return
 
     const previousTailMessageId = lastTailMessageIdBySessionRef.current.get(resolvedSessionId)
+    lastTailMessageIdBySessionRef.current.delete(resolvedSessionId)
     lastTailMessageIdBySessionRef.current.set(resolvedSessionId, tailMessageId)
+    while (lastTailMessageIdBySessionRef.current.size > MAX_SCROLL_SNAPSHOTS) {
+      const oldest = lastTailMessageIdBySessionRef.current.keys().next().value
+      if (oldest === undefined) break
+      lastTailMessageIdBySessionRef.current.delete(oldest)
+    }
     if (previousTailMessageId === undefined || previousTailMessageId === tailMessageId) return
 
     if (tailMessageType === 'user_text') {
@@ -3323,14 +3360,37 @@ export function MessageList({
   }>({ sessionId: resolvedSessionId, keys: [], items: [] })
   useMemo(() => {
     const previous = previousRenderItemsRef.current
-    if (previous.sessionId !== resolvedSessionId || haveSameRenderItemKeys(previous.keys, renderItemKeys)) return
-    carryMeasuredHeightsToRenamedItems(
-      virtualItemHeights,
-      previous.keys,
-      previous.items.map(getRenderItemReloadSignature),
-      renderItemKeys,
-      renderItems.map(getRenderItemReloadSignature),
-    )
+    if (
+      previous.sessionId !== resolvedSessionId ||
+      previous.keys.length === 0 ||
+      haveSameRenderItemKeys(previous.keys, renderItemKeys)
+    ) return
+    const nextKeySet = new Set(renderItemKeys)
+    let hasOrphanedMeasuredKey = false
+    for (const key of previous.keys) {
+      if (!nextKeySet.has(key) && virtualItemHeights.has(key)) {
+        hasOrphanedMeasuredKey = true
+        break
+      }
+    }
+    if (!hasOrphanedMeasuredKey) return
+    const previousKeySet = new Set(previous.keys)
+    const orphanedHeightsBySignature = new Map<string, number[]>()
+    previous.keys.forEach((key, index) => {
+      if (nextKeySet.has(key)) return
+      const height = virtualItemHeights.get(key)
+      if (height === undefined) return
+      const signature = getRenderItemReloadSignature(previous.items[index]!)
+      const queue = orphanedHeightsBySignature.get(signature)
+      if (queue) queue.push(height)
+      else orphanedHeightsBySignature.set(signature, [height])
+    })
+    if (orphanedHeightsBySignature.size === 0) return
+    renderItemKeys.forEach((key, index) => {
+      if (previousKeySet.has(key) || virtualItemHeights.has(key)) return
+      const height = orphanedHeightsBySignature.get(getRenderItemReloadSignature(renderItems[index]!))?.shift()
+      if (height !== undefined) virtualItemHeights.set(key, height)
+    })
   }, [renderItemKeys, renderItems, resolvedSessionId, virtualItemHeights])
   useLayoutEffect(() => {
     previousRenderItemsRef.current = { sessionId: resolvedSessionId, keys: renderItemKeys, items: renderItems }
@@ -3366,17 +3426,21 @@ export function MessageList({
   const scrollAnchor = lastSessionIdRef.current !== resolvedSessionId
     ? (resolvedSessionId ? sessionScrollSnapshots.get(resolvedSessionId)?.anchor : null)
     : restoringScrollAnchorRef.current
+  const virtualItemOffsets = useMemo(
+    () => buildVirtualItemOffsets(renderItemKeys, renderItemMetrics, virtualItemHeights),
+    [measuredItemsVersion, renderItemKeys, renderItemMetrics, virtualItemHeights],
+  )
   const virtualTranscriptWindow = useMemo(
     () => buildVirtualTranscriptWindow(
       renderItems,
       renderItemKeys,
       renderItemMetrics,
-      virtualItemHeights,
+      virtualItemOffsets,
       virtualViewport,
       VIRTUAL_OVERSCAN_PX,
       scrollAnchor,
     ),
-    [measuredItemsVersion, renderItemKeys, renderItemMetrics, renderItems, scrollAnchor, virtualItemHeights, virtualViewport],
+    [renderItemKeys, renderItemMetrics, renderItems, scrollAnchor, virtualItemOffsets, virtualViewport],
   )
 
   const unreadReplyId = useMemo(
@@ -3482,21 +3546,22 @@ export function MessageList({
     ignoreProgrammaticScrollTopRef.current = scrollContainerRef.current.scrollTop
   }, [measuredItemsVersion])
 
-  const activeConversationNavigationItemId = useMemo(
-    () => isAwayFromLatest
-      ? getActiveConversationNavigationItemId(
-          conversationNavigationItems,
-          virtualTranscriptWindow.offsets,
-          virtualViewport.scrollTop,
-          virtualViewport.viewportHeight,
-        )
-      : null,
-    [conversationNavigationItems, isAwayFromLatest, virtualTranscriptWindow.offsets, virtualViewport],
+  const programmaticNavigationIndex = useMemo(
+    () => programmaticNavigationItemId
+      ? conversationNavigationItems.findIndex((item) => item.id === programmaticNavigationItemId)
+      : -1,
+    [conversationNavigationItems, programmaticNavigationItemId],
   )
-  const visibleConversationNavigationItemId =
-    programmaticNavigationItemId && conversationNavigationItems.some((item) => item.id === programmaticNavigationItemId)
-      ? programmaticNavigationItemId
-      : activeConversationNavigationItemId
+  const navigationIndex = useMemo(() => {
+    if (programmaticNavigationIndex >= 0) return programmaticNavigationIndex
+    if (!isAwayFromLatest) return -1
+    return getActiveConversationNavigationIndex(
+      conversationNavigationItems,
+      virtualTranscriptWindow.offsets,
+      virtualViewport.scrollTop,
+      virtualViewport.viewportHeight,
+    )
+  }, [conversationNavigationItems, isAwayFromLatest, programmaticNavigationIndex, virtualTranscriptWindow.offsets, virtualViewport])
   const conversationNavigationMode: ConversationNavigationMode =
     messageListWidth === null || messageListWidth >= CONVERSATION_NAVIGATION_FULL_MIN_WIDTH_PX
       ? 'full'
@@ -3852,6 +3917,7 @@ export function MessageList({
     const viewportHeight = container.clientHeight || virtualViewport.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
     restoringScrollAnchorRef.current = null
     userScrollIntentUntilRef.current = 0
+    cancelNavigation()
     setProgrammaticNavigationItemId(item.id)
     setHighlightedNavigationItemKey(item.renderItemKey)
     // A tool call inside the item: its group opens onto it and the call itself
@@ -3859,9 +3925,6 @@ export function MessageList({
     setHighlightedNavigationToolUseId(options.toolUseId ?? null)
 
     const scheduleHighlightClear = () => {
-      if (navigationHighlightTimerRef.current !== null) {
-        window.clearTimeout(navigationHighlightTimerRef.current)
-      }
       navigationHighlightTimerRef.current = window.setTimeout(() => {
         setHighlightedNavigationItemKey((current) => current === item.renderItemKey ? null : current)
         navigationHighlightTimerRef.current = null
@@ -3890,6 +3953,8 @@ export function MessageList({
     setVirtualViewport({ scrollTop: targetScrollTop, viewportHeight })
 
     const alignTarget = (retriesLeft: number) => {
+      navigationAlignFrameRef.current = null
+      if (scrollContainerRef.current !== container) return
       const itemNode = Array.from(
         scrollContentRef.current?.querySelectorAll<HTMLElement>('[data-chat-render-item-key]') ?? [],
       ).find((node) => node.dataset.chatRenderItemKey === item.renderItemKey)
@@ -3901,7 +3966,7 @@ export function MessageList({
           .find((node) => node.dataset.toolUseId === options.toolUseId)
         : undefined
       if (options.toolUseId && itemNode && !toolNode && retriesLeft > 0) {
-        requestAnimationFrame(() => alignTarget(retriesLeft - 1))
+        navigationAlignFrameRef.current = requestAnimationFrame(() => alignTarget(retriesLeft - 1))
         return
       }
       const targetNode = toolNode ?? itemNode
@@ -3920,8 +3985,9 @@ export function MessageList({
 
       scheduleHighlightClear()
     }
-    requestAnimationFrame(() => alignTarget(1))
+    navigationAlignFrameRef.current = requestAnimationFrame(() => alignTarget(1))
   }, [
+    cancelNavigation,
     syncVirtualViewportFromContainer,
     virtualTranscriptWindow.offsets,
     virtualTranscriptWindow.totalHeight,
@@ -3983,6 +4049,96 @@ export function MessageList({
     })
     return () => cancelAnimationFrame(frame)
   }, [consumeTrajectoryNav, trajectoryNav])
+
+  // Jump-to-message from GlobalSearchModal (auto-paging older history if the target
+  // message has not been loaded yet).
+  const pendingMessageJump = useChatStore((state) => (
+    resolvedSessionId ? state.pendingMessageJumps?.[resolvedSessionId] ?? null : null
+  ))
+  const consumeMessageJump = useChatStore((state) => state.consumeMessageJump)
+  const searchJumpPagingRef = useRef<{ nonce: number; pagesLoaded: number }>({ nonce: 0, pagesLoaded: 0 })
+  useEffect(() => {
+    if (!pendingMessageJump || !resolvedSessionId || !visible || resolvedSessionId !== activeTabId) return
+    // Search queues the jump before opening the tab. A new or evicted session
+    // has no cursor until ActiveSession starts and completes the first load.
+    if (!sessionState || sessionState.historyStatus === 'loading' || sessionState.historyPageLoading) return
+    if (!sessionState.historyHydrated && sessionState.historyStatus !== 'ready' && !sessionState.messages.length) return
+
+    const items = conversationFindRenderItemsRef.current
+    let matchedIndex = -1
+    if (pendingMessageJump.messageId) {
+      const targetId = pendingMessageJump.messageId
+      matchedIndex = items.findIndex((item) => {
+        if (item.kind === 'message') {
+          return item.message.id === targetId ||
+            ('transcriptMessageId' in item.message && item.message.transcriptMessageId === targetId)
+        }
+        if (item.kind === 'tool_group') {
+          return item.steps.some((step) => {
+            const msg = step.kind === 'tool' ? step.toolCall : step.message
+            return msg.id === targetId ||
+              ('transcriptMessageId' in msg && msg.transcriptMessageId === targetId)
+          })
+        }
+        return false
+      })
+    }
+    const hasMorePages = Boolean(sessionState?.historyPage?.hasMore && sessionState.historyPage.nextCursor)
+    // When an exact messageId was requested and older pages remain unloaded,
+    // keep paging before falling back to a keyword match so an earlier duplicate
+    // keyword in a newer page never hijacks the jump.
+    if (matchedIndex < 0 && pendingMessageJump.query && (!pendingMessageJump.messageId || !hasMorePages)) {
+      const found = findConversationMatches(items, conversationFindStreamingTextRef.current, pendingMessageJump.query)
+      if (found.length > 0) matchedIndex = found[0]!.renderIndex
+    }
+
+    if (matchedIndex >= 0) {
+      const key = getRenderItemKey(items[matchedIndex]!)
+      consumeMessageJump(resolvedSessionId, pendingMessageJump.nonce)
+      if (searchJumpFrameRef.current !== null) {
+        cancelAnimationFrame(searchJumpFrameRef.current)
+      }
+      searchJumpFrameRef.current = requestAnimationFrame(() => {
+        searchJumpFrameRef.current = null
+        handleNavigateToConversationItemRef.current({
+          id: key,
+          renderItemKey: key,
+          renderIndex: matchedIndex,
+          turnNumber: 0,
+          preview: '',
+          attachmentCount: 0,
+        })
+      })
+      return
+    }
+
+    if (hasMorePages) {
+      if (searchJumpPagingRef.current.nonce !== pendingMessageJump.nonce) {
+        searchJumpPagingRef.current = { nonce: pendingMessageJump.nonce, pagesLoaded: 0 }
+      }
+      if (searchJumpPagingRef.current.pagesLoaded < 600) {
+        searchJumpPagingRef.current.pagesLoaded += 1
+        void loadOlderHistory(resolvedSessionId)
+        return
+      }
+    }
+
+    consumeMessageJump(resolvedSessionId, pendingMessageJump.nonce)
+  }, [
+    activeTabId,
+    consumeMessageJump,
+    loadOlderHistory,
+    pendingMessageJump,
+    renderItems,
+    resolvedSessionId,
+    sessionState?.historyPage?.hasMore,
+    sessionState?.historyPage?.nextCursor,
+    sessionState?.historyPageLoading,
+    sessionState?.historyStatus,
+    sessionState?.historyHydrated,
+    sessionState?.messages.length,
+    visible,
+  ])
 
   useEffect(() => {
     if (!resolvedSessionId || resolvedSessionId !== activeTabId) return
@@ -4233,7 +4389,11 @@ export function MessageList({
                 item.message.type === 'user_text' && !item.message.teammateFrom && !item.message.scheduledTask
                 && isPlainUserRenderItem(renderItems[index + 1])
               }
-              supersededAskUserQuestionIds={supersededAskUserQuestionIds}
+              supersededByUserMessage={
+                item.message.type === 'tool_use' && item.message.toolName === 'AskUserQuestion'
+                  ? supersededAskUserQuestionIds.has(item.message.toolUseId)
+                  : undefined
+              }
               decisionsInComposer={decisionsInComposer}
               renderUserPromptsAsMarkdown={renderUserPromptsAsMarkdown}
               navigationHighlighted={
@@ -4358,6 +4518,13 @@ export function MessageList({
               )}
             </div>
           ) : null}
+          {sessionState?.historyPage?.oversizedRecords?.length && resolvedSessionId ? (
+            <OversizedHistoryRecordsCard
+              sessionId={resolvedSessionId}
+              records={sessionState.historyPage.oversizedRecords}
+              sourceVersion={sessionState.historyPage.sourceVersion}
+            />
+          ) : null}
           {virtualTranscriptWindow.enabled ? (
             <VirtualSpacer height={virtualTranscriptWindow.beforeHeight} position="top" />
           ) : null}
@@ -4474,7 +4641,8 @@ export function MessageList({
         <ConversationNavigator
           mode={conversationNavigationMode}
           items={conversationNavigationItems}
-          activeItemId={visibleConversationNavigationItemId}
+          activeItemId={conversationNavigationItems[navigationIndex]?.id ?? null}
+          activeItemIndex={navigationIndex}
           onNavigate={handleNavigateToConversationItem}
         />
       ) : null}
@@ -4554,6 +4722,7 @@ export const MessageBlock = memo(function MessageBlock({
   isLatestTurn = true,
   consecutiveUserBefore = false,
   consecutiveUserAfter = false,
+  supersededByUserMessage,
   supersededAskUserQuestionIds,
   decisionsInComposer = false,
   renderUserPromptsAsMarkdown = false,
@@ -4581,6 +4750,7 @@ export const MessageBlock = memo(function MessageBlock({
   isLatestTurn?: boolean
   consecutiveUserBefore?: boolean
   consecutiveUserAfter?: boolean
+  supersededByUserMessage?: boolean
   supersededAskUserQuestionIds?: ReadonlySet<string>
   decisionsInComposer?: boolean
   renderUserPromptsAsMarkdown?: boolean
@@ -4676,7 +4846,9 @@ export const MessageBlock = memo(function MessageBlock({
             toolUseId={message.toolUseId}
             input={message.input}
             result={toolResult?.content}
-            supersededByUserMessage={supersededAskUserQuestionIds?.has(message.toolUseId)}
+            supersededByUserMessage={
+              supersededByUserMessage ?? supersededAskUserQuestionIds?.has(message.toolUseId)
+            }
             markerWhenPending={decisionsInComposer}
           />
         )

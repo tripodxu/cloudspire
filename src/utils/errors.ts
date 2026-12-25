@@ -1,4 +1,4 @@
-import { APIUserAbortError } from '@anthropic-ai/sdk'
+import { APIUserAbortError } from '@anthropic-ai/sdk/core/error'
 
 export class ClaudeError extends Error {
   constructor(message: string) {

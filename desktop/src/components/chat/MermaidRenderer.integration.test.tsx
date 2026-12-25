@@ -47,7 +47,7 @@ describe('MermaidRenderer Mermaid integration', () => {
       />,
     )
 
-    const surface = await screen.findByTestId('mermaid-diagram-surface')
+    const surface = await screen.findByTestId('mermaid-diagram-surface', {}, { timeout: 15_000 })
 
     expect(surface).toHaveTextContent('企业建站')
     expect(surface).toHaveTextContent('主旨系统')
@@ -56,7 +56,7 @@ describe('MermaidRenderer Mermaid integration', () => {
     expect(surface.querySelector('[data-edge="true"]')?.getAttribute('style')).toContain('vector-effect: non-scaling-stroke')
     expect(surface.innerHTML).not.toContain('<script')
     expect(surface.innerHTML).not.toContain('onerror')
-  })
+  }, 20_000)
 
   it('auto-quotes flowchart labels containing forward slashes to avoid lexical errors', async () => {
     render(

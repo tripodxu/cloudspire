@@ -396,6 +396,46 @@ describe('MessageList nested tool calls', () => {
 
 
 
+  it.each(['evicted', 'unopened'])('retains a search jump while switching to an %s session', async (kind) => {
+    const target = 'search-' + kind
+    const page = {
+      nextCursor: 'older', hasMore: true, historyComplete: false,
+      sourceVersion: 'v1', scannedBytes: 128, omittedOversizedEntries: 0,
+    }
+    const getPage = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValueOnce({
+      messages: [{
+        id: 'first', type: 'assistant', timestamp: '2020-01-01T00:00:00Z',
+        content: [{ type: 'text', text: 'same phrase' }],
+      }],
+      page: { ...page, nextCursor: null, hasMore: false, historyComplete: true },
+    })
+    if (kind === 'evicted') {
+      useChatStore.setState(({ sessions }) => ({ sessions: {
+        ...sessions, [target]: makeSessionState({ historyStatus: 'idle', historyHydrated: false }),
+      } }))
+    }
+    const { container } = render(<MessageList />)
+    act(() => {
+      useChatStore.getState().requestMessageJump(target, { messageId: 'first', query: 'same phrase' })
+      useTabStore.setState({ activeTabId: target })
+    })
+    expect(useChatStore.getState().pendingMessageJumps[target]?.messageId).toBe('first')
+    act(() => useChatStore.setState({ sessions: { [target]: makeSessionState({
+      historyStatus: 'loading', historyHydrated: false,
+    }) } }))
+    expect(getPage).not.toHaveBeenCalled()
+    act(() => useChatStore.setState({ sessions: { [target]: makeSessionState({
+      historyPage: page, historyWindowed: true,
+      messages: [{ id: 'latest', type: 'user_text', content: 'same phrase', timestamp: 2 }],
+    }) } }))
+    await waitFor(() => {
+      expect(container.querySelector('.chat-render-item--navigation-target')?.getAttribute('data-chat-render-item-key'))
+        .toBe('first-block-0')
+    })
+    expect(getPage).toHaveBeenCalledTimes(1)
+    expect(useChatStore.getState().pendingMessageJumps[target]).toBeUndefined()
+  })
+
   it('mounts older history ahead of the live rows only when the user asks for it', async () => {
     const page = { nextCursor: 'older-cursor', hasMore: true, historyComplete: false, sourceVersion: 'v1', scannedBytes: 1024, omittedOversizedEntries: 0 }
     useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ historyWindowed: true, historyPage: page, messages: [{ id: 'live', type: 'assistant_text', content: 'current live message', timestamp: 1 }] }) } })
@@ -9912,6 +9952,23 @@ describe('conversation navigation layout', () => {
     expect(getActiveConversationNavigationItemId(items, offsets, 0, 600)).toBe('a')
     expect(getActiveConversationNavigationItemId(items, offsets, 120, 300)).toBe('b')
     expect(getActiveConversationNavigationItemId(items, offsets, 330, 300)).toBe('c')
+  })
+
+  it('locates sparse prompts at the exact reading boundary without walking a long transcript', () => {
+    const prompts = Array.from({ length: 8192 }, (_, index) => ({
+      ...items[0]!, id: String(index), renderIndex: index * 3 + 1, turnNumber: index + 1,
+    }))
+    let reads = 0
+    const offsets = new Proxy(Array.from({ length: prompts.length * 3 }, (_, index) => index * 20), {
+      get(target, key, receiver) {
+        reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const boundary = prompts[8000]!.renderIndex * 20 - 100
+    expect(getActiveConversationNavigationItemId(prompts, offsets, boundary - 1, 400)).toBe('7999')
+    expect(getActiveConversationNavigationItemId(prompts, offsets, boundary, 400)).toBe('8000')
+    expect(reads).toBeLessThan(40)
   })
 
   it('places navigation targets near the upper reading anchor and clamps the range', () => {

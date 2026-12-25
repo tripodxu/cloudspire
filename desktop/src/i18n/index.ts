@@ -1,56 +1,41 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSettingsStore } from '../stores/settingsStore'
-import { en, type TranslationKey } from './locales/en'
-import { zh } from './locales/zh'
-import { zh as zhTW } from './locales/zh-TW'
-import { jp } from './locales/jp'
-import { kr } from './locales/kr'
-import type { Locale } from './locale'
+import {
+  ensureLocaleLoaded,
+  getLocaleCatalogRevision,
+  isLocaleLoaded,
+  preloadAllLocales,
+  subscribeLocaleCatalog,
+  translate,
+  type Locale,
+  type TranslationKey,
+} from './catalog'
 
-const translations: Record<Locale, Record<string, string>> = {
-  en,
-  zh,
-  'zh-TW': zhTW,
-  jp,
-  kr,
-}
-
-/**
- * Translate a key with optional interpolation params.
- * Falls back to the key itself if no translation is found.
- *
- * @example
- * translate('en', 'settings.providers.connected', { latency: '42' })
- * // => "Connected (42ms)"
- */
-export function translate(
-  locale: Locale,
-  key: TranslationKey,
-  params?: Record<string, string | number>,
-): string {
-  let text = translations[locale]?.[key] ?? translations.en[key] ?? key
-  if (params) {
-    for (const [k, v] of Object.entries(params)) {
-      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v))
-    }
-  }
-  return text
-}
+export { ensureLocaleLoaded, isLocaleLoaded, preloadAllLocales, translate }
 
 /**
  * React hook that returns a `t()` function bound to the current locale.
- * Re-renders when the locale changes.
- *
- * @example
- * const t = useTranslation()
- * t('sidebar.newSession')  // => "New session" or "新建会话"
+ * Re-renders when the locale changes or its async dictionary finishes loading.
  */
 export function useTranslation() {
   const locale = useSettingsStore((s) => s.locale)
+  const [loadedRevision, setLoadedRevision] = useState(() => (isLocaleLoaded(locale) ? 0 : getLocaleCatalogRevision()))
+
+  useEffect(() => {
+    if (isLocaleLoaded(locale)) return
+    const unsubscribe = subscribeLocaleCatalog(() => {
+      if (isLocaleLoaded(locale)) setLoadedRevision(getLocaleCatalogRevision())
+    })
+    void ensureLocaleLoaded(locale)
+    return unsubscribe
+  }, [locale])
+
   return useCallback(
-    (key: TranslationKey, params?: Record<string, string | number>) =>
-      translate(locale, key, params),
-    [locale],
+    (key: TranslationKey, params?: Record<string, string | number>) => {
+      void loadedRevision
+      return translate(locale, key, params)
+    },
+    [locale, loadedRevision],
   )
 }
 
@@ -60,8 +45,8 @@ export function useTranslation() {
  */
 export function t(key: TranslationKey, params?: Record<string, string | number>): string {
   const locale = useSettingsStore.getState().locale
+  if (!isLocaleLoaded(locale)) void ensureLocaleLoaded(locale)
   return translate(locale, key, params)
 }
 
-export type { TranslationKey }
-export type { Locale } from './locale'
+export type { TranslationKey, Locale }

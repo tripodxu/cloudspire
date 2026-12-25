@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import { Check, Copy, FileCode2, WrapText } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
@@ -20,6 +20,8 @@ type Props = {
    * scrolling panel leaves the panel's own space empty below it.
    */
   unboundedHeight?: boolean
+  /** While streaming, stay on synchronous Prism without thrashing Shiki WASM / MutationObserver every 50ms. */
+  streaming?: boolean
 }
 
 const warmPrismTheme: PrismTheme = {
@@ -196,24 +198,45 @@ function PrismCodeContent({
   )
 }
 
-function CodeArea({
+const SHIKI_STYLE_NOWRAP: CSSProperties = {
+  margin: 0,
+  fontFamily: 'var(--font-mono)',
+  fontSize: 'var(--code-viewer-font-size, 13px)',
+  lineHeight: String(CODE_LINE_HEIGHT),
+  whiteSpace: 'pre',
+  wordBreak: 'normal',
+}
+
+const SHIKI_STYLE_WRAP: CSSProperties = {
+  margin: 0,
+  fontFamily: 'var(--font-mono)',
+  fontSize: 'var(--code-viewer-font-size, 13px)',
+  lineHeight: String(CODE_LINE_HEIGHT),
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+}
+
+const CodeArea = memo(function CodeArea({
   code,
   language,
   showLineNumbers,
   wrapLongLines,
   unboundedHeight,
+  streaming = false,
 }: {
   code: string
   language?: string
   showLineNumbers: boolean
   wrapLongLines: boolean
   unboundedHeight: boolean
+  streaming?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [runtime, setRuntime] = useState<ShikiRuntime | null>(null)
   const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
+    if (streaming) return
     let cancelled = false
     setLoaded(false)
     loadShikiRuntime().then((nextRuntime) => {
@@ -222,14 +245,14 @@ function CodeArea({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [streaming])
 
   useEffect(() => {
     setLoaded(false)
-  }, [code, language])
+  }, [code, language, streaming])
 
   useEffect(() => {
-    if (!runtime) return
+    if (streaming || !runtime) return
     const el = containerRef.current
     if (!el) return
     const check = () => {
@@ -242,9 +265,9 @@ function CodeArea({
     const observer = new MutationObserver(check)
     observer.observe(el, { childList: true, subtree: true })
     return () => observer.disconnect()
-  }, [runtime, code, language])
+  }, [runtime, code, language, streaming])
 
-  const ShikiHighlighter = runtime?.Highlighter
+  const ShikiHighlighter = streaming ? undefined : runtime?.Highlighter
 
   return (
     <div
@@ -261,7 +284,7 @@ function CodeArea({
           wrapLongLines={wrapLongLines}
         />
       )}
-      {ShikiHighlighter && (
+      {ShikiHighlighter && runtime && (
         <div
           data-code-viewer-content=""
           data-highlight-engine="shiki"
@@ -284,14 +307,7 @@ function CodeArea({
             showLineNumbers={showLineNumbers}
             showLanguage={false}
             addDefaultStyles={false}
-            style={{
-              margin: 0,
-              fontFamily: 'var(--font-mono)',
-              fontSize: 'var(--code-viewer-font-size, 13px)',
-              lineHeight: String(CODE_LINE_HEIGHT),
-              whiteSpace: wrapLongLines ? 'pre-wrap' : 'pre',
-              wordBreak: wrapLongLines ? 'break-word' : 'normal',
-            }}
+            style={wrapLongLines ? SHIKI_STYLE_WRAP : SHIKI_STYLE_NOWRAP}
           >
             {code}
           </ShikiHighlighter>
@@ -299,9 +315,9 @@ function CodeArea({
       )}
     </div>
   )
-}
+})
 
-export function CodeViewer({
+export const CodeViewer = memo(function CodeViewer({
   code,
   language,
   maxLines = 20,
@@ -310,6 +326,7 @@ export function CodeViewer({
   chrome = 'card',
   label,
   unboundedHeight = false,
+  streaming = false,
 }: Props) {
   const t = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -319,17 +336,22 @@ export function CodeViewer({
   }, [wrapLongLines])
   const isEmbedded = chrome === 'embedded'
 
-  const allLines = code.split('\n')
-  const isTruncated = !expanded && allLines.length > maxLines
-  const visibleCode = isTruncated ? allLines.slice(0, maxLines).join('\n') : code
+  const { lineCount, visibleCode } = useMemo(() => {
+    const allLines = code.split('\n')
+    const truncated = !expanded && allLines.length > maxLines
+    return {
+      lineCount: allLines.length,
+      visibleCode: truncated ? allLines.slice(0, maxLines).join('\n') : code,
+    }
+  }, [code, expanded, maxLines])
 
   const effectiveShowLineNumbers = showLineNumbers && !!language && language !== 'text'
   const languageLabel = language || 'code'
   const lineCountLabel = t(
-    allLines.length === 1 ? 'tool.lineCountSingular' : 'tool.lineCountPlural',
-    { count: allLines.length },
+    lineCount === 1 ? 'tool.lineCountSingular' : 'tool.lineCountPlural',
+    { count: lineCount },
   )
-  const showExpandToggle = allLines.length > maxLines
+  const showExpandToggle = lineCount > maxLines
   const wrapToggleLabel = t(wrapped ? 'workspace.review.disableWrap' : 'workspace.review.enableWrap')
 
   return (
@@ -393,6 +415,7 @@ export function CodeViewer({
         showLineNumbers={effectiveShowLineNumbers}
         wrapLongLines={wrapped}
         unboundedHeight={unboundedHeight}
+        streaming={streaming}
       />
 
       {/* Expand/collapse toggle */}
@@ -404,9 +427,9 @@ export function CodeViewer({
         >
           {expanded
             ? t('codeViewer.collapse')
-            : t('codeViewer.showMoreLines', { count: allLines.length - maxLines })}
+            : t('codeViewer.showMoreLines', { count: lineCount - maxLines })}
         </button>
       )}
     </div>
   )
-}
+})

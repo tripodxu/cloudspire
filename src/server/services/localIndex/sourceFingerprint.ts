@@ -242,17 +242,17 @@ export async function captureSourceFingerprint(
     if (options.indexedBytes > before.size) {
       throw new Error('indexedBytes exceeds source size')
     }
-    const firstWindowHash = await hashWindow(
-      handle,
-      Math.min(FINGERPRINT_WINDOW_BYTES, before.size),
-      options.metrics,
-    )
-    const lastWindowHash = await hashWindow(handle, before.size, options.metrics)
-    const boundaryWindowHash = await hashWindow(
-      handle,
-      options.indexedBytes,
-      options.metrics,
-    )
+    const hashByEnd = new Map<number, string>()
+    const hashWindowDedup = async (endOffset: number): Promise<string> => {
+      const existing = hashByEnd.get(endOffset)
+      if (existing !== undefined) return existing
+      const digest = await hashWindow(handle, endOffset, options.metrics)
+      hashByEnd.set(endOffset, digest)
+      return digest
+    }
+    const firstWindowHash = await hashWindowDedup(Math.min(FINGERPRINT_WINDOW_BYTES, before.size))
+    const lastWindowHash = await hashWindowDedup(before.size)
+    const boundaryWindowHash = await hashWindowDedup(options.indexedBytes)
     await assertStableHandle(
       options.path,
       handle,
@@ -300,21 +300,17 @@ async function detectPresentSourceChange(
       return { kind: 'rebuild', reason: 'truncate' }
     }
 
-    const firstWindowHash = await hashWindow(
-      handle,
-      Math.min(FINGERPRINT_WINDOW_BYTES, options.previous.size),
-      options.metrics,
-    )
-    const previousTailHash = await hashWindow(
-      handle,
-      options.previous.size,
-      options.metrics,
-    )
-    const previousBoundaryHash = await hashWindow(
-      handle,
-      options.previous.indexedBytes,
-      options.metrics,
-    )
+    const hashByEnd = new Map<number, string>()
+    const hashWindowDedup = async (endOffset: number): Promise<string> => {
+      const existing = hashByEnd.get(endOffset)
+      if (existing !== undefined) return existing
+      const digest = await hashWindow(handle, endOffset, options.metrics)
+      hashByEnd.set(endOffset, digest)
+      return digest
+    }
+    const firstWindowHash = await hashWindowDedup(Math.min(FINGERPRINT_WINDOW_BYTES, options.previous.size))
+    const previousTailHash = await hashWindowDedup(options.previous.size)
+    const previousBoundaryHash = await hashWindowDedup(options.previous.indexedBytes)
     await assertStableHandle(
       options.path,
       handle,

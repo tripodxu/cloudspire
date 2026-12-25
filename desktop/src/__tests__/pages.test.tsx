@@ -188,7 +188,7 @@ describe('Content-only pages render without errors', () => {
     expect(screen.queryByText('/goal --tokens')).not.toBeInTheDocument()
   })
 
-  it('EmptySession renders mascot and composer', async () => {
+  it('EmptySession puts the composer first without the default desktop hero', async () => {
     let container!: HTMLElement
     await act(async () => {
       container = render(<EmptySession />).container
@@ -196,8 +196,7 @@ describe('Content-only pages render without errors', () => {
       await Promise.resolve()
     })
     expect(container.querySelector('[data-composer-editor]')).toBeInTheDocument()
-    // The 「素」 new-session hero asks what to work on (with or without a project).
-    expect(container.innerHTML).toMatch(/What should we work on/)
+    expect(container.querySelector('[data-testid="empty-session-hero"]')).toBeNull()
     expect(container.innerHTML).toContain('Ask anything')
   })
 

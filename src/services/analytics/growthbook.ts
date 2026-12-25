@@ -1,5 +1,6 @@
-import { GrowthBook } from '@growthbook/growthbook'
-import { isEqual, memoize } from 'lodash-es'
+import type { GrowthBook } from '@growthbook/growthbook'
+import isEqual from 'lodash-es/isEqual.js'
+import memoize from 'lodash-es/memoize.js'
 import {
   getIsNonInteractiveSession,
   getSessionTrustAccepted,
@@ -20,10 +21,12 @@ import {
   type GitHubActionsMetadata,
   getUserForGrowthBook,
 } from '../../utils/user.js'
-import {
-  is1PEventLoggingEnabled,
-  logGrowthBookExperimentTo1P,
-} from './firstPartyEventLogger.js'
+
+// Synchronous feature reads also run during server boot. Keep the exporter
+// and its OpenTelemetry dependencies cold until experiments are enabled.
+function getExperimentLogger(): typeof import('./firstPartyEventLogger.js') {
+  return require('./firstPartyEventLogger.js')
+}
 
 /**
  * User attributes sent to GrowthBook for targeting.
@@ -302,7 +305,7 @@ function logExposureForFeature(feature: string): void {
   const expData = experimentDataByFeature.get(feature)
   if (expData) {
     loggedExposures.add(feature)
-    logGrowthBookExperimentTo1P({
+    getExperimentLogger().logGrowthBookExperimentTo1P({
       experimentId: expData.experimentId,
       variationId: expData.variationId,
       userAttributes: getUserAttributes(),
@@ -423,7 +426,7 @@ function isGrowthBookEnabled(): boolean {
   // No clientKey available in this fork — skip GrowthBook entirely.
   if (!getGrowthBookClientKey()) return false
   // GrowthBook depends on 1P event logging.
-  return is1PEventLoggingEnabled()
+  return getExperimentLogger().is1PEventLoggingEnabled()
 }
 
 /**
@@ -525,6 +528,7 @@ const getGrowthBookClient = memoize(
 
     // Capture in local variable so the init callback operates on THIS client,
     // not a later client if reinitialization happens before init completes
+    const { GrowthBook } = require('@growthbook/growthbook') as typeof import('@growthbook/growthbook')
     const thisClient = new GrowthBook({
       apiHost: baseUrl,
       clientKey,

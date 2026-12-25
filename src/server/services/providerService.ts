@@ -29,6 +29,7 @@ import { getOpenAIModelCatalogEntry } from '../../services/openaiAuth/models.js'
 import { getGrokModelCatalogEntry } from '../../services/grokAuth/models.js'
 import { readRecoverableJsonFile } from './recoverableJsonFile.js'
 import { ManagedSettingsService } from './managedSettingsService.js'
+import { getServerPort, setServerPort } from './serverPort.js'
 import { anthropicToOpenaiChat } from '../proxy/transform/anthropicToOpenaiChat.js'
 import { anthropicToOpenaiResponses } from '../proxy/transform/anthropicToOpenaiResponses.js'
 import { anthropicToGemini, type GeminiRequest } from '../proxy/transform/anthropicToGemini.js'
@@ -238,17 +239,16 @@ function appendNewProviderToOrder(providerOrder: string[], providerId: string, e
 }
 
 export class ProviderService {
-  private static serverPort = 3456
   private static mutationQueues = new Map<string, Promise<void>>()
   private managedSettingsService = new ManagedSettingsService()
   private settingsService = new SettingsService()
 
   static setServerPort(port: number): void {
-    ProviderService.serverPort = port
+    setServerPort(port)
   }
 
   static getServerPort(): number {
-    return ProviderService.serverPort
+    return getServerPort()
   }
   private getConfigDir(): string {
     return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
@@ -831,7 +831,7 @@ export class ProviderService {
   ): Record<string, string> {
     return buildProviderManagedEnv(provider, {
       proxyPath: options?.proxyPath,
-      serverPort: ProviderService.serverPort,
+      serverPort: getServerPort(),
     })
   }
 

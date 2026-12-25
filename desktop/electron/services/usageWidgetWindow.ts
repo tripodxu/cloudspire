@@ -312,8 +312,13 @@ export class UsageWidgetWindowController {
     const win = this.getWindow()
     if (!win) return
     this.persistCurrentBounds(win)
-    if (win.isVisible()) {
-      win.hide()
+    this.dragState = null
+    this.window = null
+    const wasVisible = win.isVisible()
+    // Destroy the hidden widget window (matching PetWindowController) so closing
+    // the floating usage card frees its Chromium renderer process immediately.
+    win.destroy()
+    if (wasVisible) {
       this.deps.onVisibilityChanged?.(false)
     }
   }

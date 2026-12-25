@@ -21,13 +21,15 @@ import {
   countUtcCalendarDaysInclusive,
   processedStatsToClaudeCodeStats,
   resolveStatsDateRange,
-  type ClaudeCodeStats,
-  type DailyActivity,
-  type DailyModelTokens,
-  type ProcessedStats,
-  type SessionStats,
-  type StatsDateRange,
-  type StreakInfo,
+} from './localIndex/statsMath.js'
+import type {
+  ClaudeCodeStats,
+  DailyActivity,
+  DailyModelTokens,
+  ProcessedStats,
+  SessionStats,
+  StatsDateRange,
+  StreakInfo,
 } from '../../utils/stats.js'
 import { isDateBefore, toDateString } from '../../utils/statsCache.js'
 import {

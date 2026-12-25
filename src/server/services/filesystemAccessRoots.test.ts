@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import {
+  canonicalizeFilesystemAccessPath,
+  canonicalizeFilesystemAccessPathWithCache,
   clearFilesystemAccessRootsForTests,
   isWithinRegisteredFilesystemRoot,
+  listRegisteredFilesystemRoots,
   registerChangedFileAccessRoot,
+  registerChangedFileAccessRoots,
   registerCanonicalFilesystemAccessRoot,
 } from './filesystemAccessRoots.js'
 
@@ -45,5 +51,64 @@ describe('registerChangedFileAccessRoot', () => {
     registerChangedFileAccessRoot(null, '/work/dir')
     registerChangedFileAccessRoot(undefined, '/work/dir')
     expect(isWithinRegisteredFilesystemRoot('/anything')).toBe(false)
+  })
+
+  it('cached canonicalization matches fresh resolution for missing descendants and existing paths', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-roots-cache-'))
+    try {
+      const existingDir = path.join(tempDir, 'existing', 'src')
+      fs.mkdirSync(existingDir, { recursive: true })
+      const existingFile = path.join(existingDir, 'present.ts')
+      fs.writeFileSync(existingFile, 'export {}\n')
+      const candidates = [
+        existingFile,
+        path.join(existingDir, 'missing-a.ts'),
+        path.join(existingDir, 'missing-b.ts'),
+        path.join(existingDir, 'deep', 'missing-c.ts'),
+        path.join(tempDir, 'absent', 'deep', 'missing-d.ts'),
+        path.join(existingDir, 'missing-a.ts'),
+      ]
+      const cache = new Map<string, string>()
+      for (const candidate of candidates) {
+        expect(canonicalizeFilesystemAccessPathWithCache(candidate, cache))
+          .toBe(canonicalizeFilesystemAccessPath(candidate))
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('registers a batch of changed files with the same roots as individual calls', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'access-roots-batch-'))
+    try {
+      const workDir = path.join(tempDir, 'work')
+      const outsideDir = path.join(tempDir, 'outside', 'src')
+      const otherDir = path.join(tempDir, 'outside', 'other')
+      fs.mkdirSync(path.join(workDir, 'src'), { recursive: true })
+      fs.mkdirSync(outsideDir, { recursive: true })
+      fs.mkdirSync(otherDir, { recursive: true })
+      const entries = [
+        ...Array.from({ length: 20 }, (_, index) => ({
+          filePath: path.join(outsideDir, `file-${index}.ts`),
+          workDir,
+        })),
+        { filePath: path.join(workDir, 'src', 'inside.ts'), workDir },
+        { filePath: path.join(otherDir, 'standalone.txt'), workDir: null },
+        { filePath: null, workDir },
+      ]
+
+      for (const entry of entries) registerChangedFileAccessRoot(entry.filePath, entry.workDir)
+      const individualRoots = [...listRegisteredFilesystemRoots()].sort()
+      clearFilesystemAccessRootsForTests()
+
+      registerChangedFileAccessRoots(entries)
+      expect([...listRegisteredFilesystemRoots()].sort()).toEqual(individualRoots)
+      expect(isWithinRegisteredFilesystemRoot(path.join(outsideDir, 'sibling.css'))).toBe(true)
+      expect(isWithinRegisteredFilesystemRoot(path.join(otherDir, 'standalone.txt'))).toBe(true)
+      expect(isWithinRegisteredFilesystemRoot(path.join(workDir, 'src', 'inside.ts'))).toBe(false)
+      expect(isWithinRegisteredFilesystemRoot(path.join(tempDir, 'outside', 'secret.txt'))).toBe(false)
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 })

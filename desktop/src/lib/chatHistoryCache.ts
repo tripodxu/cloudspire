@@ -10,6 +10,7 @@ const sizes = new WeakMap<UIMessage[], number>()
 /** Rough aggregate size for idle-tab eviction. Shared message objects are
  * counted once; the timeline is a single mounted array. */
 export function historyCacheBytes(session: HistoryCache): number {
+  if (!Array.isArray(session?.messages)) return 0
   const cached = sizes.get(session.messages)
   if (cached !== undefined) return cached
   let bytes = 0

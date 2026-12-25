@@ -108,6 +108,7 @@ function commitWorkerScript(): string {
         for (const prepared of statements.values()) { try { prepared.finalize(); } catch {} }
         if (attached & 2) { try { connection.exec('DETACH DATABASE spool'); } catch {} }
         if (attached & 1) { try { connection.exec('DETACH DATABASE target'); } catch {} }
+        try { connection.exec('PRAGMA shrink_memory'); } catch {}
       }
     };
     // Report only after DETACH: the caller deletes the spool once settled.

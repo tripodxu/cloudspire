@@ -81,12 +81,28 @@ export class IdlePowerService {
     return structuredClone(this.state)
   }
 
-  start(): void {
-    if (this.running || this.disposed) return
-    this.running = true
+  private isActionActive(): boolean {
+    const action = this.state.settings.action
+    return action !== 'none' && Boolean(this.state.capabilities[action])
+  }
+
+  private startInputTimer(): void {
+    if (this.inputTimer !== null || !this.running || this.disposed) return
     this.inputTimer = setInterval(() => {
       if (this.state.countdown && this.hasUserInput()) this.cancel('user-activity')
     }, 250)
+  }
+
+  private stopInputTimer(): void {
+    if (this.inputTimer !== null) {
+      clearInterval(this.inputTimer)
+      this.inputTimer = null
+    }
+  }
+
+  start(): void {
+    if (this.running || this.disposed) return
+    this.running = true
     this.schedule(0)
   }
 
@@ -145,8 +161,7 @@ export class IdlePowerService {
     this.running = false
     this.invalidate()
     this.observed = null
-    if (this.inputTimer !== null) clearInterval(this.inputTimer)
-    this.inputTimer = null
+    this.stopInputTimer()
     this.emit()
   }
 
@@ -160,6 +175,7 @@ export class IdlePowerService {
     this.request = null
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
+    this.stopInputTimer()
     this.state.countdown = null
     this.countdownInput = null
     this.pendingCompletion = false
@@ -168,14 +184,20 @@ export class IdlePowerService {
   }
 
   private schedule(delay = this.options.pollIntervalMs ?? 1000): void {
-    if (!this.running || this.disposed || this.timer !== null) return
+    if (!this.running || this.disposed || this.timer !== null || !this.isActionActive()) return
     this.timer = setTimeout(() => { this.timer = null; void this.refresh(this.generation) }, delay)
   }
 
   private async read(): Promise<PowerActivitySnapshot> {
     const controller = new AbortController()
     this.request = controller
-    return this.options.readActivity(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
+    const timeout = setTimeout(() => controller.abort(), 5000)
+    try {
+      return await this.options.readActivity(controller.signal)
+    } finally {
+      clearTimeout(timeout)
+      if (this.request === controller) this.request = null
+    }
   }
 
   private hasUserInput(): boolean {
@@ -234,6 +256,7 @@ export class IdlePowerService {
       this.state.countdown = countdown
       this.state.notice = null
       this.countdownInput = { at: Date.now(), idle: this.options.getIdleSeconds(), pointer: this.options.getPointerPosition?.() }
+      this.startInputTimer()
       this.emit()
       if (!Number.isFinite(this.countdownInput.idle) || this.countdownInput.idle < 0) { this.cancel('unavailable'); return }
       if (!this.options.notifyCountdown(countdown, seconds, notice => {
@@ -271,6 +294,7 @@ export class IdlePowerService {
         this.options.save({ settings: this.state.settings, lastAction: record })
         this.state.lastAction = record
         dispatched = true
+        this.stopInputTimer()
         this.state.countdown = null
         this.countdownInput = null
         this.pendingCompletion = false

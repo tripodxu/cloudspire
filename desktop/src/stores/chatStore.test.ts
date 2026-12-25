@@ -17249,6 +17249,45 @@ describe('chatStore activity state survival across reload paths', () => {
     })
   })
 
+  it('restores independent task rows in stable order and keeps agent completions off the timeline', async () => {
+    const timestamp = '2026-08-02T00:00:10.000Z'
+    vi.mocked(sessionsApi.getFullHistory).mockResolvedValueOnce({
+      messages: [{
+        id: 'root-uses', type: 'assistant', timestamp,
+        content: ['a', 'b', 'c'].map((id) => ({
+          type: 'tool_use', id, name: id === 'a' ? 'Agent' : 'Bash', input: {},
+        })),
+      }],
+      taskNotifications: [
+        { taskId: 'shell-b', toolUseId: 'b', status: 'completed', summary: 'B', timestamp },
+        { taskId: 'agent', toolUseId: 'a', status: 'completed', summary: 'Agent completed', timestamp },
+        { taskId: 'shell-c', toolUseId: 'c', status: 'stopped', summary: 'C', timestamp },
+      ],
+    } as never)
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [] }) } })
+    await useChatStore.getState().reloadHistory(TEST_SESSION_ID)
+    const restored = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(restored.messages.filter((row) => row.type === 'background_task').map((row) => row.id))
+      .toEqual(['background-task-shell-b', 'background-task-shell-c'])
+    expect(restored.backgroundAgentTasks?.agent?.status).toBe('completed')
+  })
+
+  it('preserves live tasks and tool aliases when a replay replaces a workflow attempt', () => {
+    const initial = Object.freeze({
+      old: { ...runningTask, taskId: 'old', workflowRunId: 'w', status: 'completed' as const, result: 'old' },
+      placeholder: { ...runningTask, taskId: 'placeholder', description: 'retained' },
+    })
+    const merged = mergeBackgroundAgentTaskRecords(initial, {
+      next: { ...runningTask, taskId: 'next', workflowRunId: 'w', updatedAt: 20 },
+      late: { ...runningTask, taskId: 'late', workflowRunId: 'w', updatedAt: 15, status: 'stopped' },
+      real: { ...runningTask, taskId: 'real', toolUseId: 'placeholder' },
+    })
+    expect(Object.keys(merged)).toEqual(['next', 'real'])
+    expect(merged.next?.result).toBeUndefined()
+    expect(merged.real?.description).toBe('retained')
+    expect(initial.old.result).toBe('old')
+  })
+
   it('reloadHistory keeps running background tasks that are not in the transcript yet', async () => {
     useChatStore.setState({
       sessions: {

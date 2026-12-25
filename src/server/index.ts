@@ -1,12 +1,3 @@
-import { configureScheduledTaskHost } from './services/scheduledTaskHost.js'
-import { configureSessionCollaborationHost, getSessionCollaborationService } from './services/sessionCollaborationHost.js'
-import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
-import { handleSessionCollaborationApi } from './api/sessionCollaboration.js'
-import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
-import { handleThemeDiyToolsApi } from './api/themes.js'
-import { browserUseToolAction, handleBrowserUseToolApi } from './api/browser-use.js'
-import { configureBrowserUseHost, getBrowserUseService } from './services/browserUseService.js'
-import { handleComputerUseLivePreviewApi, initComputerUsePreviewService } from './services/computerUsePreviewService.js'
 /**
  * Claude Code Desktop App — HTTP + WebSocket Server
  *
@@ -14,39 +5,39 @@ import { handleComputerUseLivePreviewApi, initComputerUsePreviewService } from '
  * 读写与 CLI 完全相同的文件系统，确保 CLI/UI 数据互通。
  */
 
+import { existsSync } from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
 import { handleApiRequest } from './router.js'
-import { handleWebSocket, revokeSessionAdmissionsForMigration, drainSessionWritesForMigration, type WebSocketData } from './ws/handler.js'
+import type { WebSocketData } from './ws/handler.js'
 import { createResumableSocketHandler, parseResumeRequest } from './ws/resumableStreams.js'
 import { P2PBroker, p2pStateDiagnostic } from './p2p/broker.js'
-import type { ServerWebSocket } from 'bun'
+import type { ServerWebSocket, WebSocketHandler } from 'bun'
 import { migrationMaintenance, migrationUnavailableResponse } from './migrationMaintenance.js'
-import { countExternalMigrationProcesses } from './migrationInventory.js'
-import { handleMigrationRuntimeRequest, isMigrationRuntimePath } from './migrationRuntimeApi.js'
-import { quiesceTeamPlanRuntimesForMigration } from './services/teamPlanRuntime.js'
 import { ManagedSettingsService } from './services/managedSettingsService.js'
 import { resolveCors, withCors, type CorsResolution } from './middleware/cors.js'
 import { requireAuth, requireH5Token } from './middleware/auth.js'
-import { teamWatcher } from './services/teamWatcher.js'
-import { cronScheduler } from './services/cronScheduler.js'
-import { handleProxyRequest } from './proxy/handler.js'
-import { ProviderService } from './services/providerService.js'
-import { handleCloudspireOAuthCallback } from './api/cloudspire-oauth.js'
-import { handleCloudspireOpenAIOAuthCallback } from './api/cloudspire-openai-oauth.js'
-import { handlePreviewFs } from './api/previewFs.js'
-import { handleLocalFile } from './api/localFile.js'
+import { setServerPort } from './services/serverPort.js'
 import { lookupWorkspaceMediaGrant } from './services/workspaceMediaGrant.js'
-import { sessionService } from './services/sessionService.js'
 import { localIndexCoordinator } from './services/localIndex/coordinator.js'
 import { searchContentCoordinator } from './services/localIndex/searchContentCoordinator.js'
-import { conversationService } from './services/conversationService.js'
-import { cancelAntigravityLogin } from './services/antigravityAcp.js'
 import { OPENAI_CODEX_REDIRECT_PATH } from '../services/openaiAuth/client.js'
-import { ensureDesktopCliLauncherInstalled } from './services/desktopCliLauncherService.js'
 import { enableConfigs } from '../utils/config.js'
 import { diagnosticsService } from './services/diagnosticsService.js'
 import { apiPerformanceMonitor } from './services/apiPerformanceMonitor.js'
 import { ensurePersistentStorageUpgraded } from './services/persistentStorageMigrations.js'
 import { handleStaticH5Request } from './staticH5.js'
+import {
+  isConversationServiceImported,
+  isCronSchedulerImported,
+  isSessionRuntimeLoaded,
+  isTeamWatcherImported,
+  isWsHandlerImported,
+  markServerStarted,
+  markServerStopped,
+  markSessionRuntimeLoaded,
+} from './runtimeLoadState.js'
 import {
   classifyH5Request,
   resolveTrustedRendererOrigin,
@@ -97,6 +88,164 @@ import { resolveRemoteAccessProxy, verifyRemoteAccessGateway } from './services/
 import { configureMcpHostProxy } from './services/networkSettings.js'
 import { getMobilePushService, stopMobilePushServices } from './services/mobilePushRuntime.js'
 import { settleResponseOnRequestAbort } from './requestLifecycle.js'
+
+function isMigrationRuntimePath(pathname: string): boolean {
+  return pathname.startsWith('/api/runtime/migration/')
+}
+
+type LazySessionRuntime = {
+  handleWebSocket: WebSocketHandler<WebSocketData>
+  revokeSessionAdmissionsForMigration: () => void
+  drainSessionWritesForMigration: () => Promise<void>
+  conversationService: typeof import('./services/conversationService.js').conversationService
+  sessionService: typeof import('./services/sessionService.js').sessionService
+  getBrowserUseService: typeof import('./services/browserUseService.js').getBrowserUseService
+  configureSessionCollaborationHost: typeof import('./services/sessionCollaborationHost.js').configureSessionCollaborationHost
+  configureScheduledTaskHost: typeof import('./services/scheduledTaskHost.js').configureScheduledTaskHost
+  configureBrowserUseHost: typeof import('./services/browserUseService.js').configureBrowserUseHost
+  initComputerUsePreviewService: typeof import('./services/computerUsePreviewService.js').initComputerUsePreviewService
+}
+
+let cachedSessionRuntime: LazySessionRuntime | null = null
+let sessionRuntimeLoadPromise: Promise<LazySessionRuntime> | null = null
+let teamWatcherLoaded = false
+let cronSchedulerLoaded = false
+let teamWatcherPollTimer: ReturnType<typeof setInterval> | null = null
+const activeHostBindings = new Set<{
+  host: string
+  port: number
+  configured: boolean
+  scheduledTaskConfigured: boolean
+  disposers: Array<() => void>
+}>()
+
+function configureLoadedHosts(runtime: LazySessionRuntime): void {
+  for (const binding of activeHostBindings) {
+    if (binding.configured || binding.port <= 0) continue
+    binding.configured = true
+    binding.disposers.push(
+      runtime.configureSessionCollaborationHost(binding.host, binding.port),
+      runtime.configureBrowserUseHost(binding.host, binding.port),
+    )
+    if (!binding.scheduledTaskConfigured) {
+      binding.scheduledTaskConfigured = true
+      binding.disposers.push(runtime.configureScheduledTaskHost(binding.host, binding.port))
+    }
+    runtime.initComputerUsePreviewService()
+  }
+}
+
+export async function ensureScheduledTaskHostConfigured(): Promise<void> {
+  const needsConfig = [...activeHostBindings].filter(
+    (binding) => !binding.scheduledTaskConfigured && binding.port > 0,
+  )
+  if (needsConfig.length === 0) return
+  const { configureScheduledTaskHost } = await import('./services/scheduledTaskHost.js')
+  for (const binding of needsConfig) {
+    if (binding.scheduledTaskConfigured || binding.port <= 0) continue
+    binding.scheduledTaskConfigured = true
+    binding.disposers.push(configureScheduledTaskHost(binding.host, binding.port))
+  }
+}
+
+async function ensureSessionRuntimeLoaded(): Promise<LazySessionRuntime> {
+  if (cachedSessionRuntime) {
+    configureLoadedHosts(cachedSessionRuntime)
+    return cachedSessionRuntime
+  }
+  sessionRuntimeLoadPromise ??= (async () => {
+    const [
+      wsMod,
+      convMod,
+      sessionMod,
+      browserMod,
+      collabHostMod,
+      schedHostMod,
+      cuMod,
+    ] = await Promise.all([
+      import('./ws/handler.js'),
+      import('./services/conversationService.js'),
+      import('./services/sessionService.js'),
+      import('./services/browserUseService.js'),
+      import('./services/sessionCollaborationHost.js'),
+      import('./services/scheduledTaskHost.js'),
+      import('./services/computerUsePreviewService.js'),
+    ])
+    cachedSessionRuntime = {
+      handleWebSocket: wsMod.handleWebSocket,
+      revokeSessionAdmissionsForMigration: wsMod.revokeSessionAdmissionsForMigration,
+      drainSessionWritesForMigration: wsMod.drainSessionWritesForMigration,
+      conversationService: convMod.conversationService,
+      sessionService: sessionMod.sessionService,
+      getBrowserUseService: browserMod.getBrowserUseService,
+      configureSessionCollaborationHost: collabHostMod.configureSessionCollaborationHost,
+      configureScheduledTaskHost: schedHostMod.configureScheduledTaskHost,
+      configureBrowserUseHost: browserMod.configureBrowserUseHost,
+      initComputerUsePreviewService: cuMod.initComputerUsePreviewService,
+    }
+    markSessionRuntimeLoaded()
+    configureLoadedHosts(cachedSessionRuntime)
+    return cachedSessionRuntime
+  })().catch((error) => {
+    sessionRuntimeLoadPromise = null
+    throw error
+  })
+  return sessionRuntimeLoadPromise
+}
+
+function getServerConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+}
+
+function startTeamWatcherIfNeeded(): void {
+  const teamsDir = path.join(getServerConfigDir(), 'teams')
+  const startNow = () => {
+    if (teamWatcherPollTimer) {
+      clearInterval(teamWatcherPollTimer)
+      teamWatcherPollTimer = null
+    }
+    teamWatcherLoaded = true
+    void import('./services/teamWatcher.js')
+      .then(({ teamWatcher }) => {
+        if (!migrationMaintenance.isActive) teamWatcher.start()
+      })
+      .catch(() => {})
+  }
+  if (existsSync(teamsDir)) {
+    startNow()
+    return
+  }
+  if (teamWatcherPollTimer) return
+  teamWatcherPollTimer = setInterval(() => {
+    if (migrationMaintenance.isActive) return
+    if (existsSync(path.join(getServerConfigDir(), 'teams'))) {
+      startNow()
+    }
+  }, 10_000)
+  teamWatcherPollTimer.unref?.()
+}
+
+function startCronSchedulerIfNeeded(): void {
+  const configDir = getServerConfigDir()
+  const hasTasksFile = existsSync(path.join(configDir, 'scheduled_tasks.json'))
+  const hasRunsLog = existsSync(path.join(configDir, 'scheduled_tasks_log.json'))
+  const hasReceiptsDir = existsSync(path.join(configDir, 'scheduled_task_receipts'))
+  if (!hasTasksFile && !hasRunsLog && !hasReceiptsDir) return
+  void startScheduledTaskRuntime()
+}
+
+export async function startScheduledTaskRuntime(): Promise<void> {
+  cronSchedulerLoaded = true
+  try {
+    const [, { cronScheduler }] = await Promise.all([
+      ensureScheduledTaskHostConfigured(),
+      import('./services/cronScheduler.js'),
+    ])
+    if (!migrationMaintenance.isActive) cronScheduler.start()
+  } catch (error) {
+    console.error('[CronScheduler] Failed to start:', error)
+  }
+}
 
 function readArgValue(flag: string): string | undefined {
   const args = process.argv.slice(2)
@@ -320,7 +469,34 @@ export function startServer(port = PORT, host = HOST) {
 
   // One stream registry for both listeners: a client reattaches on whichever
   // path it can reach, and the gateway can end a revoked device's streams.
-  const sessionSockets = createResumableSocketHandler(handleWebSocket)
+  const lazySessionWebSocket: WebSocketHandler<WebSocketData> = {
+    open(ws) {
+      if (cachedSessionRuntime) {
+        cachedSessionRuntime.handleWebSocket.open?.(ws)
+        return
+      }
+      void ensureSessionRuntimeLoaded().then((runtime) => {
+        runtime.handleWebSocket.open?.(ws)
+      })
+    },
+    message(ws, message) {
+      if (cachedSessionRuntime) {
+        cachedSessionRuntime.handleWebSocket.message?.(ws, message)
+        return
+      }
+      void ensureSessionRuntimeLoaded().then((runtime) => {
+        runtime.handleWebSocket.message?.(ws, message)
+      })
+    },
+    close(ws, code, reason) {
+      cachedSessionRuntime?.handleWebSocket.close?.(ws, code, reason)
+      schedulePostDisconnectIdleMemoryTrim()
+    },
+    drain(ws) {
+      cachedSessionRuntime?.handleWebSocket.drain?.(ws)
+    },
+  }
+  const sessionSockets = createResumableSocketHandler(lazySessionWebSocket)
   // Phone ↔ desktop direct connections, signaled through the gateway and
   // carried by the desktop's WebRTC endpoint (see p2p/broker.ts).
   let p2pBroker: P2PBroker | undefined
@@ -397,8 +573,8 @@ export function startServer(port = PORT, host = HOST) {
       } else if (ws.data.channel === 'browser-live') {
         ws.data.browserLiveClosed = false
         const requestedTabId = ws.data.browserLiveTabId
-        void getBrowserUseService()
-          .attachLiveView(
+        void ensureSessionRuntimeLoaded()
+          .then((runtime) => runtime.getBrowserUseService().attachLiveView(
             requestedTabId,
             (msg) => {
               if (ws.data.browserLiveClosed) return
@@ -424,7 +600,7 @@ export function startServer(port = PORT, host = HOST) {
                 return buffered > 512 * 1024
               },
             },
-          )
+          ))
           .then(({ tabId, detach, switchToTab }) => {
             // If the WebSocket closed while attachLiveView was awaiting CDP
             // round-trips, immediately release the screencast viewer so
@@ -470,7 +646,7 @@ export function startServer(port = PORT, host = HOST) {
               tabId: ws.data.browserLiveTabId ?? '',
               url: '',
               title: '',
-              controlState: getBrowserUseService().getLiveTabControlState(ws.data.browserLiveTabId),
+              controlState: cachedSessionRuntime?.getBrowserUseService().getLiveTabControlState(ws.data.browserLiveTabId),
               connected: true,
               actionError: err instanceof Error ? err.message : String(err),
             }))
@@ -480,7 +656,8 @@ export function startServer(port = PORT, host = HOST) {
         }
         try {
           const parsed = JSON.parse(String(message)) as Record<string, unknown>
-          const service = getBrowserUseService()
+          const service = cachedSessionRuntime?.getBrowserUseService()
+          if (!service) return
           if (parsed.type === 'takeover') {
             void service
               .requestTakeoverFromUi({
@@ -529,7 +706,7 @@ export function startServer(port = PORT, host = HOST) {
             return
           }
           void service
-            .dispatchLiveInput(ws.data.browserLiveTabId, parsed as Parameters<ReturnType<typeof getBrowserUseService>['dispatchLiveInput']>[1])
+            .dispatchLiveInput(ws.data.browserLiveTabId, parsed as Parameters<typeof service.dispatchLiveInput>[1])
             .catch(reportActionError)
         } catch {
           // ignore malformed input messages
@@ -579,6 +756,7 @@ export function startServer(port = PORT, host = HOST) {
       async fetch(req, server) {
         const pathname = new URL(req.url).pathname
         if (isMigrationRuntimePath(pathname)) {
+          const { handleMigrationRuntimeRequest } = await import('./migrationRuntimeApi.js')
           return handleMigrationRuntimeRequest(req, server.requestIP(req)?.address ?? null, {
             preview: migrationRuntimePreview,
             quiesce: quiesceServerRuntimeForMigration,
@@ -593,8 +771,8 @@ export function startServer(port = PORT, host = HOST) {
                 diagnosticsService.installProcessCapture()
               }
               beginBackgroundIndexStartup()
-              teamWatcher.start()
-              cronScheduler.start()
+              startTeamWatcherIfNeeded()
+              startCronSchedulerIfNeeded()
             },
           })
         }
@@ -673,31 +851,46 @@ export function startServer(port = PORT, host = HOST) {
           return resp
         }
         if (url.pathname === '/api/scheduled-task-tools') {
-          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
           if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleScheduledTaskToolsApi(req, caller)
+          return (await import('./api/scheduledTaskTools.js')).handleScheduledTaskToolsApi(req, caller)
         }
         if (url.pathname === '/api/theme-diy-tools') {
-          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
           if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleThemeDiyToolsApi(req, caller)
+          return (await import('./api/themes.js')).handleThemeDiyToolsApi(req, caller)
         }
         const collaborationAction = collaborationToolAction(url.pathname)
         if (collaborationAction) {
-          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
           if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+          const [{ handleSessionCollaborationApi }, { getSessionCollaborationService }] = await Promise.all([
+            import('./api/sessionCollaboration.js'),
+            import('./services/sessionCollaborationHost.js'),
+          ])
           return handleSessionCollaborationApi(req, collaborationAction, caller, await getSessionCollaborationService())
         }
-        const browserUseAction = browserUseToolAction(url.pathname)
-        if (browserUseAction) {
-          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
-          if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleBrowserUseToolApi(req, browserUseAction, caller, getBrowserUseService())
+        if (url.pathname.startsWith('/api/browser-use/')) {
+          const actionMatch = /^\/api\/browser-use\/(tabs|navigate|snapshot|act|inspect|takeover|cleanup)$/.exec(url.pathname)
+          if (actionMatch) {
+            const { browserUseToolAction, handleBrowserUseToolApi } = await import('./api/browser-use.js')
+            const browserUseAction = browserUseToolAction(url.pathname)
+            if (browserUseAction) {
+              const runtime = await ensureSessionRuntimeLoaded()
+              const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
+              if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+              return handleBrowserUseToolApi(req, browserUseAction, caller, runtime.getBrowserUseService())
+            }
+          }
         }
         if (url.pathname === '/api/computer-use/live-preview') {
-          const caller = authenticateCollaborationCaller(req, (id, token) => conversationService.authorizeSdkConnection(id, token))
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
           if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
-          return handleComputerUseLivePreviewApi(req, { sessionId: caller })
+          return (await import('./services/computerUsePreviewService.js')).handleComputerUseLivePreviewApi(req, { sessionId: caller })
         }
         const origin = req.headers.get('Origin')
         const clientAddress = server.requestIP(req)?.address ?? null
@@ -731,6 +924,7 @@ export function startServer(port = PORT, host = HOST) {
           ? getPetScopedSessionId(url.pathname)
           : null
         if (petScopedSessionId) {
+          const { sessionService } = await import('./services/sessionService.js')
           const projection = await sessionService.listSessions({
             limit: PET_SESSION_LIMIT,
             offset: 0,
@@ -780,7 +974,7 @@ export function startServer(port = PORT, host = HOST) {
           localAccessAuthorized,
           remoteDesktopAuthorized,
           internalSdkAuthorized: Boolean(
-            sdkSessionId && sdkToken && conversationService.authorizeSdkConnection(sdkSessionId, sdkToken),
+            sdkSessionId && sdkToken && (await ensureSessionRuntimeLoaded()).conversationService.authorizeSdkConnection(sdkSessionId, sdkToken),
           ),
         }
         const h5Settings = await h5AccessService.getSettings()
@@ -894,6 +1088,7 @@ export function startServer(port = PORT, host = HOST) {
             rawTarget === 'workspace' || rawTarget === 'chrome' ? rawTarget : undefined
           const rawMode = url.searchParams.get('mode')?.trim()
           const browserLiveMode = rawMode === 'pip' ? 'pip' : 'live'
+          await ensureSessionRuntimeLoaded()
           const upgraded = server.upgrade(req, {
             data: {
               sessionId: 'browser-live',
@@ -938,6 +1133,7 @@ export function startServer(port = PORT, host = HOST) {
             return new Response('Invalid session ID', { status: 400 })
           }
           const wsRequestKind = classifyH5Request(req, url, h5RequestContext)
+          await ensureSessionRuntimeLoaded()
           const upgraded = server.upgrade(req, {
             data: {
               sessionId,
@@ -984,6 +1180,7 @@ export function startServer(port = PORT, host = HOST) {
           if (!sessionId || !/^[0-9a-zA-Z_-]{1,64}$/.test(sessionId)) {
             return new Response('Invalid session ID', { status: 400 })
           }
+          await ensureSessionRuntimeLoaded()
           const upgraded = server.upgrade(req, {
             data: {
               sessionId,
@@ -1000,14 +1197,14 @@ export function startServer(port = PORT, host = HOST) {
         }
 
         if (url.pathname === '/callback') {
-          return handleCloudspireOAuthCallback(url)
+          return (await import('./api/cloudspire-oauth.js')).handleCloudspireOAuthCallback(url)
         }
 
         if (
           url.pathname === OPENAI_CODEX_REDIRECT_PATH ||
           url.pathname === '/callback/openai'
         ) {
-          return handleCloudspireOpenAIOAuthCallback(url)
+          return (await import('./api/cloudspire-openai-oauth.js')).handleCloudspireOpenAIOAuthCallback(url)
         }
 
         // Preview filesystem — serve sandboxed workspace files for a session.
@@ -1028,10 +1225,14 @@ export function startServer(port = PORT, host = HOST) {
             }
           }
 
+          const [{ handlePreviewFs }, { sessionService }] = await Promise.all([
+            import('./api/previewFs.js'),
+            import('./services/sessionService.js'),
+          ])
           const response = await handlePreviewFs(
             url,
             async (sessionId) =>
-              conversationService.getSessionWorkDir(sessionId) ||
+              cachedSessionRuntime?.conversationService.getSessionWorkDir(sessionId) ||
               (await sessionService.getSessionWorkDir(sessionId)) ||
               null,
             req.headers,
@@ -1062,6 +1263,7 @@ export function startServer(port = PORT, host = HOST) {
             }
           }
 
+          const { handleLocalFile } = await import('./api/localFile.js')
           const response = await handleLocalFile(
             url,
             req.headers,
@@ -1135,6 +1337,7 @@ export function startServer(port = PORT, host = HOST) {
             }
           }
           try {
+            const { handleProxyRequest } = await import('./proxy/handler.js')
             const response = await handleProxyRequest(req, url)
             return withCors(response, cors)
           } catch (error) {
@@ -1165,19 +1368,27 @@ export function startServer(port = PORT, host = HOST) {
 
       websocket: mainSockets,
     })
-    const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
-    const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
-    const disposeBrowserUseHost = configureBrowserUseHost(localConnectHost, server.port)
-    initComputerUsePreviewService()
+    const hostBinding = {
+      host: localConnectHost,
+      port: server.port,
+      configured: false,
+      scheduledTaskConfigured: false,
+      disposers: [] as Array<() => void>,
+    }
+    activeHostBindings.add(hostBinding)
+    if (cachedSessionRuntime) {
+      configureLoadedHosts(cachedSessionRuntime)
+    }
     const disposeMcpHostProxy = configureMcpHostProxy()
     const stop = server.stop.bind(server)
     server.stop = (closeActiveConnections?: boolean) => {
       disposeAdminTokenRevoked()
       adminTokenSockets.clear()
       apiPerformanceMonitor.stop()
-      disposeCollaboration()
-      disposeScheduledTaskHost()
-      disposeBrowserUseHost()
+      activeHostBindings.delete(hostBinding)
+      if (activeHostBindings.size === 0) cancelDesktopCliLauncher()
+      for (const dispose of hostBinding.disposers) dispose()
+      hostBinding.disposers.length = 0
       disposeMcpHostProxy()
       publicAccess.disable()
       broker.closeAll()
@@ -1185,7 +1396,7 @@ export function startServer(port = PORT, host = HOST) {
       return stop(closeActiveConnections)
     }
     serverPort = server.port
-    ProviderService.setServerPort(serverPort)
+    setServerPort(serverPort)
     apiPerformanceMonitor.start()
   } catch (error) {
     publicAccess.disable()
@@ -1201,21 +1412,89 @@ export function startServer(port = PORT, host = HOST) {
   // full-text backfill cannot make the sidebar slower on low-memory machines.
   if (!migrationMaintenance.isActive) beginBackgroundIndexStartup()
 
-  // Start watching ~/.claude/teams/ for real-time WebSocket push
-  if (!migrationMaintenance.isActive) teamWatcher.start()
+  // Start watching ~/.claude/teams/ for real-time WebSocket push (lazy until dir exists)
+  if (!migrationMaintenance.isActive) startTeamWatcherIfNeeded()
 
-  // Start the cron scheduler to execute scheduled tasks
-  if (!migrationMaintenance.isActive) cronScheduler.start()
+  // Start the cron scheduler to execute scheduled tasks (lazy until tasks/runs exist)
+  if (!migrationMaintenance.isActive) startCronSchedulerIfNeeded()
 
-  if (!migrationMaintenance.isActive) void ensureDesktopCliLauncherInstalled().catch((error) => {
-    console.error(
-        '[desktop-cli-launcher] failed to install bundled launcher:',
-        error instanceof Error ? error.message : error,
-    )
-  })
+  cancelDesktopCliLauncher()
+  if (!migrationMaintenance.isActive) {
+    desktopCliLauncherTimer = setTimeout(() => {
+      desktopCliLauncherTimer = null
+      if (migrationMaintenance.isActive) return
+      void import('./services/desktopCliLauncherService.js')
+        .then(({ ensureDesktopCliLauncherInstalled }) => ensureDesktopCliLauncherInstalled())
+        .catch((error) => {
+          console.error(
+            '[desktop-cli-launcher] failed to install bundled launcher:',
+            error instanceof Error ? error.message : error,
+          )
+        })
+    }, 6_000)
+    desktopCliLauncherTimer.unref?.()
+  }
+
+  markServerStarted()
+  scheduleIdleMemoryTrim()
 
   console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
   return server
+}
+
+const IDLE_MEMORY_TRIM_DELAYS_MS = [12_000, 45_000] as const
+const POST_DISCONNECT_TRIM_DELAY_MS = 4_000
+const idleMemoryTrimTimers = new Set<ReturnType<typeof setTimeout>>()
+let postDisconnectTrimTimer: ReturnType<typeof setTimeout> | null = null
+let desktopCliLauncherTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelDesktopCliLauncher(): void {
+  if (!desktopCliLauncherTimer) return
+  clearTimeout(desktopCliLauncherTimer)
+  desktopCliLauncherTimer = null
+}
+
+export function trimIdleServerMemory(): void {
+  cachedSessionRuntime?.sessionService.trimIdleCaches()
+  localIndexCoordinator.shrinkMemory?.()
+  searchContentCoordinator.shrinkMemory?.()
+  if (typeof Bun !== 'undefined' && typeof Bun.gc === 'function') {
+    Bun.gc(true)
+  }
+}
+
+function clearIdleMemoryTrimTimers(): void {
+  for (const timer of idleMemoryTrimTimers) clearTimeout(timer)
+  idleMemoryTrimTimers.clear()
+  if (postDisconnectTrimTimer) {
+    clearTimeout(postDisconnectTrimTimer)
+    postDisconnectTrimTimer = null
+  }
+}
+
+function schedulePostDisconnectIdleMemoryTrim(): void {
+  if (postDisconnectTrimTimer) clearTimeout(postDisconnectTrimTimer)
+  postDisconnectTrimTimer = setTimeout(() => {
+    postDisconnectTrimTimer = null
+    if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
+      trimIdleServerMemory()
+    }
+  }, POST_DISCONNECT_TRIM_DELAY_MS)
+  postDisconnectTrimTimer.unref?.()
+}
+
+function scheduleIdleMemoryTrim(): void {
+  clearIdleMemoryTrimTimers()
+  for (const delayMs of IDLE_MEMORY_TRIM_DELAYS_MS) {
+    const timer = setTimeout(() => {
+      idleMemoryTrimTimers.delete(timer)
+      if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
+        trimIdleServerMemory()
+      }
+    }, delayMs)
+    timer.unref?.()
+    idleMemoryTrimTimers.add(timer)
+  }
 }
 
 // ─── Graceful shutdown: kill all CLI subprocesses on exit ────────────────────
@@ -1224,25 +1503,52 @@ let shutdownInProgress: Promise<void> | null = null
 let migrationQuiescence: Promise<void> | undefined
 
 async function migrationRuntimePreview() {
-  const owned = [...conversationService.getProcessIds(), ...cronScheduler.getProcessIds()]
+  const conv = cachedSessionRuntime?.conversationService ?? (
+    isConversationServiceImported()
+      ? (await import('./services/conversationService.js')).conversationService
+      : null
+  )
+  const owned = [
+    ...(conv ? conv.getProcessIds() : []),
+    ...(cronSchedulerLoaded || isCronSchedulerImported() ? (await import('./services/cronScheduler.js')).cronScheduler.getProcessIds() : []),
+  ]
+  const { countExternalMigrationProcesses } = await import('./migrationInventory.js')
   return { activeTasks: owned.length, externalProcesses: await countExternalMigrationProcesses(owned) }
 }
 
 export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false): Promise<void> {
   if (migrationQuiescence) return migrationQuiescence
   migrationMaintenance.begin()
-  revokeSessionAdmissionsForMigration()
+  cachedSessionRuntime?.revokeSessionAdmissionsForMigration()
   const operation = (async () => {
+    const wsMod = cachedSessionRuntime
+      ? null
+      : (isWsHandlerImported() ? await import('./ws/handler.js') : null)
+    wsMod?.revokeSessionAdmissionsForMigration()
     const inventory = await migrationRuntimePreview()
     if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
     await stopMobilePushServices()
-    await quiesceTeamPlanRuntimesForMigration()
-    await Promise.all([teamWatcher.stopAndWait(), cronScheduler.stopAndWait(), conversationService.stopForMigration()])
+    if (isSessionRuntimeLoaded() || isConversationServiceImported() || isWsHandlerImported()) {
+      const { quiesceTeamPlanRuntimesForMigration } = await import('./services/teamPlanRuntime.js')
+      await quiesceTeamPlanRuntimesForMigration()
+    }
+    const stopTasks: Array<Promise<unknown>> = []
+    if (teamWatcherLoaded || isTeamWatcherImported()) stopTasks.push((await import('./services/teamWatcher.js')).teamWatcher.stopAndWait())
+    if (cronSchedulerLoaded || isCronSchedulerImported()) stopTasks.push((await import('./services/cronScheduler.js')).cronScheduler.stopAndWait())
+    const conv = cachedSessionRuntime?.conversationService ?? (
+      isConversationServiceImported()
+        ? (await import('./services/conversationService.js')).conversationService
+        : null
+    )
+    if (conv) stopTasks.push(conv.stopForMigration())
+    await Promise.all(stopTasks)
     await migrationMaintenance.drain()
-    await drainSessionWritesForMigration()
+    if (cachedSessionRuntime) await cachedSessionRuntime.drainSessionWritesForMigration()
+    else if (wsMod) await wsMod.drainSessionWritesForMigration()
     backgroundIndexStartupController?.abort()
     await Promise.all([localIndexCoordinator.stop(), searchContentCoordinator.stop(), backgroundIndexStartup])
+    const { sessionService } = await import('./services/sessionService.js')
     await sessionService.drainForMigration()
     await ManagedSettingsService.drainForMigration()
     await diagnosticsService.drainForMigration()
@@ -1268,14 +1574,30 @@ export async function quiesceServerRuntimeForRecovery(): Promise<void> {
 export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
-  await getBrowserUseService().dispose().catch(() => {})
+  markServerStopped()
+  cancelDesktopCliLauncher()
+  clearIdleMemoryTrimTimers()
+  if (teamWatcherPollTimer) {
+    clearInterval(teamWatcherPollTimer)
+    teamWatcherPollTimer = null
+  }
+  if (cachedSessionRuntime) {
+    await cachedSessionRuntime.getBrowserUseService().dispose().catch(() => {})
+  }
   await stopManagedAdapters()
   await stopMobilePushServices()
   for (const remote of publicAccessServers) remote.disable()
   publicAccessServers.clear()
-  teamWatcher.stop()
-  cronScheduler.stop()
-  cancelAntigravityLogin()
+  if (teamWatcherLoaded || isTeamWatcherImported()) {
+    ;(await import('./services/teamWatcher.js')).teamWatcher.stop()
+  }
+  if (cronSchedulerLoaded || isCronSchedulerImported()) {
+    ;(await import('./services/cronScheduler.js')).cronScheduler.stop()
+  }
+  try {
+    const { cancelAntigravityLogin } = await import('./services/antigravityAcp.js')
+    cancelAntigravityLogin()
+  } catch { /* ignore */ }
   backgroundIndexStartupController?.abort()
   const pendingIndexStartup = backgroundIndexStartup
   await Promise.all([
@@ -1284,13 +1606,18 @@ export async function stopServerRuntimeForShutdown(
     pendingIndexStartup,
   ])
 
-  const active = conversationService.getActiveSessions()
-  if (active.length > 0) {
+  const conv = cachedSessionRuntime?.conversationService ?? (
+    isConversationServiceImported()
+      ? (await import('./services/conversationService.js')).conversationService
+      : null
+  )
+  const active = conv ? conv.getActiveSessions() : []
+  if (active.length > 0 && conv) {
     console.log(`[Server] Shutting down — killing ${active.length} CLI subprocess(es)`)
     if (options.waitForCli === false) {
-      conversationService.stopAllSessions()
+      conv.stopAllSessions()
     } else {
-      await conversationService.stopAllSessionsAndWait()
+      await conv.stopAllSessionsAndWait()
     }
   }
 }

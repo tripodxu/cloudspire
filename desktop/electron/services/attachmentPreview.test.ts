@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +54,43 @@ function makeRuntime(image: ReturnType<typeof fakeImage>): AttachmentPreviewRunt
 }
 
 describe('createAttachmentPreviewDataUrl', () => {
+  it('admits two previews in FIFO order and transfers the slot after a failed read', async () => {
+    const files = Array.from({ length: 5 }, (_, i) => writeImage(`batch-${i}.png`))
+    const info = await fs.stat(files[0]!)
+    const release: Array<() => void> = []
+    const gates = files.map((_, index) => new Promise<void>(resolve => { release[index] = resolve }))
+    const started: number[] = []
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue(info)
+    const read = vi.spyOn(fs, 'readFile').mockImplementation(async filename => {
+      const index = files.indexOf(String(filename))
+      started.push(index)
+      await gates[index]
+      if (index === 1) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+      return Buffer.from([index])
+    })
+    const jobs = files.map((file, index) => createAttachmentPreviewDataUrl(
+      file, makeRuntime(fakeImage(10, 10, () => `data:image/png;base64,${index}`)),
+    ))
+    try {
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(started).toEqual([0, 1])
+      // Finish the second read first. The oldest waiter must get the slot.
+      for (const index of [1, 2, 3]) {
+        release[index]!()
+        await jobs[index]
+        await Promise.resolve()
+        expect(started).toEqual(files.slice(0, index + 2).map((_, i) => i))
+      }
+    } finally {
+      release.forEach(finish => finish())
+      await Promise.all(jobs)
+      stat.mockRestore()
+      read.mockRestore()
+    }
+    expect(await Promise.all(jobs)).toEqual(files.map((_, i) => i === 1 ? null : `data:image/png;base64,${i}`))
+  })
+
   it('returns the data URL for a small image without resizing', async () => {
     const file = writeImage('small.png')
     const image = fakeImage(120, 80)

@@ -2,9 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useSettingsDestination } from './SettingsDestination'
 import { DesktopSettings as Settings } from './Settings'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useUIStore } from '../stores/uiStore'
+import * as desktopNotifications from '@/lib/desktopNotifications'
 
 /**
  * The rail is a scroll container taller than its viewport, and Settings
@@ -12,6 +14,15 @@ import { useUIStore } from '../stores/uiStore'
  * sends the user to a specific section. These cover the two halves of landing
  * correctly: the right section is shown, and its rail entry is in view.
  */
+vi.mock('./AdapterSettings', () => ({
+  AdapterSettings: function AdapterPane() {
+    const { platform, fold } = useSettingsDestination()
+    return <div data-testid="adapter-destination">{platform || fold}</div>
+  },
+}))
+vi.mock('../api/browserUse', () => ({ browserUseApi: { getConfig: async () => ({ enabled: true }) } }))
+vi.mock('../api/computerUse', () => ({ computerUseApi: { getAuthorizedApps: async () => ({ enabled: false }) } }))
+
 describe('Settings section navigation', () => {
   const scrollIntoView = vi.fn()
 
@@ -27,8 +38,28 @@ describe('Settings section navigation', () => {
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
     scrollIntoView.mockClear()
     useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
+  })
+
+  it('keeps six top-level pages and opens platform and disclosure results in place', async () => {
+    render(<Settings />)
+    const rail = screen.getByTestId('settings-navigation')
+    expect(rail.querySelectorAll('.settings-option')).toHaveLength(6)
+    fireEvent.click(screen.getByRole('button', { name: 'Connections & control' }))
+    expect(screen.getByRole('heading', { name: 'Device control' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Browser Use' })).toHaveTextContent('On'))
+    expect(screen.getByRole('button', { name: 'Computer Use' })).toHaveTextContent('Off')
+    const search = screen.getByTestId('settings-nav-search')
+    fireEvent.change(search, { target: { value: 'wechat' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(await screen.findByTestId('adapter-destination')).toHaveTextContent('wechat')
+    fireEvent.change(search, { target: { value: 'pairing' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getByTestId('adapter-destination')).toHaveTextContent('pairing')
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }) })
+    expect(screen.getByRole('heading', { name: 'Device control' })).toBeInTheDocument()
   })
 
   it('opens the section a pending request asked for and clears the request', async () => {
@@ -40,7 +71,22 @@ describe('Settings section navigation', () => {
       expect(useUIStore.getState().activeSettingsTab).toBe('diagnostics')
     })
     expect(useUIStore.getState().pendingSettingsTab).toBeNull()
-    expect(screen.getByRole('button', { name: 'Diagnostics', current: 'page' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'System', current: 'page' })).toBeInTheDocument()
+  })
+
+  it('jumps from the sidebar to a General category and then to a matching setting', async () => {
+    vi.spyOn(desktopNotifications, 'getDesktopNotificationPermission').mockResolvedValue('granted')
+    vi.spyOn(useSettingsStore.getState(), 'fetchOutputStyles').mockResolvedValue(undefined)
+    vi.spyOn(useSettingsStore.getState(), 'fetchAppMode').mockResolvedValue(undefined)
+    render(<Settings />)
+    const search = screen.getByTestId('settings-nav-search')
+    fireEvent.change(search, { target: { value: 'workflow' } })
+    await act(async () => { fireEvent.keyDown(search, { key: 'Enter' }) })
+    expect(screen.getByRole('tab', { name: 'Workflow' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.change(search, { target: { value: 'WebSearch' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Find “WebSearch” in General' }))
+    expect(screen.getByRole('heading', { name: /WebSearch/ })).toBeVisible()
+    expect(screen.queryByTestId('general-settings-search')).not.toBeInTheDocument()
   })
 
   it('brings the selected rail entry into view on mount', async () => {
@@ -51,7 +97,7 @@ describe('Settings section navigation', () => {
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
     })
-    const railEntry = screen.getByRole('button', { name: 'Diagnostics', current: 'page' })
+    const railEntry = screen.getByRole('button', { name: 'System', current: 'page' })
     expect(railEntry).toBeInTheDocument()
   })
 
@@ -60,6 +106,7 @@ describe('Settings section navigation', () => {
     const scroller = screen.getByTestId('settings-page-frame').parentElement!
     scroller.scrollTop = 900
     act(() => useUIStore.getState().setPendingSettingsTab('h5Access'))
+    fireEvent.click(await screen.findByText('Install the phone app'))
     await screen.findByRole('heading', { name: 'Get cloudspire on your phone' })
     expect(scroller.scrollTop).toBe(0)
     // Re-entering the current section must bring its installation card back too.
@@ -79,6 +126,7 @@ describe('Settings section navigation', () => {
     render(<Settings />)
     scrollIntoView.mockClear()
 
+    fireEvent.click(screen.getByRole('button', { name: 'System' }))
     fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }))
 
     expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
@@ -113,14 +161,12 @@ describe('Settings section navigation', () => {
     render(<Settings />)
 
     const frameFor = () => screen.getByTestId('settings-page-frame')
-    // The old 700px cap left explorer-style panes (memory, skills) squeezed
-    // into the middle of an empty page. The frame now fills the column up to
-    // 1120px and is the only place a pane's width is set.
-    expect(frameFor()).toHaveClass('w-full', 'max-w-[1120px]')
-    expect(frameFor().className).not.toContain('max-w-[700px]')
+    expect(frameFor()).toHaveClass('settings-frame')
+    expect(frameFor()).toHaveAttribute('data-page', 'providers')
 
     // Switching panes must not move the header, so the frame is shared.
     const providersClass = frameFor().className
+    fireEvent.click(screen.getByRole('button', { name: 'System' }))
     fireEvent.click(screen.getByRole('button', { name: 'Diagnostics' }))
     expect(frameFor().className).toBe(providersClass)
   })
@@ -176,6 +222,8 @@ describe('Settings section navigation', () => {
 
     fireEvent.change(search, { target: { value: '' } })
     fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    fireEvent.keyDown(search, { key: 'Enter' })
     expect(useUIStore.getState().activeSettingsTab).toBe('providers')
   })
 
@@ -231,7 +279,9 @@ describe('Settings section navigation', () => {
     useSettingsStore.setState({ locale: 'zh' })
     render(<Settings />)
 
+    fireEvent.click(screen.getByRole('button', { name: '连接与操控' }))
     expect(screen.getByRole('button', { name: '操作电脑' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '系统' }))
 
     const search = screen.getByTestId('settings-nav-search')
     fireEvent.change(search, { target: { value: '操作电脑' } })
@@ -245,20 +295,20 @@ describe('Settings section navigation', () => {
     useUIStore.setState({ activeSettingsTab: 'serverConnection', pendingSettingsTab: null })
     render(<Settings />)
 
-    expect(screen.getByRole('button', { name: 'Server & Cloud', current: 'page' })).toBeInTheDocument()
-    expect(screen.getByTestId('server-connection-settings')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Connections & control', current: 'page' })).toBeInTheDocument()
+    expect(await screen.findByTestId('server-connection-settings')).toBeInTheDocument()
     expect(useUIStore.getState().activeSettingsTab).toBe('serverConnection')
 
     const search = screen.getByTestId('settings-nav-search')
     fireEvent.change(search, { target: { value: 'ubuntu' } })
     expect(screen.getByRole('button', { name: 'Server & Cloud' })).toBeInTheDocument()
 
-    useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
+    act(() => useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null }))
     act(() => useUIStore.getState().setPendingSettingsTab('serverConnection'))
     await waitFor(() => {
       expect(useUIStore.getState().pendingSettingsTab).toBeNull()
     })
     expect(useUIStore.getState().activeSettingsTab).toBe('serverConnection')
-    expect(screen.getByTestId('server-connection-settings')).toBeInTheDocument()
+    expect(await screen.findByTestId('server-connection-settings')).toBeInTheDocument()
   })
 })

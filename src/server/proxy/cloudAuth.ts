@@ -9,8 +9,7 @@
  */
 
 import { createHash, createHmac } from 'node:crypto'
-import { SignatureV4 } from '@smithy/signature-v4'
-import { GoogleAuth, type GoogleAuthOptions } from 'google-auth-library'
+import type { GoogleAuth, GoogleAuthOptions } from 'google-auth-library'
 import type { ProviderAuthStrategy, ServiceTier } from '../types/provider.js'
 import { extractBedrockRegion } from './bedrockEndpoint.js'
 import { isAzureOpenaiEndpoint } from './openaiEndpoint.js'
@@ -84,7 +83,9 @@ class NodeSha256 {
 
 const googleAuthCache = new Map<string, GoogleAuth>()
 
-function getCachedGoogleAuth(cacheKey: string, options: GoogleAuthOptions): GoogleAuth {
+async function getCachedGoogleAuth(cacheKey: string, options: GoogleAuthOptions): Promise<GoogleAuth> {
+  // Import before the cache lookup so concurrent first requests share one client.
+  const { GoogleAuth } = await import('google-auth-library')
   let cached = googleAuthCache.get(cacheKey)
   if (!cached) {
     // Keep cache bounded when users rotate or edit credentials repeatedly.
@@ -199,7 +200,7 @@ export async function resolveVertexAuthHeaders(
     ? 'adc'
     : `sa:${createHash('sha256').update(parsed.credentials.client_email).update('\0').update(parsed.credentials.private_key).digest('hex')}`
 
-  const auth = getCachedGoogleAuth(
+  const auth = await getCachedGoogleAuth(
     cacheKey,
     parsed.kind === 'service_account'
       ? { credentials: parsed.credentials }
@@ -351,6 +352,7 @@ export async function buildBedrockRequestHeaders(input: {
     }
   }
 
+  const { SignatureV4 } = await import('@smithy/signature-v4')
   const signer = new SignatureV4({
     service: input.service ?? 'bedrock',
     region,

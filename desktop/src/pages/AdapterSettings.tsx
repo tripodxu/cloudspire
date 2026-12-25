@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
+import { ConnectionDisclosure } from '@/pages/settings/ConnectionDisclosure'
+import { useSettingsDestination } from '@/pages/SettingsDestination'
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Bot, ChevronRight, CircleAlert, CircleCheck, ExternalLink, QrCode, TriangleAlert } from 'lucide-react'
 import { useAdapterStore } from '../stores/adapterStore'
 import { useTranslation } from '../i18n'
@@ -246,7 +248,11 @@ export function AdapterSettings() {
   } = useAdapterStore()
 
   // Active IM tab
-  const [activeIm, setActiveIm] = useState<ImTab>('telegram')
+  const destination = useSettingsDestination()
+  const [activeIm, setActiveIm] = useState<ImTab>(destination.platform ?? 'telegram')
+  useEffect(() => {
+    if (destination.platform) setActiveIm(destination.platform)
+  }, [destination])
 
   // Server —— serverUrl 不再暴露在 UI 里（见下方 Server URL 注释），
   // 桌面端用 sidecar env var 注入动态端口。
@@ -907,9 +913,9 @@ export function AdapterSettings() {
   const adapterUnbind = pendingAdapterUnbind ? adapterUnbindTargets[pendingAdapterUnbind] : null
 
   // Collect all paired users across platforms
-  const allPairedUsers = IM_TABS.flatMap((platform) =>
+  const allPairedUsers = useMemo(() => IM_TABS.flatMap((platform) =>
     (config[platform]?.pairedUsers ?? []).map((user) => ({ ...user, platform })),
-  )
+  ), [config])
 
   // Check pairing expiry
   const pairingExpiry = config.pairing?.expiresAt
@@ -938,14 +944,14 @@ export function AdapterSettings() {
         : 'neutral'
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 connection-detail">
       {/* Page header. The pane opened straight onto its description, the only
           one of the sixteen sections without a title. */}
       <SettingsPageHeader
         title={t('settings.tab.adapters')}
         description={(
           <>
-            {t('settings.adapters.description')}{' '}
+            {t('settings.connectionDetail.intro')}{' '}
             <a
               href={IM_CONFIG_DOCS_URL}
               target="_blank"
@@ -960,160 +966,12 @@ export function AdapterSettings() {
         )}
       />
 
-      {/* Pairing */}
-      <section className="mt-7">
-        <SettingsGroup>
-          <SettingsRow
-            title={t('settings.adapters.pairing')}
-            description={t('settings.adapters.pairingDesc')}
-            layout="inline"
-          >
-            {!pairingCode && isPairingActive && (
-              <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
-                {t('settings.adapters.codeExpiresIn')} {minutesLeft} {t('settings.adapters.minutes')}
-              </span>
-            )}
-            <Button variant="secondary" size="sm" onClick={handleGenerateCode} loading={isGenerating}>
-              {pairingCode || isPairingActive ? t('settings.adapters.regenerateCode') : t('settings.adapters.generateCode')}
-            </Button>
-          </SettingsRow>
-
-          {pairingCode && (
-            <SettingsBlock>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-[var(--radius-md)] bg-[var(--color-surface-container)] px-3 py-2.5">
-                <span className="font-mono text-[22px] font-medium leading-none tabular-nums text-[var(--color-text-primary)]">
-                  {pairingCode}
-                </span>
-                <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
-                  {t('settings.adapters.codeExpiresIn')} 60 {t('settings.adapters.minutes')}
-                </span>
-              </div>
-              <p className="mt-2 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">{t('settings.adapters.pairingCodeHint')}</p>
-            </SettingsBlock>
-          )}
-
-          {/* Paired users list */}
-          <SettingsBlock>
-            <div className="flex items-center gap-1.5">
-              <h4 className="text-xs font-semibold text-[var(--color-text-tertiary)]">{t('settings.adapters.pairedUsers')}</h4>
-              {allPairedUsers.length > 0 && (
-                <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{allPairedUsers.length}</span>
-              )}
-            </div>
-            {allPairedUsers.length === 0 ? (
-              <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">{t('settings.adapters.noPairedUsers')}</p>
-            ) : (
-              <ul className="-mx-2 mt-1.5 grid gap-0.5">
-                {allPairedUsers.map((user) => (
-                  <li
-                    key={`${user.platform}-${user.userId}`}
-                    className="flex min-h-[36px] items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 transition-colors hover:bg-[var(--color-surface-hover)]"
-                  >
-                    <Badge size="xs" pill={false}>{t(`settings.adapters.platform.${user.platform}`)}</Badge>
-                    <span className="min-w-0 truncate text-[13px] text-[var(--color-text-primary)]">{user.displayName}</span>
-                    <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-tertiary)]">
-                      {new Date(user.pairedAt).toLocaleDateString()}
-                    </span>
-                    <Button
-                      variant="danger-ghost"
-                      size="sm"
-                      className="ml-auto"
-                      onClick={() => handleUnbind(user.platform, user.userId)}
-                    >
-                      {t('settings.adapters.unbind')}
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </SettingsBlock>
-        </SettingsGroup>
-      </section>
-
-      {/* Server URL —— 之前是个手填字段，但桌面端启动 adapter sidecar
-          时已经把 server 的动态端口通过 ADAPTER_SERVER_URL env var 注进去了，
-          loadConfig() 里 env 优先级高于这里的 file value，所以这个字段在桌面
-          运行时完全不会被读到。用户也根本不知道该填什么端口（每次启动随机）。
-          Standalone 模式（直接 bun run adapters/...）保留 file 字段兜底就够了。 */}
-
-      <section className="mt-7">
-        <SettingsGroup>
-          {/* Default Project */}
-          <SettingsRow
-            title={t('settings.adapters.defaultProject')}
-            description={t('settings.adapters.defaultProjectHint')}
-            layout="inline"
-          >
-            {defaultProjectDir && (
-              <Button variant="ghost" size="sm" onClick={() => setDefaultProjectDir('')}>
-                {t('settings.adapters.clearDefaultProject')}
-              </Button>
-            )}
-            <DirectoryPicker value={defaultProjectDir} onChange={setDefaultProjectDir} />
-          </SettingsRow>
-
-          {/* Allowed project roots —— 这是 IM 通道真正的边界。刻意和「默认项目」分开：
-              「默认项目」只决定新会话开在哪，一度被当成唯一允许的根目录，导致 /projects
-              只剩下那一个项目（#1191）。留空 = 主目录，足以覆盖绝大多数用法。 */}
-          <SettingsRow
-            title={t('settings.adapters.allowedRoots')}
-            description={t('settings.adapters.allowedRootsHint')}
-            layout="inline"
-            footer={(
-              <>
-                {allowedProjectRoots.length > 0 ? (
-                  <ul className="grid gap-1">
-                    {allowedProjectRoots.map((root) => (
-                      <li
-                        key={root}
-                        className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--color-surface-container)] py-1 pl-3 pr-1"
-                      >
-                        <span className="truncate font-mono text-[11px] text-[var(--color-text-secondary)]" title={root}>{root}</span>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={t('settings.adapters.removeAllowedRoot')}
-                          onClick={() => setAllowedProjectRoots((prev) => prev.filter((item) => item !== root))}
-                        >
-                          {t('settings.adapters.removeAllowedRoot')}
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
-                    {t('settings.adapters.allowedRootsDefault')}
-                  </p>
-                )}
-                {/* A platform-level list replaces the global one, and the docs teach
-                    hand-editing adapters.json — so say it, rather than letting a save
-                    here look like it applied everywhere. */}
-                {platformsWithOwnRoots.length > 0 && (
-                  <StatusBanner tone="warning" className="mt-2.5">
-                    {t('settings.adapters.allowedRootsOverridden', {
-                      platforms: platformsWithOwnRoots.join(', '),
-                    })}
-                  </StatusBanner>
-                )}
-              </>
-            )}
-          >
-            <DirectoryPicker
-              value=""
-              onChange={(dir) => {
-                if (!dir) return
-                setAllowedProjectRoots((prev) => (prev.includes(dir) ? prev : [...prev, dir]))
-              }}
-            />
-          </SettingsRow>
-        </SettingsGroup>
-      </section>
-
       {/* IM Adapter Tabs */}
-      <SettingsSection title={t('settings.adapters.imTabs')}>
+      <SettingsSection title={t('settings.connectionDetail.platforms')}>
         <SettingsGroup>
-          <div className="px-3 py-2.5">
+          <div className="connection-platform-picker px-3 py-2.5">
             <SegmentedControl
+              className="connection-platforms"
               as="tablist"
               label={t('settings.adapters.imTabs')}
               items={IM_TABS.map((tab) => ({ value: tab, label: t(`settings.adapters.${tab}` as const) }))}
@@ -1573,6 +1431,159 @@ export function AdapterSettings() {
           )}
         </SettingsGroup>
       </SettingsSection>
+
+      {/* Pairing */}
+      <ConnectionDisclosure name="pairing" label={t('settings.connectionDetail.pairing')}>
+        {() => (
+          <SettingsGroup>
+            <SettingsRow
+              title={t('settings.adapters.pairing')}
+              description={t('settings.adapters.pairingDesc')}
+              layout="inline"
+            >
+              {!pairingCode && isPairingActive && (
+                <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
+                  {t('settings.adapters.codeExpiresIn')} {minutesLeft} {t('settings.adapters.minutes')}
+                </span>
+              )}
+              <Button variant="secondary" size="sm" onClick={handleGenerateCode} loading={isGenerating}>
+                {pairingCode || isPairingActive ? t('settings.adapters.regenerateCode') : t('settings.adapters.generateCode')}
+              </Button>
+            </SettingsRow>
+
+            {pairingCode && (
+              <SettingsBlock>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-[var(--radius-md)] bg-[var(--color-surface-container)] px-3 py-2.5">
+                  <span className="font-mono text-[22px] font-medium leading-none tabular-nums text-[var(--color-text-primary)]">
+                    {pairingCode}
+                  </span>
+                  <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
+                    {t('settings.adapters.codeExpiresIn')} 60 {t('settings.adapters.minutes')}
+                  </span>
+                </div>
+                <p className="mt-2 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">{t('settings.adapters.pairingCodeHint')}</p>
+              </SettingsBlock>
+            )}
+
+            {/* Paired users list */}
+            <SettingsBlock>
+              <div className="flex items-center gap-1.5">
+                <h4 className="text-xs font-semibold text-[var(--color-text-tertiary)]">{t('settings.adapters.pairedUsers')}</h4>
+                {allPairedUsers.length > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{allPairedUsers.length}</span>
+                )}
+              </div>
+              {allPairedUsers.length === 0 ? (
+                <p className="mt-1 text-xs text-[var(--color-text-tertiary)]">{t('settings.adapters.noPairedUsers')}</p>
+              ) : (
+                <ul className="-mx-2 mt-1.5 grid gap-0.5">
+                  {allPairedUsers.map((user) => (
+                    <li
+                      key={`${user.platform}-${user.userId}`}
+                      className="flex min-h-[36px] items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 transition-colors hover:bg-[var(--color-surface-hover)]"
+                    >
+                      <Badge size="xs" pill={false}>{t(`settings.adapters.platform.${user.platform}`)}</Badge>
+                      <span className="min-w-0 truncate text-[13px] text-[var(--color-text-primary)]">{user.displayName}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-tertiary)]">
+                        {new Date(user.pairedAt).toLocaleDateString()}
+                      </span>
+                      <Button
+                        variant="danger-ghost"
+                        size="sm"
+                        className="ml-auto"
+                        onClick={() => handleUnbind(user.platform, user.userId)}
+                      >
+                        {t('settings.adapters.unbind')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </SettingsBlock>
+          </SettingsGroup>
+        )}
+      </ConnectionDisclosure>
+
+      {/* Server URL —— 之前是个手填字段，但桌面端启动 adapter sidecar
+          时已经把 server 的动态端口通过 ADAPTER_SERVER_URL env var 注进去了，
+          loadConfig() 里 env 优先级高于这里的 file value，所以这个字段在桌面
+          运行时完全不会被读到。用户也根本不知道该填什么端口（每次启动随机）。
+          Standalone 模式（直接 bun run adapters/...）保留 file 字段兜底就够了。 */}
+
+      <ConnectionDisclosure name="folders" label={t('settings.connectionDetail.folders')}>
+        {() => (
+          <SettingsGroup>
+            {/* Default Project */}
+            <SettingsRow
+              title={t('settings.adapters.defaultProject')}
+              description={t('settings.adapters.defaultProjectHint')}
+              layout="inline"
+            >
+              {defaultProjectDir && (
+                <Button variant="ghost" size="sm" onClick={() => setDefaultProjectDir('')}>
+                  {t('settings.adapters.clearDefaultProject')}
+                </Button>
+              )}
+              <DirectoryPicker value={defaultProjectDir} onChange={setDefaultProjectDir} />
+            </SettingsRow>
+
+            {/* Allowed project roots —— 这是 IM 通道真正的边界。刻意和「默认项目」分开：
+                「默认项目」只决定新会话开在哪，一度被当成唯一允许的根目录，导致 /projects
+                只剩下那一个项目（#1191）。留空 = 主目录，足以覆盖绝大多数用法。 */}
+            <SettingsRow
+              title={t('settings.adapters.allowedRoots')}
+              description={t('settings.adapters.allowedRootsHint')}
+              layout="inline"
+              footer={(
+                <>
+                  {allowedProjectRoots.length > 0 ? (
+                    <ul className="grid gap-1">
+                      {allowedProjectRoots.map((root) => (
+                        <li
+                          key={root}
+                          className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--color-surface-container)] py-1 pl-3 pr-1"
+                        >
+                          <span className="truncate font-mono text-[11px] text-[var(--color-text-secondary)]" title={root}>{root}</span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t('settings.adapters.removeAllowedRoot')}
+                            onClick={() => setAllowedProjectRoots((prev) => prev.filter((item) => item !== root))}
+                          >
+                            {t('settings.adapters.removeAllowedRoot')}
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs leading-[1.5] text-[var(--color-text-secondary)]">
+                      {t('settings.adapters.allowedRootsDefault')}
+                    </p>
+                  )}
+                  {/* A platform-level list replaces the global one, and the docs teach
+                      hand-editing adapters.json — so say it, rather than letting a save
+                      here look like it applied everywhere. */}
+                  {platformsWithOwnRoots.length > 0 && (
+                    <StatusBanner tone="warning" className="mt-2.5">
+                      {t('settings.adapters.allowedRootsOverridden', {
+                        platforms: platformsWithOwnRoots.join(', '),
+                      })}
+                    </StatusBanner>
+                  )}
+                </>
+              )}
+            >
+              <DirectoryPicker
+                value=""
+                onChange={(dir) => {
+                  if (!dir) return
+                  setAllowedProjectRoots((prev) => (prev.includes(dir) ? prev : [...prev, dir]))
+                }}
+              />
+            </SettingsRow>
+          </SettingsGroup>
+        )}
+      </ConnectionDisclosure>
 
       {/* Save */}
       <div className="mt-7 flex items-center gap-3">

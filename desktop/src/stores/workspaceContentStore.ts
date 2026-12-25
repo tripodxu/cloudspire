@@ -94,6 +94,7 @@ type WorkspaceContentStore = {
   isExpanded: (sessionId: string, path: string) => boolean
 
   loadStatus: (sessionId: string, options?: { force?: boolean; signal?: AbortSignal }) => Promise<void>
+  retainFile: (sessionId: string, path: string) => () => void
   loadFile: (sessionId: string, path: string, options?: { force?: boolean; signal?: AbortSignal }) => Promise<void>
   loadTree: (sessionId: string, path?: string, options?: { force?: boolean; signal?: AbortSignal }) => Promise<void>
   toggleDirectory: (sessionId: string, path: string) => Promise<void>
@@ -143,6 +144,47 @@ function finishRequest(store: Map<string, ContentRequest>, id: string, request: 
 
 function invalidate(store: Map<string, ContentRequest>, id: string) {
   store.delete(id)
+}
+
+const WORKSPACE_FILE_CACHE_MAX_BYTES = 24 * 1024 * 1024
+const fileCacheTouchOrder = new WeakMap<WorkspaceFileEntry, number>()
+const mountedFileReaders = new Map<string, Set<symbol>>()
+let fileCacheTouchClock = 0
+
+function estimateWorkspaceFileBytes(entry: WorkspaceFileEntry | undefined): number {
+  if (!entry) return 0
+  let bytes = 0
+  if (typeof entry.content === 'string') bytes += entry.content.length * 2
+  if (typeof entry.dataUrl === 'string') bytes += entry.dataUrl.length
+  return bytes
+}
+
+function enforceWorkspaceFileCacheBudget(
+  filesByKey: Record<string, WorkspaceFileEntry | undefined>,
+  protectedKey?: string,
+): Record<string, WorkspaceFileEntry | undefined> {
+  let totalBytes = 0
+  for (const entry of Object.values(filesByKey)) {
+    totalBytes += estimateWorkspaceFileBytes(entry)
+  }
+  if (totalBytes <= WORKSPACE_FILE_CACHE_MAX_BYTES) return filesByKey
+
+  // A delayed response from any session can arrive while a different file
+  // is on screen. Only unmounted files are evictable, regardless of request order.
+  const candidates = Object.keys(filesByKey)
+    .filter(k => k !== protectedKey && !mountedFileReaders.has(k))
+    .sort((a, b) => (fileCacheTouchOrder.get(filesByKey[a]!) ?? 0) - (fileCacheTouchOrder.get(filesByKey[b]!) ?? 0))
+
+  let next = filesByKey
+  for (const candidate of candidates) {
+    if (totalBytes <= WORKSPACE_FILE_CACHE_MAX_BYTES) break
+    const bytes = estimateWorkspaceFileBytes(next[candidate])
+    if (bytes === 0) continue
+    if (next === filesByKey) next = { ...filesByKey }
+    delete next[candidate]
+    totalBytes -= bytes
+  }
+  return next
 }
 
 function dropSessionKeys<T>(record: Record<string, T>, sessionId: string) {
@@ -225,13 +267,32 @@ export const useWorkspaceContentStore = create<WorkspaceContentStore>((set, get)
     }
   },
 
+  retainFile: (sessionId, path) => {
+    const entryKey = key(sessionId, path)
+    const readers = mountedFileReaders.get(entryKey) ?? new Set<symbol>()
+    const reader = Symbol()
+    readers.add(reader)
+    mountedFileReaders.set(entryKey, readers)
+    return () => {
+      if (!readers.delete(reader) || readers.size || mountedFileReaders.get(entryKey) !== readers) return
+      mountedFileReaders.delete(entryKey)
+      set(state => {
+        const filesByKey = enforceWorkspaceFileCacheBudget(state.filesByKey)
+        return filesByKey === state.filesByKey ? state : { filesByKey }
+      })
+    }
+  },
+
   loadFile: async (sessionId, path, options) => {
     if (options?.signal?.aborted) return
     const entryKey = key(sessionId, path)
     const pending = fileRequests.get(entryKey)
     if (pending && !pending.signal?.aborted && !options?.force) return pending.promise
     const existing = get().filesByKey[entryKey]
-    if (existing && existing.state !== 'loading' && !options?.force) return
+    if (existing && existing.state !== 'loading' && !options?.force) {
+      fileCacheTouchOrder.set(existing, ++fileCacheTouchClock)
+      return
+    }
 
     const request = nextRequest(fileRequests, entryKey, options?.signal)
     set((state) => ({
@@ -258,26 +319,30 @@ export const useWorkspaceContentStore = create<WorkspaceContentStore>((set, get)
             },
           }
         }
+        const entry: WorkspaceFileEntry = {
+          path,
+          watchPath: result.path,
+          state: result.state,
+          content: result.content,
+          dataUrl: result.dataUrl,
+          mimeType: result.mimeType,
+          previewType: result.previewType ?? 'text',
+          version: result.version,
+          mediaToken: result.mediaToken,
+          language: result.language,
+          size: result.size,
+          truncated: result.truncated,
+          error: result.error,
+          refreshError: null,
+        }
+        // Watcher refreshes should not outrank a file the user just opened.
+        const priorTouch = existing && options?.force ? fileCacheTouchOrder.get(existing) : undefined
+        fileCacheTouchOrder.set(entry, priorTouch ?? ++fileCacheTouchClock)
         return {
-          filesByKey: {
-            ...state.filesByKey,
-            [entryKey]: {
-              path,
-              watchPath: result.path,
-              state: result.state,
-              content: result.content,
-              dataUrl: result.dataUrl,
-              mimeType: result.mimeType,
-              previewType: result.previewType ?? 'text',
-              version: result.version,
-              mediaToken: result.mediaToken,
-              language: result.language,
-              size: result.size,
-              truncated: result.truncated,
-              error: result.error,
-              refreshError: null,
-            },
-          },
+          filesByKey: enforceWorkspaceFileCacheBudget(
+            { ...state.filesByKey, [entryKey]: entry },
+            mountedFileReaders.size ? undefined : entryKey,
+          ),
         }
       })
     } catch (error) {
@@ -442,6 +507,9 @@ export const useWorkspaceContentStore = create<WorkspaceContentStore>((set, get)
     statusLoads.delete(sessionId)
     forgetDocumentBlobs(sessionId)
     const prefix = `${sessionId}::`
+    for (const entryKey of mountedFileReaders.keys()) {
+      if (entryKey.startsWith(prefix)) mountedFileReaders.delete(entryKey)
+    }
     for (const store of [fileRequests, treeRequests]) {
       for (const entryKey of store.keys()) {
         if (entryKey.startsWith(prefix)) invalidate(store, entryKey)

@@ -14,8 +14,7 @@ import { constants as fsConstants } from 'fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
-import { getClaudeTempDir } from '../../utils/permissions/filesystem.js'
-import { loadWorkflows } from '../../utils/workflows/discovery.js'
+import { getClaudeTempDir } from '../../utils/permissions/claudeTempDir.js'
 import { areWorkflowsEnabled } from '../../utils/workflows/enabled.js'
 import { WORKFLOW_MAX_PROGRESS_ROWS } from '../../utils/workflows/constants.js'
 import {
@@ -23,10 +22,6 @@ import {
   renameWorkflowScript,
   usesBannedNondeterminism,
 } from '../../utils/workflows/meta.js'
-import {
-  resolveProjectWorkflowsDir,
-  saveWorkflowScript,
-} from '../../utils/workflows/save.js'
 import { compileWorkflowScript } from '../../utils/workflows/compile.js'
 import type {
   WorkflowAgentEvent,
@@ -36,10 +31,7 @@ import type {
 } from '../../utils/workflows/types.js'
 import { readWorkflowTranscriptProjection } from './workflowTranscriptProjection.js'
 import { ApiError } from '../middleware/errorHandler.js'
-import {
-  sessionService,
-  type SessionTaskNotification,
-} from './sessionService.js'
+import type { SessionTaskNotification } from './sessionService.js'
 
 export type WorkflowDefinitionSummary = {
   name: string
@@ -303,6 +295,7 @@ class WorkflowService {
 
   async listDefinitions(cwd?: string): Promise<WorkflowDefinitionSummary[]> {
     this.assertEnabled()
+    const { loadWorkflows } = await import('../../utils/workflows/discovery.js')
     const workflows = await loadWorkflows(cwd)
     return workflows.map(workflow => ({
       name: workflow.name,
@@ -319,6 +312,7 @@ class WorkflowService {
     cwd?: string,
   ): Promise<WorkflowDefinitionSummary> {
     this.assertEnabled()
+    const { loadWorkflows } = await import('../../utils/workflows/discovery.js')
     const workflows = await loadWorkflows(cwd)
     const workflow = workflows.find(entry => entry.name === name)
     if (!workflow) throw ApiError.notFound(`Unknown workflow: ${name}`)
@@ -394,6 +388,7 @@ class WorkflowService {
     const compiled = compileWorkflowScript(parsed.scriptBody)
     if (!compiled.ok) throw ApiError.badRequest(compiled.error)
 
+    const { saveWorkflowScript } = await import('../../utils/workflows/save.js')
     const saved = await saveWorkflowScript({
       script,
       scope: params.scope,
@@ -412,6 +407,7 @@ class WorkflowService {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
       throw ApiError.badRequest(`Invalid workflow name: ${name}`)
     }
+    const { resolveProjectWorkflowsDir } = await import('../../utils/workflows/save.js')
     const dir =
       scope === 'project'
         ? resolveProjectWorkflowsDir(cwd ?? process.cwd())
@@ -669,6 +665,10 @@ class WorkflowService {
     runIds: Set<string>,
     launchesByRunId: ReadonlyMap<string, PersistedWorkflowLaunch>,
   ): Promise<Map<string, WorkflowProgressEvent[]>> {
+    // Notifications can only enrich runs already identified above. Most
+    // sessions have none and don't need a second transcript read.
+    if (runIds.size === 0) return new Map()
+    const { sessionService } = await import('./sessionService.js')
     let notifications: SessionTaskNotification[]
     try {
       notifications = await sessionService.getSessionTaskNotifications(sessionId)

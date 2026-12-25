@@ -1,0 +1,103 @@
+/* Keep wallpaper opt-in. The normal desktop has no full-window blur layer. */
+html:not([data-custom-wallpaper="true"]) .app-shell[data-workspace-mode],
+html:not([data-custom-wallpaper="true"]) .app-shell .v6c-main-canvas {
+  background: var(--color-surface);
+}
+html:not([data-custom-wallpaper="true"]) .app-shell .v6c-sidebar-glass {
+  background: var(--color-surface-sidebar);
+  backdrop-filter: none;
+}
+.workspace-caption {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  align-items: stretch;
+  height: 60px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+[data-workspace-mode="settings"] .workspace-caption { height: 36px; }
+[data-workspace-mode="settings"] .workspace-caption:empty { height: 0; }
+.workspace-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-right: auto;
+  padding-left: 24px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+  color: var(--color-text-primary);
+}
+.workspace-tools [role="radiogroup"] {
+  border: 0;
+  height: 34px;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-container);
+  box-shadow: none;
+}
+.workspace-tools [role="radio"] {
+  font-size: 13px;
+  border-radius: var(--radius-full);
+  padding-inline: 13px;
+  color: var(--color-text-secondary);
+}
+.workspace-tools [role="radio"][aria-checked="true"] {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-card);
+}
+.workspace-quick { width: 336px; max-width: 100%; flex: none; background: var(--color-surface); }
+.quick-scrim { display: none; }
+.workspace-draft { padding-top: clamp(52px, 18vh, 190px); }
+.workspace-draft[data-hero="true"] { padding-top: 5vh; }
+.workspace-draft [data-testid="empty-session-composer-shell"],
+.workspace-draft [data-testid="new-session-starter"] { max-width: min(720px, var(--chat-content-max-width)); }
+html:not([data-custom-wallpaper="true"]) .workspace-body .composer-glass {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: none;
+}
+.workspace-body .composer-glass:focus-within { border-color: var(--color-border-focus); }
+.workspace-body [data-testid="new-session-starter"] li + li { border-top: 1px solid var(--color-border); }
+.workspace-body [data-testid="new-session-starter"] li > button { height: 40px; }
+.workspace-body .composer-glass .composer-submit { border-radius: var(--radius-full); }
+[data-workspace-mode="swift"] .workspace-draft {
+  justify-content: safe center;
+  padding-block: 24px 14vh;
+}
+[data-workspace-mode="swift"] .workspace-body [data-testid="model-selector-shell"] > div:first-child {
+  border-radius: var(--radius-full);
+  background: var(--color-surface-container);
+  height: 34px;
+  padding-inline: 5px;
+}
+[data-workspace-mode="swift"] .workspace-body [data-testid="model-selector-shell"] > div:first-child > :not(:first-child) { display:none; }
+[data-workspace-mode="swift"] .workspace-body :is([data-testid="chat-input-toolbar-trailing"], [data-testid="empty-session-toolbar-trailing"]) { justify-content: flex-start; }
+[data-workspace-mode="swift"] .workspace-body .composer-submit { margin-inline-start: auto; }
+[data-workspace-mode="swift"] .workspace-body [data-testid="empty-session-composer-panel"] { padding: 14px; }
+[data-workspace-mode="swift"] [data-testid="new-session-starter"] { display: none; }
+
+@media (max-width: 1279px) {
+  .workspace-quick {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: var(--z-drawer);
+    box-shadow: var(--shadow-card);
+  }
+  .quick-scrim { display:block; position:absolute; inset:0; z-index:var(--z-scrim); background:var(--color-overlay-scrim); }
+}
+@media (max-width: 1130px) {
+  .workspace-tools { gap: 2px; padding-inline: 4px; }
+  .workspace-tools [role="radio"] { padding-inline: 9px; }
+  .workspace-tools [role="radio"] svg { display: none; }
+}
+@media (max-height: 690px) {
+  .workspace-draft { padding-top: 42px; }
+}
+@media (max-width: 800px) {
+  .workspace-draft { padding-inline: 14px; }
+  .workspace-tools [role="radio"] { font-size: 12px; padding-inline: 7px; }
+}

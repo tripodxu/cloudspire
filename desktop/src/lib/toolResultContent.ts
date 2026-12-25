@@ -32,10 +32,34 @@ export const TOOL_RESULT_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 /** Largest sum of decoded bytes across the images of one tool result. */
 export const TOOL_RESULT_IMAGES_MAX_TOTAL_BYTES = 24 * 1024 * 1024
 
-export type ToolResultImage = {
-  mediaType: ToolResultImageMediaType
-  /** Base64 with all whitespace removed. */
-  data: string
+export type ToolResultImage =
+  | {
+      mediaType: ToolResultImageMediaType
+      /** Base64 with all whitespace removed. */
+      data: string
+      url?: undefined
+      bytes?: undefined
+    }
+  | {
+      mediaType: ToolResultImageMediaType
+      /** Same-origin session tool-image endpoint returned in `media=ref` paging mode. */
+      url: string
+      bytes?: number
+      data?: undefined
+    }
+
+const TOOL_RESULT_IMAGE_REF_URL_PATTERN =
+  /^\/api\/sessions\/[^/?#]+\/tool-images\/[^/?#]+\/\d+(?:\?variant=(?:thumb|full))?$/
+
+export function toolResultImageFullUrl(url: string): string {
+  if (url.includes('?')) return url.replace(/([?&]variant=)(?:thumb|full)/, '$1full')
+  return `${url}?variant=full`
+}
+
+export function sameToolResultImage(left: ToolResultImage, right: ToolResultImage): boolean {
+  return left.mediaType === right.mediaType
+    && left.data === right.data
+    && left.url === right.url
 }
 
 export type ToolResultImageExtraction = {
@@ -150,6 +174,9 @@ function readImages(content: object): ToolResultImageExtraction {
  * must revoke it.
  */
 export function toolResultImageToBlob(image: ToolResultImage): Blob {
+  if (typeof image.data !== 'string') {
+    throw new Error('Reference tool image must be fetched via authenticated endpoint')
+  }
   const binary = atob(image.data)
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index += 1) {
@@ -183,11 +210,27 @@ function isImageBlock(block: unknown): block is Record<string, unknown> {
 function readImageBlock(block: Record<string, unknown>): { image: ToolResultImage; bytes: number } | null {
   const source = block.source
   if (!source || typeof source !== 'object') return null
-  const { type, media_type: rawMediaType, data } = source as Record<string, unknown>
-  if (type !== 'base64' || typeof data !== 'string') return null
+  const { type, media_type: rawMediaType, data, url, bytes: rawBytes } = source as Record<string, unknown>
 
   const mediaType = normalizeMediaType(rawMediaType)
   if (!mediaType) return null
+
+  if (type === 'ref') {
+    if (typeof url !== 'string' || !TOOL_RESULT_IMAGE_REF_URL_PATTERN.test(url)) return null
+    let declaredBytes = 0
+    if (rawBytes !== undefined) {
+      if (typeof rawBytes !== 'number' || !Number.isSafeInteger(rawBytes) || rawBytes < 0 || rawBytes > TOOL_RESULT_IMAGE_MAX_BYTES) {
+        return null
+      }
+      declaredBytes = rawBytes
+    }
+    return {
+      image: rawBytes !== undefined ? { mediaType, url, bytes: declaredBytes } : { mediaType, url },
+      bytes: declaredBytes,
+    }
+  }
+
+  if (type !== 'base64' || typeof data !== 'string') return null
 
   if (data.length > MAX_RAW_BASE64_LENGTH) return null
   const base64 = data.replace(BASE64_WHITESPACE, '')

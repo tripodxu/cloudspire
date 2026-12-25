@@ -150,8 +150,9 @@ it.each(['dark', 'white'] as const)('changes browser appearance to %s without wr
 it('routes the actual Settings page to the browser-safe panels', async () => {
   useUIStore.setState({ activeSettingsTab: 'general' })
   render(<Settings />)
+  const providers = await screen.findByTestId('h5-settings-providers')
   expect(screen.queryByTestId('settings-navigation')).not.toBeInTheDocument()
-  fireEvent.click(screen.getByTestId('h5-settings-providers'))
+  fireEvent.click(providers)
   expect(await screen.findByTestId('provider-fixture-provider')).toBeInTheDocument()
 })
 

@@ -1,9 +1,7 @@
-import { memo, useMemo, useCallback } from 'react'
+import { memo, useMemo, useCallback, useEffect, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import DOMPurify from 'dompurify'
-import katex from 'katex'
-import 'katex/dist/katex.min.css'
 import { marked, type Tokens } from 'marked'
 // The `md-code-link` variant below is spelled out literally so Tailwind can see
 // it; MarkdownRenderer.test.tsx asserts it against CODE_LINK_CLASS.
@@ -32,6 +30,7 @@ import { CodeViewer } from '../chat/CodeViewer'
 import { MermaidRenderer } from '../chat/MermaidRenderer'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { MarkdownHtml, originalMarkdownImageSource } from '@/components/markdown/MarkdownHtml'
+import { ensureKatexLoaded, getLoadedKatex, subscribeKatexLoaded } from './katexLoader'
 import { t } from '../../i18n'
 
 type Props = {
@@ -361,12 +360,24 @@ function extractMath(content: string): { markdown: string; mathBlocks: MathBlock
 }
 
 function renderMath(block: MathBlock): string {
-  const cacheKey = `${block.displayMode ? 'block' : 'inline'}\0${block.tex}`
+  // Detach sliced tex substring so caching a short formula never pins a large parent message in V8 heap.
+  const detachedTex = ` ${block.tex}`.slice(1)
+  const cacheKey = `${block.displayMode ? 'block' : 'inline'}\0${detachedTex}`
   const cached = mathRenderCache.get(cacheKey)
-  if (cached) return cached
+  if (cached) {
+    mathRenderCache.delete(cacheKey)
+    mathRenderCache.set(cacheKey, cached)
+    return cached
+  }
+
+  const katexApi = getLoadedKatex()
+  if (!katexApi) {
+    void ensureKatexLoaded()
+    return DOMPurify.sanitize(block.tex)
+  }
 
   try {
-    const rendered = katex.renderToString(block.tex, {
+    const rendered = katexApi.renderToString(block.tex, {
       displayMode: block.displayMode,
       output: 'html',
       throwOnError: false,
@@ -563,6 +574,7 @@ function parseMarkdown(content: string): { html: string; codeBlocks: CodeBlock[]
 type MarkdownParseResult = ReturnType<typeof parseMarkdown>
 
 type CacheEntry = {
+  content: string
   parsed: MarkdownParseResult
   chars: number
 }
@@ -574,6 +586,25 @@ const STREAMING_CACHE_MAX_ENTRIES = 4
 const finalizedMarkdownCache = new Map<string, CacheEntry>()
 const streamingMarkdownCache = new Map<string, CacheEntry>()
 let finalizedMarkdownCacheChars = 0
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('cloudspire:trim-memory-cache', () => {
+    streamingMarkdownCache.clear()
+    // Retain only the most recent 64 finalized entries on memory-trim events.
+    while (finalizedMarkdownCache.size > 64) {
+      const oldestKey = finalizedMarkdownCache.keys().next().value
+      if (typeof oldestKey !== 'string') break
+      const entry = finalizedMarkdownCache.get(oldestKey)
+      finalizedMarkdownCache.delete(oldestKey)
+      if (entry) finalizedMarkdownCacheChars -= entry.chars
+    }
+    while (mathRenderCache.size > 64) {
+      const oldestKey = mathRenderCache.keys().next().value
+      if (typeof oldestKey !== 'string') break
+      mathRenderCache.delete(oldestKey)
+    }
+  })
+}
 
 function fnv1aHash(value: string): number {
   let hash = 2166136261 >>> 0
@@ -613,20 +644,24 @@ function getCachedMarkdownParse(content: string, streaming: boolean): MarkdownPa
   const cache = streaming ? streamingMarkdownCache : finalizedMarkdownCache
   const key = buildMarkdownCacheKey(content)
   const cached = cache.get(key)
-  if (cached) {
+  if (cached && cached.content === content) {
     cache.delete(key)
     cache.set(key, cached)
     return cached.parsed
   }
 
   const parsed = parseMarkdown(content)
-  const entry: CacheEntry = { parsed, chars: content.length }
+  const weight = content.length + parsed.html.length
+  const entry: CacheEntry = { content, parsed, chars: weight }
+  if (cached && !streaming) {
+    finalizedMarkdownCacheChars -= cached.chars
+  }
   cache.set(key, entry)
 
   if (streaming) {
     evictStreamingMarkdownEntries()
   } else {
-    finalizedMarkdownCacheChars += content.length
+    finalizedMarkdownCacheChars += weight
     evictFinalizedMarkdownEntries()
   }
 
@@ -766,12 +801,24 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
     () => cache ? getCachedMarkdownParse(content, streaming) : parseMarkdown(content),
     [cache, content, streaming],
   )
+  const [katexReady, setKatexReady] = useState(() => Boolean(getLoadedKatex()))
+  const hasMath = mathBlocks.length > 0
+
+  useEffect(() => {
+    if (!hasMath || getLoadedKatex()) return
+    const onLoaded = () => setKatexReady(true)
+    const unsubscribe = subscribeKatexLoaded(onLoaded)
+    void ensureKatexLoaded().then(onLoaded).catch(() => {})
+    return unsubscribe
+  }, [hasMath])
+
   const proseClasses = useMemo(
     () => getProseClasses(variant, className, Boolean(onImageClick)),
     [variant, className, onImageClick],
   )
 
   const parts = useMemo(() => {
+    void katexReady
     // A reference may only become a link where a click can actually be handled.
     // Most of this component's callers (release notes, agent prompts, thinking
     // blocks, plan previews, the markdown file preview) pass no handler at all,
@@ -815,7 +862,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
     }
 
     return result
-  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc, resolveAudioSrc])
+  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc, resolveAudioSrc, katexReady])
 
   // A guessed link is a promise the file is there. Ask once the markup is final;
   // the guesses look like plain code until then, and stay so if the file is not.
@@ -889,6 +936,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
             <CodeViewer
               code={part.block.code}
               language={part.block.language}
+              streaming={streaming}
             />
           </div>
         )

@@ -909,4 +909,78 @@ describe('releasing sessions that no tab shows (#1485)', () => {
     expect(isHeld('side-chat-1')).toBe(true)
     expect(disconnectSpy).not.toHaveBeenCalled()
   })
+
+  it('releases only the idle socket while approval, shell and team work survive a five-tab stream', async () => {
+    uninstall()
+    uninstall = installHiddenSessionRelease(useChatStore, { scope: 'open-tabs', inactiveTabIdleMs: 180_000 })
+    const ids = ['front', 'approval', 'shell', 'lead', 'idle']
+    useTabStore.setState({ tabs: ids.map(id => sessionTab(id, id)), activeTabId: 'front' })
+    const front = connect('front')
+    const approval = connect('approval')
+    const shell = connect('shell')
+    connect('lead')
+    const idle = connect('idle')
+    useTeamStore.setState({ teamNameBySession: { lead: 'review-team' } })
+    serverSays(approval, { type: 'permission_request', requestId: 'req', toolName: 'Bash', input: { command: 'echo hi' } })
+    serverSays(shell, shellTask('task_started', 'background'))
+    for (const msg of replyText('preserve')) serverSays(idle, msg)
+    serverSays(idle, TURN_COMPLETE)
+    for (const msg of replyText('one')) serverSays(front, msg)
+    await settle()
+    act(() => { vi.advanceTimersByTime(181_000) })
+    expect(ids.filter(isHeld)).toEqual(['front', 'approval', 'shell', 'lead'])
+    expect(idle.closedByClient).toBe(true)
+    expect(useChatStore.getState().sessions.idle?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'preserve' }),
+    )
+    serverSays(front, { type: 'content_delta', text: ' two' })
+    serverSays(front, TURN_COMPLETE)
+    expect(useChatStore.getState().sessions.front?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'one two' }),
+    )
+  })
+
+  it('reclaims idle inactive open desktop tabs after inactiveTabIdleMs while keeping transcripts and protecting active or busy tabs', async () => {
+    uninstall()
+    uninstall = installHiddenSessionRelease(useChatStore, {
+      scope: 'open-tabs',
+      inactiveTabIdleMs: 180_000,
+    })
+
+    useTabStore.setState({
+      tabs: [
+        sessionTab('active', 'Active chat'),
+        sessionTab('idle-bg', 'Idle bg chat'),
+        sessionTab('busy-bg', 'Busy bg chat'),
+      ],
+      activeTabId: 'active',
+    })
+    connect('active')
+    const idleBgSocket = connect('idle-bg')
+    const busyBgSocket = connect('busy-bg')
+    for (const msg of replyText('Preserved transcript')) serverSays(idleBgSocket, msg)
+    serverSays(idleBgSocket, TURN_COMPLETE)
+    serverSays(busyBgSocket, { type: 'status', state: 'thinking' })
+    await settle()
+
+    // Before timeout: all remain connected; focusing idle-bg cancels its timer.
+    act(() => { vi.advanceTimersByTime(120_000) })
+    expect(isHeld('idle-bg')).toBe(true)
+    act(() => { useTabStore.setState({ activeTabId: 'idle-bg' }) })
+    act(() => { vi.advanceTimersByTime(120_000) })
+    expect(isHeld('idle-bg')).toBe(true)
+
+    // Switch back to active: idle-bg gets a fresh 180s budget and releases at expiry.
+    act(() => { useTabStore.setState({ activeTabId: 'active' }) })
+    act(() => { vi.advanceTimersByTime(179_000) })
+    expect(isHeld('idle-bg')).toBe(true)
+    act(() => { vi.advanceTimersByTime(2_000) })
+
+    expect(isHeld('active')).toBe(true)
+    expect(isHeld('busy-bg')).toBe(true)
+    expect(isHeld('idle-bg')).toBe(false)
+    expect(idleBgSocket.closedByClient).toBe(true)
+    // Transcript stays cached in memory for instant switch-back.
+    expect(useChatStore.getState().sessions['idle-bg']?.messages.length).toBeGreaterThan(0)
+  })
 })

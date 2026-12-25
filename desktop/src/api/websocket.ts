@@ -76,6 +76,10 @@ class WebSocketManager {
     return [...this.connections.keys()]
   }
 
+  hasConnection(sessionId: string): boolean {
+    return this.connections.has(sessionId)
+  }
+
   connect(sessionId: string) {
     const existing = this.connections.get(sessionId)
     if (

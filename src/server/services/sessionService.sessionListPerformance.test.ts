@@ -104,6 +104,120 @@ describe('indexed session list empty-page performance', () => {
     },
   )
 
+  it('scans file-mode session lists with bounded concurrency and stable ordering', async () => {
+    const projectA = 'workspace-a'
+    const projectB = 'workspace-b'
+    const projectADir = path.join(configDir, 'projects', projectA)
+    const projectBDir = path.join(configDir, 'projects', projectB)
+    await fs.mkdir(projectADir, { recursive: true })
+    await fs.mkdir(projectBDir, { recursive: true })
+    const sessionIds: string[] = []
+    for (let n = 0; n < 300; n += 1) {
+      const sessionId = `${String(n).padStart(8, '0')}-2222-4222-8222-222222222222`
+      sessionIds.push(sessionId)
+      const timestamp = new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString()
+      const isWorker = n === 0
+      const filePath = path.join(n % 2 === 0 ? projectADir : projectBDir, `${sessionId}.jsonl`)
+      await fs.writeFile(filePath, [
+        { type: 'session-meta', workDir: path.join(configDir, n % 2 === 0 ? projectA : projectB) },
+        {
+          type: 'user',
+          timestamp,
+          entrypoint: isWorker ? 'claude-desktop-team-worker' : undefined,
+          message: { role: 'user', content: `Session ${n}` },
+        },
+        { type: 'assistant', timestamp, message: { role: 'assistant', content: `Reply ${n}` } },
+      ].map(entry => JSON.stringify(entry)).join('\n') + '\n')
+    }
+    const service = new SessionService({ getMode: () => 'off' } as unknown as LocalIndexGateway)
+    const internals = service as unknown as {
+      scanSessionListSummary: (...args: unknown[]) => Promise<unknown>
+    }
+    const originalScan = internals.scanSessionListSummary.bind(service)
+    let inFlight = 0
+    let maxInFlight = 0
+    const scan = spyOn(internals, 'scanSessionListSummary').mockImplementation(async (...args: unknown[]) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        return await originalScan(...args)
+      } finally {
+        inFlight -= 1
+      }
+    })
+    try {
+      const firstPage = await service.listSessions({ limit: 20, offset: 0 })
+      expect(firstPage.total).toBe(299)
+      expect(firstPage.sessions.map(session => session.id)).toEqual(
+        sessionIds.slice(1).reverse().slice(0, 20),
+      )
+      expect(maxInFlight).toBeGreaterThan(1)
+      expect(maxInFlight).toBeLessThanOrEqual(8)
+
+      const secondPage = await service.listSessions({ limit: 1, offset: 298 })
+      expect(secondPage.total).toBe(299)
+      expect(secondPage.sessions.map(session => session.id)).toEqual([sessionIds[1]])
+    } finally {
+      scan.mockRestore()
+    }
+  })
+
+  it('passes numeric Stats compatible with local-index summary lookups and propagates HISTORY_BUSY', async () => {
+    const projectDir = path.join(configDir, 'projects', 'numeric-stat-project')
+    await fs.mkdir(projectDir, { recursive: true })
+    const sessionId = '11111111-2222-4222-8222-222222222222'
+    const filePath = path.join(projectDir, `${sessionId}.jsonl`)
+    await fs.writeFile(filePath, [
+      { type: 'session-meta', workDir: path.join(configDir, 'numeric-stat-project') },
+      { type: 'user', timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'Hello' } },
+      { type: 'assistant', timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'assistant', content: 'Hi' } },
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n')
+
+    const expectedStat = await fs.stat(filePath)
+    let observedStat: { size: unknown; mtimeMs: unknown; ctimeMs: unknown; isFile: boolean } | null = null
+    const service = new SessionService({
+      getMode: () => 'off',
+      getFileListSummary: (_file: string, stat: { size: number; mtimeMs: number; ctimeMs: number; isFile: () => boolean }) => {
+        observedStat = { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, isFile: stat.isFile() }
+        return {
+          title: 'From compatible cache',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          modifiedAt: '2026-01-01T00:00:01.000Z',
+          messageCount: 2,
+          workDir: path.join(configDir, 'numeric-stat-project'),
+          agentProfile: 'standard' as const,
+          isTeamWorker: false,
+        }
+      },
+    } as unknown as LocalIndexGateway)
+
+    const listed = await service.listSessions({ limit: 10 })
+    expect(listed.total).toBe(1)
+    expect(listed.sessions[0]?.title).toBe('From compatible cache')
+    expect(observedStat).toEqual({
+      size: expectedStat.size,
+      mtimeMs: expectedStat.mtimeMs,
+      ctimeMs: expectedStat.ctimeMs,
+      isFile: true,
+    })
+
+    const busyService = new SessionService({ getMode: () => 'off' } as unknown as LocalIndexGateway)
+    const internals = busyService as unknown as {
+      scanSessionListSummary: (...args: unknown[]) => Promise<unknown>
+    }
+    const busySpy = spyOn(internals, 'scanSessionListSummary').mockRejectedValue(
+      new (await import('../middleware/errorHandler.js')).ApiError(429, 'History reader is busy', 'HISTORY_BUSY'),
+    )
+    try {
+      await expect(busyService.listSessions({ limit: 10 })).rejects.toMatchObject({
+        statusCode: 429,
+        code: 'HISTORY_BUSY',
+      })
+    } finally {
+      busySpy.mockRestore()
+    }
+  })
+
   it('still falls back if an empty index page was returned during a read failure', async () => {
     const { gateway, ids } = await fixture()
     gateway.listSessions = () => {
@@ -117,4 +231,5 @@ describe('indexed session list empty-page performance', () => {
     expect(result.total).toBe(6)
     expect(result.sessions.map(session => session.id)).toEqual([...ids].reverse())
   })
+
 })

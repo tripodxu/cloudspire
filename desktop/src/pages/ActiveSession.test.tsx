@@ -936,6 +936,7 @@ describe('ActiveSession task polling', () => {
 
     // A starter chip goes through the composer's insertion queue, so it lands
     // at the cursor without wiping attachments a replace would clear.
+    fireEvent.click(within(starter).getAllByRole('radio')[1]!)
     const chips = within(within(starter).getByRole('group')).getAllByRole('button')
     expect(chips).toHaveLength(4)
     fireEvent.click(chips[1]!)

@@ -7,8 +7,21 @@ import { normalizeJsonObject, readRecoverableJsonFile } from './recoverableJsonF
 import { ensurePersistentStorageUpgraded } from './persistentStorageMigrations.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 
+type CachedManagedSettings = {
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+  ino: number
+  value: Record<string, unknown>
+}
+
 export class ManagedSettingsService {
   private static writeLocks = new Map<string, Promise<void>>()
+  private static readCache = new Map<string, CachedManagedSettings>()
+
+  static clearReadCache(): void {
+    this.readCache.clear()
+  }
 
   static async drainForMigration(): Promise<void> {
     await Promise.all([...this.writeLocks.values()])
@@ -52,6 +65,7 @@ export class ManagedSettingsService {
     try {
       await fs.writeFile(tmpFile, contents, 'utf-8')
       await fs.rename(tmpFile, filePath)
+      ManagedSettingsService.readCache.delete(filePath)
       resetSettingsCache()
     } catch (error) {
       await fs.unlink(tmpFile).catch(() => {})
@@ -61,12 +75,40 @@ export class ManagedSettingsService {
 
   async readSettings(): Promise<Record<string, unknown>> {
     await ensurePersistentStorageUpgraded()
-    return readRecoverableJsonFile({
-      filePath: this.getSettingsPath(),
+    const filePath = this.getSettingsPath()
+    let fileStat: Omit<CachedManagedSettings, 'value'> | null = null
+    try {
+      const s = await fs.stat(filePath)
+      fileStat = { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size, ino: s.ino }
+      const cached = ManagedSettingsService.readCache.get(filePath)
+      if (
+        cached &&
+        cached.mtimeMs === s.mtimeMs &&
+        cached.ctimeMs === s.ctimeMs &&
+        cached.size === s.size &&
+        cached.ino === s.ino
+      ) {
+        return structuredClone(cached.value)
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        ManagedSettingsService.readCache.delete(filePath)
+      }
+    }
+
+    const loaded = await readRecoverableJsonFile({
+      filePath,
       label: 'cloudspire managed settings',
       defaultValue: {},
       normalize: normalizeJsonObject,
     })
+    if (fileStat) {
+      ManagedSettingsService.readCache.set(filePath, {
+        ...fileStat,
+        value: structuredClone(loaded),
+      })
+    }
+    return loaded
   }
 
   async updateSettings<T>(

@@ -1,3 +1,4 @@
+import { ConnectionDisclosure } from '@/pages/settings/ConnectionDisclosure'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
@@ -440,11 +441,11 @@ export function ServerConnectionSettings() {
   const showManualForm = Boolean(editor.profile) || editor.manualExpanded
 
   return (
-    <div className="min-w-0" data-testid="server-connection-settings">
+    <div className="min-w-0 connection-detail" data-testid="server-connection-settings">
       <SettingsPageHeader
         title={t('serverConnection.title')}
         description={t('serverConnection.description')}
-        action={(
+        action={remoteProfiles.length > 0 && (
           <>
             <Button
               variant="secondary"
@@ -612,40 +613,42 @@ export function ServerConnectionSettings() {
             </SettingsBlock>
           ) : null}
 
-          <SettingsRow
-            title={t('serverConnection.localProfileName')}
-            description={
-              localSidecarRunning
-                ? t('serverConnection.localSidecarRunning')
-                : t('serverConnection.localSidecarStopped')
-            }
-          >
-            {activeMode === 'remote' && localSidecarRunning ? (
-              <Button
-                variant="secondary"
-                size="base"
-                loading={stoppingLocal}
-                icon={<PowerOff size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-                onClick={() => void handleStopLocal()}
-              >
-                {t('serverConnection.stopLocalSidecar')}
-              </Button>
-            ) : null}
-            {activeMode === 'remote' ? (
-              <Button
-                variant="primary"
-                size="base"
-                loading={switching}
-                onClick={() => void requestSwitchProfile(LOCAL_SERVER_PROFILE_ID)}
-              >
-                {t('serverConnection.switchBackToLocal')}
-              </Button>
-            ) : (
-              <Badge tone="success" size="xs">
-                {t('serverConnection.activeBadge')}
-              </Badge>
-            )}
-          </SettingsRow>
+          {(activeMode === 'remote' || !localSidecarRunning) && (
+            <SettingsRow
+              title={t('serverConnection.localProfileName')}
+              description={
+                localSidecarRunning
+                  ? t('serverConnection.localSidecarRunning')
+                  : t('serverConnection.localSidecarStopped')
+              }
+            >
+              {activeMode === 'remote' && localSidecarRunning ? (
+                <Button
+                  variant="secondary"
+                  size="base"
+                  loading={stoppingLocal}
+                  icon={<PowerOff size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+                  onClick={() => void handleStopLocal()}
+                >
+                  {t('serverConnection.stopLocalSidecar')}
+                </Button>
+              ) : null}
+              {activeMode === 'remote' ? (
+                <Button
+                  variant="primary"
+                  size="base"
+                  loading={switching}
+                  onClick={() => void requestSwitchProfile(LOCAL_SERVER_PROFILE_ID)}
+                >
+                  {t('serverConnection.switchBackToLocal')}
+                </Button>
+              ) : (
+                <Badge tone="success" size="xs">
+                  {t('serverConnection.activeBadge')}
+                </Badge>
+              )}
+            </SettingsRow>
+          )}
         </SettingsGroup>
       </SettingsSection>
 
@@ -791,27 +794,31 @@ export function ServerConnectionSettings() {
       </SettingsSection>
 
       {activeMode === 'local' && desktopHost.isDesktop ? (
-        <ServerHostModeSection />
+        <ConnectionDisclosure name="host" label={t('settings.connectionDetail.host')}>
+          {() => <ServerHostModeSection />}
+        </ConnectionDisclosure>
       ) : null}
 
-      <SettingsSection title={t('serverConnection.capabilitiesTitle')}>
-        <SettingsGroup>
-          <SettingsBlock className="flex flex-col gap-2.5">
-            <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
-              {t('serverConnection.capabilitiesRemoteHint')}
-            </p>
-            {workspaceRoots.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {workspaceRoots.map((root) => (
-                  <Badge key={root} tone="neutral" size="xs" mono wrap>
-                    {root}
-                  </Badge>
-                ))}
-              </div>
-            ) : null}
-          </SettingsBlock>
-        </SettingsGroup>
-      </SettingsSection>
+      <ConnectionDisclosure name="capabilities" label={t('serverConnection.capabilitiesTitle')} initiallyOpen={activeMode === 'remote'}>
+        {() => (
+          <SettingsGroup>
+            <SettingsBlock className="flex flex-col gap-2.5">
+              <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
+                {t('serverConnection.capabilitiesRemoteHint')}
+              </p>
+              {workspaceRoots.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {workspaceRoots.map((root) => (
+                    <Badge key={root} tone="neutral" size="xs" mono wrap>
+                      {root}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+            </SettingsBlock>
+          </SettingsGroup>
+        )}
+      </ConnectionDisclosure>
 
       <Modal
         open={editor.open}

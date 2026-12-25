@@ -644,6 +644,14 @@ describe('full session history assembly', () => {
     })
   })
 
+  it('preserves oversized summaries from earlier pages during a full fallback', async () => {
+    const record = { byteStart: 0, byteEnd: 9999999, lineBytes: 9999999, headPreview: '', tailPreview: '' }
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response(page('new', 'older')))
+      .mockResolvedValueOnce(response(page('old', null, { omittedOversizedEntries: 1, oversizedRecords: [record] })))
+    expect((await sessionsApi.getFullHistory('fixture')).page?.oversizedRecords).toEqual([record])
+  })
+
   it('rejects a changed source instead of returning a mixed transcript', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response(page('new', 'older')))
@@ -692,6 +700,38 @@ describe('full session history assembly', () => {
     })
     await expect(sessionsApi.getFullHistory('fixture', { signal: controller.signal })).rejects.toThrow()
     expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('fetches only the newest paged media=ref slice when initialPageOnly is enabled', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(page('newest', 'older-cursor')))
+    const result = await sessionsApi.getFullHistory('fixture', { initialPageOnly: true })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:3456/api/sessions/fixture/messages?mode=page&media=ref',
+      expect.anything(),
+    )
+    expect(result.page?.nextCursor).toBe('older-cursor')
+  })
+
+  it('fetches oversized record chunks from /api/sessions/:id/messages/oversized', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({
+      byteStart: 100,
+      byteEnd: 20000000,
+      lineBytes: 19999900,
+      sourceVersion: 'v1',
+      offset: 0,
+      chunk: 'hello',
+      chunkBytes: 5,
+      hasMore: true,
+      nextOffset: 5,
+      nextCursor: 'c2',
+    }))
+    const result = await sessionsApi.getOversizedRecordChunk('fixture', { start: 100, end: 20000000, offset: 0, length: 65536 })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:3456/api/sessions/fixture/messages/oversized?start=100&end=20000000&offset=0&length=65536',
+      expect.anything(),
+    )
+    expect(result.nextCursor).toBe('c2')
   })
 
   it('posts immediate session stop to /api/sessions/:id/chat/stop', async () => {
@@ -745,6 +785,44 @@ describe('full session history assembly', () => {
       2,
       expect.stringContaining('/api/prompt-optimize/req-draft-1'),
       expect.objectContaining({ method: 'DELETE' }),
+    )
+  })
+
+  it('supports initialPageOnly full history, media/limit paging options, and oversized record chunk queries', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ messages: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'v1', scannedBytes: 0, omittedOversizedEntries: 0 } }))
+      .mockResolvedValueOnce(response({ messages: [] }))
+      .mockResolvedValueOnce(response({ messages: [] }))
+      .mockResolvedValueOnce(response({
+        byteStart: 0,
+        byteEnd: 100,
+        lineBytes: 100,
+        sourceVersion: 'v1',
+        offset: 10,
+        chunk: 'abc',
+        chunkBytes: 3,
+        hasMore: false,
+        nextOffset: null,
+        nextCursor: null,
+      }))
+
+    await sessionsApi.getFullHistory('s-fast', { initialPageOnly: true })
+    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-1', limit: 25, batch: 'large' })
+    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-2', media: 'inline' })
+    await sessionsApi.getOversizedRecordChunk('s-fast', {
+      cursor: 'ov-1',
+      start: 0,
+      end: 100,
+      offset: 10,
+      length: 64,
+      sourceVersion: 'v1',
+    })
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?mode=page&media=ref')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-1&media=ref&limit=25&batch=large')
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-2')
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      'http://127.0.0.1:3456/api/sessions/s-fast/messages/oversized?cursor=ov-1&start=0&end=100&offset=10&length=64&sourceVersion=v1',
     )
   })
 })

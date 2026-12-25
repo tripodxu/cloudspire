@@ -95,5 +95,5 @@ if (!process.env.BTW_LOOPBACK_FIXTURE) {
       expect(main.signal.aborted).toBe(false)
       expect(JSON.stringify(parentMessages)).toBe(before)
     } finally { server.stop(true) }
-  })
+  }, 10_000) // Include cold imports within the 12-second parent watchdog.
 }

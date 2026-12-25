@@ -168,6 +168,31 @@ describe('ConversationNavigator', () => {
     expect(markerVisualWidth(updatedMarkers[1]!)).toBe(7)
   })
 
+  it('keeps a stable navigation rail across streamed updates and follows a new selection and callback', () => {
+    const inspectPreview = vi.fn(() => 'Prompt')
+    const items = Array.from({ length: 500 }, (_, index) => ({
+      id: String(index), renderItemKey: String(index), renderIndex: index * 2,
+      turnNumber: index + 1, get preview() { return inspectPreview() }, attachmentCount: 0,
+    }))
+    const onNavigate = vi.fn()
+    const props = { mode: 'full' as const, items, activeItemId: null, onNavigate }
+    const { rerender, container } = render(<ConversationNavigator {...props} />)
+    expect(inspectPreview).toHaveBeenCalled()
+    inspectPreview.mockClear()
+    rerender(<ConversationNavigator {...props} />)
+    expect(inspectPreview).not.toHaveBeenCalled()
+
+    const nextNavigate = vi.fn()
+    rerender(<ConversationNavigator {...props} activeItemId="311" activeItemIndex={311} onNavigate={nextNavigate} />)
+    const selected = container.querySelector('[aria-current="location"]')!
+    expect(selected.getAttribute('data-turn-number')).toBe('312')
+    fireEvent.click(selected)
+    expect(nextNavigate).toHaveBeenCalledWith(items[311])
+    expect(onNavigate).not.toHaveBeenCalled()
+    rerender(<ConversationNavigator {...props} activeItemId="463" activeItemIndex={311} />)
+    expect(container.querySelector('[aria-current="location"]')?.getAttribute('data-turn-number')).toBe('464')
+  })
+
   it('magnifies nearby markers as a continuous proximity wave', () => {
     render(
       <ConversationNavigator
@@ -296,5 +321,29 @@ describe('ConversationNavigator', () => {
 
     fireEvent.blur(marker)
     expect(markerVisualWidth(marker)).toBe(14)
+  })
+
+  it('caps rendered marker DOM nodes for large 100k-scale histories while preserving first, active, and last turns', () => {
+    const items = Array.from({ length: 5000 }, (_, index) => ({
+      id: `user-${index}`,
+      renderItemKey: `user-${index}`,
+      renderIndex: index * 2,
+      turnNumber: index + 1,
+      preview: `Prompt ${index + 1}`,
+      attachmentCount: 0,
+    }))
+    render(
+      <ConversationNavigator
+        mode="full"
+        items={items}
+        activeItemId="user-2500"
+        onNavigate={vi.fn()}
+      />,
+    )
+    const markers = screen.getAllByRole('button')
+    expect(markers.length).toBeLessThanOrEqual(240)
+    expect(markers[0]!.getAttribute('data-turn-number')).toBe('1')
+    expect(markers.at(-1)!.getAttribute('data-turn-number')).toBe('5000')
+    expect(markers.some((m) => m.getAttribute('data-turn-number') === '2501')).toBe(true)
   })
 })

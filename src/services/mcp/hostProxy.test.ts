@@ -16,6 +16,18 @@ test('without a host registration MCP retains its CLI environment fallback', asy
   expect(await resolveMcpHostProxy('https://fixture.test/mcp')).toBeUndefined()
 })
 
+test('installing and resolving a healthy host proxy does not initialize MCP schemas', () => {
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    const { resolveMcpHostProxy, setMcpHostProxyResolver } = await import('./src/services/mcp/hostProxy.ts')
+    setMcpHostProxyResolver(async () => ({ proxy: false }))
+    const result = await resolveMcpHostProxy('https://fixture.test/mcp')
+    const loaded = Object.keys(require.cache).some(file => file.includes('@modelcontextprotocol'))
+    console.log(JSON.stringify({ result, loaded }))
+  `])
+  expect(child.exitCode).toBe(0)
+  expect(JSON.parse(child.stdout.toString())).toEqual({ result: { proxy: false }, loaded: false })
+})
+
 test('stopping the newest host restores the still-active older resolver', async () => {
   const stopFirst = register('http://127.0.0.1:8001')
   const stopSecond = register('http://127.0.0.1:8002')

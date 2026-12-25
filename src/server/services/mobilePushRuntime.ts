@@ -1,7 +1,5 @@
 import os from 'node:os'
 import path from 'node:path'
-import { getMobileSessionActivity } from './mobileSessionActivityRuntime.js'
-import { sessionService } from './sessionService.js'
 import { MobilePushService } from './mobilePushService.js'
 import { MobilePushRouter } from './mobilePushTransport.js'
 
@@ -11,7 +9,13 @@ export function getMobilePushService() {
   let service = services.get(directory)
   if (!service) {
     const transport = new MobilePushRouter()
-    service = new MobilePushService({ directory, transport, pull: (token, ack, signal) => transport.desktop.pull(token, ack, signal), activities: getMobileSessionActivity, summary: id => sessionService.getSessionSummary(id) })
+    service = new MobilePushService({
+      directory,
+      transport,
+      pull: (token, ack, signal) => transport.desktop.pull(token, ack, signal),
+      activities: async () => (await import('./mobileSessionActivityRuntime.js')).getMobileSessionActivity(),
+      summary: async (id) => (await import('./sessionService.js')).sessionService.getSessionSummary(id),
+    })
     services.set(directory, service)
   }
   return service

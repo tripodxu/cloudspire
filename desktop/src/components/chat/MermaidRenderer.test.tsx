@@ -14,12 +14,13 @@ vi.mock('mermaid', () => ({
   },
 }))
 
-import { MermaidRenderer } from './MermaidRenderer'
+import { MermaidRenderer, clearMermaidSvgCache } from './MermaidRenderer'
 import { useUIStore } from '../../stores/uiStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 
 describe('MermaidRenderer', () => {
   beforeEach(() => {
+    clearMermaidSvgCache()
     useUIStore.setState({ theme: 'white' })
     // The zoom controls are translated; assertions below spell the English strings.
     useSettingsStore.setState({ locale: 'en' })
@@ -288,5 +289,38 @@ describe('MermaidRenderer', () => {
     fireEvent.pointerUp(viewport, { pointerId: 7, pointerType: 'mouse' })
     expect(canvas).toHaveAttribute('data-dragging', 'false')
     expect(viewport).toHaveStyle({ cursor: 'grab' })
+  })
+
+  it('reuses cached rendered SVG for identical theme and diagram code across remounts', async () => {
+    const diagram = 'graph TD\nCacheA-->CacheB'
+    const first = render(<MermaidRenderer code={diagram} />)
+    await screen.findByTestId('mermaid-diagram-surface')
+    expect(renderMock).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    render(<MermaidRenderer code={diagram} />)
+    await screen.findByTestId('mermaid-diagram-surface')
+    expect(renderMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('evicts the oldest cached Mermaid SVGs past 64 entries and surfaces render errors cleanly', async () => {
+    for (let i = 0; i < 66; i += 1) {
+      const view = render(<MermaidRenderer code={`graph TD\nN${i}-->M${i}`} />)
+      await screen.findByTestId('mermaid-diagram-surface')
+      view.unmount()
+    }
+    expect(renderMock).toHaveBeenCalledTimes(66)
+
+    // Re-rendering the evicted first entry triggers a fresh render call.
+    const evicted = render(<MermaidRenderer code={'graph TD\nN0-->M0'} />)
+    await screen.findByTestId('mermaid-diagram-surface')
+    expect(renderMock).toHaveBeenCalledTimes(67)
+    evicted.unmount()
+
+    renderMock.mockRejectedValueOnce(new Error('invalid syntax'))
+    render(<MermaidRenderer code={'graph TD\nBroken-->'} />)
+    await waitFor(() => {
+      expect(screen.getByText(/invalid syntax/)).toBeInTheDocument()
+    })
   })
 })

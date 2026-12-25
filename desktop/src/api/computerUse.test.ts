@@ -165,4 +165,21 @@ describe('computerUseApi.loadAppIcon', () => {
     expect(peak).toBeLessThanOrEqual(6)
     expect(apiGetBlobMock).toHaveBeenCalledTimes(30)
   })
+
+  it('evicts the oldest cached icon blob URLs and revokes them once the cache exceeds 256 entries', async () => {
+    let seq = 0
+    globalThis.URL.createObjectURL = vi.fn(() => `blob:icon-${++seq}`) as never
+    const revokeMock = vi.fn()
+    globalThis.URL.revokeObjectURL = revokeMock as never
+
+    for (let i = 0; i < 260; i += 1) {
+      await computerUseApi.loadAppIcon(`com.example.Evict${i}`, 64)
+    }
+    // Re-inserting an already-evicted entry fetches again and rotates eviction.
+    await computerUseApi.loadAppIcon('com.example.Evict0', 64)
+
+    expect(revokeMock).toHaveBeenCalledTimes(5)
+    expect(revokeMock).toHaveBeenNthCalledWith(1, 'blob:icon-1')
+    expect(revokeMock).toHaveBeenNthCalledWith(4, 'blob:icon-4')
+  })
 })

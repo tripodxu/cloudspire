@@ -1,5 +1,4 @@
 import type { getProxyFetchOptions } from '../../utils/proxy.js'
-import { McpConnectionError } from './connectionErrors.js'
 
 export type McpProxyFetchOptions = Omit<ReturnType<typeof getProxyFetchOptions>, 'proxy'> & { proxy?: string | false }
 export type McpHostProxyResolver = (targetUrl: string) => Promise<McpProxyFetchOptions>
@@ -29,6 +28,7 @@ export async function resolveMcpHostProxy(targetUrl: string | URL): Promise<McpP
   try {
     return await registration.resolver(String(targetUrl))
   } catch {
+    const { McpConnectionError } = await import('./connectionErrors.js')
     throw new McpConnectionError('proxy')
   }
 }

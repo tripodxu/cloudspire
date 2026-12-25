@@ -403,7 +403,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const activeTabId = sessionId ?? selectedTabId
   const activeTabType = useTabStore((s) => s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.type ?? null)
   const activeTabTitle = useTabStore((s) => s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.title)
-  const sessions = useSessionStore((s) => s.sessions)
+  const session = useSessionStore((s) => activeTabId ? s.sessions.find((item) => item.id === activeTabId) : undefined)
   const connectToSession = useChatStore((s) => s.connectToSession)
   const stopBackgroundTask = useChatStore((s) => s.stopBackgroundTask)
   const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
@@ -431,7 +431,6 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const hasRunningBackgroundTasks = hasAnyRunningBackgroundTasks(sessionState?.backgroundAgentTasks)
   const stoppingBackgroundTaskIds = sessionState?.stoppingBackgroundTaskIds
 
-  const session = sessions.find((s) => s.id === activeTabId)
   const runtimeProviderId = useSessionRuntimeStore((s) => activeTabId ? s.selections[activeTabId]?.providerId : undefined)
   const isAntigravity = runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID || session?.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID
   const isLean = session?.agentProfile === 'lean'
@@ -528,11 +527,11 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   )
 
   useEffect(() => {
-    if (activeTabId) {
+    if (activeTabId && active) {
       connectToSession(activeTabId)
       void fetchTeamForSession(activeTabId)
     }
-  }, [activeTabId, connectToSession, fetchTeamForSession])
+  }, [active, activeTabId, connectToSession, fetchTeamForSession])
 
   useEffect(() => {
     if (!activeTabId || !isSessionTabState(activeTabId, activeTabType)) return

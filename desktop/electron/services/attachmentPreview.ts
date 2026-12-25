@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises'
+import fs from 'node:fs/promises'
 
 /** Longest edge of the preview handed to the renderer. */
 export const ATTACHMENT_PREVIEW_MAX_DIMENSION = 256
@@ -6,6 +6,12 @@ export const ATTACHMENT_PREVIEW_MAX_DIMENSION = 256
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024
 /** Raw base64 budget for formats Chromium renders but `nativeImage` cannot resize (WebP/GIF). */
 const MAX_PASSTHROUGH_PREVIEW_BYTES = 8 * 1024 * 1024
+
+// One queue for all windows. Each active preview may hold both a 32 MiB
+// source buffer and its decoded bitmap. Waiters retain only the request.
+const MAX_ACTIVE_PREVIEWS = 2
+let activePreviews = 0
+const waitingPreviews: Array<() => void> = []
 
 type NativeImageLike = {
   isEmpty(): boolean
@@ -54,11 +60,16 @@ export async function createAttachmentPreviewDataUrl(
 ): Promise<string | null> {
   if (!filePath) return null
 
+  if (activePreviews < MAX_ACTIVE_PREVIEWS) {
+    activePreviews++
+  } else {
+    await new Promise<void>(resolve => waitingPreviews.push(resolve))
+  }
   try {
-    const fileStat = await stat(filePath)
+    const fileStat = await fs.stat(filePath)
     if (!fileStat.isFile() || fileStat.size === 0 || fileStat.size > MAX_SOURCE_BYTES) return null
 
-    const bytes = await readFile(filePath)
+    const bytes = await fs.readFile(filePath)
     if (bytes.length === 0 || bytes.length > MAX_SOURCE_BYTES) return null
 
     const { nativeImage } = runtime ?? await import('electron')
@@ -93,5 +104,10 @@ export async function createAttachmentPreviewDataUrl(
       console.warn('[attachment-preview] Failed to read image preview', error)
     }
     return null
+  } finally {
+    // Hand off the slot directly: new arrivals cannot jump the queue.
+    const next = waitingPreviews.shift()
+    if (next) next()
+    else activePreviews--
   }
 }

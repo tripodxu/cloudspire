@@ -4,15 +4,9 @@ import { access, lstat, mkdir, open, realpath, unlink, type FileHandle } from 'n
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import { createTwoFilesPatch, diffLines } from 'diff'
 import { ApiError } from '../middleware/errorHandler.js'
-import { recordedCommandIsReadOnly } from '../../tools/BashTool/readOnlyValidation.js'
-import { applyEditToFile } from '../../tools/FileEditTool/utils.js'
-import {
-  type FileHistorySnapshot,
-  readBackupFileSafely,
-} from '../../utils/fileHistory.js'
+import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
 import { ANTIGRAVITY_PROVIDER_ID } from './antigravityAcp.js'
-import { conversationService } from './conversationService.js'
-import { canonicalizeFilesystemAccessPath } from './filesystemAccessRoots.js'
+import { canonicalizeFilesystemAccessPath, canonicalizeFilesystemAccessPathWithCache } from './filesystemAccessRoots.js'
 import { createTranscriptReadBudget, hasMalformedFileHistoryBefore, sessionService, type MessageEntry, type TranscriptReadBudget } from './sessionService.js'
 import {
   collectErroredToolUseIds,
@@ -360,7 +354,15 @@ function getBackupFileNameForTarget(
   return getEarliestBackupFileName(trackingPath, snapshots)
 }
 
+// Opening a session requests checkpoints even for an empty transcript. Load
+// CLI helpers only when the evidence actually needs the corresponding checks.
+async function readBackupFileSafely(backupFileName: string, sessionId: string) {
+  const history = await import('../../utils/fileHistory.js')
+  return history.readBackupFileSafely(backupFileName, sessionId)
+}
+
 async function resolveSessionWorkDir(sessionId: string): Promise<string> {
+  const { conversationService } = await import('./conversationService.js')
   return (
     (conversationService.hasSession(sessionId)
       ? conversationService.getSessionWorkDir(sessionId)
@@ -634,6 +636,8 @@ function normalizeTranscriptRelativePath(filePath: string): string {
 function resolveTranscriptToolPath(
   filePath: unknown,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): { path: string; absolutePath: string; identityPath: string } | null {
   if (typeof filePath !== 'string' || !filePath.trim()) return null
   const normalizedBaseDir = resolve(baseDir)
@@ -647,7 +651,7 @@ function resolveTranscriptToolPath(
       ? normalizeTranscriptRelativePath(relative(normalizedBaseDir, absolutePath))
       : normalizeComparablePath(absolutePath),
     absolutePath,
-    identityPath: toFileIdentityPath(absolutePath),
+    identityPath: toScannedFileIdentityPath(absolutePath, frozen, scanCache),
   }
 }
 
@@ -700,6 +704,8 @@ function buildTranscriptEditChange(
 function extractApplyPatchTranscriptChanges(
   patch: unknown,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): TranscriptFileChange[] {
   if (typeof patch !== 'string') return []
   const changes: TranscriptFileChange[] = []
@@ -708,7 +714,7 @@ function extractApplyPatchTranscriptChanges(
     const match = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/) ??
       line.match(/^\*\*\* Move to: (.+)$/)
     if (!match?.[1]) continue
-    const filePath = resolveTranscriptToolPath(match[1], baseDir)
+    const filePath = resolveTranscriptToolPath(match[1], baseDir, frozen, scanCache)
     if (!filePath) continue
     changes.push({
       path: filePath.path,
@@ -726,10 +732,12 @@ function extractTranscriptChangesFromTool(
   toolName: string,
   input: Record<string, unknown>,
   baseDir: string,
+  frozen = false,
+  scanCache?: TurnScanCache,
 ): TranscriptFileChange[] {
   const normalizedToolName = toolName.toLowerCase()
   if (normalizedToolName === 'write') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath) return []
     const content = typeof input.content === 'string' ? input.content : ''
     return [{
@@ -743,13 +751,13 @@ function extractTranscriptChangesFromTool(
   }
 
   if (normalizedToolName === 'edit') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath) return []
     return [buildTranscriptEditChange(filePath, input)]
   }
 
   if (normalizedToolName === 'multiedit') {
-    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir)
+    const filePath = resolveTranscriptToolPath(input.file_path ?? input.path, baseDir, frozen, scanCache)
     if (!filePath || !Array.isArray(input.edits)) return []
     return input.edits
       .filter((edit): edit is Record<string, unknown> => !!edit && typeof edit === 'object')
@@ -760,6 +768,8 @@ function extractTranscriptChangesFromTool(
     const filePath = resolveTranscriptToolPath(
       input.notebook_path ?? input.file_path ?? input.path,
       baseDir,
+      frozen,
+      scanCache,
     )
     if (!filePath) return []
     const oldString = typeof input.old_source === 'string' ? input.old_source : ''
@@ -775,7 +785,7 @@ function extractTranscriptChangesFromTool(
   }
 
   if (normalizedToolName === 'apply_patch') {
-    return extractApplyPatchTranscriptChanges(input.patch, baseDir)
+    return extractApplyPatchTranscriptChanges(input.patch, baseDir, frozen, scanCache)
   }
 
   return []
@@ -822,14 +832,11 @@ function isKnownNonFileTool(toolName: string): boolean {
  * allowlist does not recognize stays unverified, so `bun test` or `npm install`
  * still downgrades coverage while `git status` no longer does.
  */
-function isReadOnlyShellCall(toolName: string, input: unknown): boolean {
-  if (toolName.toLowerCase() !== 'bash') return false
+async function isReadOnlyShellCall(input: unknown): Promise<boolean> {
   const command = (input as { command?: unknown } | null | undefined)?.command
-  return typeof command === 'string' && recordedCommandIsReadOnly(command)
-}
-
-function isNonMutatingToolCall(toolName: string, input: unknown): boolean {
-  return isKnownNonFileTool(toolName) || isReadOnlyShellCall(toolName, input)
+  if (typeof command !== 'string') return false
+  const { recordedCommandIsReadOnly } = await import('../../tools/BashTool/readOnlyValidation.js')
+  return recordedCommandIsReadOnly(command)
 }
 
 function getToolUseIds(messages: MessageEntry[]): Set<string> {
@@ -950,11 +957,12 @@ function buildTranscriptTurnContexts(
   })
 }
 
-function collectTranscriptFileChanges(
+async function collectTranscriptFileChanges(
   turnMessages: MessageEntry[],
   baseDir: string,
   frozen = false,
-): TranscriptTurnFileEvidence {
+  scanCache?: TurnScanCache,
+): Promise<TranscriptTurnFileEvidence> {
   if (turnMessages.length === 0) {
     return { confirmedChanges: [], uncertainChanges: [], unverifiedChangeSources: [] }
   }
@@ -977,15 +985,14 @@ function collectTranscriptFileChanges(
       }
       seenToolUseIds.add(record.id)
       const input = record.input
+      if (isKnownNonFileTool(record.name) ||
+        (record.name.toLowerCase() === 'bash' && await isReadOnlyShellCall(input))) continue
       // A failed call can still have written before it failed, and a call whose
       // input did not survive tells us nothing about what it touched.
       if (erroredToolUseIds.has(record.id) || !input || typeof input !== 'object') {
-        if (!isNonMutatingToolCall(record.name, input)) {
-          unverifiedChangeSources.add(record.name)
-        }
+        unverifiedChangeSources.add(record.name)
         continue
       }
-      if (isNonMutatingToolCall(record.name, input)) continue
       if (!isKnownFileMutationTool(record.name)) {
         unverifiedChangeSources.add(record.name)
         continue
@@ -998,11 +1005,13 @@ function collectTranscriptFileChanges(
         record.name,
         input as Record<string, unknown>,
         message.cwd ?? baseDir,
+        frozen,
+        scanCache,
       )
       if (extractedChanges.length === 0) unverifiedChangeSources.add(record.name)
 
       for (const extracted of extractedChanges) {
-        const change = frozen ? { ...extracted, identityPath: toFileIdentityPath(extracted.absolutePath, true) } : extracted
+        const change = frozen ? { ...extracted, identityPath: toScannedFileIdentityPath(extracted.absolutePath, true, scanCache) } : extracted
         const existing = changes.get(change.identityPath)
         if (!existing) {
           changes.set(change.identityPath, change)
@@ -1033,7 +1042,7 @@ function collectTranscriptTurnFileChanges(
   targetUserMessageId: string,
   baseDir: string,
   frozen = false,
-): TranscriptTurnFileEvidence {
+): Promise<TranscriptTurnFileEvidence> {
   return collectTranscriptFileChanges(
     getTranscriptTurnMessages(activeMessages, targetUserMessageId),
     baseDir,
@@ -1225,14 +1234,14 @@ function scopeSnapshotPreviewToTurn(
   }
 }
 
-function findTranscriptTurnDiff(
+async function findTranscriptTurnDiff(
   activeMessages: MessageEntry[],
   targetUserMessageId: string,
   baseDir: string,
   requestedPath: string,
   frozen = false,
-): TranscriptFileChange | null {
-  const { confirmedChanges: changes } = collectTranscriptTurnFileChanges(
+): Promise<TranscriptFileChange | null> {
+  const { confirmedChanges: changes } = await collectTranscriptTurnFileChanges(
     activeMessages,
     targetUserMessageId,
     baseDir,
@@ -1247,12 +1256,13 @@ function findTranscriptTurnDiff(
 /** Memo for one checkpoint listing, where every turn revisits carried-forward paths. */
 type TurnScanCache = {
   identityPath: Map<string, string>
+  canonicalPaths: Map<string, string>
   backupReadable: Map<string, Promise<boolean>>
   safeTrackedPath: Map<string, Promise<boolean>>
 }
 
 function createTurnScanCache(): TurnScanCache {
-  return { identityPath: new Map(), backupReadable: new Map(), safeTrackedPath: new Map() }
+  return { identityPath: new Map(), canonicalPaths: new Map(), backupReadable: new Map(), safeTrackedPath: new Map() }
 }
 
 /** Each identity costs a realpath call; a listing resolves the same paths every turn. */
@@ -1264,7 +1274,10 @@ function toScannedFileIdentityPath(
   const key = `${frozen}\0${filePath}`
   const cached = cache?.identityPath.get(key)
   if (cached !== undefined) return cached
-  const identityPath = toFileIdentityPath(filePath, frozen)
+  const canonicalPath = frozen
+    ? resolve(filePath)
+    : canonicalizeFilesystemAccessPathWithCache(filePath, cache?.canonicalPaths)
+  const identityPath = process.platform === 'win32' ? canonicalPath.toLowerCase() : canonicalPath
   cache?.identityPath.set(key, identityPath)
   return identityPath
 }
@@ -1885,13 +1898,13 @@ async function buildCodePreview(
   }
 }
 
-function replayKnownTurnFileContent(
+async function replayKnownTurnFileContent(
   messages: MessageEntry[],
   baseDir: string,
   identity: string,
   before: string | null | undefined,
   frozen = false,
-): string | null | undefined {
+): Promise<string | null | undefined> {
   let content = before
   const successfulIds = collectSuccessfulToolUseIds(messages)
   for (const message of messages) {
@@ -1931,6 +1944,7 @@ function replayKnownTurnFileContent(
           content = undefined
           break
         }
+        const { applyEditToFile } = await import('../../tools/FileEditTool/utils.js')
         content = applyEditToFile(content, edit.old_string, edit.new_string, edit.replace_all === true)
       }
     }
@@ -1964,7 +1978,7 @@ async function scopeCarriedForwardSnapshots(
 
   for (const turn of buildTranscriptTurnContexts(activeMessages)) {
     const baseDir = turn.userMessage.cwd ?? workDir
-    const evidence = collectTranscriptFileChanges(turn.messages, baseDir, frozen)
+    const evidence = await collectTranscriptFileChanges(turn.messages, baseDir, frozen)
     if (evidence.unverifiedChangeSources.length > 0) {
       // Unknown writes break the attribution chain; do not infer their effects.
       attributedBackups.clear()
@@ -1998,7 +2012,7 @@ async function scopeCarriedForwardSnapshots(
           // Full Write supplies exact UTF-8 output even when before is binary.
           // Edit replay must never start from replacement-decoded before bytes.
           const beforeText = checkpointText(beforeBytes, true)
-          const after = replayKnownTurnFileContent(turn.messages, baseDir, identity, beforeText, frozen)
+          const after = await replayKnownTurnFileContent(turn.messages, baseDir, identity, beforeText, frozen)
           if (after !== undefined && !checkpointBytesMatch(beforeBytes, after === null ? null : Buffer.from(after, 'utf-8'))) {
             attributedBackups.set(identity, backup)
           }
@@ -2069,10 +2083,11 @@ async function buildTurnCheckpointStateFromContext(
     )
     : null
   signal?.throwIfAborted()
-  const transcriptEvidence = collectTranscriptFileChanges(
+  const transcriptEvidence = await collectTranscriptFileChanges(
     turnMessages,
     checkpointBaseDir,
     frozen,
+    scanCache,
   )
   const { preview, restoreAvailable, unverifiedChangeSources } = mergeTurnCodePreviews(
     snapshotPreview,
@@ -2456,7 +2471,7 @@ export async function getSessionTurnCheckpointDiff(
     path: normalizeComparablePath(requestedPath),
     state: 'missing' as const,
   }
-  const transcriptChange = findTranscriptTurnDiff(
+  const transcriptChange = await findTranscriptTurnDiff(
     activeMessages,
     target.targetUserMessageId,
     checkpointBaseDir,
@@ -2573,7 +2588,10 @@ export async function executeSessionRewind(
   sessionId: string,
   selector: RewindTargetSelector,
   mode: SessionRewindMode = 'both',
-  stopRuntime: () => Promise<void> = () => conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true }),
+  stopRuntime: () => Promise<void> = async () => {
+    const { conversationService } = await import('./conversationService.js')
+    await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
+  },
 ): Promise<SessionRewindExecuteResult> {
   const restoreFiles = mode !== 'conversation'
   const selectedTarget = await resolveRewindTarget(sessionId, selector)

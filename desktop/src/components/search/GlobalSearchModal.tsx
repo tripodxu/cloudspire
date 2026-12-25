@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Folder, MessageSquare, Search } from 'lucide-react'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { useSessionStore } from '../../stores/sessionStore'
+import { useChatStore } from '../../stores/chatStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useUIStore } from '../../stores/uiStore'
 import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
@@ -268,9 +269,19 @@ export function GlobalSearchModal({ open, onClose, onSelectProject }: Props) {
     requestControllerRef.current?.abort()
     requestControllerRef.current = null
     const requestId = ++requestIdRef.current
+    const firstMatch = row.matches[0]
+    const scheduleSearchJump = () => {
+      if (!firstMatch && !debouncedQuery.trim()) return
+      useChatStore.getState().requestMessageJump?.(row.sessionId, {
+        messageId: firstMatch?.messageId ?? null,
+        snippet: firstMatch?.snippet,
+        query: debouncedQuery.trim() || undefined,
+      })
+    }
     const session = useSessionStore.getState().sessions.find((item) => item.id === row.sessionId)
     if (session) {
       setLoading(false)
+      scheduleSearchJump()
       useSessionStore.getState().openHistoricalSession(session)
       onClose()
       return
@@ -285,12 +296,14 @@ export function GlobalSearchModal({ open, onClose, onSelectProject }: Props) {
     try {
       const summary = await sessionsApi.getSummary(row.sessionId, { signal: controller.signal, timeout: OPEN_SUMMARY_TIMEOUT_MS })
       if (!isCurrent()) return
+      scheduleSearchJump()
       useSessionStore.getState().openHistoricalSession(summary, runtimeSelections)
       onClose()
     } catch {
       if (!isCurrent()) return
       // A transient summary failure must not prevent opening the transcript
       // or discard the title already supplied by the search result.
+      scheduleSearchJump()
       useTabStore.getState().openTab(row.sessionId, row.title)
       onClose()
     } finally {

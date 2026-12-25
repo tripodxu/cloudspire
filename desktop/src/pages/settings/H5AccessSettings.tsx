@@ -1,3 +1,4 @@
+import { ConnectionDisclosure } from './ConnectionDisclosure'
 import { PublicAccessSettings } from './PublicAccessSettings'
 import { MobileAppInstall } from './MobileAppInstall'
 import { useState, useEffect, useMemo, useRef, useId } from 'react'
@@ -132,15 +133,13 @@ function buildH5PublicBaseUrlFromHostDraft(draft: string, currentBaseUrl: string
 }
 
 export function H5AccessSettings() {
-  const {
-    h5Access,
-    h5AccessDiagnostics,
-    h5AccessError,
-    enableH5Access,
-    disableH5Access,
-    regenerateH5AccessToken,
-    updateH5AccessSettings,
-  } = useSettingsStore()
+  const h5Access = useSettingsStore((s) => s.h5Access)
+  const h5AccessDiagnostics = useSettingsStore((s) => s.h5AccessDiagnostics)
+  const h5AccessError = useSettingsStore((s) => s.h5AccessError)
+  const enableH5Access = useSettingsStore((s) => s.enableH5Access)
+  const disableH5Access = useSettingsStore((s) => s.disableH5Access)
+  const regenerateH5AccessToken = useSettingsStore((s) => s.regenerateH5AccessToken)
+  const updateH5AccessSettings = useSettingsStore((s) => s.updateH5AccessSettings)
   const t = useTranslation()
   const remoteServerMode = useServerConnectionStore((s) => s.activeMode === 'remote')
   const [connectionMethod, setConnectionMethod] = useState<'lan' | 'remote'>(() => (
@@ -190,7 +189,7 @@ export function H5AccessSettings() {
 
   useEffect(() => {
     let cancelled = false
-    if (!h5Access.enabled || !h5LaunchUrl || !h5Token) {
+    if (effectiveConnectionMethod !== 'lan' || !h5Access.enabled || !h5LaunchUrl || !h5Token) {
       setH5QrDataUrl(null)
       return () => {
         cancelled = true
@@ -208,7 +207,7 @@ export function H5AccessSettings() {
     return () => {
       cancelled = true
     }
-  }, [h5Access.enabled, h5LaunchUrl, h5Token])
+  }, [effectiveConnectionMethod, h5Access.enabled, h5LaunchUrl, h5Token])
 
   const runH5Action = async (action: () => Promise<void>) => {
     setH5ActionRunning(true)
@@ -284,7 +283,7 @@ export function H5AccessSettings() {
   }
 
   return (
-    <div className="w-full min-w-0">
+    <div className="w-full min-w-0 connection-detail">
       <section aria-labelledby="h5-access-title" role="region">
         <SettingsPageHeader
           titleId="h5-access-title"
@@ -292,19 +291,13 @@ export function H5AccessSettings() {
           description={t('settings.general.h5AccessDescription')}
         />
 
-        <MobileAppInstall connectionMethodsId={connectionMethodsId} onUseBrowser={() => {
-          setConnectionMethod('lan')
-          connectionMethodsRef.current?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus()
-          connectionMethodsRef.current?.scrollIntoView?.({ block: 'start' })
-        }} />
-
         <div id={connectionMethodsId} ref={connectionMethodsRef}>
           {remoteServerMode ? (
             <div className="mt-6 rounded-[var(--radius-md)] bg-[var(--color-warning-container)] px-3 py-2.5 text-xs leading-[1.5] text-[var(--color-on-warning-container)]">
               {t('serverConnection.remoteH5TunnelNotice')}
             </div>
           ) : (
-            <SettingsSection title={t('settings.general.h5DesktopSetupTitle')} description={t('settings.general.h5DesktopSetupHint')}>
+            <SettingsSection title={t('settings.general.h5ConnectionMethod')}>
               <SegmentedControl
                 as="tablist"
                 label={t('settings.general.h5ConnectionMethod')}
@@ -315,9 +308,6 @@ export function H5AccessSettings() {
                   { value: 'remote', label: t('settings.general.h5ConnectionRemote'), icon: <Globe size={15} aria-hidden="true" /> },
                 ]}
               />
-              <p className="mt-2 text-xs leading-5 text-[var(--color-text-tertiary)]">
-                {t(effectiveConnectionMethod === 'lan' ? 'settings.general.h5ConnectionLocalHint' : 'settings.general.h5ConnectionRemoteHint')}
-              </p>
             </SettingsSection>
           )}
         </div>
@@ -610,9 +600,18 @@ export function H5AccessSettings() {
         </div>
         {!remoteServerMode && (
           <div role="tabpanel" aria-label={t('settings.general.h5ConnectionRemote')} hidden={effectiveConnectionMethod !== 'remote'}>
-            <PublicAccessSettings />
+            <PublicAccessSettings active={effectiveConnectionMethod === 'remote'} />
           </div>
         )}
+        <ConnectionDisclosure name="install" label={t('settings.connectionDetail.install')}>
+          {() => (
+            <MobileAppInstall connectionMethodsId={connectionMethodsId} onUseBrowser={() => {
+              setConnectionMethod('lan')
+              connectionMethodsRef.current?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus()
+              connectionMethodsRef.current?.scrollIntoView?.({ block: 'start' })
+            }} />
+          )}
+        </ConnectionDisclosure>
       </section>
 
       <ConfirmDialog

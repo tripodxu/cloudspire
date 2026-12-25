@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
+import { buildPackageManifest, defaultPackageExpectations, validatePackageManifest } from './package-manifest'
 
 export type PackageSmokePlatform = 'macos' | 'windows' | 'linux'
 export type PackageSmokeArch = 'x64' | 'arm64'
@@ -197,7 +198,7 @@ function readDesktopMetadata(rootDir: string): DesktopMetadata {
 }
 
 function toRelative(rootDir: string, targetPath: string) {
-  return relative(rootDir, targetPath) || '.'
+  return normalizePath(relative(rootDir, targetPath)) || '.'
 }
 
 function normalizePath(targetPath: string) {
@@ -1145,6 +1146,7 @@ function inspectMacosArtifacts(rootDir: string, report: PackageSmokeReport, opti
       prebuildsDir,
     )
   }
+  addPackageManifestChecks(report, rootDir, resourcesDir)
 
   report.notes.push('No GUI launch was attempted. Matching macOS helper architectures also run an input-free resource probe from a disposable copy of the final package.')
   // Notarized releases imply the signing chain; signed-but-unnotarized
@@ -1291,6 +1293,7 @@ function inspectWindowsArtifacts(rootDir: string, report: PackageSmokeReport, op
       findMatches(join(nodePtyDir, 'prebuilds'), (candidate) => normalizePath(candidate).includes(nodePtyNeedle) && normalizePath(candidate).endsWith('/pty.node')),
       join(nodePtyDir, 'prebuilds'),
     )
+    addPackageManifestChecks(report, rootDir, resourcesDir)
   } else {
     report.missingChecks.push({
       label: 'Windows unpacked directory for static resource inspection',
@@ -1471,6 +1474,7 @@ function inspectLinuxArtifacts(rootDir: string, report: PackageSmokeReport, opti
       sidecarDir,
     )
     addLinuxNodePtyNativeModuleCheck(report, rootDir, nodePtyDir, options.maxLinuxGlibc)
+    addPackageManifestChecks(report, rootDir, resourcesDir)
   } else {
     if (releaseMode) {
       report.missingChecks.push({
@@ -1491,6 +1495,32 @@ function inspectLinuxArtifacts(rootDir: string, report: PackageSmokeReport, opti
   }
   if (report.hostPlatform !== 'linux') {
     report.notes.push(`Host platform is ${report.hostPlatform}, so Linux verification stayed artifact-only.`)
+  }
+}
+
+function addPackageManifestChecks(report: PackageSmokeReport, rootDir: string, resourcesDir: string) {
+  if (report.arch !== 'x64' && report.arch !== 'arm64') {
+    return
+  }
+  const manifest = buildPackageManifest({
+    resourcesDir,
+    platform: report.platform,
+    arch: report.arch,
+    includeEntries: false,
+  })
+  const validation = validatePackageManifest(manifest, defaultPackageExpectations(report.platform, report.arch))
+  if (validation.valid) {
+    report.passedChecks.push({
+      label: `Package manifest runtime assets (${report.platform}-${report.arch}, ${manifest.totals.files} files)`,
+      path: toRelative(rootDir, resourcesDir),
+    })
+    return
+  }
+  for (const issue of validation.issues) {
+    report.missingChecks.push({
+      label: `Package manifest [${issue.code}]: ${issue.message}`,
+      path: toRelative(rootDir, resourcesDir),
+    })
   }
 }
 

@@ -7,7 +7,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 
 import { resolveClaudeCliLauncher } from '../../utils/desktopBundledCli.js'
@@ -445,6 +445,31 @@ async function ensureUnixShellPathConfigured(
   }
 }
 
+function isRedirectedWindowsSandboxHome(homeDir: string): boolean {
+  const normalizedHome = homeDir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const systemTmp = tmpdir().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  if (systemTmp && (normalizedHome === systemTmp || normalizedHome.startsWith(`${systemTmp}\\`))) {
+    return true
+  }
+  const drive = process.env.HOMEDRIVE
+  const homePath = process.env.HOMEPATH
+  if (drive && homePath) {
+    const osProfile = `${drive}${homePath}`.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    if (osProfile && normalizedHome !== osProfile) {
+      return true
+    }
+  }
+  return false
+}
+
+export function parseRegQueryPathOutput(stdout: string): string | null {
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = rawLine.match(/^\s*Path\s+REG_(?:EXPAND_)?SZ\s+(.*)$/i)
+    if (match) return match[1]!.trim()
+  }
+  return null
+}
+
 async function ensureWindowsUserPathConfigured(
   binDir: string,
   homeDir: string,
@@ -453,6 +478,13 @@ async function ensureWindowsUserPathConfigured(
   configTarget: string
   lastError: string | null
 }> {
+  if (process.env.CLOUDSPIRE_DISABLE_USER_PATH_CHANGES === '1' || isRedirectedWindowsSandboxHome(homeDir)) {
+    return {
+      pathConfigured: false,
+      configTarget: WINDOWS_PATH_TARGET,
+      lastError: null,
+    }
+  }
   const userPath = await readWindowsUserPath()
   if (isPathEntryPresent(userPath, binDir, 'win32', homeDir)) {
     return {
@@ -522,6 +554,16 @@ function resolveShellType(): 'zsh' | 'bash' | 'fish' {
 }
 
 async function readWindowsUserPath() {
+  const regResult = await execFileNoThrow(
+    'reg.exe',
+    ['query', 'HKCU\\Environment', '/v', 'Path'],
+    { useCwd: false },
+  )
+  if (regResult.code === 0) {
+    const parsed = parseRegQueryPathOutput(regResult.stdout)
+    if (parsed !== null) return parsed
+  }
+
   const result = await execFileNoThrow(
     'powershell.exe',
     [

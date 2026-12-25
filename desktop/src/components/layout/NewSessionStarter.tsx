@@ -1,4 +1,5 @@
-import { useId, useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { CircleX, Eye, Hammer, MessageSquare, SearchCode, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useTranslation, type TranslationKey } from '../../i18n'
@@ -47,6 +48,7 @@ export function NewSessionStarter({
   const t = useTranslation()
   const sessions = useSessionStore((s) => s.sessions)
   const recentTitleId = useId()
+  const [section, setSection] = useState<'recent' | 'prompts'>('recent')
 
   const recent = useMemo(
     () => pickRecentSessions(sessions, projectPath ?? null, excludeSessionId ?? null),
@@ -60,7 +62,20 @@ export function NewSessionStarter({
 
   return (
     <div data-testid="new-session-starter" className="flex w-full flex-col items-center">
-      <div
+      {recent.length > 0 && (
+        <SegmentedControl
+          label={t('empty.suggestions')}
+          className="mb-3 self-start"
+          appearance="underline"
+          value={section}
+          onChange={setSection}
+          items={[
+            { value: 'recent', label: t('empty.recentTitle'), icon: <MessageSquare size={14} strokeWidth={1.75} /> },
+            { value: 'prompts', label: t('workspaceMode.prompts'), icon: <Hammer size={14} strokeWidth={1.75} /> },
+          ]}
+        />
+      )}
+      {(section === 'prompts' || !recent.length) && <div
         role="group"
         aria-label={t('empty.suggestions')}
         className="flex flex-wrap justify-center gap-2"
@@ -76,15 +91,15 @@ export function NewSessionStarter({
             {t(key)}
           </Button>
         ))}
-      </div>
+      </div>}
 
-      {recent.length > 0 && (
+      {recent.length > 0 && section === 'recent' && (
         <section
           aria-labelledby={recentTitleId}
-          className="mt-12 w-full max-w-[720px]"
+          className="w-full max-w-[720px]"
         >
           <h2 className="flex items-baseline gap-2 px-2.5 pb-1.5 text-[12px] font-semibold text-[var(--color-text-secondary)]">
-            <span id={recentTitleId}>{t('empty.recentTitle')}</span>
+            <span className="sr-only" id={recentTitleId}>{t('empty.recentTitle')}</span>
             {projectLabel ? (
               <span className="min-w-0 truncate font-normal text-[var(--color-text-tertiary)]">{projectLabel}</span>
             ) : null}
@@ -133,10 +148,20 @@ export function pickRecentSessions(
     if (samePlace(getSessionProjectKey(session), target)) return true
     return session.workDir ? samePlace(session.workDir, target) : false
   }
-  return sessions
-    .filter((session) => session.id !== excludeSessionId && session.messageCount > 0 && inProject(session))
-    .sort((a, b) => (a.modifiedAt < b.modifiedAt ? 1 : a.modifiedAt > b.modifiedAt ? -1 : 0))
-    .slice(0, limit)
+  // Keep a bounded, stable top three. Avoid copying and sorting the entire
+  // history and skip expensive path comparisons for already older candidates.
+  const latest: SessionListItem[] = []
+  if (limit <= 0) return latest
+  for (const session of sessions) {
+    if (session.id === excludeSessionId || !session.messageCount) continue
+    if (latest.length === limit && latest[limit - 1]!.modifiedAt >= session.modifiedAt) continue
+    if (!inProject(session)) continue
+    const at = latest.findIndex(other => other.modifiedAt < session.modifiedAt)
+    if (at === -1) latest.push(session)
+    else latest.splice(at, 0, session)
+    if (latest.length > limit) latest.pop()
+  }
+  return latest
 }
 
 function formatRelativeTime(dateStr: string, t: Translate): string {

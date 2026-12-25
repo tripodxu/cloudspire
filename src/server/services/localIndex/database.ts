@@ -40,6 +40,7 @@ export type LocalIndexDatabase = {
   transaction<T>(operation: (database: LocalIndexWriteOperation) => T): T
   checkpointPassive?(): LocalIndexCheckpointResult
   getStorageStats?(): LocalIndexStorageStats
+  shrinkMemory?(): void
   close(): void
 }
 
@@ -95,6 +96,8 @@ function configureConnection(database: Database): void {
   database.exec('PRAGMA foreign_keys = ON')
   database.exec('PRAGMA wal_autocheckpoint = 1000')
   database.exec(`PRAGMA journal_size_limit = ${16 * 1024 * 1024}`)
+  database.exec('PRAGMA cache_size = -4096')
+  database.exec('PRAGMA temp_store = FILE')
 }
 
 function fileSize(path: string): number {
@@ -128,7 +131,14 @@ export function openLocalIndexDatabase(options?: {
     throw error
   }
 
+  const MAX_STATEMENT_CACHE_ENTRIES = 128
   const statementCache = new Map<string, OwnedStatement>()
+  // prepare() leaves statement ownership solely with this LRU. Bun's query()
+  // cache would otherwise return finalized handles after eviction or trim.
+  const clearStatements = (): void => {
+    for (const statement of statementCache.values()) statement.finalize?.()
+    statementCache.clear()
+  }
   let closed = false
   let transactionDepth = 0
 
@@ -138,10 +148,22 @@ export function openLocalIndexDatabase(options?: {
 
   const getStatement = (sql: string): OwnedStatement => {
     const cached = statementCache.get(sql)
-    if (cached) return cached
+    if (cached) {
+      statementCache.delete(sql)
+      statementCache.set(sql, cached)
+      return cached
+    }
 
-    const statement = database.query(sql) as unknown as OwnedStatement
+    const statement = database.prepare(sql) as unknown as OwnedStatement
     statementCache.set(sql, statement)
+    if (statementCache.size > MAX_STATEMENT_CACHE_ENTRIES) {
+      const oldestKey = statementCache.keys().next().value
+      if (oldestKey !== undefined) {
+        const evicted = statementCache.get(oldestKey)
+        statementCache.delete(oldestKey)
+        evicted?.finalize?.()
+      }
+    }
     return statement
   }
 
@@ -233,6 +255,7 @@ export function openLocalIndexDatabase(options?: {
         log: number
         checkpointed: number
       }, []>('PRAGMA wal_checkpoint(PASSIVE)').get()
+      try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
       return {
         busy: row?.busy ?? 0,
         logFrames: row?.log ?? 0,
@@ -246,12 +269,16 @@ export function openLocalIndexDatabase(options?: {
         walBytes: fileSize(`${databasePath}-wal`),
       }
     },
+    shrinkMemory(): void {
+      if (closed) return
+      try { database.exec('PRAGMA wal_checkpoint(PASSIVE)') } catch { /* best-effort checkpoint */ }
+      clearStatements()
+      try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
+      try { database.clearQueryCache() } catch { /* best-effort query cache trim */ }
+    },
     close() {
       if (closed) return
-      for (const statement of statementCache.values()) {
-        statement.finalize?.()
-      }
-      statementCache.clear()
+      clearStatements()
       database.clearQueryCache()
       database.close(true)
       closed = true

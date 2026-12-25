@@ -275,4 +275,29 @@ describe('bounded workspace watches', () => {
     aborted.abort()
     await expect(service.watchDirectories('task', ['src'], () => {}, aborted.signal)).rejects.toThrow()
   })
+
+  it('refcounts shared directory watchers across subscribers and closes only when the last user leaves', async () => {
+    const eventsA: WorkspaceWatchChange[] = []
+    const eventsB: WorkspaceWatchChange[] = []
+    const stopA = await service.watchDirectories('task', ['src'], event => eventsA.push(event), controller().signal)
+    expect(service.getSharedDirectoryWatcherCountForTests()).toBe(1)
+
+    const stopB = await service.watchDirectories('task', ['src'], event => eventsB.push(event), controller().signal)
+    expect(service.getSharedDirectoryWatcherCountForTests()).toBe(1)
+
+    await fs.writeFile(path.join(root, 'src/shared.ts'), 'v1')
+    await until(() => eventsA.some(e => e.paths.includes('src/shared.ts')) && eventsB.some(e => e.paths.includes('src/shared.ts')))
+
+    // Leaving subscriber A keeps the shared watcher active for subscriber B.
+    stopA()
+    expect(service.getSharedDirectoryWatcherCountForTests()).toBe(1)
+
+    await fs.writeFile(path.join(root, 'src/after-a.ts'), 'v2')
+    await until(() => eventsB.some(e => e.paths.includes('src/after-a.ts')))
+    expect(eventsA.flatMap(e => e.paths)).not.toContain('src/after-a.ts')
+
+    // Last subscriber leaves -> shared watcher is released immediately.
+    stopB()
+    expect(service.getSharedDirectoryWatcherCountForTests()).toBe(0)
+  })
 })

@@ -35,6 +35,19 @@ function historicalSummary(id = 'historical-session') {
 }
 
 describe('tabStore', () => {
+  it('returns from settings to the originating tab or draft even with other tabs open', () => {
+    const store = useTabStore.getState()
+    store.openTab('first', 'First')
+    store.openTab('second', 'Second')
+    for (const origin of ['first', null]) {
+      store.setActiveTab(origin)
+      store.openTab(SETTINGS_TAB_ID, 'Settings', 'settings')
+      store.closeTab(SETTINGS_TAB_ID)
+      expect(useTabStore.getState().activeTabId).toBe(origin)
+    }
+    useTabStore.setState({ tabs: [], activeTabId: null })
+  })
+
   it('migrates an untyped connector tab identity and restores it without a server session', async () => {
     localStorage.setItem('cloudspire-open-tabs', JSON.stringify({ openTabs: [{ sessionId: CONNECTORS_TAB_ID, title: 'Connectors' }], activeTabId: CONNECTORS_TAB_ID }))
     await useTabStore.getState().restoreTabs()

@@ -71,7 +71,7 @@ import {
 import { getDesktopHost } from '../../lib/desktopHost'
 import { hasRunningBackgroundTasks } from '../../lib/backgroundTasks'
 import { collectAttentionIds } from '../../lib/sessionAttention'
-import { getSessionSeedWorkDir } from '../../lib/sessionWorkspace'
+import { useWorkspaceDraft } from './useWorkspaceDraft'
 import { detectPlatform } from '../../lib/workspace/shortcuts'
 import {
   buildSidebarProjectPreferences,
@@ -531,8 +531,16 @@ export function Sidebar({
   // a minute tick keeps them current without that.
   const [clockMinute, setClockMinute] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setClockMinute(Date.now()), 60_000)
-    return () => window.clearInterval(timer)
+    const refreshClock = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setClockMinute(Date.now())
+    }
+    const timer = window.setInterval(refreshClock, 60_000)
+    document.addEventListener('visibilitychange', refreshClock)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshClock)
+    }
   }, [])
   const taskGroups = useMemo(() => {
     if (!isTaskView) return []
@@ -1023,39 +1031,7 @@ export function Sidebar({
     clearProjectDragState()
   }, [clearProjectDragState, draggingProjectKey, hiddenProjectKeys, orderedProjectGroups, persistSidebarProjectPreferences, pinnedProjectKeys, pinnedProjectCompareKeySet, projectDropTarget, projectOrder, projectOrganization, projectSortBy])
 
-  const openDraftForWorkDir = useCallback((workDir?: string) => {
-    // Do not allocate a standard server session before the user can choose
-    // the immutable agent profile in the new-chat composer.
-    useUIStore.getState().startNewSessionDraft(workDir)
-    const draft = useUIStore.getState().newSessionDraft
-    restoreHiddenProjectForWorkDir(draft?.workDir ?? workDir)
-    // An empty draft has just moved to the requested project. Only one holding
-    // unsent content stays where it was, and that is worth saying.
-    if (draft && workDir !== undefined && draft.workDir !== workDir) {
-      addToast({ type: 'info', message: t('sidebar.draftResumed') })
-    }
-    useSessionStore.getState().setActiveSession(null)
-    useTabStore.getState().setActiveTab(null)
-  }, [addToast, restoreHiddenProjectForWorkDir, t])
-
-  // "New session" and its Cmd+N shortcut: a session in the project of the
-  // chat on screen, with profile selection before its first send.
-  const createSessionInCurrentProject = useCallback(() => {
-    const currentTabId = useTabStore.getState().activeTabId
-    const currentSession = currentTabId
-      ? useSessionStore.getState().sessions.find((s) => s.id === currentTabId)
-      : null
-    const workDir = getSessionSeedWorkDir(currentSession)
-      ?? (!currentTabId ? useUIStore.getState().newSessionDraft?.workDir : undefined)
-    void openDraftForWorkDir(workDir)
-  }, [openDraftForWorkDir])
-  const newSessionRequest = useUIStore((s) => s.newSessionRequest)
-  const handledNewSessionRequest = useRef(newSessionRequest)
-  useEffect(() => {
-    if (newSessionRequest === handledNewSessionRequest.current) return
-    handledNewSessionRequest.current = newSessionRequest
-    createSessionInCurrentProject()
-  }, [createSessionInCurrentProject, newSessionRequest])
+  const { openDraftForWorkDir, createSessionInCurrentProject } = useWorkspaceDraft(restoreHiddenProjectForWorkDir)
 
   const openProjectHeaderMenu = useCallback((event: React.MouseEvent, type: SidebarHeaderMenuType) => {
     event.stopPropagation()
@@ -1858,9 +1834,8 @@ export function Sidebar({
                     data-testid={expandedLayerActive ? 'sidebar-brand-slot' : undefined}
                     className="flex min-w-0 items-center gap-2"
                   >
-                    <span className="truncate text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]">
-                      cloud<span className="text-[var(--color-brand)]">spire</span>
-                    </span>
+                    <BrandSeal size="sm" />
+                    <span className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-text-primary)]">Cloudspire</span>
                   </div>
                 </div>
               </div>
@@ -1873,9 +1848,8 @@ export function Sidebar({
                   data-testid={expandedLayerActive ? 'sidebar-brand-slot' : undefined}
                   className="flex min-w-0 items-center gap-2"
                 >
-                  <span className="truncate text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]">
-                    cloud<span className="text-[var(--color-brand)]">spire</span>
-                  </span>
+                  <BrandSeal size="sm" />
+                  <span className="truncate text-[15px] font-semibold tracking-tight text-[var(--color-text-primary)]">Cloudspire</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-0.5">
                   <button

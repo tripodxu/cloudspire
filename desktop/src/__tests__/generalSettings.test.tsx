@@ -219,6 +219,11 @@ function installElectronDesktopHost() {
   }
 }
 
+function openPhoneSettings() {
+  fireEvent.click(screen.getByText('Connections & control'))
+  fireEvent.click(screen.getByText('Phone connection'))
+}
+
 describe('Settings > General tab', () => {
   beforeEach(() => {
     vi.useRealTimers()
@@ -483,6 +488,7 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
     const lightBtn = screen.getByRole('button', { name: 'Light' })
     const darkBtn = screen.getByRole('button', { name: 'Dark' })
     expect((lightBtn.compareDocumentPosition(darkBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
@@ -501,6 +507,7 @@ describe('Settings > General tab', () => {
   it('marks the dark palette selected after choosing it', () => {
     render(<Settings />)
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     const darkBtn = screen.getByRole('button', { name: 'Dark' })
     fireEvent.click(darkBtn)
@@ -520,17 +527,16 @@ describe('Settings > General tab', () => {
     expect(activeItem.className).toContain('rounded-[var(--radius-control)]')
     expect(activeItem.className).toContain('v6c-row-highlight')
     expect(activeItem.className).not.toContain('v6c-active-bar')
-    expect(activeItem.className).toContain('h-[30px]')
+    expect(activeItem).toHaveClass('settings-option')
     expect(activeItem).toHaveAttribute('aria-current', 'page')
 
     const rail = screen.getByTestId('settings-navigation')
     expect(rail).toContainElement(activeItem)
-    expect(rail.className).toContain('w-[216px]')
-    expect(rail.className).toContain('px-2.5')
-    // The rail opens with its own small title, and "About" sits apart below a rule.
+    expect(rail).toHaveClass('settings-rail')
     expect(within(rail).getByText('Settings')).toBeInTheDocument()
-    const about = within(rail).getByRole('button', { name: 'About' })
-    const diagnostics = within(rail).getByRole('button', { name: 'Diagnostics' })
+    fireEvent.click(within(rail).getByRole('button', { name: 'System' }))
+    const about = screen.getByRole('button', { name: 'About' })
+    const diagnostics = screen.getByRole('button', { name: 'Diagnostics' })
     expect((diagnostics.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
   })
 
@@ -546,6 +552,7 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     expect(screen.getByRole('button', { name: 'Light' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'false')
@@ -555,6 +562,7 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     const followSwitch = screen.getByRole('switch', { name: 'Follow the system' })
     expect(followSwitch).not.toBeChecked()
@@ -600,6 +608,7 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     expect(screen.getByText('Use in light mode')).toBeInTheDocument()
     expect(screen.getByText('Use in dark mode')).toBeInTheDocument()
@@ -610,11 +619,13 @@ describe('Settings > General tab', () => {
   it('keeps the theme swatches at preview size on a wide settings frame', () => {
     render(<Settings />)
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
     expect(screen.getByRole('button', { name: 'Light' }).parentElement).toHaveClass('grid-cols-2', 'max-w-[600px]')
     cleanup()
 
     useUIStore.setState({ followSystemTheme: true, lightTheme: 'white', darkTheme: 'dark', theme: 'dark', activeSettingsTab: 'general' })
     render(<Settings />)
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
     for (const label of ['Light', 'Dark']) {
       expect(screen.getByRole('button', { name: label }).parentElement, label).toHaveClass('grid-cols-2', 'max-w-[600px]')
     }
@@ -624,6 +635,7 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     expect(screen.queryByText('Use in light mode')).not.toBeInTheDocument()
   })
@@ -637,6 +649,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
     fireEvent.click(screen.getByText('General'))
+    fireEvent.click(screen.getByRole('button', { name: 'Custom themes' }))
 
     act(() => {
       useUIStore.setState({ theme: 'dark' })
@@ -679,7 +692,7 @@ describe('Settings > General tab', () => {
 
     // Appearance tab is active by default.
     expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true')
-    assertHeadingOrder(['Appearance', 'UI Zoom', 'Chat appearance'])
+    assertHeadingOrder(['Workspace appearance', 'Layout', 'Chat & reading'])
 
     // Workflow tab groups language, chat input, tabs, and file opening.
     fireEvent.click(screen.getByRole('tab', { name: 'Workflow' }))
@@ -1277,6 +1290,8 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     fireEvent.click(screen.getByText('General'))
+    expect(screen.queryByText('Shortcuts are faster:')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show descriptions' }))
     expect(screen.getByText('Shortcuts are faster:')).toBeInTheDocument()
     expect(screen.getByText('macOS')).toBeInTheDocument()
     expect(screen.getByText('Windows / Linux')).toBeInTheDocument()
@@ -1333,6 +1348,7 @@ describe('Settings > General tab', () => {
   it('opens the Token usage tab from Settings navigation above Diagnostics', () => {
     render(<Settings />)
 
+    fireEvent.click(screen.getByText('System'))
     const usageTab = screen.getByText('Token usage')
     const diagnosticsTab = screen.getByText('Diagnostics')
     expect((usageTab.compareDocumentPosition(diagnosticsTab) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
@@ -1958,6 +1974,7 @@ describe('Settings > General tab', () => {
     expect(screen.queryByRole('region', { name: 'Phone connection' })).not.toBeInTheDocument()
 
     const generalTab = screen.getByRole('button', { name: 'General' })
+    fireEvent.click(screen.getByText('Connections & control'))
     const h5Tab = screen.getByRole('button', { name: 'Phone connection' })
     expect((generalTab.compareDocumentPosition(h5Tab) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
     fireEvent.click(h5Tab)
@@ -1986,7 +2003,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2018,7 +2035,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2056,7 +2073,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2087,7 +2104,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2115,7 +2132,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2148,7 +2165,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2175,7 +2192,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2201,7 +2218,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2234,7 +2251,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2269,7 +2286,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2293,7 +2310,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2322,7 +2339,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
     fireEvent.click(within(section).getByText('Advanced connection settings'))
@@ -2343,7 +2360,7 @@ describe('Settings > General tab', () => {
     useSettingsStore.setState({ h5AccessError: 'H5 unavailable' })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2365,7 +2382,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2400,7 +2417,7 @@ describe('Settings > General tab', () => {
     })
     render(<Settings />)
 
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2440,7 +2457,7 @@ describe('Settings > General tab', () => {
       },
     })
     render(<Settings />)
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2479,7 +2496,7 @@ describe('Settings > General tab', () => {
       },
     })
     render(<Settings />)
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2514,7 +2531,7 @@ describe('Settings > General tab', () => {
       }),
     })
     render(<Settings />)
-    fireEvent.click(screen.getByText('Phone connection'))
+    openPhoneSettings()
 
     const section = screen.getByRole('region', { name: 'Phone connection' })
     fireEvent.click(within(section).getByRole('tab', { name: 'Same Wi-Fi' }))
@@ -2594,7 +2611,9 @@ describe('Settings > General tab', () => {
     render(<Settings />)
 
     expect(screen.queryByText('Install')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('Desktop tools'))
     expect(screen.getByText('Terminal')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Agents & extensions'))
     expect(screen.getByText('MCP')).toBeInTheDocument()
     expect(screen.getByText('Plugins')).toBeInTheDocument()
   })

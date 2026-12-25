@@ -1,4 +1,7 @@
 import { DesktopUiPreferencesService } from './desktopUiPreferencesService.js'
+import { markCronSchedulerImported } from '../runtimeLoadState.js'
+
+markCronSchedulerImported()
 import { validateProjectAdditionalDirectories } from './projectDirectories.js'
 import { ProjectDirectoryIoError, readProjectDirectory } from '../../services/mcp/projectDirectoryIo.js'
 /**

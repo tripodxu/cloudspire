@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useState, useEffect, useId, useMemo, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { AppWindow, Brain, ChevronDown, ExternalLink, FolderInput, FolderOpen, Globe, LayoutGrid, Monitor, Palette, PanelLeft, PanelRight, RotateCw, Volume2, type LucideIcon } from 'lucide-react'
+import { AppWindow, Brain, ChevronDown, ExternalLink, FolderInput, FolderOpen, Globe, LayoutGrid, Monitor, Moon, Sun, Palette, PanelLeft, PanelRight, RotateCw, Volume2, type LucideIcon } from 'lucide-react'
 import {
   useSettingsStore,
   UI_ZOOM_DEFAULT,
@@ -51,6 +51,8 @@ import { isValidHttpProxyUrl } from '../settings/shared'
 import { isTouchH5Document } from '../../lib/touchH5'
 import { MODEL_REASONING_EFFORTS } from '../../../../src/shared/modelReasoning'
 import { AUTO_QUESTION_TIMEOUT_OPTIONS } from '../../../../src/shared/autoQuestionSettings'
+import './generalAppearance.css'
+import { applyQuickTheme } from '@/components/layout/quickTheme'
 import { ChatAppearanceSettings } from './ChatAppearanceSettings'
 import { DataMigrationSettings } from './DataMigrationSettings'
 import { TabBehaviorSettings } from './TabBehaviorSettings'
@@ -110,7 +112,11 @@ const GENERAL_CATEGORY_TABS: readonly GeneralCategoryTabDef[] = [
   { id: 'network', icon: Globe, label: 'settings.general.tab.network' },
 ]
 
-export function GeneralSettings({ initialCategory = 'appearance' }: { initialCategory?: GeneralSettingsCategory } = {}) {
+export function GeneralSettings({ initialCategory = 'appearance', searchRequest }: {
+  initialCategory?: GeneralSettingsCategory
+  /** The desktop rail owns the search field and sends a new request for each selection. */
+  searchRequest?: { query: string }
+} = {}) {
   const {
     currentModel,
     effortLevel,
@@ -188,7 +194,9 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
   const [activeCategory, setActiveCategory] = useState<GeneralSettingsCategory>(
     () => pendingGeneralSettingsCategory ?? initialCategory,
   )
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(searchRequest?.query ?? '')
+  const [showHints, setShowHints] = useState(false)
+  const [showThemes, setShowThemes] = useState(false)
   const [advancedAgentOpen, setAdvancedAgentOpen] = useState(false)
   const [storageDrawerOpen, setStorageDrawerOpen] = useState(false)
   const [searchDrawerOverrides, setSearchDrawerOverrides] = useState<Partial<Record<'advancedAgent' | 'storage', boolean>>>({})
@@ -366,6 +374,12 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
     setPendingGeneralSettingsCategory(null)
     scrollSettingsContainerToTop()
   }, [pendingGeneralSettingsCategory, scrollSettingsContainerToTop, setPendingGeneralSettingsCategory])
+
+  useEffect(() => {
+    if (!searchRequest) return
+    setSearchQuery(searchRequest.query)
+    scrollSettingsContainerToTop()
+  }, [searchRequest, scrollSettingsContainerToTop])
 
   const handleMigrationBusyChange = useCallback((busy: boolean) => {
     setMigrationRunning(busy)
@@ -975,71 +989,102 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
     </div>
   )
 
+  const zoomControl = (
+    <div
+      className={`settings-zoom-control flex items-center gap-3 ${isUiZoomDragging ? 'is-dragging' : ''}`}
+      style={{ '--settings-zoom-range-progress': uiZoomRangeProgress } as CSSProperties}
+    >
+      <div className="settings-zoom-range-wrap min-w-0 flex-1">
+        <div className="settings-zoom-preview" aria-hidden="true">
+          {uiZoomPercent}%
+        </div>
+        <input
+          type="range"
+          aria-label={t('settings.general.uiZoom')}
+          min={UI_ZOOM_MIN}
+          max={UI_ZOOM_MAX}
+          step={UI_ZOOM_STEP}
+          value={uiZoomDraft}
+          onPointerDown={() => {
+            setUiZoomDraggingState(true)
+          }}
+          onPointerUp={(e) => commitUiZoom(e.currentTarget.valueAsNumber)}
+          onPointerCancel={() => {
+            setUiZoomDraggingState(false)
+            setUiZoomDraft(uiZoom)
+          }}
+          onChange={(e) => {
+            const nextZoom = Number.isFinite(e.currentTarget.valueAsNumber)
+              ? e.currentTarget.valueAsNumber
+              : UI_ZOOM_DEFAULT
+            setUiZoomDraft(nextZoom)
+            if (!isUiZoomDraggingRef.current) {
+              setUiZoom(nextZoom)
+            }
+          }}
+          onBlur={(e) => {
+            if (uiZoomDraft !== uiZoom) {
+              commitUiZoom(e.currentTarget.valueAsNumber)
+            } else {
+              setUiZoomDraggingState(false)
+            }
+          }}
+          className="settings-zoom-range w-full"
+        />
+      </div>
+      <span className="w-11 shrink-0 text-right font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
+        {uiZoomPercent}%
+      </span>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="shrink-0"
+        aria-label={t('settings.general.uiZoomReset')}
+        title={t('settings.general.uiZoomReset')}
+        onClick={() => {
+          setIsUiZoomDragging(false)
+          setUiZoomDraft(UI_ZOOM_DEFAULT)
+          setUiZoom(UI_ZOOM_DEFAULT)
+        }}
+        icon={<RotateCw size={12} strokeWidth={1.75} aria-hidden="true" />}
+      >
+        100%
+      </Button>
+    </div>
+  )
+  const isTouchH5 = isTouchH5Document()
+  const sidebarControl = !isTouchH5 && (
+    <SettingsRow
+      title={t('settings.general.appearance.sidebarPosition')}
+      description={t('settings.general.appearance.sidebarPositionHint')}
+      data-testid="sidebar-position-setting"
+    >
+      <SegmentedControl<SidebarPosition>
+        label={t('settings.general.appearance.sidebarPosition')}
+        size="sm"
+        value={sidebarPosition}
+        onChange={setSidebarPosition}
+        items={[
+          {
+            value: 'left',
+            label: t('settings.general.appearance.sidebarPositionLeft'),
+            icon: <PanelLeft size={13} strokeWidth={1.75} aria-hidden="true" />,
+          },
+          {
+            value: 'right',
+            label: t('settings.general.appearance.sidebarPositionRight'),
+            icon: <PanelRight size={13} strokeWidth={1.75} aria-hidden="true" />,
+          },
+        ]}
+      />
+    </SettingsRow>
+  )
+
   const renderUiZoomSection = (title: ReactNode) => (
     <SettingsSection title={title} description={t('settings.general.uiZoomDescription')}>
       <SettingsGroup>
         <SettingsBlock className="space-y-3">
-          <div
-            className={`settings-zoom-control flex items-center gap-3 ${isUiZoomDragging ? 'is-dragging' : ''}`}
-            style={{ '--settings-zoom-range-progress': uiZoomRangeProgress } as CSSProperties}
-          >
-            <div className="settings-zoom-range-wrap min-w-0 flex-1">
-              <div className="settings-zoom-preview" aria-hidden="true">
-                {uiZoomPercent}%
-              </div>
-              <input
-                type="range"
-                aria-label={t('settings.general.uiZoom')}
-                min={UI_ZOOM_MIN}
-                max={UI_ZOOM_MAX}
-                step={UI_ZOOM_STEP}
-                value={uiZoomDraft}
-                onPointerDown={() => {
-                  setUiZoomDraggingState(true)
-                }}
-                onPointerUp={(e) => commitUiZoom(e.currentTarget.valueAsNumber)}
-                onPointerCancel={() => {
-                  setUiZoomDraggingState(false)
-                  setUiZoomDraft(uiZoom)
-                }}
-                onChange={(e) => {
-                  const nextZoom = Number.isFinite(e.currentTarget.valueAsNumber)
-                    ? e.currentTarget.valueAsNumber
-                    : UI_ZOOM_DEFAULT
-                  setUiZoomDraft(nextZoom)
-                  if (!isUiZoomDraggingRef.current) {
-                    setUiZoom(nextZoom)
-                  }
-                }}
-                onBlur={(e) => {
-                  if (uiZoomDraft !== uiZoom) {
-                    commitUiZoom(e.currentTarget.valueAsNumber)
-                  } else {
-                    setUiZoomDraggingState(false)
-                  }
-                }}
-                className="settings-zoom-range w-full"
-              />
-            </div>
-            <span className="w-11 shrink-0 text-right font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
-              {uiZoomPercent}%
-            </span>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="shrink-0"
-              aria-label={t('settings.general.uiZoomReset')}
-              title={t('settings.general.uiZoomReset')}
-              onClick={() => {
-                setIsUiZoomDragging(false)
-                setUiZoomDraft(UI_ZOOM_DEFAULT)
-                setUiZoom(UI_ZOOM_DEFAULT)
-              }}
-              icon={<RotateCw size={12} strokeWidth={1.75} aria-hidden="true" />}
-            >
-              100%
-            </Button>
-          </div>
+          {zoomControl}
           {uiZoomShortcuts}
         </SettingsBlock>
       </SettingsGroup>
@@ -1052,6 +1097,7 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
 
   const normalizedSearchQuery = searchQuery.trim().toLowerCase()
   const isSearching = normalizedSearchQuery.length > 0
+  const compactAppearance = Boolean(searchRequest) && !isSearching
 
   useEffect(() => {
     setSearchDrawerOverrides({})
@@ -1085,7 +1131,6 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
     tabRefs.current[target.id]?.focus()
   }
 
-  const isTouchH5 = isTouchH5Document()
   const showFilesSection = detectedEditors.length > 0 || !isTouchH5
   const showDesktopOnlySections = getDesktopHost().isDesktop
   const showStorageSection = isDesktopRuntime()
@@ -1114,6 +1159,11 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
   }
   const sectionMatches = {
     theme: matchSection([
+        t('settings.general.compact.workspace'),
+        t('settings.general.compact.customThemes'),
+        t('settings.general.compact.colorMode'),
+        t('settings.general.compact.layout'),
+        t('themeDiy.entryButton'),
         t('settings.general.appearanceTitle'),
         t('settings.general.appearanceDescription'),
         t('settings.general.appearance.white'),
@@ -1136,6 +1186,8 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
         'zoom scale shortcut 缩放 比例 快捷键',
       ]),
       chatAppearance: matchSection([
+        t('settings.general.compact.chatReading'),
+        t('settings.general.compact.moreReading'),
         t('settings.chatAppearance.title'),
         t('settings.chatAppearance.description'),
         t('settings.chatAppearance.font'),
@@ -1430,13 +1482,17 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
   }`
 
   return (
-    <div ref={rootRef} className="w-full min-w-0">
+    <div ref={rootRef} className={cx('w-full min-w-0', compactAppearance && 'general-compact', compactAppearance && !showHints && 'general-hide-hints')}>
       <div className="sticky top-0 z-[var(--z-sticky)] -mx-2 bg-[var(--color-surface)] px-2">
         <SettingsPageHeader
           title={t('settings.tab.general')}
           description={t('settings.general.pageDescription')}
           className="border-b-0 pb-3"
-          action={(
+          action={searchRequest && isSearching ? undefined : searchRequest ? (
+            <Button size="sm" variant="ghost" onClick={() => setShowHints(!showHints)} aria-pressed={showHints}>
+              {t(showHints ? 'settings.general.compact.hideHints' : 'settings.general.compact.showHints')}
+            </Button>
+          ) : (
             <div className="w-full sm:w-[240px]">
               <SearchField
                 size="sm"
@@ -1528,6 +1584,7 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
       {/* ─── Category 1: Appearance & Reading ─────────────────────────── */}
       <div
         id={`${tabListIdPrefix}-panel-appearance`}
+        className="general-appearance"
         role="tabpanel"
         aria-labelledby={`${tabListIdPrefix}-tab-appearance`}
         hidden={!isCategoryVisible('appearance')}
@@ -1536,10 +1593,22 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
           splits them into the ground each OS mode returns to. */}
       <div hidden={isSearching && !sectionMatches.theme}>
       <SettingsSection
-        title={withSearchTag(t('settings.general.appearanceTitle'), 'appearance')}
+        title={withSearchTag(t(compactAppearance ? 'settings.general.compact.workspace' : 'settings.general.appearanceTitle'), 'appearance')}
         description={t('settings.general.appearanceDescription')}
-        action={
-          <Button
+        action={<>
+          {compactAppearance && (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={showThemes}
+              onClick={() => setShowThemes(!showThemes)}
+              icon={<ChevronDown className={showThemes ? 'rotate-180' : ''} size={14} strokeWidth={1.75} aria-hidden="true" />}
+              iconPosition="end"
+            >
+              {t('settings.general.compact.customThemes')}
+            </Button>
+          )}
+          {(!compactAppearance || showThemes) && <Button
             size="sm"
             variant="tonal-outline"
             data-testid="open-theme-diy-button"
@@ -1547,130 +1616,132 @@ export function GeneralSettings({ initialCategory = 'appearance' }: { initialCat
             onClick={() => void openThemeDiyStudio()}
           >
             {t('themeDiy.entryButton')}
-          </Button>
-        }
+          </Button>}
+        </>}
       >
         <SettingsGroup>
-          <SettingsBlock className="px-4 py-4">
-            {followSystemTheme ? (
-              <div className="flex flex-col gap-4">
-                <div>
-                  <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">
-                    {t('settings.general.appearance.lightThemeLabel')}
-                  </p>
-                  <div className={`grid grid-cols-2 gap-3 ${THEME_GRID_WIDTH}`}>
-                    {LIGHT_THEMES.map(({ value, label }) => (
-                      <ThemeCard
-                        key={value}
-                        theme={value}
-                        label={label}
-                        selected={lightTheme === value && !customThemeState.lightCustomThemeId}
-                        onSelect={() => {
-                          void selectBuiltinTheme(value)
-                          void setTheme(value)
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <CustomThemeGallery
-                    groundFilter="light"
-                    selectedThemeId={customThemeState.lightCustomThemeId}
-                    onSelect={(themeId) => void selectCustomTheme(themeId, 'light')}
-                  />
-                </div>
-                <div>
-                  <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">
-                    {t('settings.general.appearance.darkThemeLabel')}
-                  </p>
-                  <div className={`grid grid-cols-2 gap-3 ${THEME_GRID_WIDTH}`}>
-                    {DARK_THEMES.map(({ value, label }) => (
-                      <ThemeCard
-                        key={value}
-                        theme={value}
-                        label={label}
-                        selected={darkTheme === value && !customThemeState.darkCustomThemeId}
-                        onSelect={() => {
-                          void selectBuiltinTheme(value)
-                          void setTheme(value)
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <CustomThemeGallery
-                    groundFilter="dark"
-                    selectedThemeId={customThemeState.darkCustomThemeId}
-                    onSelect={(themeId) => void selectCustomTheme(themeId, 'dark')}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div>
-                <div className={`grid grid-cols-2 gap-3.5 ${THEME_GRID_WIDTH}`}>
-                  {THEMES.map(({ value, label }) => (
-                    <ThemeCard
-                      key={value}
-                      theme={value}
-                      label={label}
-                      selected={theme === value && !customThemeState.activeCustomThemeId}
-                      onSelect={() => {
-                        void selectBuiltinTheme(value)
-                        void setTheme(value)
-                      }}
-                    />
-                  ))}
-                </div>
-                <CustomThemeGallery
-                  selectedThemeId={customThemeState.activeCustomThemeId}
-                  onSelect={(themeId) => void selectCustomTheme(themeId, 'active')}
-                />
-              </div>
-            )}
-          </SettingsBlock>
-          <SettingsSwitchRow
-            title={t('settings.general.appearance.followSystem')}
-            description={t('settings.general.appearance.followSystemHint')}
-            checked={followSystemTheme}
-            onChange={(checked) => {
-              setFollowSystemTheme(checked)
-              useCustomThemeStore.getState().syncAppliedOverlay()
-            }}
-          />
-          {!isTouchH5 && (
-            <SettingsRow
-              title={t('settings.general.appearance.sidebarPosition')}
-              description={t('settings.general.appearance.sidebarPositionHint')}
-              data-testid="sidebar-position-setting"
-            >
-              <SegmentedControl<SidebarPosition>
-                label={t('settings.general.appearance.sidebarPosition')}
+          {compactAppearance && !showThemes ? (
+            <SettingsRow title={t('settings.general.compact.colorMode')}>
+              <SegmentedControl<ThemeMode | 'system'>
+                label={t('settings.general.compact.colorMode')}
+                value={followSystemTheme ? 'system' : theme}
+                onChange={applyQuickTheme}
                 size="sm"
-                value={sidebarPosition}
-                onChange={setSidebarPosition}
                 items={[
-                  {
-                    value: 'left',
-                    label: t('settings.general.appearance.sidebarPositionLeft'),
-                    icon: <PanelLeft size={13} strokeWidth={1.75} aria-hidden="true" />,
-                  },
-                  {
-                    value: 'right',
-                    label: t('settings.general.appearance.sidebarPositionRight'),
-                    icon: <PanelRight size={13} strokeWidth={1.75} aria-hidden="true" />,
-                  },
+                  { value: 'white', label: t('settings.general.appearance.white'), icon: <Sun size={14} strokeWidth={1.75} aria-hidden="true" /> },
+                  { value: 'dark', label: t('settings.general.appearance.dark'), icon: <Moon size={14} strokeWidth={1.75} aria-hidden="true" /> },
+                  { value: 'system', label: t('quickSettings.system'), title: t('settings.general.appearance.followSystem'), icon: <Monitor size={14} strokeWidth={1.75} aria-hidden="true" /> },
                 ]}
               />
             </SettingsRow>
+          ) : (
+            <>
+              <SettingsBlock className="px-4 py-4">
+                {followSystemTheme ? (
+                  <div className="flex flex-col gap-4">
+                    <div>
+                      <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">
+                        {t('settings.general.appearance.lightThemeLabel')}
+                      </p>
+                      <div className={`grid grid-cols-2 gap-3 ${THEME_GRID_WIDTH}`}>
+                        {LIGHT_THEMES.map(({ value, label }) => (
+                          <ThemeCard
+                            key={value}
+                            theme={value}
+                            label={label}
+                            selected={lightTheme === value && !customThemeState.lightCustomThemeId}
+                            onSelect={() => {
+                              void selectBuiltinTheme(value)
+                              void setTheme(value)
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <CustomThemeGallery
+                        groundFilter="light"
+                        selectedThemeId={customThemeState.lightCustomThemeId}
+                        onSelect={(themeId) => void selectCustomTheme(themeId, 'light')}
+                      />
+                    </div>
+                    <div>
+                      <p className="mb-2 text-xs text-[var(--color-text-tertiary)]">
+                        {t('settings.general.appearance.darkThemeLabel')}
+                      </p>
+                      <div className={`grid grid-cols-2 gap-3 ${THEME_GRID_WIDTH}`}>
+                        {DARK_THEMES.map(({ value, label }) => (
+                          <ThemeCard
+                            key={value}
+                            theme={value}
+                            label={label}
+                            selected={darkTheme === value && !customThemeState.darkCustomThemeId}
+                            onSelect={() => {
+                              void selectBuiltinTheme(value)
+                              void setTheme(value)
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <CustomThemeGallery
+                        groundFilter="dark"
+                        selectedThemeId={customThemeState.darkCustomThemeId}
+                        onSelect={(themeId) => void selectCustomTheme(themeId, 'dark')}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <div className={`grid grid-cols-2 gap-3.5 ${THEME_GRID_WIDTH}`}>
+                      {THEMES.map(({ value, label }) => (
+                        <ThemeCard
+                          key={value}
+                          theme={value}
+                          label={label}
+                          selected={theme === value && !customThemeState.activeCustomThemeId}
+                          onSelect={() => {
+                            void selectBuiltinTheme(value)
+                            void setTheme(value)
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <CustomThemeGallery
+                      selectedThemeId={customThemeState.activeCustomThemeId}
+                      onSelect={(themeId) => void selectCustomTheme(themeId, 'active')}
+                    />
+                  </div>
+                )}
+              </SettingsBlock>
+              <SettingsSwitchRow
+                title={t('settings.general.appearance.followSystem')}
+                description={t('settings.general.appearance.followSystemHint')}
+                checked={followSystemTheme}
+                onChange={(checked) => {
+                  setFollowSystemTheme(checked)
+                  useCustomThemeStore.getState().syncAppliedOverlay()
+                }}
+              />
+            </>
           )}
+          {!compactAppearance && sidebarControl}
         </SettingsGroup>
       </SettingsSection>
       </div>
 
       <div hidden={isSearching && !sectionMatches.zoom}>
-        {renderUiZoomSection(withSearchTag(t('settings.general.uiZoom'), 'appearance'))}
+        {compactAppearance ? (
+          <SettingsSection title={t('settings.general.compact.layout')}>
+            <SettingsGroup>
+              {sidebarControl}
+              <SettingsRow title={t('settings.general.uiZoom')} description={t('settings.general.uiZoomDescription')} footer={showHints && uiZoomShortcuts}>
+                <div className="w-[min(100%,280px)]">{zoomControl}</div>
+              </SettingsRow>
+            </SettingsGroup>
+          </SettingsSection>
+        ) : renderUiZoomSection(withSearchTag(t('settings.general.uiZoom'), 'appearance'))}
       </div>
 
       <div hidden={isSearching && !sectionMatches.chatAppearance}>
-        <ChatAppearanceSettings titleBadge={categoryBadge('appearance')} />
+        <ChatAppearanceSettings compact={compactAppearance} titleBadge={categoryBadge('appearance')} />
       </div>
       </div>
 

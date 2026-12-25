@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AttachmentGallery } from '@/components/chat/AttachmentGallery'
 import { MessageActionBar } from '@/components/chat/MessageActionBar'
@@ -50,14 +50,16 @@ describe('complete message payloads', () => {
       input: { file_path: '/tmp/example.ts', old_string: oldString, new_string: 'fixed' },
     } as UIMessage
     if (message.type !== 'tool_use') throw new Error('Expected tool message')
-    await act(async () => {
-      render(<ToolCallBlock toolName="Edit" input={message.input} result={{ content: 'Successfully edited file', isError: false }} defaultExpanded />)
-    })
+    render(<ToolCallBlock toolName="Edit" input={message.input} result={{ content: 'Successfully edited file', isError: false }} defaultExpanded />)
+    // The cold renderer must retain the entire edit even before the diff engine loads.
+    const block = document.querySelector<HTMLElement>('[data-diff-block]')!
+    expect(block.querySelector('del')?.textContent).toBe(`− ${oldString}`)
+    expect(block.querySelector('ins')?.textContent).toBe('+ fixed')
     // Counted over the whole payload, in the diff block's own head.
-    const diffHead = within(document.querySelector<HTMLElement>('[data-diff-block]')!)
+    const diffHead = within(block)
     expect(diffHead.getByText('+1')).toBeInTheDocument()
     expect(diffHead.getByText('−130')).toBeInTheDocument()
-    expect(screen.getByText('HEAD_SENTINEL')).toBeInTheDocument()
+    expect(await diffHead.findByText('HEAD_SENTINEL')).toBeInTheDocument()
     expect(screen.getAllByText(oldLine)).toHaveLength(128)
     expect(screen.getByText('TAIL_SENTINEL')).toBeInTheDocument()
     expect(screen.getByText('fixed')).toBeInTheDocument()

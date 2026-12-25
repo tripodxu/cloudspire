@@ -1063,4 +1063,61 @@ describe('BrowserActivityCard', () => {
       useActivityDisplayModeStore.setState({ mode: 'compact' })
     }
   })
+
+  it('fetches authenticated thumbnail and full preview blob URLs for paginated media=ref screenshots', async () => {
+    const authed = await import('@/lib/authedImage')
+    const savedRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeSpy })
+    const fetchSpy = vi
+      .spyOn(authed, 'fetchServerImageBlobUrl')
+      .mockResolvedValueOnce('blob:browser-thumb-1')
+      .mockResolvedValueOnce('blob:browser-full-1')
+    try {
+      const b1 = makeCall({ id: 'br-1', toolUseId: 'tu-br-1', toolName: 'BrowserSnapshot', input: {} })
+      const resultMap = new Map<string, ToolResult>([
+        [
+          'tu-br-1',
+          {
+            id: 'r-br-1',
+            type: 'tool_result',
+            toolUseId: 'tu-br-1',
+            content: [
+              {
+                type: 'image',
+                source: {
+                  type: 'ref',
+                  media_type: 'image/png',
+                  url: '/api/sessions/sess-ref/tool-images/tu-br-1/0?variant=thumb',
+                  bytes: 512,
+                },
+              },
+            ],
+            isError: false,
+            timestamp: 1000,
+          },
+        ],
+      ])
+
+      const { unmount } = render(
+        <BrowserActivityCard sessionId="sess-ref" toolCalls={[b1]} resultMap={resultMap} />,
+      )
+
+      const thumbBtn = await screen.findByRole('button', { name: /preview/i })
+      expect(thumbBtn.querySelector('img')).toHaveAttribute('src', 'blob:browser-thumb-1')
+      expect(fetchSpy).toHaveBeenCalledWith('/api/sessions/sess-ref/tool-images/tu-br-1/0?variant=thumb')
+
+      fireEvent.click(thumbBtn)
+      await screen.findByRole('dialog')
+      expect(fetchSpy).toHaveBeenCalledWith('/api/sessions/sess-ref/tool-images/tu-br-1/0?variant=full')
+
+      unmount()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:browser-thumb-1')
+      expect(revokeSpy).toHaveBeenCalledWith('blob:browser-full-1')
+    } finally {
+      fetchSpy.mockRestore()
+      if (savedRevoke) Object.defineProperty(URL, 'revokeObjectURL', savedRevoke)
+      else delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+    }
+  })
 })

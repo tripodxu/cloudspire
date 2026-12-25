@@ -451,20 +451,24 @@ export class ElectronServerRuntime {
 
     // Prefer the configured fixed port, then the previous run's port, so
     // phone bookmarks / QR codes / reverse proxies survive restarts (#767).
-    const port = await this.deps.reserveServerPort(
-      SERVER_BIND_HOST,
-      this.deps.preferredServerPorts(this.baseEnv),
-    )
+    // Overlap port reservation, Browser Use bridge start, and sidecar env resolution.
+    const [port, browserBridgeUrl, baseEnv] = await Promise.all([
+      this.deps.reserveServerPort(
+        SERVER_BIND_HOST,
+        this.deps.preferredServerPorts(this.baseEnv),
+      ),
+      this.resolveBrowserBridgeUrl
+        ? this.resolveBrowserBridgeUrl().catch(error => {
+            const message = error instanceof Error ? error.message : String(error)
+            console.error(`[desktop] failed to start browser use bridge for server sidecar: ${sanitizeHostDiagnostic(message)}`)
+            return null
+          })
+        : Promise.resolve(null),
+      this.resolveSidecarBaseEnv(),
+    ])
     const url = `http://${SERVER_CONTROL_HOST}:${port}`
     const logs: string[] = []
-    const browserBridgeUrl = this.resolveBrowserBridgeUrl
-      ? await this.resolveBrowserBridgeUrl().catch(error => {
-          const message = error instanceof Error ? error.message : String(error)
-          console.error(`[desktop] failed to start browser use bridge for server sidecar: ${sanitizeHostDiagnostic(message)}`)
-          return null
-        })
-      : null
-    const env = this.withServerAccessTokens(await this.resolveSidecarBaseEnv(), browserBridgeUrl)
+    const env = this.withServerAccessTokens(baseEnv, browserBridgeUrl)
     this.assertCurrentGeneration(generation)
     const plan = createServerPlan({
       desktopRoot: this.desktopRoot,

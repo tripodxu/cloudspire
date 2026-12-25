@@ -1,5 +1,5 @@
 import { fetchServerImageBlobUrl } from '@/lib/authedImage'
-import { toolResultImageToBlob } from '@/lib/toolResultContent'
+import { toolResultImageFullUrl, toolResultImageToBlob } from '@/lib/toolResultContent'
 import type { GalleryImage } from '@/components/chat/conversationImageGallery'
 
 const IMAGE_EXTENSION_BY_MEDIA_TYPE: Record<string, string> = {
@@ -28,8 +28,12 @@ export async function downloadGalleryImage(image: GalleryImage): Promise<void> {
     }
 
     if (image.inline) {
-      ownedUrl = URL.createObjectURL(toolResultImageToBlob(image.inline))
-      src = ownedUrl
+      if (image.inline.url) {
+        src = await resolveSource(toolResultImageFullUrl(image.inline.url))
+      } else {
+        ownedUrl = URL.createObjectURL(toolResultImageToBlob(image.inline))
+        src = ownedUrl
+      }
     } else if (image.fullSrc && image.fullSrc !== image.src) {
       try {
         src = await resolveSource(image.fullSrc)

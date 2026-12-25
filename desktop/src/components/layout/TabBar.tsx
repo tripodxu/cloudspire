@@ -127,7 +127,7 @@ type PendingCloseRequest = {
   runningSessionIds: string[]
 }
 
-export function TabBar() {
+export function TabBar({ actions }: { actions?: React.ReactNode } = {}) {
   useProjectDisplayNameRevision()
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
@@ -862,6 +862,7 @@ export function TabBar() {
       )}
 
       {rightScrollControl}
+      {actions}
       {!isRightSidebar && <WindowControls />}
       {reserveWindowsCollapsedSpacer && (
         <div

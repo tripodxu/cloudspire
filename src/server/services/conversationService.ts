@@ -1,4 +1,7 @@
 import { sanitizeRetryDiagnosticText } from '../../services/api/errorUtils.js'
+import { markConversationServiceImported } from '../runtimeLoadState.js'
+
+markConversationServiceImported()
 import { closeSideChatsForParent, getSideChat, isSideChatId, SIDE_CHAT_BOUNDARY, THEME_DIY_PARENT_SENTINEL } from './sideChatRegistry.js'
 import { migrationMaintenance, waitForMigrationExit } from '../migrationMaintenance.js'
 import { powerActivityClock } from './powerActivityClock.js'
@@ -56,24 +59,15 @@ import {
   type AntigravityAccountInfo,
   type AntigravitySlashCommand,
 } from './antigravityAcp.js'
-import {
-  AntigravityConversation,
-  type AntigravityTurnFinishedInfo,
-} from './antigravityConversation.js'
+import type { AntigravityConversation, AntigravityTurnFinishedInfo } from './antigravityConversation.js'
 import { antigravityAuxSessionManager } from './antigravityAuxSession.js'
 import {
   ANTIGRAVITY_FORK_SYSTEM_PROMPT_APPEND,
   ANTIGRAVITY_SIDE_CHAT_SYSTEM_PROMPT_APPEND,
   loadAntigravityForkSeedContext,
 } from './antigravityForkContext.js'
-import {
-  createAntigravityBrowserUseBridge,
-  type AntigravityBrowserUseBridge,
-} from './antigravityBrowserUseBridge.js'
-import {
-  createAntigravityComputerUseBridge,
-  type AntigravityComputerUseBridge,
-} from './antigravityComputerUseBridge.js'
+import type { AntigravityBrowserUseBridge } from './antigravityBrowserUseBridge.js'
+import type { AntigravityComputerUseBridge } from './antigravityComputerUseBridge.js'
 import {
   buildInlineSessionReferenceFallbackContext,
   createAntigravitySessionReferenceBridge,
@@ -357,6 +351,8 @@ function networkRoutingFingerprint(
 }
 
 type SessionProcess = {
+  /** Monotonic per-process identity so stale timers can never stop a newer CLI instance. */
+  instanceId: number
   /** A terminating process cannot accept a late permission or user turn. */
   controlRevoked?: boolean
   startedAt?: number
@@ -534,6 +530,7 @@ export type ConversationServiceProcessDeps = {
 }
 
 export class ConversationService {
+  private nextInstanceId = 1
   private sessionStopPromises = new Map<string, Promise<void>>()
   private sessions = new Map<string, SessionProcess>()
   private readonly teamWorkerPermissionOrigins = new WeakMap<object, { sessionId: string; process: SessionProcess }>()
@@ -866,21 +863,23 @@ export class ConversationService {
       )
     }
     if (this.sessions.has(sessionId)) return
-    // Re-read so an edit made outside the settings API applies to new CLIs.
-    this.promptSuggestionsSettingEnabled = await new SettingsService().getNextPromptSuggestionsEnabled()
-
     const side = getSideChat(sessionId)
     if (isSideChatId(sessionId) && (!side || side.closed || side.started)) {
       throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
     }
-    if (options?.teamWorker && (await sessionService.getSessionLaunchInfo(options.teamWorker.parentSessionId))?.agentProfile === 'lean') {
+    // Both snapshots are independent. A worker must inherit permissions and
+    // directories from the same parent revision, even during a concurrent edit.
+    const [suggestionsEnabled, launchSnapshot] = await Promise.all([
+      new SettingsService().getNextPromptSuggestionsEnabled(),
+      sessionService.getSessionLaunchInfo(options?.teamWorker?.parentSessionId ?? sessionId),
+    ])
+    this.promptSuggestionsSettingEnabled = suggestionsEnabled
+    if (options?.teamWorker && launchSnapshot?.agentProfile === 'lean') {
       throw new ConversationStartupError('Agent teams are unavailable in lean sessions', 'LEAN_CAPABILITY_UNAVAILABLE')
     }
-    const launchInfo = options?.teamWorker ? null : await sessionService.getSessionLaunchInfo(sessionId)
+    const launchInfo = options?.teamWorker ? null : launchSnapshot
     const isAntigravity = options?.providerId === ANTIGRAVITY_PROVIDER_ID
-    const additionalDirectories = (options?.teamWorker
-      ? (await sessionService.getSessionLaunchInfo(options.teamWorker.parentSessionId))?.additionalDirectories
-      : launchInfo?.additionalDirectories) ?? []
+    const additionalDirectories = launchSnapshot?.additionalDirectories ?? []
     const isUnstartedStandaloneSideChat = Boolean(side && !side.started && !side.resumePath)
     if (isAntigravity && (!launchInfo || (side && !isUnstartedStandaloneSideChat && side.launchInfo.runtimeProviderId !== ANTIGRAVITY_PROVIDER_ID) || options?.teamWorker || launchInfo.agentProfile === 'lean')) {
       throw new AntigravityError('ANTIGRAVITY_UNSUPPORTED', 'Antigravity requires a standard chat session.')
@@ -1163,6 +1162,7 @@ export class ConversationService {
       resolveSdkAttached = resolve
     })
     const session: SessionProcess = {
+      instanceId: this.nextInstanceId++,
       proc,
       startedAt: Date.now(),
       sdkConnectedAt: null,
@@ -1386,6 +1386,12 @@ export class ConversationService {
     const retainForkSeedPending = forkSeedPending && loadedForkSeed?.status !== 'empty'
 
     const isThemeDiySession = side?.parentSessionId === THEME_DIY_PARENT_SENTINEL
+    // Load ACP and its tools together, before acquiring any bridge resources.
+    const [{ AntigravityConversation }, { createAntigravityComputerUseBridge }, { createAntigravityBrowserUseBridge }] = await Promise.all([
+      import('./antigravityConversation.js'),
+      import('./antigravityComputerUseBridge.js'),
+      import('./antigravityBrowserUseBridge.js'),
+    ])
     let bridge = await createAntigravityComputerUseBridge(sessionId)
     let browserUseBridge: AntigravityBrowserUseBridge | null = null
     let sessionReferenceBridge: AntigravitySessionReferenceBridge | null = null
@@ -1520,6 +1526,7 @@ export class ConversationService {
       slash_commands: acp.initialAvailableCommands,
     }
     const session: SessionProcess = {
+      instanceId: this.nextInstanceId++,
       proc: acp.proc,
       workDir,
       permissionMode: acp.permissionMode,
@@ -3387,19 +3394,32 @@ export class ConversationService {
     pending.clear()
   }
 
+  getSessionInstanceId(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.instanceId ?? null
+  }
+
   /**
    * `keepTeamWorkers` is for restarting a lead's process (runtime or
    * permission change): approved team members are independent processes and
    * keep working while the lead's process is replaced.
+   *
+   * When `expectedInstanceId` is provided, only stops if the currently
+   * registered process matches that exact instance (stale timer guard).
    */
-  stopSession(sessionId: string, options?: { keepTeamWorkers?: boolean }): void {
+  stopSession(
+    sessionId: string,
+    options?: { keepTeamWorkers?: boolean; expectedInstanceId?: number },
+  ): boolean {
+    const session = this.sessions.get(sessionId)
+    if (!session) return false
+    if (options?.expectedInstanceId !== undefined && session.instanceId !== options.expectedInstanceId) {
+      return false
+    }
     if (!options?.keepTeamWorkers) {
       for (const [childId, child] of this.sessions) {
         if (child.teamWorker?.parentSessionId === sessionId) this.stopSession(childId)
       }
     }
-    const session = this.sessions.get(sessionId)
-    if (!session) return
 
     this.cancelAntigravityPromptSuggestion(sessionId, session)
     this.cancelPendingControlRequests(session)
@@ -3413,6 +3433,7 @@ export class ConversationService {
       void antigravityAuxSessionManager.disposeSession(sessionId)
     }
     this.killProcess(sessionId, session)
+    return true
   }
 
   async stopSessionAndWait(
@@ -3568,6 +3589,7 @@ export class ConversationService {
     await Promise.all(activeSessions.map(async ([sessionId, session]) => {
       this.cancelAntigravityPromptSuggestion(sessionId, session)
       this.cancelPendingControlRequests(session)
+      this.clearSessionAutoAnswerWaits(session)
       if (session.antigravity) {
         // 先撤销控制和实时输出（不能在关停时触发延迟重启），但保留历史写入所有权。
         session.controlRevoked = true
@@ -3597,16 +3619,18 @@ export class ConversationService {
   ): Promise<void> {
     this.killProcess(sessionId, session, 'SIGTERM')
 
+    let termTimer: ReturnType<typeof setTimeout> | undefined
     const exited = await Promise.race([
       session.proc.exited.then(() => true, () => !requireExit),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
-    ])
+      new Promise<boolean>((resolve) => { termTimer = setTimeout(() => resolve(false), timeoutMs) }),
+    ]).finally(() => { if (termTimer !== undefined) clearTimeout(termTimer) })
     if (!exited) {
       this.killProcess(sessionId, session, 'SIGKILL')
+      let killTimer: ReturnType<typeof setTimeout> | undefined
       const killed = await Promise.race([
         session.proc.exited.then(() => true, () => !requireExit),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500)),
-      ])
+        new Promise<boolean>((resolve) => { killTimer = setTimeout(() => resolve(false), 500) }),
+      ]).finally(() => { if (killTimer !== undefined) clearTimeout(killTimer) })
       if (requireExit && !killed) throw new Error(`CLI process did not confirm exit for session: ${sessionId}`)
     }
     await this.waitForProcessOutputDrain(session, timeoutMs)
@@ -3762,10 +3786,11 @@ export class ConversationService {
     timeoutMs = 250,
   ): Promise<void> {
     const outputDrain = session.outputDrain ?? Promise.resolve()
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       outputDrain.catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-    ])
+      new Promise<void>((resolve) => { drainTimer = setTimeout(resolve, timeoutMs) }),
+    ]).finally(() => { if (drainTimer !== undefined) clearTimeout(drainTimer) })
   }
 
   private sendSdkMessage(
@@ -4016,8 +4041,10 @@ export class ConversationService {
     // first-byte budget (a lower cap would kill legitimate long responses even
     // earlier); the per-turn hot update below mirrors this for live turns.
     const streamMaxDurationMs = resolveStreamMaxDurationMs(networkEnv.API_TIMEOUT_MS)
-    const traceCaptureEnabled = (await readTraceCaptureSettings()).enabled
-    const agentTeamsEnabled = await new SettingsService().getAgentTeamsEnabled()
+    const [{ enabled: traceCaptureEnabled }, agentTeamsEnabled] = await Promise.all([
+      readTraceCaptureSettings(),
+      new SettingsService().getAgentTeamsEnabled(),
+    ])
     if (explicitProviderEnv && options?.model?.trim()) {
       explicitProviderEnv.ANTHROPIC_MODEL = options.model.trim()
     }

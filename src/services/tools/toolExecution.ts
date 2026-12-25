@@ -1254,8 +1254,12 @@ async function checkPermissionsAndCallTool(
     const durationMs = Math.max(0, Date.now() - startTime)
     addToToolDuration(durationMs)
 
-    // Log tool content/output as span event if enabled
-    if (result.data && typeof result.data === 'object') {
+    // Log tool content/output as span event only if OTEL_LOG_TOOL_CONTENT is enabled
+    if (
+      /^(?:1|true|yes|on)$/i.test((process.env.OTEL_LOG_TOOL_CONTENT ?? '').trim()) &&
+      result.data &&
+      typeof result.data === 'object'
+    ) {
       const contentAttributes: Record<string, string | number | boolean> = {}
 
       // Read tool: capture file_path and content
@@ -1311,11 +1315,13 @@ async function checkPermissionsAndCallTool(
     }
 
     endToolExecutionSpan({ success: true })
-    // Pass tool result for new_context logging
+    // Pass tool result for new_context logging only when tracing is enabled.
     const toolResultStr =
-      result.data && typeof result.data === 'object'
-        ? jsonStringify(result.data)
-        : String(result.data ?? '')
+      isBetaTracingEnabled() || Boolean(process.env.OTEL_TRACES_EXPORTER)
+        ? result.data && typeof result.data === 'object'
+          ? jsonStringify(result.data)
+          : String(result.data ?? '')
+        : undefined
     endToolSpan(toolResultStr)
 
     // Map the tool result to API format once and cache it. This block is reused
@@ -1325,11 +1331,28 @@ async function checkPermissionsAndCallTool(
       toolUseID,
     )
     const mappedContent = mappedToolResultBlock.content
-    const toolResultSizeBytes = !mappedContent
-      ? 0
-      : typeof mappedContent === 'string'
-        ? mappedContent.length
-        : jsonStringify(mappedContent).length
+    let toolResultSizeBytes = 0
+    if (typeof mappedContent === 'string') {
+      toolResultSizeBytes = mappedContent.length
+    } else if (Array.isArray(mappedContent)) {
+      for (const block of mappedContent) {
+        if (block && typeof block === 'object') {
+          if ('text' in block && typeof block.text === 'string') {
+            toolResultSizeBytes += block.text.length
+          } else if (
+            'source' in block &&
+            block.source &&
+            typeof block.source === 'object' &&
+            'data' in block.source &&
+            typeof block.source.data === 'string'
+          ) {
+            toolResultSizeBytes += block.source.data.length
+          } else {
+            toolResultSizeBytes += jsonStringify(block).length
+          }
+        }
+      }
+    }
 
     // Extract file extension for file-related tools
     let fileExtension: ReturnType<typeof getFileExtensionForAnalytics>

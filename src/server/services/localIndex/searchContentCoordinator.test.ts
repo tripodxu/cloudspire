@@ -432,32 +432,52 @@ describe('search content coordinator', () => {
     await mkdir(join(nested, '..'), { recursive: true })
     await writeFile(owner, userLine('owner'))
     await writeFile(nested, userLine('nested owner deletion needle'))
+    const unrelated = join(project, 'other.jsonl')
+    await writeFile(unrelated, userLine('another session'))
     let watcherOptions: ReconciliationWatcherOptions | undefined
+    let sourceScans = 0
     const coordinator = createSearchContentCoordinator({
       resolveScope: () => scope,
       resolveDatabasePath: () => join(scope, 'cloudspire', 'db', 'search-index-v1.sqlite'),
+      createIndex(database, activeScope) {
+        const index = createSearchContentIndex(database, { scope: activeScope })
+        return {
+          ...index,
+          listSources() {
+            sourceScans++
+            return index.listSources()
+          },
+        }
+      },
       createWatcher: options => {
         watcherOptions = options
         return noOpWatcher()
       },
     })
-    await coordinator.start()
-    await waitForStatus(coordinator.getStatus, 'ready')
-    expect(coordinator.search('needle')?.sessions[0]?.ownerTranscriptPath).toBe(owner)
+    try {
+      await coordinator.start()
+      await waitForStatus(coordinator.getStatus, 'ready')
+      expect(coordinator.search('needle')?.sessions[0]?.ownerTranscriptPath).toBe(owner)
 
-    await rm(owner)
-    watcherOptions?.onDirty?.()
-    await watcherOptions?.onBatch({ paths: [owner], fullSweep: false })
-    const degraded = await waitForStatus(coordinator.getStatus, 'degraded')
-    expect(degraded.lastErrorCode).toBe('SEARCH_CONTENT_OWNER_MISSING')
-    expect(coordinator.search('needle')).toBeNull()
+      expect(sourceScans).toBe(0)
+      await rm(owner)
+      watcherOptions?.onDirty?.()
+      await watcherOptions?.onBatch({ paths: [owner], fullSweep: false })
+      const degraded = await waitForStatus(coordinator.getStatus, 'degraded')
+      expect(degraded.lastErrorCode).toBe('SEARCH_CONTENT_OWNER_MISSING')
+      expect(degraded.discovered).toBe(1)
+      expect(sourceScans).toBe(0)
+      expect(coordinator.search('needle')).toBeNull()
 
-    await writeFile(owner, userLine('restored owner'))
-    watcherOptions?.onDirty?.()
-    await watcherOptions?.onBatch({ paths: [owner], fullSweep: false })
-    await waitForStatus(coordinator.getStatus, 'ready')
-    expect(coordinator.search('needle')?.sessions[0]?.ownerTranscriptPath).toBe(owner)
-    await coordinator.stop()
+      await writeFile(owner, userLine('restored owner'))
+      watcherOptions?.onDirty?.()
+      await watcherOptions?.onBatch({ paths: [owner], fullSweep: false })
+      await waitForStatus(coordinator.getStatus, 'ready')
+      expect(coordinator.search('needle')?.sessions[0]?.ownerTranscriptPath).toBe(owner)
+      expect(coordinator.search('another')?.sessions[0]?.ownerTranscriptPath).toBe(unrelated)
+    } finally {
+      await coordinator.stop()
+    }
   })
 
   test('serializes restart behind stop so an old stop cannot close the new connection', async () => {

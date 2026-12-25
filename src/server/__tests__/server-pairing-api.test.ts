@@ -326,8 +326,10 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
     expect(ticketBody.ttlSeconds).toBe(30)
 
     const ws = new WebSocket(`${wsBaseUrl}/ws/ticket-session-1?ticket=${encodeURIComponent(ticketBody.ticket)}`)
-    const opened = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), 3_000)
+    // The first upgrade also loads the session runtime. Bound cold loading
+    // separately from the existing three-second revocation deadline below.
+    const opened = await new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out opening the first session WebSocket')), 10_000)
       ws.addEventListener('open', () => {
         clearTimeout(timer)
         resolve(true)
@@ -360,5 +362,5 @@ describe('server pairing, admin auth API, and desktop Host Mode CORS preflight',
 
     const closed = await closedPromise
     expect(closed.code).toBe(4001)
-  })
+  }, 15_000)
 })

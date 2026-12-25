@@ -1,19 +1,39 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { useUIStore } from '@/stores/uiStore'
 import { useTabStore } from '../../stores/tabStore'
 import { EmptySession } from '../../pages/EmptySession'
-import { ActiveSession } from '../../pages/ActiveSession'
-import { ScheduledTasks } from '../../pages/ScheduledTasks'
-import { ExtensionMarket } from '@/pages/ExtensionMarket'
-import { Settings } from '../../pages/Settings'
-import { TerminalSettings } from '../../pages/TerminalSettings'
-import { SubagentRunPage, TeamMemberRunPage } from '../../pages/SubagentRunPage'
-import { AgentTeamsWorkbenchTab } from '../agentTeams/AgentTeamsWorkbenchTab'
+import { loadActiveSessionModule } from '../../pages/activeSessionModule'
+export { preloadActiveSession } from '../../pages/activeSessionModule'
 import { WorkspaceBrowserGuestLayer } from '../workbench/WorkspaceBrowserGuestLayer'
 import {
   useBrowserUseEventBridge,
   useWorkspaceBrowserEventBridge,
-} from '../workbench/WorkspaceSurface'
+} from '@/components/workbench/useWorkspaceBrowserEvents'
+
+const ActiveSession = lazy(loadActiveSessionModule)
+const ScheduledTasks = lazy(() =>
+  import('../../pages/ScheduledTasks').then((mod) => ({ default: mod.ScheduledTasks })),
+)
+const ExtensionMarket = lazy(() =>
+  import('@/pages/ExtensionMarket').then((mod) => ({ default: mod.ExtensionMarket })),
+)
+const Settings = lazy(() =>
+  import('../../pages/Settings').then((mod) => ({ default: mod.Settings })),
+)
+const TerminalSettings = lazy(() =>
+  import('../../pages/TerminalSettings').then((mod) => ({ default: mod.TerminalSettings })),
+)
+const SubagentRunPage = lazy(() =>
+  import('../../pages/SubagentRunPage').then((mod) => ({ default: mod.SubagentRunPage })),
+)
+const TeamMemberRunPage = lazy(() =>
+  import('../../pages/SubagentRunPage').then((mod) => ({ default: mod.TeamMemberRunPage })),
+)
+const AgentTeamsWorkbenchTab = lazy(() =>
+  import('../agentTeams/AgentTeamsWorkbenchTab').then((mod) => ({
+    default: mod.AgentTeamsWorkbenchTab,
+  })),
+)
 
 type ContentRouterProps = {
   /**
@@ -131,7 +151,9 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
         }`}
       >
         {retainedSessionId ? (
-          <ActiveSession sessionId={retainedSessionId} active={Boolean(activeSessionId)} />
+          <Suspense fallback={null}>
+            <ActiveSession sessionId={retainedSessionId} active={Boolean(activeSessionId)} />
+          </Suspense>
         ) : null}
         <WorkspaceBrowserGuestLayer />
       </div>
@@ -150,7 +172,9 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
       )}
       {page && (
         <div className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 flex-col overflow-hidden">
-          {page}
+          <Suspense fallback={null}>
+            {page}
+          </Suspense>
         </div>
       )}
       {terminalTabs.map((tab) => {
@@ -166,14 +190,16 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
               visible ? 'z-[var(--z-sticky)] opacity-100' : 'pointer-events-none z-0 opacity-0'
             }`}
           >
-            <TerminalSettings
-              active={active}
-              cwd={tab.terminalCwd}
-              runtimeId={tab.terminalRuntimeId ?? tab.sessionId}
-              workspace
-              testId={`terminal-host-${tab.sessionId}`}
-              onNewTerminal={() => useTabStore.getState().openTerminalTab(tab.terminalCwd)}
-            />
+            <Suspense fallback={null}>
+              <TerminalSettings
+                active={active}
+                cwd={tab.terminalCwd}
+                runtimeId={tab.terminalRuntimeId ?? tab.sessionId}
+                workspace
+                testId={`terminal-host-${tab.sessionId}`}
+                onNewTerminal={() => useTabStore.getState().openTerminalTab(tab.terminalCwd)}
+              />
+            </Suspense>
           </div>
         )
       })}

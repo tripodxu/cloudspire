@@ -19,16 +19,8 @@ import {
 import {
   parseAntigravityExecutorWarning,
   type AntigravityExecutorWarning,
-} from './antigravityConversation.js'
-import {
-  buildPromptOptimizeUserMessage,
-  cleanOptimizedPrompt,
-} from '../../utils/promptOptimize.js'
-import {
-  cleanSuggestionCandidate,
-  shouldFilterSuggestion,
-  SUGGESTION_PROMPT,
-} from '../../services/PromptSuggestion/promptSuggestion.js'
+} from './antigravityExecutorWarning.js'
+import { buildPromptOptimizeUserMessage, cleanOptimizedPrompt } from '../../utils/promptOptimizeText.js'
 
 const DEFAULT_IDLE_TTL_MS = 10 * 60_000
 const DEFAULT_MAX_AUX_TURNS = 16
@@ -1075,6 +1067,8 @@ export class AntigravityAuxSessionManager {
         addedChars = snapshotCheck.text.length
       }
 
+      const { cleanSuggestionCandidate, shouldFilterSuggestion, SUGGESTION_PROMPT } =
+        await import('../../services/PromptSuggestion/promptSuggestion.js')
       const suggestionInstruction = [
         '<system-reminder>SUGGESTION MODE. Predict the user\'s next message based ONLY on the <conversation_context> and <conversation_update> transcripts from the main conversation. You have NO tools available; do NOT call any tools.</system-reminder>',
         SUGGESTION_PROMPT,

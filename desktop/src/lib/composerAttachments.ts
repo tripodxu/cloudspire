@@ -105,6 +105,8 @@ export async function withDesktopImagePreviews<T extends DesktopPreviewCandidate
   const host = getDesktopHost()
   if (!host.isDesktop || isRemoteServerMode()) return attachments
 
+  // Clipboard tools can reuse a path for a different image on the next paste.
+  const reads = new Map<string, Promise<string | null>>()
   return Promise.all(attachments.map(async (attachment) => {
     if (attachment.type !== 'image' || attachment.data || !attachment.path) {
       return attachment
@@ -115,7 +117,12 @@ export async function withDesktopImagePreviews<T extends DesktopPreviewCandidate
       }
       return attachment
     }
-    const previewUrl = await readDesktopImagePreview(attachment.path)
+    let read = reads.get(attachment.path)
+    if (!read) {
+      read = readDesktopImagePreview(attachment.path)
+      reads.set(attachment.path, read)
+    }
+    const previewUrl = await read
     return previewUrl ? { ...attachment, previewUrl } : attachment
   }))
 }

@@ -25,6 +25,7 @@ import {
   createServerPlan,
   electronHostDiagnosticsFile,
   formatStartupError,
+  hasRunningWindowsImage,
   httpToWebSocketUrl,
   HOST_DIAGNOSTICS_BYTE_LIMIT,
   HOST_DIAGNOSTICS_LINE_LIMIT,
@@ -845,6 +846,17 @@ describe('Electron sidecar manager', () => {
       expect.any(Array),
       expect.anything(),
     )
+  })
+
+  it('skips PowerShell when tasklist confirms no sidecar image is running', () => {
+    const empty = vi.fn(() => ({ error: undefined, status: 0, stdout: 'INFO: No tasks are running which match the specified criteria.\r\n' }))
+    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, empty as never)).toBe(false)
+
+    const running = vi.fn(() => ({ error: undefined, status: 0, stdout: '"claude-sidecar-x86_64-pc-windows-msvc.exe","4321","Console","1","50,000 K"\r\n' }))
+    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, running as never)).toBe(true)
+
+    const failed = vi.fn(() => ({ error: new Error('missing'), status: 1, stdout: '' }))
+    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, failed as never)).toBe(true)
   })
 
   it('kills orphan sidecars with taskkill and tolerates failures', () => {

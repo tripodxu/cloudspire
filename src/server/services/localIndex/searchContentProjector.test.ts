@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, test } from 'bun:test'
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { withHistoryReadBudget } from '../boundedSessionHistory.js'
 import { openSearchContentDatabase } from './searchContentDatabase.js'
 import { createSearchContentIndex } from './searchContentIndex.js'
 import {
@@ -255,6 +256,36 @@ describe('search content projector', () => {
 
 
 describe('bounded search projection', () => {
+  it('yields to a history context between batches without publishing cancelled work', async () => {
+    const { database, index, projector, candidate, sourcePath } = await setup()
+    try {
+      await writeFile(sourcePath, line({ type: 'user', message: { content: 'original' } }))
+      await projector.projectSource(candidate)
+      const before = index.getSource(sourcePath)
+      const controller = new AbortController()
+      let batches = 0
+      const replacement = createSearchContentProjector({
+        database, index, signal: controller.signal,
+        onBatch: () => {
+          batches++
+          setImmediate(() => controller.abort())
+        },
+      })
+      await writeFile(sourcePath, Array.from({ length: 600 }, (_, i) =>
+        line({ type: 'user', message: { content: 'new row ' + i } }),
+      ).join(''))
+      const result = await withHistoryReadBudget(undefined, () => replacement.projectSource(candidate), 'context')
+      expect(result.kind).toBe('retry')
+      expect(batches).toBe(1)
+      expect(index.getSource(sourcePath)).toEqual(before)
+      expect(database.read(reader => reader.get<{ body: string }>('SELECT body FROM search_documents'))?.body).toBe('original')
+      await withHistoryReadBudget(undefined, () => projector.projectSource(candidate), 'context')
+      expect(database.read(reader => reader.get<{ n: number }>('SELECT COUNT(*) AS n FROM search_documents'))?.n).toBe(600)
+    } finally {
+      database.close()
+    }
+  })
+
   it('flushes bounded batches without exposing a partially replaced source', async () => {
     const { database, index, projector, candidate, sourcePath } = await setup()
     try {

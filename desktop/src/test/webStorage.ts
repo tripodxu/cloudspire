@@ -73,3 +73,12 @@ function installStorage(name: 'localStorage' | 'sessionStorage'): void {
 
 installStorage('localStorage')
 installStorage('sessionStorage')
+
+// Preload dynamically chunked locale bundles and KaTeX in the Vitest environment
+// so synchronous translate() and math assertions continue to work without
+// forcing production builds to bundle all 5 locales and KaTeX eagerly.
+const [{ preloadAllLocales }, { ensureKatexLoaded }] = await Promise.all([
+  import('../i18n/catalog'),
+  import('../components/markdown/katexLoader'),
+])
+await Promise.all([preloadAllLocales(), ensureKatexLoaded()])

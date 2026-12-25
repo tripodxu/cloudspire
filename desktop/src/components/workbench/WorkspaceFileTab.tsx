@@ -128,7 +128,9 @@ export function WorkspaceFileTab({ sessionId, tab }: WorkspaceFileTabProps) {
 
   useEffect(() => {
     if (!path) return
+    const release = useWorkspaceContentStore.getState().retainFile(sessionId, path)
     void loadFile(sessionId, path)
+    return release
   }, [loadFile, path, sessionId])
 
   const addSelectionToChat = useCallback((selection: WorkspaceTextSelection) => {

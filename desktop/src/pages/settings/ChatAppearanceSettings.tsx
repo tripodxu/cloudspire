@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { useId, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/Button'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import {
@@ -20,17 +21,19 @@ import {
   useSelectionMenuPlacementStore,
 } from '@/stores/selectionMenuPlacementStore'
 
-export function ChatAppearanceSettings({ titleBadge }: { titleBadge?: ReactNode } = {}) {
+export function ChatAppearanceSettings({ titleBadge, compact = false }: { titleBadge?: ReactNode; compact?: boolean } = {}) {
   const t = useTranslation()
   const { appearance, setAppearance, resetAppearance } = useChatAppearanceStore()
   const { placement, setPlacement } = useSelectionMenuPlacementStore()
   const { mode: activityDisplayMode, setMode: setActivityDisplayMode } = useActivityDisplayModeStore()
+  const [expanded, setExpanded] = useState(false)
+  const showAdvanced = !compact || expanded
   const sizeId = useId()
   const previewId = useId()
 
   return (
     <SettingsSection
-      title={titleBadge ? <span className="inline-flex flex-wrap items-center gap-1.5"><span>{t('settings.chatAppearance.title')}</span>{titleBadge}</span> : t('settings.chatAppearance.title')}
+      title={titleBadge ? <span className="inline-flex flex-wrap items-center gap-1.5"><span>{t('settings.chatAppearance.title')}</span>{titleBadge}</span> : t(compact ? 'settings.general.compact.chatReading' : 'settings.chatAppearance.title')}
       description={t('settings.chatAppearance.description')}
       action={(
         <Button size="sm" variant="ghost" onClick={resetAppearance}>
@@ -84,48 +87,68 @@ export function ChatAppearanceSettings({ titleBadge }: { titleBadge?: ReactNode 
             ]}
           />
         </SettingsRow>
-        <SettingsRow
-          title={t('settings.chatAppearance.selectionMenuPlacement')}
-          description={t('settings.chatAppearance.selectionMenuPlacementHint')}
-        >
-          <SegmentedControl<SelectionMenuPlacement>
-            label={t('settings.chatAppearance.selectionMenuPlacement')}
-            size="sm"
-            value={placement}
-            onChange={setPlacement}
-            items={[
-              { value: 'auto', label: t('settings.chatAppearance.selectionMenuPlacementAuto') },
-              { value: 'above', label: t('settings.chatAppearance.selectionMenuPlacementAbove') },
-            ]}
-          />
-        </SettingsRow>
-        <SettingsRow
-          title={t('settings.chatAppearance.activityDisplayMode')}
-          description={t('settings.chatAppearance.activityDisplayModeHint')}
-        >
-          <SegmentedControl<ActivityDisplayMode>
-            label={t('settings.chatAppearance.activityDisplayMode')}
-            size="sm"
-            value={activityDisplayMode}
-            onChange={setActivityDisplayMode}
-            items={[
-              { value: 'compact', label: t('settings.chatAppearance.activityDisplayModeCompact') },
-              { value: 'detailed', label: t('settings.chatAppearance.activityDisplayModeDetailed') },
-            ]}
-          />
-        </SettingsRow>
+        {showAdvanced && (
+          <>
+            <SettingsRow
+              title={t('settings.chatAppearance.selectionMenuPlacement')}
+              description={t('settings.chatAppearance.selectionMenuPlacementHint')}
+            >
+              <SegmentedControl<SelectionMenuPlacement>
+                label={t('settings.chatAppearance.selectionMenuPlacement')}
+                size="sm"
+                value={placement}
+                onChange={setPlacement}
+                items={[
+                  { value: 'auto', label: t('settings.chatAppearance.selectionMenuPlacementAuto') },
+                  { value: 'above', label: t('settings.chatAppearance.selectionMenuPlacementAbove') },
+                ]}
+              />
+            </SettingsRow>
+            <SettingsRow
+              title={t('settings.chatAppearance.activityDisplayMode')}
+              description={t('settings.chatAppearance.activityDisplayModeHint')}
+            >
+              <SegmentedControl<ActivityDisplayMode>
+                label={t('settings.chatAppearance.activityDisplayMode')}
+                size="sm"
+                value={activityDisplayMode}
+                onChange={setActivityDisplayMode}
+                items={[
+                  { value: 'compact', label: t('settings.chatAppearance.activityDisplayModeCompact') },
+                  { value: 'detailed', label: t('settings.chatAppearance.activityDisplayModeDetailed') },
+                ]}
+              />
+            </SettingsRow>
+          </>
+        )}
         <SettingsBlock>
-          <p id={previewId} className="mb-2 text-xs font-medium text-[var(--color-text-tertiary)]">{t('settings.chatAppearance.preview')}</p>
+          <p id={previewId} className={showAdvanced ? 'mb-2 text-xs font-medium text-[var(--color-text-tertiary)]' : 'sr-only'}>{t('settings.chatAppearance.preview')}</p>
           <div
             role="region"
             aria-labelledby={previewId}
             className="min-w-0 overflow-hidden rounded-[var(--radius-md)] bg-[var(--color-surface-container)] px-4 py-3"
             style={getChatAppearanceStyle(appearance)}
           >
-            <MarkdownRenderer className="chat-reading-markdown" content={t('settings.chatAppearance.previewMarkdown')} />
+            {showAdvanced ? (
+              <MarkdownRenderer className="chat-reading-markdown" content={t('settings.chatAppearance.previewMarkdown')} />
+            ) : (
+              <p className="chat-reading-text">{t('quickSettings.sample')} <code>Cloudspire</code></p>
+            )}
           </div>
         </SettingsBlock>
       </SettingsGroup>
+      {compact && (
+        <Button
+          className="mt-2"
+          size="sm"
+          variant="ghost"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          icon={<ChevronDown className={expanded ? 'rotate-180' : ''} size={14} strokeWidth={1.75} aria-hidden="true" />}
+        >
+          {t('settings.general.compact.moreReading')}
+        </Button>
+      )}
     </SettingsSection>
   )
 }
