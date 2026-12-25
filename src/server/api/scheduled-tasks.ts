@@ -127,10 +127,7 @@ export async function handleScheduledTasksApi(
       if (!body.prompt) throw ApiError.badRequest('prompt is required')
       const task = await cronService.createTask({ ...body, prompt: body.prompt })
       if (isServerStarted()) {
-        void Promise.all([
-          import('../index.js').then(({ ensureScheduledTaskHostConfigured }) => ensureScheduledTaskHostConfigured()),
-          getCronScheduler(),
-        ]).then(([, scheduler]) => scheduler.start()).catch(() => {})
+        await (await import('../index.js')).startScheduledTaskRuntime()
       }
       return Response.json({ task }, { status: 201 })
     }

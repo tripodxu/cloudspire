@@ -4,7 +4,9 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { migrationMaintenance } from '../migrationMaintenance.js'
 import { CronService } from './cronService.js'
-import { CronScheduler, shouldNotifyScheduledRun, type TaskRun } from './cronScheduler.js'
+import { CronScheduler, cronScheduler, shouldNotifyScheduledRun, type TaskRun } from './cronScheduler.js'
+import { handleScheduledTaskToolsApi } from '../api/scheduledTaskTools.js'
+import { isServerStarted, markServerStarted, markServerStopped } from '../runtimeLoadState.js'
 import { setScheduledSessionTaskExecutor, type ScheduledSessionTaskExecutor } from './scheduledTaskExecution.js'
 import { nextScheduledTime, validateTaskSchedule } from './scheduledTaskSchedule.js'
 import { claimScheduledTaskReceipt, readScheduledTaskReceipts, scheduledTaskReceiptsDir } from './scheduledTaskReceipts.js'
@@ -154,6 +156,46 @@ describe('schedule instants', () => {
 })
 
 describe('session execution', () => {
+  test('first tool creation starts scheduling, fires once at the deadline and survives restart', async () => {
+    const wasStarted = isServerStarted()
+    const tick = spyOn(cronScheduler, 'tick')
+    const due = new Date('2099-01-01T01:00:00Z')
+    const calls: string[] = []
+    install({ canStart: async () => true, execute: async input => {
+      calls.push(input.scheduledFor)
+      return { status: 'completed' }
+    } })
+    markServerStarted()
+    try {
+      const response = await handleScheduledTaskToolsApi(new Request('http://localhost/api/scheduled-task-tools', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'create', name: 'First task', prompt: 'Fixture', enabled: true, notificationPolicy: 'none',
+          schedule: { kind: 'once', runAt: due.toISOString(), timeZone: 'UTC' },
+        }),
+      }), 'fixture-session')
+      expect(response.status).toBe(200)
+      const { taskId } = await response.json() as { taskId: string }
+      expect(tick).toHaveBeenCalledTimes(1)
+      await cronScheduler.tick(new Date(due.getTime() - 1))
+      expect(calls).toEqual([])
+      await cronScheduler.tick(due)
+      await migrationMaintenance.drain()
+      expect(calls).toEqual([due.toISOString()])
+      expect(await readScheduledTaskReceipts()).toMatchObject([{ taskId, state: 'finished', historyWritten: true }])
+      cronScheduler.stop()
+      scheduler.start()
+      await scheduler.tick(due)
+      await migrationMaintenance.drain()
+      expect(await scheduler.getTaskRuns(taskId)).toMatchObject([{ taskId, status: 'completed' }])
+      expect(calls).toHaveLength(1)
+    } finally {
+      tick.mockRestore()
+      cronScheduler.stop()
+      if (!wasStarted) markServerStopped()
+    }
+  })
+
   test('a sparse task created years earlier fires at successive leap-day occurrences', async () => {
     try {
       setSystemTime(new Date('2026-10-26T00:00:00Z'))

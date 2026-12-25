@@ -133,6 +133,12 @@ export function openLocalIndexDatabase(options?: {
 
   const MAX_STATEMENT_CACHE_ENTRIES = 128
   const statementCache = new Map<string, OwnedStatement>()
+  // prepare() leaves statement ownership solely with this LRU. Bun's query()
+  // cache would otherwise return finalized handles after eviction or trim.
+  const clearStatements = (): void => {
+    for (const statement of statementCache.values()) statement.finalize?.()
+    statementCache.clear()
+  }
   let closed = false
   let transactionDepth = 0
 
@@ -148,7 +154,7 @@ export function openLocalIndexDatabase(options?: {
       return cached
     }
 
-    const statement = database.query(sql) as unknown as OwnedStatement
+    const statement = database.prepare(sql) as unknown as OwnedStatement
     statementCache.set(sql, statement)
     if (statementCache.size > MAX_STATEMENT_CACHE_ENTRIES) {
       const oldestKey = statementCache.keys().next().value
@@ -266,15 +272,13 @@ export function openLocalIndexDatabase(options?: {
     shrinkMemory(): void {
       if (closed) return
       try { database.exec('PRAGMA wal_checkpoint(PASSIVE)') } catch { /* best-effort checkpoint */ }
+      clearStatements()
       try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
       try { database.clearQueryCache() } catch { /* best-effort query cache trim */ }
     },
     close() {
       if (closed) return
-      for (const statement of statementCache.values()) {
-        statement.finalize?.()
-      }
-      statementCache.clear()
+      clearStatements()
       database.clearQueryCache()
       database.close(true)
       closed = true

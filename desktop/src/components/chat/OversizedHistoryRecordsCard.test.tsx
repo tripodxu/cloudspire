@@ -25,6 +25,20 @@ afterEach(() => {
 })
 
 describe('OversizedHistoryRecordsCard', () => {
+  it('loads two tools from the same record independently', async () => {
+    const records = ['a', 'b'].map(toolUseId => ({ ...RECORD, toolUseId, initialCursor: 'start-' + toolUseId }))
+    vi.spyOn(sessionsApi, 'getOversizedRecordChunk').mockImplementation(async (_sid, { cursor }) => ({
+      ...RECORD, sourceVersion: 'v1', offset: 0, chunk: cursor ?? 'missing', chunkBytes: 7,
+      hasMore: false, nextOffset: null, nextCursor: null,
+    }))
+    render(<OversizedHistoryRecordsCard sessionId="tools" records={records} />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Load chunk' })[1]!)
+    await screen.findByText('start-b')
+    fireEvent.click(screen.getByRole('button', { name: 'Load chunk' }))
+    await screen.findByText('start-a')
+    expect(screen.getByText('start-b')).toBeInTheDocument()
+  })
+
   it('loads sequential chunks via nextCursor, copies loaded content, and collapses cleanly', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {

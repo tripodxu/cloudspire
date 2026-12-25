@@ -21,7 +21,7 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { streamSessionMetadata } from './sessionMetadataReader.js'
-import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, displayPreview, readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, summarizeOversizedHistoryRecord, withHistoryReadBudget, type HistoryPageInfo, type OversizedRecordChunk, type OversizedRecordSummary } from './boundedSessionHistory.js'
+import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, displayPreview, readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, summarizeOversizedHistoryRecords, withHistoryReadBudget, type HistoryPageInfo, type OversizedRecordChunk, type OversizedRecordSummary } from './boundedSessionHistory.js'
 import { measureEntryWithMediaRefs, projectMessageMedia } from './toolImageMedia.js'
 import { constants, createReadStream, createWriteStream, type BigIntStats, type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -5289,17 +5289,9 @@ export class SessionService {
         if (result.oversized?.length) {
           oversizedRecords = []
           for (const item of result.oversized) {
-            try {
-              oversizedRecords.push(await summarizeOversizedHistoryRecord(found.filePath, item, controller.signal))
-            } catch {
-              oversizedRecords.push({
-                byteStart: item.byteStart,
-                byteEnd: item.byteEnd,
-                lineBytes: item.byteEnd - item.byteStart,
-                headPreview: '',
-                tailPreview: '',
-              })
-            }
+            oversizedRecords.push(...await summarizeOversizedHistoryRecords(
+              found.filePath, item, controller.signal, this.visibleOversizedEntry,
+            ))
           }
         }
         const response = {
@@ -5331,6 +5323,22 @@ export class SessionService {
     return this.attachHistoryPageWaiter(requestKey, entry, options.signal)
   }
 
+  private readonly visibleOversizedEntry = async (
+    entry: RawEntry,
+    { filePath, sourceVersion, byteStart, signal }: { filePath: string; sourceVersion: string; byteStart: number; signal?: AbortSignal },
+  ): Promise<boolean> => {
+    if (!this.isVisibleTranscriptMessageEntry(entry)) return false
+    if (!entry.isSidechain || entry.parent_tool_use_id) return true
+    const { contexts } = await readHistoryContexts({
+      filePath,
+      sourceVersion,
+      offsets: [byteStart],
+      signal,
+      agentToolId: raw => this.extractAgentToolUseId(raw as RawEntry),
+    })
+    return contexts.get(byteStart)?.hidden === false
+  }
+
   async getOversizedHistoryRecordChunk(
     sessionId: string,
     options: {
@@ -5346,7 +5354,7 @@ export class SessionService {
     if (isSideChatId(sessionId)) throw ApiError.notFound('Oversized history record not found')
     const found = await this.findSessionFile(sessionId)
     if (!found) throw ApiError.notFound(`Session not found: ${sessionId}`)
-    return readOversizedHistoryRecordChunk(found.filePath, options)
+    return readOversizedHistoryRecordChunk(found.filePath, { ...options, visible: this.visibleOversizedEntry })
   }
 
   async getSessionHistory(sessionId: string): Promise<{

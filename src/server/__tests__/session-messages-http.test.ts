@@ -194,7 +194,7 @@ describe('session messages HTTP surface', () => {
     } finally { full.mockRestore() }
   })
 
-  it('batches full-history continuations without changing ordinary or media pages', async () => {
+  it('batches explicit continuations with or without media refs while retaining page and limit bounds', async () => {
     const sessionId = await seedSessionWithSubagent()
     const filePath = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)
     const content = 'x'.repeat(256 * 1024)
@@ -209,9 +209,14 @@ describe('session messages HTTP surface', () => {
     }
     const { page: { nextCursor: cursor } } = await read({ batch: 'large' })
     expect((await read({ cursor })).messages.map(m => m.id)).toEqual(['batch-14'])
-    expect((await read({ cursor, batch: 'large', media: 'ref' })).messages).toHaveLength(1)
+    expect((await read({ batch: 'large', media: 'ref' })).messages.map(m => m.id)).toEqual(['batch-15'])
+    expect((await read({ cursor, media: 'ref' })).messages.map(m => m.id)).toEqual(['batch-14'])
     const older = await read({ cursor, batch: 'large' })
     expect(older.messages.map(m => m.id)).toEqual(['batch-8', 'batch-9', 'batch-10', 'batch-11', 'batch-12', 'batch-13', 'batch-14'])
+    const referenced = await read({ cursor, batch: 'large', media: 'ref' })
+    expect(referenced.messages.map(m => m.id)).toEqual(older.messages.map(m => m.id))
+    const limited = await read({ cursor: referenced.page.nextCursor, batch: 'large', media: 'ref', limit: '2' })
+    expect(limited.messages.map(m => m.id)).toEqual(['batch-6', 'batch-7'])
     const next = await read({ cursor: older.page.nextCursor, batch: 'large' })
     expect(next.messages.at(-1)?.id).toBe('batch-7')
   })
@@ -257,6 +262,78 @@ describe('session messages HTTP surface', () => {
     const full = await (await api('GET', `/api/sessions/${sessionId}/messages?mode=full`)).json() as { page: Record<string, unknown> }
     expect(full.page.tailCursor).toBeUndefined()
     expect(full.page.tailComplete).toBeUndefined()
+  })
+
+  for (const hidden of [{ isMeta: true }, { isSidechain: true }]) {
+    it(`filters ${Object.keys(hidden)[0]} in page, follow and direct expansion when flags follow a huge string`, async () => {
+      const id = await seedSessionWithSubagent()
+      const file = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${id}.jsonl`)
+      const url = `/api/sessions/${id}/messages`
+      const first = await (await api('GET', url + '?media=ref')).json() as { page: { tailCursor: string } }
+      const start = (await fs.stat(file)).size
+      const line = JSON.stringify({ type: 'user', message: { role: 'user', content: 'INTERNAL' + 'm'.repeat(9 * 1024 * 1024) }, ...hidden })
+      await fs.appendFile(file, line + '\n')
+      for (const query of ['?mode=page', '?media=ref&cursor=' + encodeURIComponent(first.page.tailCursor)]) {
+        const response = await api('GET', url + query)
+        expect(response.status).toBe(200)
+        const body = await response.json() as { page: { oversizedRecords?: unknown[] } }
+        expect(body.page.oversizedRecords ?? []).toEqual([])
+      }
+      expect((await api('GET', url + `/oversized?start=${start}&end=${start + line.length}`)).status).toBe(404)
+    })
+  }
+
+  it('separates tool summaries, previews and chunks independently of duplicate output key order', async () => {
+    const id = await seedSessionWithSubagent()
+    const file = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${id}.jsonl`)
+    const url = `/api/sessions/${id}/messages`
+    const payload = 'A'.repeat(9 * 1024 * 1024) + 'END'
+    const message = { role: 'user', content: [
+      { type: 'tool_result', content: [{ type: 'text', text: 'FIRST' }, { type: 'text', text: payload }], tool_use_id: 'one' },
+      { type: 'tool_result', tool_use_id: 'two', content: 'SECOND' },
+    ] }
+    await fs.appendFile(file, JSON.stringify({ type: 'user', toolUseResult: { stdout: 'MIRROR' }, message }) + '\r\n')
+    type Summary = { toolUseId: string; headPreview: string; tailPreview: string; initialCursor: string }
+    const body = await (await api('GET', url + '?mode=page')).json() as { page: { oversizedRecords: Summary[] } }
+    const records = body.page.oversizedRecords
+    expect(records.map(record => record.toolUseId)).toEqual(['one', 'two'])
+    expect(records[0]!.headPreview.startsWith('FIRSTA')).toBe(true)
+    expect(records[0]!.tailPreview.endsWith('END')).toBe(true)
+    expect(records[1]!.headPreview).toBe('SECOND')
+    const altered = JSON.parse(Buffer.from(records[1]!.initialCursor, 'base64url').toString('utf8'))
+    altered.group = 0
+    const invalid = Buffer.from(JSON.stringify(altered)).toString('base64url')
+    expect((await api('GET', url + '/oversized?cursor=' + invalid)).status).toBe(400)
+    await fs.appendFile(file, '{}\n')
+    for (const record of records) {
+      let cursor: string | null = record.initialCursor
+      let text = ''
+      do {
+        const response = await api('GET', url + '/oversized?length=1048576&cursor=' + encodeURIComponent(cursor))
+        expect(response.status).toBe(200)
+        const part = await response.json() as { toolUseId: string; chunk: string; nextCursor: string | null }
+        expect(part.toolUseId).toBe(record.toolUseId)
+        text += part.chunk
+        cursor = part.nextCursor
+      } while (cursor)
+      expect(text === (record.toolUseId === 'one' ? 'FIRST' + payload : 'SECOND')).toBe(true)
+    }
+  })
+
+  it('keeps ordinary messages readable after an incomplete oversized line without exposing it', async () => {
+    const id = await seedSessionWithSubagent()
+    const file = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${id}.jsonl`)
+    const following = { type: 'assistant', uuid: 'after-corrupt', message: { role: 'assistant', content: 'Still visible' } }
+    await fs.appendFile(file, '{"message":{"content":"' + 'x'.repeat(9 * 1024 * 1024) + '\n' + JSON.stringify(following) + '\n')
+    const response = await api('GET', `/api/sessions/${id}/messages?mode=page`)
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      page: { oversizedRecords?: unknown[]; omittedOversizedEntries: number }
+      messages: Array<{ id: string }>
+    }
+    expect(body.page.oversizedRecords).toBeUndefined()
+    expect(body.page.omittedOversizedEntries).toBe(1)
+    expect(body.messages.at(-1)?.id).toBe('after-corrupt')
   })
 
   it('a reconnecting client downloads only what was appended since its tail cursor', async () => {

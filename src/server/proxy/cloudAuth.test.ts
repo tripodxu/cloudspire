@@ -18,6 +18,21 @@ function sha256Hex(data: string): string {
 }
 
 describe('Google Vertex AI auth and service-tier headers', () => {
+  test('empty server startup and bearer requests leave cloud SDKs unloaded', () => {
+    // A separate process gives us an empty module cache even after other provider tests.
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      await import('./src/server/index.ts')
+      const { resolveVertexAuthHeaders, buildBedrockRequestHeaders } = await import('./src/server/proxy/cloudAuth.ts')
+      await resolveVertexAuthHeaders('Bearer fixture')
+      await buildBedrockRequestHeaders({ rawCredential: 'Bearer fixture' })
+      console.log(JSON.stringify(Object.keys(require.cache).filter(file =>
+        file.includes('google-auth-library') || file.includes('signature-v4')
+      )))
+    `])
+    expect(child.exitCode).toBe(0)
+    expect(JSON.parse(child.stdout.toString())).toEqual([])
+  })
+
   test('parses Express Mode API key, OAuth2 ya29 token, Service Account JSON, and ADC', () => {
     expect(parseVertexCredential('AQ.Ab8RN6-express-key', 'api_key', 'https://aiplatform.googleapis.com/v1/publishers/google')).toEqual({
       kind: 'api_key',

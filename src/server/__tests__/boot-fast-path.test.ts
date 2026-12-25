@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
@@ -23,6 +23,7 @@ import {
   resolveStatsDateRange,
 } from '../services/localIndex/statsMath.js'
 import { OfficialUsageService } from '../services/officialUsageService.js'
+import { openTargetService } from '../services/openTargetService.js'
 import { aggregateRollingLocalTokens } from '../services/rollingTokenUsage.js'
 import {
   listCapabilityMentions,
@@ -390,6 +391,16 @@ describe('server boot fast paths', () => {
 
       expect(localDb.checkpointPassive?.().busy).toBeGreaterThanOrEqual(0)
       expect(searchDb.checkpointPassive().busy).toBeGreaterThanOrEqual(0)
+      for (const index of [localDb, searchDb]) {
+        index.write(db => db.exec('CREATE TEMP TABLE notes (body TEXT)'))
+        for (const word of ['first', 'second', 'third']) {
+          index.write(db => db.run('INSERT INTO notes VALUES (?)', word))
+          expect(index.read(db => db.all('SELECT body FROM notes WHERE body LIKE ?', word + '%'))).toEqual([{ body: word }])
+          index.shrinkMemory?.()
+          expect(index.read(db => db.get('SELECT 134 AS v'))).toEqual({ v: 134 })
+        }
+        expect(index.read(db => db.get('SELECT 0 AS v'))).toEqual({ v: 0 })
+      }
       localDb.shrinkMemory?.()
       searchDb.shrinkMemory?.()
       expect(localDb.getStorageStats?.().databaseBytes).toBeGreaterThan(0)
@@ -434,9 +445,19 @@ describe('server boot fast paths', () => {
       '/api/activity-stats',
       '/api/mobile-update/status',
     ]
-    for (const route of routes) {
-      const res = await getRoute(route)
-      expect(res.status, route).toBeLessThan(500)
+    // Keep the real router and handler, but never probe the host's installed
+    // applications or spawn a sequence of where/which processes in this test.
+    const targets = spyOn(openTargetService, 'listTargets').mockResolvedValue({
+      platform: process.platform, targets: [], primaryTargetId: null, cachedAt: 0, ttlMs: 1000,
+    })
+    try {
+      for (const route of routes) {
+        const res = await getRoute(route)
+        expect(res.status, route).toBeLessThan(500)
+      }
+      expect(targets).toHaveBeenCalledTimes(1)
+    } finally {
+      targets.mockRestore()
     }
 
     const missing = await getRoute('/api/definitely-unknown-route')

@@ -74,7 +74,7 @@ export type TreeSample = {
   readBytes: number
   writeBytes: number
   byClass: Record<ProcessClass, ClassTotals>
-  processes: Array<{ pid: number; ppid: number; name: string; cls: ProcessClass; privateBytes: number; workingSetBytes: number; cpuSeconds: number; handles: number; threads: number }>
+  processes: Array<{ pid: number; ppid: number; name: string; cls: ProcessClass; privateBytes: number; workingSetBytes: number; cpuSeconds: number; readBytes: number; writeBytes: number; handles: number; threads: number }>
 }
 
 export type TreeSummary = {
@@ -210,8 +210,6 @@ export class ProcessTreeTracker {
       workingSetBytes += process.ws
       handles += process.handles
       threads += process.threads
-      readBytes += read
-      writeBytes += write
       byClass[cls].count += 1
       byClass[cls].privateBytes += process.private
       byClass[cls].workingSetBytes += process.ws
@@ -223,12 +221,17 @@ export class ProcessTreeTracker {
         privateBytes: process.private,
         workingSetBytes: process.ws,
         cpuSeconds: cpu,
+        readBytes: read,
+        writeBytes: write,
         handles: process.handles,
         threads: process.threads,
       })
     }
     let cpuSeconds = 0
     for (const cpu of this.lastCpu.values()) cpuSeconds += cpu
+    // Exited processes still contributed I/O to the measurement window.
+    for (const read of this.lastRead.values()) readBytes += read
+    for (const write of this.lastWrite.values()) writeBytes += write
     return {
       t: snapshot.t,
       wall: snapshot.wall,

@@ -644,6 +644,14 @@ describe('full session history assembly', () => {
     })
   })
 
+  it('preserves oversized summaries from earlier pages during a full fallback', async () => {
+    const record = { byteStart: 0, byteEnd: 9999999, lineBytes: 9999999, headPreview: '', tailPreview: '' }
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response(page('new', 'older')))
+      .mockResolvedValueOnce(response(page('old', null, { omittedOversizedEntries: 1, oversizedRecords: [record] })))
+    expect((await sessionsApi.getFullHistory('fixture')).page?.oversizedRecords).toEqual([record])
+  })
+
   it('rejects a changed source instead of returning a mixed transcript', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response(page('new', 'older')))
@@ -799,7 +807,7 @@ describe('full session history assembly', () => {
       }))
 
     await sessionsApi.getFullHistory('s-fast', { initialPageOnly: true })
-    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-1', limit: 25 })
+    await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-1', limit: 25, batch: 'large' })
     await sessionsApi.getHistoryPage('s-fast', { cursor: 'cur-2', media: 'inline' })
     await sessionsApi.getOversizedRecordChunk('s-fast', {
       cursor: 'ov-1',
@@ -811,7 +819,7 @@ describe('full session history assembly', () => {
     })
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?mode=page&media=ref')
-    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-1&media=ref&limit=25')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-1&media=ref&limit=25&batch=large')
     expect(fetchMock.mock.calls[2]?.[0]).toBe('http://127.0.0.1:3456/api/sessions/s-fast/messages?cursor=cur-2')
     expect(fetchMock.mock.calls[3]?.[0]).toBe(
       'http://127.0.0.1:3456/api/sessions/s-fast/messages/oversized?cursor=ov-1&start=0&end=100&offset=10&length=64&sourceVersion=v1',

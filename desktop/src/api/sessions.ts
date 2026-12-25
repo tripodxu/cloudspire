@@ -52,6 +52,7 @@ type MessagesResponse = {
   taskNotifications?: AgentTaskNotification[]
 }
 export type OversizedRecordSummary = {
+  initialCursor?: string
   byteStart: number
   byteEnd: number
   lineBytes: number
@@ -62,6 +63,11 @@ export type OversizedRecordSummary = {
   headPreview: string
   tailPreview: string
 }
+
+export function oversizedRecordKey(record: OversizedRecordSummary): string {
+  return `${record.byteStart}:${record.byteEnd}:${record.toolUseId ?? ''}`
+}
+
 export type OversizedRecordChunk = {
   byteStart: number
   byteEnd: number
@@ -720,6 +726,7 @@ export const sessionsApi = {
       cursor = older.page.nextCursor
     }
     pages.reverse()
+    const oversizedRecords = pages.flatMap(page => page.page?.oversizedRecords ?? [])
     const messages = pages.flatMap(page => page.messages)
     const latestIndexById = new Map<string, number>()
     messages.forEach((message, index) => {
@@ -755,6 +762,7 @@ export const sessionsApi = {
         historyComplete: omitted === 0 && !truncated && !newest.page.previousCursor,
         contentTruncated: truncated,
         omittedOversizedEntries: omitted,
+        ...(oversizedRecords.length ? { oversizedRecords } : {}),
         scannedBytes,
       },
     }
@@ -762,13 +770,14 @@ export const sessionsApi = {
 
   getHistoryPage(
     sessionId: string,
-    page?: { cursor?: string; media?: 'ref' | 'inline'; limit?: number },
+    page?: { cursor?: string; media?: 'ref' | 'inline'; limit?: number; batch?: 'large' },
     options?: ApiRequestOptions,
   ) {
     const query = new URLSearchParams()
     if (page?.cursor) query.set('cursor', page.cursor)
     if (page?.media !== 'inline') query.set('media', 'ref')
     if (page?.limit !== undefined) query.set('limit', String(page.limit))
+    if (page?.batch) query.set('batch', page.batch)
     return api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages${query.size ? `?${query}` : ''}`, options)
   },
 

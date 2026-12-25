@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { compareReports, renderCompareMarkdown } from './compare-benchmarks'
 import { median, type TreeSummary } from './process-tree-sampler'
-import type { Assertion, BenchmarkRunReport, Metric, ScenarioResult } from './offline-benchmark'
+import { gitInfo, type BenchmarkRunReport, type Metric, type ScenarioResult, type Assertion } from './offline-benchmark'
 
 const SCENARIOS = ['S2-index', 'S2-session-open', 'S3-turn-checkpoints'] as const
 
@@ -89,6 +89,9 @@ function scalarEntries(entries: Array<{ privateBytes: number; workingSetBytes: n
 export function aggregateRuns(label: Label, runs: BenchmarkRunReport[], processRuns: number): BenchmarkRunReport {
   if (runs.length !== processRuns) throw new Error(`${label} has ${runs.length} runs; expected ${processRuns}`)
   const first = runs[0]!
+  if (runs.some(run => run.commit !== first.commit || run.options.rounds !== first.options.rounds)) {
+    throw new Error(label + ' has inconsistent commits or round counts')
+  }
   const last = structuredClone(runs.at(-1)!)
   last.label = label
   last.startedAt = first.startedAt
@@ -143,12 +146,14 @@ export function aggregateRuns(label: Label, runs: BenchmarkRunReport[], processR
 
 async function execute(label: Label, sequence: number, options: RunnerOptions) {
   const root = label === 'baseline' ? options.baselineRoot : options.candidateRoot
+  const { sha } = gitInfo(root)
+  if (!/^[a-f0-9]{40}$/i.test(sha)) throw new Error('Cannot identify checkout: ' + root)
   const runOut = join(options.out, 'runs', `${String(sequence).padStart(2, '0')}-${label}`)
   mkdirSync(runOut, { recursive: true })
   const args = [
     join(root, 'scripts', 'perf', 'offline-benchmark.ts'),
     '--label', label,
-    '--commit', label === 'baseline' ? 'f1950ac2a2314918a26e0b18f09c859557fff90e' : 'candidate-worktree',
+    '--commit', sha,
     '--scenarios', SCENARIOS.join(','),
     '--fixture', options.fixture,
     ...(options.fixture100k ? ['--fixture-100k', options.fixture100k] : []),

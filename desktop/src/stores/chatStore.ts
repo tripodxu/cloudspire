@@ -9,7 +9,7 @@ import { normalizeSessionReferences, splitSessionReferenceContext } from '@/lib/
 import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL, didBoundActivityEvict } from '../lib/chatHistoryBudget'
 import { wsManager } from '../api/websocket'
-import { sessionsApi, type OversizedRecordSummary, type SessionHistoryPage } from '../api/sessions'
+import { oversizedRecordKey, sessionsApi, type OversizedRecordSummary, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
 import { useTeamPlanStore } from './teamPlanStore'
@@ -2650,10 +2650,10 @@ function mergeOversizedRecords(
   if (!existing?.length && !incoming?.length) return undefined
   const byRange = new Map<string, OversizedRecordSummary>()
   for (const record of existing ?? []) {
-    byRange.set(`${record.byteStart}:${record.byteEnd}`, record)
+    byRange.set(oversizedRecordKey(record), record)
   }
   for (const record of incoming ?? []) {
-    byRange.set(`${record.byteStart}:${record.byteEnd}`, record)
+    byRange.set(oversizedRecordKey(record), record)
   }
   return [...byRange.values()].sort((a, b) => a.byteStart - b.byteStart)
 }
@@ -2712,44 +2712,49 @@ function refreshCompletedTranscriptHistory(
       finishWithFullLoad()
       return
     }
+    // A later refresh may have consumed this cursor while the request was pending.
+    if (current.historyPage?.tailCursor !== tailCursor) return
+    const page = response.page
     const tailUiMessages = mapHistoryMessagesToUiMessages(response.messages)
-    if (tailUiMessages.length === 0) {
-      if (needsTranscriptIdHydrationRetry(current)) {
-        finishWithFullLoad()
-      } else {
-        get().applyBoundedUpdate((state) => ({
-          sessions: updateSessionIn(state.sessions, sessionId, (s) => ({
-            historyPage: s.historyPage
-              ? {
-                  ...s.historyPage,
-                  tailCursor: response.page!.tailCursor,
-                  tailComplete: response.page!.tailComplete,
-                  sourceVersion: response.page!.sourceVersion,
-                }
-              : response.page,
-          })),
-        }))
-      }
-      return
-    }
     get().applyBoundedUpdate((state) => {
       if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return state
       return {
         sessions: updateSessionIn(state.sessions, sessionId, (s) => {
-          const merged = mergeRestoredHistoryIntoLiveMessages(s.messages, tailUiMessages)
-          mergeDurableHistoryRows(sessionId, tailUiMessages, merged, true)
+          let merged = s.messages
+          if (tailUiMessages.length) {
+            // Reconcile live echoes first, then retain rows written while disconnected.
+            const hydrated = mergeRestoredHistoryIntoLiveMessages(s.messages, tailUiMessages)
+            // Keep the identity index bounded by the delta even for a 100k-row cache.
+            const tailKeys = tailUiMessages.map(strongHistoryMessageIdentities)
+            const missing = new Set(tailKeys.flat())
+            for (const message of hydrated) {
+              if (!missing.size) break
+              for (const key of strongHistoryMessageIdentities(message)) missing.delete(key)
+            }
+            const appendedIds = new Set<string>()
+            const unseen = tailUiMessages.filter((message, index) => {
+              const identities = tailKeys[index]!
+              if (appendedIds.has(message.id) || identities.some(identity => !missing.has(identity))) return false
+              appendedIds.add(message.id)
+              return true
+            })
+            merged = unseen.length ? [...hydrated, ...unseen] : hydrated
+            mergeDurableHistoryRows(sessionId, tailUiMessages, merged, true)
+          }
           return {
             messages: merged,
             historyPage: s.historyPage
               ? {
                   ...s.historyPage,
-                  tailCursor: response.page!.tailCursor,
-                  tailComplete: response.page!.tailComplete,
-                  sourceVersion: response.page!.sourceVersion,
-                  omittedOversizedEntries: (s.historyPage.omittedOversizedEntries ?? 0) + (response.page!.omittedOversizedEntries ?? 0),
-                  oversizedRecords: mergeOversizedRecords(s.historyPage.oversizedRecords, response.page!.oversizedRecords),
+                  tailCursor: page.tailCursor,
+                  tailComplete: page.tailComplete,
+                  sourceVersion: page.sourceVersion,
+                  historyComplete: s.historyPage.historyComplete && !page.omittedOversizedEntries && !page.contentTruncated,
+                  contentTruncated: s.historyPage.contentTruncated || page.contentTruncated,
+                  omittedOversizedEntries: (s.historyPage.omittedOversizedEntries ?? 0) + (page.omittedOversizedEntries ?? 0),
+                  oversizedRecords: mergeOversizedRecords(s.historyPage.oversizedRecords, page.oversizedRecords),
                 }
-              : response.page,
+              : page,
           }
         }),
       }
@@ -3284,9 +3289,47 @@ function mergeDurableHistoryRows(
 let nextMessageJumpNonce = 0
 // Older-than-budget history is loaded on explicit request only. The timeline
 // mounts one array, so every page is prepended to `session.messages` directly.
-async function fetchOlderHistoryPage(sessionId: string, cursor: string, signal: AbortSignal): Promise<{ messages: UIMessage[]; page: SessionHistoryPage['page'] }> {
-  const response = await sessionsApi.getHistoryPage(sessionId, { cursor }, { signal })
-  return { messages: mapHistoryMessagesToUiMessages(response.messages), page: response.page }
+// A search jump can cross hundreds of pages. Bound each publication by both
+// requests and scanned bytes, while keeping manual scrolls to one normal page.
+async function fetchOlderHistoryPage(
+  sessionId: string,
+  cursor: string,
+  signal: AbortSignal,
+  targetId?: string | null,
+) {
+  const pages: UIMessage[][] = []
+  const seen = new Set<string>()
+  let page: SessionHistoryPage['page']
+  let scannedBytes = 0
+  do {
+    seen.add(cursor)
+    const response = await sessionsApi.getHistoryPage(
+      sessionId, targetId ? { cursor, batch: 'large' } : { cursor }, { signal },
+    )
+    if (signal.aborted) throw signal.reason
+    const next = response.page
+    if (!next || (next.nextCursor && seen.has(next.nextCursor))) {
+      throw new Error('Session history cursor did not advance')
+    }
+    if (page && page.sourceVersion !== next.sourceVersion) {
+      throw new Error('Session history changed while loading')
+    }
+    scannedBytes += next.scannedBytes
+    page = {
+      ...next,
+      scannedBytes,
+      omittedOversizedEntries: (page?.omittedOversizedEntries ?? 0) + next.omittedOversizedEntries,
+      oversizedRecords: mergeOversizedRecords(page?.oversizedRecords, next.oversizedRecords),
+      contentTruncated: page?.contentTruncated || next.contentTruncated,
+    }
+    const messages = mapHistoryMessagesToUiMessages(response.messages)
+    pages.push(messages)
+    if (!targetId || !next.hasMore || !next.nextCursor || messages.some(message =>
+      message.id === targetId || ('transcriptMessageId' in message && message.transcriptMessageId === targetId)
+    )) break
+    cursor = next.nextCursor
+  } while (pages.length < 24 && scannedBytes < 12 * 1024 * 1024)
+  return { pages, page }
 }
 
 const historyReloadControllers = new Map<string, AbortController>()
@@ -3688,15 +3731,26 @@ async function loadOlderHistoryPage(
   const controller = new AbortController()
   historyPageControllers.get(sessionId)?.abort()
   historyPageControllers.set(sessionId, controller)
+  const jump = get().pendingMessageJumps[sessionId]
   set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, () => ({ historyPageLoading: true, historyError: null })) }))
   try {
-    const result = await fetchOlderHistoryPage(sessionId, cursor, controller.signal)
-    if (controller.signal.aborted || !isCurrentHistoryLifecycle(sessionId, lifecycle)) return
+    const result = await fetchOlderHistoryPage(sessionId, cursor, controller.signal, jump?.messageId)
+    if (controller.signal.aborted || !isCurrentHistoryLifecycle(sessionId, lifecycle) ||
+      get().sessions[sessionId]?.historyPage?.nextCursor !== cursor) return
     set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, current => {
       // Prepend into the single mounted array. Rows already present (a live
       // message that has since been persisted) keep their existing object.
       const known = new Set(current.messages.flatMap(strongHistoryMessageIdentities))
-      const older = result.messages.filter(message => !strongHistoryMessageIdentities(message).some(identity => known.has(identity)))
+      // Newer pages win at replay seams. Reverse only the page order.
+      const older = result.pages.map(rows => {
+        // Distinct blocks in one transcript row can contain identical text.
+        const pageKeys = rows.map(strongHistoryMessageIdentities)
+        const retained = rows.filter((_, index) => !pageKeys[index]!.some(identity => known.has(identity)))
+        for (const keys of pageKeys) {
+          for (const key of keys) known.add(key)
+        }
+        return retained
+      }).reverse().flat()
       const messages = older.length ? [...older, ...current.messages] : current.messages
       if (older.length) mergeDurableHistoryRows(sessionId, older, messages, true)
       const page = result.page && current.historyPage
@@ -3704,7 +3758,10 @@ async function loadOlderHistoryPage(
             ...current.historyPage,
             nextCursor: result.page.nextCursor,
             hasMore: result.page.hasMore,
-            historyComplete: result.page.historyComplete && current.historyPage.previousCursor == null,
+            historyComplete: !result.page.nextCursor && current.historyPage.previousCursor == null &&
+              !current.historyPage.omittedOversizedEntries && !result.page.omittedOversizedEntries &&
+              !current.historyPage.contentTruncated && !result.page.contentTruncated,
+            contentTruncated: current.historyPage.contentTruncated || result.page.contentTruncated,
             omittedOversizedEntries: (current.historyPage.omittedOversizedEntries ?? 0) + (result.page.omittedOversizedEntries ?? 0),
             oversizedRecords: mergeOversizedRecords(current.historyPage.oversizedRecords, result.page.oversizedRecords),
           }
@@ -3720,6 +3777,7 @@ async function loadOlderHistoryPage(
   } catch (error) {
     if (controller.signal.aborted || !isCurrentHistoryLifecycle(sessionId, lifecycle)) return
     set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, () => ({ historyError: describeHistoryLoadError(error) })) }))
+    if (jump) get().consumeMessageJump(sessionId, jump.nonce)
   } finally {
     if (historyPageControllers.get(sessionId) === controller) {
       historyPageControllers.delete(sessionId)
@@ -3844,6 +3902,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   markHistoryRowsDurable,
   pendingMessageJumps: {},
   requestMessageJump: (sessionId, target) => {
+    if (get().pendingMessageJumps[sessionId]) historyPageControllers.get(sessionId)?.abort()
     const nonce = ++nextMessageJumpNonce
     setState((state) => ({
       pendingMessageJumps: {
@@ -3861,6 +3920,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     setState((state) => {
       const existing = state.pendingMessageJumps[sessionId]
       if (!existing || (nonce !== undefined && existing.nonce !== nonce)) return state
+      historyPageControllers.get(sessionId)?.abort()
       const { [sessionId]: _removed, ...rest } = state.pendingMessageJumps
       return { pendingMessageJumps: rest }
     })

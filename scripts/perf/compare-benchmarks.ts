@@ -10,9 +10,11 @@
  *   bun run scripts/perf/compare-benchmarks.ts \
  *     --baseline artifacts/perf/<sha>/baseline/run.json \
  *     --candidate artifacts/perf/<sha>/candidate/run.json \
+ *     --builds artifacts/perf/<sha>/builds.json \
  *     --out artifacts/perf/<sha>
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import type { PackagedBuild } from './packaged-build'
 import { dirname, join } from 'node:path'
 import {
   BENCHMARK_NAME,
@@ -59,6 +61,7 @@ export type CompareResult = {
 }
 
 export type CompareOptions = {
+  builds?: Record<'baseline' | 'candidate', Required<PackagedBuild>>
   baselinePath: string
   candidatePath: string
   outDir?: string
@@ -97,7 +100,7 @@ function scenarioProcessMissing(scenario: ScenarioResult): string[] {
 export function compareReports(
   baseline: BenchmarkRunReport,
   candidate: BenchmarkRunReport,
-  options: { baselinePath?: string; candidatePath?: string; maxRegressionPercent?: number; requireScenarios?: string[] } = {},
+  options: Partial<CompareOptions> = {},
 ): CompareResult {
   const threshold = options.maxRegressionPercent ?? 10
   const errors: CompareError[] = []
@@ -111,7 +114,20 @@ export function compareReports(
         message: `${role} report has schemaVersion=${String(report.schemaVersion)} benchmark=${String(report.benchmark)}; expected ${BENCHMARK_SCHEMA_VERSION}/${BENCHMARK_NAME}`,
       })
     }
+    if (report.assertions?.some(assertion => assertion.ok !== true)) {
+      errors.push({ code: 'assertion-failed', message: role + ' failed a report-level assertion' })
+    }
     const commit = typeof report.commit === 'string' ? report.commit.trim() : ''
+    if (report.scenarios?.S0 || report.scenarios?.S1) {
+      const pin = options.builds?.[role]
+      if (!pin || !/^[a-f0-9]{40}$/i.test(commit) || pin.commit !== commit ||
+          report.build?.commit !== commit ||
+          !(['packageSha256', 'runtimeSha256'] as const).every(key =>
+            typeof pin[key] === 'string' && /^[a-f0-9]{64}$/i.test(pin[key]) &&
+            typeof report.build?.[key] === 'string' && report.build[key].toLowerCase() === pin[key].toLowerCase())) {
+        errors.push({ code: 'invalid-metadata', message: role + ' commit, installer or extracted runtime does not match --builds' })
+      }
+    }
     if (!commit || !/^[0-9a-f]{6,40}$/i.test(commit)) {
       errors.push({
         code: 'invalid-metadata',
@@ -122,7 +138,7 @@ export function compareReports(
   validateVersion(baseline, 'baseline')
   validateVersion(candidate, 'candidate')
 
-  for (const option of ['seed', 'rounds', 'cold'] as const) {
+  for (const option of ['seed', 'rounds', 'warmup', 'cold', 'warmCache'] as const) {
     if (baseline.options?.[option] !== candidate.options?.[option]) {
       errors.push({
         code: 'mismatched-input',
@@ -142,7 +158,12 @@ export function compareReports(
     }
   }
 
-  const requiredScenarios = options.requireScenarios ?? Object.keys(baseline.scenarios ?? {})
+  const requiredScenarios = options.requireScenarios ?? [...new Set([
+    ...Object.keys(baseline.scenarios ?? {}), ...Object.keys(candidate.scenarios ?? {}),
+    ...(baseline.options.scenarios ?? []).filter(name => name === 'S0' || name === 'S1'),
+    ...(candidate.options.scenarios ?? []).filter(name => name === 'S0' || name === 'S1'),
+  ])]
+  if (!requiredScenarios.length) errors.push({ code: 'missing-sample', message: 'no scenarios recorded' })
   for (const scenarioName of requiredScenarios) {
     const baselineScenario = baseline.scenarios?.[scenarioName]
     const candidateScenario = candidate.scenarios?.[scenarioName]
@@ -165,7 +186,7 @@ export function compareReports(
       assertionsFailed: failedAssertions.length,
       missingProcessClasses: missingCandidate,
     }
-    if (failedAssertions.length > 0 || baselineScenario.status === 'failed' || candidateScenario.status === 'failed') {
+    if (failedAssertions.length > 0 || baselineScenario.status !== 'passed' || candidateScenario.status !== 'passed') {
       errors.push({
         code: 'assertion-failed',
         message: `scenario ${scenarioName} has failed assertions`,
@@ -192,35 +213,43 @@ export function compareReports(
     ) => {
       const declaredRounds = report.options?.rounds
       const extra = isRecord(scenario.extra) ? scenario.extra : null
-      if (extra && Array.isArray(extra.rounds) && typeof declaredRounds === 'number' && declaredRounds > 0) {
-        const measuredRounds = extra.rounds.filter(
-          item => isRecord(item) && (item.phase === undefined || item.phase === 'measured'),
-        )
-        if (measuredRounds.length !== declaredRounds) {
-          errors.push({
-            code: 'missing-sample',
-            message: `${role} scenario ${scenarioName} recorded ${measuredRounds.length} measured rounds but options.rounds=${declaredRounds}`,
-            scenario: scenarioName,
-            detail: { declaredRounds, actualMeasuredRounds: measuredRounds.length },
-          })
+      if (scenarioName === 'S0') {
+        for (const name of ['readyMedianMs', 'firstReplyMs', 'peakPrivateBytes']) {
+          if (!scenario.metrics?.[name]) errors.push({ code: 'missing-sample', scenario: scenarioName, message: role + ' S0 missing ' + name })
         }
-        for (const [metricName, metric] of Object.entries(scenario.metrics ?? {})) {
-          if (metric && metric.samples.length !== declaredRounds && metric.samples.length > 0 && (metricName.startsWith('ready') || metricName === 'peakPrivateBytes' || metricName === 'peakWorkingSetBytes' || metricName === 'startupProcessCountMax')) {
-            if (metric.samples.length < declaredRounds) {
-              errors.push({
-                code: 'missing-sample',
-                message: `${role} scenario ${scenarioName}/${metricName} has ${metric.samples.length} sample(s) but options.rounds=${declaredRounds}`,
-                scenario: scenarioName,
-                metric: metricName,
-                detail: { declaredRounds, actualSamples: metric.samples.length },
-              })
-            }
+        const rounds = Array.isArray(extra?.rounds) ? extra.rounds : []
+        const measured = rounds.filter(item => isRecord(item) && item.phase === 'measured')
+        if (!Number.isSafeInteger(declaredRounds) || declaredRounds < 1 ||
+            measured.length !== declaredRounds || rounds.length !== declaredRounds + report.options.warmup ||
+            rounds.some((item, index) => !isRecord(item) || item.round !== index + 1 ||
+              item.phase !== (index < report.options.warmup ? 'warmup' : 'measured')) ||
+            measured.some((item, index) => item.round !== report.options.warmup + index + 1 ||
+              !Number.isSafeInteger(item.samples) || item.samples < 1)) {
+          errors.push({ code: 'missing-sample', scenario: scenarioName, message: role + ' S0 missing or incomplete measured rounds' })
+        }
+        for (const [name, metric] of Object.entries(scenario.metrics ?? {})) {
+          if (metric?.samples?.length !== declaredRounds) {
+            errors.push({ code: 'missing-sample', scenario: scenarioName, metric: name, message: role + ' S0 sample count mismatch for ' + name })
           }
         }
       }
-      if (scenarioName === 'S1' && extra) {
-        const minimize = isRecord(extra.minimize) ? extra.minimize : null
-        if (minimize && (minimize.ok !== true || minimize.isIconicAfter !== true)) {
+      if (scenarioName === 'S1') {
+        for (const key of ['normal', 'minimized']) {
+          const durationKey = key === 'normal' ? 'idleSeconds' : 'minimizedSeconds'
+          const seconds = extra?.[durationKey]
+          if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0 ||
+              seconds !== baselineScenario.extra?.[durationKey]) {
+            errors.push({ code: 'mismatched-input', scenario: scenarioName, message: role + ' S1 invalid or mismatched ' + durationKey })
+          }
+          const summary = extra?.[key]
+          if (!isRecord(summary) || !Number.isSafeInteger(summary.samples) || Number(summary.samples) < 3 ||
+              typeof summary.windowSeconds !== 'number' || !Number.isFinite(summary.windowSeconds) ||
+              summary.windowSeconds < Number(seconds) - 3) {
+            errors.push({ code: 'missing-sample', scenario: scenarioName, message: role + ' S1 incomplete ' + key + ' sampling' })
+          }
+        }
+        const minimize = isRecord(extra?.minimize) ? extra.minimize : null
+        if (minimize?.ok !== true || minimize.wasIconicBefore !== false || minimize.isIconicAfter !== true || minimize.isIconicAtEnd !== true) {
           errors.push({
             code: 'assertion-failed',
             message: `${role} scenario S1 minimized window state was not verified iconic`,
@@ -228,7 +257,7 @@ export function compareReports(
             detail: minimize,
           })
         }
-        const launch = isRecord(extra.launch) ? extra.launch : null
+        const launch = isRecord(extra?.launch) ? extra.launch : null
         const launchErrors = Array.isArray(launch?.errors) ? launch.errors.map(String) : []
         if (launchErrors.some(err => err.includes('Browser.getWindowForTarget') || err.startsWith('minimize:'))) {
           errors.push({
@@ -247,7 +276,7 @@ export function compareReports(
     const candidateMetrics = candidateScenario.metrics ?? {}
     for (const [metricName, baselineMetric] of Object.entries(baselineMetrics)) {
       const candidateMetric = candidateMetrics[metricName]
-      const missing = (metric: Metric | undefined) => !metric || metric.value === null || metric.value === undefined || !Number.isFinite(metric.value) || metric.samples.length === 0 || metric.samples.some(sample => !Number.isFinite(sample))
+      const missing = (metric: Metric | undefined) => !metric || metric.value === null || metric.value === undefined || !Number.isFinite(metric.value) || !Array.isArray(metric.samples) || metric.samples.length === 0 || metric.samples.some(sample => !Number.isFinite(sample))
       if (missing(baselineMetric) || missing(candidateMetric)) {
         const role = missing(baselineMetric) ? 'baseline' : 'candidate'
         errors.push({
@@ -405,6 +434,7 @@ export function renderCompareMarkdown(result: CompareResult): string {
 }
 
 export function parseCompareArgs(argv: string[]) {
+  let builds: CompareOptions['builds']
   let baselinePath = ''
   let candidatePath = ''
   let outDir = ''
@@ -414,6 +444,7 @@ export function parseCompareArgs(argv: string[]) {
     const arg = argv[index]!
     if (arg === '--baseline') baselinePath = argv[++index] ?? ''
     else if (arg === '--candidate') candidatePath = argv[++index] ?? ''
+    else if (arg === '--builds') builds = JSON.parse(readFileSync(argv[++index]!, 'utf8'))
     else if (arg === '--out') outDir = argv[++index] ?? ''
     else if (arg === '--max-regression-percent') {
       maxRegressionPercent = Number(argv[++index])
@@ -423,16 +454,10 @@ export function parseCompareArgs(argv: string[]) {
     } else throw new Error(`Unknown argument: ${arg}`)
   }
   if (!baselinePath || !candidatePath) throw new Error('--baseline and --candidate are required')
-  return { baselinePath, candidatePath, outDir, maxRegressionPercent, requireScenarios }
+  return { builds, baselinePath, candidatePath, outDir, maxRegressionPercent, requireScenarios }
 }
 
-export function compareFiles(options: {
-  baselinePath: string
-  candidatePath: string
-  outDir?: string
-  maxRegressionPercent?: number
-  requireScenarios?: string[]
-}): { result: CompareResult; exitCode: number } {
+export function compareFiles(options: CompareOptions): { result: CompareResult; exitCode: number } {
   const errors: CompareError[] = []
   let baseline: BenchmarkRunReport | undefined
   let candidate: BenchmarkRunReport | undefined
@@ -474,6 +499,7 @@ export function compareFiles(options: {
     }
   } else {
     result = compareReports(baseline, candidate, {
+      builds: options.builds,
       baselinePath: options.baselinePath,
       candidatePath: options.candidatePath,
       maxRegressionPercent: options.maxRegressionPercent,

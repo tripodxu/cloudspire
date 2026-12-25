@@ -2,6 +2,7 @@ import { scheduledTaskInputSchema } from '../../tools/ScheduledTaskTool/schema.j
 import { CronService, type CronTask } from '../services/cronService.js'
 import type { CronScheduler } from '../services/cronScheduler.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
+import { isServerStarted } from '../runtimeLoadState.js'
 
 type Dependencies = {
   tasks: CronService
@@ -62,6 +63,9 @@ export async function handleScheduledTaskToolsApi(req: Request, callerSessionId:
           ...fields, execution, enabled: fields.enabled ?? true, notificationPolicy,
           notification: fields.notification ?? { enabled: notificationPolicy !== 'none', channels: ['desktop'] },
         }, { sourceSessionId: callerSessionId, requestId })
+        if (!dependencies && isServerStarted()) {
+          await (await import('../index.js')).startScheduledTaskRuntime()
+        }
         return Response.json(taskResult('created', task))
       }
       case 'update': {

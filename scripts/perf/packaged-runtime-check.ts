@@ -10,6 +10,7 @@
  *   --mode s2-multi-tab  Measure 1/5/10 tabs × 1,000 msgs + Q&A + idle + switch back + close
  *   --mode s3-history-ui Measure 10k & 100k UI first-operable latency, page up, search & jump
  */
+import { measureBuild } from './packaged-build'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -42,10 +43,11 @@ function parseArgs(argv: string[]) {
   if (!existsSync(appExe)) throw new Error(`app executable not found: ${appExe}`)
   const out = resolve(get('--out') ?? `artifacts/perf/packaged-${mode}`)
   const label = get('--label') ?? 'candidate'
-  const idleSeconds = Number(get('--idle-seconds') ?? '210')
+  const idleSeconds = Number(get('--idle-seconds') ?? '600')
   const fixture10k = resolve(get('--fixture-10k') ?? 'artifacts/perf/fixtures/history-10000.jsonl')
   const fixture100k = resolve(get('--fixture-100k') ?? 'artifacts/perf/fixtures/history-100000.jsonl')
-  return { mode, appExe, out, label, idleSeconds, fixture10k, fixture100k }
+  const build = measureBuild(appExe, get('--commit') ?? '', get('--installer'))
+  return { mode, build, appExe, out, label, idleSeconds, fixture10k, fixture100k }
 }
 
 function freePort(): Promise<number> {
@@ -463,6 +465,7 @@ async function runW1Offline(opts: ReturnType<typeof parseArgs>) {
     scenario: 'W1-offline-runtime',
     label: opts.label,
     appExe: opts.appExe,
+    build: opts.build,
     status: assertions.every(a => a.ok) ? 'passed' : 'failed',
     assertions,
     measurementIssues: samplerStats.issues,
@@ -517,13 +520,42 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
       CLAUDE_CLI_PATH: resolve('src/server/__tests__/fixtures/mock-sdk-cli.ts'),
       MOCK_SDK_PERSIST_TRANSCRIPT: '1',
     },
-    maxSamplerMs: (opts.idleSeconds + 300) * 1000,
+    maxSamplerMs: (opts.idleSeconds + 600) * 1000,
   })
 
   const scaleMetrics: Record<string, Record<string, unknown>> = {}
   let finalSummary: TreeSummary | undefined
   let issues: string[] = []
   try {
+    const ask = async (marker: string) => {
+      const inserted = await app.cdp.evaluate<boolean>(`(() => {
+        const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
+        if (!el) return false;
+        el.focus();
+        if (el.tagName === 'TEXTAREA') {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, ${JSON.stringify(marker)}); else el.value = ${JSON.stringify(marker)};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        }
+        document.execCommand('selectAll', false);
+        document.execCommand('insertText', false, ${JSON.stringify(marker)});
+        return true;
+      })()`)
+      if (!inserted) throw new Error('Missing composer for ' + marker)
+      await Bun.sleep(150)
+      const sentAt = performance.now()
+      const clicked = await app.cdp.evaluate<boolean>(`(() => {
+        const btn = document.querySelector('button[aria-label="Run"], button[aria-label="运行"], button[aria-label="Send"], button[title*="Send"], [data-testid="send-button"]');
+        if (btn && !btn.disabled) { btn.click(); return true; }
+        const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
+        if (el) { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; }
+        return false;
+      })()`)
+      if (!clicked) throw new Error('Cannot send ' + marker)
+      await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${marker}`)})`, 60_000, 10)
+      return performance.now() - sentAt
+    }
     const openAndAskTabs = async (count: number) => {
       const tabs = sessionIds.slice(0, count).map((sid, idx) => ({
         sessionId: sid,
@@ -551,29 +583,7 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
         })()`)
         await waitForFn(app.cdp, `Boolean(document.querySelector('[data-composer-editor], textarea'))`, 30_000)
         await Bun.sleep(400)
-        await app.cdp.evaluate(`(() => {
-          const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
-          if (!el) return false;
-          el.focus();
-          if (el.tagName === 'TEXTAREA') {
-            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-            if (setter) setter.call(el, ${JSON.stringify(marker)}); else el.value = ${JSON.stringify(marker)};
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            return true;
-          }
-          document.execCommand('selectAll', false);
-          document.execCommand('insertText', false, ${JSON.stringify(marker)});
-          return true;
-        })()`)
-        await Bun.sleep(150)
-        await app.cdp.evaluate(`(() => {
-          const btn = document.querySelector('button[aria-label="Run"], button[aria-label="运行"], button[aria-label="Send"], button[title*="Send"], [data-testid="send-button"]');
-          if (btn && !btn.disabled) { btn.click(); return true; }
-          const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
-          if (el) { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; }
-          return false;
-        })()`)
-        await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${marker}`)})`, 60_000)
+        scaleMetrics[marker] = { echoVisibleMs: await ask(marker) }
       }
       // Return to tab 1 (index 0) as the active tab and collect a 15s steady window
       await app.cdp.evaluate(`(() => {
@@ -637,7 +647,7 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
         const tabs = [...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')];
         if (tabs[${tabIndex}]) tabs[${tabIndex}].click();
       })()`)
-      await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(expectedText)})`, 30_000, 10)
+      await waitForFn(app.cdp, `document.body.innerText.split('\\n').some(line => line.trim() === ${JSON.stringify(expectedText)})`, 30_000, 10)
       return performance.now() - started
     }
 
@@ -655,26 +665,20 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
     }
     assertions.push({ name: 'background-tab-restores-after-idle', ok: true, detail: scaleMetrics['switch_back_tab10_ms'] })
 
-    // Send a follow-up prompt on Tab 10 after idle release to verify transparent reconnect
-    const followUpMarker = 'S2_QA_AFTER_IDLE_RECONNECT_T10'
-    await app.cdp.evaluate(`(() => {
-      const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
-      if (!el) return false;
-      el.focus();
-      document.execCommand('selectAll', false);
-      document.execCommand('insertText', false, ${JSON.stringify(followUpMarker)});
-      return true;
-    })()`)
-    await Bun.sleep(150)
-    await app.cdp.evaluate(`(() => {
-      const btn = document.querySelector('button[aria-label="Run"], button[aria-label="运行"], button[aria-label="Send"], button[title*="Send"], [data-testid="send-button"]');
-      if (btn && !btn.disabled) { btn.click(); return true; }
-      const el = document.querySelector('[data-composer-editor]') || document.querySelector('textarea');
-      if (el) { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; }
-      return false;
-    })()`)
-    await waitForFn(app.cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${followUpMarker}`)})`, 60_000)
-    assertions.push({ name: 'background-tab-followup-qa-after-idle', ok: true })
+    for (let tab = 1; tab <= 10; tab++) {
+      const restoreMs = await measureTabSwitch(tab - 1, `Echo: S2_QA_S10_T${tab}`)
+      const marker = `S2_QA_AFTER_IDLE_RECONNECT_T${tab}`
+      const echoVisibleMs = await ask(marker)
+      const response = await fetch(`${app.base}/api/sessions/${sessionIds[tab - 1]}/messages?mode=page&media=ref`)
+      const page = await response.json() as { messages: Array<{ type: string; content: unknown }> }
+      const replies = page.messages.filter(m => m.type === 'assistant').map(m => JSON.stringify(m.content))
+      const intact = (text: string) => replies.filter(reply => reply.includes(JSON.stringify(text))).length === 1
+      scaleMetrics[marker] = { restoreMs, echoVisibleMs }
+      assertions.push({
+        name: `tab-${tab}-followup-and-old-reply-after-idle`,
+        ok: response.ok && intact('Echo: ' + marker) && intact(`Echo: S2_QA_S10_T${tab}`),
+      })
+    }
 
     // Close Tab 10 (index 9)
     await app.cdp.evaluate(`(() => {
@@ -684,7 +688,13 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
       if (btn) btn.click();
     })()`)
     await waitForFn(app.cdp, `document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item').length === 9`, 15_000)
+    await Bun.sleep(35_000)
+    const afterClose = app.sampler.current().at(-1)
+    scaleMetrics.tabs_9_after_close = { privateBytes: afterClose?.privateBytes, processes: afterClose?.processCount }
+    assertions.push({ name: 'post-close-sample', ok: Boolean(afterClose && Date.now() - afterClose.wall < 5000) })
     assertions.push({ name: 'tab-closes-cleanly', ok: true })
+  } catch (error) {
+    assertions.push({ name: 'scenario-completed', ok: false, detail: String(error) })
   } finally {
     const cleaned = await app.cleanup()
     issues = cleaned.issues
@@ -704,6 +714,7 @@ async function runS2MultiTab(opts: ReturnType<typeof parseArgs>) {
     scenario: 'S2-multi-tab',
     label: opts.label,
     appExe: opts.appExe,
+    build: opts.build,
     status: assertions.every(a => a.ok) ? 'passed' : 'failed',
     assertions,
     metrics: scaleMetrics,
@@ -729,8 +740,8 @@ async function runS3HistoryUi(opts: ReturnType<typeof parseArgs>) {
   const projectDir = join(sandbox.configDir, 'projects', sanitizePath(workDir))
   mkdirSync(projectDir, { recursive: true })
 
-  if (!existsSync(opts.fixture10k)) generateHistoryFixture({ messages: 10000, seed: 96, output: opts.fixture10k })
-  if (!existsSync(opts.fixture100k)) generateHistoryFixture({ messages: 100000, seed: 96, output: opts.fixture100k })
+  if (!existsSync(opts.fixture10k)) await generateHistoryFixture({ messages: 10000, seed: 96 }, opts.fixture10k)
+  if (!existsSync(opts.fixture100k)) await generateHistoryFixture({ messages: 100000, seed: 96 }, opts.fixture100k)
 
   const sidWarm = '33333333-3333-4333-8333-000000000001'
   const sid10k = '33333333-3333-4333-8333-000000010000'
@@ -763,14 +774,15 @@ async function runS3HistoryUi(opts: ReturnType<typeof parseArgs>) {
       rewritten.trimEnd(),
     ].join('\n')
     writeFileSync(dst, `${out}\n`)
+    const firstReply = JSON.parse(raw.slice(firstNewline + 1, raw.indexOf('\n', firstNewline + 1))) as { uuid: string }
     const lastNewline = raw.trimEnd().lastIndexOf('\n')
     const lastLine = JSON.parse(lastNewline >= 0 ? raw.trimEnd().slice(lastNewline + 1) : raw) as { uuid?: string }
-    return { firstUuid: firstLine.uuid ?? '', lastUuid: lastLine.uuid ?? '' }
+    return { firstReplyUuid: firstReply.uuid, firstUuid: firstLine.uuid ?? '', lastUuid: lastLine.uuid ?? '' }
   }
   const meta10k = copyFixture(opts.fixture10k, join(projectDir, `${sid10k}.jsonl`), sid10k, 'S3 10k History')
   const meta100k = copyFixture(opts.fixture100k, join(projectDir, `${sid100k}.jsonl`), sid100k, 'S3 100k History')
 
-  const app = await launchPackagedApp({ appExe: opts.appExe, sandbox, maxSamplerMs: 300_000 })
+  const app = await launchPackagedApp({ appExe: opts.appExe, sandbox, maxSamplerMs: 1_300_000 })
   const metrics: Record<string, unknown> = {}
   let summary: TreeSummary | undefined
   let issues: string[] = []
@@ -929,6 +941,54 @@ async function runS3HistoryUi(opts: ReturnType<typeof parseArgs>) {
       ok: start10kOk && start100kOk && end10kOk && end100kOk,
       detail: { start10kOk, start100kOk, end10kOk, end100kOk, meta10k, meta100k },
     })
+    for (const [size, meta, last] of [['100k', meta100k, 99999], ['10k', meta10k, 9999]] as const) {
+      for (const [index, uuid] of [[1, meta.firstReplyUuid], [last, meta.lastUuid]] as const) {
+        const query = `第 ${index} 条请求`
+        const sid = size === '100k' ? sid100k : sid10k
+        const search = JSON.parse(index === 1 ? startText : size === '100k' ? end100kText : end10kText) as {
+          results: Array<{ sessionId: string; title: string; matches: Array<{ messageId: string }> }>
+        }
+        const position = search.results.findIndex(row => row.sessionId === sid)
+        const hit = search.results[position]
+        if (!hit || hit.matches[0]?.messageId !== uuid) throw new Error('Unexpected search target for ' + size + '/' + index)
+        const started = performance.now()
+        await app.cdp.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`)
+        await waitForFn(app.cdp, `(() => {
+          const input = document.querySelector('[role="dialog"] input[type="text"]');
+          if (!input) return false;
+          input.focus();
+          input.select();
+          return document.activeElement === input;
+        })()`, 10_000)
+        await app.cdp.send('Input.insertText', { text: query })
+        await waitForFn(app.cdp, `(() => {
+          const rows = [...document.querySelectorAll('[role="dialog"] [role="option"]:not([data-search-result-kind])')];
+          const result = rows[${position}];
+          if (!result?.textContent.includes(${JSON.stringify(hit.title)}) || !result.textContent.includes(${JSON.stringify(query)})) return false;
+          result.click();
+          return true;
+        })()`, 60_000)
+        const key = await waitForFn<string>(app.cdp, `(() => {
+          const el = document.querySelector('.chat-render-item--navigation-target');
+          const key = el?.dataset.chatRenderItemKey;
+          if (!el || !el.innerText.includes(${JSON.stringify(query)})) return false;
+          const rect = el.getBoundingClientRect();
+          const id = ${JSON.stringify(uuid)};
+          const active = JSON.parse(localStorage.getItem('cloudspire-open-tabs') || '{}').activeTabId;
+          return active === ${JSON.stringify(sid)} && (key === id || key === id + '-block-0') && rect.top < innerHeight && rect.bottom > 0 && key;
+        })()`, 180_000, 25)
+        metrics[`s3_${size}_jump_${index}`] = { key, uuid, ms: performance.now() - started }
+        assertions.push({ name: `history-${size}-jump-highlight-${index}`, ok: Boolean(key) })
+      }
+    }
+  } catch (error) {
+    metrics.jumpFailure = await app.cdp.evaluate(`({
+      query: document.querySelector('[role="dialog"] input')?.value,
+      rows: [...document.querySelectorAll('[role="dialog"] [role="option"]')].map(node => node.innerText.slice(0, 160)),
+      active: JSON.parse(localStorage.getItem('cloudspire-open-tabs') || '{}').activeTabId,
+      highlighted: document.querySelector('.chat-render-item--navigation-target')?.dataset.chatRenderItemKey,
+    })`).catch(() => null)
+    assertions.push({ name: 'scenario-completed', ok: false, detail: String(error) })
   } finally {
     const cleaned = await app.cleanup()
     issues = cleaned.issues
@@ -948,6 +1008,7 @@ async function runS3HistoryUi(opts: ReturnType<typeof parseArgs>) {
     scenario: 'S3-history-ui',
     label: opts.label,
     appExe: opts.appExe,
+    build: opts.build,
     status: assertions.every(a => a.ok) ? 'passed' : 'failed',
     assertions,
     metrics,

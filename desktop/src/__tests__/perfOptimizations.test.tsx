@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionsApi, type SessionHistoryPage } from '@/api/sessions'
+import { wsManager } from '@/api/websocket'
+import { useCLITaskStore } from '@/stores/cliTaskStore'
 import { MessageList, resetSessionScrollSnapshotsForTests } from '@/components/chat/MessageList'
 import { dropSession as dropVirtualHeightSession, getHeightsForSession } from '@/components/chat/virtualHeightCache'
 import { MarkdownRenderer } from '@/components/markdown/MarkdownRenderer'
@@ -90,6 +92,56 @@ describe('desktop performance optimizations regression & coverage', () => {
     store.disconnectSession('s-del')
     expect(useChatStore.getState().pendingMessageJumps['s-del']).toBeUndefined()
     expect(getHeightsForSession('s-del').size).toBe(0)
+  })
+
+  it.each(['ordinary', 'oversized', 'empty'])('applies the %s tail atomically on warm reconnect', async (kind) => {
+    for (const method of ['clearHandlers', 'connect', 'disconnect'] as const) {
+      vi.spyOn(wsManager, method).mockImplementation(() => {})
+    }
+    vi.spyOn(wsManager, 'onConnectionState').mockReturnValue(() => {})
+    vi.spyOn(wsManager, 'onMessage').mockReturnValue(() => {})
+    vi.spyOn(useCLITaskStore.getState(), 'fetchSessionTasks').mockResolvedValue()
+    vi.spyOn(sessionsApi, 'getSlashCommands').mockResolvedValue({ commands: [] })
+    const full = vi.spyOn(sessionsApi, 'getFullHistory').mockResolvedValue({ messages: [] })
+    const page = {
+      nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'v1',
+      scannedBytes: 128, omittedOversizedEntries: 0, tailCursor: 'old', tailComplete: true,
+    }
+    const records = ['tool-a', 'tool-b'].map(toolUseId => ({
+      byteStart: 128, byteEnd: 9_442_315, lineBytes: 9_442_187,
+      headPreview: '', tailPreview: '', toolUseId, initialCursor: toolUseId,
+    }))
+    const sid = 'warm-' + kind
+    const timestamp = '2026-12-24T00:00:00Z'
+    const reply = { id: 'reply', type: 'assistant' as const, timestamp, content: [{ type: 'text', text: 'answer' }] }
+    vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValue({
+      messages: kind === 'ordinary' ? [
+        { id: 'cached', type: 'user', timestamp, content: 'same prompt' },
+        { id: 'new', type: 'user', timestamp, content: 'same prompt' },
+        reply, reply,
+      ] : [],
+      page: {
+        ...page, sourceVersion: 'v2', tailCursor: 'new',
+        ...(kind === 'oversized' ? { omittedOversizedEntries: 1, oversizedRecords: records } : {}),
+      },
+    })
+    useChatStore.setState({ sessions: { [sid]: makeSession({
+      messages: [{ id: 'live', transcriptMessageId: 'cached', type: 'user_text', content: 'same prompt', timestamp: 1 }],
+      historyPage: page,
+    }) } })
+    const store = useChatStore.getState()
+    store.disconnectSession(sid, { keepTranscript: true })
+    store.connectToSession(sid)
+    await waitFor(() => expect(useChatStore.getState().sessions[sid]?.historyPage?.tailCursor).toBe('new'))
+    const session = useChatStore.getState().sessions[sid]!
+    store.disconnectSession(sid)
+    expect(full).not.toHaveBeenCalled()
+    expect(session.messages.map(message => message.id)).toEqual(
+      kind === 'ordinary' ? ['live', 'new', 'reply-block-0'] : ['live'],
+    )
+    if (kind === 'oversized') {
+      expect(session.historyPage).toMatchObject({ historyComplete: false, omittedOversizedEntries: 1, oversizedRecords: records })
+    }
   })
 
   it('refreshes completed transcript history incrementally via tailCursor and falls back cleanly', async () => {
@@ -289,6 +341,95 @@ describe('desktop performance optimizations regression & coverage', () => {
     dropVirtualHeightSession('s-b')
     dropVirtualHeightSession('s-c')
     dropVirtualHeightSession('s-d')
+  })
+
+  it('publishes one chronological search batch, stopping at the exact hit and keeping the live tail', async () => {
+    const page = {
+      nextCursor: 'middle', hasMore: true, historyComplete: false,
+      sourceVersion: 'v1', scannedBytes: 1024, omittedOversizedEntries: 0,
+    }
+    const live: UIMessage = { id: 'live', type: 'user_text', content: 'newest', timestamp: 1 }
+    useChatStore.setState({ sessions: { jump: makeSession({
+      historyPage: page, messages: [live], streamAttemptStartIndex: 1,
+    }) } })
+    const timestamp = '2026-12-24T00:00:00Z'
+    const getPage = vi.spyOn(sessionsApi, 'getHistoryPage')
+      .mockResolvedValueOnce({
+        messages: [{ id: 'dup', type: 'user', content: 'updated', timestamp }],
+        page: { ...page, nextCursor: 'hit', omittedOversizedEntries: 1 },
+      })
+      .mockResolvedValueOnce({
+        messages: [
+          { id: 'a-1', type: 'assistant', content: [
+            { type: 'text', text: 'target' },
+            { type: 'thinking', thinking: 'between' },
+            { type: 'text', text: 'target' },
+          ], timestamp },
+          { id: 'dup', type: 'user', content: 'stale', timestamp },
+        ],
+        page: { ...page, nextCursor: 'before' },
+      })
+    const store = useChatStore.getState()
+    store.requestMessageJump('jump', { messageId: 'a-1-block-0' })
+    const published: UIMessage[][] = []
+    const unsubscribe = useChatStore.subscribe((state, previous) => {
+      if (state.sessions.jump?.messages !== previous.sessions.jump?.messages) published.push(state.sessions.jump!.messages)
+    })
+    try {
+      await store.loadOlderHistory('jump')
+    } finally {
+      unsubscribe()
+    }
+    expect(getPage.mock.calls.map(call => call[1]?.cursor)).toEqual(['middle', 'hit'])
+    expect(published).toHaveLength(1)
+    const current = useChatStore.getState().sessions.jump!
+    expect(current.messages).toMatchObject([
+      { id: 'a-1-block-0' }, { id: 'a-1-block-1' }, { id: 'a-1-block-2' },
+      { id: 'dup', content: 'updated' }, live,
+    ])
+    expect(current.messages.at(-1)).toBe(live)
+    expect(current.streamAttemptStartIndex).toBe(5)
+    expect(current.historyPage).toMatchObject({ nextCursor: 'before', omittedOversizedEntries: 1 })
+  })
+
+  it('bounds a long jump and stops a stalled cursor without discarding published pages', async () => {
+    const page = {
+      nextCursor: '0', hasMore: true, historyComplete: false,
+      sourceVersion: 'v1', scannedBytes: 2 * 1024 * 1024, omittedOversizedEntries: 0,
+    }
+    useChatStore.setState({ sessions: { jump: makeSession({ historyPage: page }) } })
+    const store = useChatStore.getState()
+    const getPage = vi.spyOn(sessionsApi, 'getHistoryPage').mockImplementation(async (_, params) => ({
+      messages: [], page: { ...page, nextCursor: String(Number(params?.cursor) + 1) },
+    }))
+    store.requestMessageJump('jump', { messageId: 'missing' })
+    await store.loadOlderHistory('jump')
+    expect(getPage).toHaveBeenCalledTimes(6)
+    expect(getPage.mock.calls[0]?.[1]).toEqual({ cursor: '0', batch: 'large' })
+    expect(useChatStore.getState().pendingMessageJumps.jump).toBeDefined()
+    getPage.mockResolvedValueOnce({ messages: [], page: { ...page, nextCursor: '6' } })
+    await store.loadOlderHistory('jump')
+    expect(useChatStore.getState().sessions.jump?.historyPage?.nextCursor).toBe('6')
+    expect(useChatStore.getState().sessions.jump?.historyError).toBeTruthy()
+    expect(useChatStore.getState().pendingMessageJumps.jump).toBeUndefined()
+  })
+
+  it('drops a superseded jump batch without advancing the older cursor', async () => {
+    const page = {
+      nextCursor: 'start', hasMore: true, historyComplete: false,
+      sourceVersion: 'v1', scannedBytes: 1024, omittedOversizedEntries: 0,
+    }
+    useChatStore.setState({ sessions: { jump: makeSession({ historyPage: page }) } })
+    const store = useChatStore.getState()
+    const getPage = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValue({
+      messages: [], page: { ...page, nextCursor: 'stale' },
+    })
+    store.requestMessageJump('jump', { messageId: 'missing' })
+    const loading = store.loadOlderHistory('jump')
+    store.requestMessageJump('jump', { messageId: 'new' })
+    await loading
+    expect(getPage).toHaveBeenCalledTimes(1)
+    expect(useChatStore.getState().sessions.jump).toMatchObject({ historyPage: page, historyPageLoading: false })
   })
 
   it('handles pendingMessageJump by messageId, query, and auto-paging older history in MessageList', async () => {

@@ -37,9 +37,26 @@ describe('coverage gate helpers', () => {
       '--coverage-reporter=lcov',
       '--coverage-reporter=text',
       '--coverage-dir',
-      '/tmp/coverage/root-server',
+      join('/tmp/coverage', 'root-server'),
       './src/example.test.ts',
     ])
+  })
+
+  test('shortens a Windows root command only for the complete test tree', () => {
+    const root = mkdtempSync(join(tmpdir(), 'coverage-command-'))
+    try {
+      mkdirSync(join(root, 'src'))
+      const files = Array.from({ length: 300 }, (_, i) => `src/${'a'.repeat(100)}${i}.test.ts`)
+      for (const file of files) writeFileSync(join(root, file), '')
+      const command = buildRootCoverageCommand(root, files, root, 'win32')
+      expect(command.at(-1)).toBe('./src/')
+      expect(command.join(' ').length).toBeLessThan(32767)
+      const subset = buildRootCoverageCommand(root, files.slice(1), root, 'win32')
+      expect(subset).not.toContain('./src/')
+      expect(subset).not.toContain('./' + files[0])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test('collects isolated adapters coverage with the existing reporters and output directory', () => {
@@ -52,7 +69,7 @@ describe('coverage gate helpers', () => {
       '--coverage-reporter=lcov',
       '--coverage-reporter=text',
       '--coverage-dir',
-      '/tmp/coverage/adapters',
+      join('/tmp/coverage', 'adapters'),
     ])
   })
 

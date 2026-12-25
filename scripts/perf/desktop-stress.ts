@@ -1,5 +1,6 @@
+import { benchmarkServerCommand, measureBuild } from './packaged-build'
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { createServer as createTcpServer, connect as connectTcp, type Server as TcpServer, type Socket } from 'node:net'
@@ -42,6 +43,7 @@ type Options = {
   appExe?: string
   commit?: string
   packageSha256?: string
+  installer?: string
 }
 type BrowserResult = { stdout: string; stderr: string; exitCode: number }
 type Assertion = { name: string; ok: boolean; detail?: unknown }
@@ -84,6 +86,7 @@ export function parseStressArgs(argv: string[]): Options {
     idleMinutes: positive('--idle-minutes', smoke ? 1 : 10),
     smoke,
     ...(appExeRaw ? { appExe: resolve(appExeRaw) } : {}),
+    installer: map.get('--installer'),
     ...(map.get('--commit') ? { commit: map.get('--commit') } : {}),
     ...(map.get('--package-sha256') ? { packageSha256: map.get('--package-sha256') } : {}),
   }
@@ -305,6 +308,13 @@ export function evaluateSoak(rounds: Array<{ cycle: number; privateBytes: number
 async function runPackagedElectronS6(options: Options) {
   const rootDir = process.cwd()
   const appExe = options.appExe!
+  const build = measureBuild(appExe, options.commit ?? '', options.installer)
+  if (!options.smoke && (!build.packageSha256 || !/^[a-f0-9]{40}$/i.test(build.commit))) {
+    throw new Error('Formal packaged S6 requires --installer and --commit')
+  }
+  if (options.packageSha256 && options.packageSha256.toLowerCase() !== build.packageSha256) {
+    throw new Error('Installer does not match --package-sha256')
+  }
   const telemetryPath = join(rootDir, 'scripts', 'perf', 'browser-telemetry.js')
   if (!existsSync(telemetryPath)) throw new Error('browser telemetry script is required')
   const telemetrySource = readFileSync(telemetryPath, 'utf8')
@@ -412,7 +422,8 @@ async function runPackagedElectronS6(options: Options) {
     runtime: 'packaged-electron',
     appExe,
     ...(options.commit ? { commit: options.commit } : {}),
-    ...(options.packageSha256 ? { packageSha256: options.packageSha256 } : {}),
+    build,
+    packageSha256: build.packageSha256,
     label: options.label,
     mode: options.smoke ? 'smoke-not-acceptance' : 'formal',
     startedAt: new Date().toISOString(),
@@ -455,6 +466,19 @@ async function runPackagedElectronS6(options: Options) {
     cpSync(join(rootDir, 'scripts/quality-gate/agent-flow/fixtures/workspace'), project, { recursive: true })
     const session = await createSession(base, project, `PERF S6 ${process.pid}`)
     const title = session.title
+    const storage = () => {
+      let bytes = 0
+      let files = 0
+      for (const file of readdirSync(workRoot, { recursive: true, withFileTypes: true })) {
+        if (!file.isFile()) continue
+        const stat = statSync(join(file.parentPath, file.name), { throwIfNoEntry: false })
+        if (stat) {
+          bytes += stat.size
+          files++
+        }
+      }
+      return { files, bytes }
+    }
     const cyclesPath = join(options.out, 'cycles.jsonl')
     const rounds: Array<Record<string, unknown> & { cycle: number; privateBytes: number; processCount: number; handles: number; listeners: number }> = []
     const garbageCollections: boolean[] = []
@@ -495,24 +519,41 @@ async function runPackagedElectronS6(options: Options) {
       await waitForFn(cdp, `[...document.querySelectorAll('[data-testid="tab-bar"] .tab-strip-item')].some(node => node.textContent.includes(${JSON.stringify(title)})) && Boolean(document.querySelector('[data-testid="session-tab-panel"] ${DESKTOP_SMOKE_COMPOSER_SELECTOR}'))`, 30_000)
 
       const prompt = `SOAK_CYCLE_${cycle}_PRESERVE_UTF8_中文_🙂`
-      await cdp.evaluate(`(() => {
+      const inserted = await cdp.evaluate<boolean>(`(() => {
         const panel = document.querySelector('[data-testid="session-tab-panel"]') || document;
         const el = panel.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}') || document.querySelector('${DESKTOP_SMOKE_COMPOSER_SELECTOR}');
         if (!el) return false;
         el.focus();
         document.execCommand('selectAll', false);
         document.execCommand('insertText', false, ${JSON.stringify(prompt)});
-        window.__cloudspirePerfTelemetry.countSubmission();
-        return true;
+        return (el.value ?? el.innerText ?? el.textContent) === ${JSON.stringify(prompt)};
       })()`)
-      await Bun.sleep(100)
-      await cdp.evaluate(`(() => {
+      if (!inserted) throw new Error(`cycle ${cycle}: composer text mismatch`)
+      await waitForFn(cdp, `(() => {
+        const btn = document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
+        return btn && !btn.disabled;
+      })()`, 10_000)
+      const sentAt = performance.now()
+      const clicked = await cdp.evaluate<boolean>(`(() => {
         const panel = document.querySelector('[data-testid="session-tab-panel"]') || document;
         const btn = panel.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}') || document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
-        if (btn && !btn.disabled) { btn.click(); return true; }
+        if (btn && !btn.disabled) { window.__cloudspirePerfTelemetry.countSubmission(); btn.click(); return true; }
         return false;
       })()`)
-      await waitForFn(cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${prompt}`)})`, 60_000)
+      if (!clicked) throw new Error(`cycle ${cycle}: Run click failed`)
+      try {
+        await waitForFn(cdp, `document.body.innerText.includes(${JSON.stringify(`Echo: ${prompt}`)})`, 60_000)
+      } catch (error) {
+        const persisted = await readFullHistory(base, session.sessionId)
+        result.timeout = {
+          cycle, inserted, clicked,
+          userPersisted: persisted.messages.some(m => (m.type ?? m.role ?? m.message?.role) === 'user' &&
+            textFromContent(m.content ?? m.message?.content).includes(prompt)),
+          echoPersisted: assistantText(persisted).includes(`Echo: ${prompt}`),
+        }
+        throw error
+      }
+      const echoVisibleMs = performance.now() - sentAt
 
       const history = await readFullHistory(base, session.sessionId)
       const output = assistantText(history).find(text => text.includes(prompt))
@@ -535,6 +576,8 @@ async function runPackagedElectronS6(options: Options) {
       const activeListeners = telemetryValue.connectedListeners ?? telemetryValue.listeners ?? -1
       const round = {
         cycle,
+        echoVisibleMs,
+        storage: storage(),
         startedAt: new Date(cycleStarted).toISOString(),
         finishedAt: new Date().toISOString(),
         sessionId: session.sessionId,
@@ -597,6 +640,7 @@ async function runPackagedElectronS6(options: Options) {
       const telemetry = await cdp.evaluate(`window.__cloudspirePerfTelemetry.snapshot()`)
       idle.push({
         minute,
+        storage: storage(),
         at: new Date().toISOString(),
         privateBytes: sample.privateBytes,
         workingSetBytes: sample.workingSetBytes,
@@ -657,6 +701,7 @@ async function run(options: Options) {
   }
   const rootDir = process.cwd()
   const telemetryPath = join(rootDir, 'scripts', 'perf', 'browser-telemetry.js')
+  const build = options.appExe ? measureBuild(options.appExe, options.commit ?? '', options.installer) : undefined
   const agentBrowser = resolveAgentBrowserExecutable()
   const viteExecutable = resolveDesktopViteExecutable(rootDir)
   if (!agentBrowser || !viteExecutable || !existsSync(telemetryPath)) throw new Error('agent-browser, desktop Vite and browser telemetry are required')
@@ -688,7 +733,7 @@ async function run(options: Options) {
   const serverLog = join(artifactDir, 'server.log')
   const viteLog = join(artifactDir, 'vite.log')
   const browserLog = join(artifactDir, 'browser.log')
-  const server = Bun.spawn(['bun', 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(serverPort)], {
+  const server = Bun.spawn(benchmarkServerCommand(serverPort, options.appExe), {
     cwd: rootDir, env: { ...sandbox.env, SERVER_PORT: String(serverPort) }, stdout: 'pipe', stderr: 'pipe',
   })
   const vite = Bun.spawn([viteExecutable, '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], {
@@ -712,6 +757,8 @@ async function run(options: Options) {
   const result: Record<string, unknown> = {
     schemaVersion: 1,
     scenario: options.scenario,
+    build,
+    runtime: build ? 'packaged-sidecar-vite-browser' : 'source-vite-browser',
     label: options.label,
     mode: options.smoke ? 'smoke-not-acceptance' : 'formal',
     startedAt: new Date().toISOString(),

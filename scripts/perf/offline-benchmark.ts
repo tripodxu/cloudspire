@@ -13,6 +13,9 @@
  *   S0            packaged/installed app launch to window + health + input
  *   S1            packaged/installed app idle sampling (normal then minimized)
  */
+import { measureBuild, type PackagedBuild } from './packaged-build'
+import { seedDesktopUiSmokeProvider } from '../quality-gate/desktop-smoke/deterministic'
+import { DESKTOP_SMOKE_RUN_SELECTOR } from '../quality-gate/desktop-smoke/execute'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -59,11 +62,12 @@ export type BenchmarkRunReport = {
   benchmark: string
   label: string
   commit: string
+  build?: PackagedBuild
   commitSubject?: string
   startedAt: string
   finishedAt: string
   environment: Record<string, unknown>
-  options: { seed: number; rounds: number; warmup: number; scenarios: string[]; fixture: string }
+  options: { cold?: boolean; warmCache?: boolean; seed: number; rounds: number; warmup: number; scenarios: string[]; fixture: string }
   fixtures: Record<string, { path: string; sha256: string; records: number; bytes: number; manifest?: string }>
   scenarios: Record<string, ScenarioResult>
   assertions: Array<Assertion & { scenario: string }>
@@ -80,6 +84,8 @@ export type OfflineBenchmarkOptions = {
   fixture: string
   fixture100k: string
   installDir?: string
+  warmCache?: boolean
+  installer?: string
   appExe?: string
   idleSeconds: number
   minimizedSeconds: number
@@ -96,8 +102,8 @@ export function parseOfflineBenchmarkArgs(argv: string[]): OfflineBenchmarkOptio
     scenarios: ['S2-index', 'S2-session-open'],
     fixture: resolve('artifacts/perf/fixtures/history-10000.jsonl'),
     fixture100k: resolve('artifacts/perf/fixtures/history-100000.jsonl'),
-    idleSeconds: 180,
-    minimizedSeconds: 180,
+    idleSeconds: 600,
+    minimizedSeconds: 300,
   }
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!
@@ -122,12 +128,15 @@ export function parseOfflineBenchmarkArgs(argv: string[]): OfflineBenchmarkOptio
     else if (arg === '--fixture') { options.fixture = resolve(value ?? ''); index++ }
     else if (arg === '--fixture-100k') { options.fixture100k = resolve(value ?? ''); index++ }
     else if (arg === '--install-dir') { options.installDir = resolve(value ?? ''); index++ }
+    else if (arg === '--warm-cache') options.warmCache = true
+    else if (arg === '--installer') { options.installer = resolve(value ?? ''); index++ }
     else if (arg === '--app-exe') { options.appExe = resolve(value ?? ''); index++ }
     else if (arg === '--idle-seconds') { options.idleSeconds = int('--idle-seconds') }
     else if (arg === '--minimized-seconds') { options.minimizedSeconds = int('--minimized-seconds') }
     else if (arg === '--json') { options.json = true }
     else throw new Error(`Unknown argument: ${arg}`)
   }
+  if (!argv.includes('--rounds') && options.scenarios.includes('S0')) options.rounds = 10
   if (!options.out) throw new Error('--out is required')
   if (!Number.isSafeInteger(options.seed)) throw new Error('--seed must be an integer')
   if (options.rounds < 1) throw new Error('--rounds must be >= 1')
@@ -482,6 +491,7 @@ const COMPOSER_TYPE_EXPRESSION = `(() => {
 
 type LaunchRoundResult = {
   readyMs: number
+  firstReplyMs?: number
   windowVisibleMs: number
   inputReadyMs: number
   healthMs: number | null
@@ -515,14 +525,19 @@ async function launchAppOnce(
   sampleCount: number
   measurementIssues: string[]
 }> {
-  createAppSandboxEnv(sandboxHome)
+  const env = createAppSandboxEnv(sandboxHome)
+  if (mode === 'launch') {
+    seedDesktopUiSmokeProvider(env.CLAUDE_CONFIG_DIR!)
+    env.CLAUDE_CLI_PATH = resolve('src/server/__tests__/fixtures/mock-sdk-cli.ts')
+    env.MOCK_SDK_PERSIST_TRANSCRIPT = '1'
+  }
   const userDataDir = join(sandboxHome, 'userData')
   mkdirSync(userDataDir, { recursive: true })
   const debugPort = await freePort()
   const startedAt = Date.now()
   const child = spawn(executable, [`--remote-debugging-port=${debugPort}`, `--user-data-dir=${userDataDir}`, '--no-sandbox'], {
     cwd: sandboxHome,
-    env: createAppSandboxEnv(sandboxHome),
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const errors: string[] = []
@@ -607,6 +622,7 @@ async function launchAppOnce(
       errors.push('server port not observed in sidecar command line')
     }
     if (healthMs === null) errors.push('sidecar /health did not return a successful response')
+    let firstReplyMs: number | undefined
     let normalSummary: TreeSummary | undefined
     let minimizedSummary: TreeSummary | undefined
     let minimizeResult: (MinimizeResult & { isIconicAtEnd?: boolean }) | undefined
@@ -644,9 +660,33 @@ async function launchAppOnce(
           cores: cpus().length,
         })
       }
-    } else if (mode === 'launch') {
-      // Brief steady observation after input becomes ready.
-      await new Promise(done => setTimeout(done, 3000))
+    } else if (mode === 'launch' && cdps && inputAccepted && healthMs !== null) {
+      // Use the editor's input path and a unique echo, even on a reused profile.
+      const prompt = 'S0_FIRST_' + startedAt
+      const client = cdps.client
+      await client.evaluate(`window.__cloudspirePerfComposer.focus(); document.execCommand('selectAll', false)`)
+      await client.send('Input.insertText', { text: prompt })
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline) {
+        const sentAt = performance.now()
+        const sent = await client.evaluate(`(() => {
+          const button = document.querySelector('${DESKTOP_SMOKE_RUN_SELECTOR}');
+          if (!button || button.disabled) return false;
+          button.click();
+          return true;
+        })()`)
+        if (sent) {
+          while (Date.now() < deadline) {
+            if (await client.evaluate(`document.body.innerText.includes('Echo: ${prompt}')`)) {
+              firstReplyMs = performance.now() - sentAt
+              break
+            }
+            await Bun.sleep(10)
+          }
+          break
+        }
+        await Bun.sleep(25)
+      }
     }
     const samples = await sampler.stop()
     writeRawSamples(rawPath, samples)
@@ -665,6 +705,7 @@ async function launchAppOnce(
     })
     return {
       launch: {
+        firstReplyMs,
         readyMs: launchReadyMs(windowVisibleMs, inputReadyMs, healthMs),
         windowVisibleMs,
         inputReadyMs,
@@ -706,7 +747,7 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
   const assertions: Assertion[] = []
   try {
     for (let round = 1; round <= options.rounds + options.warmup; round++) {
-      const roundsDir = join(sandboxHome, `round-${round}`)
+      const roundsDir = join(sandboxHome, options.warmCache ? 'warm' : `round-${round}`)
       mkdirSync(roundsDir, { recursive: true })
       const rawFile = join(rawDir, `S0-round-${round}.jsonl`)
       const result = await launchAppOnce(executable, roundsDir, 'launch', 0, 0, rawFile)
@@ -723,7 +764,6 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
       })
       if (!isWarmup) readySamples.push(result.launch.readyMs)
     }
-    const last = perRound[perRound.length - 1] as { launch?: Record<string, unknown>; inputAccepted?: boolean; healthMs?: number | null; process?: TreeSummary }
     const measured = perRound.filter(entry => entry.phase === 'measured') as Array<Record<string, unknown>>
     assertions.push({
       name: 'private-working-set-sampling-complete',
@@ -758,11 +798,14 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
       }),
       detail: measured.map(entry => ({ round: entry.round, exitInfo: entry.exitInfo })),
     })
+    const firstReplies = measured.map(entry => entry.firstReplyMs).filter((ms): ms is number => typeof ms === 'number' && Number.isFinite(ms))
+    assertions.push({ name: 'mock-first-reply-visible', ok: firstReplies.length === measured.length })
     const measuredProcesses = measured
       .map(entry => entry.process as TreeSummary | undefined)
       .filter((item): item is TreeSummary => Boolean(item))
     const lastProcess = measuredProcesses[measuredProcesses.length - 1]
     const metrics: Record<string, Metric> = {
+      firstReplyMs: medianMetric(firstReplies, 'ms', 'lower'),
       readyMedianMs: medianMetric(readySamples, 'ms', 'lower'),
       readyMaxMs: { value: readySamples.length ? Math.max(...readySamples) : null, unit: 'ms', direction: 'lower', samples: readySamples },
     }
@@ -793,7 +836,7 @@ async function runS0Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
       metrics,
       requiredProcessClasses: ['main', 'service'],
       ...(aggregateProcess ? { process: aggregateProcess } : {}),
-      extra: { executable, rounds: perRound, launchLabel: 'process restart (not VM cold snapshot)' },
+      extra: { executable, rounds: perRound, launchLabel: options.warmCache ? 'warm restart with retained profile' : 'process restart (not VM cold snapshot)' },
     }
   } finally {
     rmSync(sandboxHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
@@ -829,8 +872,9 @@ async function runS1Scenario(options: OfflineBenchmarkOptions, rawDir: string): 
       name: 'minimized-window-sampled',
       ok: Boolean(
         result.minimize?.ok === true &&
+        result.minimize.wasIconicBefore === false &&
         result.minimize.isIconicAfter === true &&
-        result.minimize.isIconicAtEnd !== false &&
+        result.minimize.isIconicAtEnd === true &&
         result.minimizedSummary &&
         result.minimizedSummary.samples >= 3,
       ),
@@ -909,6 +953,10 @@ export async function runOfflineBenchmark(options: OfflineBenchmarkOptions): Pro
   const rawDir = join(options.out, 'raw')
   mkdirSync(rawDir, { recursive: true })
   const git = gitInfo()
+  const executable = resolveAppExecutable(options)
+  const build = executable && options.scenarios.some(name => name === 'S0' || name === 'S1')
+    ? measureBuild(executable, options.commit ?? git.sha, options.installer)
+    : undefined
   const startedAt = new Date().toISOString()
   const fixtures: BenchmarkRunReport['fixtures'] = {}
   for (const [key, path] of [['history10000', options.fixture], ['history100000', options.fixture100k]] as const) {
@@ -944,11 +992,13 @@ export async function runOfflineBenchmark(options: OfflineBenchmarkOptions): Pro
     benchmark: BENCHMARK_NAME,
     label: options.label,
     commit: options.commit ?? git.sha,
-    commitSubject: git.subject,
+    build,
+    commitSubject: options.commit && options.commit !== git.sha ? undefined : git.subject,
     startedAt,
     finishedAt: new Date().toISOString(),
     environment: collectEnvironment(),
     options: {
+      warmCache: options.warmCache ?? false,
       seed: options.seed,
       rounds: options.rounds,
       warmup: options.warmup,

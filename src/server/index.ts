@@ -228,15 +228,20 @@ function startCronSchedulerIfNeeded(): void {
   const hasRunsLog = existsSync(path.join(configDir, 'scheduled_tasks_log.json'))
   const hasReceiptsDir = existsSync(path.join(configDir, 'scheduled_task_receipts'))
   if (!hasTasksFile && !hasRunsLog && !hasReceiptsDir) return
+  void startScheduledTaskRuntime()
+}
+
+export async function startScheduledTaskRuntime(): Promise<void> {
   cronSchedulerLoaded = true
-  void Promise.all([
-    ensureScheduledTaskHostConfigured(),
-    import('./services/cronScheduler.js'),
-  ])
-    .then(([, { cronScheduler }]) => {
-      if (!migrationMaintenance.isActive) cronScheduler.start()
-    })
-    .catch(() => {})
+  try {
+    const [, { cronScheduler }] = await Promise.all([
+      ensureScheduledTaskHostConfigured(),
+      import('./services/cronScheduler.js'),
+    ])
+    if (!migrationMaintenance.isActive) cronScheduler.start()
+  } catch (error) {
+    console.error('[CronScheduler] Failed to start:', error)
+  }
 }
 
 function readArgValue(flag: string): string | undefined {

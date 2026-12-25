@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, FileText, LoaderCircle, RotateCcw, X } from 'lucide-react'
-import { sessionsApi, type OversizedRecordSummary } from '@/api/sessions'
+import { oversizedRecordKey as recordKey, sessionsApi, type OversizedRecordSummary } from '@/api/sessions'
 import { Button } from '@/components/ui/Button'
 import { useTranslation } from '@/i18n'
 import { formatBytes } from '@/lib/formatBytes'
@@ -18,10 +18,6 @@ type RecordChunkState = {
 }
 
 const DEFAULT_CHUNK_BYTES = 64 * 1024
-
-function recordKey(record: OversizedRecordSummary): string {
-  return `${record.byteStart}:${record.byteEnd}`
-}
 
 function initialChunkState(): RecordChunkState {
   return {
@@ -77,31 +73,15 @@ export function OversizedHistoryRecordsCard({ sessionId, records, sourceVersion 
       length: number
       sourceVersion?: string
     }
-    if (mode === 'next' && snapshot.nextCursor) {
-      requestParams = {
-        cursor: snapshot.nextCursor,
-        length: DEFAULT_CHUNK_BYTES,
-      }
-    } else if (mode === 'next' || (mode === 'retry' && snapshot.chunks.length > 0)) {
-      if (snapshot.nextCursor) {
-        requestParams = {
-          cursor: snapshot.nextCursor,
-          length: DEFAULT_CHUNK_BYTES,
-        }
-      } else {
-        requestParams = {
-          start: record.byteStart,
-          end: record.byteEnd,
-          offset: snapshot.nextOffset ?? snapshot.loadedBytes,
-          length: DEFAULT_CHUNK_BYTES,
-          ...(sourceVersion ? { sourceVersion } : {}),
-        }
-      }
+    const continuing = mode !== 'initial' && snapshot.chunks.length > 0
+    const cursor = continuing ? snapshot.nextCursor : record.initialCursor
+    if (cursor) {
+      requestParams = { cursor, length: DEFAULT_CHUNK_BYTES }
     } else {
       requestParams = {
         start: record.byteStart,
         end: record.byteEnd,
-        offset: 0,
+        offset: continuing ? snapshot.nextOffset ?? snapshot.loadedBytes : 0,
         length: DEFAULT_CHUNK_BYTES,
         ...(sourceVersion ? { sourceVersion } : {}),
       }

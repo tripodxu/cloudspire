@@ -21,6 +21,18 @@ import type { TranscriptChunk } from '../services/localIndex/types.js'
 const tempDirs: string[] = []
 const FIXED_NOW = new Date('2026-07-15T12:00:00.000Z')
 
+it('serves an indexed activity summary without loading the CLI transcript reader', () => {
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    const { aggregateActivityStatsForMode } = await import('./src/server/api/activityStats.ts')
+    const summary = await aggregateActivityStatsForMode('7d', new Date(), {
+      getMode: () => 'on', isActivityScopeReady: () => true, getActivityStats: () => ({ totalSessions: 3 }),
+    })
+    console.log(JSON.stringify({ summary, loaded: !!require.cache[require.resolve('./src/utils/stats.ts')] }))
+  `])
+  expect(child.exitCode).toBe(0)
+  expect(JSON.parse(child.stdout.toString())).toEqual({ summary: { totalSessions: 3 }, loaded: false })
+})
+
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map(path =>
     rm(path, { recursive: true, force: true })))

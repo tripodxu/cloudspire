@@ -132,6 +132,12 @@ export function openSearchContentDatabase(options?: {
 
   const MAX_STATEMENT_CACHE_ENTRIES = 128
   const statements = new Map<string, OwnedStatement>()
+  // prepare() leaves statement ownership solely with this LRU. Bun's query()
+  // cache would otherwise return finalized handles after eviction or trim.
+  const clearStatements = (): void => {
+    for (const statement of statements.values()) statement.finalize?.()
+    statements.clear()
+  }
   let closed = false
   let transactionDepth = 0
 
@@ -145,7 +151,7 @@ export function openSearchContentDatabase(options?: {
       statements.set(sql, cached)
       return cached
     }
-    const created = database.query(sql) as unknown as OwnedStatement
+    const created = database.prepare(sql) as unknown as OwnedStatement
     statements.set(sql, created)
     if (statements.size > MAX_STATEMENT_CACHE_ENTRIES) {
       const oldestKey = statements.keys().next().value
@@ -239,13 +245,13 @@ export function openSearchContentDatabase(options?: {
     shrinkMemory() {
       if (closed) return
       try { database.exec('PRAGMA wal_checkpoint(PASSIVE)') } catch { /* best-effort checkpoint */ }
+      clearStatements()
       try { database.exec('PRAGMA shrink_memory') } catch { /* best-effort memory trim */ }
       try { database.clearQueryCache() } catch { /* best-effort query cache trim */ }
     },
     close() {
       if (closed) return
-      for (const owned of statements.values()) owned.finalize?.()
-      statements.clear()
+      clearStatements()
       database.clearQueryCache()
       database.close(true)
       closed = true

@@ -5,6 +5,7 @@
  *
  * Run: bun run scripts/perf/large-output-benchmark.ts --label candidate --out <dir>
  */
+import { benchmarkServerCommand, measureBuild } from './packaged-build'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -35,6 +36,8 @@ function parseArgs() {
     return index >= 0 ? args[index + 1] : undefined
   }
   return {
+    appExe: value('--app-exe') ? resolve(value('--app-exe')!) : undefined,
+    installer: value('--installer'),
     label: value('--label') ?? 'candidate',
     commit: value('--commit') ?? 'uncommitted',
     out: resolve(value('--out') ?? 'artifacts/perf/s4-large-output'),
@@ -140,6 +143,7 @@ type OversizedSummary = {
   byteEnd: number
   lineBytes: number
   uuid?: string
+  initialCursor?: string
   toolUseId?: string
   headPreview: string
   tailPreview: string
@@ -160,7 +164,7 @@ async function walk(base: string, sessionId: string, mode: string, name: string,
   let sourceVersion = ''
   const messages: unknown[] = []
   const pageIds: string[][] = []
-  const oversizedByStart = new Map<number, OversizedSummary>()
+  const oversizedByTool = new Map<string, OversizedSummary>()
   while (pages < 40) {
     const query = cursor
       ? new URLSearchParams(mode === 'full' ? { cursor, batch: 'large' } : { cursor, limit: '100' })
@@ -182,7 +186,7 @@ async function walk(base: string, sessionId: string, mode: string, name: string,
     omitted += pageOmitted
     if (body.page?.sourceVersion) sourceVersion = body.page.sourceVersion
     for (const item of body.page?.oversizedRecords ?? []) {
-      oversizedByStart.set(item.byteStart, item)
+      oversizedByTool.set(JSON.stringify([item.byteStart, item.toolUseId]), item)
     }
     timings.push({ name: `${name}#${pages + 1}`, ms, status: response.status, bytes, omitted: pageOmitted, pages: 1 })
     if (response.status !== 200) break
@@ -196,12 +200,13 @@ async function walk(base: string, sessionId: string, mode: string, name: string,
     cursor = body.page?.nextCursor ?? null
     if (!cursor) break
   }
-  return { messages, timings, omitted, pageIds, oversizedRecords: [...oversizedByStart.values()], sourceVersion }
+  return { messages, timings, omitted, pageIds, oversizedRecords: [...oversizedByTool.values()], sourceVersion }
 }
 
 async function main() {
   const options = parseArgs()
   mkdirSync(options.out, { recursive: true })
+  const build = options.appExe ? measureBuild(options.appExe, options.commit, options.installer) : undefined
   const startedAt = Date.now()
   const sandbox = createQualityGateSandbox({ label: 'large-output' })
   const workDir = join(sandbox.home, 'workdir')
@@ -230,7 +235,7 @@ async function main() {
     const port = await freePort()
     const base = `http://127.0.0.1:${port}`
     const logPath = join(sandbox.home, 'server.log')
-    server = Bun.spawn(['bun', 'run', 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(port)], {
+    server = Bun.spawn(benchmarkServerCommand(port, options.appExe), {
       env: { ...sandbox.env, SERVER_PORT: String(port), CLAUDE_CLI_PATH: resolve('src/server/__tests__/fixtures/mock-sdk-cli.ts') },
       stdout: Bun.file(logPath),
       stderr: Bun.file(logPath),
@@ -356,7 +361,7 @@ async function main() {
         if (crossRes.status < 400) crossSessionRejected = false
 
         const hasher = createHash('sha256')
-        let chunkCursor: string | null = null
+        let chunkCursor: string | null = locator.initialCursor ?? null
         let streamedBytes = 0
         let chunks = 0
         let maxChunkBytes = 0
@@ -453,6 +458,8 @@ async function main() {
     scenario: 'S4-large-output',
     label: options.label,
     commit: options.commit,
+    runtime: build ? 'packaged-sidecar' : 'source',
+    build,
     status,
     startedAt: new Date(startedAt).toISOString(),
     finishedAt: new Date().toISOString(),

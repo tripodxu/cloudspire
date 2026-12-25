@@ -150,7 +150,7 @@ describe('model context window resolution', () => {
 
   test('a gateway catalog sizes every model it serves, not only the mapped slots', () => {
     // Magpie-style ids: provider/model. Without the maps both fall back to
-    // 200K and the default 32K reply, compacting the 1M model far too early
+    // 200K and the fallback reply budget, compacting the 1M model far too early
     // and asking the 8K-reply model for more than it may write.
     process.env[MODEL_CONTEXT_WINDOWS_ENV_KEY] = JSON.stringify({
       'deepseek/deepseek-v4-pro': 1_000_000,
@@ -158,23 +158,26 @@ describe('model context window resolution', () => {
     })
     process.env[MODEL_MAX_OUTPUT_TOKENS_ENV_KEY] = JSON.stringify({
       'deepseek/deepseek-v4-pro': 384_000,
+      'claude-sonnet-4-5': 384_000,
       'ollama/qwen3.6:27b': 8_192,
     })
 
     expect(getModelMaxOutputTokens('ollama/qwen3.6:27b')).toEqual({ default: 8_192, upperLimit: 8_192 })
-    // A larger limit only raises the ceiling; the default reply stays the usual one.
-    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro')).toEqual({ default: 32_000, upperLimit: 384_000 })
+    // Unknown models use the fallback capped by the catalog. A known
+    // model keeps its smaller default even with a higher catalog ceiling.
+    expect(getModelMaxOutputTokens('claude-sonnet-4-5')).toEqual({ default: 32_000, upperLimit: 384_000 })
+    expect(getModelMaxOutputTokens('deepseek/deepseek-v4-pro')).toEqual({ default: 384_000, upperLimit: 384_000 })
     expect(getEffectiveContextWindowSize('deepseek/deepseek-v4-pro')).toBe(1_000_000 - 20_000)
     // The summary reserve follows the small model's real reply limit.
     expect(getEffectiveContextWindowSize('ollama/qwen3.6:27b')).toBe(32_768 - 8_192)
-    expect(getModelMaxOutputTokens('other/unlisted-model')).toEqual({ default: 32_000, upperLimit: 64_000 })
+    expect(getModelMaxOutputTokens('other/unlisted-model')).toEqual({ default: 500_000, upperLimit: 500_000 })
   })
 
   test('ignores per-model reply limits outside the accepted range', () => {
     process.env[MODEL_MAX_OUTPUT_TOKENS_ENV_KEY] = JSON.stringify({ 'tiny/model': 512, 'bad/model': 'many' })
 
-    expect(getModelMaxOutputTokens('tiny/model')).toEqual({ default: 32_000, upperLimit: 64_000 })
-    expect(getModelMaxOutputTokens('bad/model')).toEqual({ default: 32_000, upperLimit: 64_000 })
+    expect(getModelMaxOutputTokens('tiny/model')).toEqual({ default: 500_000, upperLimit: 500_000 })
+    expect(getModelMaxOutputTokens('bad/model')).toEqual({ default: 500_000, upperLimit: 500_000 })
   })
 
   test('global auto compact window can raise unknown models above the default', () => {

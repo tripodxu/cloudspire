@@ -374,7 +374,18 @@ export function parseBunTestFileCount(output: string) {
   return groupedTestFiles.size > 0 ? groupedTestFiles.size : null
 }
 
-export function buildRootCoverageCommand(outputDir: string, serverFiles: string[], rootDir = ROOT_DIR) {
+export function buildRootCoverageCommand(outputDir: string, serverFiles: string[], rootDir = ROOT_DIR, platform = process.platform) {
+  let filters = serverFiles.map(rootBunTestFilter)
+  // Windows caps the full command line at 32,767 UTF-16 code units. Keep
+  // one LCOV run and never expand a filtered or quarantined selection.
+  if (platform === 'win32' && filters.join(' ').length > 30_000) {
+    const all: string[] = []
+    walkTestFiles(join(rootDir, 'src'), all, new Set(), rootDir)
+    const selected = new Set(serverFiles)
+    if (all.length === selected.size && all.every(file => selected.has(file))) {
+      filters = ['./src/']
+    }
+  }
   return [
     'bun',
     '--no-env-file',
@@ -391,7 +402,7 @@ export function buildRootCoverageCommand(outputDir: string, serverFiles: string[
     '--coverage-reporter=text',
     '--coverage-dir',
     join(outputDir, 'root-server'),
-    ...serverFiles.map(rootBunTestFilter),
+    ...filters,
   ]
 }
 

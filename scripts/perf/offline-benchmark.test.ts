@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { measureBuild } from './packaged-build'
 import { generateHistoryFixture, parseHistoryFixtureArgs } from './history-fixture'
 import { classifyProcess, ProcessTreeTracker, summarizeTreeSamples, type ProcessSnapshot } from './process-tree-sampler'
 import {
@@ -338,7 +339,7 @@ describe('process tree sampler aggregation', () => {
       t: 0, wall: 0, root: 10,
       processes: [
         proc(10, 1, { cpu: 1 }),
-        proc(11, 10, { name: 'claude-sidecar.exe', cmd: 'claude-sidecar server', private: 500, ws: 600, cpu: 0.5 }),
+        proc(11, 10, { name: 'claude-sidecar.exe', cmd: 'claude-sidecar server', private: 500, ws: 600, cpu: 0.5, read: 900, write: 100 }),
         proc(99, 1, { name: 'unrelated.exe', private: 99999 }),
       ],
     })
@@ -353,7 +354,7 @@ describe('process tree sampler aggregation', () => {
       t: 1000, wall: 1000, root: 10,
       processes: [
         proc(10, 1, { cpu: 2.5 }),
-        proc(12, 10, { name: 'rg.exe', cmd: 'rg', private: 300, ws: 350, cpu: 0.25 }),
+        proc(12, 10, { name: 'rg.exe', cmd: 'rg', private: 300, ws: 350, cpu: 0.25, read: 40, write: 80 }),
       ],
     })
     expect(second.processCount).toBe(2)
@@ -361,6 +362,8 @@ describe('process tree sampler aggregation', () => {
     expect(second.byClass.helper.count).toBe(1)
     // The exited sidecar's last observed CPU (0.5s) remains part of the total.
     expect(second.cpuSeconds).toBeCloseTo(3.25, 5)
+    expect(summarizeTreeSamples([first, second])).toMatchObject({ readBytes: 40, writeBytes: 80 })
+    expect(second.processes.find(p => p.pid === 12)).toMatchObject({ readBytes: 40, writeBytes: 80 })
 
     // Pid reuse with a new creation time is a different process; the old CPU
     // does not shrink and the new process joins when its parent is a member.
@@ -424,4 +427,58 @@ describe('process tree sampler aggregation', () => {
     expect(summary.cpuSecondsDelta).toBeCloseTo(0.2, 5)
     expect(summary.cpuPercent).toBeCloseTo((0.2 / 10 / 4) * 100, 5)
   })
+})
+
+it('requires pinned builds, full measured startup samples and both iconic checks', () => {
+  const build = { commit: 'a'.repeat(40), packageSha256: 'b'.repeat(64), runtimeSha256: 'c'.repeat(64) }
+  const baseline = report({
+    commit: build.commit, build,
+    options: { ...report().options, rounds: 1, warmup: 0, scenarios: ['S0', 'S1'] },
+    scenarios: {
+      S0: scenario({
+        metrics: { ...scenario().metrics, firstReplyMs: { value: 20, unit: 'ms', direction: 'lower', samples: [20] } },
+        extra: { rounds: [{ round: 1, phase: 'measured', samples: 5 }] },
+      }),
+      S1: scenario({ extra: {
+        idleSeconds: 600, minimizedSeconds: 300,
+        normal: { samples: 601, windowSeconds: 600 }, minimized: { samples: 300, windowSeconds: 299 },
+        minimize: { ok: true, wasIconicBefore: false, isIconicAfter: true, isIconicAtEnd: true },
+      } }),
+    },
+  })
+  const options = { builds: { baseline: build, candidate: build } }
+  expect(compareReports(baseline, baseline, options).valid).toBe(true)
+  expect(compareReports(baseline, baseline).valid).toBe(false)
+  for (const mutate of [
+    (r: BenchmarkRunReport) => { delete r.scenarios.S0!.extra!.rounds },
+    (r: BenchmarkRunReport) => { r.scenarios.S0!.metrics.readyMedianMs!.samples.push(1) },
+    (r: BenchmarkRunReport) => { delete r.scenarios.S1!.extra!.minimize },
+    (r: BenchmarkRunReport) => { r.scenarios.S1!.extra!.normal = { samples: 5, windowSeconds: 4 } },
+    (r: BenchmarkRunReport) => { r.assertions[0]!.ok = false },
+    (r: BenchmarkRunReport) => { r.scenarios.S1!.extra!.minimize = { ok: true, wasIconicBefore: false, isIconicAfter: true, isIconicAtEnd: false } },
+    (r: BenchmarkRunReport) => { r.commit = 'f'.repeat(40) },
+    (r: BenchmarkRunReport) => { r.build!.runtimeSha256 = 'e'.repeat(64) },
+    (r: BenchmarkRunReport) => { r.build!.packageSha256 = 'd'.repeat(64) },
+  ]) {
+    const candidate = structuredClone(baseline)
+    mutate(candidate)
+    expect(compareReports(baseline, candidate, options).valid).toBe(false)
+  }
+})
+
+it('binds changed application resources even when the Electron executable stays identical', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'packaged-build-'))
+  try {
+    const exe = join(dir, 'app.exe')
+    const resource = join(dir, 'app.asar')
+    writeFileSync(exe, 'electron')
+    writeFileSync(resource, 'a')
+    const first = measureBuild(exe, 'a'.repeat(40), exe)
+    writeFileSync(resource, 'b')
+    const second = measureBuild(exe, first.commit, exe)
+    expect(first.packageSha256).toBe(second.packageSha256)
+    expect(first.runtimeSha256).not.toBe(second.runtimeSha256)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
