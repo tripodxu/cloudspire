@@ -28,6 +28,32 @@ beforeEach(() => {
 })
 
 describe('durable team plan review', () => {
+  it('polls without waking subscribers until plan content changes, even at the same revision', async () => {
+    const read = vi.mocked(teamPlansApi.get)
+    const { refresh } = useTeamPlanStore.getState()
+    read.mockResolvedValue({ plan: null })
+    await refresh('session')
+    const listener = vi.fn()
+    const stop = useTeamPlanStore.subscribe(listener)
+    try {
+      const poll = () => refresh('session', { background: true })
+      await poll()
+      expect(listener).not.toHaveBeenCalled()
+      read.mockResolvedValueOnce({ plan: plan() })
+      await poll()
+      read.mockResolvedValueOnce({ plan: plan() })
+      await poll()
+      expect(listener).toHaveBeenCalledTimes(1)
+      read.mockResolvedValueOnce({ plan: { ...plan(), teamName: 'updated' } })
+      await poll()
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect(useTeamPlanStore.getState().bySession.session?.plan?.teamName).toBe('updated')
+      expect(read).toHaveBeenCalledTimes(5)
+    } finally {
+      stop()
+    }
+  })
+
   it('recovers a plan after cold start and keeps edits scoped to their session', async () => {
     await load()
     const edited = { ...plan().members[0]!, runtime: { providerId: 'second', modelId: 'large' } }

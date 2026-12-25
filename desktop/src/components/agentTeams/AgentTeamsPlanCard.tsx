@@ -113,7 +113,7 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
         scheduleNext()
         return
       }
-      await refresh(sessionId)
+      await refresh(sessionId, { background: true })
       if (cancelled) return
       const hasError = Boolean(useTeamPlanStore.getState().bySession[sessionId]?.error)
       consecutiveFailures = hasError ? consecutiveFailures + 1 : 0

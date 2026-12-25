@@ -9,6 +9,7 @@ import {
 } from '@/components/sessionDelegation/sessionDelegationModel'
 import { t } from '@/i18n'
 import { useUIStore } from './uiStore'
+import { samePollSnapshot } from './samePollSnapshot'
 
 export type SessionDelegationEntry = {
   snapshot: SessionDelegationSnapshot | null
@@ -30,7 +31,7 @@ const reads = new Map<string, Promise<void>>()
 
 function keepIfEqual<T>(previous: T[], next: T[], empty: T[]): T[] {
   if (next.length === 0) return empty
-  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+  return samePollSnapshot(previous, next) ? previous : next
 }
 
 type SessionDelegationState = {
@@ -67,7 +68,10 @@ export const useSessionDelegationStore = create<SessionDelegationState>((set, ge
         if (pending) await pending
         try {
           const snapshot = await sessionCollaborationApi.get(id)
-          update(id, entry => apply(entry, snapshot))
+          const current = get().bySession[id]
+          if (!current || current.error !== null || !samePollSnapshot(current.snapshot, snapshot)) {
+            update(id, entry => apply(entry, snapshot))
+          }
           const backup = snapshot.stateResetBackup
           if (backup && !notifiedResetBackups.has(backup)) {
             notifiedResetBackups.add(backup)

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { ApiError } from '@/api/client'
 import { teamPlansApi, type TeamPlanAction, type TeamPlanEdits } from '@/api/teamPlans'
 import type { TeamPlanRecord } from '../../../src/shared/teamPlan'
+import { samePollSnapshot } from './samePollSnapshot'
 
 export type TeamPlanDraft = TeamPlanEdits & { planId: string; revision: number; dirty: boolean; baseline: TeamPlanEdits }
 export type TeamPlanEntry = {
@@ -41,7 +42,7 @@ function reconcile(entry: TeamPlanEntry, plan: TeamPlanRecord | null): TeamPlanE
 
 type TeamPlanState = {
   bySession: Record<string, TeamPlanEntry>
-  refresh: (sessionId: string, options?: { force?: boolean }) => Promise<void>
+  refresh: (sessionId: string, options?: { force?: boolean; background?: boolean }) => Promise<void>
   beginEdit: (sessionId: string) => void
   edit: (sessionId: string, edits: Partial<TeamPlanEdits>) => void
   discard: (sessionId: string) => void
@@ -91,13 +92,21 @@ export const useTeamPlanStore = create<TeamPlanState>((set, get) => {
       }
       const generation = storeEpoch
       const readEpoch = readEpochs.get(id) ?? 0
-      update(id, entry => ({ ...entry, loading: true }))
+      // The mounted review card polls every two seconds. Keep initial and
+      // explicit reads observable, but don't toggle loading on every poll.
+      const background = options?.background && !options.force && !!get().bySession[id]
+      if (!background) update(id, entry => ({ ...entry, loading: true }))
       let request: Promise<void> | undefined
       let settled = false
       request = (async () => {
         try {
           const { plan } = await teamPlansApi.get(id)
           if (generation !== storeEpoch || readEpoch !== (readEpochs.get(id) ?? 0)) return
+          const current = get().bySession[id]
+          if (background && current && !current.loading && samePollSnapshot(current.plan, plan)) {
+            const next = reconcile(current, current.plan)
+            if (next.draft === current.draft && next.conflict === current.conflict) return
+          }
           update(id, entry => reconcile(entry, plan))
         } catch (error) {
           if (generation !== storeEpoch || readEpoch !== (readEpochs.get(id) ?? 0)) return

@@ -24,6 +24,32 @@ beforeEach(() => {
   useUIStore.setState({ toasts: [] })
 })
 
+it('skips unchanged poll notifications without hiding model edits, errors or recovery', async () => {
+  const { refresh } = useSessionDelegationStore.getState()
+  const read = vi.mocked(sessionCollaborationApi.get).mockImplementation(async () => snapshot('idle'))
+  await refresh('parent')
+  const listener = vi.fn()
+  const stop = useSessionDelegationStore.subscribe(listener)
+  try {
+    await refresh('parent')
+    expect(listener).not.toHaveBeenCalled()
+    const changed = snapshot('idle')
+    changed.models[0]!.modelName = 'Updated'
+    read.mockResolvedValueOnce(changed)
+    await refresh('parent')
+    expect(useSessionDelegationStore.getState().bySession.parent?.snapshot?.models[0]?.modelName).toBe('Updated')
+    read.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(changed)
+    await refresh('parent')
+    expect(useSessionDelegationStore.getState().bySession.parent?.error).toBe('offline')
+    await refresh('parent')
+    expect(useSessionDelegationStore.getState().bySession.parent?.error).toBeNull()
+    expect(listener).toHaveBeenCalledTimes(3)
+    expect(read).toHaveBeenCalledTimes(5)
+  } finally {
+    stop()
+  }
+})
+
 it('notifies once per backed-up file across polls and sessions without failing the read', async () => {
   const empty = { batches: [], models: [], changes: [], sessions: [] }
   const first = { ...empty, stateResetBackup: 'state.json.corrupt-1' }
