@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import { linkFixtureDirectory } from '../../../utils/fixtures/symlinkFixtures.js'
 import { contentTypeForPath, handlePreviewFs, parseRange } from '../previewFs'
 
 describe('contentTypeForPath', () => {
@@ -153,33 +154,26 @@ describe('handlePreviewFs', () => {
     expect(res.status).toBe(403)
   })
 
-  it('blocks final and intermediate symlinks that escape the workspace', async () => {
+  it.each(['final', 'intermediate'])('blocks %s symlinks that escape the workspace', async kind => {
     const fixture = mkdtempSync(path.join(tmpdir(), 'pfs-symlink-'))
     const root = path.join(fixture, 'workspace')
     const outside = path.join(fixture, 'outside')
     mkdirSync(root)
     mkdirSync(outside)
     writeFileSync(path.join(outside, 'secret.txt'), 'outside')
-    symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'final-link.txt'))
-    symlinkSync(
-      outside,
-      path.join(root, 'linked-directory'),
-      process.platform === 'win32' ? 'junction' : 'dir',
-    )
-
     try {
+      if (kind === 'final') {
+        symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'final-link.txt'))
+      } else {
+        await linkFixtureDirectory(outside, path.join(root, 'linked-directory'))
+      }
       const resolve = async () => root
-      const finalLink = await handlePreviewFs(
-        new URL('http://127.0.0.1/preview-fs/s1/final-link.txt'),
+      const name = kind === 'final' ? 'final-link.txt' : 'linked-directory/secret.txt'
+      const response = await handlePreviewFs(
+        new URL('http://127.0.0.1/preview-fs/s1/' + name),
         resolve,
       )
-      const intermediateLink = await handlePreviewFs(
-        new URL('http://127.0.0.1/preview-fs/s1/linked-directory/secret.txt'),
-        resolve,
-      )
-
-      expect(finalLink.status).toBe(403)
-      expect(intermediateLink.status).toBe(403)
+      expect(response.status).toBe(403)
     } finally {
       rmSync(fixture, { recursive: true, force: true })
     }

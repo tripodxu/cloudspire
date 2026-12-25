@@ -55,13 +55,13 @@ export type McpFixture = { port: number, methods: string[], requests: FixtureReq
  * notifications/initialized makes the SDK try its GET stream right after
  * connecting; pass openGetStream: false to answer 200 so it never does.
  */
-export function startStreamableMcpServer(options: FixtureOptions = {}): McpFixture {
+export function startStreamableMcpServer(options: FixtureOptions & { hostname?: '127.0.0.1' | '127.0.0.2' } = {}): McpFixture {
   const methods: string[] = []
   const requests: FixtureRequest[] = []
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const notificationStatus = options.openGetStream === false ? 200 : 202
   const server = Bun.serve({
-    hostname: '127.0.0.1',
+    hostname: options.hostname ?? '127.0.0.1',
     port: 0,
     idleTimeout: 0,
     ...(options.tls ? { tls: { cert: MCP_FIXTURE_CERT, key: MCP_FIXTURE_KEY } } : {}),

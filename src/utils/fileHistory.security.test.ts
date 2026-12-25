@@ -14,6 +14,7 @@ import {
   writeFile,
 } from 'fs/promises'
 import { tmpdir } from 'os'
+import { linkFixtureDirectory } from './fixtures/symlinkFixtures.js'
 import { join } from 'path'
 import {
   getIsInteractive,
@@ -76,7 +77,7 @@ describe('file history rewind link safety', () => {
     await writeFile(trackedPath, 'snapshot content')
     await mkdir(backupRoot, { recursive: true })
     await mkdir(outsideBackupDirectory)
-    await symlink(
+    await linkFixtureDirectory(
       outsideBackupDirectory,
       join(backupRoot, getSessionId()),
     )
@@ -244,7 +245,7 @@ describe('file history rewind link safety', () => {
 
     await fileHistoryTrackEdit(updateState, trackedPath, targetMessageId)
     await rm(nestedDir, { recursive: true, force: true })
-    await symlink(outsideDir, nestedDir)
+    await linkFixtureDirectory(outsideDir, nestedDir)
     await fileHistoryRewind(updateState, targetMessageId)
 
     expect(await readFile(victimPath, 'utf8')).toBe('outside content')
@@ -261,7 +262,7 @@ describe('file history rewind link safety', () => {
     await fileHistoryTrackEdit(updateState, trackedPath, targetMessageId)
     await mkdir(outsideDir)
     await writeFile(victimPath, 'outside content')
-    await symlink(outsideDir, nestedDir)
+    await linkFixtureDirectory(outsideDir, nestedDir)
     await fileHistoryRewind(updateState, targetMessageId)
 
     expect(await readFile(victimPath, 'utf8')).toBe('outside content')
@@ -506,7 +507,19 @@ describe('completed turn checkpoint persistence', () => {
     await fileHistoryTrackEdit(updateState, second, target)
     await writeFile(first, 'frozen first')
     await unlink(second)
-    await symlink(first, second)
+    try {
+      await symlink(first, second)
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+      // Completion needs one genuine failed snapshot alongside a successful
+      // one. A multi-link source is also rejected by assertSafeRegularFile.
+      // Link a separate copy so the first file stays eligible for capture.
+      const duplicate = join(testRoot!, 'duplicate.txt')
+      await writeFile(duplicate, await readFile(first))
+      await link(duplicate, second)
+      expect((await lstat(second)).nlink).toBe(2)
+      expect((await lstat(first)).nlink).toBe(1)
+    }
     await fileHistoryCompleteSnapshot(updateState, target)
     const completed = getState().snapshots[0]!
     expect(Object.keys(completed.trackedFileBackups)).toHaveLength(2)

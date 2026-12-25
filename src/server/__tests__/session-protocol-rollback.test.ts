@@ -6,6 +6,7 @@ import { createQualityGateSandbox, type QualityGateSandbox } from '../../../scri
 import { createOfflineTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { conversationService } from '../services/conversationService.js'
 import { ProviderService } from '../services/providerService.js'
+import { closeHistoryContexts } from '../services/sessionHistoryContext.js'
 import { sessionService } from '../services/sessionService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 
@@ -59,15 +60,16 @@ describe('session protocol rollback over WebSocket', () => {
 
   afterAll(async () => {
     try {
-      server?.stop(true)
+      await server?.stop(true)
       const { stopServerRuntimeForShutdown } = await import('../index.js')
       await stopServerRuntimeForShutdown()
       expect(sandbox.detectUserStateMutations()).toEqual([])
     } finally {
-      sandbox?.cleanup()
       for (const name of Object.keys(process.env)) delete process.env[name]
       Object.assign(process.env, originalEnv)
       resetTerminalShellEnvironmentCacheForTests()
+      closeHistoryContexts()
+      sandbox?.cleanup()
     }
   })
 

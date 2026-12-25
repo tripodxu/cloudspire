@@ -11,6 +11,7 @@ import {
   resolveCronProjectRoot,
 } from '../services/cronScheduler.js'
 import { CronService } from '../services/cronService.js'
+import { resetScheduledRunReadModelForTests } from '../services/localIndex/scheduledRunReadModel.js'
 import { ProviderService } from '../services/providerService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
@@ -165,6 +166,7 @@ describe('cron scheduler launcher resolution', () => {
   })
 
   afterEach(async () => {
+    await resetScheduledRunReadModelForTests()
     restoreEnv()
     await cleanupTmpDir(tmpDir)
   })
@@ -779,7 +781,17 @@ describe('cron scheduler launcher resolution', () => {
     const scheduler = new CronScheduler(cron)
     const task = await cron.createTask({ cron: '* * * * *', prompt: 'Check sources', folderPath: workDir, recurring: true })
     await fs.rm(extra, { recursive: true })
-    const run = await scheduler.executeTask(task, { createSession: true })
+    const rename = fs.rename
+    let interrupted = false
+    const replace = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (process.platform === 'win32' && !interrupted && path.basename(String(to)) === 'scheduled_tasks_log.json') {
+        interrupted = true
+        throw Object.assign(new Error('Temporary sharing violation'), { code: 'EPERM' })
+      }
+      return rename(from, to)
+    })
+    const run = await scheduler.executeTask(task, { createSession: true }).finally(() => replace.mockRestore())
+    expect(interrupted).toBe(process.platform === 'win32')
     expect(run.status).toBe('failed')
     expect(run.error).toContain('unavailable')
     expect(run.sessionId).toBeUndefined()

@@ -1025,6 +1025,7 @@ describe('proxy anthropic-compatible path', () => {
     let releasePart2: (() => void) | null = null
     let part2Released = false
     let upstreamCancelled = false
+    let cancellationReason: unknown
     let upstreamBody: ReadableStream<Uint8Array> | null = null
     globalThis.fetch = mock(async () => {
       // Chunked body so the client can stop reading mid-member.
@@ -1039,8 +1040,9 @@ describe('proxy anthropic-compatible path', () => {
             controller.close()
           })
         },
-        cancel() {
+        cancel(reason) {
           upstreamCancelled = true
+          cancellationReason = reason
         },
       })
       return new Response(upstreamBody, {
@@ -1084,6 +1086,7 @@ describe('proxy anthropic-compatible path', () => {
       // The cancel must propagate upstream while part 2 is still pending:
       // the trace wrapper reads lazily, so it cannot have consumed part 2.
       expect(upstreamCancelled).toBe(true)
+      expect(cancellationReason).toBe('client stopped generation')
       expect(part2Released).toBe(false)
       // The read loop must finish and release the upstream reader even when
       // the cancel lands while the decompressor is backpressured (write()

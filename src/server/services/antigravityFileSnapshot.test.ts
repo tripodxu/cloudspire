@@ -12,7 +12,7 @@ let configDir: string
 let listSessionTurnCheckpoints: typeof import('./sessionRewindService.js').listSessionTurnCheckpoints
 let getSessionTurnCheckpointDiff: typeof import('./sessionRewindService.js').getSessionTurnCheckpointDiff
 
-async function git(cwd: string, args: string[]): Promise<void> {
+async function git(cwd: string, args: string[]): Promise<string> {
   const proc = Bun.spawn(['git', ...args], {
     cwd,
     stdin: 'ignore',
@@ -26,11 +26,13 @@ async function git(cwd: string, args: string[]): Promise<void> {
       GIT_COMMITTER_EMAIL: 'test@example.com',
     },
   })
-  const exitCode = await proc.exited
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text(),
+  ])
   if (exitCode !== 0) {
-    const stderr = await new Response(proc.stderr).text()
     throw new Error(`git ${args.join(' ')} failed (${exitCode}): ${stderr}`)
   }
+  return stdout.trimEnd()
 }
 
 async function writeAntigravityTranscript(
@@ -55,6 +57,9 @@ async function writeAntigravityTranscript(
 beforeAll(async () => {
   sandbox = await mkdtemp(join(tmpdir(), 'agy-file-snapshot-'))
   const environment = createSandboxedTestEnvironment(sandbox, {
+    // Temp directories can be inside a checkout. Non-Git fixtures must not
+    // discover its repository or inspect any worktree outside this sandbox.
+    GIT_CEILING_DIRECTORIES: sandbox,
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_AUTOUPDATER: '1',
@@ -317,7 +322,14 @@ describe('AntigravityTurnFileTracker', () => {
     const hardlinkPath = join(nonGitDir, 'hard.txt')
     await writeFile(notePath, 'hello\nworld\n', 'utf8')
     await writeFile(targetPath, 'orig\n', 'utf8')
-    await symlink(targetPath, symlinkPath)
+    if (process.platform === 'win32') {
+      const external = join(sandbox, 'linked-' + sessionId)
+      await mkdir(external)
+      await writeFile(join(external, 'target.txt'), 'orig\n')
+      await symlink(external, symlinkPath, 'junction')
+    } else {
+      await symlink(targetPath, symlinkPath)
+    }
     await link(targetPath, hardlinkPath)
 
     const tracker = new AntigravityTurnFileTracker(sessionId, nonGitDir)
@@ -330,6 +342,7 @@ describe('AntigravityTurnFileTracker', () => {
     // Simulate edits after permission approval
     await writeFile(notePath, 'hello\nantigravity\n', 'utf8')
     await writeFile(targetPath, 'mutated\n', 'utf8')
+    if (process.platform === 'win32') await writeFile(join(symlinkPath, 'target.txt'), 'mutated\n')
 
     const snap = await tracker.completeTurn()
     expect(snap).not.toBeNull()
@@ -467,7 +480,7 @@ describe('AntigravityTurnFileTracker', () => {
 
     const secretFile = join(outsideDir, 'secret.txt')
     await writeFile(secretFile, 'TOP_SECRET_TOKEN=12345\n', 'utf8')
-    await symlink(outsideDir, join(nonGitDir, 'linked-dir'))
+    await symlink(outsideDir, join(nonGitDir, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
 
     const leafPath = join(nonGitDir, 'becomes-link.txt')
     const parentLinkedPath = join(nonGitDir, 'linked-dir', 'secret.txt')
@@ -481,7 +494,8 @@ describe('AntigravityTurnFileTracker', () => {
     tracker.recordPendingToolPath(parentLinkedPath)
 
     // Mid-turn: leafPath becomes a symlink to outside secret, and secret is edited through parent symlink
-    await symlink(secretFile, leafPath)
+    if (process.platform === 'win32') await symlink(outsideDir, leafPath, 'junction')
+    else await symlink(secretFile, leafPath)
     await writeFile(secretFile, 'TOP_SECRET_TOKEN=67890\n', 'utf8')
 
     const snap = await tracker.completeTurn()
@@ -560,11 +574,19 @@ describe('AntigravityTurnFileTracker', () => {
     // Multi-line file checked in with LF, checked out with CRLF on disk
     await writeFile(join(repoDir, 'crlf.txt'), 'line1\r\nline2\r\nline3\r\nline4\r\n', 'utf8')
     await writeFile(join(repoDir, 'real-target.txt'), 'target\n', 'utf8')
-    await symlink('real-target.txt', join(repoDir, 'head-symlink'))
+    // Git for Windows checks out a mode-120000 entry as a text file when
+    // native file symlinks are unavailable. Keep a real symlink in HEAD.
+    if (process.platform === 'win32') await writeFile(join(repoDir, 'head-symlink'), 'real-target.txt')
+    else await symlink('real-target.txt', join(repoDir, 'head-symlink'))
     // > 4 MiB tracked file to verify MAX_SNAPSHOT_FILE_BYTES is enforced on HEAD blobs too
     await writeFile(join(repoDir, 'oversized.bin'), Buffer.alloc(4 * 1024 * 1024 + 64, 0x41))
     await git(repoDir, ['add', '.'])
+    if (process.platform === 'win32') {
+      const blob = await git(repoDir, ['hash-object', '-w', 'head-symlink'])
+      await git(repoDir, ['update-index', '--cacheinfo', '120000,' + blob + ',head-symlink'])
+    }
     await git(repoDir, ['commit', '-m', 'init'])
+    expect(await git(repoDir, ['ls-tree', 'HEAD', '--', 'head-symlink'])).toMatch(/^120000 blob /)
 
     const tracker = new AntigravityTurnFileTracker(sessionId, repoDir)
     const u1 = crypto.randomUUID()

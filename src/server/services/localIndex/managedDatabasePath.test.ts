@@ -34,7 +34,7 @@ describe('managed SQLite database paths', () => {
       const outside = path.join(root, 'outside')
       await fs.mkdir(path.join(scope, 'cloudspire'), { recursive: true })
       await fs.mkdir(outside)
-      await fs.symlink(outside, path.join(scope, 'cloudspire', 'db'))
+      await fs.symlink(outside, path.join(scope, 'cloudspire', 'db'), process.platform === 'win32' ? 'junction' : 'dir')
       const databasePath = path.join(scope, 'cloudspire', 'db', filename)
 
       expect(() => openDatabase({ path: databasePath, scope })).toThrow(
@@ -51,7 +51,7 @@ describe('managed SQLite database paths', () => {
     const realScope = path.join(root, 'real-config')
     const scope = path.join(root, 'config-link')
     await fs.mkdir(realScope)
-    await fs.symlink(realScope, scope)
+    await fs.symlink(realScope, scope, process.platform === 'win32' ? 'junction' : 'dir')
     const databasePath = path.join(scope, 'cloudspire', 'db', 'index-v1.sqlite')
 
     const database = openLocalIndexDatabase({ path: databasePath, scope })
@@ -66,11 +66,20 @@ describe('managed SQLite database paths', () => {
     const databaseDir = path.join(scope, 'cloudspire', 'db')
     const outside = path.join(root, 'outside.sqlite')
     await fs.mkdir(databaseDir, { recursive: true })
-    await fs.writeFile(outside, '')
-    await fs.symlink(outside, path.join(databaseDir, 'index-v1.sqlite'))
+    const databasePath = path.join(databaseDir, 'index-v1.sqlite')
+    if (process.platform === 'win32') {
+      // A junction at the database leaf is a real reparse point without the
+      // elevated privilege required to create a Windows file symlink.
+      await fs.mkdir(outside)
+      await fs.symlink(outside, databasePath, 'junction')
+    } else {
+      await fs.writeFile(outside, '')
+      await fs.symlink(outside, databasePath)
+    }
+    expect((await fs.lstat(databasePath)).isSymbolicLink()).toBe(true)
 
     expect(() => openLocalIndexDatabase({
-      path: path.join(databaseDir, 'index-v1.sqlite'),
+      path: databasePath,
       scope,
     })).toThrow(expect.objectContaining({ code: 'LOCAL_INDEX_UNSAFE_PATH' }))
   })

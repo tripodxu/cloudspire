@@ -134,10 +134,10 @@ test('inline SQLite commit worker survives bun --compile without external worker
   const directory = await mkdtemp(join(tmpdir(), 'search-worker-compiled-'))
   directories.push(directory)
   const script = join(directory, 'entry.ts')
-  const binary = join(directory, 'compiled-search')
-  const databaseModule = new URL('./searchContentDatabase.ts', import.meta.url).pathname
-  const indexModule = new URL('./searchContentIndex.ts', import.meta.url).pathname
-  const projectorModule = new URL('./searchContentProjector.ts', import.meta.url).pathname
+  const binary = join(directory, process.platform === 'win32' ? 'compiled-search.exe' : 'compiled-search')
+  const databaseModule = join(import.meta.dir, 'searchContentDatabase.ts')
+  const indexModule = join(import.meta.dir, 'searchContentIndex.ts')
+  const projectorModule = join(import.meta.dir, 'searchContentProjector.ts')
   await writeFile(script, `
     import { writeFile } from 'node:fs/promises'
     import { join } from 'node:path'
@@ -155,7 +155,19 @@ test('inline SQLite commit worker survives bun --compile without external worker
     if(result.kind!=='indexed'||row.body!=='compiled worker searchable text') throw new Error(JSON.stringify({result,row}))
     console.log('compiled worker passed')
   `)
-  const build = Bun.spawn([process.execPath, 'build', '--compile', '--minify', script, '--outfile', binary], { stdout: 'pipe', stderr: 'pipe' })
+  // Mirror desktop/scripts/build-sidecars.ts. Optional provider and telemetry
+  // packages are not required to run the compiled local SQLite worker.
+  const external = [
+    '@opentelemetry/exporter-trace-otlp-grpc', '@opentelemetry/exporter-trace-otlp-http', '@opentelemetry/exporter-trace-otlp-proto',
+    '@opentelemetry/exporter-logs-otlp-grpc', '@opentelemetry/exporter-logs-otlp-http', '@opentelemetry/exporter-logs-otlp-proto',
+    '@opentelemetry/exporter-metrics-otlp-grpc', '@opentelemetry/exporter-metrics-otlp-http', '@opentelemetry/exporter-metrics-otlp-proto',
+    '@opentelemetry/exporter-prometheus', '@aws-sdk/client-bedrock', '@aws-sdk/client-sts', '@anthropic-ai/bedrock-sdk',
+    '@anthropic-ai/foundry-sdk', '@anthropic-ai/vertex-sdk', '@azure/identity', '@anthropic-ai/mcpb', 'fflate', 'sharp', 'react-devtools-core',
+  ]
+  const build = Bun.spawn([
+    process.execPath, 'build', '--compile', '--minify', script, '--outfile', binary,
+    ...external.flatMap(name => ['--external', name]),
+  ], { stdout: 'pipe', stderr: 'pipe' })
   const [buildCode, buildError] = await Promise.all([build.exited, new Response(build.stderr).text()])
   expect({ code: buildCode, error: buildCode ? buildError : '' }).toEqual({ code: 0, error: '' })
   if (process.platform === 'darwin') {

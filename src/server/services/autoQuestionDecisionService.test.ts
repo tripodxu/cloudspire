@@ -1,9 +1,10 @@
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ProviderService } from './providerService.js'
-import { drainTraceCaptureForTests } from './traceCaptureService.js'
+import { clearTraceCaptureStateForTests, drainTraceCaptureForTests } from './traceCaptureService.js'
 import { cloudspireOAuthService } from './cloudspireOAuthService.js'
 import { cloudspireOpenAIOAuthService } from './cloudspireOpenAIOAuthService.js'
 import { cloudspireGrokOAuthService } from './cloudspireGrokOAuthService.js'
@@ -45,9 +46,10 @@ describe('autoQuestionDecisionService', () => {
     globalThis.fetch = originalFetch
     cloudspireOpenAIOAuthService.dispose()
     await drainTraceCaptureForTests()
+    clearTraceCaptureStateForTests()
     if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
-    await fs.rm(configDir, { recursive: true, force: true })
+    await removeSandboxDirectory(configDir)
   })
 
   test('asks the session Haiku model for every question including explicit recommendations', async () => {

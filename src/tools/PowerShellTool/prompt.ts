@@ -1,3 +1,4 @@
+import { getAgentProfile } from '../../utils/agentProfile.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { getMaxOutputLength } from '../../utils/shell/outputLimits.js'
 import {
@@ -73,8 +74,22 @@ function getEditionSection(edition: PowerShellEdition | null): string {
 
 export async function getPrompt(): Promise<string> {
   const backgroundNote = getBackgroundUsageNote()
-  const sleepGuidance = getSleepGuidance()
   const edition = await getPowerShellEdition()
+  if (getAgentProfile() === 'lean') {
+    return [
+      'Run native PowerShell commands and .ps1 scripts directly. Working directory persists, shell state does not. Avoid cd.',
+      edition === 'core'
+        ? 'PowerShell edition: 7+. Use && for dependent commands. UTF-8 without BOM.'
+        : `PowerShell edition: ${edition === 'desktop' ? 'Windows PowerShell 5.1' : 'unknown, assume 5.1'}. Use A; if ($?) { B }. No &&, ||, ?:, ??, ?. or -AsHashtable. Avoid 2>&1 on native programs. Use UTF-8 with BOM for scripts.`,
+      'Verify parent directories before creating files. Quote paths with spaces. Use & for quoted executables. Use $env:NAME. $PID is read-only. Check $LASTEXITCODE for native programs. Cmdlet errors stop execution on Windows.',
+      'Runs with -NonInteractive. Never prompt or open editors. Use single-quoted here-strings for literal multiline arguments, closing at column 0.',
+      `Prefer ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}, ${FILE_READ_TOOL_NAME}, ${FILE_EDIT_TOOL_NAME} and ${FILE_WRITE_TOOL_NAME} for files. Run independent commands in parallel. Avoid sleep loops.`,
+      `Optional timeout: ${getDefaultTimeoutMs()}ms default, ${getMaxTimeoutMs()}ms max. Output truncated at ${getMaxOutputLength()} characters.`,
+      ...(backgroundNote ? ['Use run_in_background only for deferred results. Wait for notification, do not poll.'] : []),
+      'Prefer new commits. Only commit, push, perform destructive operations or bypass hooks (--no-verify) or signing (--no-gpg-sign) on explicit user request. Fix hook failures.',
+    ].join('\n')
+  }
+  const sleepGuidance = getSleepGuidance()
 
   return `Executes a given PowerShell command with optional timeout. Working directory persists between commands; shell state (variables, functions) does not.
 

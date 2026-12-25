@@ -842,13 +842,22 @@ describe('antigravityTokenUsage SQLite scanning', () => {
     })
     await fs.utimes(dbPath, settledMtime, settledMtime)
 
-    // Make the DB unreadable to simulate a transient open error without changing size/mtime.
-    await fs.chmod(dbPath, 0o000)
+    // Neither Windows nor POSIX root can simulate denial with chmod. Hold a
+    // real exclusive SQLite lock instead, keeping the DB size and mtime stable.
+    // A SHM marker makes the reader use the lock-aware, non-immutable path.
+    const blocker = process.platform === 'win32' || process.getuid?.() === 0 ? new Database(dbPath) : null
     try {
+      if (blocker) {
+        await fs.writeFile(dbPath + '-shm', '')
+        blocker.exec('BEGIN EXCLUSIVE')
+      } else {
+        await fs.chmod(dbPath, 0o000)
+      }
       const failedAttempt = await aggregateAntigravityActivityStats('all', { roots: [root], now })
       expect(failedAttempt.totalSessions).toBe(0)
     } finally {
-      await fs.chmod(dbPath, 0o644)
+      if (blocker) blocker.close()
+      else await fs.chmod(dbPath, 0o644)
       await fs.utimes(dbPath, settledMtime, settledMtime)
     }
 
@@ -881,8 +890,9 @@ describe('antigravityTokenUsage SQLite scanning', () => {
     const convDir = path.join(root, 'linked', 'conversations')
     const logsDir = path.join(root, 'linked', 'brain', 'empty-fb', '.system_generated', 'logs')
     await fs.mkdir(targetDir, { recursive: true })
-    await fs.mkdir(convDir, { recursive: true })
     await fs.mkdir(logsDir, { recursive: true })
+    if (process.platform === 'win32') await fs.symlink(targetDir, convDir, 'junction')
+    else await fs.mkdir(convDir, { recursive: true })
 
     const ts = Math.floor(Date.parse('2026-11-26T15:00:00.000Z') / 1000)
 
@@ -904,7 +914,8 @@ describe('antigravityTokenUsage SQLite scanning', () => {
         0,
         makeStepMetaBlob({ timestampSec: ts, promptInput: 900, responseOutput: 100 }),
       )
-      await fs.symlink(realDbPath, linkDbPath)
+      if (process.platform !== 'win32') await fs.symlink(realDbPath, linkDbPath)
+      expect(await fs.realpath(linkDbPath)).toBe(await fs.realpath(realDbPath))
 
       const scan = await scanSingleAntigravitySession({
         uuid: 'real-wal',

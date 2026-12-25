@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, normalize, sep } from 'node:path'
 
 let root: string
 let cwd: string
@@ -27,7 +27,7 @@ function put(path: string, content: string) {
 }
 
 beforeAll(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'agents-md-memory-')))
+  root = normalize(realpathSync(mkdtempSync(join(tmpdir(), 'agents-md-memory-'))))
   process.env.HOME = join(root, 'home')
   process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
   ;[config, state, settings, sources, fsOperations, autoMem, hooks] = await Promise.all([
@@ -65,10 +65,10 @@ beforeEach(() => {
   spies.push(spyOn(fsOperations, 'getFsImplementation').mockReturnValue({
     ...fs,
     readFile: async (path, options) => {
-      if (!path.startsWith(root + '/')) throw Object.assign(new Error('Outside fixture'), { code: 'ENOENT' })
+      if (!normalize(path).startsWith(root + sep)) throw Object.assign(new Error('Outside fixture'), { code: 'ENOENT' })
       return fs.readFile(path, options)
     },
-    readdir: async path => path.startsWith(root + '/') ? fs.readdir(path) : [],
+    readdir: async path => normalize(path).startsWith(root + sep) ? fs.readdir(path) : [],
   }))
   memory.clearMemoryFileCaches()
 })
@@ -203,7 +203,7 @@ test('excluded CLAUDE instructions do not suppress fallback', async () => {
 test('AGENTS external includes require the existing approval gate', async () => {
   const external = join(root, 'policy', 'external.md')
   put(external, 'external')
-  const text = `@${external}\nproject`
+  const text = `@${external.split(sep).join('/')}\nproject`
   put(join(cwd, 'AGENTS.md'), text)
   expect(await contents()).toEqual([text])
   expect((await memory.getMemoryFiles(true)).map(file => file.content)).toEqual([text, 'external'])

@@ -40,6 +40,8 @@ async function initRepo(prefix = 'review-service-'): Promise<string> {
   git(repoDir, 'config', 'user.email', 'review-service@example.com')
   git(repoDir, 'config', 'user.name', 'Review Service')
   git(repoDir, 'config', 'commit.gpgsign', 'false')
+  // The fixtures below assert exact LF bytes after checkout and restore.
+  git(repoDir, 'config', '--local', 'core.autocrlf', 'false')
   git(repoDir, 'checkout', '-q', '-b', 'main')
   return repoDir
 }
@@ -1033,14 +1035,13 @@ describe('ReviewService symlink containment', () => {
       path.join(repoDir, '.git', 'config'),
       '\n[credential]\n\thelper = store\n[remote "origin"]\n\turl = https://token:s3cr3t@example.com/x.git\n',
     )
-    await fs.symlink('.git', path.join(repoDir, 'meta'))
-    await fs.symlink('tracked.txt', path.join(repoDir, 'link.txt'))
-
     return { repoDir, backupRoot: await makeTempDir('review-symlink-backup-') }
   }
 
   it('refuses a path that resolves into .git through a symlink', async () => {
     const { repoDir, backupRoot } = await createSymlinkRepo()
+    await fs.symlink(path.join(repoDir, '.git'), path.join(repoDir, 'meta'), process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await fs.realpath(path.join(repoDir, 'meta', 'config'))).toBe(await fs.realpath(path.join(repoDir, '.git', 'config')))
     const service = makeService(repoDir, backupRoot)
     const status = await service.getStatus(SESSION, UNSTAGED)
 
@@ -1073,6 +1074,7 @@ describe('ReviewService symlink containment', () => {
 
   it('refuses a symlinked file rather than acting through it', async () => {
     const { repoDir, backupRoot } = await createSymlinkRepo()
+    await fs.symlink('tracked.txt', path.join(repoDir, 'link.txt'))
     const service = makeService(repoDir, backupRoot)
     const status = await service.getStatus(SESSION, UNSTAGED)
 

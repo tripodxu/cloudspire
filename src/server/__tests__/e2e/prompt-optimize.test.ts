@@ -1,6 +1,7 @@
+import { removeSandboxDirectory } from '../../../../scripts/quality-gate/sandbox.js'
 import { expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -182,11 +183,13 @@ test('prompt optimize HTTP controls work on empty, running, and idle sessions wi
     expect(JSON.stringify(transcript)).not.toContain('refine next draft')
   } finally {
     socket?.close()
+    await server?.stop(true)
     await shutdown?.()
-    server?.stop(true)
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, original)
-    await rm(home, { recursive: true, force: true })
+    const { closeHistoryContexts } = await import('../../services/sessionHistoryContext.js')
+    closeHistoryContexts()
+    await removeSandboxDirectory(home)
   }
 }, 30_000)
 
@@ -426,11 +429,13 @@ test('draft prompt optimize route works without creating sessions for saved prov
     const listData = await listResp.json() as { sessions: unknown[] }
     expect(listData.sessions).toEqual([])
   } finally {
+    await server?.stop(true)
     await shutdown?.()
-    server?.stop(true)
     mockUpstream?.stop(true)
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, original)
-    await rm(home, { recursive: true, force: true })
+    const { closeHistoryContexts } = await import('../../services/sessionHistoryContext.js')
+    closeHistoryContexts()
+    await removeSandboxDirectory(home)
   }
 }, 30_000)

@@ -884,8 +884,8 @@ describe('Skills API', () => {
       await fs.writeFile(
         scriptPath,
         [
-          `import { getCompiledInCommands } from '${path.join(repoRoot, 'src', 'commands.js')}'`,
-          `import { enableConfigs } from '${path.join(repoRoot, 'src', 'utils', 'config.js')}'`,
+          `import { getCompiledInCommands } from ${JSON.stringify(path.join(repoRoot, 'src', 'commands.js'))}`,
+          `import { enableConfigs } from ${JSON.stringify(path.join(repoRoot, 'src', 'utils', 'config.js'))}`,
           'enableConfigs()',
           'console.log(JSON.stringify(getCompiledInCommands().map(c => c.name)))',
         ].join('\n'),
@@ -894,13 +894,15 @@ describe('Skills API', () => {
       const env = { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome }
       delete env.ANTHROPIC_API_KEY
       delete env.CLAUDE_CODE_OAUTH_TOKEN
-      const proc = Bun.spawn(['bun', 'run', scriptPath], {
+      const proc = Bun.spawn([process.execPath, 'run', scriptPath], {
         env,
         stdout: 'pipe',
         stderr: 'pipe',
       })
-      const stdout = await new Response(proc.stdout).text()
-      await proc.exited
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text(),
+      ])
+      expect({ code, error: code ? stderr : '' }).toEqual({ code: 0, error: '' })
 
       const lastLine = stdout.trim().split('\n').at(-1) ?? '[]'
       expect(JSON.parse(lastLine)).toContain('simplify')

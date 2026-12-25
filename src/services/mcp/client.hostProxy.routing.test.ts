@@ -52,8 +52,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-async function fixtureFor(type: 'http' | 'sse', tls = false) {
-  const fixture = type === 'http' ? startStreamableMcpServer({ tls }) : startLegacySseMcpServer({ tls })
+// Bun on Windows cannot connect to an IPv4 listener using an IPv4-mapped
+// IPv6 address. Bind another loopback address outside the default bypass list.
+const explicitNoProxyHost = process.platform === 'win32' ? '127.0.0.2' : '[::ffff:127.0.0.1]'
+
+async function fixtureFor(type: 'http' | 'sse', tls = false, explicitNoProxy = false) {
+  const hostname = explicitNoProxy && process.platform === 'win32' ? '127.0.0.2' : '127.0.0.1'
+  const fixture = type === 'http' ? startStreamableMcpServer({ tls, hostname }) : startLegacySseMcpServer({ tls })
   fixtures.push(fixture)
   const proxy = await startRecordingProxy(fixture.port, { tunnelTls: tls })
   proxies.push(proxy)
@@ -112,24 +117,22 @@ test('host direct overrides inherited native proxy variables', async () => {
 })
 
 test('NO_PROXY wildcard keeps the real native flow direct even with inherited proxy variables', async () => {
-  const { fixture, proxy } = await fixtureFor('http')
+  const { fixture, proxy } = await fixtureFor('http', false, true)
   process.env.HTTP_PROXY = proxy.url
   process.env.HTTPS_PROXY = proxy.url
   process.env.NO_PROXY = '*'
   await configure('system', proxy.url)
-  // This address is the same IPv4 loopback listener but not a default literal
-  // NO_PROXY entry. Assert traffic, rather than the shape of proxy options.
-  await call('http', `http://[::ffff:127.0.0.1]:${fixture.port}/mcp`)
+  await call('http', `http://${explicitNoProxyHost}:${fixture.port}/mcp`)
   expect(proxy.requests).toEqual([])
 })
 
 for (const explicit of [false, true]) test(`failed bridge still permits ${explicit ? 'explicit NO_PROXY' : 'loopback'} tool calls`, async () => {
-  const { fixture, proxy } = await fixtureFor('http')
+  const { fixture, proxy } = await fixtureFor('http', false, explicit)
   await configure('system', proxy.url)
   delete process.env.CLOUDSPIRE_SYSTEM_PROXY_URL
   process.env.CLOUDSPIRE_SYSTEM_PROXY_ERROR = 'fixture bridge failed: secret-upstream-detail'
   if (explicit) process.env.NO_PROXY = '*'
-  const host = explicit ? '[::ffff:127.0.0.1]' : '127.0.0.1'
+  const host = explicit ? explicitNoProxyHost : '127.0.0.1'
   await call('http', `http://${host}:${fixture.port}/mcp`)
   expect(proxy.requests).toEqual([])
 })

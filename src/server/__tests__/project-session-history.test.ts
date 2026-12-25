@@ -479,6 +479,15 @@ it('refreshes indexed history and resolves parent and child rows separately afte
   await new DesktopUiPreferencesService().updateProjectDirectories({ workDir: child, additionalDirectories: [], createProject: true })
   expect((await service.listProjectHistory({ projectRoot })).sessions.map(session => session.id)).toEqual([idFor(900)])
   expect((await service.listProjectHistory({ projectRoot: child })).sessions.map(session => session.id)).toEqual([idFor(901), idFor(902)])
+  // Also accept the original key persisted by Windows builds. A cursor may
+  // span the refresh from an old sidebar key to the native work directory.
+  const storedRoot = process.platform === 'win32' ? child.replace(/\\/g, '/').toLowerCase() : child
+  const first = await service.listProjectHistory({ projectRoot: storedRoot, limit: 1 })
+  expect(first.sessions.map(session => session.id)).toEqual([idFor(901)])
+  expect(first.nextCursor).toBeTruthy()
+  const second = await service.listProjectHistory({ projectRoot: child, cursor: first.nextCursor! })
+  expect(second.sessions.map(session => session.id)).toEqual([idFor(902)])
+  await expect(service.listProjectHistory({ projectRoot, cursor: first.nextCursor! })).rejects.toMatchObject({ statusCode: 400 })
   expect((await service.listProjectPreviews()).projects).toEqual([{ projectRoot, total: 1 }, { projectRoot: child, total: 2 }])
 })
 

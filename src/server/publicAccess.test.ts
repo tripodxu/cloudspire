@@ -1070,11 +1070,15 @@ describe('paired phone voice input', () => {
     const provider = new FakeProvider({ id: 'sensevoice-local' })
     const f = voiceFixture(provider)
     const { claim } = await f.pairNative()
-    // Early size rejections leave upload bytes unread; isolate each socket so
-    // it cannot affect the next error-response assertion.
-    const upload = (body: Uint8Array, query = '') => f.native(`/api/voice/transcribe${query}`, claim.token, {
-      method: 'POST', headers: { 'Content-Type': 'audio/wav', Connection: 'close' }, body: body as BodyInit,
-    })
+    const upload = (body: Uint8Array, query = '') => {
+      // Closing a Windows socket with unread upload bytes can reset it before
+      // the client sees the 400 response. Let the server drain that upload.
+      const keepAlive = process.platform === 'win32' && body.byteLength > VOICE_LIMITS.maxAudioBytes
+      return f.native(`/api/voice/transcribe${query}`, claim.token, {
+        method: 'POST', headers: { 'Content-Type': 'audio/wav', Connection: keepAlive ? 'keep-alive' : 'close' },
+        body: body as BodyInit,
+      })
+    }
     const notReady = await upload(makeWav(0.25))
     expect(notReady.status).toBe(409)
     expect(await notReady.json()).toMatchObject({ error: 'voice/not-ready' })

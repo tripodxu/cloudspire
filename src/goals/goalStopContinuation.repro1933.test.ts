@@ -1,5 +1,6 @@
+import { removeSandboxDirectorySync } from '../../scripts/quality-gate/sandbox.js'
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -289,7 +290,7 @@ function createIsolatedSandbox(label: string) {
       return base
     },
     cleanup: () => {
-      rmSync(root, { recursive: true, force: true })
+      removeSandboxDirectorySync(root)
     },
   }
 }

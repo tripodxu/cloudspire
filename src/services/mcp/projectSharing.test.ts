@@ -3,6 +3,7 @@ import * as fs from 'fs/promises'
 import { writeFileSync } from 'fs'
 import * as nativeFs from 'fs'
 import { tmpdir } from 'os'
+import { normalizePathForConfigKey } from '../../utils/path.js'
 import { join } from 'path'
 import { _setGlobalConfigCacheForTesting, getGlobalConfig, getProjectPathForConfig } from '../../utils/config.js'
 import { runWithCwdOverride } from '../../utils/cwd.js'
@@ -51,7 +52,7 @@ describe('project MCP file mutation boundaries', () => {
       const saved = readProjectMcpJsonSnapshot(join(directory, '.mcp.json'))
       expect(saved.servers.shared).toEqual(config)
       expect(results[index]?.revision).toBe(saved.revision)
-      expect(findProjectMcpRegistryKey(directory, getGlobalConfig().projects ?? {})).toBe(directory)
+      expect(findProjectMcpRegistryKey(directory, getGlobalConfig().projects ?? {})).toBe(normalizePathForConfigKey(directory))
     }
   })
 

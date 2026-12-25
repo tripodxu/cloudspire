@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import YAML from 'yaml'
+import { linkFixtureDirectory } from '../../utils/fixtures/symlinkFixtures.js'
 import type { AppState } from '../../state/AppStateStore.js'
 import { handleAgentsApi } from '../api/agents.js'
 import { clearAgentDefinitionsCache } from '../../tools/AgentTool/loadAgentsDir.js'
@@ -1224,7 +1225,7 @@ describe('Agents API Markdown CRUD', () => {
       '---\nname: escaped-user\ndescription: Outside user agent\n---\nOutside user prompt.\n'
     await fs.mkdir(outsideUserAgents, { recursive: true })
     await fs.writeFile(outsideUserFile, outsideUserContent, 'utf-8')
-    await fs.symlink(outsideUserAgents, path.join(configDir, 'agents'))
+    await linkFixtureDirectory(outsideUserAgents, path.join(configDir, 'agents'))
 
     const userCreate = await api('POST', '/api/agents', {
       scope: 'user',
@@ -1281,7 +1282,7 @@ describe('Agents API Markdown CRUD', () => {
     await fs.mkdir(outsideProjectAgents, { recursive: true })
     await fs.writeFile(outsideProjectFile, outsideProjectContent, 'utf-8')
     await fs.mkdir(path.join(projectRoot, '.claude'), { recursive: true })
-    await fs.symlink(
+    await linkFixtureDirectory(
       outsideProjectAgents,
       path.join(projectRoot, '.claude', 'agents'),
     )
@@ -1347,7 +1348,7 @@ describe('Agents API Markdown CRUD', () => {
     await fs.mkdir(path.join(ancestorProjectRoot, '.git'), { recursive: true })
     await fs.mkdir(ancestorProjectCwd, { recursive: true })
     await fs.mkdir(path.join(outsideClaudeDir, 'agents'), { recursive: true })
-    await fs.symlink(outsideClaudeDir, path.join(ancestorProjectRoot, '.claude'))
+    await linkFixtureDirectory(outsideClaudeDir, path.join(ancestorProjectRoot, '.claude'))
     const ancestorCreate = await api('POST', '/api/agents', {
       scope: 'project',
       cwd: ancestorProjectCwd,

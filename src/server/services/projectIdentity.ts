@@ -23,6 +23,19 @@ export function findExplicitProjectRoot(candidate: string, roots: readonly strin
   return selected
 }
 
+/** Windows preferences contain case-folded config keys. Recover the displayed
+ * ancestor from the already resolved work directory, without extra filesystem I/O. */
+export function findNativeExplicitProjectRoot(candidate: string, roots: readonly string[], paths: typeof path.win32 = path): string | null {
+  const selected = findExplicitProjectRoot(candidate, roots, paths)
+  if (!selected || paths.sep !== '\\' || !paths.isAbsolute(candidate)) return selected
+  const suffix = paths.relative(selected, candidate)
+  let nativeRoot = paths.normalize(candidate)
+  if (suffix) {
+    for (let i = suffix.split(paths.sep).length; i > 0; i--) nativeRoot = paths.dirname(nativeRoot)
+  }
+  return nativeRoot
+}
+
 /** Project identity reads share one parsed preference snapshot across all rows.
  * Revision tracks only roots so unrelated preference edits do not expire history. */
 export function readProjectIdentity(configDir: string): ProjectIdentitySnapshot {

@@ -45,12 +45,18 @@ async function until(check: () => boolean) {
 function controlledTimers() {
   const nativeSetTimeout = globalThis.setTimeout
   const nativeClearTimeout = globalThis.clearTimeout
-  const pending = new Map<ReturnType<typeof setTimeout>, { delay: number; invoke: () => unknown }>()
+  // Reconciliation checks a wall-clock deadline and backs off on idle trees.
+  // Invoking a timeout without advancing Date.now() never makes the scan due.
+  let now = Date.now()
+  const clock = spyOn(Date, 'now').mockImplementation(() => now)
+  const pending = new Map<ReturnType<typeof setTimeout>, { delay: number; due: number; invoke: () => unknown }>()
   let sequence = 0
   const timerSpy = spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
-    if (delay !== 60 && delay !== WORKSPACE_WATCH_RECONCILIATION.intervalMs) return nativeSetTimeout(callback, delay, ...args)
+    if (delay === undefined || (delay !== 60 && (delay < WORKSPACE_WATCH_RECONCILIATION.intervalMs || delay > 5_000))) {
+      return nativeSetTimeout(callback, delay, ...args)
+    }
     const timer = ++sequence as unknown as ReturnType<typeof setTimeout>
-    pending.set(timer, { delay, invoke: () => callback(...args) })
+    pending.set(timer, { delay, due: now + delay, invoke: () => callback(...args) })
     return timer
   })
   const clearSpy = spyOn(globalThis, 'clearTimeout').mockImplementation(timer => {
@@ -60,14 +66,16 @@ function controlledTimers() {
     pending,
     async flush(delay: number) {
       for (const [timer, task] of [...pending]) {
-        if (task.delay !== delay) continue
+        if (task.delay !== delay && !(delay === WORKSPACE_WATCH_RECONCILIATION.intervalMs && task.delay > delay)) continue
         pending.delete(timer)
+        now = Math.max(now, task.due)
         await task.invoke()
       }
     },
     restore() {
       timerSpy.mockRestore()
       clearSpy.mockRestore()
+      clock.mockRestore()
     },
   }
 }
@@ -179,7 +187,7 @@ describe('workspace watch reconciliation without native callbacks', () => {
     try {
       await service.watchDirectories('task', ['src'], event => events.push(event), abort.signal, error => errors.push(error))
       await fs.rm(path.join(root, 'src'), { recursive: true })
-      await fs.symlink(outside, path.join(root, 'src'))
+      await fs.symlink(outside, path.join(root, 'src'), process.platform === 'win32' ? 'junction' : 'dir')
       await fs.writeFile(path.join(outside, 'secret.txt'), 'outside')
       await timers.flush(WORKSPACE_WATCH_RECONCILIATION.intervalMs)
       expect(errors.length).toBe(1)
@@ -208,7 +216,7 @@ describe('workspace watch reconciliation without native callbacks', () => {
       const close = spyOn(handle, 'close')
       openSpy = spyOn(fs, 'opendir').mockImplementation((async () => {
         await fs.rm(path.join(root, 'src'), { recursive: true })
-        await fs.symlink(outside, path.join(root, 'src'))
+        await fs.symlink(outside, path.join(root, 'src'), process.platform === 'win32' ? 'junction' : 'dir')
         return handle
       }) as typeof fs.opendir)
       await timers.flush(WORKSPACE_WATCH_RECONCILIATION.intervalMs)
@@ -306,6 +314,13 @@ describe('workspace watch reconciliation without native callbacks', () => {
         expect(events).toEqual([])
         expect(timers.pending.size).toBe(1)
       }
+      // The idle child is due before the root after quiet-period backoff.
+      // Check that this tick leaves the root alone, then measure a full scan.
+      statSpy.mockClear()
+      await timers.flush(WORKSPACE_WATCH_RECONCILIATION.intervalMs)
+      expect(statSpy.mock.calls.some(([file]) => String(file).endsWith('.fixture'))).toBe(false)
+      expect(events).toEqual([])
+      expect(timers.pending.size).toBe(1)
       // Changing content does not change the parent directory mtime. The
       // complete digest must find an entry excluded from the first chunk.
       await fs.writeFile(path.join(root, beyondChunk), 'changed!!')

@@ -1,5 +1,6 @@
+import { removeSandboxDirectory } from '../../../../scripts/quality-gate/sandbox.js'
 import { expect, test } from 'bun:test'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -82,10 +83,12 @@ test('side question HTTP controls preserve active/idle main session and cancel o
     expect(JSON.stringify(transcript)).not.toContain('Explain isolated side question')
   } finally {
     socket?.close()
+    await server?.stop(true)
     await shutdown?.()
-    server?.stop(true)
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, original)
-    await rm(home, { recursive: true, force: true })
+    const { closeHistoryContexts } = await import('../../services/sessionHistoryContext.js')
+    closeHistoryContexts()
+    await removeSandboxDirectory(home)
   }
 }, 30_000)

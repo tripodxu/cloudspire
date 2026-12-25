@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   clearTraceCaptureStateForTests,
   drainTraceCaptureForTests,
@@ -173,7 +173,7 @@ test('bounds queued cold jobs and cancels queued work before opening source file
   let reads = 0
   const openSpy = spyOn(fs, 'open').mockImplementation(async (...args) => {
     const handle = await originalOpen(...args)
-    if (!String(args[0]).includes('/queued-')) return handle
+    if (!basename(String(args[0])).startsWith('queued-')) return handle
     return new Proxy(handle, {
       get(target, property) {
         if (property === 'read') return async (buffer: Uint8Array, offset: number, length: number, position: number) => {

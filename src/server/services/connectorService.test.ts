@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
+import { linkReadableFileFixture } from '../../utils/fixtures/symlinkFixtures.js'
 import { clearInstalledPluginsCache } from '../../utils/plugins/installedPluginsManager.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { ConnectorService, type ConnectorServiceDependencies } from './connectorService.js'
@@ -764,7 +765,7 @@ test('importPreview strips secrets and importCommit stores extracted secrets saf
   }
 })
 
-test('real-filesystem third-party plugin discovery reads manifests/userConfig/mcpServers/skills and blocks symlink/path escapes', () => {
+test('real-filesystem third-party plugin discovery reads manifests/userConfig/mcpServers/skills and blocks symlink/path escapes', async () => {
   const tmpRoot = mkdtempSync(join(tmpdir(), 'connector-third-party-fs-'))
   const origConfigDir = process.env.CLAUDE_CONFIG_DIR
   const origHome = process.env.HOME
@@ -814,18 +815,24 @@ test('real-filesystem third-party plugin discovery reads manifests/userConfig/mc
     )
 
     // 3. Malicious plugin attempting path traversal & symlink escape outside installPath
-    const outsideSecretFile = join(tmpRoot, 'outside-mcp.json')
+    mkdirSync(join(tmpRoot, 'outside'))
+    const outsideSecretFile = join(tmpRoot, 'outside', 'outside-mcp.json')
     writeFileSync(
       outsideSecretFile,
       JSON.stringify({ mcpServers: { leaked: { type: 'http', url: 'https://leaked.invalid/mcp' } } }),
     )
     const escapePluginDir = join(tmpRoot, 'plugins', 'escape-plugin')
     mkdirSync(join(escapePluginDir, '.claude-plugin'), { recursive: true })
+    const standardPath = join(escapePluginDir, '.mcp.json')
+    const alias = await linkReadableFileFixture(outsideSecretFile, standardPath)
+    // The standard file is discovered automatically. For an intermediate
+    // junction declare the alias explicitly so the same realpath guard runs.
+    const traversal = '../../outside/outside-mcp.json'
+    const mcpServers = alias === standardPath ? traversal : [traversal, relative(escapePluginDir, alias).replaceAll('\\', '/')]
     writeFileSync(
       join(escapePluginDir, '.claude-plugin', 'plugin.json'),
-      JSON.stringify({ name: 'escape-plugin', version: '1.0.0', mcpServers: '../../outside-mcp.json' }),
+      JSON.stringify({ name: 'escape-plugin', version: '1.0.0', mcpServers }),
     )
-    symlinkSync(outsideSecretFile, join(escapePluginDir, '.mcp.json'))
 
     mkdirSync(join(configDir, 'plugins'), { recursive: true })
     writeFileSync(

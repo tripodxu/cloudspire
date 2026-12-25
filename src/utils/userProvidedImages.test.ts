@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { linkReadableFileFixture } from './fixtures/symlinkFixtures.js'
 
 import {
   clearUserProvidedImages,
@@ -20,10 +21,9 @@ afterEach(async () => {
 describe('userProvidedImages', () => {
   test('stores the real path so a symlinked attachment still matches', async () => {
     scratchDir = await mkdtemp(join(tmpdir(), 'user-images-'))
-    const realPath = join(scratchDir, 'portrait.png')
-    const linkPath = join(scratchDir, 'link.png')
+    const realPath = join(await mkdtemp(join(scratchDir, 'original-')), 'portrait.png')
     await writeFile(realPath, 'png')
-    await symlink(realPath, linkPath)
+    const linkPath = await linkReadableFileFixture(realPath, join(scratchDir, 'link.png'))
 
     await registerUserProvidedImage(linkPath)
 

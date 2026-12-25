@@ -9,6 +9,7 @@ import { _setGlobalConfigCacheForTesting, getProjectPathForConfig } from '../../
 import * as configUtils from '../../utils/config.js'
 import { runWithCwdOverride } from '../../utils/cwd.js'
 import { getGlobalClaudeFile } from '../../utils/env.js'
+import { normalizePathForConfigKey } from '../../utils/path.js'
 import { handleMcpApi } from '../api/mcp.js'
 import * as mcpHostPreflight from '../services/mcpHostPreflight.js'
 
@@ -112,6 +113,10 @@ describe('MCP project sharing API', () => {
     const source = await project('source', { mcpServers: { shared: { ...config, futureField: { keep: true }, oauth: { xaa: true, futureOAuth: 'kept' } } } })
     const destination = await project('destination', { inputs: [{ id: 'kept' }], mcpServers: { sibling: { command: 'node', env: { TOKEN: '${OTHER_TOKEN}' }, futureSibling: true } } })
     await fs.chmod(path.join(destination, '.mcp.json'), 0o600)
+    // Windows maps chmod to the read-only attribute. Compare the full mode
+    // before and after the atomic rewrite, including the POSIX 0600 contract.
+    const originalMode = (await fs.stat(path.join(destination, '.mcp.json'))).mode & 0o777
+    expect(originalMode).toBe(process.platform === 'win32' ? 0o666 : 0o600)
     const snapshot = await preview([source, destination], source)
     const states = snapshot.body.projects as ProjectState[]
     const save = await request('PUT', '/api/mcp/shared/projects', { sourceCwd: source, config, targets: states.map(state => target(state, true)) })
@@ -122,9 +127,9 @@ describe('MCP project sharing API', () => {
     expect(persisted.inputs).toEqual([{ id: 'kept' }])
     expect(persisted.mcpServers.shared).toMatchObject({ ...config, futureField: { keep: true }, oauth: { xaa: true, futureOAuth: 'kept' } })
     expect(persisted.mcpServers.sibling).toEqual({ command: 'node', env: { TOKEN: '${OTHER_TOKEN}' }, futureSibling: true })
-    expect((await fs.stat(path.join(destination, '.mcp.json'))).mode & 0o777).toBe(0o600)
+    expect((await fs.stat(path.join(destination, '.mcp.json'))).mode & 0o777).toBe(originalMode)
     const global = JSON.parse(await fs.readFile(getGlobalClaudeFile(), 'utf8'))
-    expect(Object.keys(global.projects ?? {})).toEqual(expect.arrayContaining([source, destination]))
+    expect(Object.keys(global.projects ?? {})).toEqual(expect.arrayContaining([source, destination].map(normalizePathForConfigKey)))
   })
 
   it('deselects only direct target entries and never removes an inherited ancestor declaration', async () => {
@@ -176,7 +181,7 @@ describe('MCP project sharing API', () => {
   it('rejects directory aliases in one mutation without applying conflicting duplicate targets', async () => {
     const destination = await project('destination')
     const alias = path.join(fixture, 'alias')
-    await fs.symlink(destination, alias, 'dir')
+    await fs.symlink(destination, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const states = (await preview([destination, alias])).body.projects as ProjectState[]
     expect(states).toHaveLength(1)
     const aliasPreview = (await preview([alias])).body.projects as ProjectState[]
@@ -229,8 +234,8 @@ describe('MCP project sharing API', () => {
     await fs.writeFile(path.join(worktree, '.git'), `gitdir: ${worktreeGitDir}`)
     await fs.writeFile(path.join(worktreeGitDir, 'commondir'), '../..')
     await fs.writeFile(path.join(worktreeGitDir, 'gitdir'), path.join(worktree, '.git'))
-    expect(getProjectPathForConfig(worktree)).toBe(main)
-    expect(getProjectPathForConfig(nested)).toBe(main)
+    expect(getProjectPathForConfig(worktree)).toBe(normalizePathForConfigKey(main))
+    expect(getProjectPathForConfig(nested)).toBe(normalizePathForConfigKey(main))
     await fs.writeFile(getGlobalClaudeFile(), JSON.stringify({ futureGlobal: true, projects: { [main]: { futureProject: true } } }))
     const states = (await preview([worktree, nested])).body.projects as ProjectState[]
 
@@ -240,7 +245,7 @@ describe('MCP project sharing API', () => {
     const global = JSON.parse(await fs.readFile(getGlobalClaudeFile(), 'utf8'))
     expect(global.futureGlobal).toBe(true)
     expect(global.projects[main]).toEqual({ futureProject: true })
-    expect(Object.keys(global.projects)).toEqual(expect.arrayContaining([main, worktree, nested]))
+    expect(Object.keys(global.projects).sort()).toEqual([main, normalizePathForConfigKey(worktree), normalizePathForConfigKey(nested)].sort())
     resetCaches()
     const rediscovered = await preview([])
     expect(rediscovered.body.projects.map((state: ProjectState) => state.projectPath)).toEqual(expect.arrayContaining([worktree, nested]))
@@ -329,7 +334,7 @@ describe('MCP project sharing API', () => {
     const retry = await request('PUT', '/api/mcp/shared/projects', { config, targets: [{ projectPath: destination, selected: true, expectedRevision: failed.body.results[0].revision }] })
     expect(retry.body.results[0].success).toBe(true)
     expect(retry.body.results[0].configHash).toBe(failed.body.results[0].configHash)
-    expect(JSON.parse(await fs.readFile(getGlobalClaudeFile(), 'utf8')).projects[destination]).toBeTruthy()
+    expect(JSON.parse(await fs.readFile(getGlobalClaudeFile(), 'utf8')).projects[normalizePathForConfigKey(destination)]).toBeTruthy()
   })
 
   it('retries copying immutable source extensions after the original declaration was removed', async () => {
@@ -405,7 +410,7 @@ describe('MCP project sharing API', () => {
   it('reuses a physical registry alias and exposes one project identity through API list contexts', async () => {
     const destination = await project('physical', { mcpServers: { shared: config } })
     const alias = path.join(fixture, 'alias')
-    await fs.symlink(destination, alias, 'dir')
+    await fs.symlink(destination, alias, process.platform === 'win32' ? 'junction' : 'dir')
     await fs.writeFile(getGlobalClaudeFile(), JSON.stringify({ futureGlobal: true, projects: { [alias]: { futureProject: true } } }))
     const initial = (await preview([destination], destination)).body
     const save = await request('PUT', '/api/mcp/shared/projects', { config, sourceCwd: destination, sourceConfig: initial.sourceConfig, targets: [target(initial.projects[0], true)] })

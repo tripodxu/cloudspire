@@ -6,6 +6,7 @@ import {
   mkdtemp,
   open,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -496,22 +497,38 @@ describe('targeted session entry reads', () => {
         page,
       })).toBeNull()
 
-      const outside = join(root, 'outside.jsonl')
-      await writeFile(outside, await readFile(candidate.path))
+      // Use a fresh locator and move the same file so the following checks
+      // cannot pass just because the size, mtime, or file identity is stale.
+      await projector.projectSource(candidate)
+      const freshPage = index.getSessionEntryLocators(candidate.path, ['user'])!
+      expect(await readSessionEntriesByLocator({
+        transcriptPath: candidate.path,
+        projectsRoot: join(root, 'projects'),
+        expectedProjectDir: '-tmp-project',
+        page: freshPage,
+      })).not.toBeNull()
+      const external = join(root, 'external')
+      await mkdir(external)
+      const outside = join(external, 'linked.jsonl')
+      await rename(candidate.path, outside)
       expect(await readSessionEntriesByLocator({
         transcriptPath: outside,
         projectsRoot: join(root, 'projects'),
         expectedProjectDir: '-tmp-project',
-        page: { ...page, source: { ...page.source, path: outside } },
+        page: { ...freshPage, source: { ...freshPage.source, path: outside } },
       })).toBeNull()
 
-      const link = join(root, 'projects', '-tmp-project', 'linked.jsonl')
-      await symlink(outside, link)
+      const linkedProject = process.platform === 'win32' ? '-linked' : '-tmp-project'
+      const project = join(root, 'projects', linkedProject)
+      const link = join(project, 'linked.jsonl')
+      if (process.platform === 'win32') await symlink(external, project, 'junction')
+      else await symlink(outside, link)
+      expect(await readFile(link)).toEqual(await readFile(outside))
       expect(await readSessionEntriesByLocator({
         transcriptPath: link,
         projectsRoot: join(root, 'projects'),
-        expectedProjectDir: '-tmp-project',
-        page: { ...page, source: { ...page.source, path: link } },
+        expectedProjectDir: linkedProject,
+        page: { ...freshPage, source: { ...freshPage.source, path: link } },
       })).toBeNull()
     } finally {
       database.close()

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { linkFixtureDirectory } from '../../utils/fixtures/symlinkFixtures.js'
 import { downloadVerified } from './managedRuntime.js'
 import { createSkillBundleAdapter, readSkillBundleFiles } from './skillAdapter.js'
 import type { ConnectorDefinition, SkillBundleRecipe } from './types.js'
@@ -55,10 +56,21 @@ test('rejects traversal, duplicate targets, unpinned sources and symlinked insta
   const adapter = createSkillBundleAdapter(definition, path, recipe, async () => bytes)
   const installation = await adapter.prepare(new AbortController().signal, () => {})
   const file = join(installation.directory, 'skills/fixture/SKILL.md')
-  const external = join(path, 'external.md')
+  const external = join(path, 'external', 'SKILL.md')
+  await mkdir(dirname(external))
   await writeFile(external, bytes)
   await rm(file)
-  await symlink(external, file)
+  try {
+    await symlink(external, file)
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    // The adapter validates every installed path component. The same valid
+    // file must be rejected when its containing member is the link.
+    await rmdir(dirname(file))
+    await linkFixtureDirectory(dirname(external), dirname(file))
+  }
+  expect(await realpath(file)).toBe(await realpath(external))
+  expect(await readFile(file)).toEqual(bytes)
   await expect(adapter.check(installation, new AbortController().signal)).rejects.toThrow('Invalid skill bundle member')
 })
 

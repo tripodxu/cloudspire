@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { appendFile, mkdtemp, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readHistoryContexts } from './sessionHistoryContext.js'
+import { closeHistoryContexts, readHistoryContexts } from './sessionHistoryContext.js'
 import { withHistoryReadBudget } from './boundedSessionHistory.js'
 
 let directory: string
@@ -17,6 +17,19 @@ const messageAgentToolId = (entry: Record<string, unknown>) => {
   const blocks = Array.isArray(content) ? content : []
   return blocks.find(block => block.type === 'tool_use' && ['Agent', 'Task'].includes(block.name))?.id as string | undefined
 }
+
+test('closing the history cache twice releases handles and a later read rebuilds the index', async () => {
+  await writeFile(file, row('owner') + '\n')
+  const options = { filePath: file, sourceVersion: await version(), offsets: [0], agentToolId }
+  const initial = await readHistoryContexts(options)
+  expect(initial.scannedBytes).toBeGreaterThan(0)
+  expect((await readHistoryContexts(options)).scannedBytes).toBe(0)
+  closeHistoryContexts()
+  closeHistoryContexts()
+  const rebuilt = await readHistoryContexts(options)
+  expect(rebuilt.scannedBytes).toBe(initial.scannedBytes)
+  expect(rebuilt.contexts).toEqual(initial.contexts)
+})
 
 test('root reads hide unowned sidechains while a child transcript keeps them, from one shared scan', async () => {
   const entries = [

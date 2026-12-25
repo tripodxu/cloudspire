@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -218,13 +219,28 @@ test('old store migration preserves unknown fields and refuses future schemas', 
 test('tokens are encrypted at rest and ownership requires the verified remote device plus same token', () => {
   const f = fixture()
   writeFileSync(path.join(f.directory, 'mobile-push.json'), JSON.stringify({ version: 0, future: { keep: true } }))
-  const registered = f.service.register(input(), { remoteDeviceId: 'device-a' })
+  const store = path.join(f.directory, 'mobile-push.json')
+  // Windows stat exposes a synthesized mode, not POSIX permissions. Verify
+  // the requested creation mode on real writes, including the atomic temp file.
+  const writes = spyOn(fs, 'writeFileSync')
+  let registered: ReturnType<typeof f.service.register>
+  try {
+    registered = f.service.register(input(), { remoteDeviceId: 'device-a' })
+    const creation = writes.mock.calls.map(([file, , options]) => ({
+      path: String(file),
+      mode: typeof options === 'object' && options !== null ? options.mode : undefined,
+    }))
+    expect(creation.find(entry => entry.path === store + '.key')?.mode).toBe(0o600)
+    expect(creation.find(entry => entry.path.startsWith(store + '.') && entry.path.endsWith('.tmp'))?.mode).toBe(0o600)
+  } finally {
+    writes.mockRestore()
+  }
   expect(registered.registered).toBe(true)
   expect(JSON.stringify(registered)).not.toContain(input().token)
   const raw = readFileSync(path.join(f.directory, 'mobile-push.json'), 'utf8')
   expect(raw).not.toContain(input().token)
   expect(JSON.parse(raw).future).toEqual({ keep: true })
-  expect(statSync(path.join(f.directory, 'mobile-push.json')).mode & 0o777).toBe(0o600)
+  if (process.platform !== 'win32') expect(statSync(store).mode & 0o777).toBe(0o600)
   expect(f.service.unregister(registered.id!, input().token, { remoteDeviceId: 'device-b' })).toBe(false)
   expect(f.service.unregister(registered.id!, 'b'.repeat(64), { remoteDeviceId: 'device-a' })).toBe(false)
   expect(f.service.unregister(registered.id!, input().token, { remoteDeviceId: 'device-a' })).toBe(true)

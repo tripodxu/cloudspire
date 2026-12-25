@@ -1,5 +1,6 @@
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SessionCollaborationService, type SessionCollaborationDependencies, type CollaborationMessage } from './sessionCollaborationService.js'
@@ -24,7 +25,7 @@ beforeEach(async () => {
   }
   service = new SessionCollaborationService(deps)
 })
-afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
+afterEach(async () => { await removeSandboxDirectory(directory) })
 
 const input = () => ({ requestId: 'batch', sessions: [{ id: 'a', prompt: 'task a' }, { id: 'b', prompt: 'task b' }] })
 

@@ -1,3 +1,4 @@
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
@@ -13,7 +14,7 @@ import { cloudspireOpenAIOAuthService } from '../services/cloudspireOpenAIOAuthS
 import { cloudspireGrokOAuthService } from '../services/cloudspireGrokOAuthService.js'
 import { ProviderService } from '../services/providerService.js'
 import { sessionService } from '../services/sessionService.js'
-import { updateTraceCaptureSettings, traceCaptureService } from '../services/traceCaptureService.js'
+import { clearTraceCaptureStateForTests, drainTraceCaptureForTests, updateTraceCaptureSettings, traceCaptureService } from '../services/traceCaptureService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { clearOpenAICodexModelCatalogCache } from '../../services/openaiAuth/modelCatalog.js'
@@ -96,6 +97,8 @@ describe('ConversationService', () => {
   })
 
   afterEach(async () => {
+    await drainTraceCaptureForTests()
+    clearTraceCaptureStateForTests()
     cloudspireOAuthService.setFetchAccountUuidFn()
     if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
@@ -164,7 +167,7 @@ describe('ConversationService', () => {
     else process.env.CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV = originalDisableTerminalShellEnv
 
     resetTerminalShellEnvironmentCacheForTests()
-    await fs.rm(tmpDir, { recursive: true, force: true })
+    await removeSandboxDirectory(tmpDir)
   })
 
   async function writeFakeZsh(filePath: string) {

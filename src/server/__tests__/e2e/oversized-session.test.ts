@@ -1,5 +1,6 @@
+import { removeSandboxDirectory } from '../../../../scripts/quality-gate/sandbox.js'
 import { expect, test } from 'bun:test'
-import { appendFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -81,10 +82,12 @@ test('an existing session with a large image opens checkpoint metadata and resum
     expect(JSON.stringify(await history.json())).toContain('Visible reply after the large image')
   } finally {
     socket?.close()
+    await server?.stop(true)
     await shutdown?.()
-    server?.stop(true)
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, original)
-    await rm(home, { recursive: true, force: true })
+    const { closeHistoryContexts } = await import('../../services/sessionHistoryContext.js')
+    closeHistoryContexts()
+    await removeSandboxDirectory(home)
   }
 }, 30_000)

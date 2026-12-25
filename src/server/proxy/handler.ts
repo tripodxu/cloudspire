@@ -2711,9 +2711,12 @@ function captureTraceStream(
         ? toAbortError(reason)
         : new DOMException(reason ? `Stream cancelled: ${String(reason)}` : 'Stream cancelled', 'AbortError')
       activelyEnded = true
+      // Ending the decompressor can wake the read loop and release its reader.
+      // Start cancellation while we still own the reader, as on signal abort.
+      const cancelPromise = reader?.cancel(reason).catch(() => undefined)
       await finishDecompressor()
       void finalize(error, 'cancelled')
-      await reader?.cancel(reason).catch(() => undefined)
+      await cancelPromise
     },
   })
 }

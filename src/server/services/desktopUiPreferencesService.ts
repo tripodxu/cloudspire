@@ -824,9 +824,9 @@ export class DesktopUiPreferencesService {
 
   async getProjectDirectories(workDir: unknown, options: { createProject?: boolean } = {}): Promise<ProjectDirectories> {
     const { preferences } = await this.readPreferences()
-    const project = await resolveProjectDirectories(workDir, preferences.explicitProjectRoots, options.createProject)
+    const { storageKey, ...project } = await resolveProjectDirectories(workDir, preferences.explicitProjectRoots, options.createProject)
     const directories = preferences.projectAdditionalDirectories
-    return { ...project, additionalDirectories: [...(Object.hasOwn(directories, project.projectKey) ? directories[project.projectKey]! : [])] }
+    return { ...project, additionalDirectories: [...(Object.hasOwn(directories, storageKey) ? directories[storageKey]! : [])] }
   }
 
   async updateProjectDirectories(value: unknown): Promise<ProjectDirectories> {
@@ -835,15 +835,15 @@ export class DesktopUiPreferencesService {
     if (patch.createProject !== undefined && typeof patch.createProject !== 'boolean') throw ApiError.badRequest('createProject must be a boolean')
     return this.withWriteLock(this.getPreferencesPath(), async () => {
       const { preferences } = await this.readPreferences()
-      const project = await resolveProjectDirectories(patch.workDir, preferences.explicitProjectRoots, patch.createProject === true)
+      const { storageKey, ...project } = await resolveProjectDirectories(patch.workDir, preferences.explicitProjectRoots, patch.createProject === true)
       const additionalDirectories = await validateProjectAdditionalDirectories(project.mainDirectory, patch.additionalDirectories)
       const explicitProjectRoots = patch.createProject === true
-        ? [...new Set([...preferences.explicitProjectRoots, project.projectKey])]
+        ? [...new Set([...preferences.explicitProjectRoots, storageKey])]
         : preferences.explicitProjectRoots
       if (explicitProjectRoots.length > MAX_PROJECT_PREFERENCE_ENTRIES) throw ApiError.badRequest('Too many project roots')
       const projectAdditionalDirectories = {
         ...preferences.projectAdditionalDirectories,
-        [project.projectKey]: additionalDirectories,
+        [storageKey]: additionalDirectories,
       }
       await this.writePreferences({ ...preferences, explicitProjectRoots, projectAdditionalDirectories })
       return { ...project, additionalDirectories }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import {
@@ -251,7 +252,7 @@ describe('browserUse/chromeDiscovery', () => {
     expect(
       spawnedArgs.some(a =>
         a.startsWith(
-          '--user-data-dir=/tmp/test-claude-cfg/browser-profiles/managed-chrome',
+          '--user-data-dir=' + join('/tmp/test-claude-cfg', 'browser-profiles', 'managed-chrome'),
         ),
       ),
     ).toBe(true)
