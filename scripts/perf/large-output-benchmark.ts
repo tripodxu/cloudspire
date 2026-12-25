@@ -488,6 +488,7 @@ async function main() {
       digests: Object.fromEntries(SIZES.map(size => [size.name, fixture.digests[size.toolUseId]])),
     },
   }
+  writeFileSync(join(options.out, 'samples.json'), JSON.stringify(samples))
   writeFileSync(join(options.out, 'S4.json'), `${JSON.stringify(report, null, 2)}\n`)
   console.log(`S4 ${options.label}: ${status} assertions=${Object.keys(assertions).length - failed.length}/${Object.keys(assertions).length} duration=${((Date.now() - startedAt) / 1000).toFixed(1)}s peakPrivate=${(peakPrivate / 1048576).toFixed(1)}MiB`)
   if (status !== 'passed') process.exitCode = 1

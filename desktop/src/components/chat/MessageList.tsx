@@ -4035,8 +4035,11 @@ export function MessageList({
   const consumeMessageJump = useChatStore((state) => state.consumeMessageJump)
   const searchJumpPagingRef = useRef<{ nonce: number; pagesLoaded: number }>({ nonce: 0, pagesLoaded: 0 })
   useEffect(() => {
-    if (!pendingMessageJump || !resolvedSessionId) return
-    if (sessionState?.historyStatus === 'loading' || sessionState?.historyPageLoading) return
+    if (!pendingMessageJump || !resolvedSessionId || !visible || resolvedSessionId !== activeTabId) return
+    // Search queues the jump before opening the tab. A new or evicted session
+    // has no cursor until ActiveSession starts and completes the first load.
+    if (!sessionState || sessionState.historyStatus === 'loading' || sessionState.historyPageLoading) return
+    if (!sessionState.historyHydrated && sessionState.historyStatus !== 'ready' && !sessionState.messages.length) return
 
     const items = conversationFindRenderItemsRef.current
     let matchedIndex = -1
@@ -4099,6 +4102,7 @@ export function MessageList({
 
     consumeMessageJump(resolvedSessionId, pendingMessageJump.nonce)
   }, [
+    activeTabId,
     consumeMessageJump,
     loadOlderHistory,
     pendingMessageJump,
@@ -4108,6 +4112,9 @@ export function MessageList({
     sessionState?.historyPage?.nextCursor,
     sessionState?.historyPageLoading,
     sessionState?.historyStatus,
+    sessionState?.historyHydrated,
+    sessionState?.messages.length,
+    visible,
   ])
 
   useEffect(() => {

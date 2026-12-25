@@ -512,6 +512,10 @@ async function runPackagedElectronS6(options: Options) {
 
     for (let cycle = 1; cycle <= options.soakCycles; cycle++) {
       const cycleStarted = Date.now()
+      // Chromium may skip every content-visibility:auto row in an occluded
+      // window. Exercise the foreground reader, retaining the innerText check.
+      await cdp.send('Page.bringToFront')
+      await waitForFn(cdp, "document.visibilityState === 'visible'", 10_000)
       const refreshed = await cdp.evaluate<string>(`(() => { const button = [...document.querySelectorAll('button[aria-label]')].find(node => node.getAttribute('aria-label') === 'Refresh sessions'); if (!button) return 'missing'; button.click(); return 'clicked' })()`)
       if (refreshed !== 'clicked') throw new Error('Sidebar refresh button not found')
       await waitForFn(cdp, `Boolean(document.querySelector('[data-sidebar-session-id="${session.sessionId}"] button'))`, 30_000)
@@ -547,6 +551,20 @@ async function runPackagedElectronS6(options: Options) {
         const persisted = await readFullHistory(base, session.sessionId)
         result.timeout = {
           cycle, inserted, clicked,
+          panel: await cdp.evaluate(`(() => {
+            const scroller = document.querySelector('.chat-scroll-area')
+            const rows = [...(scroller?.querySelectorAll('[data-chat-render-item-key]') || [])]
+            const last = rows.at(-1)
+            return {
+              visibility: document.visibilityState, focused: document.hasFocus(),
+              rows: rows.length, scrollHeight: scroller?.scrollHeight,
+              scrollTop: scroller?.scrollTop, clientHeight: scroller?.clientHeight,
+              echoInDom: last?.textContent.includes(${JSON.stringify('Echo: ' + prompt)}),
+              contentVisibility: last && getComputedStyle(last).contentVisibility,
+              painted: last?.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true, visibilityProperty: true }),
+              rect: last?.getBoundingClientRect().toJSON(),
+            }
+          })()`).catch(() => null),
           userPersisted: persisted.messages.some(m => (m.type ?? m.role ?? m.message?.role) === 'user' &&
             textFromContent(m.content ?? m.message?.content).includes(prompt)),
           echoPersisted: assistantText(persisted).includes(`Echo: ${prompt}`),
