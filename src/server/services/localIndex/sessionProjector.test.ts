@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { withHistoryReadBudget } from '../boundedSessionHistory.js'
 import { openLocalIndexDatabase } from './database.js'
 import { createSessionIndex, type SessionIndex } from './sessionIndex.js'
 import {
@@ -88,6 +89,25 @@ async function sourceHash(path: string): Promise<string> {
 }
 
 describe('session projector', () => {
+  it('keeps indexing across read chunks even while a history page stays active', async () => {
+    const root = await createTempDir('projector-active-page')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    try {
+      const candidate = await createCandidate({
+        root, projectPath: '-repo', sessionId: 'long-history',
+        content: Array.from({ length: 260 }, (_, i) =>
+          line({ ...user('message ' + i + 'x'.repeat(600), '2026-01-01T00:00:00Z'), uuid: String(i) }),
+        ).join(''),
+      })
+      const projector = createSessionProjector({ database, index, scope: root })
+      await withHistoryReadBudget(undefined, () => projector.projectSource(candidate))
+      expect(index.getSession(candidate.sessionId)?.messageCount).toBe(260)
+    } finally {
+      database.close()
+    }
+  })
+
   it('rebuilds a v7 cached runtime selection to clear effort omitted by its replacement', async () => {
     const root = await createTempDir('projector-runtime-effort')
     const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })

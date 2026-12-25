@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm, writeFile, appendFile, open, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { readBoundedHistoryPage, streamBoundedHistory, withHistoryReadBudget, HISTORY_SCAN_BYTES, HISTORY_FULL_SCAN_BYTES, HISTORY_RECORD_BYTES, HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_ROWS } from './boundedSessionHistory.js'
+import { readBoundedHistoryPage, streamBoundedHistory, withHistoryReadBudget, yieldToHistoryReaders, HISTORY_SCAN_BYTES, HISTORY_FULL_SCAN_BYTES, HISTORY_RECORD_BYTES, HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_ROWS } from './boundedSessionHistory.js'
 import { measureEntryWithMediaRefs } from './toolImageMedia.js'
 
 let directory: string
@@ -264,6 +264,25 @@ describe('bounded history pages', () => {
     let visits = 0
     await expect(streamBoundedHistory(file, () => { visits++; controller.abort() }, controller.signal)).rejects.toThrow()
     expect(visits).toBe(1)
+  })
+
+  test('delays indexing only while a page or its context is active and releases priority on failure', async () => {
+    const timers = spyOn(globalThis, 'setTimeout')
+    try {
+      await withHistoryReadBudget(undefined, yieldToHistoryReaders, 'metadata')
+      await withHistoryReadBudget(undefined, yieldToHistoryReaders, 'recovery')
+      expect(timers).not.toHaveBeenCalled()
+      await withHistoryReadBudget(undefined, yieldToHistoryReaders, 'page')
+      expect(timers).toHaveBeenCalledTimes(1)
+      await expect(withHistoryReadBudget(undefined, async () => {
+        await yieldToHistoryReaders()
+        throw new Error('interrupted context')
+      }, 'context')).rejects.toThrow('interrupted context')
+      await yieldToHistoryReaders()
+      expect(timers).toHaveBeenCalledTimes(2)
+    } finally {
+      timers.mockRestore()
+    }
   })
 
   test('rejects queue overflow and removes aborted waiters without starving later reads', async () => {

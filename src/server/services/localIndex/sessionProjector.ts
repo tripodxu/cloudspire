@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 import parser, { type Token } from 'stream-json/parser.js'
 import { createBoundedJsonProjection } from '../boundedJsonProjection.js'
+import { yieldToHistoryReaders } from '../boundedSessionHistory.js'
 import type { LocalIndexDatabase, LocalIndexWriteOperation } from './database.js'
 import { writeActivityProjection } from './activityIndex.js'
 import {
@@ -557,7 +558,8 @@ async function streamProjection(options: {
       }
       position += bytesRead
       // File reads may resolve from cache; explicitly let UI/API work run between chunks.
-      await new Promise<void>(resolve => setImmediate(resolve))
+      await yieldToHistoryReaders()
+      options.assertActive()
     }
 
     flush()

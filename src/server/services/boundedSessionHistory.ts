@@ -64,6 +64,17 @@ const pools = {
   recovery: { active: 0, capacity: 1, queueCapacity: 2, waiting: [] as Waiter[] },
   metadata: { active: 0, capacity: 8, queueCapacity: 128, waiting: [] as Waiter[] },
 }
+
+// A large projection runs on the same event loop as the page reader. Give
+// queued file reads and cursor checks time to finish between indexing batches.
+// Always advance one batch after the pause, even under continuous scrolling.
+export function yieldToHistoryReaders(): Promise<void> {
+  return new Promise(resolve => {
+    if (pools.page.active || pools.context.active) setTimeout(resolve, 12)
+    else setImmediate(resolve)
+  })
+}
+
 async function acquire(signal: AbortSignal | undefined, lane: keyof typeof pools): Promise<() => void> {
   aborted(signal)
   const pool = pools[lane]

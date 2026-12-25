@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { commitSearchContentSpool, withSearchProjectionBudget } from './searchContentCommitWorker.js'
+import { yieldToHistoryReaders } from '../boundedSessionHistory.js'
 import {
   getCommandMetadataDisplayText,
   shouldHideCommandMetadataContent,
@@ -239,7 +240,7 @@ async function readCompleteLines(options: {
     documentCount += documents.length
     documents = []
     batchBytes = 0
-    await new Promise<void>(resolve => setImmediate(resolve))
+    await yieldToHistoryReaders()
     throwIfAborted(options.signal)
   }
   const pendingParts: Buffer[] = []
