@@ -42,8 +42,10 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/agentTeams/AgentTeamsCanvas.tsx': ['zZ'], // a sleeping agent's glyph
   'components/chat/MermaidRenderer.tsx': ['mermaid'], // the diagram language, as a code block labels it
   'components/chat/ToolCallBlock.tsx': ['bash', 'powershell'], // shell names, as a code block labels them
+  'components/layout/AppShell.tsx': ['Cloudspire'], // wordmark
   'components/layout/H5ConnectionView.tsx': ['https://chat.example.com'], // example URL
-  'components/layout/Sidebar.tsx': ['cloud', 'spire', 'cloudspire v${}'], // wordmark, brand, version tooltip
+  'components/layout/QuickSettings.tsx': ['px'], // font size unit
+  'components/layout/Sidebar.tsx': ['Cloudspire', 'cloudspire v${}'], // wordmark, version tooltip
   'components/market/FrontmatterPanel.tsx': ['true', 'false'], // YAML values, shown as written
   'components/market/InstallConfirmDialog.tsx': ['…/skills/'], // a path
   'components/market/MarketSkillDetail.tsx': ['SKILL.md'], // a file name
@@ -157,7 +159,9 @@ function findUntranslatedText(file: string, code: string): Finding[] {
 }
 
 const files = sourceFiles(srcRoot)
-const findings = files.flatMap((file) => findUntranslatedText(path.relative(srcRoot, file), readFileSync(file, 'utf8')))
+const findings = files.flatMap((file) => findUntranslatedText(
+  path.relative(srcRoot, file).split(path.sep).join('/'), readFileSync(file, 'utf8'),
+))
 
 function isExempt(finding: Finding): boolean {
   return [LANGUAGE_NEUTRAL, KNOWN_GAPS].some((exemptions) => exemptions[finding.file]?.includes(finding.text))

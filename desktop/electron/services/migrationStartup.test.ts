@@ -42,7 +42,12 @@ function startupFixture(
     p2pTerminator: { refresh: vi.fn(async () => {}) },
     screen: { on: vi.fn() }, mainWindow: null, workspaceBrowserService: null,
     getServerRuntime: () => runtime, serverRuntime: runtime as typeof runtime | null,
-    killOrphanSidecars: vi.fn(() => 0), unpackedRoot: () => '/fixture/desktop',
+    killOrphanSidecarsAsync: vi.fn(async () => {
+      await Promise.resolve()
+      step('swept')
+      return 0
+    }),
+    unpackedRoot: () => '/fixture/desktop',
     getPublicAccessManager: vi.fn(() => ({ restore: async () => { step('publicAccess'); await options.restore } })),
     installApplicationMenu: vi.fn(async () => {}), shouldInstallTray: () => options.tray ?? false,
     installTray: vi.fn(async () => ({ dispose: vi.fn() })), trayController: null,
@@ -59,16 +64,16 @@ describe('migration startup admission boundary', () => {
   it('persists validation before admitting tasks or restoring public access', async () => {
     const f = startupFixture()
     await f.startup
-    expect(f.calls).toEqual(['clearEnv', 'recover', 'applyRoot', 'start', 'validate', 'complete', 'activate', 'window', 'publicAccess'])
+    expect(f.calls).toEqual(['clearEnv', 'recover', 'applyRoot', 'swept', 'start', 'validate', 'complete', 'activate', 'window', 'publicAccess'])
     expect(f.env.CLOUDSPIRE_MIGRATION_VALIDATION).toBeUndefined()
     expect(f.context.setStorageWritesFrozen).not.toHaveBeenCalled()
-    expect(f.context.killOrphanSidecars).toHaveBeenCalledOnce()
+    expect(f.context.killOrphanSidecarsAsync).toHaveBeenCalledExactlyOnceWith('/fixture/desktop')
   })
 
   it('stops the validating runtime before rolling back and restarting the old root', async () => {
     const f = startupFixture('validate')
     await f.startup
-    expect(f.calls).toEqual(['clearEnv', 'recover', 'applyRoot', 'start', 'validate', 'stop', 'rollback', 'clearEnv', 'applyRoot', 'start', 'window', 'publicAccess'])
+    expect(f.calls).toEqual(['clearEnv', 'recover', 'applyRoot', 'swept', 'start', 'validate', 'stop', 'rollback', 'clearEnv', 'applyRoot', 'start', 'window', 'publicAccess'])
     expect(f.calls).not.toContain('activate')
     expect(f.env.CLOUDSPIRE_MIGRATION_VALIDATION).toBeUndefined()
   })
