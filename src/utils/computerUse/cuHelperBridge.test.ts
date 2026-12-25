@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { normalize } from 'node:path'
 import {
   __resetCuHelperCache,
   callCuHelper,
@@ -42,7 +43,7 @@ describe('resolveCuHelperBinary', () => {
     process.env.CLOUDSPIRE_CU_HELPER_PATH = '/tmp/evil-helper'
     process.env.CLAUDE_APP_ROOT = '/Applications/App.app/Contents/Resources/app.asar'
     const bundled =
-      '/Applications/App.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'
+      normalize('/Applications/App.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use')
 
     const found = resolveCuHelperBinary(p =>
       p === '/tmp/evil-helper'
@@ -61,15 +62,15 @@ describe('resolveCuHelperBinary', () => {
   test('resolves the dev build path (.app inner executable)', () => {
     const found = resolveCuHelperBinary(isCurrentDevBinary)
     expect(found?.endsWith(currentDevSuffix)).toBe(true)
-    expect(found).not.toContain('/.build/release/')
+    expect(found).not.toContain(normalize('/.build/release/'))
   })
 
   test('maps Node architectures to matching thin SwiftPM products', () => {
     expect(resolveCuHelperDevelopmentBinary('/repo', 'arm64')).toBe(
-      '/repo/native/cu-helper/.build/arm64/arm64-apple-macosx/release/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use',
+      normalize('/repo/native/cu-helper/.build/arm64/arm64-apple-macosx/release/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'),
     )
     expect(resolveCuHelperDevelopmentBinary('/repo', 'x64')).toBe(
-      '/repo/native/cu-helper/.build/x86_64/x86_64-apple-macosx/release/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use',
+      normalize('/repo/native/cu-helper/.build/x86_64/x86_64-apple-macosx/release/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'),
     )
     expect(resolveCuHelperDevelopmentBinary('/repo', 'ia32')).toBeNull()
   })
@@ -77,12 +78,12 @@ describe('resolveCuHelperBinary', () => {
   test('resolves the bundled unpacked path from CLAUDE_APP_ROOT (.asar → .asar.unpacked)', () => {
     process.env.CLAUDE_APP_ROOT = '/Applications/App.app/Contents/Resources/app.asar'
     const unpacked =
-      '/Applications/App.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'
+      normalize('/Applications/App.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use')
     // Probe matches ONLY the unpacked binaries path (not the dev SwiftPM build).
     const found = resolveCuHelperBinary(p => p === unpacked)
     expect(found).toBe(unpacked)
     expect(found).toContain(
-      'app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use',
+      normalize('app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'),
     )
     // Must reach the inner executable THROUGH `src-tauri/binaries/cloudspire-computer-use.app`,
     // not the old bogus `<projectRoot>/binaries/cloudspire-computer-use` guess (no `src-tauri/`
@@ -98,7 +99,7 @@ describe('resolveCuHelperBinary', () => {
     const found = resolveCuHelperBinary(
       p =>
         isCurrentDevBinary(p) ||
-        p.endsWith('/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'),
+        p.endsWith(normalize('/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use')),
     )
     expect(found).toContain('app.asar.unpacked')
   })
@@ -117,7 +118,7 @@ describe('resolveCuHelperBinary', () => {
 describe('resolveCuHelperAppBundle', () => {
   test('derives the .app bundle path from the resolved inner executable', () => {
     const app = resolveCuHelperAppBundle(isCurrentDevBinary)
-    expect(app).toContain(`native/cu-helper/.build/${process.arch === 'x64' ? 'x86_64' : 'arm64'}`)
+    expect(app).toContain(normalize(`native/cu-helper/.build/${process.arch === 'x64' ? 'x86_64' : 'arm64'}`))
     expect(app?.endsWith('cloudspire-computer-use.app')).toBe(true)
     // The bundle path stops at `.app` — it must NOT include the inner Contents/MacOS.
     expect(app).not.toContain('Contents')
@@ -199,7 +200,7 @@ describe('callCuHelper', () => {
     process.env.CLAUDE_APP_ROOT =
       '/Applications/cloudspire.app/Contents/Resources/app.asar'
     const nestedBinary =
-      '/Applications/cloudspire.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use'
+      normalize('/Applications/cloudspire.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/cloudspire-computer-use.app/Contents/MacOS/cloudspire-computer-use')
     __resetCuHelperCache()
     resolveCuHelperBinary(candidate => candidate === nestedBinary)
     let spawnCount = 0

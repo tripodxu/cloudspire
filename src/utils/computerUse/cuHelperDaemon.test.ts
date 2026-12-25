@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { linkFixtureDirectory } from '../fixtures/symlinkFixtures.js'
 import {
   __connectWithRetryForTests,
   __prepareDaemonSocketDirectoryForTests,
@@ -157,13 +158,13 @@ describe('cu-helper daemon system commands', () => {
     }
   })
 
-  test('refuses a symlinked runtime directory for the owner-only socket', () => {
+  test('refuses a symlinked runtime directory for the owner-only socket', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'cloudspire-cu-runtime-test-'))
     try {
       const actual = path.join(root, 'actual')
       const runtimeDir = path.join(root, '.runtime')
       mkdirSync(actual)
-      symlinkSync(actual, runtimeDir)
+      await linkFixtureDirectory(actual, runtimeDir)
 
       expect(() => __prepareDaemonSocketDirectoryForTests(
         path.join(runtimeDir, 'cu-helper.sock'),
@@ -609,7 +610,7 @@ describe('cu-helper overlay reconciliation', () => {
 })
 
 describe('cu-helper stale daemon reaping', () => {
-  const current = '/runtime/cu-helper.daemon.100.sock'
+  const current = path.normalize('/runtime/cu-helper.daemon.100.sock')
 
   function harness(options: {
     entries?: string[]
@@ -655,8 +656,8 @@ describe('cu-helper stale daemon reaping', () => {
     h.run()
     expect(h.killed).toEqual([900])
     expect(h.removed).toEqual([
-      '/runtime/cu-helper.daemon.200.7.sock',
-      '/runtime/cu-helper.daemon.200.7.sock.pid',
+      path.normalize('/runtime/cu-helper.daemon.200.7.sock'),
+      path.normalize('/runtime/cu-helper.daemon.200.7.sock.pid'),
     ])
   })
 
@@ -672,8 +673,8 @@ describe('cu-helper stale daemon reaping', () => {
     h.run()
     expect(h.killed).toEqual([])
     expect(h.removed).toEqual([
-      '/runtime/cu-helper.daemon.200.sock',
-      '/runtime/cu-helper.daemon.200.sock.pid',
+      path.normalize('/runtime/cu-helper.daemon.200.sock'),
+      path.normalize('/runtime/cu-helper.daemon.200.sock.pid'),
     ])
   })
 
@@ -683,13 +684,13 @@ describe('cu-helper stale daemon reaping', () => {
         'cu-helper.daemon.not-a-pid.sock.pid',
         'cu-helper.daemon.200.sock.pid',
       ],
-      pidfiles: { '/runtime/cu-helper.daemon.200.sock.pid': '900junk' },
+      pidfiles: { [path.normalize('/runtime/cu-helper.daemon.200.sock.pid')]: '900junk' },
     })
     h.run()
     expect(h.killed).toEqual([])
     expect(h.removed).toEqual([
-      '/runtime/cu-helper.daemon.200.sock',
-      '/runtime/cu-helper.daemon.200.sock.pid',
+      path.normalize('/runtime/cu-helper.daemon.200.sock'),
+      path.normalize('/runtime/cu-helper.daemon.200.sock.pid'),
     ])
   })
 })

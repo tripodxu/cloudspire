@@ -35,9 +35,9 @@ describe('isNestedInHostApp', () => {
 
 describe('installedHelperAppBundle / installedHelperRoot', () => {
   test('derive <configHome>/cu-helper[/cloudspire-computer-use.app]', () => {
-    expect(installedHelperRoot('/home/.claude')).toBe('/home/.claude/cu-helper')
+    expect(installedHelperRoot('/home/.claude')).toBe(path.normalize('/home/.claude/cu-helper'))
     expect(installedHelperAppBundle('/home/.claude')).toBe(
-      '/home/.claude/cu-helper/cloudspire-computer-use.app',
+      path.normalize('/home/.claude/cu-helper/cloudspire-computer-use.app'),
     )
   })
 })
@@ -195,7 +195,7 @@ describe('ensureInstalledHelper', () => {
       writeFileSync(destInfo, 'tampered destination')
       expect(ensureInstalledHelper(deps)?.appBundle).toBe(destApp)
       expect(copyCount).toBe(2)
-      expect(readFileSync(destInfo, 'utf8')).toBe('signed fixture: Contents/Info.plist')
+      expect(readFileSync(destInfo, 'utf8')).toBe(`signed fixture: ${path.join('Contents', 'Info.plist')}`)
       expect(existsSync(path.join(configHome, 'cu-helper', '.install.lock'))).toBe(false)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
@@ -413,7 +413,7 @@ describe('ensureInstalledHelper', () => {
       writeFileSync(destInfo, 'tampered async destination')
       expect((await ensureInstalledHelperAsync(deps))?.appBundle).toBe(destApp)
       expect(copyCount).toBe(2)
-      expect(readFileSync(destInfo, 'utf8')).toBe('async fixture: Contents/Info.plist')
+      expect(readFileSync(destInfo, 'utf8')).toBe(`async fixture: ${path.join('Contents', 'Info.plist')}`)
 
       // Post-replacement signature rejection rolls back cleanly and reports helper_signature_invalid
       writeFileSync(destInfo, 'last working async plist')
