@@ -4254,6 +4254,13 @@ describe('WebSocket Chat Integration', () => {
         providerId: provider.id,
         modelId: 'late-sonnet',
       }))
+      // Sending the frame does not mean the server has applied it. Hold the
+      // first start until the new selection is persisted during prewarm.
+      await waitUntil(async () => {
+        const launch = await sessionService.getSessionLaunchInfo(sessionId)
+        return launch?.runtimeProviderId === provider.id && launch.runtimeModelId === 'late-sonnet'
+      }, `late runtime selection for ${sessionId}`)
+      expect(startCalls).toHaveLength(1)
       releaseFirstStart()
 
       await waitUntil(async () => startCalls.length >= 2, `runtime restart for ${sessionId}`)
@@ -4272,6 +4279,7 @@ describe('WebSocket Chat Integration', () => {
         },
       })
     } finally {
+      releaseFirstStart()
       ws.close()
       conversationService.startSession = originalStartSession
       conversationService.stopSession(sessionId)
