@@ -26,6 +26,7 @@ import { getProjectTempDir } from '../permissions/filesystem.js'
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
 
 const DEFAULT_MAX_READ_BYTES = 8 * 1024 * 1024 // 8MB
+const MAX_WRITE_BYTES = 1024 * 1024
 
 /**
  * Disk cap for task output files. In file mode (bash), a watchdog polls
@@ -134,6 +135,7 @@ export class DiskTaskOutput {
   #capped = false
   #flushPromise: Promise<void> | null = null
   #flushResolve: (() => void) | null = null
+  #exitBoundary?: { queued: number; resolve: () => void }
 
   constructor(taskId: string) {
     this.#path = getOwnedTaskOutputPath(taskId)
@@ -166,8 +168,21 @@ export class DiskTaskOutput {
     return this.#flushPromise ?? Promise.resolve()
   }
 
+  // A descendant can inherit the pipe. Only the in-flight batch and the
+  // prefix already queued when the parent exited belong to its result.
+  onExitFlushed(resolve: () => void): void {
+    if (!this.#flushPromise) resolve()
+    else this.#exitBoundary = { queued: this.#queue.length, resolve }
+  }
+
+  #releaseExit(): void {
+    this.#exitBoundary?.resolve()
+    this.#exitBoundary = undefined
+  }
+
   cancel(): void {
     this.#queue.length = 0
+    this.#releaseExit()
   }
 
   async #drainAllChunks(): Promise<void> {
@@ -186,6 +201,7 @@ export class DiskTaskOutput {
           )
         }
         while (true) {
+          if (this.#exitBoundary?.queued === 0) this.#releaseExit()
           await this.#writeAllChunks()
           if (this.#queue.length === 0) {
             break
@@ -198,6 +214,7 @@ export class DiskTaskOutput {
           await fileHandle.close()
         }
       }
+      if (this.#exitBoundary?.queued === 0) this.#releaseExit()
       // you could have another .append() while we're waiting for the file to close, so we check the queue again before fully exiting
       if (this.#queue.length) {
         continue
@@ -208,23 +225,20 @@ export class DiskTaskOutput {
   }
 
   #writeAllChunks(): Promise<void> {
-    // This code is extremely precise.
-    // You **must not** add an await here!! That will cause memory to balloon as the queue grows.
-    // It's okay to add an `await` to the caller of this method (e.g. #drainAllChunks) because that won't cause Buffer[] to be kept alive in memory.
-    return this.#fileHandle!.appendFile(
-      // This variable needs to get GC'd ASAP.
-      this.#queueToBuffers(),
-    )
-  }
-
-  /** Keep this in a separate method so that GC doesn't keep it alive for any longer than it should. */
-  #queueToBuffers(): Buffer {
-    // Use .splice to in-place mutate the array, informing the GC it can free it.
-    const queue = this.#queue.splice(0, this.#queue.length)
-
+    // Detach the in-flight batch. Appends and cancellation during I/O only
+    // affect the next batch, just as they do for a single appendFile call.
+    const queue = this.#queue
+    const boundary = this.#exitBoundary
+    this.#queue = boundary && boundary.queued < queue.length
+      ? queue.splice(boundary.queued)
+      : []
+    if (boundary) boundary.queued = 0
     let totalLength = 0
     for (const str of queue) {
       totalLength += Buffer.byteLength(str, 'utf8')
+      if (totalLength > MAX_WRITE_BYTES) {
+        return this.#writeBacklog(queue)
+      }
     }
 
     const buffer = Buffer.allocUnsafe(totalLength)
@@ -233,7 +247,46 @@ export class DiskTaskOutput {
       offset += buffer.write(str, offset, 'utf8')
     }
 
-    return buffer
+    return this.#fileHandle!.appendFile(buffer)
+  }
+
+  async #writeBacklog(queue: string[]): Promise<void> {
+    // Reuse one bounded buffer and release each source string as we consume
+    // it. encodeInto stops at a code point boundary even for one huge append.
+    const buffer = Buffer.allocUnsafe(MAX_WRITE_BYTES)
+    const encoder = new TextEncoder()
+    let offset = 0
+    for (let i = 0; i < queue.length; i++) {
+      let chunk = queue[i]!
+      queue[i] = ''
+      while (chunk.length > 0) {
+        const { read, written } = encoder.encodeInto(chunk, buffer.subarray(offset))
+        offset += written
+        if (read === chunk.length) break
+        chunk = chunk.slice(read)
+        await this.#writeBuffer(buffer, offset)
+        offset = 0
+      }
+    }
+    if (offset) await this.#writeBuffer(buffer, offset)
+  }
+
+  // The handle is opened in append mode. Account for each successful write
+  // before retrying so a short write never duplicates the committed prefix.
+  async #writeBuffer(buffer: Buffer, length: number): Promise<void> {
+    let offset = 0
+    let retried = false
+    while (offset < length) {
+      try {
+        const { bytesWritten } = await this.#fileHandle!.write(buffer, offset, length - offset)
+        if (!bytesWritten) throw new Error('Task output write made no progress')
+        offset += bytesWritten
+      } catch (error) {
+        if (retried) throw error
+        retried = true
+        logError(error)
+      }
+    }
   }
 
   async #drain(): Promise<void> {
@@ -257,6 +310,7 @@ export class DiskTaskOutput {
       const resolve = this.#flushResolve!
       this.#flushPromise = null
       this.#flushResolve = null
+      this.#releaseExit()
       resolve()
     }
   }

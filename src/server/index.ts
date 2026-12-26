@@ -11,9 +11,10 @@ import * as path from 'node:path'
 import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
 import { handleApiRequest } from './router.js'
 import type { WebSocketData } from './ws/handler.js'
-import { createResumableSocketHandler, parseResumeRequest } from './ws/resumableStreams.js'
+import { createResumableSocketHandler, parseResumeRequest, type SessionSocketHandler } from './ws/resumableStreams.js'
+import { createLazySessionWebSocket } from './ws/lazySessionWebSocket.js'
 import { P2PBroker, p2pStateDiagnostic } from './p2p/broker.js'
-import type { ServerWebSocket, WebSocketHandler } from 'bun'
+import type { ServerWebSocket } from 'bun'
 import { migrationMaintenance, migrationUnavailableResponse } from './migrationMaintenance.js'
 import { ManagedSettingsService } from './services/managedSettingsService.js'
 import { resolveCors, withCors, type CorsResolution } from './middleware/cors.js'
@@ -94,7 +95,7 @@ function isMigrationRuntimePath(pathname: string): boolean {
 }
 
 type LazySessionRuntime = {
-  handleWebSocket: WebSocketHandler<WebSocketData>
+  handleWebSocket: SessionSocketHandler
   revokeSessionAdmissionsForMigration: () => void
   drainSessionWritesForMigration: () => Promise<void>
   conversationService: typeof import('./services/conversationService.js').conversationService
@@ -469,33 +470,11 @@ export function startServer(port = PORT, host = HOST) {
 
   // One stream registry for both listeners: a client reattaches on whichever
   // path it can reach, and the gateway can end a revoked device's streams.
-  const lazySessionWebSocket: WebSocketHandler<WebSocketData> = {
-    open(ws) {
-      if (cachedSessionRuntime) {
-        cachedSessionRuntime.handleWebSocket.open?.(ws)
-        return
-      }
-      void ensureSessionRuntimeLoaded().then((runtime) => {
-        runtime.handleWebSocket.open?.(ws)
-      })
-    },
-    message(ws, message) {
-      if (cachedSessionRuntime) {
-        cachedSessionRuntime.handleWebSocket.message?.(ws, message)
-        return
-      }
-      void ensureSessionRuntimeLoaded().then((runtime) => {
-        runtime.handleWebSocket.message?.(ws, message)
-      })
-    },
-    close(ws, code, reason) {
-      cachedSessionRuntime?.handleWebSocket.close?.(ws, code, reason)
-      schedulePostDisconnectIdleMemoryTrim()
-    },
-    drain(ws) {
-      cachedSessionRuntime?.handleWebSocket.drain?.(ws)
-    },
-  }
+  const lazySessionWebSocket = createLazySessionWebSocket(
+    () => cachedSessionRuntime,
+    ensureSessionRuntimeLoaded,
+    schedulePostDisconnectIdleMemoryTrim,
+  )
   const sessionSockets = createResumableSocketHandler(lazySessionWebSocket)
   // Phone ↔ desktop direct connections, signaled through the gateway and
   // carried by the desktop's WebRTC endpoint (see p2p/broker.ts).
@@ -1485,16 +1464,24 @@ function schedulePostDisconnectIdleMemoryTrim(): void {
 
 function scheduleIdleMemoryTrim(): void {
   clearIdleMemoryTrimTimers()
-  for (const delayMs of IDLE_MEMORY_TRIM_DELAYS_MS) {
+  function schedule(delayMs: number) {
     const timer = setTimeout(() => {
       idleMemoryTrimTimers.delete(timer)
       if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
+        // Startup timers can land mid-recovery even without a live CLI.
+        // Only defer this automatic pass. Explicit trims and disconnects
+        // must still retire readers and release their projections at once.
+        if (cachedSessionRuntime?.sessionService.hasRecentHistoryActivity(POST_DISCONNECT_TRIM_DELAY_MS)) {
+          schedule(POST_DISCONNECT_TRIM_DELAY_MS)
+          return
+        }
         trimIdleServerMemory()
       }
     }, delayMs)
     timer.unref?.()
     idleMemoryTrimTimers.add(timer)
   }
+  for (const delayMs of IDLE_MEMORY_TRIM_DELAYS_MS) schedule(delayMs)
 }
 
 // ─── Graceful shutdown: kill all CLI subprocesses on exit ────────────────────

@@ -685,26 +685,23 @@ export async function takeTeamFinishedPrompt(
 
 // Track message UUIDs received during the current session runtime
 const MAX_RECEIVED_UUIDS = 10_000
-const receivedMessageUuids = new Set<UUID>()
-const receivedMessageUuidsOrder: UUID[] = []
+const trackReceivedMessageUuid = createReceivedMessageTracker()
 
-function trackReceivedMessageUuid(uuid: UUID): boolean {
-  if (receivedMessageUuids.has(uuid)) {
-    return false // duplicate
-  }
-  receivedMessageUuids.add(uuid)
-  receivedMessageUuidsOrder.push(uuid)
-  // Evict oldest entries when at capacity
-  if (receivedMessageUuidsOrder.length > MAX_RECEIVED_UUIDS) {
-    const toEvict = receivedMessageUuidsOrder.splice(
-      0,
-      receivedMessageUuidsOrder.length - MAX_RECEIVED_UUIDS,
-    )
-    for (const old of toEvict) {
-      receivedMessageUuids.delete(old)
+function createReceivedMessageTracker() {
+  const seen = new Set<UUID>()
+  let order: IterableIterator<UUID> | undefined
+
+  return (uuid: UUID): boolean => {
+    if (seen.has(uuid)) return false
+    seen.add(uuid)
+    if (seen.size > MAX_RECEIVED_UUIDS) {
+      // Set iterators see later insertions. Advance one live cursor so each
+      // eviction skips previously deleted slots and needs no second queue.
+      const oldest = (order ??= seen.values()).next()
+      if (!oldest.done) seen.delete(oldest.value)
     }
+    return true
   }
-  return true // new UUID
 }
 
 type PromptValue = string | ContentBlockParam[]
@@ -1204,7 +1201,7 @@ export async function runHeadless(
   const needsFullArray = options.outputFormat === 'json' && options.verbose
   const messages: SDKMessage[] = []
   let lastMessage: SDKMessage | undefined
-  const partialOutputTracker = new PrintPartialOutputTracker()
+  const partialOutputTracker = new PrintPartialOutputTracker(options.outputFormat)
   // Streamlined mode transforms messages when CLAUDE_CODE_STREAMLINED_OUTPUT=true and using stream-json
   // Build flag gates this out of external builds; env var is the runtime opt-in for ant builds
   const transformToStreamlined =
@@ -5203,7 +5200,7 @@ function runHeadlessStreaming(
         )
 
         // Check both historical duplicates (from file) and runtime duplicates (this session)
-        if (existsInSession || receivedMessageUuids.has(message.uuid)) {
+        if (existsInSession || !trackReceivedMessageUuid(message.uuid)) {
           logForDebugging(`Skipping duplicate user message: ${message.uuid}`)
           // Send acknowledgment for duplicate message if replay mode is enabled
           if (options.replayUserMessages) {
@@ -5229,9 +5226,6 @@ function runHeadlessStreaming(
           // Don't enqueue duplicate messages for execution
           continue
         }
-
-        // Track this UUID to prevent runtime duplicates
-        trackReceivedMessageUuid(message.uuid)
       }
 
       // Only a human message ends a host pause; SDK notices can still arrive
@@ -5296,6 +5290,7 @@ function runHeadlessStreaming(
 
 export { runHeadlessStreaming as __runHeadlessStreamingForTests }
 export { loadInitialMessages as __loadInitialMessagesForTests }
+export { createReceivedMessageTracker as __createReceivedMessageTrackerForTests }
 
 /**
  * Creates a CanUseToolFn that incorporates a custom permission prompt tool.

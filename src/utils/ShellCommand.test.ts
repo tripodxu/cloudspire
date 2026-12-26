@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type { ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
+import * as fsPromises from 'fs/promises'
 import type { AppState } from '../state/AppState.js'
 import { getDefaultAppState } from '../state/AppStateStore.js'
 import { killShellTasksForAgent, killTask } from '../tasks/LocalShellTask/killShellTasks.js'
@@ -8,6 +9,12 @@ import { spawnShellTask } from '../tasks/LocalShellTask/LocalShellTask.js'
 import { stopTask } from '../tasks/stopTask.js'
 import { asAgentId } from '../types/ids.js'
 import { getCleanupTimeoutMs, runCleanupFunctions } from './cleanupRegistry.js'
+import {
+  clearAllAsyncHooks,
+  finalizePendingAsyncHooks,
+  registerPendingAsyncHook,
+} from './hooks/AsyncHookRegistry.js'
+import { type HookResponseEvent, registerHookEventHandler } from './hooks/hookEvents.js'
 import { drainSdkEvents } from './sdkEventQueue.js'
 import {
   killDetachedProcessGroup,
@@ -67,8 +74,14 @@ describe('ShellCommand Windows process-tree kill', () => {
     })
   }
 
-  function createFakeChild(pid: number): ChildProcess & { killCalls: number } {
-    const emitter = new EventEmitter() as ChildProcess & { killCalls: number }
+  type FakeChild = ChildProcess & {
+    killCalls: number
+    exitCode: number | null
+    signalCode: NodeJS.Signals | null
+  }
+
+  function createFakeChild(pid: number): FakeChild {
+    const emitter = new EventEmitter() as FakeChild
     Object.defineProperty(emitter, 'pid', { value: pid, configurable: true })
     emitter.exitCode = null
     emitter.signalCode = null
@@ -363,6 +376,251 @@ describe('ShellCommand Windows process-tree kill', () => {
       handle.cleanup()
     }
   })
+
+  function blockPipeAppend(output: TaskOutput, beforeWrite?: (data: Buffer) => Promise<void>) {
+    const writing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const realOpen = fsPromises.open
+    const open = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args)
+      if (args[0] !== output.path) return handle
+      const append = handle.appendFile.bind(handle)
+      Object.assign(handle, {
+        async appendFile(data: Buffer) {
+          writing.resolve()
+          await release.promise
+          await beforeWrite?.(data)
+          await append(data)
+        },
+      })
+      return handle
+    })
+    return { writing: writing.promise, release: release.resolve, restore: () => open.mockRestore() }
+  }
+
+  test('normal pipe completion keeps queued spill output through immediate hook cleanup', async () => {
+    const child = createFakeChild(0)
+    const output = new TaskOutput('pipe-flush-' + crypto.randomUUID(), null, false, 4)
+    const command = wrapSpawn(child, new AbortController().signal, 5_000, output)
+    const blocked = blockPipeAppend(output)
+    try {
+      output.writeStdout('first')
+      await blocked.writing
+      output.writeStderr('warning')
+      output.writeStdout('\nTAIL')
+      expect(await output.getStdout()).toContain('TAIL')
+
+      let resolved = false
+      void command.result.then(() => { resolved = true })
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      const completedEarly = command.status === 'completed'
+      const resolvedEarly = resolved
+      expect(command.background('already-exited')).toBe(false)
+      // AsyncHookRegistry may immediately clean up any completed command.
+      if (completedEarly) command.cleanup()
+      blocked.release()
+      const result = await command.result
+      command.cleanup()
+      await output.flush()
+      expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first[stderr] warning\nTAIL')
+      expect(completedEarly).toBe(true)
+      expect(resolvedEarly).toBe(false)
+      expect(command.status).toBe('completed')
+      expect(result.stdout).toContain('TAIL')
+    } finally {
+      blocked.release()
+      blocked.restore()
+      command.cleanup()
+      await output.flush()
+      await output.deleteOutputFile()
+    }
+  })
+
+  for (const code of [0, 7]) {
+    test('finalizing a hook during spill preserves child exit ' + code, async () => {
+      const child = createFakeChild(0)
+      const id = 'hook-exit-' + crypto.randomUUID()
+      const output = new TaskOutput(id, null)
+      const command = wrapSpawn(child, new AbortController().signal, 5_000, output)
+      const blocked = blockPipeAppend(output)
+      const events: HookResponseEvent[] = []
+      registerHookEventHandler(event => {
+        if (event.type === 'response' && event.hookId === id) events.push(event)
+      })
+      try {
+        expect(command.background(id)).toBe(true)
+        registerPendingAsyncHook({
+          processId: id, hookId: id, hookName: 'test', hookEvent: 'SessionStart',
+          asyncResponse: { async: true }, command: 'test', shellCommand: command,
+        })
+        output.writeStdout('first')
+        await blocked.writing
+        output.writeStdout('\nEND')
+        child.exitCode = code
+        child.emit('exit', code, null)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        const done = finalizePendingAsyncHooks()
+        await new Promise<void>(resolve => setImmediate(resolve))
+        blocked.release()
+        await done
+        await output.flush()
+        expect(events).toHaveLength(1)
+        expect(events[0]).toMatchObject({ exitCode: code, outcome: code === 0 ? 'success' : 'error' })
+        expect(events[0]?.stdout).toContain('END')
+        expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first\nEND')
+      } finally {
+        registerHookEventHandler(null)
+        clearAllAsyncHooks()
+        blocked.release()
+        blocked.restore()
+        command.cleanup()
+        await output.flush()
+        await output.deleteOutputFile()
+      }
+    })
+  }
+
+  test('a descendant writing after exit cannot extend the command or replace its last line', async () => {
+    const child = createFakeChild(0)
+    const output = new TaskOutput('pipe-inherited-' + crypto.randomUUID(), null, false, 4)
+    const command = wrapSpawn(child, new AbortController().signal, 5_000, output)
+    const late = Promise.withResolvers<void>()
+    const releaseLate = Promise.withResolvers<void>()
+    const blocked = blockPipeAppend(output, async data => {
+      if (data.includes('descendant')) {
+        late.resolve()
+        await releaseLate.promise
+      }
+    })
+    try {
+      output.writeStdout('first')
+      await blocked.writing
+      output.writeStdout('\nEND')
+      let finished = false
+      void command.result.then(() => { finished = true })
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(finished).toBe(false)
+      output.writeStdout('\ndescendant')
+      blocked.release()
+      await late.promise
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(finished).toBe(true)
+      const result = await command.result
+      expect(result.stdout).toContain('END')
+      expect(result.stdout).not.toContain('descendant')
+      expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first\nEND')
+      command.cleanup()
+      releaseLate.resolve()
+      await output.flush()
+      expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first\nEND\ndescendant')
+    } finally {
+      blocked.release()
+      releaseLate.resolve()
+      blocked.restore()
+      command.cleanup()
+      await output.flush()
+      await output.deleteOutputFile()
+    }
+  })
+
+  test('aborting during a stuck foreground spill lets the exited child settle without killing its PID', async () => {
+    const child = createFakeChild(0)
+    const controller = new AbortController()
+    const output = new TaskOutput('pipe-abort-' + crypto.randomUUID(), null, false, 4)
+    const command = wrapSpawn(child, controller.signal, 5_000, output)
+    const blocked = blockPipeAppend(output)
+    try {
+      output.writeStdout('first')
+      await blocked.writing
+      output.writeStdout('\nTAIL')
+      let finished = false
+      void command.result.then(() => { finished = true })
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(finished).toBe(false)
+      controller.abort()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(finished).toBe(true)
+      expect(child.killCalls).toBe(0)
+      expect((await command.result).code).toBe(0)
+      command.cleanup()
+      blocked.release()
+      await output.flush()
+      expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first\nTAIL')
+    } finally {
+      blocked.release()
+      blocked.restore()
+      command.cleanup()
+      await output.flush()
+      await output.deleteOutputFile()
+    }
+  })
+
+  test('an expired exit wait leaves queued writes available to flush', async () => {
+    const output = new TaskOutput('pipe-deadline-' + crypto.randomUUID(), null, false, 4)
+    const blocked = blockPipeAppend(output)
+    try {
+      output.writeStdout('first')
+      await blocked.writing
+      output.writeStdout('second')
+      const signal = new AbortController().signal
+      await output.flushOnExit(signal, 10)
+      let flushed = false
+      const finished = output.flush().then(() => { flushed = true })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(flushed).toBe(false)
+      blocked.release()
+      await finished
+      expect(await fsPromises.readFile(output.path, 'utf8')).toBe('firstsecond')
+    } finally {
+      blocked.release()
+      blocked.restore()
+      output.clear()
+      await output.flush()
+      await output.deleteOutputFile()
+    }
+  })
+
+  for (const action of ['kill', 'clear'] as const) {
+    test(`${action} cancels a background pipe exit without waiting for stuck I/O`, async () => {
+      const child = createFakeChild(0)
+      const output = new TaskOutput('pipe-cancel-' + crypto.randomUUID(), null)
+      const command = wrapSpawn(child, new AbortController().signal, 5_000, output)
+      const blocked = blockPipeAppend(output)
+      try {
+        expect(command.background('async-hook')).toBe(true)
+        output.writeStdout('first')
+        await blocked.writing
+        output.writeStdout('\nqueued')
+        let finished = false
+        void command.result.then(() => { finished = true })
+        child.exitCode = 0
+        child.emit('exit', 0, null)
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(command.status).toBe('completed')
+        expect(finished).toBe(false)
+        if (action === 'kill') await command.kill()
+        else output.clear()
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(finished).toBe(true)
+        expect(command.status).toBe(action === 'kill' ? 'killed' : 'completed')
+        blocked.release()
+        await output.flush()
+        expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first')
+      } finally {
+        blocked.release()
+        blocked.restore()
+        command.cleanup()
+        await output.flush()
+        await output.deleteOutputFile()
+      }
+    })
+  }
 
   test('unregisters cleanup hook and restores cleanup timeout when spawnShellTask exits normally', async () => {
     const child = createFakeChild(999992)

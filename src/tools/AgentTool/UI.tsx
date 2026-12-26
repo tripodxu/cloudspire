@@ -10,7 +10,6 @@ import { AgentProgressLine } from '../../components/AgentProgressLine.js';
 import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErrorMessage.js';
 import { FallbackToolUseRejectedMessage } from '../../components/FallbackToolUseRejectedMessage.js';
 import { Markdown } from '../../components/Markdown.js';
-import { Message as MessageComponent } from '../../components/Message.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { ToolUseLoader } from '../../components/ToolUseLoader.js';
 import { Box, Text } from '../../ink.js';
@@ -31,6 +30,11 @@ import { inputSchema } from './AgentTool.js';
 import { getAgentColor } from './agentColorManager.js';
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js';
 const MAX_PROGRESS_MESSAGES_TO_SHOW = 3;
+
+// Registering the tool in a headless CLI doesn't need the transcript renderer.
+function getMessageComponent() {
+  return (require('../../components/Message.js') as typeof import('../../components/Message.js')).Message
+}
 
 /**
  * Guard: checks if progress data has a `message` field (agent_progress or
@@ -245,6 +249,7 @@ type VerboseAgentTranscriptProps = {
 };
 function VerboseAgentTranscript(t0) {
   const $ = _c(15);
+  const MessageComponent = getMessageComponent()
   const {
     progressMessages,
     tools,
@@ -375,6 +380,7 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
   } = data;
   const result = [totalToolUseCount === 1 ? '1 tool use' : `${totalToolUseCount} tool uses`, formatNumber(totalTokens) + ' tokens', formatDuration(totalDurationMs)];
   const completionMessage = `Done (${result.join(' · ')})`;
+  const MessageComponent = getMessageComponent()
   const finalAssistantMessage = createAssistantMessage({
     content: completionMessage,
     usage: {
@@ -536,6 +542,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
         <Text dimColor>{INITIALIZING_TEXT}</Text>
       </MessageResponse>;
   }
+  const MessageComponent = getMessageComponent()
   const {
     lookups: subagentLookups,
     inProgressToolUseIDs: collapsedInProgressIDs

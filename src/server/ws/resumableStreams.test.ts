@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { SessionConnection, WebSocketData } from './handler.js'
+import { createLazySessionWebSocket } from './lazySessionWebSocket.js'
 import {
   createResumableSocketHandler,
   parseResumeRequest,
@@ -105,6 +106,362 @@ function setup(limits = {}) {
 }
 
 describe('resumable session streams', () => {
+  test('a cold session receives accepted commands and exactly one close even if its stream already ended', async () => {
+    const events: string[] = []
+    const active = new Set<SessionConnection>()
+    const runtime = {
+      handleWebSocket: {
+        open(ws: SessionConnection) {
+          active.add(ws)
+          events.push('open')
+        },
+        message(ws: SessionConnection, message: string | Buffer) {
+          events.push(active.has(ws) ? String(message) : 'stale')
+        },
+        close(ws: SessionConnection, code: number, reason: string) {
+          events.push(active.delete(ws) ? `close ${code} ${reason}` : 'stale')
+        },
+      },
+    }
+    let ready = false
+    let release!: (value: typeof runtime) => void
+    const loading = new Promise<typeof runtime>(resolve => { release = resolve })
+    const lazy = createLazySessionWebSocket(
+      () => ready ? runtime : null,
+      () => loading,
+      () => events.push('trim'),
+    )
+    const handler = createResumableSocketHandler(lazy)
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    handler.message(first, '{"cseq":1,"type":"first"}')
+    handler.message(first, '{"type":"stream_end"}')
+    handler.close(first, 1000, 'physical closed')
+    expect(handler.streamCount).toBe(0)
+    ready = true
+    release(runtime)
+    await flush()
+    expect(events).toEqual(['open', '{"type":"first"}', 'close 1000 Client ended stream', 'trim'])
+    expect(active.size).toBe(0)
+
+    // A loaded runtime must still accept and release plain sockets synchronously.
+    const plain = socket()
+    handler.open(plain)
+    handler.message(plain, 'second')
+    handler.close(plain, 1001, 'done')
+    expect(events.slice(4)).toEqual(['open', 'second', 'close 1001 done', 'trim'])
+    expect(active.size).toBe(0)
+  })
+
+  test('a failed cold import closes the stream and the next client can retry', async () => {
+    const inner = fakeInner()
+    let loads = 0
+    let ready = false
+    const runtime = { handleWebSocket: inner.handler }
+    const lazy = createLazySessionWebSocket(
+      () => ready ? runtime : null,
+      async () => {
+        if (++loads === 1) throw new Error('fixture failed to load')
+        ready = true
+        return runtime
+      },
+      () => {},
+    )
+    const handler = createResumableSocketHandler(lazy)
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    handler.message(first, '{"type":"ignored"}')
+    await flush()
+    expect(first.closed?.code).toBe(1011)
+    expect(handler.streamCount).toBe(0)
+    expect(inner.received).toHaveLength(0)
+    const next = socket({ streamId: OTHER, ack: 0 })
+    handler.open(next)
+    handler.message(next, '{"type":"retry"}')
+    await flush()
+    expect(loads).toBe(2)
+    expect(inner.opened).toHaveLength(1)
+    expect(inner.received.map(m => m.text)).toEqual(['{"type":"retry"}'])
+    handler.message(next, '{"type":"stream_end"}')
+    expect(inner.closed).toHaveLength(1)
+  })
+
+  test('an accepted zero-length replay frame does not suppress the following durable output', () => {
+    const { handler, inner } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    handler.close(first, 1006, '')
+    inner.opened[0]!.send('')
+    inner.opened[0]!.send('{"text":"after"}')
+    const next = socket({ streamId: STREAM, ack: 1, epoch: 'epoch1' })
+    handler.open(next)
+    expect(next.sent.slice(1)).toEqual(['', '{"seq":3,"text":"after"}'])
+    expect(next.closed).toBeUndefined()
+  })
+
+  test('a failed terminal write cannot keep a revoked stream alive for replay', () => {
+    const { handler, inner, clock } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    first.data.terminal = true
+    first.send = () => 0
+    inner.opened[0]!.send('{"i":2}')
+    handler.close(first, 1006, '')
+    expect(inner.closed).toHaveLength(1)
+    expect(handler.streamCount).toBe(0)
+    expect(clock.size()).toBe(0)
+  })
+
+  test('a dropped initial handshake does not open an unreachable session', () => {
+    const { handler, inner } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    first.send = () => 0
+    handler.open(first)
+    expect(first.closed?.code).toBe(1011)
+    expect(inner.opened).toHaveLength(0)
+    expect(inner.closed).toHaveLength(0)
+    expect(handler.streamCount).toBe(0)
+  })
+
+  test('losing a handshake or a replay frame never lets a later ACK skip the missing frame', async () => {
+    const { handler, inner, clock } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    handler.close(first, 1006, '')
+    const virtual = inner.opened[0]!
+    const body = '中文'.repeat(64 * 1024)
+    for (let i = 0; i < 5; i++) virtual.send(JSON.stringify({ i, body }))
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBeGreaterThan(0)
+
+    const resume = { streamId: STREAM, ack: 1, epoch: 'epoch1' }
+    for (const lose of ['attach', 'frame']) {
+      const broken = socket(resume)
+      const send = broken.send.bind(broken)
+      broken.send = text => {
+        const frame = JSON.parse(text)
+        if (lose === 'attach' && frame.type === 'stream_attached') return 0
+        if (lose === 'frame' && frame.seq === 3) throw new Error('socket closed during replay')
+        return send(text)
+      }
+      handler.open(broken)
+      expect(broken.frames().map(f => f.seq)).toEqual(lose === 'attach' ? [] : [undefined, 2])
+      expect(broken.closed?.code).toBe(1011)
+      handler.message(broken, '{"type":"stream_ack","ack":6}')
+      handler.close(broken, 1006, '')
+      expect(clock.size()).toBe(1)
+      expect(inner.closed).toHaveLength(0)
+    }
+    const next = socket(resume)
+    handler.open(next)
+    expect(clock.size()).toBe(0)
+    expect(next.frames().slice(1)).toEqual(Array.from({ length: 5 }, (_, i) => ({ seq: i + 2, i, body })))
+    expect(inner.opened).toEqual([virtual])
+  })
+
+  test('backpressured frames stay queued but a dropped live frame switches to resumable delivery', () => {
+    const { handler, inner, clock } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const virtual = inner.opened[0]!
+    const send = first.send.bind(first)
+    first.send = text => {
+      if (JSON.parse(text).seq === 3) return 0
+      send(text)
+      return -1
+    }
+    expect(virtual.send('{"i":2}')).toBe(-1)
+    expect(first.closed).toBeUndefined()
+    expect(virtual.send('{"i":3}')).toBe(0)
+    virtual.send('{"i":4}')
+    expect(first.frames().slice(1)).toEqual([{ seq: 1, type: 'connected', sessionId: 'session' }, { seq: 2, i: 2 }])
+    expect(first.closed?.code).toBe(1011)
+    expect(clock.size()).toBe(1)
+    const next = socket({ streamId: STREAM, ack: 2, epoch: 'epoch1' })
+    handler.open(next)
+    expect(next.frames().slice(1)).toEqual([{ seq: 3, i: 3 }, { seq: 4, i: 4 }])
+    expect(inner.opened).toHaveLength(1)
+    expect(clock.size()).toBe(0)
+  })
+
+  test('detached compression preserves exact per-client text, sequence gaps, partial acks and the legacy window', async () => {
+    const { inner, handler } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const virtual = inner.opened[0]!
+    const before: string[] = []
+    for (let i = 0; i < 32; i++) {
+      const body = ('中文 ' + i + '🙂x\\n').repeat(2100)
+      const original = '{"type":"content_delta","text":"' + body + '"}'
+      virtual.send(original)
+      before.push(first.sent.at(-1)!)
+    }
+    // Frames smaller in UTF-16 than UTF-8 must retain their entire old window.
+    handler.close(first, 1006, '')
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBe(first.sent.length - 1)
+    expect(handler.replayBufferUsage.utf8Bytes).toBe(first.sent.slice(1).reduce((sum, line) => sum + Buffer.byteLength(line), 0))
+    virtual.send('{"type":"status","state":"idle"}')
+    const second = socket({ streamId: STREAM, ack: 5, epoch: 'epoch1' })
+    handler.open(second)
+    expect(second.sent.slice(1)).toEqual([...before.slice(4), '{"seq":34,"type":"status","state":"idle"}'])
+    handler.message(second, '{"type":"stream_ack","ack":28}')
+    expect(handler.replayBufferUsage.frames).toBe(6)
+    const stale = socket({ streamId: STREAM, ack: 27, epoch: 'epoch1' })
+    handler.open(stale)
+    expect(stale.frames()[0]).toMatchObject({ resumed: false, reason: 'gap' })
+    handler.message(second, '{"type":"stream_ack","ack":34}')
+    expect(handler.replayBufferUsage).toEqual({ frames: 0, packedFrames: 0, utf8Bytes: 0, packedBytes: 0 })
+  })
+
+  test('packed frames still exhaust the original disconnect budget', async () => {
+    const payload = '{"type":"content_delta","text":"' + '大'.repeat(96 * 1024) + '"}'
+    const { inner, handler } = setup({ bytes: 6 * (payload.length + 64) })
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    handler.message(first, '{"type":"stream_ack","ack":1}')
+    handler.close(first, 1006, '')
+    for (let i = 0; i < 6; i++) inner.opened[0]!.send(payload)
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBe(6)
+    expect(handler.replayBufferUsage.packedBytes).toBeLessThan(1024)
+    expect(handler.streamCount).toBe(1)
+    inner.opened[0]!.send(payload)
+    await flush()
+    expect(handler.streamCount).toBe(0)
+    expect(inner.closed[0]?.reason).toBe('Resume buffer overflow')
+    expect(handler.replayBufferUsage.utf8Bytes).toBe(0)
+  })
+
+  test('reattaching or revoking before a pending compaction cancels the work', async () => {
+    const { inner, handler } = setup()
+    const data = { remoteDeviceId: 'one' }
+    const first = socket({ streamId: STREAM, ack: 0 }, data)
+    handler.open(first)
+    const content = '{"type":"status","text":"' + 'z'.repeat(96 * 1024) + '"}'
+    for (let i = 0; i < 6; i++) inner.opened[0]!.send(content)
+    handler.close(first, 1006, '')
+    const second = socket({ streamId: STREAM, ack: 1, epoch: 'epoch1' }, data)
+    handler.open(second)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(second.sent[1]).toBe(first.sent[2])
+    expect(handler.replayBufferUsage.packedFrames).toBe(0)
+    handler.close(second, 1006, '')
+    handler.terminateIdentity('one')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.frames).toBe(0)
+    expect(inner.closed).toHaveLength(1)
+  })
+
+  test('a quick second detach rechecks the threshold after a partial acknowledgement', async () => {
+    const { inner, handler } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    for (let i = 0; i < 10; i++) inner.opened[0]!.send('a'.repeat(60 * 1024))
+    handler.close(first, 1006, '')
+    const second = socket({ streamId: STREAM, ack: 10, epoch: 'epoch1' })
+    handler.open(second)
+    handler.close(second, 1006, '')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage).toMatchObject({ frames: 1, packedFrames: 0 })
+  })
+
+  test('repeated detaches handle partial block eviction, fresh output and cumulative acknowledgements', async () => {
+    const { inner, handler } = setup({ frames: 17 })
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const virtual = inner.opened[0]!
+    const emit = (i: number) => virtual.send(JSON.stringify({ type: 'output', i, text: '🐳'.repeat(20 * 1024) }))
+    for (let i = 0; i < 16; i++) emit(i)
+    handler.close(first, 1006, '')
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBe(17)
+    const second = socket({ streamId: STREAM, ack: 1, epoch: 'epoch1' })
+    handler.open(second)
+    for (let i = 16; i < 19; i++) emit(i)
+    // The frame limit evicted seq 2 and 3 from a block while attached.
+    expect(handler.replayBufferUsage.frames).toBe(17)
+    handler.close(second, 1006, '')
+    for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve))
+    const third = socket({ streamId: STREAM, ack: 3, epoch: 'epoch1' })
+    handler.open(third)
+    expect(third.sent.slice(1)).toEqual(second.sent.slice(3))
+    handler.message(third, '{"type":"ping","ack":20}')
+    expect(handler.replayBufferUsage.frames).toBe(0)
+    expect(handler.replayBufferUsage.packedBytes).toBe(0)
+  })
+
+  test('incompressible data stops further compression attempts for this detach without changing the replay', async () => {
+    const { inner, handler } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const bytes = Buffer.alloc(128 * 1024)
+    let seed = 321
+    for (let i = 0; i < bytes.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0
+      bytes[i] = seed >>> 24
+    }
+    const virtual = inner.opened[0]!
+    virtual.send(JSON.stringify({ type: 'data', value: bytes.toString('base64') }))
+    for (let i = 0; i < 4; i++) virtual.send('A'.repeat(96 * 1024))
+    handler.close(first, 1006, '')
+    for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBe(0)
+    const second = socket({ streamId: STREAM, ack: 0, epoch: 'epoch1' })
+    handler.open(second)
+    expect(second.sent.slice(1)).toEqual(first.sent.slice(1))
+  })
+
+  test('a failed replay block closes the stream before a later sequence can mask the gap', async () => {
+    const { inner, handler } = setup()
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const virtual = inner.opened[0]!
+    for (let i = 0; i < 8; i++) virtual.send(JSON.stringify({ type: 'item', i, text: 'z'.repeat(80 * 1024) }))
+    handler.close(first, 1006, '')
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
+    expect(handler.replayBufferUsage.packedFrames).toBe(9)
+    const second = socket({ streamId: STREAM, ack: 1, epoch: 'epoch1' })
+    const decode = Bun.zstdDecompressSync
+    let calls = 0
+    try {
+      Bun.zstdDecompressSync = ((...args: Parameters<typeof decode>) => {
+        if (++calls === 2) throw new Error('simulated decoder failure')
+        return decode(...args)
+      }) as typeof decode
+      handler.open(second)
+    } finally {
+      Bun.zstdDecompressSync = decode
+    }
+    expect(calls).toBe(2)
+    expect(second.closed?.code).toBe(STREAM_NOT_RESUMABLE_CLOSE_CODE)
+    expect(handler.streamCount).toBe(0)
+    const delivered = second.sent.length
+    expect(virtual.send('{"type":"later"}')).toBe(0)
+    expect(second.sent).toHaveLength(delivered)
+    const third = socket({ streamId: STREAM, ack: 3, epoch: 'epoch1' })
+    handler.open(third)
+    expect(third.frames()[0]).toMatchObject({ resumed: false, reason: 'expired' })
+    expect(inner.closed).toHaveLength(1)
+  })
+
+  test('non-UTF8 strings and a single over-budget payload round-trip unchanged', async () => {
+    for (const oversize of [false, true]) {
+      const { inner, handler } = setup()
+      const first = socket({ streamId: STREAM, ack: 0 })
+      handler.open(first)
+      handler.message(first, '{"type":"stream_ack","ack":1}')
+      const text = oversize ? 'x'.repeat(RESUME_LIMITS.bytes + 1) : '\ud800' + 'z'.repeat(64 * 1024)
+      for (let i = 0; i < (oversize ? 1 : 9); i++) inner.opened[0]!.send(text)
+      handler.close(first, 1006, '')
+      await new Promise(resolve => setImmediate(resolve))
+      expect(handler.replayBufferUsage.packedFrames).toBe(0)
+      const second = socket({ streamId: STREAM, ack: 1, epoch: 'epoch1' })
+      handler.open(second)
+      expect(second.sent.slice(1)).toEqual(first.sent.slice(2))
+    }
+  })
+
   test('a client that does not opt in is passed through byte for byte', () => {
     const { inner, handler } = setup()
     const ws = socket()

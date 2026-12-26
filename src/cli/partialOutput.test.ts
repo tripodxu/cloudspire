@@ -8,6 +8,37 @@ import type {
 import { PrintPartialOutputTracker } from './partialOutput.js'
 
 describe('PrintPartialOutputTracker', () => {
+  test.each(['json', 'stream-json'])(
+    '%s leaves assistant blocks untouched for structured output',
+    format => {
+      const tracker = new PrintPartialOutputTracker(format)
+      const partial = assistant('response-a', 'partial')
+      const blocks = partial.message.content
+      let reads = 0
+      Object.defineProperty(partial.message, 'content', {
+        get() {
+          reads++
+          return blocks
+        },
+      })
+
+      tracker.observe(partial)
+      tracker.observe(assistant('response-b', 'API Error: failed', 'unknown'))
+
+      expect(reads).toBe(0)
+      expect(tracker.formatResult('API Error: failed', true)).toBe('API Error: failed')
+    },
+  )
+
+  test('explicit text output keeps partial text on a terminal error', () => {
+    const tracker = new PrintPartialOutputTracker('text')
+    tracker.observe(assistant('response-a', 'partial'))
+    tracker.observe(assistant('response-b', 'API Error: failed', 'unknown'))
+    expect(tracker.formatResultLine('API Error: failed', true)).toBe(
+      'partial\nAPI Error: failed\n',
+    )
+  })
+
   test('combines completed text blocks from the failed response', () => {
     const tracker = new PrintPartialOutputTracker()
 

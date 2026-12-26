@@ -370,6 +370,10 @@ function chargeRetained(budget: TranscriptReadBudget, bytes: number): void {
 /** Workspace status keeps one baseline per tracked path. */
 const MAX_FILE_HISTORY_BASELINE_PATHS = 10_000
 
+// Bound the transient JSON parameter for sparse searches. Broad searches
+// still check every hit against the full set of physical locators.
+const MAX_INDEX_LINE_FILTER = 4096
+
 /**
  * Agent results keep their text: it carries the id that links the subagent
  * transcript. Other outputs, structured results and image data are dropped.
@@ -936,6 +940,110 @@ export function hasMalformedFileHistoryBefore(snapshot: FileHistorySnapshot): bo
 const ANTIGRAVITY_LIST_INVALIDATE_THROTTLE_MS = 5_000
 const MAX_ANTIGRAVITY_APPEND_TARGETS = 64
 
+type SessionHistoryPageOptions = {
+  cursor?: string
+  limit?: number
+  signal?: AbortSignal
+  full?: boolean
+  projectContext?: boolean
+  largeBatch?: boolean
+  /** Replace tool-result image bytes with references and page by the projected size. */
+  mediaRefs?: boolean
+}
+
+type SessionHistoryPage = {
+  messages: MessageEntry[]
+  taskNotifications: SessionTaskNotification[]
+  page: HistoryPageInfo
+}
+
+type SessionHistoryPageSnapshot = {
+  data: SessionHistoryPage
+  /** The exact JSON already measured for the paged response budget. */
+  json?: string
+}
+
+type HistoryPageSource = { filePath: string; sourceKey: string; version?: string }
+type SubagentRunScan = { sourceVersion: string; transcript: SubagentTranscript }
+
+type HistoryRead<T> = {
+  controller: AbortController
+  waiters: number
+  promise: Promise<T>
+  retry?: Map<string, HistoryRead<T>>
+}
+
+// Each window owns its wait, while identical reads share a single scan slot.
+// Retire the slot before aborting so a reconnect cannot join a cancelled read.
+function shareHistoryRead<T>(
+  requests: Map<string, HistoryRead<T>>,
+  key: string,
+  signal: AbortSignal | undefined,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  let request = requests.get(key)
+  if (!request) {
+    const controller = new AbortController()
+    const promise = start(controller.signal)
+    request = { controller, waiters: 0, promise }
+    requests.set(key, request)
+    const release = () => {
+      if (requests.get(key) === request) requests.delete(key)
+    }
+    void promise.then(release, release)
+  }
+  const entry = request
+  entry.waiters++
+  if (!signal) return entry.promise.finally(() => { entry.waiters-- })
+
+  return new Promise<T>((resolve, reject) => {
+    let detached = false
+    const detach = () => {
+      if (detached) return false
+      detached = true
+      signal.removeEventListener('abort', onAbort)
+      entry.waiters--
+      return true
+    }
+    const onAbort = () => {
+      if (!detach()) return
+      const reason = signal.reason ?? new DOMException('Aborted', 'AbortError')
+      if (!entry.waiters && requests.get(key) === entry) {
+        requests.delete(key)
+        entry.controller.abort(reason)
+      }
+      reject(reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.promise.then(
+      value => { if (detach()) resolve(value) },
+      error => { if (detach()) reject(error) },
+    )
+  })
+}
+
+// A queued scan can open a replacement after its version probe. If the
+// original is then restored, a later waiter never saw the replacement. Keep
+// the opener's result, but give that scan's waiters one fresh read together.
+function shareVersionedHistoryRead<T>(
+  requests: Map<string, HistoryRead<T>>,
+  key: string,
+  signal: AbortSignal | undefined,
+  matches: (result: T) => boolean,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const joined = requests.get(key)
+  const pending = shareHistoryRead(requests, key, signal, start)
+  if (!joined) return pending
+  return pending.then(result => {
+    if (matches(result)) return result
+    // Only readers already waiting before this retry started can join it.
+    // The plain helper preserves independent cancellation without retrying again.
+    return shareHistoryRead(joined.retry ??= new Map(), key, signal, start)
+  })
+}
+
 export class SessionService {
   private readonly uiFileHistoryReads = new Map<string, Promise<RawEntry[]>>()
   private readonly inspectionSnapshots = new Map<string, Promise<SessionInspectionTranscriptSnapshot | null>>()
@@ -993,8 +1101,12 @@ export class SessionService {
       !this.privateTitles.get(this.memorySessionKey(sessionId))?.has(title)
   }
 
-  private readonly subagentLookupCache = new Map<string, { version: string; transcript: SubagentTranscript }>()
+  private readonly subagentLookupCache = new Map<string, { sessionKey: string; version: string; transcript: SubagentTranscript }>()
+  private readonly recoveryRequests = new Map<string, HistoryRead<SessionHistoryRecovery>>()
+  private readonly subagentLookupRequests = new Map<string, HistoryRead<SubagentRunScan>>()
+  private readonly readCacheOwners = new Set<{ sessionKey: string }>()
   private readonly historyRecoveryCache = new Map<string, SessionHistoryRecovery>()
+  private lastHistoryActivityAt = -Infinity
   private readonly metadataProjectionCache = new Map<string, SessionMetadataProjection & { signature: string }>()
   private readonly metadataProjectionRequests = new Map<string, Promise<SessionMetadataProjection>>()
 
@@ -1002,16 +1114,8 @@ export class SessionService {
     messages: MessageEntry[]
     taskNotifications: SessionTaskNotification[]
   }>>()
-  private readonly sessionHistoryPageRequests = new Map<string, {
-    controller: AbortController
-    waiters: number
-    settled: boolean
-    promise: Promise<{
-      messages: MessageEntry[]
-      taskNotifications: SessionTaskNotification[]
-      page: HistoryPageInfo
-    }>
-  }>()
+  private readonly sessionHistoryPageSources = new Map<string, HistoryRead<HistoryPageSource | null>>()
+  private readonly sessionHistoryPageRequests = new Map<string, HistoryRead<SessionHistoryPageSnapshot>>()
 
   private readonly pendingTaskNotificationWrites = new Map<
     string,
@@ -1147,17 +1251,54 @@ export class SessionService {
     this.observedSharedMutationEpoch = sharedState.epoch
   }
 
+  // HTTP history reads can be active without a connected CLI. Give a newly
+  // built projection time to serve the workspace and checkpoint requests
+  // triggered by a jump. Cache hits alone must not keep deferring a trim.
+  hasRecentHistoryActivity(graceMs: number): boolean {
+    return this.readCacheOwners.size > 0 || this.sessionHistoryPageRequests.size > 0 ||
+      (this.historyRecoveryCache.size > 0 && performance.now() - this.lastHistoryActivityAt < graceMs)
+  }
+
   /**
    * Drop pure regenerable read caches during idle memory trims so long-running
    * sessions do not retain stale metadata/recovery/list projections in heap.
    */
   trimIdleCaches(): void {
+    this.readCacheOwners.clear()
     this.historyRecoveryCache.clear()
     this.metadataProjectionCache.clear()
     this.subagentLookupCache.clear()
     this.sessionListCache.clear()
     this.sessionListSummaryCache.clear()
     this.sessionReferencedIdsCache.clear()
+  }
+
+  /** Drop only disk-backed projections of the disconnected session. Other windows
+   * can still have active CLIs, which prevents a server-wide idle trim. */
+  releaseSessionReadCaches(sessionId: string): void {
+    const sessionKey = this.memorySessionKey(sessionId)
+    this.historyRecoveryCache.delete(sessionKey)
+    for (const owner of this.readCacheOwners) {
+      if (owner.sessionKey === sessionKey) this.readCacheOwners.delete(owner)
+    }
+    for (const [key, entry] of this.subagentLookupCache) {
+      if (entry.sessionKey === sessionKey) this.subagentLookupCache.delete(key)
+    }
+  }
+
+  // A disconnect retires the right to populate caches, not the request itself.
+  // Track only active readers so closed session IDs cannot accumulate forever.
+  private async withReadCacheOwner<T>(
+    sessionId: string,
+    read: (key: string, canCache: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const owner = { sessionKey: this.memorySessionKey(sessionId) }
+    this.readCacheOwners.add(owner)
+    try {
+      return await read(owner.sessionKey, () => this.readCacheOwners.has(owner))
+    } finally {
+      this.readCacheOwners.delete(owner)
+    }
   }
 
   private syncIndexedSessionTitle(sessionId: string, title: string): void {
@@ -1633,18 +1774,32 @@ export class SessionService {
     const projectDir = path.basename(path.dirname(filePath))
     const mutationEpoch = getSharedSessionMutationState(this.localIndexGateway).epoch
     try {
-      // Fetch all scalar locators so a ripgrep hit on a non-message entry is
-      // distinguishable from an uncovered partial/stale physical line.
-      const page = this.localIndexGateway.getSessionEntryLocators(filePath)
+      // Include non-message hits so a covered metadata row remains distinct
+      // from a missing line. Older gateways may return every locator.
+      const page = this.localIndexGateway.getSessionEntryLocators(
+        filePath,
+        undefined,
+        lineNumbers.size <= MAX_INDEX_LINE_FILTER ? lineNumbers : undefined,
+      )
       if (!page) return null
-      const byLine = new Map(page.entries.map(locator => [locator.jsonlLine, locator]))
-      if ([...lineNumbers].some(lineNumber => !byLine.has(lineNumber))) return null
-
+      // The index emits strictly increasing physical lines. Only older or
+      // unordered gateways need the last-locator-wins map and a sort.
+      let rows = page.entries
+      if (!rows.every((row, i) => i === 0 || row.jsonlLine > rows[i - 1]!.jsonlLine)) {
+        const byLine = new Map<number, (typeof rows)[number]>()
+        for (const row of rows) {
+          if (lineNumbers.has(row.jsonlLine)) byLine.set(row.jsonlLine, row)
+        }
+        rows = [...byLine.values()].sort((a, b) => a.jsonlLine - b.jsonlLine)
+      }
       const allowedTypes = new Set(entryTypes)
-      const selected = [...lineNumbers]
-        .sort((a, b) => a - b)
-        .map(lineNumber => byLine.get(lineNumber)!)
-        .filter(locator => allowedTypes.has(locator.entryType))
+      let covered = 0
+      const selected = rows.filter(row => {
+        if (!lineNumbers.has(row.jsonlLine)) return false
+        covered++
+        return allowedTypes.has(row.entryType)
+      })
+      if (covered !== lineNumbers.size) return null
       const result = await this.targetedEntryReader({
         transcriptPath: filePath,
         projectsRoot: this.getProjectsDir(),
@@ -5161,40 +5316,50 @@ export class SessionService {
       if (!side || side.closed) throw ApiError.notFound('Side chat expired')
       return { sourceVersion: 'ephemeral', status: 'ready', messages: [], taskNotifications: [], tokenUsage: null, omittedRecords: 0 }
     }
-    const found = await this.findSessionFile(sessionId)
-    if (!found) {
-      const key = this.memorySessionKey(sessionId)
-      if (this.memoryLaunchInfo.has(key) || this.knownSessionKeys.has(key)) {
-        return { sourceVersion: 'memory', status: 'ready', messages: [], taskNotifications: [], tokenUsage: null, omittedRecords: 0 }
+    options.signal?.throwIfAborted()
+    return this.withReadCacheOwner(sessionId, async (cacheKey, canCache) => {
+      const found = await this.findSessionFile(sessionId)
+      options.signal?.throwIfAborted()
+      if (!found) {
+        if (this.memoryLaunchInfo.has(cacheKey) || this.knownSessionKeys.has(cacheKey)) {
+          return { sourceVersion: 'memory', status: 'ready', messages: [], taskNotifications: [], tokenUsage: null, omittedRecords: 0 }
+        }
+        throw ApiError.notFound(`Session not found: ${sessionId}`)
       }
-      throw ApiError.notFound(`Session not found: ${sessionId}`)
-    }
-    if (options.signal?.aborted) throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
-    const stat = await fs.stat(found.filePath, { bigint: true })
-    const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
-    const cacheKey = this.memorySessionKey(sessionId)
-    const cached = this.historyRecoveryCache.get(cacheKey)
-    if (cached?.sourceVersion === version) {
-      this.historyRecoveryCache.delete(cacheKey)
-      this.historyRecoveryCache.set(cacheKey, cached)
-      return cached
-    }
-    const recovery = await recoverBoundedSessionHistory({
-      filePath: found.filePath,
-      signal: options.signal,
-      toMessage: (entry, owner) => {
-        const raw = entry as RawEntry
-        const goal = this.goalLocalCommandEntryToMessage(raw)
-        if (goal) return goal
-        if (!this.isVisibleTranscriptMessageEntry(raw)) return null
-        return this.entryToMessage(raw, owner)
-      },
-      notifications: entry => this.taskNotificationsFromEntries([entry as RawEntry]),
+      const stat = await fs.stat(found.filePath, { bigint: true })
+      options.signal?.throwIfAborted()
+      const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+      const cached = this.historyRecoveryCache.get(cacheKey)
+      if (cached?.sourceVersion === version) {
+        this.historyRecoveryCache.delete(cacheKey)
+        this.historyRecoveryCache.set(cacheKey, cached)
+        return cached
+      }
+      const requestKey = JSON.stringify([cacheKey, found.filePath, version])
+      const recovery = await shareVersionedHistoryRead(
+        this.recoveryRequests, requestKey, options.signal,
+        result => result.sourceVersion === version,
+        signal => recoverBoundedSessionHistory({
+          filePath: found.filePath,
+          signal,
+          toMessage: (entry, owner) => {
+            const raw = entry as RawEntry
+            const goal = this.goalLocalCommandEntryToMessage(raw)
+            if (goal) return goal
+            if (!this.isVisibleTranscriptMessageEntry(raw)) return null
+            return this.entryToMessage(raw, owner)
+          },
+          notifications: entry => this.taskNotificationsFromEntries([entry as RawEntry]),
+        }),
+      )
+      if (recovery.sourceVersion === version && canCache() && this.historyRecoveryCache.get(cacheKey) !== recovery) {
+        this.historyRecoveryCache.delete(cacheKey)
+        this.historyRecoveryCache.set(cacheKey, recovery)
+        this.lastHistoryActivityAt = performance.now()
+        while (this.historyRecoveryCache.size > 2) this.historyRecoveryCache.delete(this.historyRecoveryCache.keys().next().value!)
+      }
+      return recovery
     })
-    this.historyRecoveryCache.delete(cacheKey)
-    this.historyRecoveryCache.set(cacheKey, recovery)
-    while (this.historyRecoveryCache.size > 2) this.historyRecoveryCache.delete(this.historyRecoveryCache.keys().next().value!)
-    return recovery
   }
 
   private async projectHistoryPageEntries(
@@ -5233,59 +5398,20 @@ export class SessionService {
     return { entries: visibleEntries, contextScanBytes: context.scannedBytes }
   }
 
-  private attachHistoryPageWaiter<T>(
-    key: string,
-    entry: { controller: AbortController; waiters: number; settled: boolean; promise: Promise<T> },
-    signal: AbortSignal | undefined,
-  ): Promise<T> {
-    entry.waiters += 1
-    if (!signal) {
-      return entry.promise.finally(() => {
-        entry.waiters = Math.max(0, entry.waiters - 1)
-      })
-    }
-    return new Promise<T>((resolve, reject) => {
-      let detached = false
-      const detach = () => {
-        if (detached) return false
-        detached = true
-        signal.removeEventListener('abort', onAbort)
-        entry.waiters = Math.max(0, entry.waiters - 1)
-        return true
-      }
-      const onAbort = () => {
-        if (!detach()) return
-        const reason = signal.reason ?? new DOMException('Aborted', 'AbortError')
-        if (entry.waiters === 0 && !entry.settled) {
-          if (this.sessionHistoryPageRequests.get(key) === entry) {
-            this.sessionHistoryPageRequests.delete(key)
-          }
-          entry.controller.abort(reason)
-        }
-        reject(reason)
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-      entry.promise.then(
-        value => { if (detach()) resolve(value) },
-        error => { if (detach()) reject(error) },
-      )
-    })
+  async getSessionHistoryPage(sessionId: string, options: SessionHistoryPageOptions = {}): Promise<SessionHistoryPage> {
+    return (await this.getSessionHistoryPageSnapshot(sessionId, options)).data
   }
 
-  async getSessionHistoryPage(sessionId: string, options: {
-    cursor?: string; limit?: number; signal?: AbortSignal; full?: boolean; projectContext?: boolean
-    largeBatch?: boolean
-    /** Replace tool-result image bytes with references and page by the projected size. */
-    mediaRefs?: boolean
-  } = {}): Promise<{
-    messages: MessageEntry[]
-    taskNotifications: SessionTaskNotification[]
-    page: HistoryPageInfo
-  }> {
+  /** The JSON is shared only while this request is in flight. A full-history
+   * reader already has a byte limit and never needs a second representation. */
+  async getSessionHistoryPageSnapshot(
+    sessionId: string,
+    options: SessionHistoryPageOptions = {},
+  ): Promise<SessionHistoryPageSnapshot> {
     if (isSideChatId(sessionId)) {
       const side = getSideChat(sessionId)
       if (!side || side.closed) throw ApiError.notFound('Side chat expired')
-      return { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'ephemeral', scannedBytes: 0, omittedOversizedEntries: 0 } }
+      return { data: { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'ephemeral', scannedBytes: 0, omittedOversizedEntries: 0 } } }
     }
     if (options.signal?.aborted) {
       throw options.signal.reason ?? new DOMException('Aborted', 'AbortError')
@@ -5301,82 +5427,77 @@ export class SessionService {
       options.largeBatch ? '1' : '0',
       mediaRefs ? '1' : '0',
     ])
-    const existing = this.sessionHistoryPageRequests.get(requestKey)
-    if (existing) {
-      return this.attachHistoryPageWaiter(requestKey, existing, options.signal)
+    // Share discovery within a burst, then retire it before the longer scan.
+    // A later window must see appends and validate cursors against the current file.
+    const found = await shareHistoryRead(this.sessionHistoryPageSources, requestKey, options.signal, async signal => {
+      const file = await this.findSessionFile(sessionId)
+      signal.throwIfAborted()
+      if (!file) return null
+      const stat = await fs.stat(file.filePath, { bigint: true }).catch(() => null)
+      // If the probe fails, share only within this discovery. Let the reader
+      // preserve its normal validation, queue and file-open error ordering.
+      const version = stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` : undefined
+      const sourceKey = version ? JSON.stringify([requestKey, file.filePath, version]) : crypto.randomUUID()
+      return { filePath: file.filePath, sourceKey, version }
+    })
+    options.signal?.throwIfAborted()
+    if (!found) {
+      if (this.memoryLaunchInfo.has(sessionKey) || this.knownSessionKeys.has(sessionKey)) {
+        return { data: { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'memory', scannedBytes: 0, omittedOversizedEntries: 0 } } }
+      }
+      throw ApiError.notFound(`Session not found: ${sessionId}`)
     }
-
-    const controller = new AbortController()
-    const entry = {
-      controller,
-      waiters: 0,
-      settled: false,
-      promise: undefined as unknown as Promise<{
-        messages: MessageEntry[]
-        taskNotifications: SessionTaskNotification[]
-        page: HistoryPageInfo
-      }>,
-    }
-    entry.promise = (async () => {
-      try {
-        const found = await this.findSessionFile(sessionId)
-        if (!found) {
-          if (this.memoryLaunchInfo.has(sessionKey) || this.knownSessionKeys.has(sessionKey)) {
-            return { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'memory', scannedBytes: 0, omittedOversizedEntries: 0 } }
-          }
-          throw ApiError.notFound(`Session not found: ${sessionId}`)
-        }
-        const result = await readBoundedHistoryPage(found.filePath, {
-          ...options,
-          signal: controller.signal,
-          budget: options.largeBatch ? HISTORY_PAGE_BUDGET_MAX : undefined,
-          captureOversized: true,
-          measure: mediaRefs ? measureEntryWithMediaRefs : undefined,
-        })
-        // A referenced-session read only needs the records on this page. Building
-        // the ownership index scans the transcript from the start, which is what
-        // stalls the shared server while a model pages backward.
-        const entries = result.entries.map(item => item.entry as RawEntry)
-        const projection = options.projectContext === false
-          ? { entries, contextScanBytes: 0 }
-          : await this.projectHistoryPageEntries(found.filePath, result, controller.signal, { entries, fullSnapshot: options.full && !options.cursor })
-        const messages = this.entriesToMessages(projection.entries)
-        let oversizedRecords: OversizedRecordSummary[] | undefined
-        if (result.oversized?.length) {
-          oversizedRecords = []
-          for (const item of result.oversized) {
-            oversizedRecords.push(...await summarizeOversizedHistoryRecords(
-              found.filePath, item, controller.signal, this.visibleOversizedEntry,
-            ))
-          }
-        }
-        const response = {
-          messages: mediaRefs ? messages.map(message => projectMessageMedia(message, sessionId)) : messages,
-          taskNotifications: this.taskNotificationsFromEntries(entries),
-          page: {
-            ...result.page,
-            contextScanBytes: projection.contextScanBytes,
-            ...(oversizedRecords?.length ? { oversizedRecords } : {}),
-          },
-        }
-        // The full-history path is already bounded by the reader's own byte budget,
-        // so only the single-record page path needs the "one oversized record"
-        // envelope check.
-        if (!options.full && Buffer.byteLength(JSON.stringify(response)) > 2 * HISTORY_SEMANTIC_RECORD_BYTES + HISTORY_PAGE_BYTES) {
-          throw new ApiError(413, 'History page exceeded its response budget', 'HISTORY_PAGE_TOO_LARGE')
-        }
-        return response
-      } finally {
-        entry.settled = true
-        if (this.sessionHistoryPageRequests.get(requestKey) === entry) {
-          this.sessionHistoryPageRequests.delete(requestKey)
+    // Cursors validate their own snapshot; its version can legitimately
+    // precede the latest append. Only compare unpinned pages to the probe.
+    const matches = (snapshot: SessionHistoryPageSnapshot) =>
+      !!options.cursor || !found.version || snapshot.data.page.sourceVersion === found.version
+    return shareVersionedHistoryRead(this.sessionHistoryPageRequests, found.sourceKey, options.signal, matches, async signal => {
+      const result = await readBoundedHistoryPage(found.filePath, {
+        ...options,
+        signal,
+        budget: options.largeBatch ? HISTORY_PAGE_BUDGET_MAX : undefined,
+        captureOversized: true,
+        measure: mediaRefs ? measureEntryWithMediaRefs : undefined,
+      })
+      // A referenced-session read only needs the records on this page. Building
+      // the ownership index scans the transcript from the start, which is what
+      // stalls the shared server while a model pages backward.
+      const entries = result.entries.map(item => item.entry as RawEntry)
+      const projection = options.projectContext === false
+        ? { entries, contextScanBytes: 0 }
+        : await this.projectHistoryPageEntries(found.filePath, result, signal, { entries, fullSnapshot: options.full && !options.cursor })
+      const messages = this.entriesToMessages(projection.entries)
+      let oversizedRecords: OversizedRecordSummary[] | undefined
+      if (result.oversized?.length) {
+        oversizedRecords = []
+        for (const item of result.oversized) {
+          oversizedRecords.push(...await summarizeOversizedHistoryRecords(
+            found.filePath, item, signal, this.visibleOversizedEntry,
+          ))
         }
       }
-    })()
-    // Prevent unhandled rejections if every attached waiter aborts before the read settles.
-    entry.promise.catch(() => {})
-    this.sessionHistoryPageRequests.set(requestKey, entry)
-    return this.attachHistoryPageWaiter(requestKey, entry, options.signal)
+      const response = {
+        messages: mediaRefs ? messages.map(message => projectMessageMedia(message, sessionId)) : messages,
+        taskNotifications: this.taskNotificationsFromEntries(entries),
+        page: {
+          ...result.page,
+          contextScanBytes: projection.contextScanBytes,
+          ...(oversizedRecords?.length ? { oversizedRecords } : {}),
+        },
+      }
+      // The full-history path is already bounded by the reader's own byte budget,
+      // so only the single-record page path needs the "one oversized record"
+      // envelope check.
+      if (options.full) return { data: response }
+      const json = JSON.stringify(response)
+      if (Buffer.byteLength(json) > 2 * HISTORY_SEMANTIC_RECORD_BYTES + HISTORY_PAGE_BYTES) {
+        throw new ApiError(413, 'History page exceeded its response budget', 'HISTORY_PAGE_TOO_LARGE')
+      }
+      // Following a cursor can span many batches, each of which can trigger
+      // another workspace lookup. Only count navigation with a cached projection.
+      if (options.cursor && this.historyRecoveryCache.has(sessionKey)) this.lastHistoryActivityAt = performance.now()
+      return { data: response, json }
+    })
   }
 
   private readonly visibleOversizedEntry = async (
@@ -5510,20 +5631,39 @@ export class SessionService {
     signal?: AbortSignal,
   ): Promise<SubagentTranscript> {
     signal?.throwIfAborted()
-    const found = await this.findSessionFile(sessionId)
-    if (!found) throw ApiError.notFound(`Session not found: ${sessionId}`)
-    const filePath = agentId ? this.subagentTranscriptPath(found.projectDir, sessionId, agentId) : found.filePath
+    return this.withReadCacheOwner(sessionId, async (sessionKey, canCache) => {
+      const found = await this.findSessionFile(sessionId)
+      signal?.throwIfAborted()
+      if (!found) throw ApiError.notFound(`Session not found: ${sessionId}`)
+      const filePath = agentId ? this.subagentTranscriptPath(found.projectDir, sessionId, agentId) : found.filePath
+      const stat = await fs.stat(filePath, { bigint: true }).catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      signal?.throwIfAborted()
+      if (!stat) return { messages: [], taskNotifications: [], historyComplete: true }
+      const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
+      const key = JSON.stringify([sessionKey, filePath, toolRef])
+      const cached = this.subagentLookupCache.get(key)
+      if (cached?.version === version) return cached.transcript
+      const { transcript, sourceVersion } = await shareVersionedHistoryRead(
+        this.subagentLookupRequests, key + version, signal,
+        result => result.sourceVersion === version,
+        sharedSignal => this.scanSubagentRun(filePath, toolRef, sharedSignal),
+      )
+      // A queued scan may have opened a replacement after the version lookup.
+      if (sourceVersion === version && canCache() && this.subagentLookupCache.get(key)?.transcript !== transcript) {
+        this.subagentLookupCache.delete(key)
+        this.subagentLookupCache.set(key, { sessionKey, version, transcript })
+        while (this.subagentLookupCache.size > 4) this.subagentLookupCache.delete(this.subagentLookupCache.keys().next().value!)
+      }
+      return transcript
+    })
+  }
+
+  private scanSubagentRun(filePath: string, toolRef: string, signal: AbortSignal): Promise<SubagentRunScan> {
     const leaf = toolRef.slice(toolRef.lastIndexOf('/') + 1)
     const ids = new Set([toolRef, leaf])
-    const stat = await fs.stat(filePath, { bigint: true }).catch(error => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
-    if (!stat) return { messages: [], taskNotifications: [], historyComplete: true }
-    const version = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`
-    const key = JSON.stringify([filePath, toolRef])
-    const cached = this.subagentLookupCache.get(key)
-    if (cached?.version === version) return cached.transcript
     return withHistoryReadBudget(signal, async () => {
       const entries: RawEntry[] = []
       const taskNotifications = new Map<string, SessionTaskNotification>()
@@ -5593,17 +5733,14 @@ export class SessionService {
       const serializedSpawns = antigravitySpawnsByKey.size > 0
         ? Object.fromEntries(antigravitySpawnsByKey.entries())
         : undefined
-      const transcript: SubagentTranscript = {
+      const transcript = {
         messages: this.entriesToMessages(entries),
         taskNotifications: [...taskNotifications.values()],
         historyComplete: !incomplete && scan.omittedRecords === 0,
         ...(antigravitySpawnOrdinal !== undefined ? { antigravitySpawnOrdinal } : {}),
         ...(serializedSpawns ? { antigravitySpawnsByKey: serializedSpawns } : {}),
       }
-      this.subagentLookupCache.delete(key)
-      this.subagentLookupCache.set(key, { version, transcript })
-      while (this.subagentLookupCache.size > 4) this.subagentLookupCache.delete(this.subagentLookupCache.keys().next().value!)
-      return transcript
+      return { sourceVersion: scan.sourceVersion, transcript }
     }, 'metadata')
   }
 
@@ -5976,6 +6113,7 @@ export class SessionService {
         }
         this.sessionListSummaryCache.delete(match.filePath)
       }
+      this.releaseSessionReadCaches(sessionId)
       this.knownSessionKeys.delete(memKey)
       this.memoryLaunchInfo.delete(memKey)
       this.privateTitles.delete(memKey)
@@ -6223,6 +6361,7 @@ export class SessionService {
         }
         this.sessionListSummaryCache.delete(match.filePath)
       }
+      this.releaseSessionReadCaches(sessionId)
       this.antigravityAppendTargets.delete(this.memorySessionKey(sessionId))
       this.invalidateSessionListCache()
     })
@@ -6383,6 +6522,7 @@ export class SessionService {
       } else {
         await fs.writeFile(found.filePath, replacement, 'utf-8')
       }
+      this.releaseSessionReadCaches(sessionId)
       if (customTitleEntry) {
         this.syncIndexedSessionTitle(sessionId, customTitleEntry.customTitle)
       }

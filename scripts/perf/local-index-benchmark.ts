@@ -192,8 +192,25 @@ export async function captureStartupResponses<TFirst, TReady>(options: {
   const firstUsefulDurationMs = options.elapsedSinceServerStartMs()
   options.onFirstUsefulSettled?.(firstUsefulDurationMs)
   const readyResult = await guardedReady
-  if (!readyResult.ok) throw readyResult.error
+  if (readyResult.ok === false) throw readyResult.error
   return { firstUseful, ready: readyResult.value, firstUsefulDurationMs }
+}
+
+// An index still building may serve an empty page instead of scanning every
+// transcript. Compare response times from the two requests already in flight.
+export function selectFirstUsefulSessionPage<T extends {
+  body: { sessions: unknown[]; index: { state: string } }
+  receivedAtMs: number
+}>(initial: T, foreground?: T): T {
+  if (initial.body.sessions.length === 0) {
+    if (initial.body.index.state !== 'building' || !foreground?.body.sessions.length) {
+      throw new Error('sessions HTTP did not return useful content')
+    }
+    return foreground
+  }
+  return foreground?.body.sessions.length && foreground.receivedAtMs < initial.receivedAtMs
+    ? foreground
+    : initial
 }
 
 type RecordedSql = {
@@ -242,6 +259,7 @@ export type DeterministicAcceptanceReport = {
     rowCount: number
     transcriptBodyOpens: number
   }
+  firstAppend: DeterministicAcceptanceReport['componentAppend']
   componentAppend: {
     action: string
     changedSourceRows: string[]
@@ -653,6 +671,8 @@ export async function runSqliteProductBenchmark(
       body: LoopbackSessionResponse
       durationMs: number
       status: number
+      requestOffsetMs: number
+      receivedAtMs: number
     }> => {
       throwIfAborted(signal)
       const startedAt = Bun.nanoseconds()
@@ -688,6 +708,8 @@ export async function runSqliteProductBenchmark(
         body,
         durationMs: (Bun.nanoseconds() - startedAt) / 1_000_000,
         status: response.status,
+        requestOffsetMs: (startedAt - serverStartedAt) / 1_000_000,
+        receivedAtMs: (Bun.nanoseconds() - serverStartedAt) / 1_000_000,
       }
     }
 
@@ -697,7 +719,8 @@ export async function runSqliteProductBenchmark(
       options.sidebarLimit,
       context.manifest.expected.summaries.length,
     )
-    const firstUsefulRequest = requestSessions()
+    const initialRequest = requestSessions()
+    let firstPopulatedPoll: Awaited<typeof initialRequest> | undefined
     const foregroundDurations: number[] = []
     let foregroundSuccessfulResponses = 0
     let foregroundBuildingResponses = 0
@@ -705,6 +728,7 @@ export async function runSqliteProductBenchmark(
       while (true) {
         const result = await requestSessions()
         foregroundDurations.push(result.durationMs)
+        if (result.body.sessions.length > 0) firstPopulatedPoll ??= result
         foregroundSuccessfulResponses += 1
         if (result.body.index.state === 'degraded') {
           throw new Error(
@@ -725,16 +749,14 @@ export async function runSqliteProductBenchmark(
       }
     })()
 
-    const { firstUseful, ready, firstUsefulDurationMs } =
+    const { firstUseful: initial, ready } =
       await captureStartupResponses({
-        firstUsefulRequest,
+        firstUsefulRequest: initialRequest,
         readyRequest,
         elapsedSinceServerStartMs: () =>
           (Bun.nanoseconds() - serverStartedAt) / 1_000_000,
       })
-    if (firstUseful.body.sessions.length === 0) {
-      throw new Error('immediate sessions HTTP did not return useful content')
-    }
+    const firstUseful = selectFirstUsefulSessionPage(initial, firstPopulatedPoll)
     if (
       ready.body.total !== context.manifest.expected.summaries.length ||
       ready.body.sessions.length !== expectedReadyRows
@@ -970,13 +992,21 @@ export async function runSqliteProductBenchmark(
           rowCount: lastResult!.sessions.length,
           total: lastResult!.total,
         },
+        initialResponse: {
+          rowCount: initial.body.sessions.length,
+          total: initial.body.total,
+          durationMs: roundedMilliseconds(initial.receivedAtMs),
+          indexState: initial.body.index.state,
+        },
         firstUsefulContent: {
           measured: true,
           requestedImmediately: true,
+          source: firstUseful === initial ? 'initial' : 'foreground',
+          sourceRequestOffsetMs: roundedMilliseconds(firstUseful.requestOffsetMs),
           requestOffsetMs: roundedMilliseconds(immediateRequestOffsetMs),
           rowCount: firstUseful.body.sessions.length,
           total: firstUseful.body.total,
-          durationMs: roundedMilliseconds(firstUsefulDurationMs),
+          durationMs: roundedMilliseconds(firstUseful.receivedAtMs),
           indexState: firstUseful.body.index.state,
         },
         foregroundDuringBackfill: {
@@ -1371,7 +1401,8 @@ export async function runDeterministicAcceptance(
       projectSql,
       record => record.kind === 'all' &&
         /FROM\s+sessions/i.test(record.sql) &&
-        /WHERE\s+project_path\s*=\s*\?/i.test(record.sql),
+        /\b(?:WHERE|AND)\s+project_path\s*=\s*\?/i.test(record.sql) &&
+        record.bindings[0] === projectPath,
       'project session list',
     )
     const projectPlan = recordingDatabase.database.read(operation =>
@@ -1421,86 +1452,112 @@ export async function runDeterministicAcceptance(
     const transcriptBodyOpens =
       options.readTranscriptBodyOpenCount() - transcriptOpensBefore
 
-    const sourceRowsBefore = recordingDatabase.database.read(operation =>
-      operation.all<Record<string, unknown>>(
-        'SELECT * FROM source_files ORDER BY path ASC',
-      ),
-    )
-    const sessionRowsBefore = recordingDatabase.database.read(operation =>
-      operation.all<Record<string, unknown>>(
-        'SELECT * FROM sessions ORDER BY transcript_path ASC',
-      ),
-    )
+    // The bounded reducer cache may evict the first source during a 10k
+    // backfill. Check that edit separately, then prove a genuine warm append.
+    const database = recordingDatabase.database
+    const projector = activeProjector
+    const appendAndCheck = async (step: number) => {
+      const sourceRowsBefore = database.read(operation =>
+        operation.all<Record<string, unknown>>(
+          'SELECT * FROM source_files ORDER BY path ASC',
+        ),
+      )
+      const sessionRowsBefore = database.read(operation =>
+        operation.all<Record<string, unknown>>(
+          'SELECT * FROM sessions ORDER BY transcript_path ASC',
+        ),
+      )
+      const targetSessionBefore = sessionRowsBefore.find(
+        row => row.transcript_path === targetPath,
+      )
+      const previousMessageCount = Number(targetSessionBefore?.message_count)
+      const appendTimestamp = `2099-01-01T00:00:0${step}.000Z`
+      await appendFile(targetPath, `${JSON.stringify({
+        parentUuid: null,
+        isSidechain: false,
+        type: 'assistant',
+        message: {
+          id: `msg_acceptance_append_${step}`,
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-synthetic-benchmark',
+          content: [{ type: 'text', text: 'Deterministic acceptance append' }],
+          usage: {
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        },
+        uuid: `acceptance-append-entry-${step}`,
+        timestamp: appendTimestamp,
+      })}\n`)
+      const targetStat = await stat(targetPath)
+      const candidate: SessionSourceCandidate = {
+        path: targetPath,
+        sessionId: basename(targetPath, '.jsonl'),
+        projectPath: basename(dirname(targetPath)),
+        fallbackCreatedAt: targetStat.birthtime.toISOString(),
+        fallbackModifiedAt: targetStat.mtime.toISOString(),
+        fallbackWorkDir: null,
+        modifiedAtMs: targetStat.mtimeMs,
+      }
+      const appendResult = await projector.projectSource(candidate, {
+        state: 'ready',
+        discovered: options.sessions,
+        indexed: options.sessions,
+        degraded: 0,
+        lastErrorCode: null,
+      })
+
+      const sourceRowsAfter = database.read(operation =>
+        operation.all<Record<string, unknown>>(
+          'SELECT * FROM source_files ORDER BY path ASC',
+        ),
+      )
+      const sessionRowsAfter = database.read(operation =>
+        operation.all<Record<string, unknown>>(
+          'SELECT * FROM sessions ORDER BY transcript_path ASC',
+        ),
+      )
+      const changedSourceRows = changedRowKeys(
+        rowMap(sourceRowsBefore, 'path'),
+        rowMap(sourceRowsAfter, 'path'),
+      )
+      const changedSessionRows = changedRowKeys(
+        rowMap(sessionRowsBefore, 'transcript_path'),
+        rowMap(sessionRowsAfter, 'transcript_path'),
+      )
+      const targetSessionAfter = sessionRowsAfter.find(
+        row => row.transcript_path === targetPath,
+      )
+      const messageCountDelta =
+        Number(targetSessionAfter?.message_count) - previousMessageCount
+      if (
+        changedSourceRows.length !== 1 ||
+        changedSourceRows[0] !== targetPath ||
+        changedSessionRows.length !== 1 ||
+        changedSessionRows[0] !== targetPath
+      ) {
+        throw new Error(`acceptance append changed unrelated projection rows: ${JSON.stringify({
+          targetPath,
+          changedSourceRows,
+          changedSessionRows,
+        })}`)
+      }
+      return {
+        action: appendResult.kind === 'indexed' ? appendResult.action : appendResult.kind,
+        changedSourceRows,
+        changedSessionRows,
+        messageCountDelta,
+      }
+    }
+    const firstAppend = await appendAndCheck(1)
+    const componentAppend = await appendAndCheck(2)
+
     const targetRelativePath = relative(corpus.configDir, targetPath)
       .split(sep)
       .join('/')
-    const targetSessionBefore = sessionRowsBefore.find(
-      row => row.transcript_path === targetPath,
-    )
-    const previousMessageCount = Number(targetSessionBefore?.message_count)
-    const appendTimestamp = '2099-01-01T00:00:00.000Z'
-    await appendFile(targetPath, `${JSON.stringify({
-      parentUuid: null,
-      isSidechain: false,
-      type: 'assistant',
-      message: {
-        id: 'msg_acceptance_append',
-        type: 'message',
-        role: 'assistant',
-        model: 'claude-synthetic-benchmark',
-        content: [{ type: 'text', text: 'Deterministic acceptance append' }],
-        usage: {
-          input_tokens: 1,
-          output_tokens: 1,
-          cache_read_input_tokens: 0,
-          cache_creation_input_tokens: 0,
-        },
-      },
-      uuid: 'acceptance-append-entry',
-      timestamp: appendTimestamp,
-    })}\n`)
-    const targetStat = await stat(targetPath)
-    const candidate: SessionSourceCandidate = {
-      path: targetPath,
-      sessionId: basename(targetPath, '.jsonl'),
-      projectPath: basename(dirname(targetPath)),
-      fallbackCreatedAt: targetStat.birthtime.toISOString(),
-      fallbackModifiedAt: targetStat.mtime.toISOString(),
-      fallbackWorkDir: null,
-      modifiedAtMs: targetStat.mtimeMs,
-    }
-    const appendResult = await activeProjector.projectSource(candidate, {
-      state: 'ready',
-      discovered: options.sessions,
-      indexed: options.sessions,
-      degraded: 0,
-      lastErrorCode: null,
-    })
-
-    const sourceRowsAfter = recordingDatabase.database.read(operation =>
-      operation.all<Record<string, unknown>>(
-        'SELECT * FROM source_files ORDER BY path ASC',
-      ),
-    )
-    const sessionRowsAfter = recordingDatabase.database.read(operation =>
-      operation.all<Record<string, unknown>>(
-        'SELECT * FROM sessions ORDER BY transcript_path ASC',
-      ),
-    )
-    const changedSourceRows = changedRowKeys(
-      rowMap(sourceRowsBefore, 'path'),
-      rowMap(sourceRowsAfter, 'path'),
-    )
-    const changedSessionRows = changedRowKeys(
-      rowMap(sessionRowsBefore, 'transcript_path'),
-      rowMap(sessionRowsAfter, 'transcript_path'),
-    )
-    const targetSessionAfter = sessionRowsAfter.find(
-      row => row.transcript_path === targetPath,
-    )
-    const messageCountDelta =
-      Number(targetSessionAfter?.message_count) - previousMessageCount
-
     const afterAppendHashes = await hashManifestSources(
       corpus.configDir,
       manifest.sources,
@@ -1512,18 +1569,6 @@ export async function runDeterministicAcceptance(
     const unrelatedSourcesUnchangedAfterAppend = changedCorpusSources.every(
       source => source.path === targetRelativePath,
     )
-    if (
-      changedSourceRows.length !== 1 ||
-      changedSourceRows[0] !== targetPath ||
-      changedSessionRows.length !== 1 ||
-      changedSessionRows[0] !== targetPath
-    ) {
-      throw new Error(`acceptance append changed unrelated projection rows: ${JSON.stringify({
-        targetPath,
-        changedSourceRows,
-        changedSessionRows,
-      })}`)
-    }
 
     const shadowComparisons: SessionListShadowComparison[] = []
     const shadowTranscriptOpensBefore = options.readTranscriptBodyOpenCount()
@@ -1579,12 +1624,8 @@ export async function runDeterministicAcceptance(
         rowCount: indexedResult.sessions.length,
         transcriptBodyOpens,
       },
-      componentAppend: {
-        action: appendResult.kind === 'indexed' ? appendResult.action : appendResult.kind,
-        changedSourceRows,
-        changedSessionRows,
-        messageCountDelta,
-      },
+      firstAppend,
+      componentAppend,
       shadow: {
         comparisonCount: shadowComparisons.length,
         mismatchCount,

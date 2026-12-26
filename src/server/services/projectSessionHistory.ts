@@ -35,7 +35,7 @@ export type ProjectSessionPreviews = {
   total: number
 }
 export type ProjectHistoryRow = IndexedSessionRow & { logicalProjectRoot: string }
-type Snapshot = { identityRevision: string; scope: string; root: string | null; archived: boolean; expiresAt: number; rows: ProjectHistoryRow[] }
+type Snapshot = { identityRevision: string; scope: string; root: string | null; archived: boolean; rows: ProjectHistoryRow[] }
 
 const SNAPSHOT_TTL_MS = 5 * 60_000
 const SNAPSHOT_LIMIT = 16
@@ -47,7 +47,8 @@ export class ProjectSessionHistory {
   private catalog: { key: string; expiresAt: number; rows: ProjectHistoryRow[] } | null = null
   private readonly requests = new Map<string, Promise<ProjectHistoryRow[]>>()
   private readonly previewRequests = new Map<string, Promise<ProjectSessionPreviews>>()
-  private readonly snapshots = new Map<string, Snapshot>()
+  private readonly snapshots = new Map<string, Snapshot & { expiresAt: number }>()
+  private expiry?: { at: number; timer: ReturnType<typeof setTimeout> }
 
   constructor(private readonly source: {
     now: () => number
@@ -75,7 +76,7 @@ export class ProjectSessionHistory {
 
     const scope = this.source.scope()
     this.prune(scope)
-    let snapshotId: string
+    let snapshotId: string | undefined
     let snapshot: Snapshot
     let offset = 0
     if (cursor !== undefined) {
@@ -107,10 +108,7 @@ export class ProjectSessionHistory {
         const time = Date.parse(row.modifiedAt)
         return row.id !== beforeId && (time < beforeTime || (time === beforeTime && row.id.localeCompare(beforeId!) > 0))
       })
-      snapshotId = randomUUID()
-      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: rootKey, archived: Boolean(options.archived), expiresAt: this.source.now() + SNAPSHOT_TTL_MS, rows }
-      this.snapshots.set(snapshotId, snapshot)
-      this.prune(scope)
+      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: rootKey, archived: Boolean(options.archived), rows }
     }
 
     return this.hydrateSnapshotPage(snapshotId, snapshot, offset, limit, scope)
@@ -126,7 +124,7 @@ export class ProjectSessionHistory {
 
     const scope = this.source.scope()
     this.prune(scope)
-    let snapshotId: string
+    let snapshotId: string | undefined
     let snapshot: Snapshot
     let offset = 0
     if (cursor !== undefined) {
@@ -151,17 +149,14 @@ export class ProjectSessionHistory {
         const time = Date.parse(row.modifiedAt)
         return row.id !== beforeId && (time < beforeTime || (time === beforeTime && row.id.localeCompare(beforeId!) > 0))
       })
-      snapshotId = randomUUID()
-      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: null, archived: Boolean(options.archived), expiresAt: this.source.now() + SNAPSHOT_TTL_MS, rows }
-      this.snapshots.set(snapshotId, snapshot)
-      this.prune(scope)
+      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: null, archived: Boolean(options.archived), rows }
     }
 
     return this.hydrateSnapshotPage(snapshotId, snapshot, offset, limit, scope)
   }
 
   private async hydrateSnapshotPage(
-    snapshotId: string,
+    snapshotId: string | undefined,
     snapshot: Snapshot,
     offset: number,
     limit: number,
@@ -183,10 +178,15 @@ export class ProjectSessionHistory {
       }
       if (mutation !== this.source.mutation()) continue
       if (scope !== this.source.scope()) throw this.expired()
-      snapshot.expiresAt = this.source.now() + SNAPSHOT_TTL_MS
+      // Only a published cursor needs stable ordering. Keep its final page
+      // replayable, even if its original TTL elapsed while hydration awaited I/O.
+      if (!snapshotId && nextOffset === snapshot.rows.length) return { sessions, nextCursor: null }
+      snapshotId ??= randomUUID()
+      const expiresAt = this.source.now() + SNAPSHOT_TTL_MS
       this.snapshots.delete(snapshotId)
-      this.snapshots.set(snapshotId, snapshot)
+      this.snapshots.set(snapshotId, { ...snapshot, expiresAt })
       this.prune(scope)
+      this.scheduleExpiry(expiresAt)
       return {
         sessions,
         nextCursor: nextOffset < snapshot.rows.length
@@ -332,6 +332,7 @@ export class ProjectSessionHistory {
       // A building index can commit its first row before its revision changes.
       // Let the next sidebar poll see it rather than caching an empty launch.
       this.catalog = rows.length ? { key, expiresAt: this.source.now() + 5000, rows } : null
+      if (this.catalog) this.scheduleExpiry(this.catalog.expiresAt)
       return rows
     }
     throw new ApiError(409, 'Project history changed during loading; retry from the first page', 'PROJECT_HISTORY_CHANGED')
@@ -348,6 +349,31 @@ export class ProjectSessionHistory {
 
   private expired() {
     return new ApiError(409, 'Project history cursor expired; retry from the first page', 'PROJECT_HISTORY_CURSOR_EXPIRED')
+  }
+
+  // One unref'ed timer releases idle catalogs and cursor rows without waiting
+  // for another request. Refreshes can reuse the earlier wake-up.
+  private scheduleExpiry(at: number) {
+    if (this.expiry && this.expiry.at <= at) return
+    if (this.expiry) clearTimeout(this.expiry.timer)
+    const now = this.source.now()
+    const owner = new WeakRef(this)
+    const timer = setTimeout(() => owner.deref()?.expire(now), Math.max(100, at - now))
+    timer.unref?.()
+    this.expiry = { at, timer }
+  }
+
+  private expire(startedAt: number) {
+    this.expiry = undefined
+    const now = this.source.now()
+    if (this.catalog && this.catalog.expiresAt <= now) this.catalog = null
+    let next = this.catalog?.expiresAt ?? Infinity
+    for (const [id, snapshot] of this.snapshots) {
+      if (snapshot.expiresAt <= now) this.snapshots.delete(id)
+      else next = Math.min(next, snapshot.expiresAt)
+    }
+    // A frozen test clock must not continually re-arm real timeouts.
+    if (now > startedAt && Number.isFinite(next)) this.scheduleExpiry(next)
   }
 
   private prune(scope: string) {

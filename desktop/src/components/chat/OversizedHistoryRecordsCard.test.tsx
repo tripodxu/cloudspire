@@ -14,6 +14,7 @@ const RECORD: OversizedRecordSummary = {
   headPreview: 'AAAAA_HEAD',
   tailPreview: 'ZZZZZ_TAIL',
 }
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 
 beforeEach(() => {
   useSettingsStore.setState({ locale: 'en' })
@@ -22,6 +23,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+  else Reflect.deleteProperty(navigator, 'clipboard')
 })
 
 describe('OversizedHistoryRecordsCard', () => {
@@ -113,6 +116,41 @@ describe('OversizedHistoryRecordsCard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
     expect(screen.queryByTestId('oversized-record-content')).toBeNull()
+  })
+
+  it('keeps an empty chunk copyable and retries its continuation without restarting the record', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const record = { ...RECORD, initialCursor: 'first' }
+    const chunk = { ...RECORD, sourceVersion: 'v1', offset: 0 }
+    const text = '  文件 🚀\n\tend  '
+    const read = vi.spyOn(sessionsApi, 'getOversizedRecordChunk')
+      .mockResolvedValueOnce({ ...chunk, chunk: '', chunkBytes: 0, hasMore: true, nextOffset: 0, nextCursor: 'second' })
+      .mockRejectedValueOnce(new Error('retry continuation'))
+      .mockResolvedValueOnce({
+        ...chunk, chunk: text, chunkBytes: new TextEncoder().encode(text).length,
+        hasMore: false, nextOffset: null, nextCursor: null,
+      })
+      .mockResolvedValueOnce({ ...chunk, chunk: '', chunkBytes: 0, hasMore: false, nextOffset: null, nextCursor: null })
+
+    render(<OversizedHistoryRecordsCard sessionId="empty" records={[record]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Load chunk' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy' }))
+    expect(writeText).toHaveBeenCalledWith('')
+    expect(screen.queryByTestId('oversized-record-content')).toBeNull()
+    expect(screen.queryByText(RECORD.headPreview)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load next chunk' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect((await screen.findByTestId('oversized-record-content')).textContent).toBe(text)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(screen.getByText(RECORD.headPreview)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Load chunk' }))
+    await screen.findByRole('button', { name: 'Copy' })
+    expect(screen.queryByTestId('oversized-record-content')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Load next chunk' })).toBeNull()
+    expect(read.mock.calls.map(([, params]) => params.cursor)).toEqual(['first', 'second', 'second', 'first'])
   })
 
   it('supports cancelling an in-flight chunk request and retrying after failure', async () => {

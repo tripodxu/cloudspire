@@ -280,6 +280,23 @@ describe('SearchService session locator seam', () => {
       bytesRead: 200,
       rangesRead: 2,
     })
+
+    // A legacy gateway may ignore the requested subset, return duplicates,
+    // and use a different order. Keep the last mapping, sorted by file line.
+    const [user, metadata, assistant] = page.entries
+    page.entries = [assistant!, { ...user!, messageId: 'stale' }, metadata!, user!]
+    const legacy = await service.readSessionEntriesAtLines(
+      filePath,
+      new Set([3, 1]),
+      ['user', 'assistant'],
+    )
+    expect(legacy).toEqual(result)
+    expect(page.entries.map(entry => entry.jsonlLine)).toEqual([3, 1, 2, 1])
+    expect(await service.readSessionEntriesAtLines(
+      filePath,
+      new Set([1, 2, 3, 4]),
+      ['user', 'assistant'],
+    )).toBeNull()
   })
 
   test('returns null for an uncovered line or failed stale-range verification', async () => {

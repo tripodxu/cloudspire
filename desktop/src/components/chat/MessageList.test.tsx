@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   MessageList,
+  buildOffsetSnapshot,
   buildRenderModel,
   buildTurnRailPositions,
   buildVirtualItemOffsets,
@@ -14,6 +15,7 @@ import {
   resetSessionScrollSnapshotsForTests,
   shouldVirtualizeRenderItems,
   trailingStreamingRailPosition,
+  virtualOffsetAt,
 } from './MessageList'
 import type { ConversationNavigationItem } from './ConversationNavigator'
 import {
@@ -897,6 +899,77 @@ describe('MessageList nested tool calls', () => {
     act(() => observer.callback([{ target: item, borderBoxSize: [{ blockSize: oldHeight + 600, inlineSize: 800 }], contentRect: { height: oldHeight + 600 } } as unknown as ResizeObserverEntry], {} as ResizeObserver))
     await waitForProgrammaticScrollReset()
     expect(scrollTop).toBe(following ? scrollHeight - 500 : 7000)
+    dropSession(sessionId)
+  })
+
+  it('remeasures a visible row without rereading all offscreen heights in a long transcript', () => {
+    const sessionId = 'virtual-local-resize'
+    const observers = new Map<Element, ResizeObserverCallback>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) { observers.set(target, this.callback) }
+      disconnect() {}
+    })
+    const messages: UIMessage[] = Array.from({ length: 2048 }, (_, i) => ({
+      id: `local-${i}`, type: 'assistant_text', content: `line ${i}`, timestamp: i,
+    }))
+    useChatStore.setState({ sessions: { [sessionId]: makeSessionState({ messages }) } })
+    const heights = getHeightsForSession(sessionId)
+    const { container } = render(<MessageList sessionId={sessionId} />)
+    const row = container.querySelector<HTMLElement>('[data-virtual-message-item]')!
+    const read = vi.spyOn(heights, 'get')
+    act(() => observers.get(row)!([{
+      target: row, borderBoxSize: [{ blockSize: 184.25 }],
+    } as unknown as ResizeObserverEntry], {} as ResizeObserver))
+    expect(heights.get(row.dataset.virtualMessageItem!)).toBe(184.25)
+    expect(read.mock.calls.length).toBeLessThan(messages.length / 2)
+    read.mockRestore()
+    dropSession(sessionId)
+  })
+
+  it('applies the first mount measurement to a newly duplicated key above the viewport', async () => {
+    const sessionId = 'virtual-duplicate-on-reload'
+    const targetIndex = 320
+    const messages: UIMessage[] = Array.from({ length: 640 }, (_, i) => ({
+      id: `reload-${i}`, transcriptMessageId: `reload-${i}`, type: 'assistant_text',
+      content: i === 0 ? 'line\n'.repeat(360) : 'line', timestamp: i,
+    }))
+    const target = messages[targetIndex]!
+    const model = buildRenderModel(messages)
+    const estimate = estimateRenderItemHeight(model.renderItems[targetIndex]!)
+    const measured = estimate + 100
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const key = this.dataset.virtualMessageItem
+      const height = key === target.id ? measured : key ? estimate : 0
+      return { top: 0, bottom: height, width: 800, height } as DOMRect
+    })
+    const session = makeSessionState({ messages })
+    useChatStore.setState({ sessions: { [sessionId]: session } })
+    const { container } = render(<MessageList sessionId={sessionId} />)
+    const scroller = container.querySelector<HTMLElement>('.chat-scroll-area')!
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: messages.length * estimate })
+    await waitForProgrammaticScrollReset()
+    fireEvent.wheel(scroller, { deltaY: -100 })
+    scroller.scrollTop = targetIndex * estimate
+    fireEvent.scroll(scroller)
+    const heights = getHeightsForSession(sessionId)
+    expect(heights.has(messages[0]!.id)).toBe(false)
+    expect(heights.has(target.id)).toBe(false)
+
+    // A reload shortens the unmeasured first row and reuses an existing ID.
+    // The second occurrence enters the window at its old index. Its initial
+    // layout effect runs before the parent commits the new set of keys.
+    const restored = messages.slice()
+    restored[0] = { id: target.id, transcriptMessageId: target.id, type: 'assistant_text', content: 'earlier line', timestamp: 0 }
+    act(() => useChatStore.setState({ sessions: { [sessionId]: { ...session, messages: restored } } }))
+    expect(heights.get(target.id)).toBe(measured)
+    const firstKey = container.querySelector<HTMLElement>('[data-virtual-message-item]')!.dataset.virtualMessageItem
+    const firstIndex = restored.findIndex(row => row.id === firstKey)
+    expect(firstIndex).toBeGreaterThan(256)
+    expect(firstIndex).toBeLessThan(targetIndex)
+    const top = container.querySelector<HTMLElement>('[data-virtual-spacer="top"]')!
+    expect(Number.parseFloat(top.style.height)).toBe(firstIndex * estimate + (measured - estimate))
     dropSession(sessionId)
   })
 
@@ -9943,6 +10016,48 @@ describe('conversation navigation layout', () => {
     )
 
     expect(offsets).toEqual([0, 100, 350, 650])
+  })
+
+  it('keeps prior reading anchors intact across block boundaries, reloads and font changes', () => {
+    const keys = Array.from({ length: 1025 }, (_, i) => `row-${i}`)
+    const estimates = keys.map((signature, i) => ({ signature, contentWeight: 1, estimatedHeight: 40 + i % 17 }))
+    const heights = new Map<string, number>()
+    const allRows = { first: 0, last: Infinity }
+    const initial = buildOffsetSnapshot(keys, estimates, heights, allRows)
+    const readAll = (snapshot: typeof initial) => Array.from(
+      { length: snapshot.offsets.length }, (_, i) => virtualOffsetAt(snapshot.offsets, i),
+    )
+    const original = readAll(initial)
+    let current = initial
+    for (const [first, last] of [[0, 0], [255, 256], [257, 767], [1024, 1024], [512, 513]] as const) {
+      const before = readAll(current)
+      heights.set(keys[first]!, 47.125)
+      heights.set(keys[last]!, 112.75)
+      const next = buildOffsetSnapshot(keys, estimates, heights, { first, last }, current)
+      expect(readAll(current)).toEqual(before)
+      expect(readAll(next)).toEqual(buildVirtualItemOffsets(keys, estimates, heights))
+      current = next
+    }
+    const targets = [0, 255, 256, 512, 1024].map(i => ({ ...items[0]!, id: keys[i]!, renderIndex: i }))
+    const expected = buildVirtualItemOffsets(keys, estimates, heights)
+    expect(getActiveConversationNavigationItemId(targets, current.offsets, expected[512]! - 100, 400)).toBe(keys[512])
+    expect(getConversationNavigationTargetScrollTop(targets[2]!, current.offsets, 400, expected[1025]!)).toBe(expected[256]! - 100)
+    expect(virtualOffsetAt(current.offsets, 1026)).toBeUndefined()
+    expect(readAll(initial)).toEqual(original)
+
+    const reordered = [...keys].reverse()
+    const onlyTail = { first: 1024, last: 1024 }
+    const reload = buildOffsetSnapshot(reordered, estimates, heights, onlyTail, current)
+    expect(readAll(reload)).toEqual(buildVirtualItemOffsets(reordered, estimates, heights))
+    const updated = estimates.map(metric => ({ ...metric, estimatedHeight: 130 }))
+    const edited = buildOffsetSnapshot(reordered, updated, heights, onlyTail, reload)
+    expect(readAll(edited)).toEqual(buildVirtualItemOffsets(reordered, updated, heights))
+    heights.clear()
+    const reset = buildOffsetSnapshot(reordered, updated, heights, allRows, edited)
+    expect(readAll(reset)).toEqual(buildVirtualItemOffsets(reordered, updated, heights))
+    const otherHeights = new Map([[reordered[0]!, 333]])
+    const switched = buildOffsetSnapshot(reordered, updated, otherHeights, onlyTail, reset)
+    expect(readAll(switched)).toEqual(buildVirtualItemOffsets(reordered, updated, otherHeights))
   })
 
   it('selects the last navigation item above the viewport reading anchor', () => {

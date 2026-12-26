@@ -45,6 +45,8 @@ export async function recoverBoundedSessionHistory(options: {
       const saveUsageKey = database.query('INSERT OR REPLACE INTO usage_keys VALUES (?, ?, ?, ?, ?)')
       const saveParent = database.query('INSERT OR REPLACE INTO parents VALUES (?, ?)')
       const getParent = database.query('SELECT owner FROM parents WHERE id = ?')
+      const forgetParent = database.query('DELETE FROM parents WHERE id = ?')
+      let sawAgentChain = false
       const saveTool = database.query('INSERT OR REPLACE INTO tools VALUES (?, ?, ?, ?, ?)')
       const getTool = database.query('SELECT ordinal, json, legacy, name FROM tools WHERE id = ?')
       const saveEvidence = database.query('INSERT OR REPLACE INTO evidence VALUES (?, ?, ?, ?)')
@@ -62,7 +64,11 @@ export async function recoverBoundedSessionHistory(options: {
       const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }
       const saveActivity = (evidence: Evidence, category: 'activity' | 'workspace' = 'activity') => {
         const json = JSON.stringify(evidence.message)
-        if (Buffer.byteLength(json) > STATE_RECORD_BYTES) { omitted++; completeness[category] = false; return }
+        if (Buffer.byteLength(json) > STATE_RECORD_BYTES) {
+          omitted++
+          completeness[category] = false
+          return false
+        }
         const previous = getEvidenceCategory.get(evidence.message.id) as { category: 'activity' | 'workspace' } | null
         if (previous && previous.category !== category) {
           // A mixed message can produce multiple projections with the same id.
@@ -71,15 +77,28 @@ export async function recoverBoundedSessionHistory(options: {
           completeness[previous.category] = false
         }
         saveEvidence.run(evidence.message.id, evidence.ordinal, json, category)
+        return true
       }
       const scan = await streamBoundedHistory(options.filePath, (entry) => {
         ordinal++
-        const inherited = typeof entry.parentUuid === 'string' ? (getParent.get(entry.parentUuid) as { owner?: string } | null)?.owner : undefined
+        const inherited = sawAgentChain && typeof entry.parentUuid === 'string'
+          ? (getParent.get(entry.parentUuid) as { owner: string } | null)?.owner
+          : undefined
         const owner = typeof entry.parent_tool_use_id === 'string' && entry.parent_tool_use_id
           ? entry.parent_tool_use_id : entry.isSidechain === true ? inherited : undefined
         const rawContent = (entry.message as { content?: unknown } | undefined)?.content
         const agentCall = Array.isArray(rawContent) ? rawContent.find(block => block?.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task') && typeof block.id === 'string') : undefined
-        if (typeof entry.uuid === 'string') saveParent.run(entry.uuid, agentCall?.id ?? inherited ?? null)
+        // Only Agent/Task chains can be inherited, including through non-sidechain
+        // messages. A repeated UUID with no chain replaces its earlier ancestry.
+        if (typeof entry.uuid === 'string') {
+          const chain = agentCall?.id ?? inherited
+          if (chain !== undefined) {
+            saveParent.run(entry.uuid, chain)
+            sawAgentChain = true
+          } else if (sawAgentChain) {
+            forgetParent.run(entry.uuid)
+          }
+        }
         const notifications = options.notifications(entry)
         for (const notice of notifications) {
           const compact = { ...notice, ...(notice.summary ? { summary: brief(notice.summary) } : {}), ...(notice.result ? { result: brief(notice.result) } : {}) }
@@ -189,14 +208,10 @@ export async function recoverBoundedSessionHistory(options: {
             saveActivity({ ordinal, message: { ...base, content: [{ type: 'tool_result', tool_use_id: block.tool_use_id, content: '' }], toolUseResult: { backgroundTaskId: taskId } } })
           }
         }
-        if (workspaceCalls.length) {
-          const compact = { ...base, content: workspaceCalls }
-          const json = JSON.stringify(compact)
-          if (Buffer.byteLength(json) > STATE_RECORD_BYTES) { omitted++; completeness.workspace = false }
-          else {
-            saveActivity({ ordinal, message: compact }, 'workspace')
-            for (const block of workspaceCalls) saveTool.run(block.id, ordinal, json, 0, block.name)
-          }
+        if (workspaceCalls.length && saveActivity({ ordinal, message: { ...base, content: workspaceCalls } }, 'workspace')) {
+          // Workspace results only need the tool name to match the evidence above.
+          // Only background shell calls read the JSON stored in the tools index.
+          for (const block of workspaceCalls) saveTool.run(block.id, ordinal, '', 0, block.name)
         }
         if (workspaceResults.length) saveActivity({ ordinal, message: { ...base, content: workspaceResults, toolUseResult: message.toolUseResult } }, 'workspace')
         if (agentBlocks.length) saveActivity({ ordinal, message: { ...base, content: agentBlocks } })

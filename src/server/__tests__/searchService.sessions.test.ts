@@ -1046,6 +1046,36 @@ describe('SearchService.searchSessions', () => {
     expect(results[0].matchCount).toBe(1)
   })
 
+  it('counts the entire fallback stream while retaining only the first visible segments', async () => {
+    const lines = [
+      '{malformed findme',
+      JSON.stringify({ type: 'user', uuid: 'first', message: { content: [
+        { type: 'tool_result', content: 'findme' },
+        { type: 'text', text: 'FindMe 第一个🙂' },
+        { type: 'text', text: 'findme 第二个' },
+      ] } }),
+      JSON.stringify({ type: 'assistant', uuid: 'tool', message: { content: [
+        { type: 'tool_use', input: { value: 'findme' } },
+      ] } }),
+      ...Array.from({ length: 2048 }, (_, index) => JSON.stringify({
+        type: 'assistant', uuid: 'body-' + index, message: { content: 'findme #' + index },
+      })),
+    ]
+    const filePath = await writeSessionFile('proj-a', 'broad', [])
+    const data = lines.join('\r\n')
+    await fs.writeFile(filePath, data, 'utf8')
+    const fallback = new SearchService({ searchIndexedContent: () => null, readEntriesAtLines: async () => null })
+    const metrics = { candidateFiles: 0, filesOpened: 0, bytesRead: 0, fallbackFiles: 0 }
+    const result = await fallback.searchSessions('findme', { matchesPerSession: 3, metrics })
+    expect(result.results[0]?.matchCount).toBe(2050)
+    expect(result.results[0]?.matches.map(match => [match.messageId, match.lineNumber, match.snippet])).toEqual([
+      ['first', 2, 'FindMe 第一个🙂'], ['first', 2, 'findme 第二个'], ['body-0', 4, 'findme #0'],
+    ])
+    expect(metrics).toMatchObject({ fallbackFiles: 1, bytesRead: Buffer.byteLength(data) })
+    const exact = await fallback.searchSessions('findme', { caseSensitive: true, matchesPerSession: 0 })
+    expect(exact.results[0]).toMatchObject({ matchCount: 2049, matches: [] })
+  })
+
   it('throws on empty or whitespace-only query', async () => {
     await expect(service.searchSessions('')).rejects.toThrow()
     await expect(service.searchSessions('   ')).rejects.toThrow()

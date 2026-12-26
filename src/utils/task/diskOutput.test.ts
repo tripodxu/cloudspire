@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import * as fsPromises from 'fs/promises'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
@@ -7,6 +7,7 @@ import {
   _clearOutputsForTest,
   _resetTaskOutputDirForTest,
   _setSymlinkCapableForTest,
+  DiskTaskOutput,
   appendTaskOutput,
   cleanupTaskOutput,
   flushTaskOutput,
@@ -186,6 +187,124 @@ describe('initTaskOutputAsSymlink', () => {
 })
 
 describe('appendTaskOutput', () => {
+  test('bounds each disk write without changing UTF-8 bytes, ordering or cancellation', async () => {
+    const taskId = 'append-backlog'
+    const path = getTaskOutputPath(taskId)
+    const output = new DiskTaskOutput(taskId)
+    const realOpen = fsPromises.open
+    let largest = 0
+    let writes = 0
+    const spy = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args)
+      if (args[0] !== path) return handle
+      const track = (length: number) => {
+        largest = Math.max(largest, length)
+        if (++writes === 1) {
+          // cancel() only drops the pending queue, not the batch already writing.
+          output.append('discard me')
+          output.cancel()
+          output.append('after')
+        }
+      }
+      const append = handle.appendFile.bind(handle)
+      const write = handle.write.bind(handle)
+      Object.assign(handle, {
+        async appendFile(data: Buffer) {
+          track(data.length)
+          await append(data)
+        },
+        async write(data: Buffer, offset: number, length: number) {
+          track(length)
+          return write(data, offset, length)
+        },
+      })
+      return handle
+    })
+    try {
+      const chunks = [
+        'x'.repeat(1024 * 1024 - 1) + '🚀',
+        '中文🙂'.repeat(150_000),
+        '\ud800',
+        '\udc00',
+        '',
+        'end',
+      ]
+      for (const chunk of chunks) output.append(chunk)
+      const done = output.flush()
+      expect(output.flush()).toBe(done)
+      await done
+      expect(readFileSync(path).equals(Buffer.concat([...chunks, 'after'].map(s => Buffer.from(s))))).toBe(true)
+      expect(largest).toBeGreaterThan(0)
+      expect(largest).toBeLessThanOrEqual(1024 * 1024)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test('a short write followed by a transient error never replays bytes or skips a suffix', async () => {
+    const taskId = 'append-interrupted'
+    const path = getTaskOutputPath(taskId)
+    const output = new DiskTaskOutput(taskId)
+    const realOpen = fsPromises.open
+    let calls = 0
+    const spy = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args)
+      if (args[0] !== path) return handle
+      const write = handle.write.bind(handle)
+      Object.assign(handle, {
+        async write(data: Buffer, offset: number, length: number) {
+          calls++
+          if (calls === 1) return write(data, offset, 7)
+          if (calls === 2) {
+            output.append('ordered last')
+            throw Object.assign(new Error('interrupted'), { code: 'EINTR' })
+          }
+          return write(data, offset, length)
+        },
+      })
+      return handle
+    })
+    try {
+      const text = '中文🚀'.repeat(300_000)
+      output.append(text)
+      output.append('tail')
+      await output.flush()
+      expect(calls).toBeGreaterThanOrEqual(5)
+      expect(readFileSync(path).equals(Buffer.from(text + 'tailordered last'))).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test('retries a failed open and includes data appended during the close', async () => {
+    const taskId = 'append-retry'
+    const path = getTaskOutputPath(taskId)
+    const output = new DiskTaskOutput(taskId)
+    const realOpen = fsPromises.open
+    let attempts = 0
+    const spy = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      if (args[0] !== path) return realOpen(...args)
+      if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EMFILE' })
+      const handle = await realOpen(...args)
+      if (attempts === 2) {
+        const close = handle.close.bind(handle)
+        handle.close = async () => {
+          output.append('later')
+          await close()
+        }
+      }
+      return handle
+    })
+    try {
+      output.append('initial')
+      await output.flush()
+      expect(attempts).toBe(3)
+      expect(readFileSync(path, 'utf8')).toBe('initiallater')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   test('appends across calls and reports size', async () => {
     const taskId = 'append-basic'
     appendTaskOutput(taskId, 'first\n')

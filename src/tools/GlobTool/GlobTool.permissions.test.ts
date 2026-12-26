@@ -96,4 +96,18 @@ describe('Glob effective search-root permissions', () => {
     expect(GlobTool.getPath(input)).toBe(rootPath)
     expect((await GlobTool.checkPermissions(input, context())).behavior).toBe('ask')
   })
+
+  it('reports truncation only for paths beyond the requested page', async () => {
+    const search = spyOn(ripgrep, 'ripGrep').mockImplementation(async (_args, _path, _signal, page) =>
+      ripgrep.splitRipgrepOutput('one.ts\r\n\r\ntwo.ts\nthree.ts\n', page))
+    try {
+      for (const maxResults of [2, 3]) {
+        const result = await GlobTool.call({ pattern: '*.ts' }, { ...context(), globLimits: { maxResults } })
+        expect(result.data.filenames).toEqual(['one.ts', 'two.ts', 'three.ts'].slice(0, maxResults))
+        expect(result.data.truncated).toBe(maxResults === 2)
+      }
+    } finally {
+      search.mockRestore()
+    }
+  })
 })

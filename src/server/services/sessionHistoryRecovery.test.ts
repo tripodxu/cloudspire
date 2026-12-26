@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdtemp, mkdir, writeFile, appendFile, rm, stat } from 'node:fs/promises'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdtemp, mkdir, writeFile, appendFile, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionService } from './sessionService.js'
-import { HISTORY_SCAN_BYTES, HISTORY_SEMANTIC_RECORD_BYTES } from './boundedSessionHistory.js'
+import { recoverBoundedSessionHistory } from './sessionHistoryRecovery.js'
+import * as history from './boundedSessionHistory.js'
+import { HISTORY_SCAN_BYTES, HISTORY_SEMANTIC_RECORD_BYTES, withHistoryReadBudget } from './boundedSessionHistory.js'
 
 let directory: string
 let configBefore: string | undefined
@@ -24,6 +27,266 @@ afterEach(async () => {
   if (configBefore === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = configBefore
   await rm(directory, { recursive: true, force: true })
+})
+
+test('one workspace projection retains every edit and its out-of-order result without serializing the group again', async () => {
+  let serializations = 0
+  const names = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit']
+  const calls = names.map((name, i) => ({ type: 'tool_use', name, id: 'use-' + i, input: { file_path: '/tmp/' + i } }))
+  const results = calls.map(({ id }) => ({ type: 'tool_result', tool_use_id: id, content: 'saved ' + id })).reverse()
+  await writeFile(file, [
+    entry('assistant', 'edits', calls),
+    entry('user', 'edited', [...results, { type: 'tool_result', tool_use_id: 'unknown', content: 'ignore' }]),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  const recovered = await recoverBoundedSessionHistory({
+    filePath: file,
+    notifications: () => [],
+    toMessage(raw) {
+      const { uuid: id, type, timestamp, message } = raw as ReturnType<typeof entry>
+      if (id === 'edits') {
+        const first = (message.content as typeof calls)[0]!
+        Object.defineProperty(first, 'toJSON', {
+          value() {
+            serializations++
+            return { ...first }
+          },
+        })
+      }
+      return { id, type: type === 'assistant' ? 'assistant' : 'user', timestamp, content: message.content }
+    },
+  })
+  expect(recovered.status).toBe('ready')
+  expect(recovered.omittedRecords).toBe(0)
+  expect(recovered.messages.map(row => row.content)).toEqual([calls, results])
+  expect(serializations).toBe(1)
+})
+
+test('an oversized workspace group does not recover orphaned results or suppress a later valid edit', async () => {
+  await writeFile(file, [
+    entry('assistant', 'too-big', ['old-a', 'old-b'].map(key => ({
+      type: 'tool_use', id: key, name: 'Write', input: { file_path: key, content: 'x'.repeat(34 * 1024) },
+    }))),
+    entry('assistant', 'ok', [{ type: 'tool_use', id: 'good', name: 'Edit', input: { file_path: 'new' } }]),
+    entry('user', 'results', ['old-a', 'good', 'old-b'].map(key => ({ type: 'tool_result', tool_use_id: key, content: 'ok' }))),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  const recovered = await service.getSessionHistoryRecovery(id)
+  expect(recovered.completeness).toMatchObject({ workspace: false, activity: true })
+  expect(recovered.omittedRecords).toBe(1)
+  expect(recovered.messages.map(row => row.id)).toEqual(['ok', 'results'])
+  expect(recovered.messages[1]?.content).toEqual([{ type: 'tool_result', tool_use_id: 'good', content: 'ok' }])
+})
+
+test('concurrent windows share one recovery scan per source version without exhausting the recovery queue', async () => {
+  const rows = Array.from({ length: 128 }, (_, i) => entry('user', 'id-' + i, 'a'.repeat(4096)))
+  await writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const copies = await Promise.all(Array.from({ length: 12 }, () => service.getSessionHistoryRecovery(id)))
+  for (const copy of copies) expect(copy).toBe(copies[0])
+  await appendFile(file, JSON.stringify(entry('assistant', 'new', 'new response')) + '\n')
+  const changed = await service.getSessionHistoryRecovery(id)
+  expect(changed.sourceVersion).not.toBe(copies[0]!.sourceVersion)
+  expect(changed).not.toBe(copies[0])
+})
+
+function subscribedToAbort(controller: AbortController, count = 1) {
+  const original = controller.signal.addEventListener.bind(controller.signal)
+  const subscribed = Promise.withResolvers<void>()
+  controller.signal.addEventListener = (type, listener, options) => {
+    original(type, listener, options)
+    if (type === 'abort' && --count === 0) subscribed.resolve()
+  }
+  return subscribed.promise
+}
+
+test('a cancelled recovery waiter cannot cancel another window or poison the next read', async () => {
+  await writeFile(file, JSON.stringify(entry('user', 'id', 'real content')) + '\n')
+  const one = new AbortController()
+  const two = new AbortController()
+  const cancelled = new AbortController()
+  let remaining!: Promise<Awaited<ReturnType<SessionService['getSessionHistoryRecovery']>>>
+  // Hold the only SQLite scan slot until both callers are subscribed.
+  await withHistoryReadBudget(undefined, async () => {
+    const listeners = [subscribedToAbort(one), subscribedToAbort(two)]
+    const first = service.getSessionHistoryRecovery(id, { signal: one.signal })
+    remaining = service.getSessionHistoryRecovery(id, { signal: two.signal })
+    await Promise.all(listeners)
+    one.abort(new Error('first closed'))
+    await expect(first).rejects.toThrow('first closed')
+  }, 'recovery')
+  const result = await remaining
+  expect(await service.getSessionHistoryRecovery(id)).toBe(result)
+  service.releaseSessionReadCaches(id)
+  await withHistoryReadBudget(undefined, async () => {
+    const subscribed = subscribedToAbort(cancelled)
+    const gone = service.getSessionHistoryRecovery(id, { signal: cancelled.signal })
+    await subscribed
+    cancelled.abort(new Error('last closed'))
+    await expect(gone).rejects.toThrow('last closed')
+  }, 'recovery')
+  expect(await service.getSessionHistoryRecovery(id)).toEqual(result)
+})
+
+test('disconnect cleanup releases only the closed session’s regenerable projections', async () => {
+  const other = '00000000-bbbb-cccc-dddd-eeeeeeeeeeee'
+  const data = JSON.stringify(entry('assistant', 'one', [{ type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: 'here' } }])) + '\n'
+  await writeFile(file, data)
+  await writeFile(file.replace(id, other), data)
+  const recovered = await service.getSessionHistoryRecovery(id)
+  const kept = await service.getSessionHistoryRecovery(other)
+  const card = await service.getSubagentRunLookup(id, 't1')
+  const otherCard = await service.getSubagentRunLookup(other, 't1')
+  service.releaseSessionReadCaches(id)
+  expect(await service.getSessionHistoryRecovery(other)).toBe(kept)
+  expect(await service.getSubagentRunLookup(other, 't1')).toBe(otherCard)
+  const fresh = await service.getSessionHistoryRecovery(id)
+  const freshCard = await service.getSubagentRunLookup(id, 't1')
+  expect(fresh).not.toBe(recovered)
+  expect(fresh).toEqual(recovered)
+  expect(freshCard).not.toBe(card)
+  expect(freshCard).toEqual(card)
+})
+
+test('cleanup while reading returns the result to the open request without repopulating a retired cache', async () => {
+  await writeFile(file, JSON.stringify(entry('assistant', 'task', [
+    { type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: 'work' } },
+  ])) + '\n')
+  for (const cleanup of [() => service.releaseSessionReadCaches(id), () => service.trimIdleCaches()]) {
+    service.releaseSessionReadCaches(id)
+    const read = service.getSessionHistoryRecovery(id)
+    const lookup = service.getSubagentRunLookup(id, 't1')
+    cleanup()
+    const [first, card] = await Promise.all([read, lookup])
+    expect(card.messages.length).toBeGreaterThan(0)
+    const fresh = await service.getSessionHistoryRecovery(id)
+    const freshCard = await service.getSubagentRunLookup(id, 't1')
+    expect(fresh).toEqual(first)
+    expect(fresh).not.toBe(first)
+    expect(freshCard).toEqual(card)
+    expect(freshCard).not.toBe(card)
+  }
+})
+
+test('parallel subagent lookups share a scan for one reference and refresh after an append', async () => {
+  await writeFile(file, JSON.stringify(entry('assistant', 'task', [
+    { type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: 'work' } },
+    { type: 'tool_use', id: 't2', name: 'Agent', input: { prompt: 'other' } },
+  ])) + '\n')
+  const cards = await Promise.all(Array.from({ length: 16 }, () => service.getSubagentRunLookup(id, 't1')))
+  for (const card of cards) expect(card).toBe(cards[0])
+  const other = await service.getSubagentRunLookup(id, 't2')
+  expect(other).not.toEqual(cards[0])
+  await appendFile(file, JSON.stringify(entry('user', 'response', [
+    { type: 'tool_result', tool_use_id: 't1', content: 'done' },
+  ])) + '\n')
+  const updated = await service.getSubagentRunLookup(id, 't1')
+  expect(updated.messages.length).toBeGreaterThan(cards[0]!.messages.length)
+})
+
+test('a replacement between subagent lookup and scan cannot populate the original file’s cache', async () => {
+  const record = (uuid: string) => JSON.stringify(entry('assistant', uuid, [
+    { type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: uuid } },
+  ])) + '\n'
+  await writeFile(file, record('original'))
+  const original = await stat(file, { bigint: true })
+  const internals = service as unknown as { scanSubagentRun: (...args: unknown[]) => Promise<unknown> }
+  const scan = internals.scanSubagentRun.bind(service)
+  // The lookup has selected a cache key, but the queued scan has not opened the file.
+  internals.scanSubagentRun = async (...args) => {
+    internals.scanSubagentRun = scan
+    await rename(file, file + '.saved')
+    await writeFile(file, record('replacement'))
+    return scan(...args)
+  }
+  const replacement = await service.getSubagentRunLookup(id, 't1')
+  expect(replacement.messages.map(message => message.id)).toEqual(['replacement'])
+
+  await rename(file, file + '.temporary')
+  await rename(file + '.saved', file)
+  const restored = await stat(file, { bigint: true })
+  expect([restored.dev, restored.ino, restored.size, restored.mtimeNs])
+    .toEqual([original.dev, original.ino, original.size, original.mtimeNs])
+  const fresh = await service.getSubagentRunLookup(id, 't1')
+  expect(fresh.messages.map(message => message.id)).toEqual(['original'])
+  expect(await service.getSubagentRunLookup(id, 't1')).toBe(fresh)
+})
+
+for (const mode of ['recovery', 'subagent', 'page'] as const) {
+  test(mode + ' waiters arriving after a restore never inherit a transient replacement', async () => {
+    const record = (uuid: string) => JSON.stringify(entry('assistant', uuid, [
+      { type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: uuid } },
+    ])) + '\n'
+    await writeFile(file, record('original'))
+    const restored = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    // A was probed, B is opened, then A is put back before a second window
+    // even begins its request. Only the first reader could have observed B.
+    const replace = async <T>(scan: () => Promise<T>) => {
+      await rename(file, file + '.saved')
+      await writeFile(file, record('replacement'))
+      const value = await scan()
+      await rename(file, file + '.temporary')
+      await rename(file + '.saved', file)
+      restored.resolve()
+      await release.promise
+      return value
+    }
+    const page = history.readBoundedHistoryPage
+    const stream = history.streamBoundedHistory
+    const spy = mode === 'page'
+      ? spyOn(history, 'readBoundedHistoryPage').mockImplementationOnce((...args) => replace(() => page(...args)))
+      : spyOn(history, 'streamBoundedHistory').mockImplementationOnce((...args) => replace(() => stream(...args)))
+    const read = (signal?: AbortSignal) => {
+      if (mode === 'recovery') return service.getSessionHistoryRecovery(id, { signal })
+      if (mode === 'subagent') return service.getSubagentRunLookup(id, 't1', undefined, signal)
+      return service.getSessionHistoryPage(id, { signal, projectContext: false })
+    }
+    const pending: Promise<unknown>[] = []
+    try {
+      const first = read()
+      pending.push(first)
+      await Promise.race([restored.promise, first])
+      const controller = new AbortController()
+      // The page reader subscribes once for discovery and again for the scan.
+      const joined = subscribedToAbort(controller, mode === 'page' ? 2 : 1)
+      const later = read(controller.signal)
+      pending.push(later)
+      await Promise.race([joined, later])
+      const cancelled = new AbortController()
+      const waiting = subscribedToAbort(cancelled, mode === 'page' ? 2 : 1)
+      const leaving = read(cancelled.signal)
+      pending.push(leaving)
+      await Promise.race([waiting, leaving])
+      const retry = subscribedToAbort(cancelled)
+      release.resolve()
+      await Promise.race([retry, leaving])
+      cancelled.abort(new Error('closed during refresh'))
+      await expect(leaving).rejects.toThrow('closed during refresh')
+      expect((await first).messages.map(row => row.id)).toEqual(['replacement'])
+      expect((await later).messages.map(row => row.id)).toEqual(['original'])
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally {
+      release.resolve()
+      await Promise.allSettled(pending)
+      spy.mockRestore()
+    }
+  })
+}
+
+test('deletion frees both cached projections even before the last client closes', async () => {
+  await writeFile(file, JSON.stringify(entry('assistant', 'task', [
+    { type: 'tool_use', id: 't1', name: 'Agent', input: { prompt: 'work' } },
+  ])) + '\n')
+  await service.getSessionHistoryRecovery(id)
+  await service.getSubagentRunLookup(id, 't1')
+  const cache = service as unknown as {
+    historyRecoveryCache: Map<string, unknown>
+    subagentLookupCache: Map<string, unknown>
+  }
+  expect(cache.historyRecoveryCache.size).toBe(1)
+  expect(cache.subagentLookupCache.size).toBe(1)
+  const result = await service.deleteSessions([id])
+  expect(result.successes).toEqual([id])
+  expect(cache.historyRecoveryCache.size).toBe(0)
+  expect(cache.subagentLookupCache.size).toBe(0)
 })
 
 test('history pages recover after clearing a cached transcript in place', async () => {
@@ -86,6 +349,74 @@ test('recovery counts the final usage of a reply whose first content-block line 
   ].map(value => JSON.stringify(value)).join('\n') + '\n')
   const recovery = await service.getSessionHistoryRecovery(id)
   expect(recovery.tokenUsage).toEqual({ input_tokens: 14, output_tokens: 26, cache_read_tokens: 500, cache_creation_tokens: 0 })
+})
+
+test('ordinary root history does not write a temporary row for every message', async () => {
+  const rows = Array.from({ length: 512 }, (_, i) =>
+    entry('user', String(i), 'root', { parentUuid: i ? String(i - 1) : null }))
+  await writeFile(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  // Count actual changes on the recovery connection, independent of its schema.
+  const changes: number[] = []
+  const close = Database.prototype.close
+  const closing = spyOn(Database.prototype, 'close').mockImplementation(function (this: Database, ...args: Parameters<Database['close']>) {
+    try {
+      if (this.filename.includes('claude-history-recovery-')) {
+        const row = this.query('SELECT total_changes() AS count').get() as { count: number }
+        changes.push(row.count)
+      }
+    } finally {
+      close.apply(this, args)
+    }
+  })
+  try {
+    const recovered = await service.getSessionHistoryRecovery(id)
+    expect(recovered.messages.map(message => message.id)).toEqual(['511'])
+    expect(changes).toEqual([0])
+  } finally {
+    closing.mockRestore()
+  }
+})
+
+test('recovery follows agent ancestry through root messages and retires reused UUIDs without losing sidechain usage', async () => {
+  const call = (name: string, id: string) => [{ type: 'tool_use', name, id, input: {} }]
+  const side = (uuid: string, parentUuid: string, extra: object = {}) =>
+    entry('assistant', uuid, '', {
+      parentUuid, isSidechain: true,
+      message: { role: 'assistant', content: uuid, usage: { input_tokens: 2, output_tokens: 1 } },
+      ...extra,
+    })
+  await writeFile(file, [
+    entry('assistant', 'first', call('Agent', '')),
+    side('first-child', 'first'),
+    entry('assistant', 'owner', call('Agent', 'agent-1')),
+    entry('assistant', 'bridge', 'ordinary root', { parentUuid: 'owner' }),
+    side('child', 'bridge'),
+    side('explicit', 'child', { parent_tool_use_id: 'explicit-owner' }),
+    side('after-explicit', 'explicit'),
+    entry('assistant', 'bridge', 'replacement root'),
+    side('after-reuse', 'bridge'),
+    side('missing', 'unseen'),
+    entry('assistant', 'nested', call('Task', ''), { parentUuid: 'owner' }),
+    side('empty', 'nested'),
+    side('after-empty', 'empty'),
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  const owners: Array<[unknown, string | undefined]> = []
+  await recoverBoundedSessionHistory({
+    filePath: file,
+    notifications: () => [],
+    toMessage(raw, owner) {
+      if (raw.isSidechain) owners.push([raw.uuid, owner ?? undefined])
+      return null
+    },
+  })
+  expect(owners).toEqual([
+    ['first-child', ''],
+    ['child', 'agent-1'], ['explicit', 'explicit-owner'], ['after-explicit', 'agent-1'],
+    ['after-reuse', undefined], ['missing', undefined], ['empty', ''], ['after-empty', ''],
+  ])
+  const recovery = await service.getSessionHistoryRecovery(id)
+  expect(recovery.messages.map(message => message.id)).toEqual(['first', 'owner', 'nested'])
+  expect(recovery.tokenUsage).toMatchObject({ input_tokens: 16, output_tokens: 8 })
 })
 
 test('recovery retains tool lifecycle ownership and does not revive child tools as root work', async () => {

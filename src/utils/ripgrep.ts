@@ -500,10 +500,34 @@ export async function ripGrepStream(
   })
 }
 
+type ResultPage = { limit: number; offset: number }
+
+// A caller paging in ripgrep's original order needs one extra nonempty line
+// to distinguish an exact fit from a truncated result. Keep the prefix so
+// pagination and its reporting stay with the caller.
+export function splitRipgrepOutput(stdout: string, page?: ResultPage): string[] {
+  const cap = page && Number.isSafeInteger(page.limit) && page.limit > 0 &&
+    Number.isSafeInteger(page.offset) && page.offset >= 0
+    ? page.offset + page.limit + 1
+    : Infinity
+  const text = stdout.trim()
+  const lines: string[] = []
+  let start = 0
+  while (start < text.length && lines.length < cap) {
+    const newline = text.indexOf('\n', start)
+    const end = newline === -1 ? text.length : newline
+    const stop = text[end - 1] === '\r' ? end - 1 : end
+    if (stop > start) lines.push(text.slice(start, stop))
+    start = end + 1
+  }
+  return lines
+}
+
 export async function ripGrep(
   args: string[],
   target: string,
   abortSignal: AbortSignal,
+  page?: ResultPage,
 ): Promise<string[]> {
   await codesignRipgrepIfNecessary()
 
@@ -521,13 +545,7 @@ export async function ripGrep(
     ): void => {
       // Success case
       if (!error) {
-        resolve(
-          stdout
-            .trim()
-            .split('\n')
-            .map(line => line.replace(/\r$/, ''))
-            .filter(Boolean),
-        )
+        resolve(splitRipgrepOutput(stdout, page))
         return
       }
 
@@ -577,11 +595,8 @@ export async function ripGrep(
 
       let lines: string[] = []
       if (hasOutput) {
-        lines = stdout
-          .trim()
-          .split('\n')
-          .map(line => line.replace(/\r$/, ''))
-          .filter(Boolean)
+        // Only the real final line can be torn. Never page before dropping it.
+        lines = splitRipgrepOutput(stdout)
         // Drop last line for timeouts and buffer overflow - it may be incomplete
         if (lines.length > 0 && (isTimeout || isBufferOverflow)) {
           lines = lines.slice(0, -1)

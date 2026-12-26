@@ -153,7 +153,20 @@ export class P2PBroker {
     const peer: Peer = {
       id, deviceId, createdAt: this.now(), activeAt: this.now(), open: false,
       outbound: [], outboundComplete: false, delivered: false, waiters: new Set(),
-      mux: createP2PMux({ deviceId, gateway, send: (channel, frame) => this.endpoint?.send(`${id}|${channel}|${frame}`) }),
+      mux: createP2PMux({
+        deviceId,
+        gateway,
+        send: (channel, frame) => {
+          // Even an empty payload has a nonempty envelope. Bun's -1 means
+          // queued, 0 means dropped. Some endpoint adapters return void.
+          try {
+            if (this.endpoint && this.endpoint.send(`${id}|${channel}|${frame}`) !== 0) return
+          } catch { /* the loopback socket closed during a write */ }
+          // Stop this peer before a later fragment can complete a truncated
+          // message. Its resumable sockets will replay on the next path.
+          this.close(id)
+        },
+      }),
     }
     this.peers.set(id, peer)
     const answer = new Promise<{ sdp: string; candidates: string[]; complete: boolean }>((resolve, reject) => {

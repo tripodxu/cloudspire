@@ -22,7 +22,7 @@ test('side question HTTP controls preserve active/idle main session and cancel o
   const original = { ...process.env }
   const env = createSandboxedTestEnvironment(home, {
     CLAUDE_CLI_PATH: fileURLToPath(new URL('../fixtures/mock-sdk-cli.ts', import.meta.url)),
-    CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1', MOCK_SDK_STREAM_DELAY_MS: '1500',
+    CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1',
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1',
   })
   for (const key of Object.keys(process.env)) delete process.env[key]
@@ -49,9 +49,13 @@ test('side question HTTP controls preserve active/idle main session and cancel o
     socket.addEventListener('message', event => events.push(JSON.parse(String(event.data))))
     await eventually(async () => events, values => values.some(value => value.type === 'connected'), 'root websocket')
     const endpoint = `/api/sessions/${root.sessionId}/side-question`
-    socket.send(JSON.stringify({ type: 'user_message', content: 'Main fixture task' }))
+    // A registered runtime can still be waiting for the CLI to accept the
+    // message. Hold a real in-progress turn until the side work is finished.
     const { conversationService } = await import('../../services/conversationService.js')
-    await eventually(async () => conversationService.hasSession(root.sessionId), Boolean, 'runtime started')
+    const { hasSideQuestionPowerActivity } = await import('../../api/sideQuestions.js')
+    socket.send(JSON.stringify({ type: 'user_message', content: 'MOCK_RECONNECT_GATE Main fixture task' }))
+    await eventually(async () => events, values => values.some(value => value.type === 'thinking'), 'main turn started')
+    expect(conversationService.hasSession(root.sessionId)).toBe(true)
     const questionId = crypto.randomUUID()
     const response = await api(endpoint, { questionId, question: 'Explain isolated side question', history: [{ question: 'previous', response: 'answer' }] })
     expect(response.questionId).toBe(questionId)
@@ -61,10 +65,13 @@ test('side question HTTP controls preserve active/idle main session and cancel o
     expect(duplicate.status).toBe(409)
     const cancelId = crypto.randomUUID()
     const pending = fetch(base + endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ questionId: cancelId, question: 'MOCK_SLOW cancelled side question' }) })
-    await Bun.sleep(100)
+    await eventually(async () => hasSideQuestionPowerActivity(), Boolean, 'side question pending')
     const cancelled = await fetch(base + endpoint + '/' + cancelId, { method: 'DELETE' })
     expect(await cancelled.json()).toEqual({ questionId: cancelId, cancelled: true })
     expect((await pending).status).toBe(499)
+    expect(hasSideQuestionPowerActivity()).toBe(false)
+    expect(events.some(event => event.type === 'message_complete')).toBe(false)
+    await conversationService.requestControl(root.sessionId, { subtype: 'mock_release_reconnect_stream' })
     await eventually(async () => events, values => values.some(value => value.type === 'message_complete'), 'main turn remains uninterrupted')
     expect(events.some(event => event.type === 'error')).toBe(false)
     expect(JSON.stringify(events)).not.toContain('Side answer:')

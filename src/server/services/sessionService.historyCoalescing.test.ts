@@ -61,6 +61,7 @@ describe('SessionService.getSessionHistoryPage coalescing (#2235)', () => {
   let previousHome: string | undefined
   let previousConfigDir: string | undefined
   let sessionId: string
+  let filePath: string
 
   beforeEach(async () => {
     previousHome = process.env.HOME
@@ -74,7 +75,7 @@ describe('SessionService.getSessionHistoryPage coalescing (#2235)', () => {
     await fs.mkdir(workDir, { recursive: true })
     await fs.mkdir(path.join(configDir, 'projects', projectPath), { recursive: true })
     sessionId = '22350000-1111-4111-8111-111111111111'
-    const filePath = path.join(configDir, 'projects', projectPath, `${sessionId}.jsonl`)
+    filePath = path.join(configDir, 'projects', projectPath, `${sessionId}.jsonl`)
     await fs.writeFile(
       filePath,
       [
@@ -93,8 +94,149 @@ describe('SessionService.getSessionHistoryPage coalescing (#2235)', () => {
     await fs.rm(configDir, { recursive: true, force: true })
   })
 
+  it('treats cursor navigation as activity without extending the grace period for recovery polling', async () => {
+    const service = new SessionService()
+    const { page: { nextCursor } } = await service.getSessionHistoryPage(sessionId, { limit: 1 })
+    expect(nextCursor).toBeTruthy()
+    const time = spyOn(performance, 'now').mockReturnValue(2_000)
+    try {
+      const old = await service.getSessionHistoryRecovery(sessionId)
+      time.mockReturnValue(6_001)
+      expect(await service.getSessionHistoryRecovery(sessionId)).toBe(old)
+      expect(service.hasRecentHistoryActivity(4_000)).toBe(false)
+      const page = await service.getSessionHistoryPage(sessionId, { cursor: nextCursor!, largeBatch: true })
+      expect(page.messages.length).toBeGreaterThan(0)
+      expect(service.hasRecentHistoryActivity(4_000)).toBe(true)
+      time.mockReturnValue(10_001)
+      expect(service.hasRecentHistoryActivity(4_000)).toBe(false)
+    } finally {
+      time.mockRestore()
+    }
+  })
+
+  it('does not consider a shared disk recovery idle until its result has been usable', async () => {
+    const service = new SessionService()
+    expect(service.hasRecentHistoryActivity(4_000)).toBe(false)
+    const read = service.getSessionHistoryRecovery(sessionId)
+    const concurrent = service.getSessionHistoryRecovery(sessionId)
+    expect(service.hasRecentHistoryActivity(0)).toBe(true)
+    const first = await read
+    expect(await concurrent).toBe(first)
+    expect(service.hasRecentHistoryActivity(4_000)).toBe(true)
+    expect(service.hasRecentHistoryActivity(0)).toBe(false)
+    expect(await service.getSessionHistoryRecovery(sessionId)).toBe(first)
+
+    service.releaseSessionReadCaches(sessionId)
+    expect(service.hasRecentHistoryActivity(4_000)).toBe(false)
+    const fresh = await service.getSessionHistoryRecovery(sessionId)
+    expect(fresh).not.toBe(first)
+    expect(fresh).toEqual(first)
+    expect(service.hasRecentHistoryActivity(4_000)).toBe(true)
+    service.trimIdleCaches()
+    expect(service.hasRecentHistoryActivity(4_000)).toBe(false)
+  })
+
   it('keeps HISTORY_FULL_BYTES unchanged at 32 MiB', () => {
     expect(HISTORY_FULL_BYTES).toBe(32 * 1024 * 1024)
+  })
+
+  for (const mode of ['newest', 'follow', 'full', 'rewritten'] as const) {
+    const title = mode === 'rewritten'
+      ? 'rejects a stale follow cursor even while a pre-rewrite page is in flight'
+      : `separates ${mode} requests across an append while sharing one projection per version`
+    it(title, async () => {
+      const service = new SessionService()
+      const follow = mode === 'follow' || mode === 'rewritten'
+      const cursor = follow ? (await service.getSessionHistoryPage(sessionId)).page.tailCursor : undefined
+      if (follow) expect(cursor).toBeTruthy()
+      const options = { cursor, full: mode === 'full', mediaRefs: true }
+      const internals = service as unknown as {
+        projectHistoryPageEntries: (...args: unknown[]) => Promise<unknown>
+      }
+      const original = internals.projectHistoryPageEntries.bind(service)
+      const projected = deferred<void>()
+      const release = deferred<void>()
+      const pending: Promise<unknown>[] = []
+      const spy = spyOn(internals, 'projectHistoryPageEntries').mockImplementationOnce(async (...args) => {
+        const result = await original(...args)
+        projected.resolve()
+        await release.promise
+        return result
+      })
+      try {
+        const first = service.getSessionHistoryPageSnapshot(sessionId, options)
+        pending.push(first)
+        await projected.promise
+        if (mode === 'rewritten') {
+          await fs.writeFile(filePath, '{}\n')
+          const changed = service.getSessionHistoryPage(sessionId, options)
+          pending.push(changed)
+          release.resolve()
+          await expect(changed).rejects.toMatchObject({ statusCode: 409, code: 'HISTORY_CHANGED' })
+          expect((await first).data.messages).toEqual([])
+          return
+        }
+        await fs.appendFile(filePath, JSON.stringify({
+          type: 'user', uuid: 'u2', parentUuid: 'a1', timestamp: '2026-12-01T00:00:02.000Z',
+          message: { role: 'user', content: 'appended' },
+        }) + '\n')
+        const later = service.getSessionHistoryPageSnapshot(sessionId, options)
+        const sibling = service.getSessionHistoryPage(sessionId, options)
+        pending.push(later, sibling)
+        release.resolve()
+        const [before, after, shared] = await Promise.all([first, later, sibling])
+        const previousIds = mode === 'follow' ? [] : ['u1', 'a1']
+        expect(before.data.messages.map(row => row.id)).toEqual(previousIds)
+        expect(after.data.messages.map(row => row.id)).toEqual([...previousIds, 'u2'])
+        expect(after.data.page.sourceVersion).not.toBe(before.data.page.sourceVersion)
+        expect(after.json).toBe(options.full ? undefined : JSON.stringify(after.data))
+        expect(shared).toBe(after.data)
+        expect(spy).toHaveBeenCalledTimes(2)
+      } finally {
+        release.resolve()
+        await Promise.allSettled(pending)
+        spy.mockRestore()
+      }
+    })
+  }
+
+  it('does one discovery per burst, retiring it when both windows close before the scan', async () => {
+    const service = new SessionService()
+    const found = await service.findSessionFile(sessionId)
+    const gate = deferred<void>()
+    const find = spyOn(service, 'findSessionFile').mockImplementationOnce(async () => {
+      await gate.promise
+      return found
+    })
+    const a = new AbortController()
+    const b = new AbortController()
+    try {
+      const first = service.getSessionHistoryPage(sessionId, { signal: a.signal })
+      const second = service.getSessionHistoryPage(sessionId, { signal: b.signal })
+      expect(find).toHaveBeenCalledTimes(1)
+      a.abort(new Error('first closed'))
+      await expect(first).rejects.toThrow('first closed')
+      b.abort(new Error('second closed'))
+      await expect(second).rejects.toThrow('second closed')
+      const fresh = service.getSessionHistoryPage(sessionId)
+      gate.resolve()
+      expect((await fresh).messages.map(row => row.id)).toEqual(['u1', 'a1'])
+      expect(find).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.resolve()
+      find.mockRestore()
+    }
+  })
+
+  it('keeps validation ahead of file-open failures when the discovered file disappears', async () => {
+    const service = new SessionService()
+    const find = spyOn(service, 'findSessionFile').mockResolvedValue({ filePath: filePath + '.gone', projectDir: 'missing' })
+    try {
+      await expect(service.getSessionHistoryPage(sessionId, { limit: 0 }))
+        .rejects.toMatchObject({ statusCode: 400, code: 'INVALID_HISTORY_LIMIT' })
+      const burst = await Promise.allSettled(Array.from({ length: 12 }, () => service.getSessionHistoryPage(sessionId)))
+      for (const result of burst) expect(result).toMatchObject({ status: 'rejected', reason: { code: 'ENOENT' } })
+    } finally { find.mockRestore() }
   })
 
   it('coalesces concurrent full-history reads into one underlying read and does not cache afterwards', async () => {

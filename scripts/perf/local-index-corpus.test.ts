@@ -419,6 +419,26 @@ describe('local index file benchmark', () => {
     await Bun.sleep(0)
   })
 
+  it('counts the first populated response without treating a building placeholder as content', async () => {
+    const { selectFirstUsefulSessionPage } = await import('./local-index-benchmark.js')
+    const sample = (state: string, rows: number, receivedAtMs: number) => ({
+      body: { sessions: Array.from({ length: rows }, () => ({})), index: { state } },
+      receivedAtMs,
+    })
+    const empty = sample('building', 0, 5)
+    const partial = sample('building', 1, 25)
+    const ready = sample('ready', 8, 300)
+    expect(selectFirstUsefulSessionPage(empty, partial)).toBe(partial)
+    expect(selectFirstUsefulSessionPage(empty, ready)).toBe(ready)
+    expect(selectFirstUsefulSessionPage(partial, ready)).toBe(partial)
+    expect(selectFirstUsefulSessionPage(ready, partial)).toBe(partial)
+    expect(selectFirstUsefulSessionPage(partial)).toBe(partial)
+    expect(() => selectFirstUsefulSessionPage(empty)).toThrow('useful content')
+    expect(() => selectFirstUsefulSessionPage(empty, empty)).toThrow('useful content')
+    expect(() => selectFirstUsefulSessionPage(sample('ready', 0, 5), ready)).toThrow('useful content')
+    expect(() => selectFirstUsefulSessionPage(sample('degraded', 0, 5), ready)).toThrow('useful content')
+  })
+
   it('captures first useful content when its request settles without waiting for ready', async () => {
     const benchmark = await import('./local-index-benchmark.js') as {
       captureStartupResponses?: <TFirst, TReady>(options: {
@@ -465,6 +485,16 @@ describe('local index file benchmark', () => {
       ready: 'ready',
       firstUsefulDurationMs: 25,
     })
+  })
+
+  it('preserves a readiness failure even if usable content arrives later', async () => {
+    const { captureStartupResponses } = await import('./local-index-benchmark.js')
+    const startup = captureStartupResponses({
+      firstUsefulRequest: Bun.sleep(1).then(() => 'partial'),
+      readyRequest: Promise.reject(new Error('failed to finish indexing')),
+      elapsedSinceServerStartMs: () => 25,
+    })
+    await expect(startup).rejects.toThrow('failed to finish indexing')
   })
 
   it('enforces the real loopback product deadline and still cleans isolated state', async () => {
@@ -930,9 +960,17 @@ describe('local index file benchmark', () => {
           limit: number
           rowCount: number
         }
+        initialResponse: {
+          indexState: string
+          rowCount: number
+          durationMs: number
+        }
         firstUsefulContent: {
           measured: boolean
           requestedImmediately: boolean
+          source: 'initial' | 'foreground'
+          requestOffsetMs: number
+          sourceRequestOffsetMs: number
           rowCount: number
           durationMs: number
         }
@@ -1016,6 +1054,18 @@ describe('local index file benchmark', () => {
     })
     expect(report.measurement.durationMs.p95).toBeGreaterThanOrEqual(0)
     expect(report.measurement.productAppend.durationMs).toBeGreaterThanOrEqual(0)
+    const { initialResponse, firstUsefulContent } = report.measurement
+    expect(initialResponse.durationMs).toBeGreaterThanOrEqual(0)
+    expect(firstUsefulContent.sourceRequestOffsetMs).toBeGreaterThanOrEqual(firstUsefulContent.requestOffsetMs)
+    expect(firstUsefulContent.sourceRequestOffsetMs).toBeLessThanOrEqual(firstUsefulContent.durationMs)
+    if (initialResponse.rowCount === 0) {
+      expect(initialResponse.indexState).toBe('building')
+      expect(firstUsefulContent.source).toBe('foreground')
+    }
+    if (firstUsefulContent.source === 'initial') {
+      expect(firstUsefulContent.rowCount).toBe(initialResponse.rowCount)
+      expect(firstUsefulContent.durationMs).toBe(initialResponse.durationMs)
+    }
     expect(report.measurement.firstUsefulContent.rowCount).toBeGreaterThan(0)
     expect(report.measurement.firstUsefulContent.durationMs).toBeGreaterThanOrEqual(0)
     expect(report.measurement.foregroundDuringBackfill.requestCount).toBeGreaterThan(0)

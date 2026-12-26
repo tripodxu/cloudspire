@@ -26,6 +26,8 @@ export const RESUME_WINDOW_MS = 180_000
 export const RESUME_LIMITS = {
   /** Unacknowledged frames kept per stream. */
   frames: 4000,
+  /** Historical window measured in JS string units. Preserve it even when
+   * the UTF-8 transport or the retained representation takes a different size. */
   bytes: 4 * 1024 * 1024,
   /** Detached streams per identity (a device, or the main port). */
   detachedPerIdentity: 16,
@@ -50,14 +52,54 @@ type ResumeData = WebSocketData & {
   remoteDeviceId?: string
 }
 type Physical = Pick<ServerWebSocket<ResumeData>, 'data' | 'send' | 'close'>
-type InnerHandler = {
+export type SessionSocketHandler = {
   open?(ws: SessionConnection): void
   message(ws: SessionConnection, message: string | Buffer): void
   close?(ws: SessionConnection, code: number, reason: string): void
   drain?(ws: SessionConnection): void
   maxPayloadLength?: number
 }
-type Frame = { seq: number; text: string }
+// Sequence numbers are contiguous: the first buffered sequence is always
+// stream.seq - stream.frames.length + 1. No per-frame object on the hot path.
+type ReplayBlock = {
+  firstSeq: number
+  offsets: Uint32Array
+  packed: Uint8Array
+}
+type Frame = string | ReplayBlock
+const COMPACT_THRESHOLD = 512 * 1024
+const COMPACT_UNITS = 128 * 1024
+
+function dropFrame(stream: Stream) {
+  const seq = stream.seq - stream.frames.length + 1
+  const frame = stream.frames.shift()!
+  if (typeof frame === 'string') stream.units -= frame.length
+  else {
+    const i = seq - frame.firstSeq
+    stream.units -= frame.offsets[i + 1]! - frame.offsets[i]!
+  }
+}
+
+function* replayText(stream: Stream) {
+  let raw = ''
+  let previous: ReplayBlock | undefined
+  let seq = stream.seq - stream.frames.length
+  for (const frame of stream.frames) {
+    seq++
+    if (typeof frame === 'string') {
+      yield frame
+    } else {
+      if (frame !== previous) {
+        previous = frame
+        const data = Bun.zstdDecompressSync(frame.packed)
+        raw = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8')
+        if (raw.length !== frame.offsets.at(-1)) throw new Error('Incomplete replay block')
+      }
+      const i = seq - frame.firstSeq
+      yield raw.slice(frame.offsets[i], frame.offsets[i + 1])
+    }
+  }
+}
 
 /** Control frames, never numbered and never seen by the session handler. */
 export type StreamAttachedFrame = {
@@ -92,7 +134,10 @@ export function parseResumeRequest(params: URLSearchParams): ResumeRequest | und
 
 class Stream {
   frames: Frame[] = []
-  bytes = 0
+  units = 0
+  compactFrom = 0
+  nextCompactAt = COMPACT_THRESHOLD
+  compactPending = false
   seq = 0
   clientSeq = 0
   physical?: Physical
@@ -118,7 +163,56 @@ class Stream {
   }
 }
 
-export function createResumableSocketHandler<T extends InnerHandler>(inner: T, options: {
+// Process detached output in bounded blocks. Keep the same number of slots:
+// a partial ACK can release a prefix without decompressing or re-encoding.
+// Retain the original strings on a codec failure or incompressible input.
+function compactDetached(stream: Stream) {
+  if (stream.compactPending || stream.units < stream.nextCompactAt || stream.compactFrom >= stream.frames.length) return
+  if (typeof Bun === 'undefined' || typeof Bun.zstdCompressSync !== 'function' || typeof Bun.zstdDecompressSync !== 'function') return
+  stream.compactPending = true
+  setImmediate(() => {
+    stream.compactPending = false
+    if (stream.ended || stream.physical || stream.units < stream.nextCompactAt) return
+    const frames = stream.frames
+    while (stream.compactFrom < frames.length && typeof frames[stream.compactFrom] !== 'string') {
+      stream.compactFrom++
+    }
+    const start = stream.compactFrom
+    let units = 0
+    while (stream.compactFrom < frames.length && units < COMPACT_UNITS) {
+      const frame = frames[stream.compactFrom]!
+      if (typeof frame !== 'string') break
+      units += frame.length
+      stream.compactFrom++
+    }
+    if (units >= 4096 && units <= 256 * 1024) {
+      try {
+        const end = stream.compactFrom
+        const text = frames.slice(start, end).join('')
+        // Only round-trip lossless UTF-8. A lone surrogate must stay a JS string.
+        const packed = text.isWellFormed() ? Bun.zstdCompressSync(text, { level: 1 }) : null
+        if (packed && packed.byteLength < units / 2) {
+          const offsets = new Uint32Array(end - start + 1)
+          for (let i = start; i < end; i++) {
+            offsets[i - start + 1] = offsets[i - start]! + (frames[i] as string).length
+          }
+          frames.fill({ packed, offsets, firstSeq: stream.seq - frames.length + start + 1 }, start, end)
+        } else {
+          // Don't spend CPU trying every subsequent chunk of noisy data.
+          stream.nextCompactAt = Infinity
+          return
+        }
+      } catch {
+        stream.nextCompactAt = Infinity
+        return
+      }
+    }
+    if (stream.compactFrom === frames.length) stream.nextCompactAt = stream.units + COMPACT_UNITS
+    else compactDetached(stream)
+  })
+}
+
+export function createResumableSocketHandler<T extends SessionSocketHandler>(inner: T, options: {
   epoch?: string
   limits?: Partial<typeof RESUME_LIMITS>
   windowMs?: number
@@ -151,7 +245,7 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
     if (stream.expiry) clearTimer(stream.expiry)
     streams.delete(stream.key)
     stream.frames = []
-    stream.bytes = 0
+    stream.units = 0
     const physical = stream.physical
     stream.physical = undefined
     if (physical) {
@@ -172,17 +266,18 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
     // Number the frame by prefixing the handler's own JSON object.
     const numbered = text === '{}' ? `{"seq":${stream.seq}}`
       : text.startsWith('{') ? `{"seq":${stream.seq},${text.slice(1)}` : text
-    stream.frames.push({ seq: stream.seq, text: numbered })
-    stream.bytes += numbered.length
-    while (stream.frames.length > 1 && (stream.frames.length > limits.frames || stream.bytes > limits.bytes)) {
-      stream.bytes -= stream.frames.shift()!.text.length
+    stream.frames.push(numbered)
+    stream.units += numbered.length
+    while (stream.frames.length > 1 && (stream.frames.length > limits.frames || stream.units > limits.bytes)) {
+      dropFrame(stream)
       // A detached client can no longer resume without a gap; stop holding the session for it.
       if (!stream.physical) {
         queueMicrotask(() => end(stream, 1001, 'Resume buffer overflow'))
         return 0
       }
     }
-    return write(stream.physical, numbered)
+    if (!stream.physical) compactDetached(stream)
+    return deliver(stream, numbered)
   }
 
   const close = (stream: Stream, code?: number, reason?: string) => {
@@ -198,19 +293,48 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
   }
 
   const trim = (stream: Stream, ack: number) => {
-    while (stream.frames.length && stream.frames[0]!.seq <= ack) stream.bytes -= stream.frames.shift()!.text.length
+    if (ack >= stream.seq) {
+      stream.frames.length = 0
+      stream.units = 0
+      return
+    }
+    while (stream.frames.length > stream.seq - ack) dropFrame(stream)
   }
 
   const detach = (stream: Stream, now = Date.now()) => {
     stream.physical = undefined
     stream.detachedAt = now
+    stream.compactFrom = 0
+    stream.nextCompactAt = COMPACT_THRESHOLD
+    compactDetached(stream)
     stream.expiry = setTimer(() => end(stream, 1001, 'Resume window expired'), windowMs)
     const detached = [...streams.values()].filter(item => item.identity === stream.identity && !item.physical && !item.ended)
       .sort((a, b) => a.detachedAt! - b.detachedAt!)
     while (detached.length > limits.detachedPerIdentity) end(detached.shift()!, 1001, 'Too many detached streams')
   }
 
+  // Bun returns -1 for a queued frame, 0 for a dropped nonempty send. Once
+  // a numbered write fails, even a successful later send could let the client
+  // acknowledge across the gap. Keep the unacked window for the next socket.
+  const deliver = (stream: Stream, text: string) => {
+    const physical = stream.physical
+    const sent = write(physical, text)
+    if (sent !== 0 || !text || !physical || physical !== stream.physical) return sent
+    if (physical.data.terminal) {
+      end(stream, 1011, 'Stream closed')
+    } else {
+      byPhysical.delete(physical)
+      detach(stream)
+      try { physical.close(1011, 'Stream write failed') } catch { /* already closed */ }
+    }
+    return 0
+  }
+
   const create = (physical: Physical, request: ResumeRequest) => {
+    if (control(physical, { type: 'stream_attached', v: 1, stream: request.streamId, epoch, resumed: false, reason: 'new', cack: 0, next: 1, last: 0 } satisfies StreamAttachedFrame) === 0) {
+      try { physical.close(1011, 'Stream handshake failed') } catch { /* already closed */ }
+      return
+    }
     const identity = identityOf(physical.data)
     const key = `${identity}|${physical.data.sessionId}|${request.streamId}`
     while (streams.size >= limits.streams) {
@@ -221,7 +345,6 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
     stream.physical = physical
     streams.set(key, stream)
     byPhysical.set(physical, stream)
-    control(physical, { type: 'stream_attached', v: 1, stream: request.streamId, epoch, resumed: false, reason: 'new', cack: 0, next: 1, last: 0 } satisfies StreamAttachedFrame)
     inner.open?.(stream.virtual)
   }
 
@@ -239,7 +362,7 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
       }
       const reason = request.epoch !== epoch ? 'epoch'
         : !existing ? 'expired'
-        : request.ack > existing.seq || (existing.frames.length ? request.ack < existing.frames[0]!.seq - 1 : request.ack < existing.seq) ? 'gap'
+        : request.ack > existing.seq || request.ack < existing.seq - existing.frames.length ? 'gap'
         : undefined
       if (reason || !existing) {
         // Refuse on this socket instead of opening a new session connection on
@@ -260,8 +383,16 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
       existing.physical = physical
       byPhysical.set(physical, existing)
       trim(existing, request.ack)
-      control(physical, { type: 'stream_attached', v: 1, stream: request.streamId, epoch, resumed: true, cack: existing.clientSeq, next: request.ack + 1, last: existing.seq } satisfies StreamAttachedFrame)
-      for (const frame of existing.frames) write(physical, frame.text)
+      if (deliver(existing, JSON.stringify({ type: 'stream_attached', v: 1, stream: request.streamId, epoch, resumed: true, cack: existing.clientSeq, next: request.ack + 1, last: existing.seq } satisfies StreamAttachedFrame)) === 0) return
+      try {
+        for (const text of replayText(existing)) {
+          if (deliver(existing, text) === 0 && text) return
+        }
+      } catch {
+        // Never let a later live frame acknowledge a gap. The next attach
+        // will see an expired stream and follow the normal cold-sync path.
+        end(existing, STREAM_NOT_RESUMABLE_CLOSE_CODE, 'Replay unavailable')
+      }
     },
 
     message(physical: Physical, message: string | Buffer) {
@@ -333,5 +464,22 @@ export function createResumableSocketHandler<T extends InnerHandler>(inner: T, o
 
     get epoch() { return epoch },
     get streamCount() { return streams.size },
+    // Measure uncompressed wire bytes on demand, not on every live token.
+    get replayBufferUsage() {
+      const usage = { frames: 0, packedFrames: 0, packedBytes: 0, utf8Bytes: 0 }
+      for (const stream of streams.values()) {
+        usage.frames += stream.frames.length
+        let previous: ReplayBlock | undefined
+        for (const frame of stream.frames) {
+          if (typeof frame !== 'string') {
+            usage.packedFrames++
+            if (frame !== previous) usage.packedBytes += frame.packed.byteLength
+            previous = frame
+          }
+        }
+        for (const text of replayText(stream)) usage.utf8Bytes += Buffer.byteLength(text)
+      }
+      return usage
+    },
   }
 }

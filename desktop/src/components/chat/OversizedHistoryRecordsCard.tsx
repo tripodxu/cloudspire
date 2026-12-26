@@ -8,8 +8,8 @@ import { formatBytes } from '@/lib/formatBytes'
 type RecordChunkState = {
   expanded: boolean
   loading: boolean
-  chunks: string[]
-  loadedText: string
+  // A successful empty chunk still enables copying and cursor continuation.
+  loadedText: string | null
   loadedBytes: number
   nextCursor: string | null
   nextOffset: number | null
@@ -24,8 +24,7 @@ function initialChunkState(): RecordChunkState {
   return {
     expanded: false,
     loading: false,
-    chunks: [],
-    loadedText: '',
+    loadedText: null,
     loadedBytes: 0,
     nextCursor: null,
     nextOffset: 0,
@@ -75,7 +74,7 @@ export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecords
       length: number
       sourceVersion?: string
     }
-    const continuing = mode !== 'initial' && snapshot.chunks.length > 0
+    const continuing = mode !== 'initial' && snapshot.loadedText !== null
     const cursor = continuing ? snapshot.nextCursor : record.initialCursor
     if (cursor) {
       requestParams = { cursor, length: DEFAULT_CHUNK_BYTES }
@@ -98,7 +97,7 @@ export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecords
           expanded: true,
           loading: true,
           error: null,
-          ...(mode === 'initial' ? { chunks: [], loadedBytes: 0, nextCursor: null, nextOffset: 0, hasMore: true } : {}),
+          ...(mode === 'initial' ? { loadedText: null, loadedBytes: 0, nextCursor: null, nextOffset: 0, hasMore: true } : {}),
         },
       }
     })
@@ -110,15 +109,13 @@ export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecords
       if (controller.signal.aborted) return
       setStateByKey((prev) => {
         const current = prev[key] ?? initialChunkState()
-        const nextChunks = mode === 'initial' ? [res.chunk] : [...current.chunks, res.chunk]
-        const nextLoadedText = mode === 'initial' ? res.chunk : `${current.loadedText}${res.chunk}`
+        const nextLoadedText = mode === 'initial' ? res.chunk : (current.loadedText ?? '') + res.chunk
         return {
           ...prev,
           [key]: {
             ...current,
             expanded: true,
             loading: false,
-            chunks: nextChunks,
             loadedText: nextLoadedText,
             loadedBytes: (mode === 'initial' ? 0 : current.loadedBytes) + res.chunkBytes,
             nextCursor: res.nextCursor,
@@ -180,7 +177,7 @@ export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecords
   const copyLoaded = useCallback(async (record: OversizedRecordSummary) => {
     const key = recordKey(record)
     const current = stateRef.current[key]
-    if (!current || current.chunks.length === 0) return
+    if (!current || current.loadedText === null) return
     const text = current.loadedText
     try {
       await navigator.clipboard?.writeText(text)
@@ -254,12 +251,12 @@ export const OversizedHistoryRecordsCard = memo(function OversizedHistoryRecords
                       <Button
                         variant="secondary"
                         size="xs"
-                        onClick={() => { void loadChunk(record, state.chunks.length > 0 ? 'next' : 'initial') }}
+                        onClick={() => { void loadChunk(record, loadedText !== null ? 'next' : 'initial') }}
                       >
                         {t('chat.history.oversized.loadNextChunk')}
                       </Button>
                     ) : null}
-                    {state.chunks.length > 0 ? (
+                    {loadedText !== null ? (
                       <Button
                         variant="ghost"
                         size="xs"

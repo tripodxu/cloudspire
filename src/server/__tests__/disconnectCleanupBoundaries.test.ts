@@ -147,6 +147,7 @@ describe('idle grace that expires while the CLI is still starting', () => {
 
   it('keeps the CLI for a client that reconnects while the decision waits on startup', async () => {
     const s = slowPrewarm()
+    const release = spyOn(sessionService, 'releaseSessionReadCaches')
     await openNewConversationAndLeave(s)
     await s.clock.advance(GRACE_MS)
     const returning = client(s.sessionId)
@@ -155,10 +156,12 @@ describe('idle grace that expires while the CLI is still starting', () => {
     await flush(200)
     await s.clock.advance(48 * HOUR)
     expect(s.runtime.alive).toBe(true)
+    expect(release).not.toHaveBeenCalled()
 
     handleWebSocket.close(returning, 1000, 'tab closed')
     await s.clock.advance(GRACE_MS)
     expect(s.runtime.stops.filter(stop => stop.alive)).toHaveLength(1)
+    expect(release.mock.calls).toEqual([[s.sessionId]])
   })
 
   it('watches work that exists once the startup settles instead of stopping it', async () => {

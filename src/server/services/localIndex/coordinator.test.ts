@@ -425,6 +425,9 @@ describe('local index coordinator', () => {
       })}\n`)
       await watcherOptions.onBatch({ paths: [first.path], fullSweep: false })
       expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(2)
+      const line = coordinator.getSessionEntryLocators?.(first.path, undefined, new Set([2, 3]))
+      expect(line?.entries.map(entry => [entry.jsonlLine, entry.entryType])).toEqual([[2, 'assistant']])
+      expect(coordinator.getSessionEntryLocators?.(first.path, ['user'], new Set([2]))?.entries).toEqual([])
 
       const second = await createRealTranscript(configDir, '-repo', 'second', 'Second')
       await watcherOptions.onBatch({ paths: [second.path], fullSweep: false })

@@ -113,10 +113,15 @@ export function classifyProcess(name: string, commandLine: string): ProcessClass
   if (lowerName.startsWith('powershell') || lowerName.startsWith('pwsh') || lowerName === 'sample-windows-processes.ps1') {
     return 'sampler'
   }
+  if (lowerName.startsWith('claude-sidecar')) {
+    // The same image hosts multiple modes. Inspect only the positional
+    // mode after argv[0], never the prompt or a later --app-root value.
+    return /^\s*(?:"[^"]+"|\S+)\s+(?:"cli"|cli)(?=\s|$)/.test(lowerCmd) ? 'cli' : 'service'
+  }
   if (lowerCmd.includes('--type=renderer')) return 'renderer'
   if (lowerCmd.includes('--type=gpu-process')) return 'gpu'
   if (lowerCmd.includes('--type=utility') || lowerCmd.includes('--type=zygote')) return 'utility'
-  if (lowerName.includes('claude-sidecar') || lowerName.includes('sidecar')) return 'service'
+  if (lowerName.includes('sidecar')) return 'service'
   if (lowerName.includes('cloudflared') || lowerName.includes('agent-desktop')) return 'helper'
   if (lowerName === 'rg.exe' || lowerName === 'rg' || lowerName === 'conhost.exe' || lowerName === 'openconsole.exe') {
     return 'helper'

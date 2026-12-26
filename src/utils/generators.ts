@@ -21,11 +21,14 @@ export async function returnValue<A>(
   return e.value
 }
 
-type QueuedGenerator<A> = {
-  done: boolean | void
-  value: A | void
-  generator: AsyncGenerator<A, void>
-  promise: Promise<QueuedGenerator<A>>
+const READ_ERROR = Symbol('read error')
+function failedRead(error: unknown) {
+  return { [READ_ERROR]: error }
+}
+
+type PendingRead<A> = {
+  next: () => void
+  result?: IteratorResult<A, void> | ReturnType<typeof failedRead>
 }
 
 // Run all generators concurrently up to a concurrency cap, yielding values as they come in
@@ -33,41 +36,79 @@ export async function* all<A>(
   generators: AsyncGenerator<A, void>[],
   concurrencyCap = Infinity,
 ): AsyncGenerator<A, void> {
-  const next = (generator: AsyncGenerator<A, void>) => {
-    const promise: Promise<QueuedGenerator<A>> = generator
-      .next()
-      .then(({ done, value }) => ({
-        done,
-        value,
-        generator,
-        promise,
-      }))
-    return promise
-  }
-  const waiting = [...generators]
-  const promises = new Set<Promise<QueuedGenerator<A>>>()
-
-  // Start initial batch up to concurrency cap
-  while (promises.size < concurrencyCap && waiting.length > 0) {
-    const gen = waiting.shift()!
-    promises.add(next(gen))
-  }
-
-  while (promises.size > 0) {
-    const { done, value, generator, promise } = await Promise.race(promises)
-    promises.delete(promise)
-
-    if (!done) {
-      promises.add(next(generator))
-      // TODO: Clean this up
-      if (value !== undefined) {
-        yield value
-      }
-    } else if (waiting.length > 0) {
-      // Start a new generator when one finishes
-      const nextGen = waiting.shift()!
-      promises.add(next(nextGen))
+  if (generators.length === 1 && concurrencyCap > 0) {
+    // Preserve one-item prefetch and handle a rejection even when the caller
+    // stops after a yield. A single tool needs no scheduling set or wakeup.
+    const source = generators[0]!
+    let pending = source.next().catch(failedRead)
+    while (true) {
+      const result = await pending
+      // Match the original race reaction before prefetching. A subscriber
+      // to the same read may still cancel the source in this microtask.
+      await undefined
+      if (READ_ERROR in result) throw result[READ_ERROR]
+      if (result.done === true) return
+      pending = source.next().catch(failedRead)
+      if (result.value !== undefined) yield result.value
     }
+  }
+
+  const waiting = [...generators].reverse()
+  const active = new Set<PendingRead<A>>()
+  let wake: ((read: PendingRead<A>) => void) | undefined
+
+  function nextReady() {
+    // Among results ready before this wait, insertion order wins.
+    // Otherwise the first read to settle claims the waiting consumer.
+    for (const read of active) {
+      if (read.result) return read
+    }
+    return new Promise<PendingRead<A>>(resolve => { wake = resolve })
+  }
+
+  function start(generator: AsyncGenerator<A, void>) {
+    const read: PendingRead<A> = { next }
+    function settle(result: IteratorResult<A, void> | ReturnType<typeof failedRead>) {
+      read.result = result
+      wake?.(read)
+      wake = undefined
+    }
+    function fail(error: unknown) {
+      settle(failedRead(error))
+    }
+    // Subscribe once. Racing the same slow read again on every progress
+    // event would retain a pair of reactions per event until it settled.
+    function next() {
+      read.result = undefined
+      active.add(read)
+      generator.next().then(settle, fail)
+    }
+    next()
+  }
+
+  try {
+    while (active.size < concurrencyCap && waiting.length) {
+      start(waiting.pop()!)
+    }
+    while (active.size) {
+      const read = await nextReady()
+      // Preserve the race reaction between a settled read and the consumer.
+      await undefined
+      active.delete(read)
+      const result = read.result!
+      if (READ_ERROR in result) throw result[READ_ERROR]
+      if (result.done !== true) {
+        read.next()
+        if (result.value !== undefined) yield result.value
+      } else if (waiting.length) {
+        start(waiting.pop()!)
+      }
+    }
+  } finally {
+    // A slow source may still settle after the consumer stops.
+    active.clear()
+    waiting.length = 0
+    wake = undefined
   }
 }
 

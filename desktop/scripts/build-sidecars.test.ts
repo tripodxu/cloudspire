@@ -612,6 +612,38 @@ const compiledSidecarSmokeStarts = Number.isInteger(configuredCompiledSidecarSta
   ? configuredCompiledSidecarStarts
   : 2
 
+describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar CLI', () => {
+  it('loads help and streams a reply after moving just the executable', async () => {
+    const desktop = path.resolve(import.meta.dirname, '..')
+    const built = resolveSidecarExecutable(desktop, resolveHostTriple())
+    const home = await mkdtemp(joinPath(tmpdir(), 'cloudspire-cli-'))
+    try {
+      const executable = joinPath(home, path.basename(built))
+      await copyFile(built, executable)
+      await promisify(execFile)('bun', [
+        '--no-env-file',
+        joinPath(import.meta.dirname, 'compiled-cli-smoke.ts'),
+        executable,
+        path.dirname(desktop),
+      ], {
+        cwd: home,
+        env: {
+          ...controlledSidecarEnvironment(home, joinPath(home, '.claude'), 'local-only'),
+          USERPROFILE: home,
+          XDG_CONFIG_HOME: home,
+          XDG_CACHE_HOME: home,
+        },
+        windowsHide: true,
+        timeout: 70_000,
+      })
+    } finally {
+      // Windows may release the child process's working directory slightly
+      // after exit. Still fail the smoke if cleanup cannot finish.
+      await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+    }
+  }, 75_000)
+})
+
 describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smoke', () => {
   it('uses SQLite by default, serves one indexed session, and reopens the database', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '../..')

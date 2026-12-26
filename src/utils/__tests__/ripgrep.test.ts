@@ -9,10 +9,28 @@ import {
   isUsableBuiltinRipgrepPath,
   resetRipgrepStateForTests,
   ripgrepCommand,
+  splitRipgrepOutput,
 } from '../ripgrep.js'
 
 const tempFiles: string[] = []
 const originalExplicitPath = process.env[CLOUDSPIRE_RIPGREP_PATH_ENV]
+
+describe('ripgrep result paging', () => {
+  test('counts non-empty lines, preserves CRLF, context and the extra result for truncation', () => {
+    const text = '  one\r\n\r\n\n  行一  \r\n--\n🙂\r\nlast  \r\n'
+    expect(splitRipgrepOutput(text, { offset: 1, limit: 2 }))
+      .toEqual(['one', '  行一  ', '--', '🙂'])
+    expect(splitRipgrepOutput('one\ntwo\n', { offset: 0, limit: 2 })).toEqual(['one', 'two'])
+    expect(splitRipgrepOutput(' \r\n ', { offset: 0, limit: 1 })).toEqual([])
+  })
+
+  test('unpaged, unlimited and nonstandard ranges retain the full result list', () => {
+    const text = 'one\r\n\r\ntwo\nthree\nfour'
+    for (const page of [undefined, { limit: 0, offset: 0 }, { limit: 1, offset: -1 }, { limit: 1.5, offset: 0 }]) {
+      expect(splitRipgrepOutput(text, page)).toEqual(['one', 'two', 'three', 'four'])
+    }
+  })
+})
 
 afterEach(async () => {
   await Promise.all(tempFiles.splice(0).map(path => rm(path, { force: true })))

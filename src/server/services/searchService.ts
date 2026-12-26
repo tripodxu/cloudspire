@@ -538,14 +538,11 @@ export class SearchService {
       throwIfAborted(options?.signal)
       const indexedMetadataVerified = targeted !== null
       if (targeted) {
-        extracted = {
-          ...this.extractSessionMatchesFromEntries(
-            targeted.entries,
-            trimmedQuery,
-            { caseSensitive, matchesPerSession },
-          ),
-          bytesRead: targeted.bytesRead,
+        const matcher = this.createSessionMatcher(trimmedQuery, { caseSensitive, matchesPerSession })
+        for (const { entry, lineNumber } of targeted.entries) {
+          matcher.add(entry, lineNumber)
         }
+        extracted = { ...matcher.result, bytesRead: targeted.bytesRead }
       } else {
         extracted = await this.extractSessionMatches(
           filePath,
@@ -1061,7 +1058,10 @@ export class SearchService {
     },
   ): Promise<{ matches: SessionMatch[]; matchCount: number; bytesRead: number }> {
     throwIfAborted(opts.signal)
-    const entries: Array<{ entry: Record<string, unknown>; lineNumber: number }> = []
+    // A broad query can hit every row. Count segments as they arrive and
+    // retain only the requested snippets, even on the unindexed path.
+    const matcher = this.createSessionMatcher(query, opts)
+    let matching = false
     let bytesRead = 0
     const input = createReadStream(filePath, { signal: opts.signal })
     const onData = (chunk: Buffer): void => {
@@ -1075,53 +1075,48 @@ export class SearchService {
         throwIfAborted(opts.signal)
         lineNumber += 1
         if (!lineNumbers.has(lineNumber) || !line) continue
+        let entry: RawSearchEntry
         try {
-          entries.push({
-            entry: JSON.parse(line) as Record<string, unknown>,
-            lineNumber,
-          })
+          entry = JSON.parse(line) as RawSearchEntry
         } catch {
-          // half-written / malformed line
+          continue // half-written / malformed line
         }
+        matching = true
+        matcher.add(entry, lineNumber)
+        matching = false
       }
     } catch (error) {
       throwIfAborted(opts.signal)
-      if (isAbortError(error)) throw error
+      // Only a failed file read may discard the partial results.
+      if (matching || isAbortError(error)) throw error
       return { matches: [], matchCount: 0, bytesRead }
     } finally {
       input.off('data', onData)
       lines.close()
       input.destroy()
     }
-    return {
-      ...this.extractSessionMatchesFromEntries(entries, query, opts),
-      bytesRead,
-    }
+    return { ...matcher.result, bytesRead }
   }
 
-  private extractSessionMatchesFromEntries(
-    entries: Array<{ entry: Record<string, unknown>; lineNumber: number }>,
+  private createSessionMatcher(
     query: string,
     opts: { caseSensitive: boolean; matchesPerSession: number },
-  ): { matches: SessionMatch[]; matchCount: number } {
+  ) {
     const needle = opts.caseSensitive ? query : query.toLowerCase()
-    const matches: SessionMatch[] = []
-    let matchCount = 0
-
-    for (const { entry: rawEntry, lineNumber: lineNo } of entries) {
-      const entry = rawEntry as RawSearchEntry
+    const result = { matches: [] as SessionMatch[], matchCount: 0 }
+    const add = (entry: RawSearchEntry, lineNo: number) => {
       for (const segment of this.extractUserAssistantSegments(entry)) {
         const haystack = opts.caseSensitive ? segment.text : segment.text.toLowerCase()
         if (!haystack.includes(needle)) continue // ripgrep false positive (JSON noise)
 
-        matchCount += 1
-        if (matches.length < opts.matchesPerSession) {
+        result.matchCount += 1
+        if (result.matches.length < opts.matchesPerSession) {
           const { snippet, highlights } = this.buildSnippet(
             segment.text,
             query,
             opts.caseSensitive,
           )
-          matches.push({
+          result.matches.push({
             role: segment.role,
             messageId: typeof entry.uuid === 'string' ? entry.uuid : null,
             lineNumber: lineNo,
@@ -1133,7 +1128,7 @@ export class SearchService {
       }
     }
 
-    return { matches, matchCount }
+    return { add, result }
   }
 
   /**

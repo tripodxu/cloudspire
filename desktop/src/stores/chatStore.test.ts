@@ -17516,9 +17516,59 @@ describe('chatStore activity state survival across reload paths', () => {
     // The older row is mounted ahead of the live rows in one array; no separate
     // browse window, no tail eviction, no seam between pages.
     expect(current?.messages.map(message => message.id)).toEqual(['old', 'live'])
+    expect(current?.messages[1]).toBe(live[0])
     expect(current?.chatState).toBe('thinking')
     expect(current?.historyPage?.nextCursor).toBeNull()
     expect(current?.historyWindowed).toBe(false)
+  })
+
+  it.each([0, 16])('resolves search replay seams newest first with %i additional live rows', async extra => {
+    const live: UIMessage = { id: 'live', type: 'assistant_text', transcriptMessageId: ' reply ', content: ' current ', timestamp: 1 }
+    const tail: UIMessage[] = Array.from({ length: extra }, (_, i) => ({
+      id: 'live-' + i, type: 'assistant_text', content: 'unchanged', timestamp: i + 2,
+    }))
+    const page = { nextCursor: 'a', hasMore: true, historyComplete: false, sourceVersion: 'v1', scannedBytes: 1024, omittedOversizedEntries: 0 }
+    const timestamp = '2020-01-01T00:00:00Z'
+    const tool = { type: 'tool_use', id: 't', name: 'Read', input: {} }
+    const text = { type: 'text', text: 'repeated' }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({
+      messages: [live, ...tail], historyPage: page, streamAttemptStartIndex: 0,
+    }) } })
+    vi.mocked(sessionsApi.getHistoryPage)
+      .mockResolvedValueOnce({
+        messages: [
+          // Hidden by the live transcript identity. Its UI id must still
+          // suppress the older revision on the following page.
+          { id: 'reply', type: 'assistant', content: 'current', timestamp },
+          { id: ' live ', type: 'assistant', content: 'same UI identity', timestamp },
+          { id: 'blocks', type: 'assistant', content: [text, tool, text], timestamp },
+        ],
+        page: { ...page, nextCursor: 'b' },
+      })
+      .mockResolvedValueOnce({
+        messages: [
+          { id: 'target', type: 'user', content: 'found', timestamp },
+          { id: 'reply', type: 'assistant', content: 'stale', timestamp },
+          { id: 'same-tool', type: 'assistant', content: [tool], timestamp },
+          { id: 'reply', type: 'assistant', content: [{ type: 'text', text: 'distinct block' }], timestamp },
+          { id: 'child', type: 'assistant', content: [tool], parentToolUseId: 'other', timestamp },
+        ],
+        page: { ...page, nextCursor: 'c' },
+      })
+
+    useChatStore.getState().requestMessageJump(TEST_SESSION_ID, { messageId: 'target' })
+    await useChatStore.getState().loadOlderHistory(TEST_SESSION_ID)
+
+    const state = useChatStore.getState().sessions[TEST_SESSION_ID]!
+    expect(state.messages.map(row => row.id)).toEqual([
+      'target', 'reply-block-0', 'child-block-0', 'blocks-block-0', 'blocks-block-1', 'blocks-block-2', 'live',
+      ...tail.map(row => row.id),
+    ])
+    expect(state.messages[6]).toBe(live)
+    tail.forEach((row, i) => expect(state.messages[7 + i]).toBe(row))
+    expect(state.streamAttemptStartIndex).toBe(6)
+    expect(state.historyPage?.nextCursor).toBe('c')
+    expect(vi.mocked(sessionsApi.getHistoryPage).mock.calls.map(([, options]) => options?.cursor)).toEqual(['a', 'b'])
   })
 
   it('keeps historyWindowed until every older page is loaded', async () => {
@@ -18516,6 +18566,22 @@ describe('chatStore inactive complete-page retention', () => {
     }) } }))
     const session = useChatStore.getState().sessions[activeSessionId]!
     expect(session.messages.map(message => message.id)).toEqual(['live-0', 'live-1', 'live-2', 'live-3'])
+  })
+
+  it('rechecks the history budget when a live edit crosses it and only releases durable idle rows', () => {
+    const row = (id: string, content: string): UIMessage => ({ id, type: 'assistant_text', content, timestamp: 1 })
+    const idle = 'idle'
+    const saved = [row('persisted', 'x'.repeat(100_000))]
+    const stable = [row('active-prefix', 'x'.repeat(8 * 1024 * 1024 - 150_000))]
+    const small = [...stable, row('live', 'short')]
+    const create = (messages: UIMessage[]) => makeSession({ messages, chatState: 'idle', historyHydrated: true, historyStatus: 'ready' })
+    useChatStore.getState().markHistoryRowsDurable(idle, saved)
+    useChatStore.getState().applyBoundedUpdate(() => ({ sessions: { [idle]: create(saved), [activeSessionId]: create(small) } }))
+    expect(useChatStore.getState().sessions[idle]?.messages).toBe(saved)
+    const grown = [...stable, row('live', '字'.repeat(80_000))]
+    useChatStore.getState().applyBoundedUpdate(state => ({ sessions: { ...state.sessions, [activeSessionId]: create(grown) } }))
+    expect(useChatStore.getState().sessions[idle]?.messages).toEqual([])
+    expect(useChatStore.getState().sessions[activeSessionId]?.messages).toBe(grown)
   })
 
   it('evicts idle page caches across 20 image sessions and cold-loads one again without disconnecting', async () => {

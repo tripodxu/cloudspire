@@ -4,11 +4,14 @@ import { logForDebugging } from '../debug.js'
 import { readFileRange, tailFile } from '../fsOperations.js'
 import { getMaxOutputLength } from '../shell/outputLimits.js'
 import { safeJoinLines } from '../stringUtils.js'
+import { withResolvers } from '../withResolvers.js'
 import { DiskTaskOutput, getTaskOutputPath } from './diskOutput.js'
 
 const DEFAULT_MAX_MEMORY = 8 * 1024 * 1024 // 8MB
 const POLL_INTERVAL_MS = 1000
 const PROGRESS_TAIL_BYTES = 4096
+const PREVIEW_LINES = 5
+const PROGRESS_LINES = 100
 
 type ProgressCallback = (
   lastLines: string,
@@ -37,7 +40,11 @@ export class TaskOutput {
   #stdoutBuffer = ''
   #stderrBuffer = ''
   #disk: DiskTaskOutput | null = null
-  #recentLines = new CircularBuffer<string>(1000)
+  // Created only on a normal pipe exit. null means explicitly cancelled.
+  #exitFlush?: PromiseWithResolvers<void> | null
+  #recentLines: CircularBuffer<string> | null = null
+  #pollInFlight: 'reading' | 'stopped' | null = null
+  #lastFileProgress?: Parameters<ProgressCallback>
   #totalLines = 0
   #totalBytes = 0
   #maxMemory: number
@@ -95,6 +102,12 @@ export class TaskOutput {
    * when the progress component unmounts.
    */
   static stopPolling(taskId: string): void {
+    const entry = TaskOutput.#activePolling.get(taskId)
+    if (entry) {
+      entry.#lastFileProgress = undefined
+      // A restart must neither overlap the old read nor publish its result.
+      if (entry.#pollInFlight) entry.#pollInFlight = 'stopped'
+    }
     TaskOutput.#activePolling.delete(taskId)
     if (TaskOutput.#activePolling.size === 0 && TaskOutput.#pollInterval) {
       clearInterval(TaskOutput.#pollInterval)
@@ -104,23 +117,35 @@ export class TaskOutput {
 
   /**
    * Shared tick: reads the file tail for every actively-polled task.
-   * Non-async body (.then) to avoid stacking if I/O is slow.
+   * Each task can have one outstanding tail read, even on a slow filesystem.
    */
   static #tick(): void {
     for (const [, entry] of TaskOutput.#activePolling) {
-      if (!entry.#onProgress) {
+      if (!entry.#onProgress) continue
+      if (entry.#pollInFlight) {
+        // The foreground loop also uses these ticks to notice Ctrl+B. Replay
+        // only the last 4 KiB tail sample while waiting for a slow filesystem.
+        if (entry.#lastFileProgress) {
+          entry.#onProgress(...entry.#lastFileProgress)
+        } else {
+          entry.#onProgress('', '', entry.#totalLines, entry.#totalBytes, false)
+        }
         continue
       }
+      entry.#pollInFlight = 'reading'
       void tailFile(entry.path, PROGRESS_TAIL_BYTES).then(
         ({ content, bytesRead, bytesTotal }) => {
-          if (!entry.#onProgress) {
+          const stopped = entry.#pollInFlight === 'stopped'
+          entry.#pollInFlight = null
+          if (stopped || !entry.#onProgress) {
             return
           }
           // Always call onProgress even when content is empty, so the
           // progress loop wakes up and can check for backgrounding.
           // Commands like `git log -S` produce no output for long periods.
           if (!content) {
-            entry.#onProgress('', '', entry.#totalLines, bytesTotal, false)
+            entry.#lastFileProgress = ['', '', entry.#totalLines, bytesTotal, false]
+            entry.#onProgress(...entry.#lastFileProgress)
             return
           }
           // Count all newlines in the tail and capture slice points for the
@@ -133,8 +158,8 @@ export class TaskOutput {
           while (pos > 0) {
             pos = content.lastIndexOf('\n', pos - 1)
             lineCount++
-            if (lineCount === 5) n5 = pos <= 0 ? 0 : pos + 1
-            if (lineCount === 100) n100 = pos <= 0 ? 0 : pos + 1
+            if (lineCount === PREVIEW_LINES) n5 = pos <= 0 ? 0 : pos + 1
+            if (lineCount === PROGRESS_LINES) n100 = pos <= 0 ? 0 : pos + 1
           }
           // lineCount is exact when the whole file fits in PROGRESS_TAIL_BYTES.
           // Otherwise extrapolate from the tail sample; monotone max keeps the
@@ -148,16 +173,18 @@ export class TaskOutput {
                 )
           entry.#totalLines = totalLines
           entry.#totalBytes = bytesTotal
-          entry.#onProgress(
+          entry.#lastFileProgress = [
             content.slice(n5),
             content.slice(n100),
             totalLines,
             bytesTotal,
             bytesRead < bytesTotal,
-          )
+          ]
+          entry.#onProgress(...entry.#lastFileProgress)
         },
         () => {
           // File may not exist yet
+          entry.#pollInFlight = null
         },
       )
     }
@@ -205,8 +232,8 @@ export class TaskOutput {
    * Only used in pipe mode (hooks). File mode uses the shared poller.
    */
   #updateProgress(data: string): void {
-    const MAX_PROGRESS_BYTES = 4096
-    const MAX_PROGRESS_LINES = 100
+    // Hooks without progress consumers only need the final spill preview.
+    const maxLines = this.#onProgress ? PROGRESS_LINES : PREVIEW_LINES
 
     let lineCount = 0
     const lines: string[] = []
@@ -220,11 +247,11 @@ export class TaskOutput {
       }
       lineCount++
       if (
-        lines.length < MAX_PROGRESS_LINES &&
-        extractedBytes < MAX_PROGRESS_BYTES
+        lines.length < maxLines &&
+        extractedBytes < PROGRESS_TAIL_BYTES
       ) {
         const lineLen = pos - prev - 1
-        if (lineLen > 0 && lineLen <= MAX_PROGRESS_BYTES - extractedBytes) {
+        if (lineLen > 0 && lineLen <= PROGRESS_TAIL_BYTES - extractedBytes) {
           const line = data.slice(prev + 1, pos)
           if (line.trim()) {
             lines.push(Buffer.from(line).toString())
@@ -236,16 +263,17 @@ export class TaskOutput {
     }
 
     this.#totalLines += lineCount
+    if (!lines.length) return
 
+    const recent = (this.#recentLines ??= new CircularBuffer<string>(maxLines))
     for (let i = lines.length - 1; i >= 0; i--) {
-      this.#recentLines.add(lines[i]!)
+      recent.add(lines[i]!)
     }
 
-    if (this.#onProgress && lines.length > 0) {
-      const recent = this.#recentLines.getRecent(5)
+    if (this.#onProgress) {
       this.#onProgress(
-        safeJoinLines(recent, '\n'),
-        safeJoinLines(this.#recentLines.getRecent(100), '\n'),
+        safeJoinLines(recent.getRecent(PREVIEW_LINES), '\n'),
+        safeJoinLines(recent.getRecent(PROGRESS_LINES), '\n'),
         this.#totalLines,
         this.#totalBytes,
         this.#disk !== null,
@@ -285,7 +313,7 @@ export class TaskOutput {
     }
     // Pipe mode (hooks) — use in-memory data
     if (this.#disk) {
-      const recent = this.#recentLines.getRecent(5)
+      const recent = this.#recentLines?.getRecent(PREVIEW_LINES) ?? []
       const tail = safeJoinLines(recent, '\n')
       const sizeKB = Math.round(this.#totalBytes / 1024)
       const notice = `\nOutput truncated (${sizeKB}KB total). Full output saved to: ${this.path}`
@@ -369,6 +397,36 @@ export class TaskOutput {
     await this.#disk?.flush()
   }
 
+  /** Bound the result wait, not the writer. Late writes may still finish. */
+  flushOnExit(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    if (!this.#disk || this.#exitFlush === null) return Promise.resolve()
+    if (!this.#exitFlush) {
+      const pending = withResolvers<void>()
+      this.#exitFlush = pending
+      const finish = () => pending.resolve()
+      const timer = setTimeout(finish, timeoutMs)
+      const abort = () => {
+        if (signal.reason !== 'interrupt') finish()
+      }
+      if (signal.aborted) abort()
+      else signal.addEventListener('abort', abort, { once: true })
+      this.#disk.onExitFlushed(finish)
+      void pending.promise.then(() => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+      })
+    }
+    return this.#exitFlush.promise
+  }
+
+  cancelPendingWrites(): void {
+    this.#disk?.cancel()
+    // An append already handed to the OS can still finish. Explicit flush()
+    // keeps waiting for it, but cancellation can release the command now.
+    this.#exitFlush?.resolve()
+    this.#exitFlush = null
+  }
+
   /** Delete the output file (fire-and-forget safe). */
   async deleteOutputFile(): Promise<void> {
     try {
@@ -378,12 +436,12 @@ export class TaskOutput {
     }
   }
 
-  clear(): void {
+  clear({ preserveWrites = false } = {}): void {
     this.#stdoutBuffer = ''
     this.#stderrBuffer = ''
-    this.#recentLines.clear()
+    this.#recentLines = null
     this.#onProgress = null
-    this.#disk?.cancel()
+    if (!preserveWrites) this.cancelPendingWrites()
     TaskOutput.stopPolling(this.taskId)
     TaskOutput.#registry.delete(this.taskId)
   }

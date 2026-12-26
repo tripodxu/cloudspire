@@ -2,13 +2,21 @@ import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js'
 import { extractTextContent } from 'src/utils/messages.js'
 
 export class PrintPartialOutputTracker {
+  private readonly enabled: boolean
   private responseId: string | undefined
   private responseText = ''
   private responseIsKnownError = false
   private previousResponseText = ''
   private previousResponseIsKnownError = false
 
+  constructor(outputFormat?: string) {
+    // Only the text formatter combines completed blocks with a terminal error.
+    this.enabled = outputFormat !== 'json' && outputFormat !== 'stream-json'
+  }
+
   observe(message: SDKMessage): void {
+    if (!this.enabled) return
+
     if (
       (message.type === 'system' &&
         message.subtype === 'compact_boundary') ||

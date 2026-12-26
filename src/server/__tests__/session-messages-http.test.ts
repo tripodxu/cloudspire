@@ -137,6 +137,38 @@ afterEach(async () => {
 })
 
 describe('session messages HTTP surface', () => {
+  it('sends the exact JSON checked against the page budget without serializing each HTTP waiter again', async () => {
+    const id = await seedSessionWithSubagent()
+    const url = '/api/sessions/' + id + '/messages?mode=page'
+    const payload = { id: 'one', content: '中文 🧪 \r\n \\" \u0000 \ud800' }
+    let encodes = 0
+    const project = spyOn(sessionService as unknown as { entriesToMessages: () => unknown[] }, 'entriesToMessages')
+      .mockImplementation(() => [{ toJSON: () => { encodes++; return payload } }])
+    try {
+      const responses = await Promise.all(Array.from({ length: 4 }, () => api('GET', url)))
+      const bodies = await Promise.all(responses.map(response => response.text()))
+      expect(encodes).toBe(project.mock.calls.length)
+      expect(new Set(bodies).size).toBe(1)
+      const page = JSON.parse(bodies[0]!)
+      expect(page.messages).toEqual([payload])
+      expect(Object.keys(page).sort()).toEqual(['messages', 'page', 'taskNotifications'])
+      expect(bodies[0]).toBe(await Response.json(page).text())
+      expect(responses[0]!.headers.get('content-type')).toBe(Response.json(page).headers.get('content-type'))
+      expect(responses.every(r => r.status === 200)).toBe(true)
+    } finally { project.mockRestore() }
+  })
+
+  it('checks the projected UTF-8 byte budget even when the message string fits by character count', async () => {
+    const id = await seedSessionWithSubagent()
+    const project = spyOn(sessionService as unknown as { entriesToMessages: () => unknown[] }, 'entriesToMessages')
+      .mockImplementation(() => [{ id: 'expanded', content: '汉'.repeat(6 * 1024 * 1024) }])
+    try {
+      const result = await api('GET', '/api/sessions/' + id + '/messages?mode=page')
+      expect(result.status).toBe(413)
+      expect(await result.json()).toMatchObject({ error: 'HISTORY_PAGE_TOO_LARGE' })
+    } finally { project.mockRestore() }
+  })
+
   it('keeps a transcript readable when checkpoint previews exceed their budget (#1373)', async () => {
     const sessionId = await seedSessionWithSubagent()
     const filePath = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)

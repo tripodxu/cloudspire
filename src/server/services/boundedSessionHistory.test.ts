@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile, appendFile, open, rename } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { readBoundedHistoryPage, streamBoundedHistory, withHistoryReadBudget, yieldToHistoryReaders, HISTORY_SCAN_BYTES, HISTORY_FULL_SCAN_BYTES, HISTORY_RECORD_BYTES, HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_ROWS } from './boundedSessionHistory.js'
+import { readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, withHistoryReadBudget, yieldToHistoryReaders, HISTORY_SCAN_BYTES, HISTORY_FULL_SCAN_BYTES, HISTORY_RECORD_BYTES, HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_ROWS } from './boundedSessionHistory.js'
 import { measureEntryWithMediaRefs } from './toolImageMedia.js'
 
 let directory: string
@@ -11,6 +11,63 @@ let file: string
 beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'history-budget-test-')); file = join(directory, 'session.jsonl') })
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 const row = (id: string, text = id) => JSON.stringify({ type: 'assistant', uuid: id, message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\n'
+
+describe('oversized history UTF-8 chunks', () => {
+  test('preserves text across input buffer, page and JSON escape boundaries', async () => {
+    const prefix = '中'.repeat(21845) // 65,535 bytes, one byte left in the read buffer
+    const text = prefix + '🙂é' + '日本語\n"\\'.repeat(8200) + '尾'
+    const record = row('large', text).replace('尾', '\\ud83d\\ude42尾').trimEnd()
+    await writeFile(file, record + '\n')
+    const bounds = { byteStart: 0, byteEnd: Buffer.byteLength(record) }
+    const first = await readOversizedHistoryRecordChunk(file, { ...bounds, length: 65536 })
+    expect(first.chunk).toBe(prefix)
+    expect(first.nextOffset).toBe(65535)
+    const second = await readOversizedHistoryRecordChunk(file, { cursor: first.nextCursor!, length: 1 })
+    expect(second.chunk).toBe('🙂')
+    expect(second.chunkBytes).toBe(4)
+    const last = await readOversizedHistoryRecordChunk(file, { cursor: second.nextCursor! })
+    expect(last.offset).toBe(65539)
+    expect(first.chunk + second.chunk + last.chunk).toBe(text.replace('尾', '🙂尾'))
+    expect(last.nextCursor).toBeNull()
+    const direct = await readOversizedHistoryRecordChunk(file, { ...bounds, offset: 65536, length: 5 })
+    expect(direct.chunk).toBe('é日')
+    expect(direct.nextOffset).toBe(65544)
+  })
+
+  test('crosses clean multibyte pages before a quote or an escape without skipping any bytes', async () => {
+    for (const edge of ['é', '汉', '🙂']) {
+      const prefix = 'z'.repeat(4095)
+      const body = prefix + edge + '端'.repeat(2000) + '\\"尾'
+      const record = row('clean', body).trimEnd()
+      await writeFile(file, record + '\n')
+      const first = await readOversizedHistoryRecordChunk(file, {
+        byteStart: 0, byteEnd: Buffer.byteLength(record), length: 4096,
+      })
+      expect(first.chunk).toBe(prefix)
+      expect(first.nextOffset).toBe(4095)
+      const continuation = await readOversizedHistoryRecordChunk(file, { cursor: first.nextCursor!, length: 4096 })
+      const end = await readOversizedHistoryRecordChunk(file, { cursor: continuation.nextCursor! })
+      expect(first.chunk + continuation.chunk + end.chunk).toBe(body)
+      expect(end.offset + end.chunkBytes).toBe(Buffer.byteLength(body))
+      expect(end.nextOffset).toBeNull()
+      expect(end.nextCursor).toBeNull()
+    }
+  })
+
+  test('decodes a split surrogate escape and continues from the raw cursor', async () => {
+    const prefix = 'é'.repeat(32765)
+    const record = row('escape', prefix + '尾').replace('尾', '\\ud83d\\ude42\\n尾').trimEnd()
+    await writeFile(file, record + '\n')
+    const page = await readOversizedHistoryRecordChunk(file, {
+      byteStart: 0, byteEnd: Buffer.byteLength(record), length: 65534,
+    })
+    expect(page.chunk).toBe(prefix + '🙂')
+    expect(page.nextOffset).toBe(65534)
+    const tail = await readOversizedHistoryRecordChunk(file, { cursor: page.nextCursor! })
+    expect(tail.chunk).toBe('\n尾')
+    expect(tail.hasMore).toBe(false)
+  })
+})
 
 describe('bounded history full read', () => {
   test('returns every ordinary record in one response without a cursor walk', async () => {

@@ -3770,6 +3770,53 @@ function activeGoalAfterHistoryLoad(
   return session.activeGoal ?? null
 }
 
+function uniqueOlderHistoryRows(current: UIMessage[], pages: UIMessage[][]): UIMessage[] {
+  // A transcript identity includes the full text. For a long timeline,
+  // index only the incoming batch and mark identities already on screen.
+  // On the first jump the mounted rows are cheaper to index directly.
+  const incoming = pages.reduce((count, rows) => count + rows.length, 0)
+  if (!incoming) return []
+  const identities = new Set<string>()
+  const textIds = new Set<string>()
+  const indexed = current.length > incoming
+    ? pages.map(rows => rows.map(row => {
+        const keys = strongHistoryMessageIdentities(row)
+        for (const key of keys) identities.add(key)
+        if (row.type === 'user_text' || row.type === 'assistant_text') {
+          if (row.id) textIds.add(row.id.trim())
+          if (row.transcriptMessageId) textIds.add(row.transcriptMessageId.trim())
+        }
+        return keys
+      }))
+    : undefined
+  // In the indexed case the set contains keys not yet seen. Otherwise it
+  // starts empty and records what has already been seen.
+  const markSeen = indexed ? (key: string) => identities.delete(key) : (key: string) => identities.add(key)
+  const wasSeen = indexed ? (key: string) => !identities.has(key) : (key: string) => identities.has(key)
+  for (const row of current) {
+    if (indexed && !identities.size) break
+    // Text can match only by UI id or transcript id. Avoid serializing
+    // unrelated bodies; a possible hit still requires the exact keys.
+    if (
+      indexed && (row.type === 'user_text' || row.type === 'assistant_text') &&
+      !(row.id && textIds.has(row.id.trim())) &&
+      !(row.transcriptMessageId && textIds.has(row.transcriptMessageId.trim()))
+    ) continue
+    for (const key of strongHistoryMessageIdentities(row)) markSeen(key)
+  }
+
+  // Newer pages win. Distinct blocks on one page can share a key, so
+  // consume all its keys (even from suppressed rows) only after filtering.
+  return pages.map((rows, pageIndex) => {
+    const keys = indexed?.[pageIndex] ?? rows.map(strongHistoryMessageIdentities)
+    const retained = rows.filter((_, index) => !keys[index]!.some(wasSeen))
+    for (const rowKeys of keys) {
+      for (const key of rowKeys) markSeen(key)
+    }
+    return retained
+  }).reverse().flat()
+}
+
 async function loadOlderHistoryPage(
   sessionId: string,
   get: () => ChatStore,
@@ -3791,17 +3838,7 @@ async function loadOlderHistoryPage(
     set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, current => {
       // Prepend into the single mounted array. Rows already present (a live
       // message that has since been persisted) keep their existing object.
-      const known = new Set(current.messages.flatMap(strongHistoryMessageIdentities))
-      // Newer pages win at replay seams. Reverse only the page order.
-      const older = result.pages.map(rows => {
-        // Distinct blocks in one transcript row can contain identical text.
-        const pageKeys = rows.map(strongHistoryMessageIdentities)
-        const retained = rows.filter((_, index) => !pageKeys[index]!.some(identity => known.has(identity)))
-        for (const keys of pageKeys) {
-          for (const key of keys) known.add(key)
-        }
-        return retained
-      }).reverse().flat()
+      const older = uniqueOlderHistoryRows(current.messages, result.pages)
       const messages = older.length ? [...older, ...current.messages] : current.messages
       if (older.length) mergeDurableHistoryRows(sessionId, older, messages, true)
       const page = result.page && current.historyPage
@@ -3893,7 +3930,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const sessionCount = Math.max(1, Object.keys(sessions).length)
       const budget = Math.min(2 * 1024 * 1024, Math.floor(16 * 1024 * 1024 / sessionCount))
       const terminalLimit = Math.min(CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, Math.floor(CHAT_TERMINAL_ACTIVITY_MAX_TOTAL / (2 * sessionCount)))
+      let retainedBytes = 0
       for (const [id, session] of Object.entries(sessions)) {
+        retainedBytes += historyCacheBytes(session, previous.sessions[id])
         // Only activity projections are trimmed here. The transcript is one
         // array the timeline mounts whole; rows are never evicted from under a
         // visible tab — that eviction is what produced the scroll jumps.
@@ -3914,20 +3953,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           ...(evicted ? { agentTaskNotificationsEvicted: true } : {}),
         }
       }
-      // Bound the aggregate across tabs. Evict oldest-inserted idle caches;
-      // re-entry uses the ordinary cold history path on the existing
-      // connection and preserves runtime state.
-      const tabState = useTabStore.getState()
-      const activeTab = tabState.tabs.find(tab => tab.sessionId === tabState.activeTabId)
-      const activeIds = new Set([tabState.activeTabId, activeTab?.sourceSessionId, activeTab?.workbenchSessionId, activeTab?.teamLeadSessionId])
-      // Keep the chat the user just left warm while a non-chat page is open.
-      // Other idle tabs remain eligible, and closing this tab releases it.
-      if (activeTab?.type !== 'session' && tabState.tabs.some(tab => tab.type === 'session' && tab.sessionId === lastViewedSessionId)) {
-        activeIds.add(lastViewedSessionId)
-      }
-      const cacheSizes = new Map(Object.entries(sessions).map(([id, session]) => [id, historyCacheBytes(session)]))
-      let retainedBytes = [...cacheSizes.values()].reduce((total, bytes) => total + bytes, 0)
       if (retainedBytes > CHAT_HISTORY_CACHE_BYTES) {
+        // Bound the aggregate across tabs. Evict oldest-inserted idle caches;
+        // re-entry uses the ordinary cold history path on the existing
+        // connection and preserves runtime state.
+        const tabState = useTabStore.getState()
+        const activeTab = tabState.tabs.find(tab => tab.sessionId === tabState.activeTabId)
+        const activeIds = new Set([tabState.activeTabId, activeTab?.sourceSessionId, activeTab?.workbenchSessionId, activeTab?.teamLeadSessionId])
+        // Keep the chat the user just left warm while a non-chat page is open.
+        // Other idle tabs remain eligible, and closing this tab releases it.
+        if (activeTab?.type !== 'session' && tabState.tabs.some(tab => tab.type === 'session' && tab.sessionId === lastViewedSessionId)) {
+          activeIds.add(lastViewedSessionId)
+        }
         for (const [id, session] of Object.entries(sessions)) {
           if (retainedBytes <= CHAT_HISTORY_CACHE_BYTES) break
           if (activeIds.has(id) || !canEvictIdleHistory(session)) continue
@@ -3938,7 +3975,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // still the exact durable objects the last history load produced.
           const durable = durableHistoryRows.get(id)
           if (!durable || session.messages.some(message => !durable.has(message))) continue
-          if (!cacheSizes.get(id)) continue
+          const bytes = historyCacheBytes(session)
+          if (!bytes) continue
           if (sessions === patch.sessions) sessions = { ...sessions }
           sessions[id] = {
             ...session,
@@ -3948,7 +3986,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           }
           durableHistoryRows.delete(id)
           dropVirtualHeightSession(id)
-          retainedBytes -= cacheSizes.get(id)!
+          retainedBytes -= bytes
         }
       }
       return sessions === patch.sessions ? patch : { ...patch, sessions }

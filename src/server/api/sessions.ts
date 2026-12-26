@@ -789,7 +789,7 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
     limit = Number(rawLimit)
     if (!Number.isSafeInteger(limit) || limit < 1) throw ApiError.badRequest('Invalid history limit')
   }
-  return Response.json(await sessionService.getSessionHistoryPage(sessionId, {
+  const snapshot = await sessionService.getSessionHistoryPageSnapshot(sessionId, {
     cursor,
     ...(limit !== undefined ? { limit } : {}),
     // `mode=full` returns the whole transcript up to the reader's byte budget in
@@ -801,7 +801,10 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
     // Remote clients fetch tool images by reference instead of inline base64.
     mediaRefs: media === 'ref',
     signal: req.signal,
-  }))
+  })
+  return snapshot.json === undefined
+    ? Response.json(snapshot.data)
+    : new Response(snapshot.json, { headers: { 'Content-Type': 'application/json;charset=utf-8' } })
 }
 
 async function getSessionOversizedMessageChunk(req: Request, sessionId: string, url: URL): Promise<Response> {

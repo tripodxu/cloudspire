@@ -285,7 +285,11 @@ export function createP2PMux(options: {
             send: (text: string) => {
               if (socket!.closed) return 0
               const chunks = chunkText(String(text))
-              chunks.forEach((chunk, index) => out('ctl', { t: 'wsm', s: stream, fin: index === chunks.length - 1 }, chunk))
+              for (let index = 0; index < chunks.length; index++) {
+                out('ctl', { t: 'wsm', s: stream, fin: index === chunks.length - 1 }, chunks[index]!)
+                // The endpoint can synchronously refuse any fragment.
+                if (socket!.closed) return 0
+              }
               return text.length
             },
             // A server-initiated close: tell the phone, then report it to the
@@ -305,8 +309,10 @@ export function createP2PMux(options: {
     } catch { status = 500 }
     if (closed) return
     if (!socket) return refuseSocket(stream, status)
-    sockets.set(stream, socket)
     out('ctl', { t: 'wsa', s: stream })
+    // A refused opening must not notify the gateway of a close before open.
+    if (closed) return
+    sockets.set(stream, socket)
     options.gateway.socketHandlers.open(socket)
   }
 

@@ -208,20 +208,27 @@ export function roughTokenCountEstimation(
   return Math.round(content.length / bytesPerToken)
 }
 
-/**
- * Whether a UTF-16 code unit is CJK text that tokenizers charge about one
- * token for: CJK symbols/punctuation, kana, extension A, unified ideographs,
- * hangul syllables, compatibility ideographs and full-width forms.
- */
-function isCJKCodeUnit(code: number): boolean {
-  return (
-    (code >= 0x3000 && code <= 0x30ff) ||
-    (code >= 0x3400 && code <= 0x4dbf) ||
-    (code >= 0x4e00 && code <= 0x9fff) ||
-    (code >= 0xac00 && code <= 0xd7af) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xff00 && code <= 0xffef)
-  )
+// Every range starts and ends on a 16-code-unit boundary (end exclusive).
+// One byte per group keeps the full UTF-16 classification table at 4 KiB.
+const cjkGroups = new Uint8Array(0x10000 >>> 4)
+  .fill(1, 0x3000 >>> 4, 0x3100 >>> 4) // CJK punctuation and kana
+  .fill(1, 0x3400 >>> 4, 0x4dc0 >>> 4) // Extension A
+  .fill(1, 0x4e00 >>> 4, 0xa000 >>> 4) // Unified ideographs
+  .fill(1, 0xac00 >>> 4, 0xd7b0 >>> 4) // Hangul
+  .fill(1, 0xf900 >>> 4, 0xfb00 >>> 4) // Compatibility ideographs
+  .fill(1, 0xff00 >>> 4, 0xfff0 >>> 4) // Full-width forms
+
+function countCjkCodeUnits(content: string): number {
+  let count = 0
+  for (let i = 0; i < content.length; i++) {
+    count += cjkGroups[content.charCodeAt(i) >>> 4]!
+  }
+  return count
+}
+
+function estimateContextText(content: string, prefix = ''): number {
+  const cjkChars = countCjkCodeUnits(content) + countCjkCodeUnits(prefix)
+  return cjkChars + Math.round((content.length + prefix.length - cjkChars) / 4)
 }
 
 /**
@@ -236,11 +243,7 @@ function isCJKCodeUnit(code: number): boolean {
  * than a regex match because it runs over whole transcripts.
  */
 export function roughContextTokenCountEstimation(content: string): number {
-  let cjkChars = 0
-  for (let i = 0; i < content.length; i++) {
-    if (isCJKCodeUnit(content.charCodeAt(i))) cjkChars++
-  }
-  return cjkChars + Math.round((content.length - cjkChars) / 4)
+  return estimateContextText(content)
 }
 
 /**
@@ -468,12 +471,13 @@ function roughTokenCountEstimationForBlock(
     return roughTokenCountEstimationForContent(block.content)
   }
   if (block.type === 'tool_use') {
-    // input is the JSON the model generated — arbitrarily large (bash
-    // commands, Edit diffs, file contents).  Stringify once for the
-    // char count; the API re-serializes anyway so this is what it sees.
-    return roughContextTokenCountEstimation(
-      block.name + jsonStringify(block.input ?? {}),
-    )
+    // Round once across the name and JSON without flattening a second copy
+    // of a potentially large edit. Preserve coercion for malformed records.
+    const name = block.name
+    const input = jsonStringify(block.input ?? {})
+    return typeof name === 'string' && typeof input === 'string'
+      ? estimateContextText(input, name)
+      : roughContextTokenCountEstimation(name + input)
   }
   if (block.type === 'thinking') {
     return roughContextTokenCountEstimation(block.thinking)

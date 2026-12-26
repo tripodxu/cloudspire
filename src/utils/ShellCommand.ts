@@ -3,6 +3,7 @@ import { stat } from 'fs/promises'
 import type { Readable } from 'stream'
 import treeKill from 'tree-kill'
 import { generateTaskId } from '../Task.js'
+import { getCleanupTimeoutMs } from './cleanupRegistry.js'
 import { formatDuration } from './format.js'
 import {
   MAX_TASK_OUTPUT_BYTES,
@@ -382,9 +383,14 @@ class ShellCommandImpl implements ShellCommand {
 
   async #handleExit(code: number): Promise<void> {
     this.#cleanupListeners()
+    // Publish the child exit immediately: shutdown cancels hooks whose
+    // status still says backgrounded. Freeze their preview before waiting.
     if (this.#status === 'running' || this.#status === 'backgrounded') {
       this.#status = 'completed'
     }
+    const spill = this.#status === 'completed' && this.taskOutput.isOverflowed
+      ? this.taskOutput.flushOnExit(this.#abortSignal, getCleanupTimeoutMs())
+      : undefined
 
     const stdout = await this.taskOutput.getStdout()
     const result: ExecResult = {
@@ -419,6 +425,7 @@ class ShellCommandImpl implements ShellCommand {
       )
     }
 
+    if (spill) await spill
     const resultResolver = this.#resultResolver
     if (resultResolver) {
       this.#resultResolver = null
@@ -429,6 +436,12 @@ class ShellCommandImpl implements ShellCommand {
   #doKill(code?: number): Promise<void> {
     this.#status = 'killed'
     if (!this.#killPromise) {
+      if (!this.#exitCodeResolver && this.taskOutput.isOverflowed) {
+        // Only the spill is outstanding. Never signal a now-reusable PID.
+        this.taskOutput.cancelPendingWrites()
+        this.#killPromise = Promise.resolve()
+        return this.#killPromise
+      }
       const childProcess = this.#childProcess
       this.#killPromise = childProcess?.pid
         ? killShellProcessTree(childProcess)
@@ -446,7 +459,7 @@ class ShellCommandImpl implements ShellCommand {
   }
 
   background(taskId: string): boolean {
-    if (this.#status === 'running') {
+    if (this.#status === 'running' && this.#exitCodeResolver) {
       this.#backgroundTaskId = taskId
       this.#status = 'backgrounded'
       this.#cleanupListeners()
@@ -467,7 +480,7 @@ class ShellCommandImpl implements ShellCommand {
   cleanup(): void {
     this.#stdoutWrapper?.cleanup()
     this.#stderrWrapper?.cleanup()
-    this.taskOutput.clear()
+    this.taskOutput.clear({ preserveWrites: this.#status === 'completed' })
     // Must run before nulling #abortSignal — #cleanupListeners() calls
     // removeEventListener on it. Without this, a kill()+cleanup() sequence
     // crashes: kill() queues #handleExit as a microtask, cleanup() nulls

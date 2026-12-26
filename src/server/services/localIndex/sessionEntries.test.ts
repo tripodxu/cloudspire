@@ -200,6 +200,36 @@ describe('transcript entry locators', () => {
 })
 
 describe('session entry projection', () => {
+  it('selects physical lines across malformed rows without changing order, type filters or source state', async () => {
+    const root = await createTempDir('selected-lines')
+    const candidate = await createCandidate({
+      root,
+      projectPath: '-tmp-project',
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      content: line(user('one', 'first'), '\r\n') + '{incomplete}\n' +
+        line({ type: 'assistant', uuid: 'middle', message: { role: 'assistant', content: '答复' } }) +
+        line(user('last', 'last')),
+    })
+    const database = openLocalIndexDatabase({ path: join(root, 'index-v1.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+      const all = index.getSessionEntryLocators(candidate.path)!
+      expect(all.entries.map(entry => entry.jsonlLine)).toEqual([1, 3, 4])
+      const picked = new Set([4, 2, 1, 100_000])
+      expect(index.getSessionEntryLocators(candidate.path, undefined, picked)).toEqual({
+        source: all.source, entries: [all.entries[0]!, all.entries[2]!],
+      })
+      expect(index.getSessionEntryLocators(candidate.path, undefined, new Set())?.entries).toEqual([])
+      expect(index.getSessionEntryLocators(candidate.path, ['assistant'], picked)?.entries).toEqual([])
+      const many = new Set(Array.from({ length: 2048 }, (_, i) => i + 3))
+      expect(index.getSessionEntryLocators(candidate.path, ['user'], many)?.entries).toEqual([all.entries[2]!])
+      expect(index.getSessionEntryLocators(candidate.path)).toEqual(all)
+    } finally {
+      database.close()
+    }
+  })
+
   it('keeps append locators stable and rebuilds only the rewritten source', async () => {
     const root = await createTempDir('append-rewrite')
     const firstLine = line(user('first', 'first'))

@@ -205,8 +205,18 @@ async function compileExecutable({
   productName: string
   bunTarget: string
 }) {
+  // The single Windows executable hosts several independent modes. Embed
+  // lazy chunks and precompile only their module bodies. Keep other hosts
+  // and cross-builds on their existing compiler settings.
+  const precompileWindowsSidecar =
+    bunTarget === 'bun-windows-x64-baseline' &&
+    process.platform === 'win32' &&
+    process.arch === 'x64'
   const result = await Bun.build({
     entrypoints: [entrypoint],
+    ...(precompileWindowsSidecar
+      ? { splitting: true, format: 'esm' as const, bytecode: true, bytecodeDepth: 0 }
+      : {}),
     features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE'],
     // minify whitespace + identifiers + dead-code 大概能省 5-15% 的二进制大小，
     // 代价是 stack trace 里的函数名变成短名 —— 终端用户场景可接受。

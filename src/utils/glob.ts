@@ -122,15 +122,12 @@ export async function glob(
     args.push('--glob', exclusion)
   }
 
-  const allPaths = await ripGrep(args, searchDir, abortSignal)
+  const paths = await ripGrep(args, searchDir, abortSignal, { limit, offset })
 
-  // ripgrep returns relative paths, convert to absolute
-  const absolutePaths = allPaths.map(p =>
+  const truncated = paths.length > offset + limit
+  const files = paths.slice(offset, offset + limit).map(p =>
     isAbsolute(p) ? p : join(searchDir, p),
   )
-
-  const truncated = absolutePaths.length > offset + limit
-  const files = absolutePaths.slice(offset, offset + limit)
 
   return { files, truncated }
 }

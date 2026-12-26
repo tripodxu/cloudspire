@@ -27,6 +27,7 @@ type DeterministicAcceptanceReport = {
     rowCount: number
     transcriptBodyOpens: number
   }
+  firstAppend: DeterministicAcceptanceReport['componentAppend']
   componentAppend: {
     action: string
     changedSourceRows: string[]
@@ -50,6 +51,7 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
   const actualFsPromises = await import('node:fs/promises')
   const originalCreateReadStream = actualFs.createReadStream
   const originalReadFile = actualFsPromises.readFile
+  const originalOpen = actualFsPromises.open
   let transcriptBodyOpenCount = 0
   const isTranscriptBody = (path: unknown): boolean => {
     const normalized = String(path).replaceAll('\\', '/')
@@ -67,6 +69,11 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
   }))
   mock.module('node:fs/promises', () => ({
     ...actualFsPromises,
+    // The bounded metadata reader uses a file handle instead of readFile.
+    open: ((...args: Parameters<typeof originalOpen>) => {
+      if (isTranscriptBody(args[0])) transcriptBodyOpenCount += 1
+      return originalOpen(...args)
+    }) as typeof originalOpen,
     readFile: ((...args: Parameters<typeof originalReadFile>) => {
       if (isTranscriptBody(args[0])) transcriptBodyOpenCount += 1
       return originalReadFile(...args)
@@ -104,7 +111,9 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
       },
       scheduling: {
         maxBatchSize: 25,
-        yieldCount: 400,
+        // 400 session batches, then yields between 450 activity batches
+        // (10,000 main transcripts plus 1,250 subagent transcripts).
+        yieldCount: 400 + 449,
       },
       queries: {
         page1: { offset: 0, rowCount: 100, statementCount: 2 },
@@ -115,6 +124,7 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
         rowCount: 400,
         transcriptBodyOpens: 0,
       },
+      firstAppend: { messageCountDelta: 1 },
       componentAppend: {
         action: 'append',
         messageCountDelta: 1,
@@ -124,9 +134,9 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
         mismatchCount: 0,
         differenceCount: 0,
       },
-    productAppend: {
-      measured: false,
-      reason: 'LOCAL_INDEX_RECONCILIATION_NOT_ACCEPTED',
+      productAppend: {
+        measured: false,
+        reason: 'LOCAL_INDEX_RECONCILIATION_NOT_ACCEPTED',
       },
     })
     expect(report.fixture.corpusFingerprint).toMatch(/^[a-f0-9]{64}$/)
@@ -138,6 +148,9 @@ it('proves the deterministic 10k Slice 1 acceptance invariants', async () => {
     ]))
     expect(report.queries.globalPlan).not.toContain('SCAN sessions')
     expect(report.queries.projectPlan).not.toContain('SCAN sessions')
+    expect(['append', 'rebuild']).toContain(report.firstAppend.action)
+    expect(report.firstAppend.changedSourceRows).toEqual(report.componentAppend.changedSourceRows)
+    expect(report.firstAppend.changedSessionRows).toEqual(report.componentAppend.changedSessionRows)
     expect(report.componentAppend.changedSourceRows).toHaveLength(1)
     expect(report.componentAppend.changedSessionRows).toHaveLength(1)
     expect(typeof report.shadow.transcriptBodyOpens).toBe('number')

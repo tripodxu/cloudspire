@@ -6,7 +6,6 @@ import { FallbackToolUseRejectedMessage } from 'src/components/FallbackToolUseRe
 import type { z } from 'zod/v4';
 import type { Command } from '../../commands.js';
 import { Byline } from '../../components/design-system/Byline.js';
-import { Message as MessageComponent } from '../../components/Message.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { Box, Text } from '../../ink.js';
 import type { Tools } from '../../Tool.js';
@@ -72,6 +71,8 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
       </MessageResponse>;
   }
 
+  // Keep the transcript renderer out of tool registration and empty progress.
+  const { Message: MessageComponent } = require('../../components/Message.js') as typeof import('../../components/Message.js')
   // Take only the last few messages for display in non-verbose mode
   const displayedMessages = verbose ? progressMessages : progressMessages.slice(-MAX_PROGRESS_MESSAGES_TO_SHOW);
   const hiddenCount = progressMessages.length - displayedMessages.length;

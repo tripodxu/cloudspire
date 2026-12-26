@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  roughContextTokenCountEstimation,
   roughTokenCountEstimation,
   roughTokenCountEstimationForContent,
   roughTokenCountEstimationForMessages,
@@ -7,6 +8,34 @@ import {
 import { OPENAI_REASONING_ENVELOPE_PREFIX } from '../utils/openAIReasoningEnvelope.js'
 
 describe('roughTokenCountEstimationForContent', () => {
+  test('preserves CJK range edges, gaps and UTF-16 rounding', () => {
+    const ranges = [
+      [0x3000, 0x30ff],
+      [0x3400, 0x4dbf],
+      [0x4e00, 0x9fff],
+      [0xac00, 0xd7af],
+      [0xf900, 0xfaff],
+      [0xff00, 0xffef],
+    ] as const
+    for (const [first, last] of ranges) {
+      const sample = String.fromCharCode(first - 1, first, last, last + 1)
+      expect(roughContextTokenCountEstimation(sample.repeat(4))).toBe(10)
+      expect(roughContextTokenCountEstimation(String.fromCharCode(first, last))).toBe(2)
+    }
+    expect(roughContextTokenCountEstimation('𠀀🙂中文')).toBe(3)
+    expect(roughContextTokenCountEstimation('\ud800')).toBe(0)
+  })
+
+  test('rounds tool name and serialized input together and reflects edits', () => {
+    const input: Record<string, string> = {}
+    const tool = { type: 'tool_use' as const, id: 't1', name: '查ab', input }
+    expect(roughTokenCountEstimationForContent([tool])).toBe(2)
+    input.query = '新内容\n🙂"'
+    expect(roughTokenCountEstimationForContent([tool])).toBe(
+      roughContextTokenCountEstimation(tool.name + JSON.stringify(input)),
+    )
+  })
+
   test('does not treat OpenAI encrypted reasoning bytes as plaintext tokens', () => {
     const data = `${OPENAI_REASONING_ENVELOPE_PREFIX}${JSON.stringify({
       id: 'rs_test',

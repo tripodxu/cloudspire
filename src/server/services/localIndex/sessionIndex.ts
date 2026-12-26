@@ -95,6 +95,7 @@ export interface LocalIndexGateway extends SessionIndexReader {
   getSessionEntryLocators?(
     transcriptPath: string,
     entryTypes?: string[],
+    jsonlLines?: ReadonlySet<number>,
   ): SessionEntryLocatorPage | null
   /**
    * When every outstanding failure belongs to a single transcript, the paths
@@ -139,6 +140,7 @@ export interface SessionIndex extends SessionIndexReader, ActivityIndex {
   getSessionEntryLocators(
     transcriptPath: string,
     entryTypes?: string[],
+    jsonlLines?: ReadonlySet<number>,
   ): SessionEntryLocatorPage | null
 }
 
@@ -684,7 +686,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
       })
     },
 
-    getSessionEntryLocators(transcriptPath, entryTypes): SessionEntryLocatorPage | null {
+    getSessionEntryLocators(transcriptPath, entryTypes, jsonlLines): SessionEntryLocatorPage | null {
       const normalizedTypes = entryTypes === undefined
         ? undefined
         : [...new Set(entryTypes.filter(type => type.length > 0))].slice(0, 32)
@@ -697,28 +699,29 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
         `, transcriptPath)
         if (!source) return null
 
-        let rows: SessionEntryRow[]
-        if (normalizedTypes === undefined) {
-          rows = operation.all<SessionEntryRow>(`
-            SELECT ordinal, jsonl_line, byte_start, byte_length, entry_type,
-              message_id, role, timestamp, parent_tool_use_id
-            FROM session_entries
-            WHERE transcript_path = ?
-            ORDER BY ordinal ASC
-          `, transcriptPath)
-        } else if (normalizedTypes.length === 0) {
-          rows = []
-        } else {
-          const placeholders = normalizedTypes.map(() => '?').join(', ')
-          rows = operation.all<SessionEntryRow>(`
-            SELECT ordinal, jsonl_line, byte_start, byte_length, entry_type,
-              message_id, role, timestamp, parent_tool_use_id
-            FROM session_entries
-            WHERE transcript_path = ? AND entry_type IN (${placeholders})
-            ORDER BY ordinal ASC
-          `, transcriptPath, ...normalizedTypes)
+        if (normalizedTypes?.length === 0 || jsonlLines?.size === 0) {
+          return { source: sourceFromRow(source), entries: [] }
         }
 
+        const bindings = [transcriptPath]
+        let filters = ''
+        if (normalizedTypes) {
+          filters += ` AND entry_type IN (${normalizedTypes.map(() => '?').join(', ')})`
+          bindings.push(...normalizedTypes)
+        }
+        // Keep one prepared query shape for any number of physical rg hits.
+        // SQLite can discard unrelated rows before constructing JS objects.
+        if (jsonlLines) {
+          filters += ' AND jsonl_line IN (SELECT value FROM json_each(?))'
+          bindings.push(JSON.stringify([...jsonlLines]))
+        }
+        const rows = operation.all<SessionEntryRow>(`
+          SELECT ordinal, jsonl_line, byte_start, byte_length, entry_type,
+            message_id, role, timestamp, parent_tool_use_id
+          FROM session_entries
+          WHERE transcript_path = ?${filters}
+          ORDER BY ordinal ASC
+        `, ...bindings)
         return {
           source: sourceFromRow(source),
           entries: rows.map(locatorFromRow),

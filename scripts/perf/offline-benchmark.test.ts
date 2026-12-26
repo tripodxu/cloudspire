@@ -333,6 +333,27 @@ describe('process tree sampler aggregation', () => {
     expect(classifyProcess('powershell.exe', 'powershell -File x')).toBe('sampler')
   })
 
+  it('counts the bundled CLI separately without losing its resources from the tree', () => {
+    const name = 'claude-sidecar-x86_64-pc-windows-msvc.exe'
+    const exe = '"C:\\Program Files\\CloudSpire\\' + name + '"'
+    const tracker = new ProcessTreeTracker(10)
+    const sample = tracker.push({
+      t: 0, wall: 0, root: 10,
+      processes: [
+        proc(10, 1, { name, cmd: exe + ' server --app-root "C:\\cli files"', private: 500 }),
+        proc(11, 10, { name, cmd: exe + ' cli --app-root C:\\app', private: 300 }),
+        proc(12, 10, { name, cmd: name + ' "cli" --print "--type=renderer"', private: 200 }),
+      ],
+    })
+    expect(sample.byClass.service).toMatchObject({ count: 1, privateBytes: 500 })
+    expect(sample.byClass.cli).toMatchObject({ count: 2, privateBytes: 500 })
+    expect(sample.processCount).toBe(3)
+    expect(sample.privateBytes).toBe(1000)
+    expect(classifyProcess(name, exe + ' adapters --flag cli')).toBe('service')
+    expect(classifyProcess(name, exe + ' cli-helper')).toBe('service')
+    expect(classifyProcess(name, '')).toBe('service')
+  })
+
   it('tracks descendants across exit, sums private bytes and accumulates CPU once', () => {
     const tracker = new ProcessTreeTracker(10)
     const first = tracker.push({

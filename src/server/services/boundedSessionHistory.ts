@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import { ApiError } from '../middleware/errorHandler.js'
@@ -874,6 +875,13 @@ const ESC_LF_BUF = Buffer.from('\n')
 const ESC_CR_BUF = Buffer.from('\r')
 const ESC_TAB_BUF = Buffer.from('\t')
 
+function utf8Width(lead: number): number {
+  if ((lead & 0xe0) === 0xc0) return 2
+  if ((lead & 0xf0) === 0xe0) return 3
+  if ((lead & 0xf8) === 0xf0) return 4
+  return 1
+}
+
 async function decodeJsonStringChunk(
   handle: Awaited<ReturnType<typeof open>>,
   options: {
@@ -892,8 +900,17 @@ async function decodeJsonStringChunk(
   let bufFileStart = options.startRawPos
   let cursor = 0 // index within buf
   let decodedOffset = options.startDecodedOffset
-  const outParts: Buffer[] = []
+  // One output buffer per page. Even a one-byte request must make progress
+  // when the next code point is wider than the requested page.
+  const output = Buffer.allocUnsafe(Math.max(4, maxLength))
   let outBytes = 0
+  const finish = (nextRawPos: number | null) => ({
+    chunk: output.toString('utf8', 0, outBytes),
+    chunkBytes: outBytes,
+    hasMore: nextRawPos !== null,
+    nextOffset: nextRawPos === null ? null : decodedOffset,
+    nextRawPos,
+  })
 
   const seekTo = (filePos: number) => {
     buf = Buffer.alloc(0)
@@ -931,34 +948,11 @@ async function decodeJsonStringChunk(
     return ranges[++segment]?.start ?? null
   }
 
-  const finishAtCapacity = async (): Promise<{ chunk: string; chunkBytes: number; hasMore: boolean; nextOffset: number | null; nextRawPos: number | null }> => {
-    const hasNextByte = await ensureBytes(1)
-    if (!hasNextByte) {
-      return {
-        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-        chunkBytes: outBytes,
-        hasMore: false,
-        nextOffset: null,
-        nextRawPos: null,
-      }
-    }
-    if (buf[cursor] === 0x22) {
-      const nextSeg = findNextSegment(bufFileStart + cursor + 1)
-      return {
-        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-        chunkBytes: outBytes,
-        hasMore: nextSeg !== null,
-        nextOffset: nextSeg !== null ? decodedOffset : null,
-        nextRawPos: nextSeg,
-      }
-    }
-    return {
-      chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-      chunkBytes: outBytes,
-      hasMore: true,
-      nextOffset: decodedOffset,
-      nextRawPos: bufFileStart + cursor,
-    }
+  const finishAtCapacity = async () => {
+    if (cursor === buf.length && !(await ensureBytes(1))) return finish(null)
+    return finish(buf[cursor] === 0x22
+      ? findNextSegment(bufFileStart + cursor + 1)
+      : bufFileStart + cursor)
   }
 
   const parseHex4 = (offset: number): number | null => {
@@ -977,7 +971,7 @@ async function decodeJsonStringChunk(
 
   let yieldCount = 0
   while (true) {
-    if (!(await ensureBytes(1))) {
+    if (cursor === buf.length && !(await ensureBytes(1))) {
       break
     }
     const b = buf[cursor]!
@@ -987,48 +981,48 @@ async function decodeJsonStringChunk(
         seekTo(nextSeg)
         continue
       }
-      return {
-        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-        chunkBytes: outBytes,
-        hasMore: false,
-        nextOffset: null,
-        nextRawPos: null,
-      }
+      return finish(null)
     }
 
-    // Fast path for contiguous plain ASCII runs inside the current buffer
-    if (b < 0x80 && b !== 0x5c) {
-      let runEnd = cursor + 1
-      while (runEnd < buf.length) {
-        const nb = buf[runEnd]!
-        if (nb >= 0x80 || nb === 0x5c || nb === 0x22) break
-        runEnd++
+    // Copy contiguous UTF-8 runs, including non-ASCII text, without a promise
+    // and Buffer per character. A direct seek rounds up to the next complete
+    // character, whereas the end of a page rounds down.
+    if (b !== 0x5c) {
+      // A refill can move cursor back to zero. Compute the run limits after it.
+      if (b >= 0x80 && cursor + utf8Width(b) > buf.length && !(await ensureBytes(utf8Width(b)))) {
+        throw new ApiError(422, 'Truncated UTF-8 in oversized history record', 'INVALID_HISTORY_RECORD')
       }
-      const runLen = runEnd - cursor
-      if (decodedOffset + runLen <= targetOffset) {
-        decodedOffset += runLen
-        cursor = runEnd
-      } else {
-        let consume = runLen
-        if (decodedOffset < targetOffset) {
-          const skip = targetOffset - decodedOffset
-          decodedOffset += skip
-          cursor += skip
-          consume -= skip
-        }
-        const room = maxLength - outBytes
-        if (room <= 0) {
-          return finishAtCapacity()
-        }
-        const take = Math.min(consume, room)
-        outParts.push(Buffer.from(buf.subarray(cursor, cursor + take)))
-        outBytes += take
-        decodedOffset += take
-        cursor += take
-        if (outBytes >= maxLength) {
-          return finishAtCapacity()
+      const skipping = decodedOffset < targetOffset
+      const budget = skipping ? targetOffset - decodedOffset : maxLength - outBytes
+      const limit = Math.min(buf.length, cursor + budget)
+      let end = cursor
+      // Search a fresh page once. Do not rescan the remaining buffer for
+      // every escape in JSON-heavy output. UTF-8 cannot contain either byte
+      // inside a multibyte sequence.
+      if (!skipping && cursor === 0 && limit >= 256) {
+        const run = buf.subarray(0, limit)
+        if (!run.includes(0x5c) && !run.includes(0x22)) {
+          const complete = trimUtf8End(run)
+          if (isUtf8(complete)) end = complete.length
         }
       }
+      while (end < limit) {
+        const lead = buf[end]!
+        if (lead === 0x22 || lead === 0x5c) break
+        if (lead < 0x80) {
+          end++
+          continue
+        }
+        const width = utf8Width(lead)
+        if (end + width > buf.length) break
+        if (!skipping && end + width > limit && (outBytes > 0 || end > cursor)) break
+        end += width
+      }
+      if (end === cursor) return finishAtCapacity()
+      if (!skipping) outBytes += buf.copy(output, outBytes, cursor, end)
+      decodedOffset += end - cursor
+      cursor = end
+      if (outBytes >= maxLength) return finishAtCapacity()
       if (++yieldCount % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve))
       continue
     }
@@ -1037,51 +1031,37 @@ async function decodeJsonStringChunk(
     let atomUtf8: Buffer
     let atomRawLen: number
 
-    if (b === 0x5c) { // JSON escape sequence
-      if (!(await ensureBytes(2))) throw new ApiError(422, 'Truncated escape in oversized history record', 'INVALID_HISTORY_RECORD')
-      const esc = buf[cursor + 1]!
-      if (esc === 0x22) { atomUtf8 = ESC_QUOTE_BUF; atomRawLen = 2 }
-      else if (esc === 0x5c) { atomUtf8 = ESC_BACKSLASH_BUF; atomRawLen = 2 }
-      else if (esc === 0x2f) { atomUtf8 = ESC_SLASH_BUF; atomRawLen = 2 }
-      else if (esc === 0x62) { atomUtf8 = ESC_BS_BUF; atomRawLen = 2 }
-      else if (esc === 0x66) { atomUtf8 = ESC_FF_BUF; atomRawLen = 2 }
-      else if (esc === 0x6e) { atomUtf8 = ESC_LF_BUF; atomRawLen = 2 }
-      else if (esc === 0x72) { atomUtf8 = ESC_CR_BUF; atomRawLen = 2 }
-      else if (esc === 0x74) { atomUtf8 = ESC_TAB_BUF; atomRawLen = 2 }
-      else if (esc === 0x75) { // \uXXXX (possibly surrogate pair)
-        if (!(await ensureBytes(6))) throw new ApiError(422, 'Truncated unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
-        const codeUnit = parseHex4(cursor + 2)
-        if (codeUnit === null) throw new ApiError(422, 'Invalid unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
-        if (codeUnit >= 0xd800 && codeUnit <= 0xdbff && (await ensureBytes(12)) && buf[cursor + 6] === 0x5c && buf[cursor + 7] === 0x75) {
-          const lowUnit = parseHex4(cursor + 8)
-          if (lowUnit !== null && lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
-            const codePoint = 0x10000 + ((codeUnit - 0xd800) << 10) + (lowUnit - 0xdc00)
-            atomUtf8 = Buffer.from(String.fromCodePoint(codePoint), 'utf8')
-            atomRawLen = 12
-          } else {
-            atomUtf8 = Buffer.from(String.fromCharCode(codeUnit), 'utf8')
-            atomRawLen = 6
-          }
+    // JSON escape sequence
+    if (cursor + 2 > buf.length && !(await ensureBytes(2))) throw new ApiError(422, 'Truncated escape in oversized history record', 'INVALID_HISTORY_RECORD')
+    const esc = buf[cursor + 1]!
+    if (esc === 0x22) { atomUtf8 = ESC_QUOTE_BUF; atomRawLen = 2 }
+    else if (esc === 0x5c) { atomUtf8 = ESC_BACKSLASH_BUF; atomRawLen = 2 }
+    else if (esc === 0x2f) { atomUtf8 = ESC_SLASH_BUF; atomRawLen = 2 }
+    else if (esc === 0x62) { atomUtf8 = ESC_BS_BUF; atomRawLen = 2 }
+    else if (esc === 0x66) { atomUtf8 = ESC_FF_BUF; atomRawLen = 2 }
+    else if (esc === 0x6e) { atomUtf8 = ESC_LF_BUF; atomRawLen = 2 }
+    else if (esc === 0x72) { atomUtf8 = ESC_CR_BUF; atomRawLen = 2 }
+    else if (esc === 0x74) { atomUtf8 = ESC_TAB_BUF; atomRawLen = 2 }
+    else if (esc === 0x75) { // \uXXXX (possibly surrogate pair)
+      if (!(await ensureBytes(6))) throw new ApiError(422, 'Truncated unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
+      const codeUnit = parseHex4(cursor + 2)
+      if (codeUnit === null) throw new ApiError(422, 'Invalid unicode escape in oversized history record', 'INVALID_HISTORY_RECORD')
+      if (codeUnit >= 0xd800 && codeUnit <= 0xdbff && (await ensureBytes(12)) && buf[cursor + 6] === 0x5c && buf[cursor + 7] === 0x75) {
+        const lowUnit = parseHex4(cursor + 8)
+        if (lowUnit !== null && lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
+          const codePoint = 0x10000 + ((codeUnit - 0xd800) << 10) + (lowUnit - 0xdc00)
+          atomUtf8 = Buffer.from(String.fromCodePoint(codePoint), 'utf8')
+          atomRawLen = 12
         } else {
           atomUtf8 = Buffer.from(String.fromCharCode(codeUnit), 'utf8')
           atomRawLen = 6
         }
       } else {
-        throw new ApiError(422, 'Invalid escape sequence in oversized history record', 'INVALID_HISTORY_RECORD')
+        atomUtf8 = Buffer.from(String.fromCharCode(codeUnit), 'utf8')
+        atomRawLen = 6
       }
     } else {
-      // Raw multi-byte UTF-8 character
-      let expected = 1
-      if ((b & 0xe0) === 0xc0) expected = 2
-      else if ((b & 0xf0) === 0xe0) expected = 3
-      else if ((b & 0xf8) === 0xf0) expected = 4
-      if (!(await ensureBytes(expected))) {
-        atomRawLen = buf.length - cursor
-        atomUtf8 = Buffer.from(buf.subarray(cursor, cursor + atomRawLen))
-      } else {
-        atomRawLen = expected
-        atomUtf8 = Buffer.from(buf.subarray(cursor, cursor + expected))
-      }
+      throw new ApiError(422, 'Invalid escape sequence in oversized history record', 'INVALID_HISTORY_RECORD')
     }
 
     if (decodedOffset < targetOffset) {
@@ -1090,15 +1070,9 @@ async function decodeJsonStringChunk(
       continue
     }
     if (outBytes + atomUtf8.length > maxLength && outBytes > 0) {
-      return {
-        chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-        chunkBytes: outBytes,
-        hasMore: true,
-        nextOffset: decodedOffset,
-        nextRawPos: atomRawStart,
-      }
+      return finish(atomRawStart)
     }
-    outParts.push(atomUtf8)
+    atomUtf8.copy(output, outBytes)
     outBytes += atomUtf8.length
     decodedOffset += atomUtf8.length
     cursor += atomRawLen
@@ -1107,13 +1081,7 @@ async function decodeJsonStringChunk(
     }
   }
 
-  return {
-    chunk: outParts.length === 1 ? outParts[0]!.toString('utf8') : Buffer.concat(outParts, outBytes).toString('utf8'),
-    chunkBytes: outBytes,
-    hasMore: false,
-    nextOffset: null,
-    nextRawPos: null,
-  }
+  return finish(null)
 }
 
 function unescapeJsonPreviewTail(rawTail: string): string {

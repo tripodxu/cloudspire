@@ -27,7 +27,11 @@ Object.assign(
 )
 
 const queryModule = await import('../query.js')
-const { __runHeadlessStreamingForTests, partitionBatchSegments } = await import('./print.js')
+const {
+  __createReceivedMessageTrackerForTests,
+  __runHeadlessStreamingForTests,
+  partitionBatchSegments,
+} = await import('./print.js')
 const { StructuredIO } = await import('./structuredIO.js')
 const { Stream } = await import('../utils/stream.js')
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
@@ -179,6 +183,56 @@ function startSession(opts?: {
     },
   }
 }
+
+test('the 10,000 UUID replay window evicts in arrival order across repeated wraps', () => {
+  const accept = __createReceivedMessageTrackerForTests()
+  const ids = Array.from({ length: 10_001 }, () => crypto.randomUUID())
+  for (const id of ids.slice(0, 10_000)) {
+    if (!accept(id)) throw new Error('A new UUID was rejected')
+  }
+  // Repeatedly reinsert just the one expired ID. Checking the oldest entry
+  // before each insertion must not refresh its position in the window.
+  for (let i = 0; i < ids.length * 3; i++) {
+    const oldest = ids[i % ids.length]!
+    const expired = ids[(i + ids.length - 1) % ids.length]!
+    expect(accept(oldest)).toBe(false)
+    expect(accept(expired)).toBe(true)
+  }
+})
+
+test('replays historical and runtime duplicates without running another turn', async () => {
+  const uuid = crypto.randomUUID()
+  const storage = await import('../utils/sessionStorage.js')
+  const history = spyOn(storage, 'doesMessageExistInSession')
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue(false)
+  // No assistant events. The two duplicate acknowledgments must be sent
+  // independently of the query emitting a response to the fresh prompt.
+  querySpy = spyOn(queryModule, 'query').mockImplementation(async function* () {
+    return { reason: 'completed' } as never
+  })
+
+  const session = startSession({ replayUserMessages: true })
+  try {
+    session.sendUser('history', { uuid })
+    session.sendUser('fresh', { uuid })
+    session.sendUser('duplicate', { uuid })
+    await session.close()
+  } finally {
+    history.mockRestore()
+  }
+
+  expect(querySpy).toHaveBeenCalledTimes(1)
+  const entries = readUserEntries(getSessionId())
+  expect(entries.map(entry => textOf(entry.message.content))).toEqual(['fresh'])
+  const replays = session.emitted.filter(
+    msg => msg.type === 'user' && msg.isReplay === true && msg.uuid === uuid,
+  )
+  expect(replays.map(msg => msg.message)).toEqual([
+    { role: 'user', content: 'history' },
+    { role: 'user', content: 'duplicate' },
+  ])
+})
 
 test('unbatched synthetic notice writes top-level isSynthetic: true and stays hidden on history restore', async () => {
   const sessionId = getSessionId()

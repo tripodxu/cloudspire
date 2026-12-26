@@ -5094,7 +5094,10 @@ function cleanupSessionRuntimeState(
   lastResolvedStartupWorkDirs.delete(sessionId)
   taskNotificationPersistence.delete(sessionId)
   clearPrewarmState(sessionId)
-  if (!hasActiveClients(sessionId)) clearAuthorizedSessionReferences(sessionId)
+  if (!hasActiveClients(sessionId)) {
+    clearAuthorizedSessionReferences(sessionId)
+    sessionService.releaseSessionReadCaches(sessionId)
+  }
 }
 
 function getPrewarmIdleTimeoutMs(): number {

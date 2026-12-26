@@ -1774,7 +1774,7 @@ type VirtualTranscriptWindow = {
   beforeHeight: number
   afterHeight: number
   items: VirtualTranscriptItem[]
-  offsets: number[]
+  offsets: VirtualOffsets
   totalHeight: number
 }
 
@@ -2224,12 +2224,12 @@ function getRenderItemMetricSignature(item: RenderItem): string {
     .join('|')
 }
 
-function findVirtualStartIndex(offsets: number[], target: number) {
+function findVirtualStartIndex(offsets: VirtualOffsets, target: number) {
   let low = 0
   let high = offsets.length - 1
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
-    if ((offsets[mid + 1] ?? offsets[mid] ?? 0) < target) {
+    if ((virtualOffsetAt(offsets, mid + 1) ?? 0) < target) {
       low = mid + 1
     } else {
       high = mid
@@ -2238,12 +2238,12 @@ function findVirtualStartIndex(offsets: number[], target: number) {
   return Math.max(0, low)
 }
 
-function findVirtualEndIndex(offsets: number[], target: number) {
+function findVirtualEndIndex(offsets: VirtualOffsets, target: number) {
   let low = 0
   let high = offsets.length - 1
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
-    if ((offsets[mid] ?? 0) <= target) {
+    if ((virtualOffsetAt(offsets, mid) ?? 0) <= target) {
       low = mid + 1
     } else {
       high = mid
@@ -2256,24 +2256,76 @@ export function buildVirtualItemOffsets(
   itemKeys: string[],
   metrics: VirtualRenderItemMetric[],
   measuredHeights: Map<string, number>,
+  start = 0,
+  end = itemKeys.length,
 ) {
-  const offsets = new Array<number>(itemKeys.length + 1)
+  const offsets = new Array<number>(end - start + 1)
   offsets[0] = 0
-  for (let index = 0; index < itemKeys.length; index += 1) {
+  for (let index = start; index < end; index += 1) {
     const measuredHeight = measuredHeights.get(itemKeys[index]!)
     const height = measuredHeight && measuredHeight > 0
       ? measuredHeight
       : metrics[index]?.estimatedHeight ?? VIRTUAL_MIN_ITEM_HEIGHT
-    offsets[index + 1] = offsets[index]! + height
+    offsets[index - start + 1] = offsets[index - start]! + height
   }
   return offsets
+}
+
+// Persist local prefix sums so a resize shares unchanged blocks with the
+// committed view. Every snapshot owns its starts; a pending render, navigation
+// callback or appearance change can still read the old geometry safely.
+const OFFSET_BLOCK_ROWS = 256
+type VirtualOffsets = number[] | { length: number; blocks: number[][]; starts: number[] }
+type MeasuredRange = { first: number; last: number }
+type OffsetSnapshot = {
+  keys: string[]
+  metrics: VirtualRenderItemMetric[]
+  heights: Map<string, number>
+  offsets: VirtualOffsets
+  range: MeasuredRange
+}
+
+export function virtualOffsetAt(offsets: VirtualOffsets, index: number): number | undefined {
+  if (Array.isArray(offsets)) return offsets[index]
+  if (index < 0 || index >= offsets.length) return undefined
+  if (index === 0) return 0
+  const block = Math.floor((index - 1) / OFFSET_BLOCK_ROWS)
+  return offsets.starts[block]! + offsets.blocks[block]![index - block * OFFSET_BLOCK_ROWS]!
+}
+
+export function buildOffsetSnapshot(
+  keys: string[],
+  metrics: VirtualRenderItemMetric[],
+  heights: Map<string, number>,
+  range: MeasuredRange,
+  previous?: OffsetSnapshot | null,
+): OffsetSnapshot {
+  if (keys.length <= OFFSET_BLOCK_ROWS) {
+    return { keys, metrics, heights, range, offsets: buildVirtualItemOffsets(keys, metrics, heights) }
+  }
+  const reusable = previous?.keys === keys && previous.metrics === metrics && previous.heights === heights
+    && !Array.isArray(previous.offsets) ? previous.offsets : null
+  const count = Math.ceil(keys.length / OFFSET_BLOCK_ROWS)
+  const blocks = reusable ? reusable.blocks.slice() : new Array<number[]>(count)
+  const starts = reusable ? reusable.starts.slice() : new Array<number>(count)
+  const first = reusable ? Math.floor(range.first / OFFSET_BLOCK_ROWS) : 0
+  const last = reusable ? Math.floor(range.last / OFFSET_BLOCK_ROWS) : count - 1
+  for (let block = first; block < count; block++) {
+    if (block <= last) {
+      const start = block * OFFSET_BLOCK_ROWS
+      blocks[block] = buildVirtualItemOffsets(keys, metrics, heights, start, Math.min(keys.length, start + OFFSET_BLOCK_ROWS))
+    }
+    const prior = blocks[block - 1]
+    starts[block] = prior ? starts[block - 1]! + prior[prior.length - 1]! : 0
+  }
+  return { keys, metrics, heights, range, offsets: { length: keys.length + 1, blocks, starts } }
 }
 
 const CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO = 0.25
 
 export function getActiveConversationNavigationItemId(
   items: ConversationNavigationItem[],
-  offsets: number[],
+  offsets: VirtualOffsets,
   scrollTop: number,
   viewportHeight: number,
 ) {
@@ -2282,7 +2334,7 @@ export function getActiveConversationNavigationItemId(
 
 function getActiveConversationNavigationIndex(
   items: ConversationNavigationItem[],
-  offsets: number[],
+  offsets: VirtualOffsets,
   scrollTop: number,
   viewportHeight: number,
 ) {
@@ -2295,7 +2347,7 @@ function getActiveConversationNavigationIndex(
   let high = items.length
   while (low < high) {
     const middle = Math.floor((low + high) / 2)
-    if ((offsets[items[middle]!.renderIndex] ?? 0) > readingAnchor) high = middle
+    if ((virtualOffsetAt(offsets, items[middle]!.renderIndex) ?? 0) > readingAnchor) high = middle
     else low = middle + 1
   }
   return Math.max(0, low - 1)
@@ -2303,11 +2355,11 @@ function getActiveConversationNavigationIndex(
 
 export function getConversationNavigationTargetScrollTop(
   item: ConversationNavigationItem,
-  offsets: number[],
+  offsets: VirtualOffsets,
   viewportHeight: number,
   totalHeight: number,
 ) {
-  const targetTop = offsets[item.renderIndex] ?? 0
+  const targetTop = virtualOffsetAt(offsets, item.renderIndex) ?? 0
   const readingAnchor = viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO
   return clampNumber(targetTop - readingAnchor, 0, Math.max(0, totalHeight - viewportHeight))
 }
@@ -2316,12 +2368,12 @@ function buildVirtualTranscriptWindow(
   renderItems: RenderItem[],
   itemKeys: string[],
   metrics: VirtualRenderItemMetric[],
-  offsets: number[],
+  offsets: VirtualOffsets,
   viewport: VirtualViewport,
   overscanPx: number,
   anchor?: SessionScrollAnchor | null,
 ): VirtualTranscriptWindow {
-  const totalHeight = offsets[renderItems.length] ?? 0
+  const totalHeight = virtualOffsetAt(offsets, renderItems.length) ?? 0
   if (!shouldVirtualizeRenderItems(metrics)) {
     return {
       enabled: false,
@@ -2339,7 +2391,7 @@ function buildVirtualTranscriptWindow(
   // Keep the saved row mounted even if its async content is temporarily shorter
   // than the saved intra-row offset. DOM alignment below owns the final pixels.
   const anchorTop = anchorIndex >= 0
-    ? offsets[anchorIndex]! + Math.min(-anchor!.offset, offsets[anchorIndex + 1]! - offsets[anchorIndex]! - 1)
+    ? Math.min(virtualOffsetAt(offsets, anchorIndex)! - anchor!.offset, virtualOffsetAt(offsets, anchorIndex + 1)! - 1)
     : viewport.scrollTop
   const scrollTop = clampNumber(anchorTop, 0, maxScrollTop)
   const windowTop = Math.max(0, scrollTop - overscanPx)
@@ -2349,8 +2401,8 @@ function buildVirtualTranscriptWindow(
 
   return {
     enabled: true,
-    beforeHeight: offsets[startIndex] ?? 0,
-    afterHeight: totalHeight - (offsets[endIndex] ?? totalHeight),
+    beforeHeight: virtualOffsetAt(offsets, startIndex) ?? 0,
+    afterHeight: totalHeight - (virtualOffsetAt(offsets, endIndex) ?? totalHeight),
     items: renderItems.slice(startIndex, endIndex).map((item, offset) => ({
       item,
       index: startIndex + offset,
@@ -2417,13 +2469,15 @@ function VirtualSpacer({ height, position }: { height: number; position: 'top' |
 
 const MeasuredRenderItem = memo(function MeasuredRenderItem({
   itemKey,
+  index,
   onHeightChange,
   highlighted,
   railPosition,
   children,
 }: {
   itemKey: string
-  onHeightChange: (itemKey: string, height: number, initial?: boolean) => void
+  index: number
+  onHeightChange: (itemKey: string, index: number, height: number, initial?: boolean) => void
   highlighted: boolean
   railPosition: TurnRailPosition
   children: ReactNode
@@ -2435,7 +2489,7 @@ const MeasuredRenderItem = memo(function MeasuredRenderItem({
     if (!node) return undefined
 
     const initialHeight = node.getBoundingClientRect().height
-    if (initialHeight > 0) onHeightChange(itemKey, initialHeight, true)
+    if (initialHeight > 0) onHeightChange(itemKey, index, initialHeight, true)
     if (typeof ResizeObserver === 'undefined') return undefined
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0]
@@ -2452,12 +2506,12 @@ const MeasuredRenderItem = memo(function MeasuredRenderItem({
         // at fractional Windows DPI a stable row reported as 117.99/118.01px
         // then becomes 118/119px, bypasses the sub-pixel guard below, and makes
         // the virtual window repaint forever (#1223).
-        onHeightChange(itemKey, height)
+        onHeightChange(itemKey, index, height)
       }
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [itemKey, onHeightChange])
+  }, [itemKey, index, onHeightChange])
 
   return (
     <div
@@ -2657,7 +2711,9 @@ export function MessageList({
     scrollTop: SCROLL_BOTTOM_SENTINEL,
     viewportHeight: VIRTUAL_DEFAULT_VIEWPORT_HEIGHT,
   })
-  const [measuredItemsVersion, setMeasuredItemsVersion] = useState(0)
+  const committedOffsets = useRef<OffsetSnapshot | null>(null)
+  const uniqueMeasuredKeys = useRef<string[] | null>(null)
+  const [measuredItemsVersion, setMeasuredItemsVersion] = useState<MeasuredRange>({ first: 0, last: Infinity })
   const [highlightedNavigationItemKey, setHighlightedNavigationItemKey] = useState<string | null>(null)
   /** The tool call inside the highlighted item a jump is about, if any. */
   const [highlightedNavigationToolUseId, setHighlightedNavigationToolUseId] = useState<string | null>(null)
@@ -2824,11 +2880,21 @@ export function MessageList({
     }
   }, [shouldFollowContentResize])
 
-  const flushMeasuredHeightVersion = useCallback(() => {
-    setMeasuredItemsVersion((version) => version + 1)
+  const flushMeasuredHeightVersion = useCallback((index?: number, key?: string) => {
+    const committed = committedOffsets.current
+    if (index === undefined || !committed || committed.keys !== uniqueMeasuredKeys.current || committed.keys[index] !== key) {
+      setMeasuredItemsVersion({ first: 0, last: Infinity })
+      return
+    }
+    // Multiple mount measurements may be batched before the next commit.
+    // Merge the affected rows without changing any previously rendered state.
+    const applied = committed.range
+    setMeasuredItemsVersion(range => range === applied
+      ? { first: index, last: index }
+      : { first: Math.min(range.first, index), last: Math.max(range.last, index) })
   }, [])
 
-  const handleVirtualItemHeightChange = useCallback((itemKey: string, height: number, initial = false) => {
+  const handleVirtualItemHeightChange = useCallback((itemKey: string, index: number, height: number, initial = false) => {
     const measuredHeight = clampNumber(height, VIRTUAL_MIN_ITEM_HEIGHT, VIRTUAL_MAX_ITEM_HEIGHT)
     const previousHeight = virtualItemHeights.get(itemKey)
     if (
@@ -2848,8 +2914,8 @@ export function MessageList({
 
     // Mount measurements commit before paint; observer measurements must update
     // offsets and restore the reading anchor in the same frame as the new height.
-    if (initial) flushMeasuredHeightVersion()
-    else flushSync(flushMeasuredHeightVersion)
+    if (initial) flushMeasuredHeightVersion(index, itemKey)
+    else flushSync(() => flushMeasuredHeightVersion(index, itemKey))
   }, [flushMeasuredHeightVersion, requestLiveFollow, virtualItemHeights])
 
   const updateAutoScrollState = useCallback(() => {
@@ -2982,7 +3048,7 @@ export function MessageList({
         cancelAnimationFrame(liveFollowFrameRef.current)
         liveFollowFrameRef.current = null
       }
-      setMeasuredItemsVersion((version) => version + 1)
+      setMeasuredItemsVersion({ first: 0, last: Infinity })
 
       const container = scrollContainerRef.current
       if (container && snapshot && !snapshot.wasAtBottom) {
@@ -3426,10 +3492,19 @@ export function MessageList({
   const scrollAnchor = lastSessionIdRef.current !== resolvedSessionId
     ? (resolvedSessionId ? sessionScrollSnapshots.get(resolvedSessionId)?.anchor : null)
     : restoringScrollAnchorRef.current
-  const virtualItemOffsets = useMemo(
-    () => buildVirtualItemOffsets(renderItemKeys, renderItemMetrics, virtualItemHeights),
+  const offsetSnapshot = useMemo(
+    () => buildOffsetSnapshot(
+      renderItemKeys, renderItemMetrics, virtualItemHeights, measuredItemsVersion,
+      // Child mount measurements can be queued against the previous keys.
+      // Only share blocks once this list's height keys are known to be unique.
+      uniqueMeasuredKeys.current === renderItemKeys ? committedOffsets.current : null,
+    ),
     [measuredItemsVersion, renderItemKeys, renderItemMetrics, virtualItemHeights],
   )
+  useLayoutEffect(() => {
+    committedOffsets.current = offsetSnapshot
+  }, [offsetSnapshot])
+  const virtualItemOffsets = offsetSnapshot.offsets
   const virtualTranscriptWindow = useMemo(
     () => buildVirtualTranscriptWindow(
       renderItems,
@@ -3519,14 +3594,14 @@ export function MessageList({
     const oldOffsets = virtualTranscriptWindow.offsets
     const oldScrollTop = virtualViewport.scrollTop
     let anchorIndex = 0
-    while (anchorIndex + 1 < renderItemKeys.length && oldOffsets[anchorIndex + 1]! <= oldScrollTop) anchorIndex += 1
+    while (anchorIndex + 1 < renderItemKeys.length && virtualOffsetAt(oldOffsets, anchorIndex + 1)! <= oldScrollTop) anchorIndex += 1
     virtualItemHeights.clear()
     for (const node of container.querySelectorAll<HTMLElement>('[data-virtual-message-item]')) {
       const height = node.getBoundingClientRect().height
       if (height > 0) virtualItemHeights.set(node.dataset.virtualMessageItem!, clampNumber(height, VIRTUAL_MIN_ITEM_HEIGHT, VIRTUAL_MAX_ITEM_HEIGHT))
     }
     const offsets = buildVirtualItemOffsets(renderItemKeys, renderItemMetrics, virtualItemHeights)
-    const intraRowOffset = Math.max(0, oldScrollTop - (oldOffsets[anchorIndex] ?? 0))
+    const intraRowOffset = Math.max(0, oldScrollTop - (virtualOffsetAt(oldOffsets, anchorIndex) ?? 0))
     const rowHeight = (offsets[anchorIndex + 1] ?? 0) - (offsets[anchorIndex] ?? 0)
     const nextScrollTop = shouldAutoScrollRef.current
       ? SCROLL_BOTTOM_SENTINEL
@@ -3535,7 +3610,7 @@ export function MessageList({
     ignoreProgrammaticScrollTopRef.current = nextScrollTop
     pendingAppearanceScrollTop.current = nextScrollTop
     setVirtualViewport((current) => ({ ...current, scrollTop: nextScrollTop }))
-    setMeasuredItemsVersion((version) => version + 1)
+    setMeasuredItemsVersion({ first: 0, last: Infinity })
   }, [appearanceSignature, renderItemKeys, renderItemMetrics, resolvedSessionId, virtualItemHeights, virtualTranscriptWindow, virtualViewport.scrollTop])
 
   useLayoutEffect(() => {
@@ -3629,6 +3704,8 @@ export function MessageList({
 
   useEffect(() => {
     const liveKeys = new Set(renderItemKeys)
+    // A measurement shared by duplicate keys could affect multiple blocks.
+    uniqueMeasuredKeys.current = liveKeys.size === renderItemKeys.length ? renderItemKeys : null
     let removed = false
     for (const key of virtualItemHeights.keys()) {
       if (!liveKeys.has(key)) {
@@ -3641,7 +3718,7 @@ export function MessageList({
         virtualItemMetricCache.delete(key)
       }
     }
-    if (removed) setMeasuredItemsVersion((version) => version + 1)
+    if (removed) setMeasuredItemsVersion({ first: 0, last: Infinity })
   }, [renderItemKeys, virtualItemHeights, virtualItemMetricCache])
 
   useEffect(() => {
@@ -3999,7 +4076,7 @@ export function MessageList({
     if (!container) return
 
     const viewportHeight = container.clientHeight || virtualViewport.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
-    const targetOffset = virtualTranscriptWindow.offsets[match.renderIndex] ?? virtualTranscriptWindow.totalHeight
+    const targetOffset = virtualOffsetAt(virtualTranscriptWindow.offsets, match.renderIndex) ?? virtualTranscriptWindow.totalHeight
     const targetScrollTop = clampNumber(
       targetOffset - viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO,
       0,
@@ -4239,7 +4316,7 @@ export function MessageList({
     if (!renderItem && renderIndex >= 0) {
       const viewportHeight = container.clientHeight || virtualViewport.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
       const targetScrollTop = clampNumber(
-        (virtualTranscriptWindow.offsets[renderIndex] ?? 0) - viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO,
+        (virtualOffsetAt(virtualTranscriptWindow.offsets, renderIndex) ?? 0) - viewportHeight * CONVERSATION_NAVIGATION_READING_ANCHOR_RATIO,
         0,
         Math.max(0, virtualTranscriptWindow.totalHeight - viewportHeight),
       )
@@ -4542,6 +4619,7 @@ export function MessageList({
               <MeasuredRenderItem
                 key={mountKey}
                 itemKey={itemKey}
+                index={index}
                 onHeightChange={handleVirtualItemHeightChange}
                 highlighted={highlightedNavigationItemKey === itemKey}
                 railPosition={railPosition}

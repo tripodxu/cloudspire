@@ -1921,10 +1921,11 @@ export function createLocalIndexCoordinator(
     getSessionEntryLocators(
       transcriptPath: string,
       entryTypes?: string[],
+      jsonlLines?: ReadonlySet<number>,
     ): SessionEntryLocatorPage | null {
       if (!indexReadAllowed() || !index) return null
       try {
-        return index.getSessionEntryLocators(transcriptPath, entryTypes)
+        return index.getSessionEntryLocators(transcriptPath, entryTypes, jsonlLines)
       } catch (error) {
         markDegraded(error, 'LOCAL_INDEX_READ_FAILED')
         return null
