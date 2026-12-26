@@ -220,6 +220,8 @@ export type PerSessionState = {
   connectionState: ConnectionState
   /** True after the server's authoritative reconnect snapshot has arrived. */
   connectionSnapshotReady?: boolean
+  /** One-shot hint for an idle tab whose runtime was released, never persisted. */
+  warmOnInput?: boolean
   historyStatus?: 'idle' | 'loading' | 'ready' | 'error'
   /** True once durable transcript history has been applied for this lifecycle. */
   historyHydrated?: boolean
@@ -681,6 +683,7 @@ type ChatStore = {
    * off screen, so coming back to it redraws at once and only backfills.
    */
   disconnectSession: (sessionId: string, options?: { keepTranscript?: boolean }) => void
+  prewarmOnInput: (sessionId: string) => void
   /**
    * Returns `false` when the frame is over the server's input budget: nothing
    * was sent and an error row explains why, so the caller keeps its draft.
@@ -4102,6 +4105,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           ...createDefaultSessionState(),
           connectionState: 'connecting',
           connectionSnapshotReady: false,
+          warmOnInput: existing?.warmOnInput && options?.prewarm !== false && !options?.minimalBootstrap,
           messages: existing?.messages ?? [],
           // A new connection lifecycle may have durable transcript rows that
           // were persisted while this renderer was offline. Warm caches render
@@ -4339,6 +4343,21 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
   },
 
+  prewarmOnInput: (sessionId) => {
+    const session = get().sessions[sessionId]
+    if (!session?.warmOnInput || session.connectionState !== 'connected' ||
+        !session.connectionSnapshotReady || session.cliRunState === 'running' ||
+        session.pendingPermissionMode || !canEvictIdleHistory(session) ||
+        session.messages.at(-1)?.type !== 'assistant_text' ||
+        sessionId !== useTabStore.getState().activeTabId ||
+        isSideChatSession(sessionId) || sessionId.startsWith('__') ||
+        useTeamStore.getState().getMemberBySessionId(sessionId)) return
+
+    // Only prime the existing session. The draft stays in the composer.
+    set(s => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({ warmOnInput: false })) }))
+    wsManager.send(sessionId, { type: 'prewarm_session' })
+  },
+
   disconnectSession: (sessionId, options) => {
     const session = get().sessions[sessionId]
     if (session?.elapsedTimer) clearInterval(session.elapsedTimer)
@@ -4368,7 +4387,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     if (options?.keepTranscript) {
       // connectToSession reopens a disconnected session on top of this cache.
       set((s) => ({
-        sessions: updateSessionIn(s.sessions, sessionId, () => ({
+        sessions: updateSessionIn(s.sessions, sessionId, (previous) => ({
+          warmOnInput: previous.chatState === 'idle' && previous.messages.at(-1)?.type === 'assistant_text',
           connectionState: 'disconnected',
           connectionSnapshotReady: false,
           confirmedEmptyHistory: false,
@@ -4538,6 +4558,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           [sessionId]: {
             ...session,
             messages: newMessages,
+            warmOnInput: false,
             confirmedEmptyHistory: false,
             scheduledTaskTurn: false,
             historyPageLoading: false,

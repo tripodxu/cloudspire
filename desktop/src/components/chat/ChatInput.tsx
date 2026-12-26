@@ -313,6 +313,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     if (!cur) return undefined
     return {
       repositoryLaunchDraft: cur.repositoryLaunchDraft,
+      warmOnInput: cur.warmOnInput,
       chatState: cur.chatState,
       isPreparingTurn: cur.isPreparingTurn,
       slashCommands: cur.slashCommands,
@@ -1176,6 +1177,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [])
 
   const handleComposerChange = (text: string, nextMentions: ComposerMention[]) => {
+    if (sessionState?.warmOnInput && visible && !isMobileComposer &&
+        activeTabId && activeTabType === 'session' && !isMemberSession && text.trim()) {
+      useChatStore.getState().prewarmOnInput(activeTabId)
+    }
     promptHistory.resetHistory()
     promptOptimize.notifyDraftChanged()
     setComposerInput(text, nextMentions)

@@ -463,6 +463,35 @@ describe('ChatInput file mentions', () => {
     }
   }
 
+  it('prewarms a released idle tab once on real draft input, never when just reading', () => {
+    const chat = useChatStore.getState()
+    useChatStore.setState({ sessions: { [sessionId]: {
+      ...chat.sessions[sessionId]!,
+      historyHydrated: true,
+      historyStatus: 'ready',
+      historyPage: {
+        nextCursor: null, tailCursor: 'tail', sourceVersion: '1', hasMore: false,
+        historyComplete: true, scannedBytes: 99, omittedOversizedEntries: 0,
+      },
+    } } })
+    chat.disconnectSession(sessionId, { keepTranscript: true })
+    chat.connectToSession(sessionId)
+    useChatStore.setState(state => ({ sessions: { [sessionId]: {
+      ...state.sessions[sessionId]!,
+      connectionState: 'connected',
+      connectionSnapshotReady: true,
+    } } }))
+    const view = render(<ChatInput />)
+    setComposerText('  ')
+    expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, { type: 'prewarm_session' })
+    setComposerText('follow')
+    setComposerText('follow up')
+    view.unmount()
+    chat.disconnectSession(sessionId)
+    expect(mocks.wsSend).toHaveBeenCalledTimes(1)
+    expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, { type: 'prewarm_session' })
+  })
+
   it('explains a cleaned worktree without calling the source project missing', () => {
     useSessionStore.setState({
       sessions: [{
