@@ -1,7 +1,7 @@
 {
   "name": "cloudspire-desktop",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Desktop coding agent workbench for cloudspire.",
   "homepage": "https://github.com/tripodxu/cloudspire",
   "author": {

@@ -38,6 +38,15 @@ describe('UpdateChecker', () => {
     })
   })
 
+  it('labels the downloaded build 1.01 without changing the updater version', () => {
+    useUpdateStore.setState({ status: 'downloaded', availableVersion: '1.0.1' })
+
+    render(<UpdateChecker />)
+
+    expect(screen.getByText(/^v1\.01 has been downloaded\./)).toBeInTheDocument()
+    expect(useUpdateStore.getState().availableVersion).toBe('1.0.1')
+  })
+
   it('renders markdown release notes in the update prompt', () => {
     useUpdateStore.setState({ status: 'downloaded' })
 

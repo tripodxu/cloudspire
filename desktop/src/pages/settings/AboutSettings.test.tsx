@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useUpdateStore } from '@/stores/updateStore'
 import { settingsApi } from '@/api/settings'
+import { getDesktopHost } from '@/lib/desktopHost'
 import { AboutSettings } from './AboutSettings'
 
 const initialSettingsState = useSettingsStore.getState()
@@ -36,6 +37,17 @@ afterEach(() => {
   useSettingsStore.setState(initialSettingsState)
   useUpdateStore.setState(initialUpdateState)
   vi.restoreAllMocks()
+})
+
+it('displays 1.01 for the installed build while retaining the version of a later update', async () => {
+  vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue('1.0.1')
+  useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })
+
+  render(<AboutSettings />)
+
+  expect(await screen.findByText('版本 1.01')).toBeInTheDocument()
+  expect(screen.getByText('1.01')).toBeInTheDocument()
+  expect(screen.getByText('可更新版本 1.0.10')).toBeInTheDocument()
 })
 
 it('shows automatic updates enabled by default with the scope of the setting', async () => {
