@@ -172,7 +172,13 @@ const TIMESTAMP = /(?:\{\{DATE\}\}|\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)
  */
 export function normalizedFingerprint(format: ApiFormat, body: Record<string, unknown>, table: PlaceholderTable): RequestFingerprint {
   const fingerprint = fingerprintRequest(format, body)
-  const normalize = (text: string) => normalizeString(text, table).replace(UUID, '{{UUID}}').replace(TIMESTAMP, '{{TIMESTAMP}}')
+  const normalize = (text: string) => normalizeString(text, table)
+    // Only app-generated path prefixes are platform-dependent. Keep literal
+    // user backslashes, filenames and the rest of the request exact.
+    .replace(/\{\{CONFIG_DIR\}\}\\(?:projects\\\{\{PROJECT_SLUG\}\}|uploads\\\{\{SESSION_ID_\d+\}\})\\/g,
+      prefix => prefix.replaceAll('\\', '/'))
+    .replace(UUID, '{{UUID}}')
+    .replace(TIMESTAMP, '{{TIMESTAMP}}')
   return {
     ...fingerprint,
     lastUserText: normalize(fingerprint.lastUserText),

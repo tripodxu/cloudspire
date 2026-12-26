@@ -59,6 +59,8 @@ describe('phone H5 packaging', () => {
     expect(ships('dist/m/assets/assets/fonts/GeistMono.0123abcd.ttf')).toBe(true)
     // electron-builder drops **/node_modules/** unless a later pattern brings it back.
     expect(ships('dist/m/assets/node_modules/expo-router/assets/error.0123abcd.png')).toBe(true)
+    // Expo can prefix the dependency tree with its relative workspace path.
+    expect(ships('dist/m/assets/___mobile/node_modules/expo-router/assets/forward.0123abcd.png')).toBe(true)
   })
 
   it('still keeps the rest of the source tree and dependencies out of the app', () => {

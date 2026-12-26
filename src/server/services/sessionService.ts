@@ -72,7 +72,7 @@ import { GROK_OFFICIAL_PROVIDER_ID, isGrokOfficialProviderId } from './grokOffic
 import { shouldHideCommandMetadataContent } from '../../utils/commandMetadata.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
-import { findExplicitProjectRoot, readProjectIdentity } from './projectIdentity.js'
+import { findExplicitProjectRoot, findNativeExplicitProjectRoot, readProjectIdentity } from './projectIdentity.js'
 import { readSessionArchives, withSessionArchiveLock, writeSessionArchive } from '../../utils/sessionArchiveStore.js'
 import {
   extractGoalCreationTitle,
@@ -2294,7 +2294,7 @@ export class SessionService {
     const identity = readProjectIdentity(this.getConfigDir())
     if (sourceDirectory && identity.roots.length > 0) {
       const nativeDirectory = await fs.realpath(sourceDirectory).catch(() => sourceDirectory)
-      const explicitRoot = findExplicitProjectRoot(nativeDirectory, identity.roots)
+      const explicitRoot = findNativeExplicitProjectRoot(nativeDirectory, identity.roots)
       if (explicitRoot) {
         const sourceGitRoot = findCanonicalGitRootPreservingPathIdentity(nativeDirectory)
         if (!sourceGitRoot || findExplicitProjectRoot(explicitRoot, [sourceGitRoot])) return explicitRoot

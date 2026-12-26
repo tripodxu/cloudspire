@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
 import { dirname, join } from 'path'
 import { getGlobalConfig, refreshGlobalConfigFromDisk, saveGlobalConfig } from '../../utils/config.js'
+import { normalizePathForConfigKey } from '../../utils/path.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import {
   getProjectMcpDirectoryIdentity,
@@ -153,6 +154,9 @@ function mergeEditableConfig(base: Record<string, unknown> | undefined, config: 
 
 function registerTarget(projectPath: string) {
   resolveProjectMcpDirectorySync(projectPath)
+  // Keep the existing JSON key format without collapsing a worktree or a
+  // nested directory into its parent repository.
+  const registryKey = process.platform === 'win32' ? normalizePathForConfigKey(projectPath) : projectPath
   let existingRegistration = false
   saveGlobalConfig(current => {
     const alias = findProjectMcpRegistryKey(projectPath, current.projects ?? {})
@@ -164,11 +168,11 @@ function registerTarget(projectPath: string) {
       ...current,
       projects: {
         ...current.projects,
-        [projectPath]: { allowedTools: [], mcpContextUris: [], projectOnboardingSeenCount: 0 },
+        [registryKey]: { allowedTools: [], mcpContextUris: [], projectOnboardingSeenCount: 0 },
       },
     }
   })
-  if (!existingRegistration && !getGlobalConfig().projects?.[projectPath]) throw new Error('Project discovery registration failed')
+  if (!existingRegistration && !getGlobalConfig().projects?.[registryKey]) throw new Error('Project discovery registration failed')
 }
 
 export async function updateProjectMcpSelections(

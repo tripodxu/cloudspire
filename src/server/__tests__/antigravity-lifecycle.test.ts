@@ -166,14 +166,18 @@ async function installFakeAgy(
   const scriptPath = join(binDir, 'fake-agy.mjs')
   const stateFile = join(binDir, 'state.json')
   const logFile = join(binDir, 'events.jsonl')
-  const wrapperPath = join(binDir, 'agy')
+  const wrapperPath = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
 
   await writeFile(scriptPath, FAKE_AGY_LIFECYCLE_SCRIPT, 'utf8')
   await writeFile(stateFile, JSON.stringify(initialState), 'utf8')
   await writeFile(logFile, '', 'utf8')
-  await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8')
+  const command = process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`
+  await writeFile(wrapperPath, command, 'utf8')
   await chmod(wrapperPath, 0o755)
-  return { binDir, stateFile, logFile }
+  const path = process.platform === 'win32' ? binDir : `${binDir}:/usr/bin:/bin`
+  return { binDir, stateFile, logFile, path }
 }
 
 describe('Antigravity CLI update, login, and logout lifecycle', () => {
@@ -241,7 +245,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
     expect(missing.status).toBe('not_installed')
 
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.19', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     let remoteVersion = '1.5.20'
     let failManifest = false
@@ -282,7 +286,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('updateAntigravityCli runs agy update, refreshes ACP discovery, and surfaces clean failure output', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.19', nextVersion: '1.5.20', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     const initial = await discoverAntigravity()
     expect(initial.version).toBe('1.5.19')
@@ -309,7 +313,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('in-app login flow starts agy acp --login, validates code, completes sign-in, and supports cancel', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.20', signedIn: false })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     // Start via Providers API
     const startRes = await handleProvidersApi(
@@ -364,7 +368,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('logoutAntigravity calls ACP logout RPC, transitions to login_required, and rejects unsupported CLI', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.20', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     expect((await discoverAntigravity()).status).toBe('ready')
 
@@ -385,7 +389,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('force update-check re-reads local version after external CLI upgrade and update fails if version does not advance', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.19', nextVersion: '1.5.19', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     expect((await discoverAntigravity()).version).toBe('1.5.19')
     const mockFetch = (async () =>
@@ -437,7 +441,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('in-flight discovery started before logout cannot overwrite signed-out state back to ready', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.20', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
     await writeFile(fake.stateFile, JSON.stringify({ version: '1.5.20', signedIn: true, sessionNewDelayMs: 600 }), 'utf8')
 
     const slowDiscover = discoverAntigravity()
@@ -452,7 +456,7 @@ describe('Antigravity CLI update, login, and logout lifecycle', () => {
 
   test('POST /discover?force=1 invalidates cached status and bumps authEpoch when keyring-only or auth changes, and login/logout bump authEpoch', async () => {
     const fake = await installFakeAgy(sandboxDir, { version: '1.5.20', signedIn: true })
-    process.env.PATH = `${fake.binDir}:/usr/bin:/bin`
+    process.env.PATH = fake.path
 
     const epoch0 = getAntigravityAuthEpoch()
     const initial = await discoverAntigravity()

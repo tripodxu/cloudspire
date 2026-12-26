@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync } from 'fs'
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { linkFixtureDirectory } from '../fixtures/symlinkFixtures.js'
 import { resolveProjectWorkflowsDir, saveWorkflowScript } from './save.js'
 
 let root: string
@@ -93,7 +94,7 @@ describe('saveWorkflowScript', () => {
   test('refuses when the project .claude directory is itself a symlink', async () => {
     const elsewhere = join(root, 'elsewhere')
     mkdirSync(elsewhere, { recursive: true })
-    symlinkSync(elsewhere, join(repo, '.claude'))
+    await linkFixtureDirectory(elsewhere, join(repo, '.claude'))
 
     const result = await saveWorkflowScript({
       script: SCRIPT,

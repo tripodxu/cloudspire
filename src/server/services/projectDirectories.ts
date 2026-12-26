@@ -1,7 +1,6 @@
 import * as path from 'node:path'
-import { expandPath, normalizePathForConfigKey } from '../../utils/path.js'
-import { getPlatform } from '../../utils/platform.js'
-import { findExplicitProjectRoot } from './projectIdentity.js'
+import { expandPath } from '../../utils/path.js'
+import { findExplicitProjectRoot, findNativeExplicitProjectRoot } from './projectIdentity.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { ProjectDirectoryIoError, readProjectDirectory } from '../../services/mcp/projectDirectoryIo.js'
 
@@ -22,10 +21,6 @@ export function normalizeProjectAdditionalDirectories(value: unknown): ProjectAd
     .map(([key, directories]) => [key, normalizeAdditionalDirectories(directories)]))
 }
 
-function nativeDirectory(directory: string): string {
-  return getPlatform() === 'windows' ? normalizePathForConfigKey(directory) : directory
-}
-
 async function resolveDirectory(value: unknown, kind: 'directory' | 'project' = 'directory'): Promise<{ directory: string; root?: string; gitRoot?: string | null }> {
   if (typeof value !== 'string' || !value.trim() || !path.isAbsolute(value) || value.includes('\0')) {
     throw ApiError.badRequest('Choose an absolute directory path on this server')
@@ -33,23 +28,25 @@ async function resolveDirectory(value: unknown, kind: 'directory' | 'project' = 
   try {
     // The existing project boundary verifies native realpath + dev/ino, preserving
     // Unicode path identity and collapsing symlink aliases without changing cwd.
-    const result = await readProjectDirectory({ kind, path: value })
-    return { directory: nativeDirectory(result.directory), ...(result.root ? { root: nativeDirectory(result.root) } : {}), ...(result.gitRoot ? { gitRoot: nativeDirectory(result.gitRoot) } : {}) }
+    return await readProjectDirectory({ kind, path: value })
   } catch (error) {
     if (error instanceof ProjectDirectoryIoError && error.kind !== 'failed') throw ApiError.badRequest(error.message)
     throw ApiError.badRequest(`Directory is unavailable or inaccessible: ${value}`)
   }
 }
 
-export async function resolveProjectDirectories(workDir: unknown, explicitProjectRoots: readonly string[] = [], createProject = false): Promise<Omit<ProjectDirectories, 'additionalDirectories'>> {
+export async function resolveProjectDirectories(workDir: unknown, explicitProjectRoots: readonly string[] = [], createProject = false) {
   const { directory: mainDirectory, root = mainDirectory, gitRoot } = await resolveDirectory(workDir, 'project')
-  const explicitRoot = findExplicitProjectRoot(mainDirectory, explicitProjectRoots)
+  const explicitRoot = findNativeExplicitProjectRoot(mainDirectory, explicitProjectRoots)
   // An independent repository nested beneath an explicit project remains its
   // own project. Only a boundary inside the same repository overrides its root.
   const useExplicitRoot = explicitRoot && (!gitRoot || findExplicitProjectRoot(explicitRoot, [root]))
   const projectRoot = createProject ? mainDirectory : useExplicitRoot ? explicitRoot : root
   const { getProjectMcpDirectoryIdentity } = await import('../../services/mcp/config.js')
-  return { projectKey: getProjectMcpDirectoryIdentity(projectRoot), mainDirectory }
+  const storageKey = getProjectMcpDirectoryIdentity(projectRoot)
+  // Explicit roots also identify history groups. Preserve their actual spelling
+  // while continuing to index auxiliary access by the existing comparison key.
+  return { storageKey, projectKey: createProject || useExplicitRoot ? projectRoot : storageKey, mainDirectory }
 }
 
 export async function validateProjectAdditionalDirectories(mainDirectory: string, value: unknown): Promise<string[]> {

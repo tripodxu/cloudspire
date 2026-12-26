@@ -60,7 +60,8 @@ async function run(cmd: string[], cwd: string) {
 }
 
 function releaseNotesPath(version: string) {
-  return path.join('release-notes', `v${version}.md`)
+  // This relative path is also used as a Git <commit>:<path> object name.
+  return path.posix.join('release-notes', `v${version}.md`)
 }
 
 /** Step 1: bump the version and commit it with its notes on release/v<version>. */

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { linkReadableFileFixture } from '../../utils/fixtures/symlinkFixtures.js'
 
 import { getSessionId } from '../../bootstrap/state.js'
 import {
@@ -461,10 +462,9 @@ describe('ImageGen backend', () => {
     const realDir = await mkdtemp(join(tmpdir(), 'imagegen-symlink-real-'))
     const linkDir = await mkdtemp(join(tmpdir(), 'imagegen-symlink-link-'))
     const realPath = join(realDir, 'portrait.png')
-    const linkPath = join(linkDir, 'portrait.png')
-    await writeFile(realPath, PNG_BYTES)
-    await symlink(realPath, linkPath)
     try {
+      await writeFile(realPath, PNG_BYTES)
+      const linkPath = await linkReadableFileFixture(realPath, join(linkDir, 'portrait.png'))
       // The user attached the link; the tool resolves to the real file. Both
       // sides realpath(), so the two must still line up.
       await registerUserProvidedImage(linkPath)

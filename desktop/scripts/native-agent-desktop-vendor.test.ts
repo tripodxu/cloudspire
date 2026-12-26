@@ -2,6 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { AGENT_DESKTOP_UPSTREAM_COMMIT } from './native-agent-desktop'
@@ -67,12 +68,21 @@ const localPatches = [
   'tests/fixture-app-windows/FixtureCardsClicks.cs',
 ]
 
+// Overlap filesystem latency on Windows without opening all 3,000 files at once.
+async function* readUpstream(names: string[]) {
+  const batchSize = 16
+  for (let i = 0; i < names.length; i += batchSize) {
+    const batch = names.slice(i, i + batchSize)
+    yield* await Promise.all(batch.map(async name => ({ name, content: await readFile(path.join(sourceRoot, name)) })))
+  }
+}
+
 describe('vendored agent-desktop source', () => {
-  it('keeps every original source byte except the recorded integration patches', () => {
+  it('keeps every original source byte except the recorded integration patches', async () => {
     expect(upstream.commit).toBe(AGENT_DESKTOP_UPSTREAM_COMMIT)
     const changed: string[] = []
-    for (const [name, expectedHash] of Object.entries(upstream.files)) {
-      const content = readFileSync(path.join(sourceRoot, name))
+    for await (const { name, content } of readUpstream(Object.keys(upstream.files))) {
+      const expectedHash = upstream.files[name]
       if (createHash('sha256').update(content).digest('hex') === expectedHash) continue
       // Git may check out text with CRLF. Keep the original digest for binary data.
       const text = content.toString('utf8')
@@ -83,9 +93,10 @@ describe('vendored agent-desktop source', () => {
     expect(changed.sort()).toEqual([...localPatches].sort())
   })
 
-  it('retains every literal compile-time include used by upstream Rust tests and embedded skills', () => {
-    for (const name of Object.keys(upstream.files).filter(name => name.endsWith('.rs'))) {
-      const source = readFileSync(path.join(sourceRoot, name), 'utf8')
+  it('retains every literal compile-time include used by upstream Rust tests and embedded skills', async () => {
+    const rustFiles = Object.keys(upstream.files).filter(name => name.endsWith('.rs'))
+    for await (const { name, content } of readUpstream(rustFiles)) {
+      const source = content.toString('utf8')
       for (const match of source.matchAll(/include_(?:str|bytes)!\s*\(\s*"([^"]+)"/g)) {
         const dependency = path.resolve(sourceRoot, path.dirname(name), match[1])
         expect(() => readFileSync(dependency), `${name} includes ${match[1]}`).not.toThrow()

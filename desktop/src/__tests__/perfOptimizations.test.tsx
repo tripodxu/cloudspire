@@ -605,23 +605,28 @@ describe('desktop performance optimizations regression & coverage', () => {
   })
 
   it('caps trajectory Section open-state cache at 256 entries via LRU eviction', () => {
-    for (let i = 0; i < 260; i += 1) {
-      const view = render(
-        <Section scopeId="trace-evict" sectionKey={`sec-${i}`} title={`Section ${i}`}>
-          <div>body {i}</div>
-        </Section>,
-      )
-      fireEvent.click(screen.getByRole('button', { name: `Section ${i}` }))
-      expect(screen.getByText(`body ${i}`)).toBeInTheDocument()
-      view.unmount()
-    }
-    // Re-mounting the evicted first key starts collapsed (defaultOpen=false).
-    render(
-      <Section scopeId="trace-evict" sectionKey="sec-0" title="Section 0">
-        <div>body 0</div>
-      </Section>,
+    const section = (i: number) => (
+      <Section key={i} scopeId="trace-evict" sectionKey={`sec-${i}`} title={`Section ${i}`}>
+        <div>body {i}</div>
+      </Section>
     )
-    expect(screen.queryByText('body 0')).not.toBeInTheDocument()
+    // Use one React root and one role query. Unmounting 260 individual roots
+    // left empty containers for every subsequent document-wide query.
+    const indices = Array.from({ length: 260 }, (_, i) => i)
+    const view = render(<>{indices.map(section)}</>)
+    const buttons = screen.getAllByRole('button')
+    expect(buttons).toHaveLength(indices.length)
+    act(() => {
+      buttons.forEach((button, i) => {
+        expect(button).toHaveAccessibleName(`Section ${i}`)
+        fireEvent.click(button)
+      })
+    })
+    expect(screen.getAllByText(/^body \d+$/).map(el => el.textContent)).toEqual(indices.map(i => `body ${i}`))
+    view.unmount()
+    // Check both sides of the exact eviction boundary after remounting.
+    render(<>{[0, 3, 4, 259].map(section)}</>)
+    expect(screen.getAllByText(/^body \d+$/).map(el => el.textContent)).toEqual(['body 4', 'body 259'])
   })
 })
 

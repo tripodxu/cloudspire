@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import { listCassetteIds, loadCassette, queueKey, serializeCassette, sha, type Cassette, type Interaction } from './cassette'
-import { expandEvents, expandString, learnVolatileValues, normalizeEvents, normalizeFragments, pathVariants, type PlaceholderTable } from './normalize'
+import { expandEvents, expandString, learnVolatileValues, normalizedFingerprint, normalizeEvents, normalizeFragments, pathVariants, type PlaceholderTable } from './normalize'
 import { buildCassette, scanForSecrets, startRecorder } from './recorder'
 import { compareRequest, startReplayServer, type ReplayServer } from './replayServer'
 import { fingerprintRequest, parseSse, responseFeatures, serializeSseEvent, type SseEvent } from './wire'
@@ -13,6 +13,22 @@ afterEach(async () => {
 
 const RECORDED_ROOT = '/var/folders/ab/T/cloudspire-agent-replay-rec/replay-multi-tool'
 const table = (root: string): PlaceholderTable => [{ name: 'WORK_ROOT', values: pathVariants(root) }]
+
+test('request fingerprints align generated transcript and upload paths without rewriting user text', () => {
+  const config = 'C:\\fixture'
+  const placeholders = [
+    { name: 'CONFIG_DIR', values: [config] },
+    { name: 'SESSION_ID_1', values: ['session-id'] },
+    { name: 'PROJECT_SLUG', values: ['slug'] },
+  ]
+  const first = 'Literal a\\b: C:\\fixture\\projects\\slug\\session-id.jsonl'
+  const last = '[Image: source: C:\\fixture\\uploads\\session-id\\swatch.png]'
+  const result = normalizedFingerprint('anthropic', {
+    messages: [{ role: 'user', content: first }, { role: 'assistant', content: 'ok' }, { role: 'user', content: last }],
+  }, placeholders)
+  expect(result.firstUserText).toBe('Literal a\\b: {{CONFIG_DIR}}/projects/{{PROJECT_SLUG}}/{{SESSION_ID_1}}.jsonl')
+  expect(result.lastUserText).toBe('[Image: source: {{CONFIG_DIR}}/uploads/{{SESSION_ID_1}}/swatch.png]')
+})
 
 function anthropicToolStream(id: string, fragments: string[]): SseEvent[] {
   return [

@@ -16,6 +16,7 @@
  * `ProviderService.testProvider`, and `fetchProviderModels` in an isolated temp config dir.
  */
 
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash, createHmac } from 'node:crypto'
 import * as fs from 'node:fs/promises'
@@ -28,7 +29,7 @@ import { handleProvidersApi } from '../api/providers.js'
 import { ProviderService } from '../services/providerService.js'
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
 import { TestProviderSchema } from '../types/provider.js'
-import { drainTraceCaptureForTests } from '../services/traceCaptureService.js'
+import { clearTraceCaptureStateForTests, drainTraceCaptureForTests } from '../services/traceCaptureService.js'
 import { traceCaptureService, updateTraceCaptureSettings } from '../../services/api/traceCapture.js'
 
 const TINY_PNG_USER = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
@@ -166,9 +167,11 @@ describe('Official-spec mock cloud servers E2E (Vertex AI, AWS Bedrock, Azure Op
   })
 
   afterAll(async () => {
+    await drainTraceCaptureForTests()
+    clearTraceCaptureStateForTests()
     if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
-    await fs.rm(tempConfigDir, { recursive: true, force: true })
+    await removeSandboxDirectory(tempConfigDir)
   })
 
   test('Google Vertex AI (GCP) — Gemini multi-turn thinking + thoughtSignature + images + priority PayGo + Express Mode + Vertex Claude rawPredict', async () => {

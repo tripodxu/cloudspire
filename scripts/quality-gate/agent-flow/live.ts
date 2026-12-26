@@ -467,8 +467,15 @@ export async function executeAgentFlowAgainstProvider(
     },
   })
 
-  const serverArgs = options.serverPreload
-    ? ['--no-env-file', '--preload', options.serverPreload, 'src/server/index.ts']
+  // TerminateProcess on Windows cannot deliver SIGTERM. An owned IPC channel
+  // lets the fixture enter the server's normal graceful shutdown handler.
+  const useShutdownChannel = process.platform === 'win32'
+  const preloads = [
+    ...(useShutdownChannel ? [join(import.meta.dir, 'windowsServerShutdown.ts')] : []),
+    ...(options.serverPreload ? [options.serverPreload] : []),
+  ]
+  const serverArgs = preloads.length
+    ? ['--no-env-file', ...preloads.flatMap(file => ['--preload', file]), 'src/server/index.ts']
     : ['run', 'src/server/index.ts']
   const startServer = () => {
     const process = Bun.spawn(['bun', ...serverArgs, '--host', '127.0.0.1', '--port', String(port)], {
@@ -476,6 +483,7 @@ export async function executeAgentFlowAgainstProvider(
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...sandbox.env, SERVER_PORT: String(port) },
+      ...(useShutdownChannel ? { ipc() {} } : {}),
     })
     return { process, pumps: [pipeToFile(process.stdout, serverLogPath), pipeToFile(process.stderr, serverLogPath)] }
   }
@@ -493,7 +501,17 @@ export async function executeAgentFlowAgainstProvider(
         clearTimeout(timer)
       }
     }
-    if (process.exitCode === null) process.kill()
+    if (process.exitCode === null) {
+      if (useShutdownChannel) {
+        try {
+          process.send('stop-owned-server')
+        } catch {
+          // The server may already have closed IPC. Keep the bounded fallback below.
+        }
+      } else {
+        process.kill()
+      }
+    }
     if (!await waitForExit(15_000)) {
       process.kill('SIGKILL')
       if (!await waitForExit(5_000)) throw new Error(`Owned server ${process.pid} did not exit`)

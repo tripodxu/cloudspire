@@ -38,6 +38,11 @@ describe('groupProviderModels', () => {
       .toEqual(['no-owner', 'blank-owner'])
   })
 
+  it('keeps Latin API owners before Chinese labels on every system locale', () => {
+    const groups = groupProviderModels([{ id: 'first', ownedBy: '字节' }, { id: 'second', ownedBy: 'zeta' }], 'Other')
+    expect(groups.map(({ group }) => group)).toEqual(['zeta', '字节'])
+  })
+
   it('drops repeated ids so the picker cannot render duplicate React keys', () => {
     const groups = groupProviderModels(
       [

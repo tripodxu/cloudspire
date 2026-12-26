@@ -5,7 +5,7 @@ import type * as path from 'node:path'
  * Explicit dependencies also let the read-only I/O worker reuse this boundary. */
 export function readNativeProjectDirectoryIdentity(
   projectPath: string,
-  filesystem: Pick<typeof fs, 'statSync' | 'realpathSync'>,
+  filesystem: { statSync: (path: string) => fs.Stats; realpathSync: (path: string) => string },
   paths: Pick<typeof path, 'isAbsolute'>,
 ): { directory: string; dev: number; ino: number } {
   if (!projectPath || !paths.isAbsolute(projectPath) || projectPath.includes('\0')) {
@@ -14,7 +14,7 @@ export function readNativeProjectDirectoryIdentity(
   try {
     const requested = filesystem.statSync(projectPath)
     if (!requested.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' })
-    const canonical = filesystem.realpathSync(projectPath) as string
+    const canonical = filesystem.realpathSync(projectPath)
     const physical = filesystem.statSync(canonical)
     if (!physical.isDirectory() || requested.dev !== physical.dev || requested.ino !== physical.ino) {
       throw new Error('Project directory identity could not be verified')

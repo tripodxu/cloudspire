@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -479,9 +479,64 @@ describe('agent file paths and persistence', () => {
     await expect(fs.stat(nestedFile)).rejects.toThrow()
   })
 
+  test('Windows updates preserve the verified agent file and truncate the previous longer body', async () => {
+    const agent: CustomAgentDefinition = {
+      agentType: 'shorter-review',
+      whenToUse: 'Review',
+      rawSystemPrompt: 'A long, obsolete paragraph. '.repeat(40),
+      getSystemPrompt: () => 'Review',
+      source: 'projectSettings',
+    }
+    await saveAgentToFile('projectSettings', agent.agentType, agent.whenToUse, ['Read'], agent.rawSystemPrompt)
+    const file = getNewAgentFilePath(agent)
+    const original = await fs.stat(file, { bigint: true })
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      // Exercise the handle-checking path with actual files on POSIX CI too.
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      await updateAgentFile(agent, 'Review', ['Read'], 'Short.')
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+    const updated = await fs.stat(file, { bigint: true })
+    expect(updated.ino).toBe(original.ino)
+    expect(updated.dev).toBe(original.dev)
+    expect(updated.size).toBeLessThan(original.size)
+    expect(parseFrontmatter(await fs.readFile(file, 'utf-8')).content.trim()).toBe('Short.')
+  })
+
+  test('rejects a project agent replaced between validation and opening without truncating the replacement', async () => {
+    const agent: CustomAgentDefinition = {
+      agentType: 'reviewer',
+      whenToUse: 'Review',
+      rawSystemPrompt: 'Original prompt.',
+      getSystemPrompt: () => 'Original prompt.',
+      source: 'projectSettings',
+    }
+    await saveAgentToFile('projectSettings', agent.agentType, agent.whenToUse, ['Read'], agent.rawSystemPrompt)
+    const file = getNewAgentFilePath(agent)
+    const replacement = path.join(temporaryRoot, 'replacement.md')
+    await fs.writeFile(replacement, 'Keep this content.')
+    const open = fs.open
+    const beforeOpen = spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.rename(file, file + '.original')
+      if (process.platform === 'win32') await fs.rename(replacement, file)
+      else await fs.symlink(replacement, file)
+      return open(...args)
+    })
+    try {
+      await expect(updateAgentFile(agent, 'Changed', ['Read'], undefined)).rejects.toThrow()
+      expect(beforeOpen).toHaveBeenCalledTimes(1)
+      expect(await fs.readFile(file, 'utf-8')).toBe('Keep this content.')
+    } finally {
+      beforeOpen.mockRestore()
+    }
+  })
+
   test('rejects updating a project agent through a final symlink', async () => {
     const agentsDir = path.join(temporaryRoot, '.claude', 'agents')
-    const outsideFile = path.join(temporaryRoot, 'outside-agent.md')
+    const outsideDir = path.join(temporaryRoot, 'outside-agents')
+    const outsideFile = path.join(outsideDir, 'outside-agent.md')
     const symlinkFile = path.join(agentsDir, 'linked-agent.md')
     const originalContent = formatAgentAsMarkdown(
       'linked-agent',
@@ -490,8 +545,10 @@ describe('agent file paths and persistence', () => {
       'Keep this outside prompt.',
     )
     await fs.mkdir(agentsDir, { recursive: true })
+    await fs.mkdir(outsideDir)
     await fs.writeFile(outsideFile, originalContent, 'utf-8')
-    await fs.symlink(outsideFile, symlinkFile)
+    if (process.platform === 'win32') await fs.symlink(outsideDir, symlinkFile, 'junction')
+    else await fs.symlink(outsideFile, symlinkFile)
     const agent: CustomAgentDefinition = {
       agentType: 'linked-agent',
       whenToUse: 'Original outside description',
@@ -530,7 +587,7 @@ describe('agent file paths and persistence', () => {
     await fs.mkdir(agentsDir, { recursive: true })
     await fs.mkdir(outsideDir, { recursive: true })
     await fs.writeFile(outsideFile, originalContent, 'utf-8')
-    await fs.symlink(outsideDir, linkedDirectory)
+    await fs.symlink(outsideDir, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir')
     const agent: CustomAgentDefinition = {
       agentType: 'nested-agent',
       whenToUse: 'Original outside description',

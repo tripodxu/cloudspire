@@ -44,6 +44,8 @@ afterEach(async () => {
 describe('Issue #1989 large-repo workspace bottlenecks (repro)', () => {
   it('Bottleneck 2a: getStatus() should handle >2MB git status output without overflowing MAX_GIT_BUFFER_BYTES or leaking raw stdout into error', async () => {
     const repoDir = await initCommittedRepo('repro-1989-git-maxbuffer-')
+    // Git for Windows otherwise omits untracked paths longer than MAX_PATH.
+    if (process.platform === 'win32') git(repoDir, 'config', '--local', 'core.longpaths', 'true')
 
     // Deep nested untracked directory (~800 bytes per relative path) so 2,600 untracked files
     // generate >2.1 MB of `git status --porcelain=v1 -z --untracked-files=all` output quickly,
@@ -71,6 +73,10 @@ describe('Issue #1989 large-repo workspace bottlenecks (repro)', () => {
       await Promise.all(writes)
     }
 
+    const porcelain = execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+      cwd: repoDir, maxBuffer: 4 * 1024 * 1024,
+    })
+    expect(porcelain.length).toBeGreaterThan(2 * 1024 * 1024)
     const service = new WorkspaceService(async (sessionId) => sessionId === 'session-1' ? repoDir : null)
     const startedAt = performance.now()
     const result = await service.getStatus('session-1')

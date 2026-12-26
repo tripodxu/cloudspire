@@ -296,6 +296,12 @@ export async function discoverTranscriptSources(
  */
 const SUBAGENT_SCAN_MAX_DEPTH = 3
 
+// Match full discovery's Dirent.isDirectory() check. A leaf lstat alone
+// follows a symlink or Windows junction in the project directory.
+async function isWatchedProjectDirectory(scope: string, project: string): Promise<boolean> {
+  return (await lstat(join(scope, 'projects', project))).isDirectory()
+}
+
 function parseSubagentWatchedPath(
   activeScope: string,
   candidatePath: string,
@@ -727,6 +733,7 @@ export function createLocalIndexCoordinator(
     ) {
       return null
     }
+    if (!await isWatchedProjectDirectory(activeScope, parts[0])) return null
     const snapshot = await lstat(normalizedPath)
     if (!snapshot.isFile()) return null
     return {
@@ -746,6 +753,7 @@ export function createLocalIndexCoordinator(
   ): Promise<ActivitySourceCandidate | null> => {
     const parsed = parseSubagentWatchedPath(activeScope, path)
     if (!parsed) return null
+    if (!await isWatchedProjectDirectory(activeScope, parsed.projectPath)) return null
     const snapshot = await lstat(parsed.normalizedPath)
     if (!snapshot.isFile()) return null
     return {

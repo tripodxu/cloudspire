@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { linkFixtureDirectory } from '../../utils/fixtures/symlinkFixtures.js'
 import { handleMemoryApi } from '../api/memory.js'
 import { sanitizePath } from '../../utils/path.js'
 
@@ -280,7 +281,7 @@ describe('memory API', () => {
     const outsideDir = path.join(tmpDir, 'outside')
     await fs.mkdir(memoryDir, { recursive: true })
     await fs.mkdir(outsideDir, { recursive: true })
-    await fs.symlink(outsideDir, path.join(memoryDir, 'linked'), 'dir')
+    await linkFixtureDirectory(outsideDir, path.join(memoryDir, 'linked'))
 
     const traversalRes = await request('PUT', '/api/memory/file', {
       projectId,

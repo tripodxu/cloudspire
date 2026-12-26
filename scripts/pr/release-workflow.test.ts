@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
 import { mergeUpdateMetadataArtifacts } from '../release-update-metadata'
+import { workflowBash, workflowPath } from './workflow-shell'
 
 describe('release desktop workflow', () => {
   function readReleaseWorkflow() {
-    return readFileSync('.github/workflows/release-desktop.yml', 'utf8')
+    return readFileSync('.github/workflows/release-desktop.yml', 'utf8').replace(/\r\n/g, '\n')
   }
 
   function extractJob(workflow: string, jobName: string) {
@@ -531,14 +532,14 @@ describe('release desktop workflow', () => {
         const output = join(directory, `output-${index}`)
         const logPath = join(directory, `log-${index}`)
         // Capture inside the shell so Bun's test-output pipes cannot affect echo/printf exit codes.
-        const result = Bun.spawn(['bash', '-e', '-c', 'exec > "$PREFLIGHT_LOG" 2>&1\n' + preflight.run], {
+        const result = Bun.spawn([workflowBash, '-e', '-c', 'exec > "$PREFLIGHT_LOG" 2>&1\n' + preflight.run], {
           env: {
             ...configured,
             RELEASE_DRAFT: 'false',
             WINDOWS_SIGNING_ENABLED: 'false',
             WINDOWS_SIGNING_MODE: 'auto',
             ...scenario.env,
-            PATH: process.env.PATH,
+            PATH: workflowPath(),
             HOME: directory,
             GITHUB_OUTPUT: output,
             PREFLIGHT_LOG: logPath,
@@ -704,6 +705,9 @@ describe('release desktop workflow', () => {
     expect(publishJob.indexOf('Refuse to overwrite an existing published release')).toBeLessThan(publishJob.indexOf('Publish complete GitHub release'))
 
     const directory = mkdtempSync(join(tmpdir(), 'release-overwrite-guard-'))
+    // Match the LF checkout on the Linux release runner even under autocrlf.
+    const guard = join(directory, 'assert-release-unpublished.sh')
+    writeFileSync(guard, readFileSync('scripts/assert-release-unpublished.sh', 'utf8').replace(/\r\n/g, '\n'))
     const fakeBin = join(directory, 'bin')
     mkdirSync(fakeBin)
     writeFileSync(join(fakeBin, 'gh'), [
@@ -727,9 +731,9 @@ describe('release desktop workflow', () => {
     try {
       for (const scenario of cases) {
         const log = join(directory, `gh-${scenario.mode}.log`)
-        const result = Bun.spawnSync(['bash', 'scripts/assert-release-unpublished.sh', '0.7.7'], {
+        const result = Bun.spawnSync([workflowBash, guard, '0.7.7'], {
           env: {
-            PATH: `${fakeBin}:${process.env.PATH}`,
+            PATH: workflowPath(fakeBin),
             HOME: directory,
             GITHUB_REPOSITORY: 'tripodxu/cloudspire',
             FAKE_GH_MODE: scenario.mode,

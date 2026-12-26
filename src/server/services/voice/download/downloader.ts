@@ -115,12 +115,15 @@ async function fsCall<T>(resource: string, operation: () => Promise<T>): Promise
  * span; loop until everything is on disk and fail loudly if no progress is made.
  */
 export async function writeFully(
-  handle: { write(buffer: Uint8Array, offset: number, length: number): Promise<{ bytesWritten: number }> },
+  handle: { write(buffer: Uint8Array, offset: number, length: number, position?: number): Promise<{ bytesWritten: number }> },
   chunk: Uint8Array,
+  position?: number,
 ): Promise<void> {
   let written = 0
   while (written < chunk.byteLength) {
-    const { bytesWritten } = await handle.write(chunk, written, chunk.byteLength - written)
+    const { bytesWritten } = await handle.write(
+      chunk, written, chunk.byteLength - written, position === undefined ? undefined : position + written,
+    )
     if (bytesWritten <= 0) throw new Error('Short write: the file system accepted no more data')
     written += bytesWritten
   }
@@ -340,11 +343,20 @@ export async function downloadAsset(
         throw new VoiceDownloadError({ reason: 'network', source, resource, message: 'Response had no body' })
       }
 
-      if (resumed) {
-        await fsCall(resource, () => feedPrefix(part, offset, hash))
-        resumedFromBytes = offset
+      // Windows append handles cannot truncate a suspect final chunk after
+      // a reset. Open the existing partial file and write at explicit offsets.
+      const positioned = resumed && process.platform === 'win32'
+      try {
+        if (resumed) await feedPrefix(part, offset, hash)
+        handle = await open(part, positioned ? 'r+' : resumed ? 'a' : 'w')
+      } catch (error) {
+        if (positioned && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+          await response.body.cancel().catch(() => {})
+          return 'restart'
+        }
+        throw storageError(error, resource)
       }
-      handle = await fsCall(resource, () => open(part, resumed ? 'a' : 'w'))
+      if (resumed) resumedFromBytes = offset
       let completed = offset
       report(completed, source, true)
 
@@ -364,7 +376,7 @@ export async function downloadAsset(
           }
           hash.update(value)
           chunkStart = completed
-          await fsCall(resource, () => writeFully(handle!, value))
+          await fsCall(resource, () => writeFully(handle!, value, positioned ? completed : undefined))
           completed += value.byteLength
           report(completed, source, false)
         }

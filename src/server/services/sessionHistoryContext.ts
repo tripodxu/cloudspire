@@ -23,7 +23,17 @@ const flights = new Map<string, Flight>()
 // A version proves only the maximum gap between LFs. Do not retain records,
 // page visibility, or any ownership decisions between requests.
 const verifiedLineBounds = new Map<string, { version: string; ctime: bigint; fingerprint: string }>()
-process.once('exit', () => { for (const entry of cache.values()) { entry.database.close(); rmSync(entry.directory, { recursive: true, force: true }) } })
+
+/** Release temporary SQLite handles after history readers have stopped. */
+export function closeHistoryContexts(): void {
+  verifiedLineBounds.clear()
+  for (const [key, entry] of cache) {
+    entry.database.close()
+    cache.delete(key)
+    rmSync(entry.directory, { recursive: true, force: true })
+  }
+}
+process.once('exit', closeHistoryContexts)
 
 async function sourceAnchors(filePath: string, size: number, signal?: AbortSignal, opened?: Awaited<ReturnType<typeof open>>): Promise<string> {
   const handle = opened ?? await open(filePath, 'r')

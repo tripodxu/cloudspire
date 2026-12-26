@@ -108,7 +108,7 @@ test('prepareSessionWorkspace records originalHeadCommit and cleanupDesktopWorkt
 
   // Guard: refuses symlinks even inside .claude/worktrees
   const symlinkPath = join(main, '.claude', 'worktrees', 'desktop-symlink-12345678')
-  await symlink(outside, symlinkPath)
+  await symlink(outside, symlinkPath, process.platform === 'win32' ? 'junction' : 'dir')
   await cleanupDesktopWorktree(main, symlinkPath, 'user-feature')
   await expect(access(outside)).resolves.toBeNull()
   await rm(symlinkPath, { force: true })
@@ -130,7 +130,7 @@ test('prepareSessionWorkspace records originalHeadCommit and cleanupDesktopWorkt
   await rm(join(main, '.claude', 'worktrees'), { recursive: true, force: true })
   const escapedTarget = join(outside, 'desktop-escaped-12345678')
   await mkdir(escapedTarget, { recursive: true })
-  await symlink(outside, join(main, '.claude', 'worktrees'))
+  await symlink(outside, join(main, '.claude', 'worktrees'), process.platform === 'win32' ? 'junction' : 'dir')
   await cleanupDesktopWorktree(main, join(main, '.claude', 'worktrees', 'desktop-escaped-12345678'), 'worktree-desktop-main-12345678')
   await expect(access(escapedTarget)).resolves.toBeNull()
 })

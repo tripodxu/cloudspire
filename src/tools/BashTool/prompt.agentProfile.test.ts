@@ -13,8 +13,10 @@ const sandboxHome = mkdtempSync(join(tmpdir(), 'bash-prompt-'))
 for (const key of Object.keys(process.env)) delete process.env[key]
 Object.assign(process.env, createSandboxedTestEnvironment(sandboxHome, {}, originalEnv))
 const { getSimplePrompt } = await import('./prompt.js')
+const { getPrompt: getPowerShellPrompt } = await import('../PowerShellTool/prompt.js')
 afterEach(() => {
   setAgentProfile('standard')
+  delete process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
   delete process.env.USER_TYPE
   delete process.env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS
   delete process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL
@@ -85,6 +87,29 @@ test('lean Bash keeps short git safety rules instead of the commit and PR manual
   // Before the git section lean only drops lines (Monitor guidance in MONITOR_TOOL builds).
   const standardLines = new Set(standard.split('\n'))
   expect(lean.slice(0, start).split('\n').filter(line => !standardLines.has(line))).toEqual([])
+})
+
+test('lean keeps both Windows shells within the request budget and preserves execution guidance', async () => {
+  process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL = '1'
+  const standard = await getPowerShellPrompt()
+  setAgentProfile('lean')
+  const bash = getSimplePrompt()
+  const powershell = await getPowerShellPrompt()
+  expect(Buffer.byteLength(bash) + Buffer.byteLength(powershell)).toBeLessThanOrEqual(5000)
+  expect(powershell).toContain('PowerShell edition:')
+  expect(powershell).toContain('$LASTEXITCODE')
+  expect(powershell).toContain('-NonInteractive')
+  for (const prompt of [bash, powershell]) {
+    expect(prompt).toContain('run_in_background')
+    expect(prompt).toContain('--no-verify')
+    expect(prompt).toContain('timeout')
+  }
+  process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1'
+  expect(getSimplePrompt()).not.toContain('run_in_background')
+  expect(await getPowerShellPrompt()).not.toContain('run_in_background')
+  delete process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+  setAgentProfile('standard')
+  expect(await getPowerShellPrompt()).toBe(standard)
 })
 
 test('lean Bash drops its git rules when git instructions are disabled', () => {

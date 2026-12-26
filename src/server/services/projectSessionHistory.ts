@@ -3,6 +3,13 @@ import { ApiError } from '../middleware/errorHandler.js'
 import type { IndexedSessionRow } from './localIndex/sessionIndex.js'
 import type { SessionListItem } from './sessionService.js'
 
+// Old Windows sidebars may still send a case-folded, slash-separated config
+// key. Keep the original root on rows and only fold absolute drive/UNC keys.
+function historyRootKey(root: string): string {
+  if (process.platform !== 'win32' || !/^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(root)) return root
+  return root.replace(/\\/g, '/').toLowerCase()
+}
+
 export type ProjectHistoryOptions = {
   projectRoot: string
   limit?: number
@@ -64,6 +71,7 @@ export class ProjectSessionHistory {
     if (!Number.isSafeInteger(requestedLimit) || requestedLimit <= 0) throw ApiError.badRequest('Invalid limit')
     const limit = Math.min(100, requestedLimit)
     const beforeTime = parseHistoryBoundary(cursor, beforeModifiedAt, beforeId)
+    const rootKey = historyRootKey(projectRoot)
 
     const scope = this.source.scope()
     this.prune(scope)
@@ -77,7 +85,7 @@ export class ProjectSessionHistory {
       const found = this.snapshots.get(snapshotId)
       if (!found) throw this.expired()
       if (found.identityRevision !== (this.source.identityRevision?.() ?? '')) throw new ApiError(409, 'Project identities changed; retry from the first page', 'PROJECT_HISTORY_CHANGED')
-      if (found.scope !== scope || found.root !== projectRoot || found.archived !== Boolean(options.archived)) throw ApiError.badRequest('Cursor does not belong to this project or archive view')
+      if (found.scope !== scope || found.root !== rootKey || found.archived !== Boolean(options.archived)) throw ApiError.badRequest('Cursor does not belong to this project or archive view')
       if (offset > found.rows.length) throw ApiError.badRequest('Invalid cursor position')
       snapshot = found
     } else {
@@ -85,15 +93,22 @@ export class ProjectSessionHistory {
       if (scope !== this.source.scope()) throw this.expired()
       const seen = new Set<string>()
       const archiveIds = this.source.archiveIds()
+      const matches = process.platform === 'win32' ? new Map<string, boolean>() : null
       const rows = catalog.filter((row) => {
-        if (row.logicalProjectRoot !== projectRoot || seen.has(row.id) || archiveIds.has(row.id) !== Boolean(options.archived)) return false
+        const root = row.logicalProjectRoot
+        if (root !== projectRoot) {
+          if (!matches) return false
+          if (!matches.has(root)) matches.set(root, historyRootKey(root) === rootKey)
+          if (!matches.get(root)) return false
+        }
+        if (seen.has(row.id) || archiveIds.has(row.id) !== Boolean(options.archived)) return false
         seen.add(row.id)
         if (beforeTime === null) return true
         const time = Date.parse(row.modifiedAt)
         return row.id !== beforeId && (time < beforeTime || (time === beforeTime && row.id.localeCompare(beforeId!) > 0))
       })
       snapshotId = randomUUID()
-      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: projectRoot, archived: Boolean(options.archived), expiresAt: this.source.now() + SNAPSHOT_TTL_MS, rows }
+      snapshot = { identityRevision: this.source.identityRevision?.() ?? '', scope, root: rootKey, archived: Boolean(options.archived), expiresAt: this.source.now() + SNAPSHOT_TTL_MS, rows }
       this.snapshots.set(snapshotId, snapshot)
       this.prune(scope)
     }

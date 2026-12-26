@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { linkFixtureDirectory } from '../../utils/fixtures/symlinkFixtures.js'
 import { resetMarketCacheForTests } from '../services/market/cache.js'
 import {
   installMarketSkill,
@@ -325,7 +326,7 @@ describe('uninstallMarketSkill', () => {
     await fs.mkdir(victim, { recursive: true })
     await fs.mkdir(path.dirname(target), { recursive: true })
     await fs.writeFile(path.join(victim, 'SKILL.md'), SKILL_MD)
-    await fs.symlink(victim, target)
+    await linkFixtureDirectory(victim, target)
 
     const error = await uninstallMarketSkill('clawhub', 'demo').catch((caught) => caught)
 

@@ -1,4 +1,4 @@
-import { constants as fsConstants } from 'fs'
+import { type BigIntStats, constants as fsConstants } from 'fs'
 import { lstat, mkdir, open, readFile, realpath, unlink } from 'fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
 import type { SettingSource } from 'src/utils/settings/constants.js'
@@ -335,12 +335,12 @@ function isRepositoryAgentSource(source: AgentDefinition['source']): boolean {
 async function assertSafeRepositoryAgentMutation(
   agent: AgentDefinition,
   filePath: string,
-): Promise<boolean> {
+): Promise<BigIntStats | undefined> {
   if (!isRepositoryAgentSource(agent.source)) {
-    return false
+    return undefined
   }
 
-  const fileStats = await lstat(filePath)
+  const fileStats = await lstat(filePath, { bigint: true })
   if (fileStats.isSymbolicLink()) {
     throw new Error(
       `Cannot update project agent through a symbolic link: ${filePath}`,
@@ -369,7 +369,7 @@ async function assertSafeRepositoryAgentMutation(
     )
   }
 
-  return true
+  return fileStats
 }
 
 /**
@@ -447,7 +447,7 @@ export async function updateAgentFile(
   }
 
   const filePath = getActualAgentFilePath(agent)
-  const rejectFinalSymlink = await assertSafeRepositoryAgentMutation(
+  const checkedFile = await assertSafeRepositoryAgentMutation(
     agent,
     filePath,
   )
@@ -465,7 +465,7 @@ export async function updateAgentFile(
     newSystemPrompt,
   )
 
-  await writeFileAndFlush(filePath, content, 'w', rejectFinalSymlink)
+  await writeFileAndFlush(filePath, content, 'w', checkedFile)
   clearAgentDefinitionsCache()
 }
 
@@ -513,13 +513,29 @@ async function writeFileAndFlush(
   filePath: string,
   content: string,
   flag: 'w' | 'wx' = 'w',
-  rejectFinalSymlink = false,
+  checkedFile?: BigIntStats,
 ): Promise<void> {
-  const openFlag = rejectFinalSymlink
-    ? fsConstants.O_WRONLY | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW
+  const openFlag = checkedFile
+    ? process.platform === 'win32'
+      ? fsConstants.O_WRONLY
+      : fsConstants.O_WRONLY | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW
     : flag
   const handle = await open(filePath, openFlag)
   try {
+    if (checkedFile && process.platform === 'win32') {
+      // Windows rejects O_NOFOLLOW. Keep the file intact until both the
+      // opened handle and the current path match the validated regular file.
+      const stats = await Promise.all([
+        handle.stat({ bigint: true }),
+        lstat(filePath, { bigint: true }),
+      ])
+      if (checkedFile.ino === 0n || stats.some(stat =>
+        !stat.isFile() || stat.dev !== checkedFile.dev || stat.ino !== checkedFile.ino
+      )) {
+        throw new Error(`Cannot update project agent that changed while opening: ${filePath}`)
+      }
+      await handle.truncate(0)
+    }
     await handle.writeFile(content, { encoding: 'utf-8' })
     await handle.datasync()
   } finally {

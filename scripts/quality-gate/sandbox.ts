@@ -1,4 +1,5 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../pr/test-environment'
@@ -245,6 +246,43 @@ export function applyUserStateGuard<T extends { status: string; error?: string }
   }
 }
 
+// Bun 1.4 on Windows accepts fs.rm's retry options but returns EBUSY
+// immediately while a child is releasing its cwd. Keep the same bounded
+// backoff for async test teardown and for synchronous quality-gate callers.
+const removalOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+
+function cleanupRetryDelay(error: unknown, attempt: number) {
+  if (process.platform !== 'win32' || typeof Bun === 'undefined' || attempt >= removalOptions.maxRetries ||
+    !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException)?.code ?? '')) throw error
+  // Windows may keep a child cwd locked for more than 1.5s during process
+  // teardown. Cap the wait at 3.1s in total, without delaying clean exits.
+  return removalOptions.retryDelay * 2 ** attempt
+}
+
+export async function removeSandboxDirectory(directory: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rm(directory, removalOptions)
+      return
+    } catch (error) {
+      const delay = cleanupRetryDelay(error, attempt)
+      await Bun.sleep(delay)
+    }
+  }
+}
+
+export function removeSandboxDirectorySync(directory: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(directory, removalOptions)
+      return
+    } catch (error) {
+      const delay = cleanupRetryDelay(error, attempt)
+      Bun.sleepSync(delay)
+    }
+  }
+}
+
 export function createQualityGateSandbox(options: {
   label: string
   seedProviders?: boolean
@@ -274,8 +312,7 @@ export function createQualityGateSandbox(options: {
       return describeUserStateMutations(guardedBefore, fingerprintUserState(sourceConfigDir))
     },
     cleanup() {
-      // A just-exited Windows CLI can leave an MCP child releasing its cwd.
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      removeSandboxDirectorySync(home)
     },
   }
 }

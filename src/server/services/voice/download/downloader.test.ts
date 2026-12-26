@@ -91,29 +91,38 @@ describe('downloadAsset', () => {
     expect(sleeps).toHaveLength(1)
   })
 
-  it('drops the last chunk of an interrupted transfer so stray trailing bytes never enter the resumed prefix', async () => {
+  it.each([1, 2])('drops the last chunk after %i interruptions so stray bytes never enter the resumed prefix', async interruptions => {
     const server = await serve()
     const destination = join(dir, 'file.bin')
-    let calls = 0
+    const ranges: Array<string | null> = []
     const flaky = (input: string, init?: RequestInit & Record<string, unknown>): Promise<Response> => {
-      if (calls++ > 0) return fetch(input, init as RequestInit)
+      if (ranges.length >= interruptions) return fetch(input, init as RequestInit)
+      const offset = ranges.length * 50_000
+      ranges.push(new Headers(init?.headers).get('range'))
       // Real bytes, then a small junk chunk, then a reset: the shape of the Bun client glitch.
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(content.subarray(0, 50_000))
+          controller.enqueue(content.subarray(offset, offset + 50_000))
           controller.enqueue(new TextEncoder().encode('Connection: close\r\n\r\n'))
         },
         pull(controller) { controller.error(new Error('The socket connection was closed unexpectedly')) },
       })
-      return Promise.resolve(new Response(body, { status: 200, headers: { 'content-length': String(content.length) } }))
+      return Promise.resolve(new Response(body, {
+        status: offset ? 206 : 200,
+        headers: {
+          'content-length': String(content.length - offset),
+          ...(offset ? { 'content-range': `bytes ${offset}-${content.length - 1}/${content.length}` } : {}),
+        },
+      }))
     }
 
     const result = await downloadAsset(assetFor(content, [`${server.origin}/file`]), destination, { fetch: flaky, sleep: noSleep })
 
     expect(Buffer.compare(await readFile(destination), content)).toBe(0)
+    expect(ranges).toEqual(interruptions === 1 ? [null] : [null, 'bytes=50000-'])
     expect(server.gets()).toHaveLength(1)
-    expect(server.gets()[0]?.range).toBe('bytes=50000-')
-    expect(result.resumedFromBytes).toBe(50_000)
+    expect(server.gets()[0]?.range).toBe(`bytes=${50_000 * interruptions}-`)
+    expect(result.resumedFromBytes).toBe(50_000 * interruptions)
   })
 
   it('backs off exponentially between retries', async () => {
@@ -137,6 +146,30 @@ describe('downloadAsset', () => {
     expect(server.gets()).toHaveLength(1)
     expect(server.gets()[0]?.range).toBe('bytes=123456-')
     expect(result.resumedFromBytes).toBe(123_456)
+  })
+
+  it('restarts a Windows range transfer if its partial file disappears before reopening', async () => {
+    const server = await serve()
+    const destination = join(dir, 'file.bin')
+    const part = partPathFor(destination)
+    await writeFile(part, content.subarray(0, 45_000))
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+      const result = await downloadAsset(assetFor(content, [`${server.origin}/file`]), destination, {
+        fetch: async (url, init) => {
+          const response = await fetch(url, init as RequestInit)
+          if (response.status === 206) await rm(part)
+          return response
+        },
+        sleep: noSleep,
+      })
+      expect(result.resumedFromBytes).toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
+    expect(server.gets().map(request => request.range)).toEqual(['bytes=45000-', undefined])
+    expect(Buffer.compare(await readFile(destination), content)).toBe(0)
   })
 
   it('restarts from zero when the server ignores Range and answers 200', async () => {
@@ -422,6 +455,17 @@ describe('writeFully', () => {
     await writeFully(handle, Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]))
 
     expect(stored).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  })
+
+  it('advances the requested position on a partial write without overwriting the resumed prefix', async () => {
+    const positions: number[] = []
+    await writeFully({
+      async write(_buffer, _offset, length, position) {
+        positions.push(position!)
+        return { bytesWritten: Math.min(length, 2) }
+      },
+    }, Uint8Array.of(1, 2, 3, 4, 5), 50_000)
+    expect(positions).toEqual([50_000, 50_002, 50_004])
   })
 
   it('fails instead of looping when the file system makes no progress', async () => {

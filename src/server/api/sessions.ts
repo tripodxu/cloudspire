@@ -89,7 +89,7 @@ import {
 import type { RewindTargetSelector } from '../services/sessionRewindService.js'
 import { SessionStore } from '../../../adapters/common/session-store.js'
 import { registerChangedFileAccessRoots, registerFilesystemAccessRoot } from '../services/filesystemAccessRoots.js'
-import { findExplicitProjectRoot, readProjectIdentity } from '../services/projectIdentity.js'
+import { findExplicitProjectRoot, findNativeExplicitProjectRoot, readProjectIdentity } from '../services/projectIdentity.js'
 import { findGitRoot } from '../../utils/git.js'
 import { gitPrStatusService, type SessionGitPrEntry } from '../services/gitPrStatusService.js'
 import { traceCaptureService, trimTraceCallPreviews } from '../services/traceCaptureService.js'
@@ -1481,7 +1481,7 @@ async function getSessionRepositoryContext(url: URL): Promise<Response> {
 }
 
 function withProjectIdentity(context: RepositoryContextResult): RepositoryContextResult & { projectRoot: string } {
-  const explicitRoot = findExplicitProjectRoot(context.workDir, readProjectIdentity(getClaudeConfigHomeDir()).roots)
+  const explicitRoot = findNativeExplicitProjectRoot(context.workDir, readProjectIdentity(getClaudeConfigHomeDir()).roots)
   const projectRoot = explicitRoot && (!context.repoRoot || findExplicitProjectRoot(explicitRoot, [context.repoRoot]))
     ? explicitRoot
     : context.repoRoot || context.workDir

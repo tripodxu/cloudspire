@@ -1,9 +1,10 @@
+import { removeSandboxDirectory } from '../../../../scripts/quality-gate/sandbox.js'
 import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { getEventListeners } from 'node:events'
 import { appendFile, chmod, mkdir, mkdtemp, open, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { openLocalIndexDatabase, type LocalIndexDatabase } from './database.js'
 import {
   createLocalIndexCoordinator,
@@ -59,7 +60,7 @@ afterEach(async () => {
     restoreEnvironment(name)
   }
   await Promise.all(tempDirs.splice(0).map(directory =>
-    rm(directory, { recursive: true, force: true }),
+    removeSandboxDirectory(directory),
   ))
 })
 
@@ -377,6 +378,7 @@ describe('local index coordinator', () => {
     const first = await createRealTranscript(configDir, '-repo', 'first', 'First')
     let watcherOptions!: ReconciliationWatcherOptions
     let watcherStops = 0
+    let discoveries = 0
     const watcher: ReconciliationWatcher = {
       async start() {},
       async stop() {
@@ -396,44 +398,59 @@ describe('local index coordinator', () => {
       resolveMode: () => ({ mode: 'on', warningCode: null }),
       resolveScope: () => configDir,
       resolveDatabasePath: () => databasePath,
+      discoverSources: (...args) => {
+        discoveries++
+        return discoverTranscriptSources(...args)
+      },
       createWatcher: options => {
         watcherOptions = options
         return watcher
       },
     })
 
-    await coordinator.start()
-    await waitFor(() => coordinator.getPublicStatus().state === 'ready')
-    expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(1)
-    expect(coordinator.getSessionEntryLocators?.(first.path, ['user']))
-      .toMatchObject({
-        source: { path: first.path, parserVersion: SESSION_SUMMARY_PARSER_VERSION },
-        entries: [{ ordinal: 0, jsonlLine: 1, entryType: 'user' }],
-      })
+    try {
+      await coordinator.start()
+      await waitFor(() => coordinator.getPublicStatus().state === 'ready')
+      expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(1)
+      expect(coordinator.getSessionEntryLocators?.(first.path, ['user']))
+        .toMatchObject({
+          source: { path: first.path, parserVersion: SESSION_SUMMARY_PARSER_VERSION },
+          entries: [{ ordinal: 0, jsonlLine: 1, entryType: 'user' }],
+        })
 
-    await appendFile(first.path, `${JSON.stringify({
-      type: 'assistant',
-      message: { role: 'assistant', content: [{ type: 'text', text: 'updated' }] },
-      timestamp: '2026-01-01T00:00:01.000Z',
-    })}\n`)
-    await watcherOptions.onBatch({ paths: [first.path], fullSweep: false })
-    expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(2)
+      await appendFile(first.path, `${JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'updated' }] },
+        timestamp: '2026-01-01T00:00:01.000Z',
+      })}\n`)
+      await watcherOptions.onBatch({ paths: [first.path], fullSweep: false })
+      expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(2)
 
-    const second = await createRealTranscript(configDir, '-repo', 'second', 'Second')
-    await watcherOptions.onBatch({ paths: [second.path], fullSweep: false })
-    expect(coordinator.listSessions({ limit: 10 }).total).toBe(2)
+      const second = await createRealTranscript(configDir, '-repo', 'second', 'Second')
+      await watcherOptions.onBatch({ paths: [second.path], fullSweep: false })
+      expect(coordinator.listSessions({ limit: 10 }).total).toBe(2)
 
-    const outside = join(configDir, 'outside.jsonl')
-    const linked = join(configDir, 'projects', '-repo', 'linked.jsonl')
-    await writeFile(outside, await Bun.file(second.path).text())
-    await symlink(outside, linked)
-    await watcherOptions.onBatch({ paths: [linked], fullSweep: false })
-    expect(coordinator.listSessions({ limit: 10 }).total).toBe(2)
+      const outside = join(configDir, 'outside')
+      await mkdir(outside)
+      const externalFile = join(outside, 'linked.jsonl')
+      await writeFile(externalFile, await Bun.file(second.path).text())
+      const project = join(configDir, 'projects', '-linked')
+      const linked = join(project, 'linked.jsonl')
+      await symlink(outside, project, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(await Bun.file(linked).text()).toBe(await Bun.file(second.path).text())
+      const linkedLeaf = join(configDir, 'projects', '-repo', 'linked.jsonl')
+      if (process.platform === 'win32') await symlink(outside, linkedLeaf, 'junction')
+      else await symlink(externalFile, linkedLeaf)
+      await watcherOptions.onBatch({ paths: [linked, linkedLeaf], fullSweep: false })
+      expect(coordinator.listSessions({ limit: 10 }).total).toBe(2)
 
-    await rm(first.path)
-    await watcherOptions.onBatch({ paths: [first.path], fullSweep: false })
-    expect(coordinator.listSessions({ limit: 10 }).sessions.map(row => row.id)).toEqual(['second'])
-    await coordinator.stop()
+      await rm(first.path)
+      await watcherOptions.onBatch({ paths: [first.path], fullSweep: false })
+      expect(coordinator.listSessions({ limit: 10 }).sessions.map(row => row.id)).toEqual(['second'])
+      expect(discoveries).toBe(1)
+    } finally {
+      await coordinator.stop()
+    }
     expect(watcherStops).toBe(1)
   })
 
@@ -2535,7 +2552,7 @@ describe('discoverActivityTranscriptSources', () => {
 
     const result = await discoverActivityTranscriptSources(root, new AbortController().signal)
 
-    const names = result.candidates.map(candidate => candidate.path.split('/').pop()).sort()
+    const names = result.candidates.map(candidate => basename(candidate.path)).sort()
     // agent-wf.jsonl lives at subagents/workflows/<wf_id>/ — the level that used to be skipped
     // entirely, leaving every workflow agent's tokens and tool calls out of the stats.
     expect(names).toEqual([
@@ -3045,6 +3062,13 @@ describe('source-scoped index failures', () => {
       const after = coordinator.getActivityStats('7d', queryNow)
       expect(after?.modelUsage['claude-sonnet-4-6']?.inputTokens).toBe(300)
       expect(after?.modelUsage['claude-sonnet-4-6']?.outputTokens).toBe(60)
+
+      const linked = join(configDir, 'projects', '-linked')
+      await symlink(projectDir, linked, process.platform === 'win32' ? 'junction' : 'dir')
+      realWatcher!.queueTranscriptPath(join(linked, sessionId, 'subagents', 'agent-sub-1.jsonl'))
+      await waitFor(() => completedBatches.length === 2)
+      expect(completedBatches[1]!.fullSweep).toBe(false)
+      expect(coordinator.getActivityStats('7d', queryNow)).toEqual(after)
     } finally {
       await coordinator.stop()
     }

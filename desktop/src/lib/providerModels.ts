@@ -37,9 +37,11 @@ export function groupProviderModels(
     else groups.set(group, [{ ...model, id }])
   }
 
+  // Provider identifiers use a stable Latin ordering across host locales.
+  const byOwner = new Intl.Collator('en', { sensitivity: 'base' })
   return [...groups.entries()]
     .map(([group, groupModels]) => ({ group, models: groupModels }))
-    .sort((a, b) => a.group.localeCompare(b.group, undefined, { sensitivity: 'base' }))
+    .sort((a, b) => byOwner.compare(a.group, b.group))
 }
 
 /**

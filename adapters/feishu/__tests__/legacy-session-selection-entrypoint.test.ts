@@ -667,7 +667,11 @@ for (const platform of platforms) {
         if (platform === 'wechat' || platform === 'whatsapp') {
           notices.length = 0
           await send(platform, `/new ${outsideRoot}`)
-          expect(notices.at(-1)).toContain(`路径存在，但不在 IM 允许的项目范围内：${outsideRoot}`)
+          const notice = notices.at(-1)!
+          const text = platform === 'wechat'
+            ? JSON.parse(notice).msg.item_list[0].text_item.text
+            : notice
+          expect(text).toContain(`路径存在，但不在 IM 允许的项目范围内：${outsideRoot}`)
         }
       } finally {
         recentProjectsOverride = undefined

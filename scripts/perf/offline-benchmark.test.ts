@@ -384,6 +384,26 @@ describe('process tree sampler aggregation', () => {
     expect(summary.byClassPeak.service?.maxCount).toBe(1)
   })
 
+  it('does not charge unrelated processes to a reused helper or root PID', () => {
+    const tracker = new ProcessTreeTracker(10)
+    tracker.push({
+      t: 0, wall: 0, root: 10,
+      processes: [proc(10, 1, { cpu: 1 }), proc(11, 10, { cpu: 2 }), proc(12, 11, { cpu: 3 })],
+    })
+    const later = { created: '2026-01-01T00:01:00.000Z', cpu: 99 }
+    const reused = tracker.push({
+      t: 60_000, wall: 60_000, root: 10,
+      processes: [proc(30, 11, later), proc(12, 11, { cpu: 4 }), proc(11, 1, later), proc(10, 1, later), proc(31, 10, later)],
+    })
+    expect(reused.processes.map(p => p.pid)).toEqual([12])
+    expect(reused.cpuSeconds).toBe(7)
+    const after = tracker.push({
+      t: 61_000, wall: 61_000, root: 10,
+      processes: [proc(32, 11, later), proc(33, 12, later)],
+    })
+    expect(after.processes.map(p => p.pid)).toEqual([33])
+  })
+
   it('keeps descendants first observed after their known parent exits', () => {
     const tracker = new ProcessTreeTracker(10)
     tracker.push({

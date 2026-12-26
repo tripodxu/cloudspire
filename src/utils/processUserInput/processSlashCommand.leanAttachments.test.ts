@@ -2,12 +2,17 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { tryFindGitBashPath } from '../windowsPaths.js'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { startMockLlmServer } from '../../../scripts/quality-gate/mock-llm/server.js'
 
 const root = join(import.meta.dir, '..', '..', '..')
 const MARKER = 'LEAN_SKILL_AT_FILE_MARKER_91c2'
-const LEAN_TOOLS = ['Agent', 'Bash', 'Edit', 'Glob', 'Grep', 'Read', 'SendMessage', 'Skill', 'TaskOutput', 'TaskStop', 'TodoWrite', 'WebFetch', 'Write']
+const LEAN_TOOLS = [
+  'Agent', 'Edit', 'Glob', 'Grep', 'Read', 'SendMessage', 'Skill', 'TaskOutput', 'TaskStop', 'TodoWrite', 'WebFetch', 'Write',
+  ...(process.platform !== 'win32' || tryFindGitBashPath() ? ['Bash'] : []),
+  ...(process.platform === 'win32' ? ['PowerShell'] : []),
+].sort()
 
 /** Runs the real CLI once on `/fixture-skill @README.md` and returns the first agent request sent upstream. */
 async function firstAgentRequest(profile: 'standard' | 'lean') {

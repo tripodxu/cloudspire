@@ -1,7 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   buildBatchPullRequestsQuery,
   buildGitHubGraphQLEndpoint,
@@ -542,19 +542,19 @@ describe('GitPrStatusService', () => {
       gitCalls.push({ workDir, args })
       const cmd = args.join(' ')
       if (cmd.startsWith('status --porcelain=v2')) {
-        if (workDir === '/repo/wt-ci') {
+        if (workDir === resolve('/repo/wt-ci')) {
           return {
             code: 0,
             stdout: '# branch.oid sha-ci\n# branch.head fix/ci-fail\n# branch.upstream origin/fix/ci-fail\n# branch.ab +0 -0\n',
           }
         }
-        if (workDir === '/repo/wt-merged') {
+        if (workDir === resolve('/repo/wt-merged')) {
           return {
             code: 0,
             stdout: '# branch.oid sha-merged\n# branch.head feat/done\n# branch.upstream origin/feat/done\n# branch.ab +0 -0\n',
           }
         }
-        if (workDir === '/repo/wt-local') {
+        if (workDir === resolve('/repo/wt-local')) {
           return {
             code: 0,
             stdout: '# branch.oid sha-local\n# branch.head feat/wip\n1 .M N... 100644 100644 100644 a b src/x.ts\n',
@@ -668,7 +668,7 @@ describe('GitPrStatusService', () => {
     expect(gqlCalls).toHaveLength(1)
     // Duplicate workDir only probed once for status
     expect(
-      gitCalls.filter((c) => c.workDir === '/repo/wt-ci' && c.args[0] === 'status'),
+      gitCalls.filter((c) => c.workDir === resolve('/repo/wt-ci') && c.args[0] === 'status'),
     ).toHaveLength(1)
 
     expect(result['s-ci-1']?.state).toBe('pr_ci_failed')
@@ -690,13 +690,13 @@ describe('GitPrStatusService', () => {
     const runGit = async (workDir: string, args: string[]): Promise<GitCommandOutput | null> => {
       const cmd = args.join(' ')
       if (cmd.startsWith('status --porcelain=v2')) {
-        if (workDir === '/repo/merged-noff') {
+        if (workDir === resolve('/repo/merged-noff')) {
           return { code: 0, stdout: '# branch.oid sha-feat-1\n# branch.head feat/local-merge\n' }
         }
-        if (workDir === '/repo/merged-cherry') {
+        if (workDir === resolve('/repo/merged-cherry')) {
           return { code: 0, stdout: '# branch.oid sha-feat-2\n# branch.head feat/rebased\n' }
         }
-        if (workDir === '/repo/fresh-behind') {
+        if (workDir === resolve('/repo/fresh-behind')) {
           return { code: 0, stdout: '# branch.oid sha-old-main\n# branch.head feat/fresh\n' }
         }
       }
@@ -711,7 +711,7 @@ describe('GitPrStatusService', () => {
         return { code: 0, stdout: 'sha-parent-1 sha-feat-1\n' }
       }
       if (cmd === 'cherry refs/heads/main HEAD') {
-        if (workDir === '/repo/merged-cherry') {
+        if (workDir === resolve('/repo/merged-cherry')) {
           return { code: 0, stdout: '- sha-feat-2\n' }
         }
         // Fresh behind branch emits empty git cherry output -> must NOT be marked merged!
@@ -820,22 +820,22 @@ describe('GitPrStatusService', () => {
     const runGit = async (workDir: string, args: string[]): Promise<GitCommandOutput | null> => {
       const cmd = args.join(' ')
       if (cmd.startsWith('status --porcelain=v2')) {
-        if (workDir === '/repo/wt-main') {
+        if (workDir === resolve('/repo/wt-main')) {
           return { code: 0, stdout: '# branch.oid sha-main\n# branch.head worktree-desktop-main-8db9765b\n' }
         }
-        if (workDir === '/repo/wt-feat') {
+        if (workDir === resolve('/repo/wt-feat')) {
           return { code: 0, stdout: '# branch.oid sha-feat\n# branch.head worktree-desktop-feat-foo-12345678\n' }
         }
-        if (workDir === '/repo/main-checkout') {
+        if (workDir === resolve('/repo/main-checkout')) {
           return {
             code: 0,
             stdout: '# branch.oid sha-dirty-main-checkout\n# branch.head feat/unrelated\n1 .M N... 100644 100644 100644 a b src/a.ts\n',
           }
         }
-        if (workDir === '/fork/wt-pr') {
+        if (workDir === resolve('/fork/wt-pr')) {
           return { code: 0, stdout: '# branch.oid sha-fork\n# branch.head feat/fork-pr\n# branch.upstream origin/feat/fork-pr\n# branch.ab +0 -0\n' }
         }
-        if (workDir === '/repo/wt-post-merge') {
+        if (workDir === resolve('/repo/wt-post-merge')) {
           return {
             code: 0,
             stdout: '# branch.oid sha-post-merge\n# branch.head feat/reused-after-merge\n# branch.upstream origin/feat/reused-after-merge\n# branch.ab +1 -0\n',
@@ -843,13 +843,13 @@ describe('GitPrStatusService', () => {
         }
       }
       if (cmd === 'log -1 --format=%ct HEAD') {
-        if (workDir === '/repo/wt-post-merge') {
+        if (workDir === resolve('/repo/wt-post-merge')) {
           return { code: 0, stdout: `${Math.floor(Date.parse('2026-12-05T10:00:00Z') / 1000)}\n` }
         }
         return { code: 0, stdout: `${Math.floor(Date.parse('2026-12-04T10:00:00Z') / 1000)}\n` }
       }
       if (cmd === 'rev-parse --git-common-dir') {
-        return { code: 0, stdout: workDir.startsWith('/fork') ? '/fork/.git\n' : '/repo/.git\n' }
+        return { code: 0, stdout: workDir.startsWith(resolve('/fork')) ? '/fork/.git\n' : '/repo/.git\n' }
       }
       if (cmd === 'symbolic-ref --quiet refs/remotes/origin/HEAD') {
         return { code: 0, stdout: 'refs/remotes/origin/main\n' }
@@ -860,13 +860,13 @@ describe('GitPrStatusService', () => {
       if (cmd === 'remote get-url origin') {
         return {
           code: 0,
-          stdout: workDir.startsWith('/fork')
+          stdout: workDir.startsWith(resolve('/fork'))
             ? 'git@github.com:alice/cloudspire.git\n'
             : 'https://github.com/tripodxu/cloudspire.git\n',
         }
       }
       if (cmd === 'remote get-url upstream') {
-        return workDir.startsWith('/fork')
+        return workDir.startsWith(resolve('/fork'))
           ? { code: 0, stdout: 'https://github.com/tripodxu/cloudspire.git\n' }
           : { code: 2, stdout: '' }
       }
@@ -874,7 +874,7 @@ describe('GitPrStatusService', () => {
         return { code: 0, stdout: 'sha-main\n' }
       }
       if (cmd.startsWith('rev-list --left-right --count')) {
-        return workDir === '/repo/wt-main'
+        return workDir === resolve('/repo/wt-main')
           ? { code: 0, stdout: '0\t0\n' }
           : { code: 0, stdout: '0\t1\n' }
       }
@@ -970,7 +970,7 @@ describe('GitPrStatusService', () => {
     }
 
     const service = new GitPrStatusService({
-      findGitRootFn: (dir) => (dir.startsWith('/fork') ? '/fork' : '/repo'),
+      findGitRootFn: (dir) => (dir.startsWith(resolve('/fork')) ? '/fork' : '/repo'),
       runGit,
       resolveGitHubToken: async () => 'fake-token',
       fetchGraphQL,

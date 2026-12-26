@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { workflowBash } from '../pr/workflow-shell'
 import { currentPackageSmokeArch, currentPackageSmokePlatform, currentReleaseArtifactsDir, lanesForMode } from './modes'
 import { renderJUnitReport, renderMarkdownReport } from './reporter'
 import { runQualityGate, runQualityGateLanes } from './runner'
@@ -258,7 +259,7 @@ describe('runQualityGate', () => {
         title: 'Impact report',
         description: 'Writes selected local checks',
         kind: 'command',
-        command: ['bash', '-lc', [
+        command: [workflowBash, '-c', [
           'printf "%s\\n"',
           '"# PR impact report"',
           '""',
@@ -277,7 +278,7 @@ describe('runQualityGate', () => {
         title: 'Desktop checks',
         description: 'Should be skipped',
         kind: 'command',
-        command: ['bash', '-lc', 'exit 7'],
+        command: [workflowBash, '-c', 'exit 7'],
         impactRequiredCheck: 'bun run check:desktop',
         requiredForModes: ['pr'],
       },
@@ -309,7 +310,7 @@ describe('runQualityGate', () => {
         title: 'Impact report',
         description: 'Writes selected local checks',
         kind: 'command',
-        command: ['bash', '-lc', [
+        command: [workflowBash, '-c', [
           'printf "%s\\n"',
           '"# PR impact report"',
           '""',
@@ -328,7 +329,7 @@ describe('runQualityGate', () => {
         title: 'Desktop checks',
         description: 'Should run',
         kind: 'command',
-        command: ['bash', '-lc', 'exit 0'],
+        command: [workflowBash, '-c', 'exit 0'],
         impactRequiredCheck: 'bun run check:desktop',
         requiredForModes: ['pr'],
       },
@@ -455,7 +456,7 @@ describe('runQualityGate', () => {
         title: 'Impact report',
         description: 'Writes a blocked policy decision',
         kind: 'command',
-        command: ['bash', '-lc', [
+        command: [workflowBash, '-c', [
           'printf "%s\\n"',
           '"# PR impact report"',
           '""',

@@ -4963,7 +4963,10 @@ describe('powershellToolHasPermission exact-match session allow rules', () => {
       mode: 'acceptEdits',
       alwaysDenyRules: {
         ...getEmptyToolPermissionContext().alwaysDenyRules,
-        policySettings: ['Edit(//etc/**)', 'Edit(//private/etc/**)'],
+        // Absolute policy patterns on Windows include the workspace drive.
+        policySettings: process.platform === 'win32'
+          ? [`Edit(//${workspaceDir[0]}/etc/**)`]
+          : ['Edit(//etc/**)', 'Edit(//private/etc/**)'],
       },
     })
 

@@ -321,7 +321,6 @@ describe('Windows migration permissions', () => {
     await fs.mkdir(stage)
     await restrictWindowsMigrationStaging(stage)
     // OWNER RIGHTS replaces the owner's implicit READ_CONTROL/WRITE_DAC.
-    // Retain ChangePermissions so finally can restore this disposable ACL.
     await powershell(`
       $acl = Get-Acl -LiteralPath $payload.sourceDir
       $ownerRights = [System.Security.Principal.SecurityIdentifier]::new('S-1-3-4')
@@ -336,7 +335,9 @@ describe('Windows migration permissions', () => {
       expect(await fs.readdir(stage)).toEqual([])
       expect(await fs.readFile(f.sourceFile, 'utf8')).toBe('source fixture bytes')
     } finally {
-      await restrictWindowsMigrationStaging(f.sourceDir)
+      // Set-Acl may itself need READ_CONTROL. Delete this disposable fixture
+      // directly, preserving the denied DACL until the end of the test.
+      await fs.rm(f.sourceDir, { recursive: true })
     }
   }, 30_000)
 

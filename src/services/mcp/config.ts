@@ -192,8 +192,7 @@ export function readProjectMcpJsonSnapshot(mcpJsonPath: string): ProjectMcpJsonS
 }
 
 function readProjectMcpDirectoryIdentity(projectPath: string): { directory: string; dev: number; ino: number } {
-  const identity = readNativeProjectDirectoryIdentity(projectPath, { statSync: getFsImplementation().statSync, realpathSync }, { isAbsolute })
-  return { ...identity, directory: getPlatform() === 'windows' ? normalizePathForConfigKey(identity.directory) : identity.directory }
+  return readNativeProjectDirectoryIdentity(projectPath, { statSync: getFsImplementation().statSync, realpathSync }, { isAbsolute })
 }
 
 /** File targets must prove physical identity before realpath may redirect them. */
@@ -204,9 +203,11 @@ export function resolveProjectMcpDirectorySync(projectPath: string): string {
 export async function resolveProjectMcpDirectory(projectPath: string): Promise<string> {
   if (!projectPath || !isAbsolute(projectPath) || projectPath.includes('\0')) throw new Error('Project path must be an absolute directory path')
   const { directory } = await readProjectDirectory({ kind: 'identity', path: projectPath })
-  return getPlatform() === 'windows' ? normalizePathForConfigKey(directory) : directory
+  return directory
 }
 
+/** Only comparison keys fold Windows paths. File operations and API responses
+ * use the exact physical directory returned by native realpath. */
 export function getProjectMcpDirectoryIdentity(projectPath: string): string {
   return getPlatform() === 'windows' ? normalizePathForConfigKey(projectPath).toLowerCase() : projectPath
 }

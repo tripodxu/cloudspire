@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { linkFixtureDirectory } from '../../utils/fixtures/symlinkFixtures.js'
 import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories } from '../api/adapters.js'
 
 let tmpDir: string
@@ -355,7 +356,7 @@ describe('Adapters API', () => {
     await fs.writeFile(path.join(staleDir, 'creds.json'), '{}')
     await fs.writeFile(path.join(freshDir, 'creds.json'), '{}')
     await fs.writeFile(path.join(victim, 'keep.txt'), 'keep')
-    await fs.symlink(victim, symlinksDir)
+    await linkFixtureDirectory(victim, symlinksDir)
 
     const staleDate = new Date(Date.now() - (3 * 60 * 1000) - 60_000)
     await fs.utimes(staleDir, staleDate, staleDate)

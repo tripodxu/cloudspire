@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
+import * as fsPromises from 'node:fs/promises'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +10,8 @@ import {
   createQualityGateSandbox,
   describeUserStateMutations,
   fingerprintUserState,
+  removeSandboxDirectory,
+  removeSandboxDirectorySync,
   sandboxTranscriptEvidence,
   seedProviderState,
 } from './sandbox'
@@ -203,6 +207,36 @@ describe('user state guard', () => {
 })
 
 describe('sandbox lifecycle', () => {
+  test('async cleanup retries a transient Windows lock and deletes the directory', async () => {
+    const dir = scratch('temporary-lock')
+    const busy = Object.assign(new Error('locked'), { code: 'EBUSY' })
+    const remove = spyOn(fsPromises, 'rm').mockRejectedValueOnce(busy)
+    try {
+      if (process.platform === 'win32') {
+        await removeSandboxDirectory(dir)
+        expect(remove).toHaveBeenCalledTimes(2)
+        expect(existsSync(dir)).toBe(false)
+      } else {
+        await expect(removeSandboxDirectory(dir)).rejects.toBe(busy)
+        expect(remove).toHaveBeenCalledTimes(1)
+      }
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
+  test('sync cleanup surfaces a persistent lock after the bounded retries', () => {
+    const dir = scratch('persistent-lock')
+    const busy = Object.assign(new Error('locked'), { code: 'EBUSY' })
+    const remove = spyOn(fs, 'rmSync').mockImplementation(() => { throw busy })
+    try {
+      expect(() => removeSandboxDirectorySync(dir)).toThrow(busy)
+      expect(remove).toHaveBeenCalledTimes(process.platform === 'win32' ? 6 : 1)
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
   test('creates an isolated config dir seeded from the given source and cleans up', () => {
     const source = scratch('lifecycle-source')
     writeJson(join(source, 'cloudspire', 'providers.json'), { activeId: 'p1', providers: [{ id: 'p1', name: 'Gateway' }] })

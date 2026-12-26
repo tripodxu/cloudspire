@@ -154,7 +154,8 @@ function processKey(process: ProcessSample): string {
 export class ProcessTreeTracker {
   private readonly rootPids: ReadonlySet<number>
   private readonly members = new Set<string>()
-  private readonly memberKeysByPid = new Map<number, Set<string>>()
+  private readonly rootKeys = new Map<number, string>()
+  private previousPids = new Set<number>()
   private readonly lastCpu = new Map<string, number>()
   private readonly lastRead = new Map<string, number>()
   private readonly lastWrite = new Map<string, number>()
@@ -164,6 +165,14 @@ export class ProcessTreeTracker {
   }
 
   push(snapshot: ProcessSnapshot, excludePids: ReadonlySet<number> = new Set()): TreeSample {
+    // A PID can be recycled many times during a soak. Only the first root
+    // identity is trusted. A child can outlive its parent between snapshots,
+    // but a different live owner of that PID must not inherit membership.
+    const current = new Map(snapshot.processes.map(p => [p.pid, p]))
+    const livePids = new Set<number>()
+    for (const p of snapshot.processes) {
+      if (this.rootPids.has(p.pid) && !this.rootKeys.has(p.pid)) this.rootKeys.set(p.pid, processKey(p))
+    }
     // Iterate until no new member is discovered: parents can appear in any
     // order inside one Win32_Process snapshot.
     let added = true
@@ -172,17 +181,20 @@ export class ProcessTreeTracker {
       for (const process of snapshot.processes) {
         if (excludePids.has(process.pid)) continue
         const key = processKey(process)
-        if (this.members.has(key)) continue
-        if (this.rootPids.has(process.pid) || this.memberKeysByPid.has(process.ppid)) {
+        if (livePids.has(process.pid)) continue
+        const parent = current.get(process.ppid)
+        const fromTree = parent
+          ? livePids.has(parent.pid) && !(Date.parse(parent.created) > Date.parse(process.created))
+          : this.previousPids.has(process.ppid)
+        if (this.members.has(key) || this.rootKeys.get(process.pid) === key || fromTree) {
           this.members.add(key)
-          const pidKeys = this.memberKeysByPid.get(process.pid) ?? new Set<string>()
-          pidKeys.add(key)
-          this.memberKeysByPid.set(process.pid, pidKeys)
+          livePids.add(process.pid)
           added = true
         }
       }
     }
 
+    this.previousPids = livePids
     const byClass = emptyClassTotals()
     const included: TreeSample['processes'] = []
     let privateBytes = 0

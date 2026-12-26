@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, sep } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
+import * as browserConfig from './config'
 import { ChromeConnectionManager, type CdpTransport } from './chromeDiscovery'
 import {
   invalidateBrowserUseConfigCache,
@@ -151,11 +152,10 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
   })
 
   it('adds --no-sandbox for root Linux hosts and uses a non-hidden profile dir for Snap Chromium', async () => {
-    const tmpHome = mkdtempSync(join(tmpdir(), 'cch-snap-home-'))
-    tempDirs.push(tmpHome)
+    const tmpHome = '/home/snap-fixture'
     const env = {
       HOME: tmpHome,
-      CLAUDE_CONFIG_DIR: join(tmpHome, '.claude'),
+      CLAUDE_CONFIG_DIR: posix.join(tmpHome, '.claude'),
     }
     const spawnedArgs: string[][] = []
     const fakeTransport: CdpTransport = {
@@ -189,8 +189,15 @@ describe('Remote Browser Use config & ChromeConnectionManager', () => {
       transportFactory: async () => fakeTransport,
     })
 
-    const state = await manager.launchManagedChrome()
-    expect(state.mode).toBe('managed')
+    // The simulated Linux filesystem must receive POSIX paths even on Windows.
+    const profileDir = browserConfig.getManagedChromeProfileDir(env).split(sep).join('/')
+    const profile = spyOn(browserConfig, 'getManagedChromeProfileDir').mockReturnValue(profileDir)
+    try {
+      const state = await manager.launchManagedChrome()
+      expect(state.mode).toBe('managed')
+    } finally {
+      profile.mockRestore()
+    }
     expect(spawnedArgs).toHaveLength(1)
     expect(spawnedArgs[0]).toContain('--no-sandbox')
     const userDataArg = spawnedArgs[0]!.find((a) => a.startsWith('--user-data-dir='))

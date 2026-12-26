@@ -74,15 +74,19 @@ describe('workspaceMediaGrant', () => {
     )
     expect(forbiddenPreview.status).toBe(403)
 
+    const localUrl = (file: string) => {
+      const encoded = file.replaceAll('\\', '/').replace(/^\//, '').split('/').map(encodeURIComponent).join('/')
+      return new URL(`http://127.0.0.1:3456/local-file/${encoded}`)
+    }
     const okLocal = await handleLocalFile(
-      new URL(`http://127.0.0.1:3456/local-file${allowedFile}`),
+      localUrl(allowedFile),
       undefined,
       { requiredCanonicalPath: allowedFile },
     )
     expect(okLocal.status).toBe(200)
 
     const forbiddenLocal = await handleLocalFile(
-      new URL(`http://127.0.0.1:3456/local-file${siblingFile}`),
+      localUrl(siblingFile),
       undefined,
       { requiredCanonicalPath: allowedFile },
     )

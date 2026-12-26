@@ -1,3 +1,4 @@
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { createHash } from 'crypto'
@@ -52,6 +53,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  await drainTraceCaptureForTests()
   clearTraceCaptureStateForTests()
   if (originalConfigDir === undefined) {
     delete process.env.CLAUDE_CONFIG_DIR
@@ -63,7 +65,7 @@ afterEach(async () => {
   } else {
     process.env.CLOUDSPIRE_LOCAL_INDEX = originalLocalIndexMode
   }
-  await fs.rm(tmpDir, { recursive: true, force: true })
+  await removeSandboxDirectory(tmpDir)
 })
 
 describe('trace capture service', () => {

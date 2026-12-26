@@ -3395,6 +3395,9 @@ describe('SessionService', () => {
 
   it('should reject a branch name past the length cap', async () => {
     const workDir = await createCleanGitRepo(tmpDir)
+    // The temporary repository prefix plus a valid 200-character ref may
+    // exceed MAX_PATH. Enable long refs only in this disposable Git fixture.
+    if (process.platform === 'win32') git(workDir, 'config', '--local', 'core.longpaths', 'true')
 
     await expect(createRepositoryBranch(workDir, { name: 'a'.repeat(201) }))
       .rejects.toMatchObject({ code: 'REPOSITORY_BRANCH_NAME_INVALID' })
@@ -9037,7 +9040,7 @@ describe('Sessions API', () => {
 
     await fs.mkdir(path.dirname(targetFile), { recursive: true })
     await fs.writeFile(targetFile, after, 'utf-8')
-    await fs.symlink(workDir, aliasDir, 'dir')
+    await fs.symlink(workDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir')
     await writeFileHistoryBackup(sessionId, backupName, before)
     await writeSessionFile('-tmp-snapshot-transcript-alias-session', sessionId, [
       makeSessionMetaEntry(workDir),
@@ -10564,7 +10567,6 @@ describe('Sessions API', () => {
   })
 
   it('should reject a symlinked file-history session directory', async () => {
-    if (process.platform === 'win32') return
     const sessionId = '99999999-bbbb-cccc-dddd-000000000030'
     const workDir = path.join(tmpDir, 'symlinked-backup-directory')
     const targetFile = path.join(workDir, 'target.txt')
@@ -10578,7 +10580,7 @@ describe('Sessions API', () => {
     await writeFileHistoryBackup(sessionId, backupName, 'before\n')
     const backupDir = path.join(tmpDir, 'file-history', sessionId)
     await fs.rm(backupDir, { recursive: true })
-    await fs.symlink(outsideBackupDir, backupDir, 'dir')
+    await fs.symlink(outsideBackupDir, backupDir, process.platform === 'win32' ? 'junction' : 'dir')
     await writeSessionFile('-tmp-symlinked-backup-directory', sessionId, [
       makeSessionMetaEntry(workDir),
       makeFileHistorySnapshotEntry(userId, {

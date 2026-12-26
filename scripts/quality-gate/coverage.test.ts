@@ -606,7 +606,7 @@ describe('coverage subprocess output', () => {
           expect(summary.functions).toEqual({ total: 3, covered: 2, pct: 66.67 })
           expect(summary.lines).toEqual({ total: 6, covered: 5, pct: 83.33 })
           const sharedRecord = lcov.split('end_of_record')
-            .find(record => /^SF:.*src\/shared\.ts$/m.test(record))
+            .find(record => /^SF:.*src[\\/]shared\.ts$/m.test(record))
           expect(sharedRecord).toMatch(/^DA:3,[1-9]\d*$/m)
           expect(sharedRecord).toMatch(/^DA:6,[1-9]\d*$/m)
           expect(sharedRecord).toMatch(/^DA:8,0$/m)

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { parse } from 'yaml'
 import { createSandboxedTestEnvironment } from './test-environment'
+import { workflowBash, workflowPath } from './workflow-shell'
 
 type WorkflowJob = {
   if?: string
@@ -140,7 +141,7 @@ describe('PR quality workflow', () => {
       writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "unexpected API lookup" >&2\nexit 99\n')
       chmodSync(join(bin, 'gh'), 0o755)
       const env = createSandboxedTestEnvironment(join(root, 'home'), {
-        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        PATH: workflowPath(bin),
         GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
         GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
         GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
@@ -161,26 +162,31 @@ describe('PR quality workflow', () => {
       const blob = git(['hash-object', '-w', '--stdin'], '')
       const paths = [
         ...Array.from({ length: 3005 }, (_, index) => `native/vendor/fixture-${index}.rs`),
-        'src/late.ts', 'docs/中文.md', 'src/utils/quote"scope.ts',
-        'src/utils/tab\tscope.ts', 'src/utils/line\nscope.ts',
+        'docs/中文.md',
       ]
       git(['update-index', '--add', '-z', '--index-info'], paths.map(name => `100644 ${blob}\t${name}\0`).join(''))
       writeFileSync(join(root, '.github/CODEOWNERS'), '* @head-owner\n')
       git(['add', '.github/CODEOWNERS'])
-      const tree = git(['write-tree'])
+      // These valid Git names cannot be checked out or indexed by Git for
+      // Windows. Make real tree objects without relaxing checkout protections.
+      const special = ['quote"scope.ts', 'tab\tscope.ts', 'line\nscope.ts']
+      const utils = git(['mktree', '-z'], special.map(name => `100644 blob ${blob}\t${name}\0`).join(''))
+      const src = git(['mktree', '-z'], `100644 blob ${blob}\tlate.ts\0` + `040000 tree ${utils}\tutils\0`)
+      const indexed = git(['ls-tree', '-z', git(['write-tree'])])
+      const tree = git(['mktree', '-z'], `${indexed}040000 tree ${src}\tsrc\0`)
       const head = git(['commit-tree', tree, '-p', base], 'fixture head\n')
       writeFileSync(join(root, 'event.json'), JSON.stringify({ pull_request: { labels: [{ name: 'fixture-label' }], user: { login: 'contributor' } } }))
       const jobs = workflowJobs(readFileSync('.github/workflows/pr-quality.yml', 'utf8'))
       const script = (jobs['scope-plan'].steps ?? []).find(step => step.name === 'Collect changed files')!.run!
-      const result = spawnSync('bash', ['-e', '-c', script], { cwd: root, env: { ...env, PR_BASE_SHA: base, PR_HEAD_SHA: head }, encoding: 'utf8' })
+      const result = spawnSync(workflowBash, ['-e', '-c', script], { cwd: root, env: { ...env, PR_BASE_SHA: base, PR_HEAD_SHA: head }, encoding: 'utf8' })
       expect(result.status, result.stderr).toBe(0)
       const changed = readFileSync(join(root, 'changed-files.nul'), 'utf8').split('\0').filter(Boolean)
-      expect(new Set(changed)).toEqual(new Set(['.github/CODEOWNERS', ...paths]))
+      expect(new Set(changed)).toEqual(new Set(['.github/CODEOWNERS', ...paths, 'src/late.ts', ...special.map(name => `src/utils/${name}`)]))
       const plan = (jobs['scope-plan'].steps ?? []).find(step => step.name === 'Build deterministic scope plan')!.run!
       expect(plan).toContain('--files0 changed-files.nul')
       expect(readFileSync(join(root, 'codeowners.txt'), 'utf8')).toBe('* @base-owner\n')
-      expect(readFileSync(join(root, 'author.txt'), 'utf8')).toBe('contributor\n')
-      const missing = spawnSync('bash', ['-e', '-c', script], { cwd: root, env: { ...env, PR_BASE_SHA: base, PR_HEAD_SHA: '0'.repeat(40) }, encoding: 'utf8' })
+      expect(readFileSync(join(root, 'author.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('contributor\n')
+      const missing = spawnSync(workflowBash, ['-e', '-c', script], { cwd: root, env: { ...env, PR_BASE_SHA: base, PR_HEAD_SHA: '0'.repeat(40) }, encoding: 'utf8' })
       expect(missing.status).not.toBe(0)
       expect(missing.stderr).not.toContain('unexpected API lookup')
     } finally {
@@ -265,8 +271,8 @@ describe('PR quality workflow', () => {
       if (expression === 'needs.scope-plan.result' || expression === 'needs.policy-enforcement.result') return 'success'
       return 'skipped'
     })
-    const result = Bun.spawnSync(['bash', '-c', script], {
-      env: { PATH: process.env.PATH ?? '' },
+    const result = Bun.spawnSync([workflowBash, '-c', script], {
+      env: { PATH: workflowPath() },
       stdout: 'pipe', stderr: 'pipe',
     })
     expect(result.exitCode, new TextDecoder().decode(result.stdout)).toBe(scenario.exit)
@@ -304,8 +310,8 @@ describe('PR quality workflow', () => {
         if (expression === 'needs.scope-plan.result' || expression === 'needs.policy-enforcement.result') return 'success'
         return 'skipped'
       })
-    const result = Bun.spawnSync(['bash', '-c', script], {
-      env: { PATH: process.env.PATH ?? '' }, stdout: 'pipe', stderr: 'pipe',
+    const result = Bun.spawnSync([workflowBash, '-c', script], {
+      env: { PATH: workflowPath() }, stdout: 'pipe', stderr: 'pipe',
     })
     expect(result.exitCode, new TextDecoder().decode(result.stdout)).toBe(scenario.exit)
   })
@@ -409,8 +415,8 @@ describe('PR quality workflow', () => {
       if (expression === 'needs.scope-plan.result' || expression === 'needs.policy-enforcement.result') return 'success'
       return 'skipped'
     })
-    const result = Bun.spawnSync(['bash', '-c', script], {
-      env: { PATH: process.env.PATH ?? '' },
+    const result = Bun.spawnSync([workflowBash, '-c', script], {
+      env: { PATH: workflowPath() },
       stdout: 'pipe', stderr: 'pipe',
     })
     expect(result.exitCode, new TextDecoder().decode(result.stdout)).toBe(scenario.exit)
