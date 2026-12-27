@@ -20,10 +20,14 @@ export const DEEP_RESEARCH_SCRIPT = `export const meta = {
 
 const question = typeof args === 'string' ? args : (args && args.question) || ''
 if (!question) return { error: 'deep-research needs a question. Run /deep-research <question>.' }
-// A missing allowance is unbounded. An explicit zero is a request not to dispatch.
-if (budget.total !== null && budget.remaining() <= 0) {
-  return { question, supported: [], unverified: [], note: 'No research token budget remaining.' }
+// The harness checks queued agents too, but an exhausted top-level batch
+// throws before it can return its individual slots. Keep earlier evidence.
+const budgetNote = 'No research token budget remaining.'
+const emptyBudget = { question, supported: [], unverified: [], note: budgetNote }
+function exhausted() {
+  return budget.total !== null && budget.remaining() <= 0
 }
+if (exhausted()) return emptyBudget
 
 const ANGLE_SCHEMA = {
   type: 'object',
@@ -95,7 +99,11 @@ const plan = await agent(
   'Break this research question into 4 distinct search angles that would surface DIFFERENT sources, ' +
     'not rephrasings of each other. Question: ' + question,
   { label: 'plan angles', phase: 'Survey', schema: ANGLE_SCHEMA },
-)
+).catch(error => {
+  // Another job may spend the last tokens while this first agent is queued.
+  if (error?.name !== 'WorkflowBudgetExceededError' || !exhausted()) throw error
+})
+if (exhausted()) return emptyBudget
 
 const angles = (plan && plan.angles ? plan.angles : []).slice(0, 4)
 if (angles.length === 0) return { error: 'could not decompose the question into search angles' }
@@ -110,7 +118,7 @@ const perAngle = await pipeline(
         'Return the 3 most credible, most specific sources. Prefer primary sources over summaries.',
       { label: angle.angle, phase: 'Survey', schema: SOURCE_SCHEMA },
     ),
-  found =>
+  found => exhausted() ? [] :
     parallel(
       (found && found.sources ? found.sources : []).slice(0, 3).map(source => () =>
         agent(
@@ -161,10 +169,13 @@ for (const [claim, url] of missing) {
   unverified.push({ claim, url, quote: '', status: 'unverifiable', reason: 'Missing quote or mismatched source.', votes: [] })
 }
 log(claims.length + ' distinct claims to verify')
-if (!claims.length && !unverified.length) return { question, claims: [], unverified: [], note: 'no claims found' }
+if (!claims.length && !unverified.length) {
+  if (exhausted()) return emptyBudget
+  return { question, claims: [], unverified: [], note: 'no claims found' }
+}
 
 phase('Verify')
-const judged = await pipeline(claims, (claim, _original, index) =>
+const judged = exhausted() ? [] : await pipeline(claims, (claim, _original, index) =>
   parallel(
     ['does an independent source confirm this', 'does any source contradict this'].map(
       (lens, lensIndex) => () =>
@@ -198,7 +209,7 @@ for (const [index, claim] of claims.entries()) {
 
 phase('Report')
 // A failed synthesis keeps its harness failure entry without discarding completed reviews.
-const [summary] = supported.length ? await parallel([() => agent(
+const [summary] = supported.length && !exhausted() ? await parallel([() => agent(
   'Write a cited report answering: ' + question + '\\n\\n' +
     'Use ONLY these claims with two supporting reviews. Cite each URL. Independent provenance is not established.\\n' +
     JSON.stringify(supported.map(({ claim, url, quote }) => ({ claim, url, quote })), null, 2) +
@@ -237,5 +248,5 @@ const report = [
   section('Matching excerpts (no additional reviews, independence unknown)', matching),
 ].filter(Boolean).join('\\n\\n')
 
-return { question, report, supported, unverified }
+return { question, report, supported, unverified, ...(!summary && exhausted() ? { note: budgetNote } : {}) }
 `

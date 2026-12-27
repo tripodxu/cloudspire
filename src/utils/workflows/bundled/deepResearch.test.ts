@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { marked } from 'marked'
 import type { ToolUseContext } from '../../../Tool.js'
+import { createWorkflowSharedCounters } from '../harness.js'
+import { createLimiter } from '../limiter.js'
 import { executeWorkflowScript, prepareWorkflowScript } from '../runtime.js'
 import { DEEP_RESEARCH_SCRIPT } from './deepResearch.js'
 
@@ -21,13 +23,16 @@ async function run(
   if ('error' in prepared) throw new Error(prepared.error)
   const prompts: string[] = []
   const pages = [{ url: origin, claims }, ...additional]
+  let spent = allowance?.spent ?? 0
   const outcome = await executeWorkflowScript({
     vmScript: prepared.vmScript, workflowName: prepared.meta.name, runId: 'wf_public-fixture',
     toolUseContext: {
       abortController: new AbortController(), options: { mainLoopModel: 'fixture' },
     } as unknown as ToolUseContext,
     args: 'What was observed?',
-    tokenBudget: allowance && { total: allowance.total, getTurnSpent: () => allowance.spent },
+    // Complete one ten-token fixture at a time so cutoff points are deterministic.
+    shared: allowance && { ...createWorkflowSharedCounters(), limiter: createLimiter(1) },
+    tokenBudget: allowance && { total: allowance.total, getTurnSpent: () => spent },
     canUseTool: async () => { throw Error('No tools in this fixture') },
     onAgentController() {},
     runAgentImpl: async ({ prompt, opts }) => {
@@ -46,6 +51,7 @@ async function run(
         if (summary instanceof Error) throw summary
         value = summary
       } else throw Error('Unexpected stage')
+      spent += 10
       return { agentId: 'fixture-' + prompts.length, value, tokens: 10, toolCalls: 0 }
     },
   })
@@ -69,6 +75,50 @@ test('an explicit zero or spent research allowance stops before any survey dispa
   }
   const unconstrained = await run(rows, [[supports, supports]], undefined, { total: null, spent: 0 })
   expect(unconstrained.supported).toMatchObject(rows)
+})
+
+test('exhausting the budget during planning or search stops before the next stage', async () => {
+  for (const total of [10, 20]) {
+    const result = await run([claim('Rainfall increased.')], [[supports, supports]], undefined, { total, spent: 0 })
+    expect(result.prompts).toHaveLength(total / 10)
+    expect(result.note).toContain('budget')
+    expect(result.supported).toEqual([])
+    expect(result.unverified).toEqual([])
+  }
+})
+
+test('an exhausted read budget retains only passages already read and never verifies them', async () => {
+  const first = claim('Rainfall increased.')
+  const second = { ...claim('Wind strengthened.'), url: 'https://other.invalid/study' }
+  const result = await run([first], [], undefined, { total: 30, spent: 0 }, [{ url: second.url, claims: [second] }])
+  expect(result.prompts).toHaveLength(3)
+  expect(result.note).toContain('budget')
+  expect(result.supported).toEqual([])
+  expect(result.unverified).toMatchObject([{ ...first, status: 'unverifiable' }])
+  expect(result.report).toContain(first.claim)
+  expect(result.report).not.toContain(second.claim)
+})
+
+test('a cutoff between or after reviews preserves completed votes and counterevidence without synthesis', async () => {
+  const rows = [claim('Rainfall increased.'), claim('Wind strengthened.')]
+  const reviews = [[supports, supports], [contradicts, supports]]
+  for (const total of [60, 70]) {
+    const result = await run(rows, reviews, undefined, { total, spent: 0 })
+    expect(result.prompts).toHaveLength(total / 10)
+    expect(result.note).toContain('budget')
+    expect(result.supported).toMatchObject([{ ...rows[0], votes: reviews[0] }])
+    expect(result.unverified).toMatchObject([{
+      ...rows[1], status: total === 60 ? 'unverifiable' : 'disputed',
+      votes: [contradicts, total === 60 ? { verdict: 'unverifiable' } : supports],
+    }])
+    for (const text of [rows[0]!.claim, rows[1]!.claim, contradicts.reason, contradicts.url, 'summary unavailable']) {
+      expect(result.report).toContain(text)
+    }
+  }
+  const complete = await run(rows, reviews, 'Completed report.', { total: 80, spent: 0 })
+  expect(complete.prompts).toHaveLength(8)
+  expect(complete.report).toContain('Completed report.')
+  expect(complete.note).toBeUndefined()
 })
 
 test('a tie and a rejected claim stay out of synthesis, with both sides preserved in the delivered report', async () => {
