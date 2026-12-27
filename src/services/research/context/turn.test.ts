@@ -337,6 +337,54 @@ test('slow automatic source verification is cancelled and cannot modify a later 
   expect(existsSync(engine.options.ledger.path)).toBe(false)
 })
 
+test('after lossy compaction a verification timeout keeps the previous receipt and a fresh grant can recover', async () => {
+  const ask = (n: number) => row('q' + n, 'Retrieve exact measurement for SENSOR_0002 after ' + n)
+  const visible: HistoryRow[] = [{ ...row('compact', '', 'system'), subtype: 'compact_boundary' },
+    { ...row('summary', 'Processed. Collect batch number 24.'), isCompactSummary: true }]
+  history.append([row('batch2', 'Collect batch number 02.'),
+    row('reading', 'reading 02 '.padEnd(4096, '.') + ' SENSOR_0002 = ZEPHYR_64057 stored here.', 'assistant'),
+    ask(18), row('a18', 'Accepted', 'assistant'), ask(22), row('a22', 'Accepted', 'assistant'), ...visible])
+  const delayed = Promise.withResolvers<boolean>()
+  const reads: AbortSignal[] = []
+  engine.options.verifySource = async (_group, signal) => {
+    reads.push(signal)
+    return reads.length === 2 ? delayed.promise : true
+  }
+  async function check(n: number) {
+    const question = ask(n)
+    history.append([question])
+    visible.push(question)
+    history.bindWorkingSet(visible, new Map(visible.map((item, i) => [item.uuid, i])))
+    const turn = new ContextTurn(engine, true, abort.signal)
+    const params = cache([...visible])
+    const attempt = await turn.prepare(params, model)
+    expect(JSON.stringify(params.forkContextMessages)).not.toContain('ZEPHYR_64057')
+    const answer = { ...row('a' + n, 'Accepted', 'assistant'), requestId: 'req' + n }
+    await attempt?.sent(answer)
+    history.append([answer])
+    visible.push(answer)
+    return attempt
+  }
+  const first = await check(25)
+  expect(first?.tool?.name).toBe('ResearchContext')
+  expect(JSON.stringify(first?.messages.at(-1))).toContain('SENSOR_0002 = ZEPHYR_64057')
+  const previous = engine.state(0, 10).lastRequest
+  expect(previous?.requestId).toBe('req25')
+  expect(await check(28)).toBeUndefined()
+  expect(reads[1]?.aborted).toBe(true)
+  expect(abort.signal.aborted).toBe(false)
+  expect(engine.state(0, 10).lastRequest).toEqual(previous)
+  const next = await check(30)
+  expect(next?.tool?.name).toBe('ResearchContext')
+  expect(JSON.stringify(next?.messages.at(-1))).toContain('SENSOR_0002 = ZEPHYR_64057')
+  delayed.resolve(true)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(reads).toHaveLength(3)
+  expect(engine.state(0, 10).lastRequest?.requestId).toBe('req30')
+  expect(engine.data.events.map(event => event.requestId)).toEqual(['req25', 'req30'])
+  expect(JSON.stringify(visible)).not.toContain('ZEPHYR_64057')
+})
+
 test('a folded exchange still contains the user instruction, so it never repeats that quote', async () => {
   const messages = [row('u0', 'hello'), row('a0', 'hi', 'assistant'),
     row('old', 'CLOVER_9547'), row('oldAnswer', 'word '.repeat(400), 'assistant'),

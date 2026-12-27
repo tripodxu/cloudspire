@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { Meter } from '../../../src/services/research/context/protocol'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { SessionSocket } from '../agent-flow/execute'
 import { researchEvidenceDirectory } from '../research/baseline'
@@ -155,9 +156,38 @@ function distribution(ms: number[]) {
   return { n: ms.length, p50: at(.5), p95: at(.95), p99: at(.99), max: sorted.at(-1), total: ms.reduce((a, b) => a + b, 0) }
 }
 
-type Turn = { id: string; durationMs: number; authMs?: number; lastRequest?: unknown }
+type Turn = {
+  id: string
+  durationMs: number
+  authMs?: number
+  lastRequest?: Pick<Meter, 'requestId' | 'tools' | 'input' | 'output'> | null
+}
+type MeterReading = { status: 'matched' | 'reused' | 'missing' | 'mismatch'; requestId: string | null }
 type Endpoint = { turn: string; path: string; method: string; status: number; ms: number }
 type Selection = { revision: string; moduleRevisions: { memory: string }; selection: { memory: string } }
+
+// lastRequest is a session snapshot. It can survive a turn that fell back to
+// ordinary input. Only attribute a new ID matching the final mock request's
+// usage and tool presence. This diagnostic never contributes to visibility.
+function meterReadings(rows: Observation[], turns: Turn[]) {
+  const seen = new Set<string>()
+  const readings = new Map<string, MeterReading>()
+  for (const { id, lastRequest } of turns) {
+    if (lastRequest === undefined) continue
+    if (!lastRequest?.requestId) {
+      readings.set(id, { status: 'missing', requestId: null })
+      continue
+    }
+    const { requestId, tools, input, output } = lastRequest
+    const wire = rows.findLast(row => row.turn === id && (row.phase === 'main' || row.phase === 'continuation'))
+    if (seen.has(requestId)) readings.set(id, { status: 'reused', requestId: null })
+    else if (!wire || wire.hasTool !== (tools > 0) || input !== wire.input || output !== wire.output) {
+      readings.set(id, { status: 'mismatch', requestId: null })
+    } else readings.set(id, { status: 'matched', requestId })
+    seen.add(requestId)
+  }
+  return readings
+}
 
 export function pressureSummary(mode: Mode, full: boolean, rows: Observation[], turns: Turn[], error?: string) {
   const sum = (items: Observation[], field: 'input' | 'output' | 'wireBytes' | 'prefixBytes') =>
@@ -166,13 +196,15 @@ export function pressureSummary(mode: Mode, full: boolean, rows: Observation[], 
   const by = (phase: Phase) => rows.filter(row => row.phase === phase)
   const targets = full ? probes : [2]
   const queries = [...targets.map(n => 'check_' + n), mission]
+  const meters = meterReadings(rows, turns)
   const checks = targets.flatMap(n => {
     const id = 'check_' + n
     const first = rows.find(row => row.turn === id && row.phase === 'main')
     if (!first) return []
     const next = rows.find(row => row.turn === id && row.phase === 'continuation')
     const recoveredOnContinuation = !first.exact && first.requestedSearch && next?.quotedExact === true
-    return [{ n, first: first.exact, inLast: first.inLast, tool: next?.handle === true,
+    return [{ n, meter: meters.get(id) ?? { status: 'not-sampled', requestId: null },
+      first: first.exact, inLast: first.inLast, tool: next?.handle === true,
       toolOffered: first.hasTool, requestedSearch: first.requestedSearch, injected: first.injected,
       repeated: next?.sameAs === true, quotedExact: next?.quotedExact === true,
       wireHit: first.exact || !!next?.exact, recoveredOnContinuation, hit: first.exact || recoveredOnContinuation,
@@ -320,7 +352,7 @@ async function run(mode: Mode, full: boolean, rootDir: string, artifactDir: stri
             turns.push(record)
             upstream.requests.length = 0
             if (query && mode !== 'ordinary' && name !== mission) {
-              const state = await request<{ lastRequest: unknown }>('state?after=0&limit=2')
+              const state = await request<Pick<Turn, 'lastRequest'>>('state?after=0&limit=2')
               record.lastRequest = state.lastRequest
             }
           }
@@ -347,7 +379,9 @@ async function run(mode: Mode, full: boolean, rootDir: string, artifactDir: stri
   } finally {
     await upstream.stop()
     mkdirSync(artifactDir, { recursive: true })
-    writeFileSync(join(artifactDir, 'observations.json'), JSON.stringify({ turns, endpoints, rows: recorder.rows }, null, 2))
+    const meters = meterReadings(recorder.rows, turns)
+    const observed = turns.map(turn => ({ ...turn, meter: meters.get(turn.id) }))
+    writeFileSync(join(artifactDir, 'observations.json'), JSON.stringify({ turns: observed, endpoints, rows: recorder.rows }, null, 2))
   }
   const summary = pressureSummary(mode, full, recorder.rows, turns,
     result?.status === 'passed' ? undefined : stopped || result?.detail || 'scenario stopped')

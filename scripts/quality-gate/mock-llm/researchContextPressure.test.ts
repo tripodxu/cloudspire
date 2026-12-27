@@ -62,6 +62,44 @@ test('pressure sample discards the original value in summaries and separates aut
     .toMatchObject([{ type: 'tool_use', input: { query: 'MISSION_REF' } }])
 })
 
+test('a previous context meter cannot be attributed to a later check even when usage is identical', () => {
+  const recorder = pressureRecorder('auto')
+  const tools = Array.from({ length: 16 }, (_, i) => ({ name: i === 0 ? 'ResearchContext' : 'fixture' + i }))
+  for (const n of [25, 28, 30, 32, 34]) {
+    recorder.observe('check_' + n, { tools, messages: [{ content: 'Read SENSOR_0002 after ' + n }] })
+  }
+  const { input, output } = recorder.rows[0]!
+  const first = { requestId: 'req25', tools: 316, input, output }
+  const fresh = { ...first, requestId: 'req30' }
+  const turns = [first, first, fresh, null, { ...fresh, requestId: 'req34', input: input + 1 }]
+    .map((lastRequest, i) => ({ id: recorder.rows[i]!.turn, lastRequest, durationMs: 1, authMs: 1 }))
+  const report = pressureSummary('auto', true, recorder.rows, turns)
+  expect(report.checks.map(check => check.meter)).toEqual([
+    { status: 'matched', requestId: 'req25' }, { status: 'reused', requestId: null },
+    { status: 'matched', requestId: 'req30' }, { status: 'missing', requestId: null },
+    { status: 'mismatch', requestId: null },
+  ])
+  expect(turns[1]?.lastRequest).toBe(first)
+  expect(report.hits).toBe(0)
+})
+
+test('meter attribution uses the final tool continuation and distinguishes unsampled turns', () => {
+  const recorder = pressureRecorder('tool')
+  const tools = Array.from({ length: 16 }, (_, i) => ({ name: i === 0 ? 'ResearchContext' : 'fixture' + i }))
+  recorder.observe('check_2', { tools, messages: [{ content: 'Retrieve exact measurement for SENSOR_0002 after 2' }] })
+  recorder.observe('check_2', { tools, messages: [{ content: [
+    { type: 'tool_result', tool_use_id: 'find_check_2', content: 'Synthetic answer' },
+  ] }] })
+  const turn = { id: 'check_2', durationMs: 1 }
+  const { input, output } = recorder.rows[1]!
+  const lastRequest = { requestId: 'final', tools: 316, input, output }
+  const check = (snapshot: typeof turn & { lastRequest?: typeof lastRequest }) =>
+    pressureSummary('tool', false, recorder.rows, [snapshot]).checks[0]!.meter
+  expect(check(turn)).toEqual({ status: 'not-sampled', requestId: null })
+  expect(check({ ...turn, lastRequest })).toEqual({ status: 'matched', requestId: 'final' })
+  expect(check({ ...turn, lastRequest: { ...lastRequest, tools: 0 } })).toEqual({ status: 'mismatch', requestId: null })
+})
+
 test('fixed historical denominator, paired recovery, quality miss and failed authorization in a synthetic report', () => {
   // Only exercise arithmetic over synthetic metadata. No CLI, sessions, heavy
   // strings or compaction run are needed to replay the 27 / 30 boundary.
