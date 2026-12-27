@@ -4,7 +4,8 @@ import { researchIdSchema, type EvidenceRef } from '../../shared/research.js'
 import { createEvidenceRef } from '../../services/research/evidence.js'
 import type { ContextEngine } from '../../services/research/context/engine.js'
 import type { ResearchRun } from '../../services/research/run.js'
-import { excerpt, fingerprint, parts, unitOffset } from '../../services/research/context/history.js'
+import { excerpt, fingerprint, parts, unitOffset, type HistoryRow } from '../../services/research/context/history.js'
+import { anchors } from '../../services/research/context/ledger.js'
 import type { ToolOutputPage } from '../../services/research/context/toolOutput.js'
 
 const inputSchema = z.strictObject({
@@ -82,6 +83,7 @@ export function contextTool(
       let incomplete = engine.history.incomplete
       for (const { ref, kind } of saved.slice(from, from + 5)) {
         abort.throwIfAborted()
+        if (!allowed()) return unavailable
         const result = await run.resolve('memory', ref)
         if (result.status !== 'verified') {
           incomplete = true
@@ -207,24 +209,40 @@ export function contextTool(
     return [...hints]
   }
 
-  async function render(content: string, toolUseId: string | undefined, emitted = new Map<string, string>()) {
+  async function render(content: string, toolUseId: string | undefined, emitted = new Map<string, string>(), prompt?: HistoryRow) {
     if (!allowed() || signal.aborted || content.length > 512) return
     let receipt: unknown
     try { receipt = JSON.parse(content)?.receipt } catch { return }
     if (typeof receipt !== 'string') return
     const staged = responses.get(receipt)
     if (!staged || staged.requestId !== toolUseId) return
+    // A receipt can outlive a pin or a correction. Only the saved-list
+    // view claims current relevance. Explicit search and decompression
+    // remain historical, including citations the user has since withdrawn.
+    const stages = Array.isArray(staged.meta.saved) ? staged.meta.saved : undefined
+    const review = stages && engine.history.reviewAmendments(prompt)
+    const revision = stages && engine.revision
+    const refs: EvidenceRef[] = []
+    const saved: string[] = []
     const evidence: {
       handle: string; quote: string; tools: string[]; byteOffset?: number; offset?: number
     }[] = []
-    for (const ref of staged.refs) {
+    for (const [i, ref] of staged.refs.entries()) {
       const result = await run.resolve('memory', ref)
-      if (result.status !== 'verified') return
+      if (result.status !== 'verified' || !allowed() || signal.aborted) return
+      if (stages && review) {
+        const owner = engine.history.owner(ref)
+        const mark = owner && engine.data.marks[owner.key]
+        if (!mark || !anchors(mark).some(item => item.kind === stages[i] && item.ref.digest === ref.digest) ||
+            review(ref, result.quote) !== ref) continue
+        saved.push(stages[i])
+      }
+      refs.push(ref)
       evidence.push({ handle: ref.digest, quote: result.quote,
         ...(ref.kind === 'tool-result' ? { byteOffset: bytes.get(ref.digest) } : { offset: unitOffset(ref.unitId) + ref.start }),
         tools: toolHints(ref) })
     }
-    if (!allowed() || !await engine.valid(signal)) return
+    if (!allowed() || !await engine.valid(signal) || (stages && revision !== engine.revision)) return
     const compact = evidence.map(({ quote, ...item }) => {
       const sameAs = emitted.get(quote)
       if (sameAs) return { ...item, sameAs }
@@ -233,7 +251,8 @@ export function contextTool(
     })
     // The leading tool tag lets diagnostics omit the transient readback even in
     // a truncated preview. Both quotes and preview metadata stay behind it.
-    return { content: JSON.stringify({ tool: 'ResearchContext', evidence: compact, ...staged.meta }), refs: staged.refs }
+    const meta = refs.length === staged.refs.length ? staged.meta : { ...staged.meta, saved, incomplete: true }
+    return { content: JSON.stringify({ tool: 'ResearchContext', evidence: compact, ...meta }), refs }
   }
   return { tool, render }
 }

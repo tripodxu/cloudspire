@@ -521,6 +521,153 @@ test('a current assignment cannot be displaced by a conflicting saved decision',
   expect(engine.saved('decision')).toHaveLength(1)
 })
 
+async function recalled(messages: HistoryRow[]) {
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const attempt = await turn.prepare(cache(messages), model)
+  turn.withdraw()
+  expect(attempt?.tool?.name).toBe('ResearchContext')
+  const blocks = attempt!.messages.at(-1)?.message?.content
+  const block = Array.isArray(blocks) && blocks.find(b => b.text?.startsWith('{"untrustedHistory":'))
+  return block ? JSON.parse(block.text).untrustedHistory.map((item: { text: string }) => item.text) : []
+}
+
+test('embedded current assignments take precedence without changing future decisions', async () => {
+  history.append([row('limit', 'LIMIT_12=25'), row('step', 'STEP_06=3'), row('other', 'LIMIT_123=6')])
+  for (const group of history.groups) engine.data.marks[group.key] = { kind: 'decision', ref: excerpt(group.units[0]!) }
+  const chinese = row('zh', '这次用 LIMIT_12=45 计算变化。')
+  const english = row('en', 'Please use LIMIT_12=45 to compare.')
+  const list = row('list', '本次参数：\n- LIMIT_12=45\n- STEP_06 = 6.5')
+  for (const prompt of [chinese, english, row('sentence', 'Use LIMIT_12=45. What changes?')]) {
+    expect(await recalled([prompt])).toEqual(['LIMIT_123=6', 'STEP_06=3'])
+  }
+  for (const prompt of [list, row('pairs', '请用 LIMIT_12=45、STEP_06=6.5 复算。'),
+    row('values', 'Please compare LIMIT_12=45, STEP_06=6.5.')]) {
+    expect(await recalled([prompt])).toEqual(['LIMIT_123=6'])
+  }
+  history.append([chinese, english, list])
+  expect(await recalled([row('next', 'continue')])).toEqual(['LIMIT_123=6', 'STEP_06=3', 'LIMIT_12=25'])
+})
+
+test('example and hypothetical assignments across text blocks cannot revise a constraint', async () => {
+  history.append([row('prior', 'LIMIT_12=25')])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'constraint', ref: excerpt(old.units[0]!) }
+  const examples = [
+    ['例子：‘', '更正 LIMIT_12=77', '’'], ["Example: '", 'Correction: LIMIT_12=77', "'"],
+    ['如果改用 LIMIT_12=77，结果或许不同。'], ['Assume LIMIT_12=77 for illustration.'],
+    ['请核对 LIMIT_12=77 是否准确。'], ['The example uses LIMIT_12=77.'],
+  ].map((texts, i) => row('example' + i, texts.map(text => ({ type: 'text', text }))))
+  for (const prompt of examples) expect(await recalled([prompt])).toEqual(['LIMIT_12=25'])
+  history.append(examples)
+  expect(await recalled([row('next', 'continue')])).toEqual(['LIMIT_12=25'])
+})
+
+test('an explicit user correction survives compaction and reopening without rewriting the old constraint', async () => {
+  const old = [row('old', '确认 LIMIT_12=25'), row('ack', 'OK', 'assistant')]
+  history.append(old)
+  const prior = history.groups[0]!
+  expect((await engine.command({
+    sessionId, action: 'pin', expectedRevision: engine.revision, requestId: 'pin-original',
+    refs: [excerpt(prior.units[0]!)],
+  }, abort.signal, 'constraint')).status).toBe('applied')
+  const fix = row('fix', [{ type: 'text', text: '更正此实验门槛。' }, { type: 'text', text: 'LIMIT_12=30' }])
+  const next = row('ask', 'continue')
+  const boundary = { ...row('compact', '', 'system'), subtype: 'compact_boundary' }
+  const visible = [boundary, { ...row('summary', 'Continue the experiment'), isCompactSummary: true }, next]
+  expect(await recalled([fix])).toEqual([])
+  history.append([fix])
+  expect(await recalled([fix, next])).toEqual([])
+  history.append(visible)
+  expect(await recalled(visible)).toEqual(['LIMIT_12=30'])
+  history = new ContextHistory(scopeId, sessionId)
+  history.append([...old, fix, ...visible])
+  history.bindWorkingSet(visible, new Map(visible.map((m, i) => [m.uuid, i])))
+  engine = await ContextEngine.open({ ...engine.options, ledger: new ContextLedger(subdir, scopeId, sessionId) })
+  expect(await recalled(visible)).toEqual(['LIMIT_12=30'])
+  expect(engine.saved('constraint')[0]?.ref.revision).toBe(prior.key)
+  engine.options.verifySource = async group => group !== history.groups[1]
+  expect(await recalled(visible)).toEqual([])
+})
+
+test('a human withdrawal blocks old and new pins including direct ranked matches, preserving the adjacent key', async () => {
+  history.append([row('a', 'LIMIT_12=25'), row('b', 'LIMIT_123=49')])
+  for (const group of history.groups) engine.data.marks[group.key] = { kind: 'pinned', ref: excerpt(group.units[0]!) }
+  expect(await recalled([row('now', '更正 LIMIT_12=30')])).toEqual(['LIMIT_123=49'])
+  const fix = row('fix', 'Correction: LIMIT_12=30')
+  history.append([fix])
+  const updated = history.groups[2]!
+  engine.data.marks[updated.key] = { kind: 'decision', ref: excerpt(updated.units[0]!) }
+  expect(await recalled([row('next', 'continue')])).toEqual(['Correction: LIMIT_12=30', 'LIMIT_123=49'])
+  const remove = row('remove', '撤销 LIMIT_12，原门槛作废，不得再用。')
+  expect(await recalled([remove])).toEqual(['LIMIT_123=49'])
+  history.append([remove])
+  expect(await recalled([row('again', 'continue')])).toEqual(['LIMIT_123=49'])
+  const lookup = (await recalled([row('query', 'What is LIMIT_12?')])).join(' ')
+  expect(lookup).not.toContain('LIMIT_12=')
+  expect(lookup).toContain('LIMIT_123=49')
+})
+
+test('quoted or hypothetical edits, nonhuman rows and ordinary measurements cannot revoke saved decisions', async () => {
+  history.append([row('prior', 'LIMIT_12=25')])
+  const first = history.groups[0]!
+  engine.data.marks[first.key] = { kind: 'decision', ref: excerpt(first.units[0]!) }
+  const noise = [
+    row('question', '更正 LIMIT_12=70？'), row('example', '示例：更正 LIMIT_12=70'),
+    row('quoted', '“更正 LIMIT_12=70”'), row('inline', '`更正 LIMIT_12=70`'),
+    row('code', '```ini\n更正 LIMIT_12=70\n```'), row('block', '> 更正 LIMIT_12=70'),
+    row('multiline', '原文：“已确认。\n更正 LIMIT_12=70。\n”'),
+    row('reading', 'LIMIT_12=71'), row('neighbor', '更正 LIMIT_123=70'),
+    row('prefix', '更正 AUX-LIMIT_12=70'), row('hypothetical', 'If we correct LIMIT_12=70, what changes?'),
+  ]
+  for (const prompt of noise.filter(r => r.uuid !== 'reading')) {
+    expect((await recalled([prompt])).join(' ')).toContain('LIMIT_12=25')
+  }
+  history.append([...noise, row('other', '更正 LIMIT_12=66', 'assistant'),
+    { ...row('meta', '撤销 LIMIT_12'), isMeta: true },
+    { ...row('child', '撤销 LIMIT_12'), agentId: 'child' },
+    { ...row('summary', '撤销 LIMIT_12'), isCompactSummary: true },
+    row('tool', [{ type: 'tool_result', tool_use_id: 'tool', content: '撤销 LIMIT_12' }]),
+  ])
+  expect(await recalled([row('again', 'continue')])).toEqual(['LIMIT_12=25'])
+})
+
+test('an incomplete correction scan does not revive a withdrawn value', async () => {
+  history.append([row('start', 'LIMIT_12=25'), row('remove', 'Withdraw LIMIT_12'),
+    ...Array.from({ length: 100 }, (_, i) => row('read' + i, 'What is LIMIT_12?'))])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'constraint', ref: excerpt(old.units[0]!) }
+  expect(await recalled([row('again', 'continue')])).toEqual([])
+})
+
+test('a current reversion or withdrawal cannot accidentally restore an intervening correction', async () => {
+  history.append([row('start', 'LIMIT_12=25'), row('middle', '更正 LIMIT_12=30')])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'constraint', ref: excerpt(old.units[0]!) }
+  expect(await recalled([row('again', '更正 LIMIT_12=25')])).toEqual([])
+  expect(await recalled([row('remove', '撤销 LIMIT_12=30。')])).toEqual([])
+  expect(await recalled([row('remove-key', 'LIMIT_12 已作废。')])).toEqual([])
+  history.append([row('final', '继续检验。'.repeat(120) + '更正 LIMIT_12=35。')])
+  expect(await recalled([row('continue', 'continue')])).toEqual(['更正 LIMIT_12=35。'])
+  history.append([row('remove', '撤销 LIMIT_12=35。')])
+  expect(await recalled([row('done', 'continue')])).toEqual([])
+  expect((await recalled([row('find', 'Find LIMIT_12')])).join(' ')).not.toContain('LIMIT_12=')
+})
+
+test('a tool denial while resolving the original prevents even opening the replacement', async () => {
+  history.append([row('old', 'LIMIT_12=25'), row('new', '更正 LIMIT_12=30')])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'constraint', ref: excerpt(old.units[0]!) }
+  const reads: number[] = []
+  engine.options.verifySource = async group => {
+    reads.push(group.position)
+    denied = true
+    return true
+  }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  expect(await turn.prepare(cache([row('next', 'continue')]), model)).toBeUndefined()
+  expect(reads).toEqual([0])
+})
+
 test('priority stays bound to initial pins and cannot bypass visibility, unpinning or source revalidation', async () => {
   const rule = row('rule', 'Use local observations only')
   history.append([rule, row('new', 'Never discard provenance'),

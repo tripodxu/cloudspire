@@ -80,6 +80,47 @@ test('a dense question preserves both a middle reading and a final correction pa
 })
 
 describe('authorized exchange index', () => {
+  test('corrections use the last explicit statement even in the same exchange or for a one-letter key', () => {
+    const history = new ContextHistory('project', 'conversation')
+    history.append([input('initial', 'T=286'), input('mixed', [
+      { type: 'text', text: '更正 LIMIT_12=50' }, { type: 'text', text: '更正 LIMIT_12=55' },
+    ]), input('later', 'Correction: T=289')])
+    const review = history.reviewAmendments()
+    const original = history.groups[0]!.units[0]!
+    const [early, final] = history.groups[1]!.units
+    const limitRef = createEvidenceRef(final!, 0, final!.text.length)
+    expect(review(createEvidenceRef(original, 0, original.text.length), original.text)?.unitId).toBe('later.0.0')
+    expect(review(createEvidenceRef(early!, 0, early!.text.length), early!.text)).toEqual(limitRef)
+    expect(review(limitRef, final!.text)).toBe(limitRef)
+    history.append([input('cancel', '撤回 T。')])
+    expect(history.reviewAmendments()(createEvidenceRef(original, 0, original.text.length), original.text)).toBeNull()
+  })
+
+  test('amendments respect active ancestry, exact keys and bounded partial postings', () => {
+    const history = new ContextHistory('project', 'conversation')
+    const original = input('start', 'RAIN_QC=4')
+    history.append([original, { type: 'scope-gap', uuid: 'foreign' }, reply('hidden', '更正 RAIN_QC=99'),
+      { ...input('other', '撤销 RAIN_QC'), isSidechain: true },
+      { ...input('service', '更正 RAIN_QC=100'), origin: { kind: 'system' } },
+      input('question', '请问是否更正 RAIN_QC=30？'), input('neighbor', '更正 RAIN_QC_A=90'),
+      input('example', '示例：\n更正 RAIN_QC=123。')])
+    const first = history.groups[0]!.units[0]!
+    const ref = createEvidenceRef(first, 0, first.text.length)
+    expect(history.reviewAmendments()(ref, first.text)).toBe(ref)
+    const dense = Array.from({ length: 270 }, (_, i) => 'word' + i).join(' ')
+    history.append([input('correct', dense + '。更正 rain_qc=11。')])
+    expect(history.incomplete).toBeTrue()
+    const newer = history.reviewAmendments()(ref, first.text)
+    expect(newer?.unitId).toBe('correct.0.0')
+    const unit = history.readUnit(newer!)!
+    expect(unit.text.slice(newer!.start, newer!.end)).toBe('更正 rain_qc=11。')
+    history.append([input('too-large', 'x'.repeat(33_000) + '。更正 RAIN_QC=12。')])
+    expect(history.reviewAmendments()(ref, first.text)).toBeNull()
+    const rewind = new ContextHistory('project', 'conversation')
+    rewind.append([original, input('replacement-branch', 'continue')])
+    expect(rewind.reviewAmendments()(ref, first.text)).toBe(ref)
+  })
+
   test('hot append, completed fragmented turns and full replay yield identical references', () => {
     const { rows, history } = fixture()
     const hot = new ContextHistory('project', 'conversation')

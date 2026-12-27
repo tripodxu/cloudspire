@@ -288,6 +288,50 @@ test('saved external facts are discoverable after restart, revalidated on read a
   expect(await adapter.render(remaining.receipt, remaining.toolUseId)).toBeUndefined()
 })
 
+test('saved search rechecks explicit amendments at render time while deliberate historical reads retain original evidence', async () => {
+  const append = (uuid: string, content: string) => engine.history.append([{ type: 'user', uuid, message: { content } }])
+  const save = async (query: string, stage: 'constraint' | 'decision') => {
+    const { handle } = (await read({ action: 'search', query })).value.evidence[0]
+    expect((await call({ action: 'update', handle, stage })).status).toBe('applied')
+    return handle
+  }
+  append('old', 'LIMIT_12=25')
+  const old = await save('LIMIT_12', 'constraint')
+  append('adjacent', 'LIMIT_123=44')
+  await save('LIMIT_123', 'decision')
+  const pending = await read({ action: 'search' })
+  expect(pending.value.saved).toEqual(['decision', 'constraint'])
+  const current = await adapter.render(pending.receipt, pending.toolUseId, new Map(),
+    { type: 'user', uuid: 'current', message: { content: '撤回 LIMIT_12。' } })
+  expect(current?.refs).toHaveLength(1)
+  expect(current?.content).not.toContain('LIMIT_12=25')
+  expect(JSON.parse(current!.content).incomplete).toBeTrue()
+  append('fix', '更正 LIMIT_12=30')
+  const replay = await adapter.render(pending.receipt, pending.toolUseId)
+  expect(replay?.refs).toHaveLength(1)
+  expect(JSON.parse(replay!.content)).toMatchObject({
+    incomplete: true, saved: ['decision'], evidence: [{ quote: 'LIMIT_123=44' }],
+  })
+  expect(replay!.content).not.toContain(old)
+  const recent = await save('LIMIT_12', 'constraint')
+  const constraints = await read({ action: 'search', stage: 'constraint' })
+  expect(constraints.value).toMatchObject({ incomplete: true, saved: ['constraint'], evidence: [{ handle: recent }] })
+  expect(constraints.content).not.toContain('LIMIT_12=25')
+  append('withdraw', 'Revoke LIMIT_12.')
+  const filtered = await adapter.render(constraints.receipt, constraints.toolUseId)
+  expect(filtered?.refs).toEqual([])
+  expect(JSON.parse(filtered!.content)).toMatchObject({ incomplete: true, saved: [], evidence: [] })
+  expect((await read({ action: 'search', stage: 'constraint' })).value.evidence).toEqual([])
+  expect((await read({ action: 'search', query: 'LIMIT_12' })).content).toContain('LIMIT_12=25')
+  expect((await read({ action: 'decompress', handle: old })).value.evidence[0].quote).toBe('LIMIT_12=25')
+  expect(engine.saved('constraint')).toHaveLength(2)
+  const other = pending.value.evidence[0].handle
+  expect((await call({ action: 'unpin', handle: other })).status).toBe('applied')
+  expect((await adapter.render(pending.receipt, pending.toolUseId))?.refs).toEqual([])
+  allowed = false
+  expect(await adapter.render(pending.receipt, pending.toolUseId)).toBeUndefined()
+})
+
 test('saved search pages cannot be reused on other filters or after a revision change', async () => {
   for (let i = 0; i < 7; i++) {
     engine.history.append([{ type: 'user', uuid: 'pin' + i, message: { content: 'saved value ' + i } }])

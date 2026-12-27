@@ -51,14 +51,6 @@ type Attempt = {
   sent: (message: HistoryRow | undefined) => Promise<void>
 }
 
-// Only compare explicit assignments. A historical label is never authority
-// to overwrite the user's current value or to interpret free-form prose.
-function* assignments(text: string) {
-  for (const match of text.matchAll(/(?:^|[^a-z0-9_-])([a-z_][a-z0-9_-]*)\s*=(?![=>])\s*([^\s=,;?!，；。？！]+)/gi)) {
-    yield [match[1]!.toLowerCase(), match[2]!] as const
-  }
-}
-
 export class ContextTurn {
   private withdrawn = false
   private readonly selectedModel: string
@@ -231,7 +223,7 @@ export class ContextTurn {
         const result = await this.run.search('memory', 'session', {
           query: input, sourceIds: [this.engine.options.sessionId], limit: 20,
         })
-        if (this.withdrawn || this.signal.aborted) return
+        if (!this.authorizedNow()) return
         this.ranked = result.status === 'ok' ? { key, refs: result.page.refs } : undefined
       }
       // Filter the bounded page on every attempt: visibility can change
@@ -248,18 +240,13 @@ export class ContextTurn {
     const priority = saved.find(item => item.ref.digest === this.initialPins?.priority &&
       (item.kind === 'constraint' || item.kind === 'decision'))
     const candidates = priority ? this.orderWithPriority(ranked, priority.ref, input ?? '') : [...ranked]
-    const current = new Map<string, string>()
-    if (priority) {
-      const prompt = messages.findLast(isRecallPrompt)
-      if (prompt) for (const block of parts(prompt)) {
-        if (block.type !== 'text' || !block.text) continue
-        for (const [key, value] of assignments(block.text)) current.set(key, value)
-      }
-    }
     candidates.push(...saved.filter(item => item !== priority).slice(0, priority ? 7 : 8).map(item => item.ref))
+    const review = this.engine.history.reviewAmendments(messages.findLast(isRecallPrompt))
     const checked = new Set<string>()
-    for (const ref of candidates) {
-      const group = this.engine.history.owner(ref)
+    const readLimit = 5 + Math.min(8, saved.length)
+    for (let ref of candidates) {
+      if (checked.size >= readLimit) break
+      let group = this.engine.history.owner(ref)
       if (!group || checked.has(ref.digest)) continue
       if (ref.kind === 'session' && quotes.length && input && !this.engine.data.marks[group.key] &&
           this.engine.history.repeatsLookup(ref, input)) continue
@@ -268,8 +255,8 @@ export class ContextTurn {
       // only to discard it. Explicit decompression has its own budget.
       if (ref.end - ref.start >= 4 * (limit - tokens)) continue
       checked.add(ref.digest)
-      const match = await this.run.resolve('memory', ref)
-      if (this.withdrawn || this.signal.aborted) return
+      let match = await this.run.resolve('memory', ref)
+      if (!this.authorizedNow()) return
       if (match.status !== 'verified') {
         if (ranked.some(item => item.digest === ref.digest) && input) {
           for (const key of this.engine.history.unavailableKeys(ref, input)) unavailable.add(key)
@@ -279,8 +266,21 @@ export class ContextTurn {
       // Do not substitute an older value (including a pin) for a correction
       // that could not be verified. Other keys can still be used.
       if (unavailable.size && containsLookupKey(match.quote, unavailable)) continue
-      if (current.size && [...assignments(match.quote)].some(([key, value]) =>
-        current.has(key) && current.get(key) !== value)) continue
+      const reviewed = review(ref, match.quote)
+      if (!reviewed) continue
+      if (reviewed !== ref) {
+        // A replacement occupies an existing read slot. Never revive the
+        // superseded quote if the user correction is visible or unavailable.
+        if (!hidden(reviewed) || checked.has(reviewed.digest) || checked.size >= readLimit ||
+            reviewed.end - reviewed.start >= 4 * (limit - tokens)) continue
+        ref = reviewed
+        group = this.engine.history.owner(ref)
+        if (!group) continue
+        checked.add(ref.digest)
+        match = await this.run.resolve('memory', ref)
+        if (!this.authorizedNow()) return
+        if (match.status !== 'verified' || containsLookupKey(match.quote, unavailable)) continue
+      }
       if (quotes.some(item => item.text === match.quote)) continue
       const source = ref.kind === 'tool-result' ? ref.sourceId + '.' + ref.unitId : ref.unitId
       const item = { source: source + '@' + ref.start, exchange: group.position + 1, text: match.quote }
@@ -372,7 +372,7 @@ export class ContextTurn {
           const content = parts(row)
           for (const [i, part] of content.entries()) {
             if (part.type !== 'tool_result' || typeof part.content !== 'string') continue
-            const result = await adapter.render(part.content, part.tool_use_id, emitted)
+            const result = await adapter.render(part.content, part.tool_use_id, emitted, next[tail])
             if (!result) continue
             replaced += estimate(JSON.stringify(part))
             content[i] = { ...part, content: result.content }

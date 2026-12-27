@@ -12,6 +12,7 @@ import {
   type EvidenceRef, type ResearchPage, type ResearchQuery, type ResearchUnit, type ResearchUnitKey,
 } from '../../../shared/research.js'
 import { createEvidenceRef } from '../evidence.js'
+import { amendments, assignmentKeys, type Amendment } from './amendments.js'
 
 // Keep only public text blocks. Thinking, tool inputs, media and internal
 // attachments must never become retrievable by a search for surrounding text.
@@ -492,6 +493,74 @@ export class ContextHistory {
   readUnit(key: ResearchUnitKey) {
     if (key.scopeId !== this.scopeId || key.sourceId !== this.sessionId || key.kind !== 'session') return null
     return this.units.get(key.unitId)?.unit ?? null
+  }
+
+  // A per-request check over the active chain only. The index nominates
+  // replacements, never authorizes a quote. A caller must resolve a changed
+  // locator again. Null means withdrawn or too little evidence to use it.
+  reviewAmendments(prompt?: HistoryRow) {
+    let remaining = 32_768
+    let visits = 64
+    const parsed = new Map<HistoryRow, Map<string, Amendment>>()
+    const inspect = (row: HistoryRow, current = false) => {
+      const cached = parsed.get(row)
+      if (cached) return cached
+      const content = row.message?.content
+      if (Array.isArray(content) && content.length > 64) return
+      const texts = parts(row).map(b => b.type === 'text' ? b.text : undefined)
+      for (const text of texts) remaining -= text?.length ?? 0
+      if (remaining < 0) return
+      const changes = isRecallPrompt(row) ? amendments(texts, current) : new Map<string, Amendment>()
+      parsed.set(row, changes)
+      return changes
+    }
+    const later = (key: string, after: number, ref: EvidenceRef) => {
+      let latest: { position: number; change: Amendment; row: HistoryRow } | undefined
+      // Hyphenated words without digits are split by terms(). A partial
+      // posting may miss the key. Single-letter variables have no posting
+      // at all, so check the same bounded number of recent exchanges.
+      const term = terms(key).values().next().value
+      const buckets = term ? [this.postings.get(term), this.partialUnits] : [this.groups]
+      for (const bucket of buckets) {
+        if (!bucket) continue
+        for (let i = bucket.length - 1; i >= 0; i--) {
+          const item = bucket[i]!
+          const group = 'revision' in item ? this.group(item.revision)! : item
+          if (group.position < after || latest && group.position <= latest.position) break
+          if (--visits < 0) return null
+          const row = group.rows[0]!
+          if (row.type !== 'user' || 'unitId' in item && !item.unitId.startsWith(row.uuid + '.')) continue
+          const changes = inspect(row)
+          if (!changes) return null
+          const change = changes.get(key)
+          if (change) {
+            latest = { position: group.position, change, row }
+            break
+          }
+        }
+      }
+      if (!latest) return
+      const { change, row } = latest
+      if (change.withdrawn) return null
+      const unit = this.units.get(row.uuid + '.' + change.block + '.0')?.unit
+      if (!unit || unit.revision !== this.groups[latest.position]?.key) return null
+      if (latest.position === after && ref.unitId === unit.unitId &&
+          ref.start === change.start && ref.end === change.end) return
+      return createEvidenceRef(unit, change.start, change.end)
+    }
+    return (ref: EvidenceRef, quote: string) => {
+      let replacement: EvidenceRef | undefined
+      let keys = 0
+      for (const key of assignmentKeys(quote)) {
+        if (++keys > 8 || prompt && inspect(prompt, true)?.has(key) !== false) return null
+        const owner = this.owner(ref)
+        if (!owner) return null
+        const update = later(key, owner.position, ref)
+        if (update === null || update && replacement && replacement.digest !== update.digest) return null
+        if (update) replacement = update
+      }
+      return replacement ?? ref
+    }
   }
 
   // Search chunks are an implementation detail. Walk a single message block
