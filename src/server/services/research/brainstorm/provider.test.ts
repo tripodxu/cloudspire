@@ -23,7 +23,7 @@ test('research transport rejects malformed and private failures without exposing
       () => new Response('private-response'.repeat(40_000)),
       () => { throw new TypeError('private-endpoint') },
     ]) {
-      network.mockImplementation(async () => failure())
+      network.mockImplementation(Object.assign(async () => failure(), { preconnect() {} }))
       const error = await prepared!.send(new AbortController().signal).then(() => null, cause => cause)
       expect(error?.message).toBe('Model unavailable')
       expect(error?.cause).toBeUndefined()
@@ -35,7 +35,7 @@ test('research transport rejects malformed and private failures without exposing
 test('research transport honors HTTP dates without surfacing upstream metadata', async () => {
   const prepared = await bindModel(saved, 'demo', () => true)!.prepare(request)
   const now = Date.parse('2026-01-01T00:00:00Z')
-  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, {
+  const network = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
     status: 503, headers: { 'Retry-After': new Date(now + 3000).toUTCString() },
   }))
   try {

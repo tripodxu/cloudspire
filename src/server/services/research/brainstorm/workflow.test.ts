@@ -31,7 +31,7 @@ async function simulatedProvider(
     baseUrl: 'http://127.0.0.1:1', apiFormat: 'anthropic',
     models: { main: 'demo', opus: '', sonnet: '', haiku: '' },
   }), 'demo', () => true)!
-  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => reply())
+  const network = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(async () => reply(), { preconnect() {} }))
   try {
     const view = await executeBrainstorm({
       ...options, ...scope, model, input: {
