@@ -17,7 +17,8 @@ import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type A
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
 const root = resolve(import.meta.dir, '../../..')
-const trialOnly = process.argv.length === 3 && process.argv[2] === '--trial'
+const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-paired'
+const trialOnly = pairedTrial || process.argv.length === 3 && process.argv[2] === '--trial'
 const mode = trialOnly ? 'trial' : process.argv[3]
 assert.ok(import.meta.main && (trialOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
@@ -201,40 +202,70 @@ async function verifySource(kind: string) {
 }
 
 async function trial() {
-  const { captureTrialExport, rainSample, rainDigest } = await import('./desktopTrial')
+  const { trialFixture, injectPairedFile, pairedFileName } = await import('./desktopTrial')
+  const { t, sample, digest, capture, prefix, status, metrics } = trialFixture(pairedTrial)
+  const study = named(dialog, t['research.brainstorm.title'])
+  const original = named(dialog, t['research.brainstorm.source'])
   const off = { papers: false, github: false, brainstorm: false }
   const active = { ...off, brainstorm: true }
-  await step('eval', captureTrialExport)
+  if (pairedTrial) {
+    await wait('document.documentElement.lang==="zh-CN" && document.documentElement.dataset.theme==="dark" && !!' +
+      one(DESKTOP_SMOKE_COMPOSER_SELECTOR))
+  }
+  await step('eval', capture)
   await wait('document.documentElement.dataset.trialExport==="armed"')
-  const group = await researchNav()
-  await click('Research Brainstorm', group)
+  const group = await researchNav(t['research.workspace.title'])
+  await click(t['research.brainstorm.title'], group)
+  if (pairedTrial) {
+    await step('set', 'viewport', '800', '960')
+    await wait('innerWidth===800 && innerHeight===960 && !!' + one(study) + '?.getClientRects().length')
+  }
   await observe('before local trial', off)
-  await activate(one(brainstorm + ' input[role="switch"]:not(:checked)'))
-  await click('Local calculation', brainstorm)
-  await click('Use synthetic sample', brainstorm)
-  await wait(one(brainstorm + ' textarea') + '?.value===' + quote(rainSample))
-  await shot('trial-input')
+  await activate(one(study + ' input[role="switch"]:not(:checked)'))
+  await click(t['research.brainstorm.trialInput.trial'], study)
+  if (pairedTrial) {
+    const method = study + ' select:has(option[value="paired-mae"])'
+    await wait('!!' + one(method))
+    await step('select', method, 'paired-mae')
+    await wait(contains(study, t['research.brainstorm.trialInput.pairedHint']))
+  }
+  await click(t['research.brainstorm.trialInput.sample'], study)
+  const privateName = '!document.body.textContent.includes(' + quote(pairedFileName) + ')'
+  if (pairedTrial) {
+    await wait(contains(study, t['research.brainstorm.trialInput.pairedExample']) +
+      ' && !!(' + button(t['research.brainstorm.trialInput.importFile'], study) + ')')
+    await step('eval', injectPairedFile(study + ' input[type="file"]'))
+    await wait(contains(study, t['research.brainstorm.trialInput.imported']) + ' && ' + privateName)
+  }
+  // The textarea normalizes line endings. The source and export must not.
+  await wait(one(study + ' textarea') + '?.value===' + quote(sample.replaceAll('\r\n', '\n')))
+  await shot(prefix + '-input')
 
-  await click('Calculate locally', brainstorm)
-  const verified = button('Verify input', brainstorm)
-  await wait('!!(' + verified + ') && ' + contains(brainstorm, 'Threshold met') +
-    ' && ' + contains(brainstorm, 'Calls 0/0 · Tokens 0/0 · Reserved 0 · Online checks 0') +
-    ' && ' + all(brainstorm + ' dd') + '.map(d=>d.textContent.trim()).join("|")==="30 mm|≥ 30 mm|24 / 24"' +
-    ' && ' + one(brainstorm) + '.textContent.includes(' + quote(rainDigest) + ')' +
-    ' && !' + one(brainstorm) + '.textContent.includes("end_time,amount_mm") && !' + one(git))
+  await click(t['research.brainstorm.trialInput.submit'], study)
+  const verified = button(t['research.brainstorm.trialResult.verify'], study)
+  await wait('!!(' + verified + ') && ' + contains(study, status) +
+    ' && ' + contains(study, t['research.brainstorm.usage'].replace(/\{\w+\}/g, '0')) +
+    ' && ' + all(study + ' dd') + '.map(d=>d.textContent.trim()).join("|")===' + quote(metrics) +
+    ' && ' + one(study) + '.textContent.includes(' + quote(digest) + ')' +
+    ' && !' + one(study) + '.textContent.includes(' + quote(pairedTrial ? 'issue_time' : 'end_time,amount_mm') +
+    ') && !' + one(original))
+  if (pairedTrial) {
+    await wait(privateName + ' && ' + one(study) + '.scrollWidth<=' + one(study) + '.clientWidth+2 && ' +
+      all(study + ' table tbody tr > *') + '.map(el=>el.textContent.trim()).join("|")==="MAE|2|1.4375|RMSE|2|1.625"')
+  }
   await observe('trial result', active)
-  await shot('trial-result')
+  await shot(prefix + '-result')
 
   await activate(verified, 'Enter')
-  await wait(one(git + ' mark') + '?.textContent===' + quote(rainSample))
-  await shot('trial-verified')
+  await wait(one(original + ' mark') + '?.textContent===' + quote(sample) + ' && ' + privateName)
+  await shot(prefix + '-verified')
   await step('press', 'Escape')
-  await wait('!' + one(git) + ' && !!(' + verified + ') && ' + contains(brainstorm, 'Threshold met'))
-  await click('Export result', brainstorm)
+  await wait('!' + one(original) + ' && !!(' + verified + ') && ' + contains(study, status))
+  await click(t['research.brainstorm.trialResult.export'], study)
   await wait('["verified","rejected"].includes(document.documentElement.dataset.trialExport)')
   await step('eval', '(() => { const s = document.documentElement.dataset; if (s.trialExport !== "verified") throw Error("Export check failed: " + s.trialFailure) })()')
   await observe('trial export verified', active)
-  await closeModal(brainstorm)
+  await closeModal(study)
   await observe('trial closed', off)
 }
 

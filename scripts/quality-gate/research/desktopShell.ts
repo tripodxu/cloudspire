@@ -33,7 +33,7 @@ export type Appearance = Awaited<ReturnType<typeof appearanceCases>>[number]
 
 // These are the app's existing preferences, in the disposable browser profile only.
 // Reload after writing so the product initializes the locale and paints its own theme.
-export function appearanceSetup({ locale, theme }: Appearance) {
+export function appearanceSetup({ locale, theme }: Pick<Appearance, 'locale' | 'theme'>) {
   return [
     'localStorage.setItem("cloudspire-locale",' + JSON.stringify(locale) + ')',
     'localStorage.setItem("cloudspire-follow-system-theme","0")',
@@ -43,7 +43,8 @@ export function appearanceSetup({ locale, theme }: Appearance) {
 
 // Only the host bridge is synthetic. The desktop entry, stores, lazy pages,
 // WebSocket, local bearer protocol and authenticated fetches are the product.
-export function shell(html: string, sessionId: string, base: string, token: string) {
+export function shell(html: string, sessionId: string, base: string, token: string,
+  appearance?: Pick<Appearance, 'locale' | 'theme'>) {
   // Mirror Electron's raw package version. The renderer owns the display label.
   const manifest = new URL('../../../desktop/package.json', import.meta.url)
   const { version } = JSON.parse(readFileSync(manifest, 'utf8'))
@@ -55,6 +56,7 @@ export function shell(html: string, sessionId: string, base: string, token: stri
     import 'pdfjs-dist/legacy/build/pdf.worker.mjs?url'
     if (!sessionStorage.getItem('research-smoke-seeded')) {
       ${buildDesktopUiSmokeBootstrap(sessionId)}
+      ${appearance ? appearanceSetup(appearance) : ''}
       sessionStorage.setItem('research-smoke-seeded','yes')
     }
     window.desktopHost = {

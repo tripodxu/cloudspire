@@ -9,11 +9,13 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --self-test
   bun --no-env-file scripts/quality-gate/research/desktop.ts --preview
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-paired
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
 No arguments only shows this text. --self-test parses fixture code without starting a server.
 --preview opens no browser. Use the printed localhost URL and Ctrl+C to clean up.
 --trial runs just the synthetic 24-hour rainfall, verification and in-memory export check.
+--trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
 The integrated run clicks the ordinary Write permission and traces two local sources.
 Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
@@ -24,17 +26,18 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
   if (args.length === 1 && args[0] === '--preview') return 'preview'
   if (args.length === 1 && args[0] === '--trial') return 'trial'
+  if (args.length === 1 && args[0] === '--trial-paired') return 'trial-paired'
   if (args.length === 1 && args[0] === '--full') return 'both'
   const scenario = args[2]
   if (args.length === 3 && args[0] === '--full' && args[1] === '--only' &&
       (scenario === 'permission' || scenario === 'sources' || scenario === 'appearance')) return scenario
-  throw Error('Unknown arguments. Use --help. Automated scenarios require --trial or --full.')
+  throw Error('Unknown arguments. Use --help. Automated scenarios require --trial, --trial-paired or --full.')
 }
 
 const root = resolve(import.meta.dir, '../../..')
@@ -44,6 +47,7 @@ async function selfTest() {
   assert.equal(parse([]), 'help')
   assert.equal(parse(['--preview']), 'preview')
   assert.equal(parse(['--trial']), 'trial')
+  assert.equal(parse(['--trial-paired']), 'trial-paired')
   assert.throws(() => parse(['--full', '--only', 'trial']))
   assert.equal(parse(['--full']), 'both')
   for (const mode of ['permission', 'sources', 'appearance']) {
@@ -76,7 +80,7 @@ async function selfTest() {
     for (const label of Object.values(test.labels)) assert.ok(label && !label.startsWith('research.'))
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
-  for (const name of ['desktopTransport.ts', 'desktopScenario.ts']) {
+  for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
@@ -182,7 +186,8 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
     const { sessionId } = await session.json() as { sessionId: string }
     assert.match(sessionId, /^[a-f0-9-]{36}$/i)
     const entry = join(sandbox.home, 'fixture.html')
-    writeFileSync(entry, shell(readFileSync(join(desktop, 'index.html'), 'utf8'), sessionId, base, token))
+    writeFileSync(entry, shell(readFileSync(join(desktop, 'index.html'), 'utf8'), sessionId, base, token,
+      mode === 'trial-paired' ? { locale: 'zh', theme: 'dark' } : undefined))
     const vite = launch('vite', ['node', '--input-type=module', '-e', viteSource], desktop, {
       ...sandbox.env, VITE_DESKTOP_SERVER_URL: base, SMOKE_HTML: entry, SMOKE_CACHE: join(sandbox.home, 'vite-cache'),
       SMOKE_PAGE: page, SMOKE_PORT: String(uiPort),
@@ -202,7 +207,7 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const flags = mode === 'trial' ? ['--trial'] : ['--full', mode]
+      const flags = mode === 'trial' || mode === 'trial-paired' ? ['--' + mode] : ['--full', mode]
       const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,

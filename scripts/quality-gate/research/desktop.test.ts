@@ -1,9 +1,26 @@
 import { expect, test } from 'bun:test'
 import { parse } from './desktop.js'
-import { captureTrialExport, rainDigest, rainMarkdown } from './desktopTrial.js'
+import { shell } from './desktopShell.js'
+import {
+  capturePairedExport, captureTrialExport, injectPairedFile, pairedDigest, pairedFileName, pairedMarkdown, pairedSample,
+  rainDigest, rainMarkdown,
+} from './desktopTrial.js'
+import { evaluateLocalTrial } from '../../../src/server/services/research/brainstorm/localTrial.js'
 import { formatRecord } from '../../../desktop/src/pages/research/brainstorm/record.js'
 import { report, view } from '../../../desktop/src/pages/research/brainstorm/report.fixture.js'
 import { en } from '../../../desktop/src/i18n/locales/en.js'
+import { zh } from '../../../desktop/src/i18n/locales/zh.js'
+
+test('the paired case seeds a disposable Chinese dark profile before the first desktop import', () => {
+  const html = '<script type="module" src="/src/main.tsx"></script>'
+  const page = shell(html, 'fixture', 'http://127.0.0.1:1', 'fixture-only', { locale: 'zh', theme: 'dark' })
+  const plain = shell(html, 'fixture', 'http://127.0.0.1:1', 'fixture-only')
+  for (const preference of ['"cloudspire-locale","zh"', '"cloudspire-theme","dark"']) {
+    expect(plain).not.toContain(preference)
+    expect(page.indexOf(preference)).toBeGreaterThan(page.indexOf("if (!sessionStorage.getItem('research-smoke-seeded'))"))
+    expect(page.indexOf(preference)).toBeLessThan(page.indexOf("sessionStorage.setItem('research-smoke-seeded'"))
+  }
+})
 
 test('the isolated local trial is opt-in and never implied by broader desktop modes', () => {
   expect(parse([])).toBe('help')
@@ -14,6 +31,46 @@ test('the isolated local trial is opt-in and never implied by broader desktop mo
     expect(() => parse(args)).toThrow()
   }
   expect(parse(['--trial'])).toBe('trial')
+  for (const args of [['--trial-paired', '--trial'], ['--full', '--only', 'trial-paired'], ['--full', '--trial-paired']]) {
+    expect(() => parse(args)).toThrow()
+  }
+  expect(parse(['--trial-paired'])).toBe('trial-paired')
+})
+
+test('paired import sends the raw UTF-8 file and yields a distinct below-threshold record', async () => {
+  const changes: Event[] = []
+  const input = { files: [] as File[], dispatchEvent: (event: Event) => changes.push(event) }
+  class Transfer {
+    files: File[] = []
+    items = { add: (file: File) => this.files.push(file) }
+  }
+  const selector = 'input[type="file"]'
+  const inject = new Function('document', 'DataTransfer', injectPairedFile(selector))
+  inject({ querySelector: (s: string) => s === selector && input }, Transfer)
+  expect(changes).toHaveLength(1)
+  expect(changes[0]!.type).toBe('change')
+  expect(changes[0]!.bubbles).toBeTrue()
+  const file = input.files[0]!
+  expect(file.name).toBe(pairedFileName)
+  const text = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }).decode(await file.arrayBuffer())
+  expect(text).toBe(pairedSample)
+  expect(text.startsWith('\uFEFFissue_time\t')).toBeTrue()
+  expect(text.split('\r\n')).toHaveLength(6)
+  const localTrial = evaluateLocalTrial({
+    version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 1, count: 4, stepHours: 6, unit: 'K',
+  }, text)
+  expect(localTrial.sourceDigest).toBe(pairedDigest)
+  expect(evaluateLocalTrial(localTrial.spec, text.replaceAll('\r\n', '\n')).sourceDigest).not.toBe(pairedDigest)
+  expect(localTrial.status).toBe('not-met')
+  expect(localTrial.paired).toEqual({
+    baselineMae: 2, candidateMae: 1.4375, reduction: 0.5625, leadHours: 12, baselineRmse: 2, candidateRmse: 1.625,
+  })
+  const actual = formatRecord({
+    ...view, report: { ...report, evidence: [report.evidence[0]!], localTrial },
+  }, key => zh[key])
+  expect(actual).toBe(pairedMarkdown)
+  expect(actual).not.toContain(pairedFileName)
+  expect(actual).not.toContain('issue_time')
 })
 
 test('trial smoke cancels downloads and accepts only the isolated sample record', async () => {
@@ -30,8 +87,8 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
   }, key => en[key])
   expect(actual).toBe(rainMarkdown)
   const origin = 'http://127.0.0.1:1'
-  const arm = new Function('document', 'location', 'URL', 'fetch', captureTrialExport)
-  async function intercept(text: string, download: string, href = 'blob:' + origin + '/fixture') {
+  async function intercept(text: string, download: string, href = 'blob:' + origin + '/fixture', probe = captureTrialExport) {
+    const arm = new Function('document', 'location', 'URL', 'fetch', probe)
     const dataset = { trialExport: '' }
     let listener: (event: unknown) => Promise<void>
     let cancelled = false
@@ -43,7 +100,8 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
         if (type === 'click' && capture) listener = handler
       },
     }, { origin }, url, () => { throw Error('The export check cannot fetch a URL') })
-    url.createObjectURL({ text() { reads++; return Promise.resolve(text) } })
+    const blob = new Blob([text])
+    url.createObjectURL({ arrayBuffer() { reads++; return blob.arrayBuffer() } })
     const pending = listener!({
       target: { closest: () => ({ download, href }) },
       preventDefault: () => { cancelled = true },
@@ -57,4 +115,7 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
   expect(await intercept(actual, 'other.md')).toEqual(['rejected', 0])
   expect(await intercept(actual, 'local-trial.md', origin + '/raw')).toEqual(['rejected', 0])
   expect(await intercept(actual, 'local-trial.md', 'blob:' + origin + '/other')).toEqual(['rejected', 0])
+  expect(await intercept(pairedMarkdown, 'local-trial.md', undefined, capturePairedExport)).toEqual(['verified', 1])
+  expect(await intercept('\uFEFF' + pairedMarkdown, 'local-trial.md', undefined, capturePairedExport)).toEqual(['rejected', 1])
+  expect(await intercept(actual, 'local-trial.md', undefined, capturePairedExport)).toEqual(['rejected', 1])
 })
