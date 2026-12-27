@@ -116,6 +116,89 @@ test('equivalent lead time and accumulation abbreviations preserve real oppositi
   ).conflicts).toHaveLength(1)
 })
 
+for (const [first, different, same] of [
+  [
+    '以1981–2010年为基准，ERA5 气温距平 MAE 下降。',
+    '以1991–2020年为基准，ERA5 气温距平 MAE 增加。',
+    '参考期为 1981 至 2010 年，ERA5 气温距平 MAE 增加。',
+  ],
+  [
+    'Using 1981–2010 climate normals, ERA5 temperature MAE decreased.',
+    'Using 1991–2020 climate normals, ERA5 temperature MAE increased.',
+    'ERA5 temperature MAE increased for the reference period 1981-2010.',
+  ],
+  [
+    'ERA5 temperature MAE decreased using climate normals (1981–2010).',
+    'ERA5 temperature MAE increased using climate normals (1991–2020).',
+    'ERA5 temperature MAE increased using 1981–2010 climate normals.',
+  ],
+  [
+    '采用1981—2010年气候平均值，ERA5 气温 MAE 增加。',
+    '采用1991—2020年气候平均值，ERA5 气温 MAE 降低。',
+    '参考期（1981～2010年），ERA5 气温 MAE 降低。',
+  ],
+  [
+    '验证期为 2001—2010 年，ERA5 降水 FSS 提高。',
+    '验证期为 2011—2020 年，ERA5 降水 FSS 下降。',
+    'ERA5 降水 FSS 下降，检验期 2001年至2010年。',
+  ],
+  [
+    '参考期 1981–2010 年，验证期 1991–2020 年，ERA5 气温 MAE 下降。',
+    '参考期 1991–2020 年，验证期 1981–2010 年，ERA5 气温 MAE 提高。',
+    '验证期 1991-2020 年，参考期 1981‑2010 年，ERA5 气温 MAE 提高。',
+  ],
+  [
+    'ERA5 MAE decreased. Reference period: 1981-2010. Validation period: 1991-2020.',
+    'ERA5 MAE increased. Reference period: 1991-2020. Validation period: 1981-2010.',
+    'ERA5 MAE increased. Verification period 1991 to 2020. Reference period 1981–2010.',
+  ],
+  [
+    'ERA5 年尺度 Rx1day 降水偏差下降了 1 mm。',
+    'ERA5 月尺度 Rx1day 降水偏差增加了 1 mm。',
+    'ERA5 年度 Rx1day 降水偏差增加了 1 mm。',
+  ],
+  ['ERA5 annual Rx1day increased.', 'ERA5 monthly Rx1day decreased.', 'ERA5 yearly Rx1day decreased.'],
+  ['聚合期为月度，ERA5 Rx1day 增加。', '聚合期为年度，ERA5 Rx1day 下降。', 'ERA5 Rx1day 按月聚合，数值下降。'],
+  ['ERA5 monthly rainfall FSS increased.', 'ERA5 annual rainfall FSS decreased.', 'ERA5 monthly rainfall FSS decreased.'],
+] as const) {
+  test('calendar roles distinguish conditions in ' + first, () => {
+    const report = compare(first, different)
+    expect(report.conflicts).toHaveLength(0)
+    expect(report.gaps.join(' ')).toContain('口径')
+    expect(report.works.map(work => work.text)).toEqual([first, different])
+    expect(report.works.map(work => work.links[0]!.ref)).toEqual(report.evidence.map(item => item.ref))
+    expect(report.works.every(work => work.conditions.length > 0 && !work.conditions.includes('1day'))).toBe(true)
+    const control = compare(first, same)
+    expect(control.conflicts).toHaveLength(1)
+    expect(control.gaps.join(' ')).not.toContain('口径')
+  })
+}
+
+test('calendar roles exclude publication metadata, release digits and the Rx1day name', () => {
+  const report = compare(
+    'Published in 2010, ERA5 Rx1day increased.',
+    'Published in 2020, ERA5 Rx1day decreased.',
+  )
+  expect(report.conflicts).toHaveLength(1)
+  for (const work of report.works) expect(work.conditions).toEqual([])
+  for (const text of [
+    'ERA5 Rx1day increased in papers published during 1981–2010.',
+    'ERA5 Rx1day increased in release v1981-2010.',
+    'ERA5 Rx1day increased. Reference period v1981-2010.',
+    'ERA5 Rx1day annual report published in 2020 states an increase.',
+    'ERA5 Rx1day 年度报告发表于 2020 年。',
+    'ERA5 年度报告发表于 2020 年，Rx1day 提高。',
+  ]) expect(compare(text).works[0]!.conditions).toEqual([])
+})
+
+test('calendar roles still constrain comparison when eight other conditions fill the display', () => {
+  const prefix = Array.from({ length: 8 }, (_, i) => '条件: A' + i + '。').join('')
+  const report = compare(prefix + '验证期 2001–2010，ERA5 降水 FSS 提高。', prefix + 'ERA5 降水 FSS 下降。')
+  expect(report.works[0]!.conditions).toHaveLength(8)
+  expect(report.conflicts).toHaveLength(0)
+  expect(report.gaps.join(' ')).toContain('口径')
+})
+
 for (const [difference, text] of [
   ['rate versus amount', 'IMERG V07 24 小时降水 RMSE 提高了 2 mm/h。'],
   ['different duration', 'IMERG V07 6 小时降水 RMSE 提高了 2 mm。'],

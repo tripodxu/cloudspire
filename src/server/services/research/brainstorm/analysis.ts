@@ -35,7 +35,7 @@ const incomparable: Record<Language, string> = {
 type Field = 'methods' | 'conditions' | 'metrics' | 'datasets' | 'versions' | 'limits'
 const product = /\b(?:ERA5(?:[-‑ ]Land|T)?|(?:GPM\s+)?IMERG|IBTrACS|MERRA-2|CHIRPS|CMIP[56])\b/giu
 const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidity)\b|气温|氣溫|温度|风速|風速|降水|降雨|湿度|濕度/giu
-const duration = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min)\b|小时|小時|時間|시간|分钟|分鐘|天)/u
+const duration = /(?<!\w)\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min)\b|小时|小時|時間|시간|分钟|分鐘|天)/u
 const pressure = /\d+(?:\.\d+)?\s*-?hPa\b/u
 const quantity = /[+\-−]?\d+(?:[.,]\d+)?/u
 const rainfallUnit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|毫米(?:\/小时)?)/u
@@ -77,6 +77,10 @@ function isCondition(text: string, match: RegExpExecArray) {
 function conditions(text: string) {
   // "When rainfall exceeds X, FSS increased" contains one condition, not the effect as well.
   const result = new Set(extract('conditions', /\bFSS\b/iu.test(text) ? text.replace(whenRain, '') : text))
+  for (const phrase of calendarLabels(text).keys()) {
+    if (result.size >= 8) break
+    result.add(phrase)
+  }
   for (const match of text.matchAll(measurementCondition)) {
     if (result.size >= 8) break
     if (isCondition(text, match)) result.add(match[0])
@@ -149,14 +153,39 @@ function compatible(a: Set<string>, b: Set<string>) {
 // Compare like measurements only. Keep releases in scope for scientific results,
 // while still flagging software regressions across different repository versions.
 const measuredUnit = new RegExp(quantity.source + '\\s*(' + unit.source + ')', 'giu')
-function labeledDuration(label: RegExp) {
+function labeledTime(label: RegExp, period = duration) {
   const role = '(?:' + label.source + ')'
-  const value = '(' + duration.source + ')'
-  return new RegExp(role + '\\s*(?:of|over|is|为|為|[=:：])?\\s*' + value + '|' + value + '\\s*' + role, 'giu')
+  const value = '(' + period.source + ')'
+  return new RegExp(role + '\\s*(?:of|over|is|for|from|为|為|[=:：])?\\s*' + value +
+    '|' + value + '\\s*(?:为|為|的|as (?:the )?)?' + role, 'giu')
 }
 const timeRoles = {
-  lead: labeledDuration(/(?:预报|預報)?(?:时效|時效)|提前期|\b(?:forecast )?lead(?:[ -]?time)?\b/u),
-  accumulation: labeledDuration(/累[计計积積](?:时窗|時窗|时长|時長)?|\b(?:accumulated|accumulation(?: window)?)\b/u),
+  lead: labeledTime(/(?:预报|預報)?(?:时效|時效)|提前期|\b(?:forecast )?lead(?:[ -]?time)?\b/u),
+  accumulation: labeledTime(/累[计計积積](?:时窗|時窗|时长|時長)?|\b(?:accumulated|accumulation(?: window)?)\b/u),
+}
+const years = /(?:[(（]\s*)?(?<![\w.])[12]\d{3}\s*(?:年\s*)?(?:[-‐‑‒–—−~～至到]|to)\s*[12]\d{3}(?!\w|\.\d)(?:\s*年)?(?:\s*[)）])?/u
+const aggregation = new RegExp('聚合期|\\baggregation period\\b|(?:(?:' + observable.source + ')\\s*)?(?:' + metric.source + ')')
+const calendarRoles = {
+  reference: labeledTime(/参考期|參考期|基[准準]期?|[气氣]候(?:[态態]|平均值|常年值)|\b(?:(?:reference|baseline) period|climate normals?|climatology)\b/u, years),
+  verification: labeledTime(/验证期|驗證期|检验期|檢驗期|评估期|評估期|\b(?:validation|verification|evaluation) period\b/u, years),
+  aggregation: labeledTime(aggregation,
+    /(?:[年月](?:尺度|度)|按[年月](?:聚合|统计|統計)?|\b(?:annual|yearly|monthly)\b)(?!\s*(?:reports?\b|[报報]告))/u),
+}
+
+// Keep the displayed condition verbatim. Only labeled ranges and metric-adjacent
+// aggregation periods qualify, never an isolated publication year or release.
+function calendarLabels(text: string) {
+  const labels = new Map<string, string>()
+  for (const [role, pattern] of Object.entries(calendarRoles)) {
+    for (const match of text.matchAll(pattern)) {
+      const value = match[1] ?? match[2]!
+      const period = role === 'aggregation'
+        ? (/月|monthly/iu.test(value) ? 'month' : 'year')
+        : value.match(/\d{4}/gu)!.join('-')
+      labels.set(match[0], role + ':' + period)
+    }
+  }
+  return labels
 }
 function scopeLabel(value: string) {
   return normalized(symbolicRainBounds(value)).replace(/\s+/gu, '')
@@ -170,8 +199,10 @@ function measurementScope(work: Work) {
   const variables = work.text.match(observable) ?? []
   const units = Array.from(work.text.matchAll(measuredUnit), m => m[1]!)
   if (!metrics.length && !variables.length && !units.length && !work.text.match(product)) return ''
-  const keys = [...metrics, ...variables, ...units, ...work.datasets, ...work.conditions]
-  const labels = keys.map(scopeLabel)
+  const calendar = calendarLabels(work.text)
+  const keys = [...metrics, ...variables, ...units, ...work.datasets, ...work.conditions.filter(key => !calendar.has(key))]
+  // Display limits must not hide a changed reference period from the comparison.
+  const labels = [...keys.map(scopeLabel), ...calendar.values()]
   // Keep explicit roles before sorting. The same durations can belong to opposite windows.
   for (const [role, pattern] of Object.entries(timeRoles)) {
     for (const match of work.text.matchAll(pattern)) labels.push(role + ':' + scopeLabel(match[1] ?? match[2]!))
