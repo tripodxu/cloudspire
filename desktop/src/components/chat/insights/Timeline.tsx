@@ -44,10 +44,16 @@ function trajectorySource(row: Row): TrajectoryRow {
 }
 
 function eventLabel(row: Row, t: ReturnType<typeof useTranslation>) {
-  if (!row.label) return null
+  if (!row.label || row.label === 'tool_interrupted') return null
   if (row.kind === 'user') return userLabel(trajectorySource(row), t) ?? row.label
   if (row.kind === 'context' || row.kind === 'error') return contextLabel(trajectorySource(row), t)
   return row.label
+}
+
+function failureBadge(t: ReturnType<typeof useTranslation>, interrupted?: boolean, size?: 'xs') {
+  return <Badge tone={interrupted ? 'warning' : 'danger'} size={size}>
+    {t(interrupted ? 'trajectory.context.interrupted' : 'trajectory.status.error')}
+  </Badge>
 }
 
 function Original({ owner, row, agentId, revoke, onLocate, sourceRevision }: Omit<Props, 'refresh'> & { row: Row; sourceRevision: string }) {
@@ -128,7 +134,7 @@ function EventDetails({ row, priceSource, sourceRevision, change, ...props }: Pr
     <section className="@container min-w-0 space-y-3 break-words" aria-label={t('trajectory.detail.label')}>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold">{row.model || eventLabel(row, t) || s(row.kind)}</h3>
-        {row.error && row.label !== 'api_retry' && <Badge tone="danger">{t('trajectory.status.error')}</Badge>}
+        {row.error && row.label !== 'api_retry' && failureBadge(t, row.interrupted)}
         {row.truncated && <Badge tone="warning">{s('partial')}</Badge>}
         {row.attempt !== null && <Badge tone={row.label === 'api_retry' ? 'warning' : 'neutral'}>{s('attempt', { count: row.attempt })}</Badge>}
         {measured && (trace?.measurement === 'upstream'
@@ -177,7 +183,7 @@ function EventDetails({ row, priceSource, sourceRevision, change, ...props }: Pr
       {row.tools.map(tool => (
         <div key={tool.id} className="space-y-1 border-t border-[var(--color-border)] pt-2 text-xs">
           <span className="font-semibold">{tool.name || t('trajectory.kind.tool')}</span> · {tool.id}
-          {tool.error && <Badge tone="danger">{t('trajectory.status.error')}</Badge>}
+          {tool.error && failureBadge(t, tool.interrupted)}
           <p>{s('toolSize', { input: number(tool.inputBytes, unknown), result: number(tool.resultBytes, unknown), time: number(tool.durationMs, unknown) })}</p>
           {props.onLocate && visibleTools.get(tool.id) === 1 && <Button size="sm" variant="ghost"
             aria-label={t('trajectory.detail.locateInChat') + ' · ' + (tool.name || t('trajectory.kind.tool')) + ' · ' + tool.id}
@@ -209,6 +215,7 @@ function EventList({ page, more, loading, ...props }: Props & { page: EventPage;
     const terms = queryTerms(query)
     return terms.length ? events.filter(row => matchesQuery([
       row.requestId, row.preview, row.label, eventLabel(row, t), row.model, row.trace?.id, row.trace?.agentId,
+      row.interrupted && t('trajectory.context.interrupted'),
       ...row.advisors?.map(item => item.model) ?? [],
       ...row.tools.flatMap(tool => [tool.id, tool.name]),
     ].filter(Boolean).join('\n').toLowerCase(), terms)) : events
@@ -260,7 +267,7 @@ function EventList({ page, more, loading, ...props }: Props & { page: EventPage;
                     className="absolute inset-x-0 cursor-pointer space-y-1.5 rounded-[var(--radius-control)] px-3 py-2.5 hover:bg-[var(--color-surface-hover)] aria-selected:bg-[var(--color-surface-selected)]">
                     <div className="flex items-center gap-2 text-xs">
                       <span className="truncate font-semibold">{row.kind === 'error' && label ? label : s(row.kind)}</span>
-                      {row.error && row.label !== 'api_retry' && <Badge tone="danger" size="xs">{t('trajectory.status.error')}</Badge>}
+                      {row.error && row.label !== 'api_retry' && failureBadge(t, row.interrupted, 'xs')}
                       <span className="ml-auto shrink-0 tabular-nums">{tokens === null ? '' : t('settings.activity.tokenValue', { tokens: number(tokens, '') })}</span>
                     </div>
                     <div className="truncate text-xs text-[var(--color-text-secondary)]">

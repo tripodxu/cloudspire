@@ -105,8 +105,13 @@ export function mergeEvents(rows: InsightEvent[]) {
         tools.size > MAX_TOOL_BLOCKS || loc.size > 64,
     })
   }
-  const ordered = [...unique.values()].sort((a, b) => a.offset - b.offset)
-  type Tool = InsightEvent['tools'][number]
+  type Tool = InsightEvent['tools'][number] & { interrupted?: boolean }
+  const ordered = [...unique.values()].sort((a, b) => a.offset - b.offset).map(row => {
+    const [single] = row.tools
+    if (row.label !== 'tool_interrupted' || (row.kind !== 'result' && row.kind !== 'user') ||
+        !row.error || row.tools.length !== 1 || !single?.error) return row
+    return { ...row, tools: [{ ...single, interrupted: true }] }
+  })
   const calls = new Map<string, Tool | null>()
   const results = new Map<string, Tool | null>()
   for (const row of ordered) {
@@ -146,14 +151,18 @@ export function mergeEvents(rows: InsightEvent[]) {
     const cacheDelta = previous?.read == null || usage?.read == null ? null : usage.read - previous.read
     if (row.kind === 'request') previous = usage
     const toolTargets: string[] = []
-    const tools = row.tools.map(tool => {
+    const tools = row.tools.map((tool): Tool => {
       const call = calls.get(tool.id)
       const result = results.get(tool.id)
       if (!call || result === null || (row.kind !== 'request' && !isResultRow(row))) return tool
       toolTargets.push(tool.id)
       if (!result) return tool
-      return { ...call, durationMs: result.durationMs, resultBytes: result.resultBytes, error: call.error || result.error }
+      return { ...call, durationMs: result.durationMs, resultBytes: result.resultBytes, error: call.error || result.error,
+        ...(result.interrupted && !call.error && { interrupted: true }) }
     })
-    return { ...row, error: row.error || tools.some(tool => tool.error), tools, toolTargets, promptDelta, cacheDelta, prompt, turn }
+    // Keep the error bit for accounting. Only replace the badge if no separate failure is present.
+    const interrupted = (row.kind !== 'request' || !row.error) && tools.some(tool => tool.interrupted) &&
+      tools.every(tool => !tool.error || tool.interrupted)
+    return { ...row, error: row.error || tools.some(tool => tool.error), interrupted, tools, toolTargets, promptDelta, cacheDelta, prompt, turn }
   }).reverse()
 }

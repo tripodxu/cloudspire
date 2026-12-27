@@ -69,6 +69,15 @@ function projectionInput(item: BoundedHistoryEntry) {
   return content.length ? { ...item, entry: { ...entry, message: { ...message, content } } } : item
 }
 
+function interruptedShell(entry: RecordData, tools: InsightEvent['tools']) {
+  if (entry.type !== 'user' || tools.length !== 1 || !tools[0]?.error) return false
+  const data = object(entry.toolUseResult)
+  if (data.interrupted !== true || typeof data.stdout !== 'string' || typeof data.stderr !== 'string') return false
+  // The shell result belongs to the whole record. A second block with a missing ID is still a batch.
+  const content = object(entry.message).content
+  return Array.isArray(content) && content.filter(block => object(block).type === 'tool_result').length === 1
+}
+
 // A record can contain many tool blocks. Keep them inside its event, with
 // separate request/result byte counts. The trajectory locators stay authoritative.
 export function projectEvents(entries: BoundedHistoryEntry[], sessionId: string, agentId?: string, inherited?: Set<string>) {
@@ -114,7 +123,11 @@ export function projectEvents(entries: BoundedHistoryEntry[], sessionId: string,
       row.attempt = token(entry.retryAttempt)
     }
     row.rowId = identifier(source.id)
-    row.label = identifier(source.label)
+    // Reserve this label for structured results. Never infer cancellation from message text or labels.
+    row.label = source.label === 'tool_interrupted' ? null : identifier(source.label)
+    if (!row.label && (row.kind === 'result' || row.kind === 'user') && interruptedShell(entry, tools)) {
+      row.label = 'tool_interrupted'
+    }
     row.error ||= Boolean(source.isError || row.kind === 'error' || tools.some(tool => tool.error))
     // Never use agent IDs inferred from transcript text or expose raw API errors.
     if ((!row.error || source.kind === 'user') && !row.preview) {

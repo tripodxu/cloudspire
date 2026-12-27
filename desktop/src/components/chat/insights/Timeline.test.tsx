@@ -62,7 +62,7 @@ it('counts measured requests per user turn, retains missing totals and compares 
   expect(rows[0]?.turn).toEqual({ count: 1, measured: 0, tokens: null, change: null })
   expect(rows[2]?.turn).toEqual({ count: 2, measured: 1, tokens: 41, change: null })
   expect(rows[5]?.turn).toEqual({ count: 1, measured: 1, tokens: 39, change: -34 })
-  expect(rows.at(-1)?.turn).toEqual({ count: 2, measured: 2, tokens: 73, change: null })
+  expect(rows[rows.length - 1]?.turn).toEqual({ count: 2, measured: 2, tokens: 73, change: null })
   expect(mergeEvents([item(1)])[0]?.turn).toBeNull()
 })
 
@@ -75,7 +75,47 @@ it('uses exact tool pairs in both directions and refuses ambiguous results', () 
   expect(merged[0]?.tools[0]).toEqual({ ...result, name: 'Read', inputBytes: 12 })
   expect(merged[1]?.tools[0]).toMatchObject({ resultBytes: 300, error: true })
   const ambiguous = mergeEvents([reply, request, item(5, { kind: 'result', tools: [{ ...result, resultBytes: 50 }] })])
-  expect(ambiguous.at(-1)?.tools[0]).toEqual(call)
+  expect(ambiguous[ambiguous.length - 1]?.tools[0]).toEqual(call)
+})
+
+it('shows an interruption on both sides of a unique pair without hiding independent failures', async () => {
+  const call = { id: 'shell', name: 'Bash', durationMs: null, inputBytes: 10, resultBytes: null, error: false }
+  const result = { ...call, name: null, inputBytes: null, resultBytes: 80, durationMs: 35, error: true }
+  const request = item(1, { tools: [call] })
+  const stopped = item(2, { kind: 'result', rowId: 't:shell', label: 'tool_interrupted',
+    error: true, model: null, preview: '', usage: null, tools: [result] })
+  const failed = item(0, { ...stopped, key: 'other', offset: 0, rowId: 't:other', label: null,
+    tools: [{ ...result, id: 'other' }] })
+  vi.spyOn(api, 'get').mockResolvedValue({ ...page(0, 0), events: [stopped, request, failed] })
+  render(<Timeline owner={owner} refresh={vi.fn()} revoke={vi.fn()} />)
+  expect(await screen.findByRole('option', { name: /Tool result.*Interrupted/ })).toBeVisible()
+  expect(screen.getByRole('option', { name: /Tool result.*Failed/ })).toBeVisible()
+  expect(screen.queryByText('tool_interrupted')).toBeNull()
+  const details = within(screen.getByRole('region'))
+  expect(details.queryByText('Failed')).toBeNull()
+  expect(details.getAllByText('Interrupted')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('option', { name: /Interrupted.*answer-1/ }))
+  expect(details.queryByText('Failed')).toBeNull()
+  expect(details.getAllByText('Interrupted')).toHaveLength(2)
+  expect(mergeEvents([request, stopped])).toMatchObject([{ error: true }, { error: true }])
+})
+
+it('does not spread an interruption to ambiguous IDs, an API failure or other failed tools', () => {
+  const call = { id: 'run', name: 'Bash', durationMs: null, inputBytes: 10, resultBytes: null, error: false }
+  const result = { ...call, name: null, error: true }
+  const request = item(1, { tools: [call] })
+  const stopped = item(2, { kind: 'result', label: 'tool_interrupted', error: true, tools: [result] })
+  const second = { ...result, id: 'other' }
+  const failed = item(3, { kind: 'result', error: true, tools: [second] })
+  for (const events of [
+    [request, stopped, { ...failed, tools: [result] }],
+    [{ ...request, error: true }, stopped],
+    [request, { ...stopped, tools: [result, second] }],
+    [request, { ...stopped, kind: 'trace' as const }],
+  ]) expect(mergeEvents(events).pop()?.interrupted).toBe(false)
+  const mixed = mergeEvents([{ ...request, tools: [call, { ...call, id: 'other' }] }, stopped, failed]).pop()!
+  expect(mixed).toMatchObject({ error: true, interrupted: false })
+  expect(mixed.tools.map(tool => !!tool.interrupted)).toEqual([true, false])
 })
 
 it.each(['user', 'context'] as const)('pairs results in a mixed %s record without inventing a turn or a second locator', async kind => {
@@ -93,7 +133,7 @@ it.each(['user', 'context'] as const)('pairs results in a mixed %s record withou
   expect(rows[1]).toMatchObject({ tools: [paired], toolTargets: ['read'] })
   expect(rows[2]).toMatchObject({ tools: [paired], toolTargets: ['read'] })
   const ambiguous = mergeEvents([mixed, request, item(4, { kind: 'result', usage: null, tools: [result] })])
-  expect(ambiguous.at(-1)).toMatchObject({ tools: [call], toolTargets: [] })
+  expect(ambiguous[ambiguous.length - 1]).toMatchObject({ tools: [call], toolTargets: [] })
   const get = vi.spyOn(api, 'get').mockImplementation(async url => {
     if (url.includes('/trajectory/')) return { rowId, truncated: false, entries: [
       { uuid: 'mix', type: 'user', message: { content: [

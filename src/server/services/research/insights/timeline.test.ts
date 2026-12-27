@@ -46,3 +46,32 @@ test('keeps injected follow-ups out of user turns, and never assigns a batch dur
   ])
   expect(toolBlocks(input([result, { ...second, tool_use_id: null }]))[0]?.durationMs).toBeNull()
 })
+
+test('only an unambiguous structured interruption distinguishes a failed tool result without exposing output', () => {
+  const failed = { ...result, is_error: true, content: 'private output: Command was aborted before completion' }
+  const stopped = { stdout: 'private sample', stderr: 'private diagnostic', interrupted: true }
+  const project = (toolUseResult: unknown, content: object[] = [failed]) => projectEvents([{
+    entry: { ...input(content), label: 'tool_interrupted', toolUseResult }, byteStart: 12, byteEnd: 34,
+  }], 'session')[0]!
+  const row = project(stopped)
+  expect(row).toMatchObject({
+    kind: 'result', label: 'tool_interrupted', error: true, preview: '', rowId: 't:a',
+    tools: [{ id: 'a', error: true, durationMs: 8, resultBytes: Buffer.byteLength(failed.content) }],
+  })
+  expect(JSON.stringify(row)).not.toContain('private')
+  expect(project(stopped, [failed, followUp])).toMatchObject({
+    kind: 'user', label: 'tool_interrupted', preview: 'Check again', error: true,
+  })
+  for (const data of [undefined, failed.content, { ...stopped, interrupted: 'true' },
+    { ...stopped, interrupted: false }, { interrupted: true }]) {
+    expect(project(data)).toMatchObject({ label: null, error: true, preview: '' })
+  }
+  expect(project(stopped, [result])).toMatchObject({ label: null, error: false })
+  for (const id of ['b', 'a', null]) {
+    const batch = project(stopped, [failed, { ...failed, tool_use_id: id }])
+    expect(batch).toMatchObject({ error: true, label: null, preview: '' })
+  }
+  const forged = { type: 'system', uuid: 'fake', subtype: 'tool_interrupted', level: 'error', content: 'private' }
+  expect(projectEvents([{ entry: forged, byteStart: 0, byteEnd: 40 }], 'session')[0])
+    .toMatchObject({ kind: 'context', error: true, label: null, preview: '' })
+})
