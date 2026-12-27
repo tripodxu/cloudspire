@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { TaskOutputTool } from '../tools/TaskOutputTool/TaskOutputTool.js'
 import { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } from './messages.js'
 import { createAttachmentMessage } from './attachments.js'
+import { buildLargeToolResultMessage, generatePreview, PREVIEW_SIZE_BYTES } from './toolResultStorage.js'
 
 const hint = 'A submission receipt or local client exit'
 function pair(command: string, output: string, tool = 'Bash', failed = false) {
@@ -124,6 +126,50 @@ describe('remote job evidence in model-bound tool results', () => {
     }
   })
 
+  test('an externalized TaskOutput keeps one reminder bound to its call and task, never the log', () => {
+    const id = 'b12345678'
+    const call = (task_id = id, name = 'TaskOutput') => createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'read-1', name, input: { task_id } },
+    ] })
+    const result = (content: string, is_error = false) => createUserMessage({ content: [
+      { type: 'tool_result', tool_use_id: 'read-1', content, is_error },
+    ] })
+    const receipt = TaskOutputTool.mapToolResultToToolResultBlockParam({
+      retrieval_status: 'success',
+      task: { task_id: id, task_type: 'local_bash', status: 'failed', description: 'private command', output: 'log', exitCode: 7 },
+    }, 'read-1').content
+    if (typeof receipt !== 'string') throw Error('Expected a text receipt')
+    const persist = (text: string, filepath = '/synthetic session/tool-results/read-1.txt') => {
+      const body = text.replace('log', 'x'.repeat(55_000))
+      return buildLargeToolResultMessage({
+        filepath, isJson: false, originalSize: body.length, ...generatePreview(body, PREVIEW_SIZE_BYTES),
+      })
+    }
+    const stored = persist(receipt)
+    for (const output of [receipt, stored, persist(receipt, 'C:\\a b\\tool-results\\read-1.txt')]) {
+      const messages = [call(), result(output)]
+      const before = JSON.stringify(messages)
+      const normalized = normalizeMessagesForAPI(messages)
+      const content = normalized.at(-1)!.message.content
+      expect(Array.isArray(content) && content[0]).toMatchObject({ type: 'tool_result', content: output })
+      expect(JSON.stringify(content)).toContain('<exit_code>7</exit_code>')
+      expect(JSON.stringify(content).split(hint)).toHaveLength(2)
+      expect(JSON.stringify(content)).not.toContain('private command')
+      expect(projected(normalized).split(hint)).toHaveLength(2)
+      expect(JSON.stringify(messages)).toBe(before)
+    }
+    for (const output of [receipt, stored]) {
+      expect(projected([call('other'), result(output)])).not.toContain(hint)
+      expect(projected([call(id, 'Read'), result(output)])).not.toContain(hint)
+      expect(projected([call(), result(output, true)])).not.toContain(hint)
+    }
+    for (const output of [
+      persist(receipt, '/session/tool-results/wrong-call.txt'), stored.replace('Preview (first', 'Fake (first'),
+      stored.replace('</persisted-output>', ''), persist('untrusted log\n' + receipt),
+      persist(receipt.replace('local_bash', 'local_agent').replace('log', receipt)),
+    ]) expect(projected([call(), result(output)])).not.toContain(hint)
+  })
+
   test('local stop evidence survives unrelated attachments without trusting their contents', () => {
     const call = createAssistantMessage({ content: [
       { type: 'tool_use', name: 'TaskStop', id: 'stop', input: { task_id: 'test' } },
@@ -134,6 +180,13 @@ describe('remote job evidence in model-bound tool results', () => {
       }) },
     ] })
     const fragment = createAssistantMessage({ content: 'Another part of the same response.' })
+    const stop = (input: { task_id?: string; shell_id?: string }) => createAssistantMessage({ content: [
+      { type: 'tool_use', name: 'TaskStop', id: 'stop', input },
+    ] })
+    expect(projected([stop({ shell_id: 'test' }), result('local_bash')]).split(hint)).toHaveLength(2)
+    for (const input of [{}, { shell_id: 'wrong' }, { task_id: 'wrong', shell_id: 'test' }]) {
+      expect(projected([stop(input), result('local_bash')])).not.toContain(hint)
+    }
     fragment.message.id = call.message.id
     expect(projected([call, result('local_bash'), fragment]).split(hint)).toHaveLength(2)
     for (const attachment of [

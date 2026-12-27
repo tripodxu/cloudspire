@@ -1,4 +1,4 @@
-import type { MessageParam, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
+import type { MessageParam, ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import { BASH_TOOL_NAME } from '../tools/BashTool/toolName.js'
 import { POWERSHELL_TOOL_NAME } from '../tools/PowerShellTool/toolName.js'
 import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
@@ -59,15 +59,30 @@ function jobCommand(input: unknown, failed: boolean) {
   return !infoFlag.test(invocation) && (program === 'qsub' || !versionFlag.test(invocation))
 }
 
-function localClient(tool: string, output: unknown) {
-  if (typeof output !== 'string') return false
-  if (tool === TASK_OUTPUT_TOOL_NAME) {
-    // Only inspect the TaskOutput envelope, never the embedded command log.
-    return /^<retrieval_status>\w+<\/retrieval_status>\s*<task_id>[^<]+<\/task_id>\s*<task_type>local_bash<\/task_type>/.test(output)
+// Match buildLargeToolResultMessage's text preview at offset zero. The path is
+// only a cross-check against the tool-use ID, never a file to open.
+const storedTask = /^<persisted-output>\nOutput too large \(\d+(?:\.\d)?KB\)\. Full output saved to: [^\r\n]+[\\/]tool-results[\\/]([^\\/\r\n]+)\.txt\n\nPreview \(first 2KB\):\n/
+const taskHeader = /^<retrieval_status>(?:success|timeout|not_ready)<\/retrieval_status>\n\n<task_id>([\w.-]+)<\/task_id>\n\n<task_type>local_bash<\/task_type>\n\n<status>/
+
+function localClient(call: ToolUseBlockParam, output: unknown) {
+  const { input } = call
+  if (typeof output !== 'string' || !input || typeof input !== 'object') return false
+  const taskId = ('task_id' in input ? input.task_id : undefined) ??
+    (call.name === TASK_STOP_TOOL_NAME && 'shell_id' in input ? input.shell_id : undefined)
+  if (typeof taskId !== 'string' || !taskId) return false
+  if (call.name === TASK_OUTPUT_TOOL_NAME) {
+    let start = 0
+    if (output.startsWith('<persisted-output>')) {
+      const prefix = storedTask.exec(output)
+      if (!prefix || prefix[1] !== call.id || !output.endsWith('\n</persisted-output>')) return false
+      start = prefix[0].length
+    }
+    return taskHeader.exec(output.slice(start))?.[1] === taskId
   }
-  if (tool !== TASK_STOP_TOOL_NAME) return false
+  if (call.name !== TASK_STOP_TOOL_NAME) return false
   try {
-    return jsonParse(output)?.task_type === 'local_bash'
+    const result = jsonParse(output)
+    return result?.task_type === 'local_bash' && result.task_id === taskId
   } catch {
     return false
   }
@@ -103,7 +118,7 @@ export function withShellJobGuidance<T extends Turn>(
     }
     const block = byId ? byId.get(call.id) : content[0]
     return block?.type === 'tool_result' && block.tool_use_id === call.id &&
-      (shell ? jobCommand(call.input, !!block.is_error) : localClient(call.name, originalReceipt(block)))
+      (shell ? jobCommand(call.input, !!block.is_error) : !block.is_error && localClient(call, originalReceipt(block)))
   }))
   if (!relevant || content.includes(reminder)) return messages
   return [...messages.slice(0, -1), { ...user, message: { ...user.message, content: [...content, reminder] } }]
