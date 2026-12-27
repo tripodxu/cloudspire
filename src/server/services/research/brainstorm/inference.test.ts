@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { resolveResearchSelection } from '../../../../shared/research.js'
 import { brainstormGuide } from '../../../../tools/ResearchBrainstormTool/skill.js'
 import { compareWork } from './analysis.js'
+import { createArtifacts } from './artifacts.js'
 import type { Kind, Quote, RunInput } from './contracts.js'
-import { allowedQuotes, applyResponse, finishReport, packet } from './inference.js'
+import { allowedQuotes, applyResponse, finishReport, needsRecheck, packet } from './inference.js'
 
 const input: RunInput = {
   requestId: 'study', language: 'zh', strategy: 'dispute', question: '比较多个独立来源的降水与气温偏差',
@@ -303,4 +305,64 @@ test('large deliveries preserve counterevidence, source types and independent or
   expect(sent.some(row => row.ref.sourceId === 'hidden')).toBe(false)
   expect(noisy.request.content).not.toContain('private title')
   expect(noisy.lookup.get('E1')![0]!.quote).toBe('Contrary finding')
+})
+
+test('a 1:32 dispute preserves the only control through proposal, challenge and recheck', async () => {
+  const control = 'ERA5 temperature RMSE decreased in the control.'
+  const materials = [
+    { title: 'control', text: control },
+    { title: 'collection', text: Array.from({ length: 32 }, (_, i) => 'ERA5 temperature RMSE increased in trial ' + i + '.').join('\n') },
+  ]
+  const study: RunInput = {
+    ...input, question: 'Does ERA5 temperature RMSE decrease?', materials,
+    model: { id: 'fixture', kinds: ['artifact'], allowPrivate: false },
+  }
+  const selection = resolveResearchSelection({ version: 1, brainstorm: true })
+  const local = createArtifacts('session', materials, selection, new AbortController().signal)
+  const { hits } = await local.search(['ERA5'])
+  expect(hits).toHaveLength(33)
+  const report = compareWork(study, [], hits, [])
+  const links = report.conflicts.flatMap(row => row.links)
+  expect(links.filter(link => link.relation === 'contradicts')).toHaveLength(32)
+  for (const stage of ['propose', 'challenge', 'dispute'] as const) {
+    const data = packet(stage, study, allowedQuotes(study, [], hits), report.candidates, links)
+    expect(data.lookup.size).toBe(32)
+    expect(data.lookup.get('E1')![0]!.title).toBe('collection')
+    expect([...data.lookup.values()].flat().filter(row => row.quote === control)).toHaveLength(1)
+    expect(data.request.content).toContain(control)
+    if (stage === 'propose') {
+      const raw = JSON.stringify({ candidates: [draft('RMSE increases', 0)] })
+      expect(applyResponse(raw, data, report, study)).toBe(true)
+      expect(needsRecheck(report.candidates, links)).toBe(true)
+    }
+  }
+})
+
+test('a full dispute packet keeps complete pairs across claims and prioritizes the active candidate', () => {
+  const pairs = Array.from({ length: 17 }, (_, i) => ({
+    supports: quote('Control ' + i, 'control-' + i),
+    contradicts: quote('Counter ' + i, 'counter-' + i),
+  }))
+  const rows = pairs.flatMap(pair => [pair.supports, pair.contradicts])
+  const links = pairs.flatMap((pair, i) => (['supports', 'contradicts'] as const).map(relation => ({
+    claimId: 'claim.' + i, relation, ref: pair[relation].ref,
+  })))
+  const last = pairs.at(-1)!
+  const { candidates } = proposals([draft('Review the final control', 0)], [last.supports])
+  candidates[0]!.disputed = true
+  const data = packet('dispute', input, rows, candidates, links)
+  const sent = new Set([...data.lookup.values()].flat())
+  expect(sent.size).toBe(32)
+  expect(pairs.filter(pair => sent.has(pair.supports) && sent.has(pair.contradicts))).toHaveLength(16)
+  expect(sent.has(last.supports) && sent.has(last.contradicts)).toBe(true)
+})
+
+test('a withheld side cannot reserve a slot for its counterpart in the permitted packet', () => {
+  const rows = Array.from({ length: 33 }, (_, i) => quote('Observation ' + i, 'station.' + i))
+  const hidden = quote('Private exception', 'hidden', 'github')
+  const data = packet('propose', input, allowedQuotes(input, ['hidden'], [...rows, hidden]), [], [
+    { ref: rows.at(-1)!.ref, relation: 'supports', claimId: 'test' },
+    { ref: hidden.ref, relation: 'contradicts', claimId: 'test' },
+  ])
+  expect(data.request.content).toBe(packet('propose', input, rows, []).request.content)
 })

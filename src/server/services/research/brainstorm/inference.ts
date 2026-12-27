@@ -101,6 +101,35 @@ function interleave(groups: Quote[][], keyOf: (row: Quote) => string) {
   }).sort((a, b) => a.round - b.round).map(row => row.group)
 }
 
+// Reserve one representative per side before filling the remaining space in
+// the existing order. Only groups already in the authorized packet can qualify.
+function boundedEvidence(groups: Quote[][], conflicts: EvidenceLink[], focus: Set<string>) {
+  if (groups.length <= evidenceLimit || !conflicts.length) return groups.slice(0, evidenceLimit)
+  const positions = new Map<string, number>()
+  groups.forEach((group, i) => group.forEach(row => positions.set(row.ref.digest, i)))
+  const claims = new Map<string, { supports: number; contradicts: number; focused: boolean }>()
+  for (const { claimId, ref, relation } of conflicts) {
+    const i = positions.get(ref.digest)
+    if (i === undefined || relation === 'background') continue
+    const pair = claims.get(claimId) ?? { supports: Infinity, contradicts: Infinity, focused: false }
+    pair[relation] = Math.min(pair[relation], i)
+    pair.focused ||= focus.has(ref.digest)
+    claims.set(claimId, pair)
+  }
+  const pairs = [...claims.values()]
+    .filter(pair => Number.isFinite(pair.supports) && Number.isFinite(pair.contradicts))
+    .sort((a, b) => Number(b.focused) - Number(a.focused) || a.contradicts - b.contradicts)
+  const keep = new Set<number>()
+  for (const { supports, contradicts } of pairs) {
+    if (keep.size === evidenceLimit) break
+    if (keep.size === evidenceLimit - 1 && !keep.has(supports) && !keep.has(contradicts)) continue
+    keep.add(supports)
+    keep.add(contradicts)
+  }
+  for (let i = 0; keep.size < evidenceLimit; i++) keep.add(i)
+  return groups.filter((_, i) => keep.has(i))
+}
+
 export function packet(
   stage: ModelStage, input: RunInput, permitted: Quote[], candidates: Candidate[], conflicts: EvidenceLink[] = [],
 ) {
@@ -124,7 +153,7 @@ export function packet(
     : ordered
   sorted.sort((a, b) => priority(b) - priority(a))
   const revisions = new Map<string, string>()
-  const evidence = sorted.slice(0, evidenceLimit).map((group, index) => {
+  const evidence = boundedEvidence(sorted, conflicts, focus).map((group, index) => {
     const id = 'E' + (index + 1)
     lookup.set(id, group)
     const { ref, quote } = group[0]!
