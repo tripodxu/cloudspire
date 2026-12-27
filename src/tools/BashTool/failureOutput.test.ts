@@ -31,7 +31,10 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-async function invoke(text: string, beforeRead?: () => Promise<void>, code = 7, command = 'fixture') {
+async function invoke(
+  text: string, beforeRead?: () => Promise<void>, code = 7, command = 'fixture',
+  interrupted = false, stderr = '',
+) {
   await writeFile(output.path, text)
   const stdout = await output.getStdout()
   if (beforeRead) await beforeRead()
@@ -39,7 +42,7 @@ async function invoke(text: string, beforeRead?: () => Promise<void>, code = 7, 
   const exec = spyOn(shell, 'exec').mockResolvedValue({
     status: 'completed', taskOutput: output, background: () => false, cleanup() {}, kill() {},
     result: Promise.resolve({
-      code, interrupted: code === 137, stdout, stderr: '',
+      code, interrupted, stdout, stderr,
       ...(!output.outputFileRedundant && {
         outputTaskId: output.taskId, outputFilePath: output.path, outputFileSize: output.outputFileSize,
       }),
@@ -57,8 +60,8 @@ async function invoke(text: string, beforeRead?: () => Promise<void>, code = 7, 
   }
 }
 
-async function failure(text: string, beforeRead?: () => Promise<void>, code = 7) {
-  const error = await invoke(text, beforeRead, code).catch(e => e)
+async function failure(text: string, beforeRead?: () => Promise<void>, code = 7, interrupted = false, stderr = '') {
+  const error = await invoke(text, beforeRead, code, 'fixture', interrupted, stderr).catch(e => e)
   expect(error).toBeInstanceOf(ShellError)
   return formatError(error)
 }
@@ -84,6 +87,19 @@ test('a missing output cannot replace the original failure with a file error', a
 
 test('a short failed foreground run still reports precisely its own output', async () => {
   expect(await failure('mesh unavailable')).toBe('Exit code 7\nmesh unavailable')
+})
+
+test('remote launcher exit codes preserve diagnostics without guessing a cause or duplicating the merged stream', async () => {
+  for (const code of [137, 143]) {
+    const text = 'x'.repeat(getMaxOutputLength() + 100) + '\nworker stopped before writing output'
+    const message = await failure(text, undefined, code)
+    expect(message).toStartWith('Exit code ' + code)
+    expect(message).toEndWith('worker stopped before writing output')
+    expect(message).not.toMatch(/interrupt|timed out|out of memory/i)
+  }
+  const actualTimeout = await failure('partial results', undefined, 143, false, 'Command timed out after 5s')
+  expect(actualTimeout).toBe('Exit code 143\nCommand timed out after 5s\npartial results')
+  expect(await failure('same output', undefined, 1, false, 'same output')).toBe('Exit code 1\nsame output')
 })
 
 test('a changed output and an unreadable tail never replace the exit result or expose paths', async () => {
@@ -113,6 +129,6 @@ test('successful commands, false checks and interruptions never request a failur
   expect((await invoke(text, removeOutput, 0)).data.stdout).toContain('xxx')
   const negative = await invoke(text, removeOutput, 1, 'test -s output.nc')
   expect(negative.data.returnCodeInterpretation).toContain('Condition is false')
-  expect(await failure(text, undefined, 137)).toStartWith('Exit code 137')
+  expect(await failure(text, undefined, 137, true)).toContain('interrupted by user')
   expect(read).not.toHaveBeenCalled()
 })

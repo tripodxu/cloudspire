@@ -715,10 +715,12 @@ export const BashTool = buildTool({
         throw new Error(result.preSpawnError);
       }
       if (interpretationResult.isError && !isInterrupt) {
-        // stderr is merged into stdout (merged fd); outputWithSbFailures
-        // already has the diagnostic preview. Pass '' for stdout to avoid
-        // duplication in getErrorParts() and processBashCommand.
-        throw new ShellError('', outputWithSbFailures, result.code, result.interrupted);
+        // Child streams share an fd. ShellCommand can still add a separate
+        // timeout or launcher diagnostic after collecting the merged stream.
+        const diagnostic = result.stderr && !outputWithSbFailures.includes(result.stderr)
+          ? [result.stderr, outputWithSbFailures].filter(Boolean).join('\n')
+          : outputWithSbFailures
+        throw new ShellError('', diagnostic, result.code, result.interrupted)
       }
       wasInterrupted = result.interrupted;
     } finally {
