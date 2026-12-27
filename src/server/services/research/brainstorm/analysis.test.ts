@@ -1,0 +1,114 @@
+import { expect, test } from 'bun:test'
+import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { compareWork } from './analysis.js'
+import { runInput } from './contracts.js'
+
+function compare(...quotes: string[]) {
+  const materials = quotes.map((text, i) => ({ title: 'study-' + i, text }))
+  const input = runInput.parse({
+    requestId: 'compare', language: 'zh', question: '这些资料给出哪些结果？', materials,
+    chosen: { online: false }, budget: { calls: 0, tokens: 0, concurrency: 1, seconds: 10 }, strategy: 'batch',
+  })
+  const evidence = materials.map(({ title, text }) => ({
+    title, quote: text, upstream: title,
+    ref: createEvidenceRef({
+      kind: 'artifact', scopeId: 'scope', sourceId: title, revision: 'r1', unitId: 'p1', text,
+    }, 0, text.length),
+  }))
+  return compareWork(input, [], evidence, [])
+}
+
+test('extracts weather measurements without changing passages or their evidence anchors', () => {
+  const rain = '资料 A 使用 ERA5，24 小时降水 RMSE 为 12 mm，FSS 为 0.52。'
+  const wind = '资料 B 的 850 hPa 气温偏差为 -2 °C，风速偏差为 3 m/s。'
+  const { works, evidence } = compare(rain, wind)
+  expect(works[0]!.datasets).toEqual(['ERA5'])
+  expect(works[0]!.conditions).toContain('24 小时')
+  expect(works[0]!.metrics).toEqual(['RMSE 为 12 mm', 'FSS 为 0.52'])
+  expect(works[1]!.conditions).toContain('850 hPa')
+  expect(works[1]!.metrics).toEqual(['气温偏差为 -2 °C', '风速偏差为 3 m/s'])
+  expect(works.map(work => work.text)).toEqual([rain, wind])
+  expect(works.map(work => work.links[0]!.ref)).toEqual(evidence.map(item => item.ref))
+})
+
+test('keeps levels, dates and time windows out of effect measurements', () => {
+  const { works } = compare('ERA5-Land 在 2023-07-01 00 UTC 的 850 hPa、500 hPa 场，预报时效 6 h。')
+  expect(works[0]!.datasets).toEqual(['ERA5-Land'])
+  expect(works[0]!.metrics).toEqual([])
+})
+
+test('retains a named product release and a rate without guessing a rain amount', () => {
+  const { works } = compare('IMERG V07B estimates a rain rate of 2.5 mm/h.')
+  expect(works[0]!.datasets).toContain('IMERG')
+  expect(works[0]!.versions).toContain('V07B')
+  expect(works[0]!.metrics.join(' ')).toContain('2.5 mm/h')
+})
+
+test('groups only verbatim repeats and keeps case, signs, exponents and releases attached to their own anchors', () => {
+  const distinct = [
+    '功率 1 mW。', '功率 1 MW。', '测量值 1 Pa。', '测量值 1 pA。', '经度 -12°。', '经度 +12°。',
+    '发布 V07B。', '发布 V07b。', '面积 1 m²。', '面积 1 m2。',
+  ]
+  const { works, evidence } = compare(...distinct, distinct[0]!)
+  expect(works.map(work => work.text)).toEqual(distinct)
+  for (const work of works) {
+    expect(work.links.map(link => link.ref)).toEqual(evidence.filter(e => e.quote === work.text).map(e => e.ref))
+  }
+})
+
+test('distinguishes quantities measured at the same level and levels of the same quantity', () => {
+  const { conflicts } = compare(
+    'ERA5 850 hPa 气温 RMSE 下降。', 'ERA5 850 hPa 风速 RMSE 提高。', 'ERA5 500 hPa 气温 RMSE 提高。',
+  )
+  expect(conflicts).toEqual([])
+})
+
+test('respects weather windows even when a product and physical unit are not supplied', () => {
+  const { conflicts } = compare('集合方案的 24 小时降水预报准确率提高。', '集合方案的 6 小时降水预报准确率下降。')
+  expect(conflicts).toEqual([])
+})
+
+test('recognizes the same time window and rain rate in equivalent notation', () => {
+  const { conflicts } = compare('IMERG V07 24 小时降水 RMSE 下降了 1 mm h-1。', 'IMERG V07 24h 降水 RMSE 提高了 2 mm/h。')
+  expect(conflicts.map(group => group.links.map(link => link.ref.sourceId))).toEqual([['study-0', 'study-1']])
+})
+
+for (const [difference, text] of [
+  ['rate versus amount', 'IMERG V07 24 小时降水 RMSE 提高了 2 mm/h。'],
+  ['different duration', 'IMERG V07 6 小时降水 RMSE 提高了 2 mm。'],
+  ['different release', 'IMERG V06 24 小时降水 RMSE 提高了 2 mm。'],
+  ['different metric', 'IMERG V07 24 小时降水 FSS 提高了 0.05。'],
+  ['different dataset', 'ERA5 V07 24 小时降水 RMSE 提高了 2 mm。'],
+  ['unspecified measure', 'IMERG V07 24 小时降水预报提高了。'],
+] as const) {
+  test('does not infer opposition from ' + difference, () => {
+    const report = compare('IMERG V07 24 小时降水 RMSE 下降了 1 mm。', text)
+    expect(report.works).toHaveLength(2)
+    expect(report.conflicts).toEqual([])
+  })
+}
+
+test('separates opposing measurements and keeps a third unrelated condition out of both', () => {
+  const { conflicts } = compare(
+    'ERA5 24 小时降水 RMSE 下降了 1 mm。', 'ERA5 24 小时降水 RMSE 提高了 2 mm。',
+    'ERA5 24 小时降水 FSS 提高了 0.1。', 'ERA5 24 小时降水 FSS 下降了 0.2。',
+    'ERA5 6 小时降水 RMSE 提高了 1 mm。',
+  )
+  expect(conflicts.map(group => group.links.map(link => link.ref.sourceId).sort())).toEqual([
+    ['study-0', 'study-1'], ['study-2', 'study-3'],
+  ])
+  expect(new Set(conflicts.flatMap(group => group.links.map(link => link.claimId))).size).toBe(2)
+})
+
+test('keeps independent software disputes separate, including negative findings in other releases', () => {
+  const { conflicts } = compare(
+    'Raster caching improves frame rate on static scenes in v1.0.',
+    'Raster caching does not improve frame rate on static scenes in v2.0.',
+    'Delta encoding reduces transfer time on archive chunks.',
+    'Delta encoding does not reduce transfer time on archive chunks.',
+  )
+  expect(conflicts.map(group => group.links.map(link => [link.ref.sourceId, link.relation]))).toEqual([
+    [['study-0', 'supports'], ['study-1', 'contradicts']],
+    [['study-2', 'supports'], ['study-3', 'contradicts']],
+  ])
+})

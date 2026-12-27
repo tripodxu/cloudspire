@@ -25,17 +25,30 @@ const copy = {
 } as const
 
 type Field = 'methods' | 'conditions' | 'metrics' | 'datasets' | 'versions' | 'limits'
+const product = /\b(?:ERA5(?:[-‑ ]Land|T)?|(?:GPM\s+)?IMERG|IBTrACS|MERRA-2|CHIRPS|CMIP[56])\b/giu
+const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidity)\b|气温|氣溫|温度|风速|風速|降水|降雨|湿度|濕度/giu
+const scale = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min|hPa)\b|小时|小時|時間|시간|分钟|分鐘|天)/giu
+const quantity = /[+\-−]?\d+(?:[.,]\d+)?/u
+const unit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|m\s*(?:\/\s*s|s[−-]1)\b|°\s*C\b|℃|毫米(?:\/小时)?|米\/秒)/u
+const metric = /\b(?:RMSE|MAE|MSE|FSS|CRPS|Brier(?:\s+score)?|Rx1day|bias)\b|(?:气温|氣溫|温度|風速|风速|降水|降雨)?(?:偏差|均方根误差|均方根誤差|平均绝对误差)/giu
+const reading = new RegExp(
+  '(?:' + metric.source + ')(?:\\s*(?:is|was|of|为|為|是|[=:：])?\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?)?' +
+  '|' + quantity.source + '\\s*' + unit.source, 'giu',
+)
+
 const fields: Record<Field, RegExp> = {
   methods: /(?:method|approach|algorithm|intervention|technique|model|方法|手法|模型|算法|방식|방법)\s*[:：=]\s*([^;；。\n]{1,100})/giu,
   conditions: /(?:condition|control|baseline|setting|条件|條件|对照|基线|基準|조건|대조)\s*[:：=]\s*([^;；。\n]{1,100})|\b(?:under|when|compared (?:to|with))\s+([^.;\n]{2,100})/giu,
   metrics: /(?:metric|measure|指标|指標|지표)\s*[:：=]\s*([^;；。\n]{1,80})|(?:[-+]?\d+(?:[.,]\d+)?\s*(?:%|ms|s\b|MB\b|GB\b|fps|倍|秒)|\b(?:F1|AUC|accuracy|latency|throughput|recall|precision|BLEU|perplexity)\b|准确率|延迟|时延|召回率|精度|正確率|정확도)/giu,
   datasets: /(?:data\s*set|data|corpus|benchmark|数据集|資料集|语料|データ|데이터)\s*[:：=]\s*([^;；。\n]{1,100})/giu,
-  versions: /\b(?:[0-9a-f]{40}|v?\d+\.\d+\.\d+(?:-[\w.-]+)?|v\d+\.\d+|(?:commit|sha)\s*[:=]?\s*[\da-f]{7,40})\b/giu,
+  versions: /\b(?:[0-9a-f]{40}|v?\d+\.\d+\.\d+(?:-[\w.-]+)?|v\d+\.\d+|v\d{1,3}(?:[a-z]|r\d+)?|(?:commit|sha)\s*[:=]?\s*[\da-f]{7,40})\b/giu,
   limits: /(?:limit(?:ation)?s?|boundary|局限|限制|边界|適用範囲|한계)\s*[:：=]\s*([^;；。\n]{1,100})|\b(?:only|except|fails? on)\s+([^.;\n]{2,100})/giu,
 }
 
-function extract(field: Field, text: string) {
-  return [...new Set(Array.from(text.matchAll(fields[field]), m => (m[1] ?? m[2] ?? m[0]).trim()))].slice(0, 8)
+function extract(field: Field, text: string, inline?: RegExp) {
+  const values = new Set(Array.from(text.matchAll(fields[field]), m => (m[1] ?? m[2] ?? m[0]).trim()))
+  if (inline) for (const match of text.matchAll(inline)) values.add(match[0])
+  return [...values].slice(0, 8)
 }
 
 export function uniqueLinks(links: EvidenceLink[]) {
@@ -49,10 +62,25 @@ function direction(text: string) {
   return 'unknown'
 }
 
-function compatible(a: string[], b: string[]) {
-  const keys = new Set(b)
-  const common = a.filter(key => keys.has(key)).length
-  return common >= 1 && common >= Math.min(a.length, b.length) * 0.4
+function compatible(a: Set<string>, b: Set<string>) {
+  let common = 0
+  for (const key of a) if (b.has(key)) common++
+  return common >= 1 && common >= Math.min(a.size, b.size) * 0.4
+}
+
+// Compare like measurements only. Keep releases in scope for scientific results,
+// while still flagging software regressions across different repository versions.
+const measuredUnit = new RegExp(quantity.source + '\\s*(' + unit.source + ')', 'giu')
+function measurementScope(work: Work) {
+  const metrics = work.text.match(metric) ?? []
+  const variables = work.text.match(observable) ?? []
+  const units = Array.from(work.text.matchAll(measuredUnit), m => m[1]!)
+  if (!metrics.length && !variables.length && !units.length && !work.text.match(product)) return ''
+  const keys = [...metrics, ...variables, ...units, ...work.datasets, ...work.conditions]
+  const labels = keys.map(value => normalized(value).replace(/\s+/gu, '')
+    .replace(/^(\d+(?:\.\d+)?)-?(?:hours?|hrs?|小时|小時|時間|시간)$/u, '$1h')
+    .replace(/^mm(?:h[−-]1|\/hrs?)$/u, 'mm/h'))
+  return JSON.stringify([...new Set([...labels, ...extract('versions', work.text)])].sort())
 }
 
 function linksFor(id: string, rows: EvidenceLink[], relation: EvidenceLink['relation']) {
@@ -60,8 +88,8 @@ function linksFor(id: string, rows: EvidenceLink[], relation: EvidenceLink['rela
 }
 
 export function evidenceGroup({ ref, quote }: Pick<Quote, 'ref' | 'quote'>) {
-  // Shared wording can group anchors. Distinct code revisions must remain individually addressable.
-  return JSON.stringify([ref.kind, ref.kind === 'github' ? ref.revision : undefined, normalized(quote)])
+  // Search normalization would conflate distinct evidence such as 1 mW and 1 MW.
+  return JSON.stringify([ref.kind, ref.kind === 'github' ? ref.revision : undefined, quote])
 }
 
 export function compareWork(input: RunInput, queries: string[], evidence: Quote[], coverage: Coverage[]): Report {
@@ -73,8 +101,8 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
     if (!row) {
       row = {
         id: 'work.' + (grouped.size + 1), text: quote, links: [],
-        methods: extract('methods', quote), conditions: extract('conditions', quote),
-        metrics: extract('metrics', quote), datasets: extract('datasets', quote),
+        methods: extract('methods', quote), conditions: extract('conditions', quote, scale),
+        metrics: extract('metrics', quote, reading), datasets: extract('datasets', quote, product),
         versions: extract('versions', quote), limits: extract('limits', quote),
       }
       grouped.set(key, row)
@@ -86,26 +114,33 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   const conflicts: Report['conflicts'] = []
   // Opposition is a lead for review. Similar topics across conditions are not proof of equivalence.
   const questionDirection = direction(input.question)
-  const facets = works.map(work => ({ work, words: terms(work.text), effect: direction(work.text) }))
-  const polar = facets.filter(item => item.effect !== 'unknown')
-  const reference = questionDirection === 'unknown'
-    ? polar.find(item => item.effect !== 'negated')?.effect : questionDirection
-  if (reference) {
-    const pro = polar.filter(item => item.effect === reference)
-    const con = polar.filter(item => item.effect !== reference)
-    const relevant = (left: typeof pro, right: typeof con) =>
-      left.filter(a => right.some(b => compatible(a.words, b.words))).flatMap(a => a.work.links)
-    const supporting = relevant(pro, con)
-    const opposing = relevant(con, pro)
-    if (supporting.length && opposing.length) {
-      conflicts.push({
-        claim: input.question,
-        links: uniqueLinks([
-          ...linksFor('conflict.1', supporting, 'supports'),
-          ...linksFor('conflict.1', opposing, 'contradicts'),
-        ]),
-      })
-    }
+  const polar = works.flatMap(work => {
+    const effect = direction(work.text)
+    return effect === 'unknown' ? [] : [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect }]
+  })
+  // Each group's rebuttals must apply to every supporting passage in that group.
+  const disputes = new Map<string, { supporting: Work[]; opposing: Work[] }>()
+  for (const item of polar) {
+    const related = polar.filter(other => other.scope === item.scope && compatible(item.words, other.words))
+    const reference = related.some(row => row.effect === questionDirection)
+      ? questionDirection : related.find(row => row.effect !== 'negated')?.effect
+    if (item.effect !== reference) continue
+    const opposing = related.filter(row => row.effect !== reference).map(row => row.work)
+    if (!opposing.length) continue
+    const key = opposing.map(work => work.id).join('/')
+    const dispute = disputes.get(key)
+    if (dispute) dispute.supporting.push(item.work)
+    else disputes.set(key, { supporting: [item.work], opposing })
+  }
+  for (const { supporting, opposing } of disputes.values()) {
+    const id = 'conflict.' + (conflicts.length + 1)
+    conflicts.push({
+      claim: supporting[0]!.text,
+      links: uniqueLinks([
+        ...linksFor(id, supporting.flatMap(work => work.links), 'supports'),
+        ...linksFor(id, opposing.flatMap(work => work.links), 'contradicts'),
+      ]),
+    })
   }
   const gaps: string[] = []
   if (!works.length) gaps.push(lang[3])
