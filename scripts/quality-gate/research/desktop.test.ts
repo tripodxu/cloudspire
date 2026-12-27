@@ -115,7 +115,10 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
   }, key => en[key])
   expect(actual).toBe(rainMarkdown)
   const origin = 'http://127.0.0.1:1'
-  async function intercept(text: string, download: string, href = 'blob:' + origin + '/fixture', probe = captureTrialExport) {
+  const planFor = (record: string) =>
+    JSON.stringify(JSON.parse(record.split('```json\n')[1]!.split('\n```')[0]!).spec, null, 2) + '\n'
+  async function intercept(text: string, download: string, href = 'blob:' + origin + '/fixture',
+    probe = captureTrialExport, plan = planFor(probe === capturePairedExport ? pairedMarkdown : rainMarkdown)) {
     const arm = new Function('document', 'location', 'URL', 'fetch', probe)
     const dataset = { trialExport: '' }
     let listener: (event: unknown) => Promise<void>
@@ -136,6 +139,15 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
     // A transport EOF can lose the acknowledgement after successful setup.
     install()
     expect(registered).toBe(1)
+    const planBlob = new Blob([plan], { type: 'application/json;charset=utf-8' })
+    const planUrl = url.createObjectURL(planBlob)
+    await listener!({
+      target: { closest: () => ({ download: 'local-trial-plan.json', href: planUrl }) },
+      preventDefault: () => { cancelled = true },
+    })
+    expect(cancelled).toBeTrue()
+    if (dataset.trialExport !== 'plan-verified') return [dataset.trialExport, reads]
+    cancelled = false
     const blob = new Blob([text])
     url.createObjectURL({ arrayBuffer() { reads++; return blob.arrayBuffer() } })
     const pending = listener!({
@@ -147,6 +159,9 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
     return [dataset.trialExport, reads]
   }
   expect(await intercept(actual, 'local-trial.md')).toEqual(['verified', 1])
+  for (const plan of [planFor(pairedMarkdown), planFor(actual) + 'private', '\uFEFF' + planFor(actual), actual]) {
+    expect(await intercept(actual, 'local-trial.md', undefined, captureTrialExport, plan)).toEqual(['rejected', 0])
+  }
   expect(await intercept(actual + 'private', 'local-trial.md')).toEqual(['rejected', 1])
   expect(await intercept(actual, 'other.md')).toEqual(['rejected', 0])
   expect(await intercept(actual, 'local-trial.md', origin + '/raw')).toEqual(['rejected', 0])

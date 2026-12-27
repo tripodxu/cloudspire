@@ -33,12 +33,15 @@ export const pairedSample = '\uFEFF' + [
 ].join('\r\n')
 export const pairedFileName = 'private-paired-trial.tsv'
 export const pairedDigest = createHash('sha256').update(pairedSample).digest('hex')
+const pairedSpec = {
+  version: 1, endTime: '2024-07-02T00:00Z', threshold: 1, method: 'paired-mae', stepHours: 6, count: 4, unit: 'K',
+}
 export const pairedMarkdown = [
   '# ' + zh['research.brainstorm.trialResult.method.paired-mae'], '',
   zh['research.brainstorm.trialResult.status.not-met'], '',
   zh['research.brainstorm.trialResult.rule.paired-mae'], '',
   '```json', JSON.stringify({
-    spec: { version: 1, endTime: '2024-07-02T00:00Z', threshold: 1, method: 'paired-mae', stepHours: 6, count: 4, unit: 'K' },
+    spec: pairedSpec,
     sourceDigest: pairedDigest, status: 'not-met', validRows: 4, expectedRows: 4, outsideRows: 0, issues: [],
     paired: { baselineMae: 2, candidateMae: 1.4375, reduction: 0.5625, leadHours: 12, baselineRmse: 2, candidateRmse: 1.625 },
   }, null, 2), '```', '',
@@ -58,7 +61,7 @@ export function injectPairedFile(selector: string) {
 
 // Cancel every download in this disposable page before it reaches the OS.
 // Read only the Blob actually assigned to the export link. No URL fetch.
-const captureExport = (markdown: string) => `(() => {
+const captureExport = (markdown: string, spec: object) => `(() => {
   const state = document.documentElement.dataset
   if (state.trialExport === 'armed') return
   if (state.trialExport) throw Error('Export capture already used')
@@ -73,8 +76,11 @@ const captureExport = (markdown: string) => `(() => {
     const link = event.target?.closest?.('a[download]')
     if (!link) return
     event.preventDefault()
-    URL.createObjectURL = create
-    if (state.trialExport !== 'armed' || link.download !== 'local-trial.md' ||
+    const plan = state.trialExport === 'armed'
+    if (!plan) URL.createObjectURL = create
+    if ((!plan && state.trialExport !== 'plan-verified') ||
+        link.download !== (plan ? 'local-trial-plan.json' : 'local-trial.md') ||
+        (plan && pending?.blob.type !== 'application/json;charset=utf-8') ||
         !link.href.startsWith('blob:' + location.origin + '/') || link.href !== pending?.href) {
       state.trialExport = 'rejected'
       state.trialFailure = 'target'
@@ -84,9 +90,10 @@ const captureExport = (markdown: string) => `(() => {
     try {
       // Blob.text() drops a leading BOM. Require an exact byte-for-byte export.
       const bytes = new Uint8Array(await pending.blob.arrayBuffer())
-      const expected = new TextEncoder().encode(${JSON.stringify(markdown)})
+      const expected = new TextEncoder().encode(plan
+        ? ${JSON.stringify(JSON.stringify(spec, null, 2) + '\n')} : ${JSON.stringify(markdown)})
       const matches = bytes.length === expected.length && bytes.every((value, i) => value === expected[i])
-      if (state.trialExport === 'checking') state.trialExport = matches ? 'verified' : 'rejected'
+      if (state.trialExport === 'checking') state.trialExport = matches ? (plan ? 'plan-verified' : 'verified') : 'rejected'
       if (state.trialExport === 'rejected') state.trialFailure = 'content'
     } catch { state.trialExport = 'rejected'; state.trialFailure = 'read' }
     finally { pending = undefined }
@@ -94,8 +101,8 @@ const captureExport = (markdown: string) => `(() => {
   state.trialExport = 'armed'
 })()`
 
-export const captureTrialExport = captureExport(rainMarkdown)
-export const capturePairedExport = captureExport(pairedMarkdown)
+export const captureTrialExport = captureExport(rainMarkdown, result.spec)
+export const capturePairedExport = captureExport(pairedMarkdown, pairedSpec)
 
 export function trialFixture(paired: boolean) {
   return paired

@@ -283,14 +283,22 @@ async function trial() {
     await step('select', method, 'paired-mae')
     await wait(contains(study, t['research.brainstorm.trialInput.pairedHint']))
   }
-  if (draftTrial) await step('fill', form + ' textarea', sample)
-  else await click(t['research.brainstorm.trialInput.sample'], study)
+  if (!draftTrial) await click(t['research.brainstorm.trialInput.sample'], study)
   const privateName = '!document.body.textContent.includes(' + quote(pairedFileName) + ')'
   if (pairedTrial) {
     await wait(contains(study, t['research.brainstorm.trialInput.pairedExample']) +
       ' && !!(' + button(t['research.brainstorm.trialInput.importFile'], study) + ')')
     await step('eval', injectPairedFile(study + ' input[type="file"]'))
     await wait(contains(study, t['research.brainstorm.trialInput.imported']) + ' && ' + privateName)
+  }
+  // With a proposal there is no sample yet. With an imported file its name
+  // and rows must still stay out of the parameters sent to the Linux host.
+  await click(t['research.brainstorm.trialInput.exportPlan'], form)
+  await wait('["plan-verified","rejected"].includes(document.documentElement.dataset.trialExport)')
+  await step('eval', '(() => { const s = document.documentElement.dataset; if (s.trialExport !== "plan-verified") throw Error("Parameter file check failed: " + s.trialFailure) })()')
+  if (draftTrial) {
+    await wait(one(form + ' textarea') + '?.value==="" && !!(' + button('Calculate locally', form) + ')?.disabled')
+    await step('fill', form + ' textarea', sample)
   }
   // The textarea normalizes line endings. The source and export must not.
   await wait(one(form + ' textarea') + '?.value===' + quote(sample.replaceAll('\r\n', '\n')))
