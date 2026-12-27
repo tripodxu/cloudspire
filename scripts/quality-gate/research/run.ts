@@ -33,6 +33,7 @@ const agentChecks = [
 ]
 const smoke: Job[] = [
   ...agentChecks,
+  { id: 'agent-replay', command: [...bun, folder + 'replayIntegration.ts', '--smoke'] },
   { ...tests('matrix', './src/server/api/research/selection.test.ts'), env: { CLOUDSPIRE_RESEARCH_MATRIX: '1' } },
   tests('admission', './src/services/research/context/admission.test.ts'),
   tests('sources', './src/server/services/research/brainstorm/desktopSources.test.ts'),

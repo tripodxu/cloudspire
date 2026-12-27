@@ -41,6 +41,16 @@ test('agent checks are individually selectable and repetition is explicitly opt-
   }
 })
 
+test('the Python replay is only invoked by its explicit short check', () => {
+  const [short] = jobs(['--smoke', 'agent-replay'])
+  expect(short?.command.at(-2)).toEndWith('/replayIntegration.ts')
+  expect(short?.command.at(-1)).toBe('--smoke')
+  expect(jobs(['--full', 'agent-replay'])).toEqual([])
+  for (const name of ['agent-repeat', 'verify', 'brainstorm']) {
+    expect(jobs(['--full', name]).some(job => job.command.join(' ').includes('replayIntegration'))).toBeFalse()
+  }
+})
+
 test('profile groups keep measurements and diagnostics even on failure', async () => {
   const output = await mkdtemp(join(tmpdir(), 'research-logs-'))
   try {

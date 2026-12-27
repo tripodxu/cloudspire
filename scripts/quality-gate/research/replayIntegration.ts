@@ -1,0 +1,89 @@
+#!/usr/bin/env bun
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { en } from '../../../desktop/src/i18n/locales/en.js'
+import { formatRecord } from '../../../desktop/src/pages/research/brainstorm/record.js'
+import { report, view } from '../../../desktop/src/pages/research/brainstorm/report.fixture.js'
+import { evaluateLocalTrial } from '../../../src/server/services/research/brainstorm/localTrial.js'
+import { createEvidenceRef } from '../../../src/services/research/evidence.js'
+import type { LocalTrial } from '../../../src/shared/researchLocalTrial.js'
+import { createSandboxedTestEnvironment } from '../../pr/test-environment.js'
+import { removeSandboxDirectorySync } from '../sandbox.js'
+import { rainMarkdown, rainSample } from './desktopTrial.js'
+
+// Three paired observations across leap day plus one outside the window.
+// The errors [3, 2, 1] and [1, 1, 1] also exercise non-integral RMSE.
+const pairs = '\ufeff' + [
+  'issue_time\tvalid_time\tunit\tobs\tbaseline\tcandidate',
+  '2024-02-29T00:00Z\t2024-02-29T06:00Z\tK\t273\t293\t263',
+  '2024-02-29T06:00Z\t2024-02-29T12:00Z\tK\t271\t268\t272',
+  '2024-02-29T12:00Z\t2024-02-29T18:00Z\tK\t273\t275\t272',
+  '2024-02-29T18:00Z\t2024-03-01T08:00+08:00\tK\t283\t284\t284',
+].join('\r\n')
+
+function replay(python: string) {
+  const home = mkdtempSync(join(tmpdir(), 'cs-replay-'))
+  try {
+    const env = createSandboxedTestEnvironment(home)
+    const sample = join(home, 'sample.txt')
+    const record = join(home, 'local-trial.md')
+    const checker = join(import.meta.dir, 'replay_local_trial.py')
+    function check(text: string, markdown: string, accepted: boolean) {
+      writeFileSync(sample, text)
+      writeFileSync(record, markdown)
+      const result = Bun.spawnSync({
+        cmd: [python, '-I', '-B', checker, sample, record], cwd: home, env,
+        stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 2500,
+      })
+      // Require the entire output to match, including on rejection.
+      assert.equal(result.exitCode, accepted ? 0 : 1)
+      assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? 'verified\n' : '')
+      assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : 'rejected\n')
+    }
+    function exercise(spec: LocalTrial, text: string) {
+      const localTrial = evaluateLocalTrial(spec, text)
+      assert.equal(localTrial.status, 'met')
+      const unit = { kind: 'artifact' as const, scopeId: 's', sourceId: 'a', revision: 'r', unitId: 'u', text }
+      const ref = createEvidenceRef(unit, 0, text.length)
+      const evidence = [{ ref, title: 'private-fixture', upstream: 'private-fixture', quote: text }]
+      const render = () => formatRecord({ ...view, report: { ...report, evidence, localTrial } }, key => en[key])
+      const original = render()
+      assert(!original.includes('private-fixture') && !original.includes(text.split('\n')[0]!.trim()))
+      if (localTrial.rain) assert.equal(original, rainMarkdown)
+      check(text, original, true)
+      // A final newline leaves the measurements unchanged but changes the digest.
+      check(text + '\n', original, false)
+      // Keep the schema and status valid so only independent recomputation catches this.
+      if (localTrial.rain) localTrial.rain.totalMm++
+      else localTrial.paired!.candidateRmse++
+      check(text, render(), false)
+    }
+    exercise({ version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 }, rainSample)
+    exercise({ version: 1, method: 'paired-mae', endTime: '2024-03-01T08:00+08:00', threshold: 1,
+      unit: 'K', stepHours: 6, count: 3 }, pairs)
+  } finally {
+    removeSandboxDirectorySync(home)
+    assert(!existsSync(home))
+  }
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  if (args.length !== 1 || args[0] !== '--smoke') {
+    console.log('Run replayIntegration.ts --smoke with Python 3.9+ for the offline local-trial check.')
+    if (args.length && (args.length !== 1 || args[0] !== '--help')) process.exitCode = 2
+  } else {
+    try {
+      const python = Bun.which(process.platform === 'win32' ? 'python' : 'python3')
+      assert(python)
+      replay(python)
+      console.log('Verified 2 originals and rejected 2 changed inputs and 2 changed scores.')
+    } catch {
+      // Assertions and subprocess errors can contain paths, samples or the exported record.
+      console.error('Offline local-trial replay failed. Check Python 3.9+ and the trial export contract.')
+      process.exitCode = 1
+    }
+  }
+}
