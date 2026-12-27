@@ -214,7 +214,9 @@ export function contextTool(
     if (typeof receipt !== 'string') return
     const staged = responses.get(receipt)
     if (!staged || staged.requestId !== toolUseId) return
-    const evidence = []
+    const evidence: {
+      handle: string; quote: string; tools: string[]; byteOffset?: number; offset?: number
+    }[] = []
     for (const ref of staged.refs) {
       const result = await run.resolve('memory', ref)
       if (result.status !== 'verified') return
@@ -229,7 +231,9 @@ export function contextTool(
       emitted.set(quote, item.handle)
       return { ...item, quote }
     })
-    return { content: JSON.stringify({ ...staged.meta, evidence: compact }), refs: staged.refs }
+    // The leading tool tag lets diagnostics omit the transient readback even in
+    // a truncated preview. Both quotes and preview metadata stay behind it.
+    return { content: JSON.stringify({ tool: 'ResearchContext', evidence: compact, ...staged.meta }), refs: staged.refs }
   }
   return { tool, render }
 }

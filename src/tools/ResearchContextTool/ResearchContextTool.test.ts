@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { buildLargeToolResultMessage, generatePreview, PREVIEW_SIZE_BYTES } from '../../utils/toolResultStorage.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { ContextEngine } from '../../services/research/context/engine.js'
-import { ContextHistory } from '../../services/research/context/history.js'
+import { ContextHistory, type HistoryRow } from '../../services/research/context/history.js'
 import { ContextLedger } from '../../services/research/context/ledger.js'
 import { contextTool } from './ResearchContextTool.js'
 
@@ -38,7 +38,7 @@ async function read(input: Input) {
   expect(receipt).not.toContain('Report')
   const rendered = await adapter.render(receipt, toolUseId)
   if (!rendered) throw new Error('Missing authorized evidence')
-  return { receipt, toolUseId, value: JSON.parse(rendered.content) }
+  return { receipt, toolUseId, content: rendered.content, value: JSON.parse(rendered.content) }
 }
 
 beforeEach(async () => {
@@ -80,6 +80,20 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+test('the transient readback identifies its tool before any sensitive bytes, including staged metadata', async () => {
+  const search = await read({ action: 'search', query: 'source_fact_1' })
+  const hit = search.value.evidence[0]
+  const preview = await read({ action: 'preview-compact', handle: hit.handle })
+  const page = await read({ action: 'decompress', toolUseId: 'read1', view: 'summary' })
+  for (const item of [search, preview, page]) {
+    expect(item.content.startsWith('{"tool":"ResearchContext","evidence":[')).toBe(true)
+    expect(item.value.evidence[0].quote).toBeTruthy()
+    expect(Object.keys(JSON.parse(item.receipt)).sort()).toEqual(['receipt', 'status'])
+  }
+  expect(preview.value.proposedText).toBeTruthy()
+  expect(page.value.view).toBe('summary')
+})
+
 test('tool calls receive opaque receipts, exact UTF-16 reads are scoped to a single authorized turn', async () => {
   const search = await read({ action: 'search', query: 'source_fact_1' })
   const { handle, tools } = search.value.evidence[0]
@@ -102,7 +116,7 @@ test('tool calls receive opaque receipts, exact UTF-16 reads are scoped to a sin
 })
 
 test('a search hit on the ninth paired output leads back to its own shell file within eight tool hints', async () => {
-  const rows = []
+  const rows: HistoryRow[] = []
   for (let i = 1; i <= 10; i++) {
     const id = 'shell_call_' + i
     const preview = 'log_marker_' + i
