@@ -16,7 +16,8 @@ const tests = (id: string, ...files: string[]): Job => ({ id, command: [...test,
 const brainstorm = './src/server/services/research/brainstorm/'
 const agentChecks = [
   tests('agent-evidence', ...['artifacts', 'sources', 'analysis', 'inference', 'comparison', 'provider', 'workflow', 'host']
-    .map(name => brainstorm + name + '.test.ts'), './src/server/services/research/library/relationships.test.ts'),
+    .map(name => brainstorm + name + '.test.ts'), './src/server/services/research/library/relationships.test.ts',
+    './src/server/services/research/github/edges.test.ts'),
   tests('agent-recall', './src/services/research/context/history.test.ts', './src/services/research/context/turn.test.ts',
     './src/tools/ResearchContextTool/ResearchContextTool.test.ts', './src/services/api/dumpPrompts.test.ts',
     './src/services/api/traceCapture.semantic.test.ts', './src/server/services/diagnosticRedaction.test.ts',
@@ -25,7 +26,7 @@ const agentChecks = [
     './src/tools/WebSearchTool/feedback.test.ts', './src/tools/WebSearchTool/backend.test.ts',
     './src/tools/WebSearchTool/deepseekSearch.test.ts', './src/tools/WebFetchTool/WebFetchTool.test.ts',
     './src/tools/WebFetchTool/utils.test.ts', './src/tools/BashTool/commandSemantics.test.ts',
-    './src/tools/BashTool/failureOutput.test.ts', './src/utils/task/TaskOutput.test.ts',
+    './src/tools/BashTool/failureOutput.test.ts', './src/utils/task/TaskOutput.test.ts', './src/utils/ShellCommand.test.ts',
     './src/tools/GitHubIntelligenceTool/GitHubIntelligenceTool.test.ts'),
   tests('agent-trials', './src/shared/researchLocalTrial.test.ts', brainstorm + 'contracts.test.ts',
     brainstorm + 'localTrial.test.ts', './src/server/api/research/brainstorm.test.ts'),
