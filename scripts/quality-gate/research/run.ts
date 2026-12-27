@@ -30,6 +30,9 @@ const agentChecks = [
     './src/tools/GitHubIntelligenceTool/GitHubIntelligenceTool.test.ts'),
   tests('agent-trials', './src/shared/researchLocalTrial.test.ts', brainstorm + 'contracts.test.ts',
     brainstorm + 'localTrial.test.ts', './src/server/api/research/brainstorm.test.ts'),
+  tests('agent-execution', './src/utils/messages.shellJobs.test.ts', './src/utils/taskNotificationPolicy.test.ts',
+    './src/tasks/LocalShellTask/LocalShellTask.test.ts', './src/cli/print.taskNotificationStream.test.ts',
+    './src/utils/messages.test.ts', './src/tasks/stopTask.test.ts'),
 ]
 const smoke: Job[] = [
   ...agentChecks,
