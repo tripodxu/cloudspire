@@ -42,19 +42,20 @@ export function terms(text: string) {
 
 // Word segmentation can split a hyphenated name next to Han text. Keep an
 // adjacent release with its product so a bare version cannot match another one.
-const identifier = /\b[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?:\s+v\d+(?:\.\d+)*)?\b/gi
+const identifier = /\b[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?:\s+v\d+(?:\.\d+)*(?:r\d+|[a-z])?)?\b/gi
 
 function queryParts(text: string) {
   const ids = new Set<string>()
   const abbreviations = new Set<string>()
-  const topic = /\p{Script=Han}/u.test(text) ? text.normalize('NFKC').replace(identifier, raw => {
+  const mixed = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)
+  const topic = text.normalize('NFKC').replace(identifier, raw => {
     const word = normalized(raw)
-    if (word.length < 2 || common.has(word)) return raw
+    if (word.length < 2 || common.has(word.split(' ')[0]!)) return raw
     if (/[\d._-]|[A-Z].*[A-Z]/.test(raw)) ids.add(word)
-    else if (word.length <= 5) abbreviations.add(word)
+    else if (mixed && word.length <= 5) abbreviations.add(word)
     else return raw
     return ' '
-  }) : text
+  })
   for (const word of abbreviations) ids.add(word)
   return { ids: [...ids], words: terms(topic) }
 }
@@ -63,9 +64,8 @@ export function researchQueries(question: string) {
   const quoted = /["“「『](.{1,120}?)["”」』]/gu
   const keywords = [...question.matchAll(quoted)].map(m => m[1]!)
   const original = [...new Set([...keywords, ...terms(question)])]
-  if (original.length <= 8 || !/\p{Script=Han}/u.test(question)) return original.slice(0, 8)
   const { ids, words } = queryParts(question.replace(quoted, ' '))
-  if (!ids.length) return original.slice(0, 8)
+  if (!ids.length || (original.length <= 8 && !ids.some(id => id.includes(' ')))) return original.slice(0, 8)
   // Leave room for the topic and preserve the order of explicit quotations.
   return [...new Set([...keywords, ...ids.slice(0, 4), ...words, ...ids.slice(4)])].slice(0, 8)
 }
@@ -121,7 +121,9 @@ export function createArtifacts(
         if (!sourceIds.includes(p.ref.sourceId)) return []
         const matches = words.reduce((count, key) => count + Number(p.text.includes(key)), 0)
           + names.reduce((count, name) => count + Number(name.test(p.text)), 0)
-        const score = 2 * Number(p.text.includes(needle)) + matches
+        // An embedded version prefix (V07 in V070) is not an exact phrase match.
+        const phrase = (!names.length || matches > 0) && p.text.includes(needle)
+        const score = 2 * Number(phrase) + matches
         return score ? [{ ...p, score }] : []
       }).sort((a, b) => b.score - a.score || a.ordinal - b.ordinal))
       // Round-robin before truncating so a long source cannot crowd out a counterexample.

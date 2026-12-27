@@ -55,3 +55,17 @@ test('ordinary English prose does not crowd identifiers out of mixed questions',
   const queries = researchQueries('研究 global station density average rainfall collection model 的差异，' + question)
   for (const key of ['era5-land', 'imerg v07', 'fss']) expect(queries).toContain(key)
 })
+
+test('a standalone dataset and release remain one query even without Chinese topic words', async () => {
+  const queries = researchQueries('IMERG V07')
+  expect(queries).toEqual(['imerg v07'])
+  const records = materials('IMERG V07\nIMERG V070\nIMERG V07.1\nIMERG V06\nOther V07')
+  const { hits } = await records.search(queries)
+  expect(hits.map(hit => hit.quote)).toEqual(['IMERG V07'])
+})
+
+test('unquoted identifiers near the end of an English research question survive the same cap', () => {
+  const queries = researchQueries('Investigate summer rainfall forecasts near coastal plains during severe storms using ERA5-Land IMERG V07 FSS')
+  expect(queries).toHaveLength(8)
+  for (const key of ['era5-land', 'imerg v07', 'fss', 'rainfall']) expect(queries).toContain(key)
+})
