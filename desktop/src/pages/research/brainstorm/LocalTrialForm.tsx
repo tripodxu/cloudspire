@@ -17,6 +17,8 @@ type Props = {
   language: RunInput['language']
   busy: boolean
   restoring: boolean
+  initial?: LocalTrial
+  onCancel?: () => void
   onSubmit: (intent: Omit<RunInput, 'requestId'>) => void
 }
 
@@ -46,10 +48,23 @@ function sample(method: Method) {
   }
 }
 
-export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
+function initialDrafts(spec?: LocalTrial) {
+  const drafts = { 'rain-24h': empty, 'paired-mae': empty }
+  if (spec) {
+    drafts[spec.method] = {
+      ...empty, endTime: spec.endTime, threshold: String(spec.threshold),
+      ...(spec.method === 'paired-mae' && {
+        count: String(spec.count), stepHours: String(spec.stepHours), unit: spec.unit,
+      }),
+    }
+  }
+  return drafts
+}
+
+export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, onCancel }: Props) {
   const t = useTranslation()
-  const [method, setMethod] = useState<Method>('rain-24h')
-  const [drafts, setDrafts] = useState({ 'rain-24h': empty, 'paired-mae': empty })
+  const [method, setMethod] = useState<Method>(initial?.method ?? 'rain-24h')
+  const [drafts, setDrafts] = useState(() => initialDrafts(initial))
   const picker = useRef<HTMLInputElement>(null)
   const readVersion = useRef(0)
   const [fileState, setFileState] = useState<'reading' | 'fileLimit' | 'fileFailed'>()
@@ -61,8 +76,8 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
   const { text, endTime, threshold, count, stepHours, unit } = draft
   const rain = method === 'rain-24h'
   const header = headers[method]
-  const example = useMemo(() => sample(method), [method])
-  const sampleHint = !draft.imported && text === example.text &&
+  const example = useMemo(() => initial ? undefined : sample(method), [initial, method])
+  const sampleHint = !draft.imported && text === example?.text &&
     (rain ? t('research.brainstorm.trialInput.rainExample') : t('research.brainstorm.trialInput.pairedExample'))
   const methods = [
     { value: 'rain-24h', label: t('research.brainstorm.trialInput.rain') },
@@ -130,7 +145,7 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
       event.stopPropagation()
       if (event.clipboardData.files.length) event.preventDefault()
     }} onDrop={event => { event.preventDefault(); event.stopPropagation() }}>
-      <p className={muted}>{t('research.brainstorm.trialInput.privacy')}</p>
+      <p className={muted}>{t(initial ? 'research.brainstorm.trialDraft.hint' : 'research.brainstorm.trialInput.privacy')}</p>
       <div className="grid min-w-0 items-start gap-4 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)]">
         <div className="min-w-0 space-y-3">
           <SelectField label={t('research.brainstorm.trialInput.method')} value={method}
@@ -148,9 +163,9 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
               onClick={() => picker.current?.click()}>
               {t('research.brainstorm.trialInput.importFile')}
             </Button>
-            <Button size="sm" variant="secondary" disabled={!!text} onClick={() => edit(example)}>
+            {example && <Button size="sm" variant="secondary" disabled={!!text} onClick={() => edit(example)}>
               {t('research.brainstorm.trialInput.sample')}
-            </Button>
+            </Button>}
             {sampleHint && <p className={muted} role="status">{sampleHint}</p>}
             {fileState === 'reading' && <p className={muted} role="status">{t('research.brainstorm.trialInput.reading')}</p>}
             {draft.imported && validText && <p className={muted} role="status">{t('research.brainstorm.trialInput.imported')}</p>}
@@ -186,6 +201,7 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
       </div>
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--color-border)] pt-3">
         {question && <p className="mr-auto text-sm font-medium">{question}</p>}
+        {onCancel && <Button variant="secondary" onClick={onCancel} disabled={busy}>{t('common.cancel')}</Button>}
         <Button onClick={submit} loading={busy} disabled={!!fileState || !validText || !spec.success} className="max-w-full">
           {restoring ? t('research.brainstorm.authorizeResume') : t('research.brainstorm.trialInput.submit')}
         </Button>

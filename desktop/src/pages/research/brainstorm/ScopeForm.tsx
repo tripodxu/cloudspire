@@ -7,12 +7,13 @@ import { Checkbox } from '@/components/ui/Checkbox'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
-import type { Kind, RunInput, SelectionView } from '@/pages/research/brainstorm/client'
+import type { Kind, LocalTrial, RunInput, SelectionView } from '@/pages/research/brainstorm/client'
 import { LocalTrialForm, localTrialBudget } from '@/pages/research/brainstorm/LocalTrialForm'
 
 type Material = RunInput['materials'][number]
@@ -35,6 +36,38 @@ type Props = {
   onSubmit: (input: RunInput) => void
 }
 
+function useRunIntent({ busy, onSubmit }: Pick<Props, 'busy' | 'onSubmit'>) {
+  const last = useRef<{ body: string; requestId: string } | null>(null)
+  function commit(intent: Omit<RunInput, 'requestId'>) {
+    if (busy) return
+    // A lost 202 may still have started work. Only a changed intent gets another request ID.
+    const body = JSON.stringify(intent)
+    if (last.current?.body !== body) last.current = { body, requestId: crypto.randomUUID() }
+    onSubmit({ ...intent, requestId: last.current.requestId })
+  }
+  return { commit, clear: () => { last.current = null } }
+}
+
+export function TrialDraftDialog({ spec, busy, error, onCancel, onSubmit }: Pick<Props, 'busy' | 'onSubmit'> & {
+  spec: LocalTrial
+  error?: string
+  onCancel: () => void
+}) {
+  const t = useTranslation()
+  const language = useSettingsStore(state => state.locale)
+  const { commit } = useRunIntent({ busy, onSubmit })
+  return (
+    <Modal open width={824} typography="interface" title={t('research.brainstorm.trialDraft.open')}
+      onClose={() => { if (!busy) onCancel() }}>
+      <fieldset disabled={busy} className="@container min-w-0 space-y-3 [overflow-wrap:anywhere]">
+        {error && <ErrorState size="sm" title={error} />}
+        <LocalTrialForm initial={spec} busy={busy} language={language} restoring={false}
+          onSubmit={commit} onCancel={onCancel} />
+      </fieldset>
+    </Modal>
+  )
+}
+
 export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
   const t = useTranslation()
   const language = useSettingsStore(state => state.locale)
@@ -48,7 +81,7 @@ export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
   const [allowPrivate, setAllowPrivate] = useState(false)
   const [strategy, setStrategy] = useState<RunInput['strategy']>('batch')
   const [budget, setBudget] = useState(restore ?? defaults)
-  const last = useRef<{ body: string; requestId: string } | null>(null)
+  const { commit, clear } = useRunIntent({ busy, onSubmit })
 
   const budgetError = useId()
   const sourceError = useId()
@@ -98,14 +131,6 @@ export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
     resetModel()
   }
 
-  function commit(intent: Omit<RunInput, 'requestId'>) {
-    if (busy) return
-    // A lost 202 may still have started work. Only a changed intent gets another request ID.
-    const body = JSON.stringify(intent)
-    if (last.current?.body !== body) last.current = { body, requestId: crypto.randomUUID() }
-    onSubmit({ ...intent, requestId: last.current.requestId })
-  }
-
   function submit() {
     if (!ready || busy) return
     commit({
@@ -136,7 +161,7 @@ export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
         setLocal(mode === 'trial')
         resetModel()
         setOnline(false)
-        last.current = null
+        clear()
       }} />}
   </>
   if (canCalculate && local) return (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { BookOpen, PencilLine } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -9,7 +9,8 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
-import type { Candidate, Original, Report, ReviewInput, SelectionView } from '@/pages/research/brainstorm/client'
+import type { Candidate, LocalTrial, Original, Report, ReviewInput, SelectionView } from '@/pages/research/brainstorm/client'
+import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
 import { LocalTrialReport } from '@/pages/research/brainstorm/LocalTrialReport'
 import {
   decisions, facts, fields, locator, rankings, sourceKind, steps, type Links, type Quote,
@@ -21,6 +22,7 @@ type Props = {
   busy: boolean
   onReview: (change: Pick<ReviewInput, 'candidateId' | 'decision' | 'statement'>) => void
   onVerify: (item: Quote) => void
+  onDraft?: (spec: LocalTrial) => void
 }
 
 const focus = 'cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
@@ -139,7 +141,41 @@ export function ReportView(props: Props) {
   return <ResearchReport {...props} />
 }
 
-function ResearchReport({ report, busy, onReview, onVerify, papers }: Props) {
+function TrialOffer({ item, busy, onDraft }: {
+  item: Candidate
+  busy: boolean
+  onDraft: (spec: LocalTrial) => void
+}) {
+  const t = useTranslation()
+  const id = useId()
+  if (item.edited !== false || typeof item.original !== 'string' || !item.original.trim() || item.statement !== item.original ||
+      (item.decision !== 'open' && item.decision !== 'keep')) return null
+  const parsed = localTrialSchema.safeParse(item.trialDraft)
+  if (!parsed.success) return null
+  const spec = parsed.data
+  const time = new Date(spec.endTime).toISOString().replace('T', ' ').replace(':00.000Z', '')
+  return (
+    <Card surface="low" padding="md" className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0 [overflow-wrap:anywhere]" id={id}>
+        <p className={muted}>{t('research.brainstorm.trialDraft.review')}</p>
+        <p className={heading}>{spec.method === 'rain-24h'
+          ? t('research.brainstorm.trialDraft.rain', { threshold: spec.threshold })
+          : t('research.brainstorm.trialDraft.paired', {
+            threshold: spec.threshold, unit: spec.unit === '1' ? t('research.brainstorm.trialResult.unitless') : spec.unit,
+          })}</p>
+        <p className={muted}>{spec.method === 'paired-mae' &&
+          t('research.brainstorm.trialDraft.pairs', { count: spec.count, hours: spec.stepHours }) + ' · '}
+          {t('research.brainstorm.trialDraft.end', { time })}</p>
+      </div>
+      <Button variant="secondary" size="sm" aria-describedby={id} aria-disabled={busy}
+        className="aria-disabled:opacity-50" onClick={() => !busy && onDraft(spec)}>
+        {t('research.brainstorm.trialDraft.open')}
+      </Button>
+    </Card>
+  )
+}
+
+function ResearchReport({ report, busy, onReview, onVerify, papers, onDraft }: Props) {
   const t = useTranslation()
   const [tab, setTab] = useState<(typeof tabs)[number]>('works')
   const [editing, setEditing] = useState<Candidate>()
@@ -243,6 +279,7 @@ function ResearchReport({ report, busy, onReview, onVerify, papers }: Props) {
                     <summary className={focus}>{t('research.brainstorm.plan')}</summary>
                     <Fields items={steps.map(key => [t(`research.brainstorm.plan.${key}`), item.plan[key]])} />
                   </details>
+                  {onDraft && item.trialDraft !== undefined && <TrialOffer item={item} busy={busy || !!editing} onDraft={onDraft} />}
                   <details className="space-y-2">
                     <summary className={focus}>{t('research.brainstorm.ranking')}</summary>
                     <Fields items={rankings.map(key => [t(`research.brainstorm.rank.${key}`), item.reasons[key]])} />

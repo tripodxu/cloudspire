@@ -21,9 +21,9 @@ import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import {
-  BrainstormClient, messageFor, type Original, type RunInput, type RunView, type SelectionView,
+  BrainstormClient, messageFor, type LocalTrial, type Original, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
-import { ScopeForm } from '@/pages/research/brainstorm/ScopeForm'
+import { ScopeForm, TrialDraftDialog } from '@/pages/research/brainstorm/ScopeForm'
 import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
 import { formatRecord, readTrial, type Quote } from '@/pages/research/brainstorm/record'
 
@@ -94,10 +94,13 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   const [busy, setBusy] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [draft, setDraft] = useState<{ from: RunView; spec: LocalTrial; error?: TranslationKey }>()
   const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
   const permissions = useRef(new Map<string, Permission>())
   const permission = view && permissions.current.get(view.runId)
   const localTrial = view?.report?.localTrial !== undefined
+  const canDraft = selection.localTrialVersion === 1 && view?.status === 'completed' &&
+    view.stage === 'report' && !view.restoreRequired && !!view.report && !localTrial && !restoring && !error
   const inFlight = useRef(false)
 
   // A source notice may arrive after receive() schedules a render but before it commits.
@@ -113,6 +116,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     setRecent(list => list.filter(item => !runs.includes(item.runId)))
     if (currentRun.current && runs.includes(currentRun.current)) {
       currentRun.current = undefined
+      setDraft(undefined)
       setSource(undefined)
       setView(undefined)
       setConfirm(false)
@@ -125,6 +129,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     if (!client.current(next.runId)) return
     const { runId, stage, status, restoreRequired } = next
     currentRun.current = runId
+    setDraft(undefined)
     setRecent(list => [{ runId, stage, status, restoreRequired }, ...list.filter(item => item.runId !== runId)].slice(0, 32))
     setView(next)
     setRestoring(false)
@@ -132,12 +137,13 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
 
   function fail(err: unknown) {
     if (client.closed) return
+    setDraft(undefined)
     setSource(undefined)
     setView(current => current && { ...current, report: undefined })
     setError(messageFor(err))
   }
 
-  async function act(action: () => Promise<void | RunView>) {
+  async function act(action: () => Promise<void | RunView>, onFailure: (error: unknown) => void = fail) {
     if (inFlight.current || client.closed) return
     inFlight.current = true
     setBusy(true)
@@ -145,7 +151,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     try {
       const next = await action()
       if (next) receive(next)
-    } catch (err) { fail(err) }
+    } catch (err) { if (!client.closed) onFailure(err) }
     finally {
       inFlight.current = false
       if (!client.closed) setBusy(false)
@@ -175,6 +181,18 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     })
   }
 
+  function submitDraft(input: RunInput) {
+    if (!draft || !canDraft || draft.from !== view || currentRun.current !== view.runId || !client.current(view.runId)) return
+    void act(async () => {
+      // Create a separate run. Never resume, verify or borrow access from the proposal.
+      const result = await client.create(input)
+      if (currentRun.current !== view.runId || !client.current(view.runId) || !client.current(result.runId)) return
+      if (recent.some(item => item.runId === result.runId)) throw new Error('Expected a new run')
+      permissions.current.set(result.runId, { online: false })
+      return result
+    }, err => setDraft(current => current === draft ? { ...draft, error: messageFor(err) } : current))
+  }
+
   function verify(quote: Quote) {
     if (!view) return
     void act(async () => {
@@ -185,6 +203,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
 
   function reset() {
     currentRun.current = undefined
+    setDraft(undefined)
     setView(undefined)
     setError(undefined)
     setRestoring(false)
@@ -210,7 +229,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
               <Button variant="danger-outline" size="base" loading={busy}
                 onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
             ) : <>
-              <Button variant="secondary" size="base" disabled={busy} onClick={reset}>{t('research.brainstorm.new')}</Button>
+              <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>
               {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
                 <Button size="base" disabled={busy} onClick={() => {
                   if (view.restoreRequired || !permission) setRestoring(true)
@@ -218,7 +237,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
                 }}>{t('research.brainstorm.resume')}</Button>
               )}
               {view.report && view.status === 'completed' && (
-                <Button variant="secondary" size="base" disabled={busy}
+                <Button variant="secondary" size="base" disabled={busy || !!draft}
                   icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
                   onClick={() => void act(async () => {
                     const fresh = await client.get(view.runId)
@@ -263,10 +282,18 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
             void act(() => client.resume(view.runId, { ...permission, requestId: crypto.randomUUID(), confirm: true }))
           }} />
       )}
-      {view?.report && !restoring && <ReportView key={view.runId} report={view.report} busy={busy} papers={selection.papers}
+      {view?.report && !restoring && <ReportView key={view.runId} report={view.report} busy={busy || !!draft} papers={selection.papers}
+        onDraft={canDraft ? spec => {
+          if (!busy && !inFlight.current && !draft && !source && currentRun.current === view.runId && client.current(view.runId)) {
+            setDraft({ from: view, spec })
+          }
+        } : undefined}
         onVerify={verify} onReview={change => void act(() => client.review(view.runId, {
           ...change, requestId: crypto.randomUUID(), expectedRevision: view.revision,
         }))} />}
+      {draft && draft.from === view && canDraft && <TrialDraftDialog spec={draft.spec} busy={busy}
+        error={draft.error && t(draft.error)} onSubmit={submitDraft}
+        onCancel={() => { if (!inFlight.current) setDraft(undefined) }} />}
       {selection.guide?.[language] && (
         <details className="space-y-2 border-t border-[var(--color-border)] pt-2">
           <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import '@/components/research/library/abortSignalAny.testHelpers'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -11,7 +11,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import Brainstorm from '@/pages/research/brainstorm/Brainstorm'
 import { report, source, view } from '@/pages/research/brainstorm/report.fixture'
-import type { RunView, SelectionView } from '@/pages/research/brainstorm/client'
+import type { RunInput, RunView, SelectionView } from '@/pages/research/brainstorm/client'
 import { createEvidenceRef } from '../../../../../src/services/research/evidence'
 import { runInput } from '../../../../../src/server/services/research/brainstorm/contracts'
 import { evaluateLocalTrial } from '../../../../../src/server/services/research/brainstorm/localTrial'
@@ -222,13 +222,199 @@ it.each(['downgrade', 'digest', 'criteria', 'reference', 'status'])(
   },
 )
 
-async function start() {
+async function start(grantModel = false) {
   fireEvent.click(screen.getByRole('switch'))
   fireEvent.change(await screen.findByLabelText(/Research question/), { target: { value: report.question } })
   fireEvent.change(screen.getByLabelText('Source 1 · Title and version'), { target: { value: 'Observation A' } })
   fireEvent.change(screen.getByLabelText('Source 1 · Original text'), { target: { value: source.original } })
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm and compare' }))
+  if (grantModel) {
+    fireEvent.change(screen.getByLabelText('Max model calls'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Total token limit'), { target: { value: '24000' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Local material' }))
+  }
+  fireEvent.click(screen.getByRole('button', { name: grantModel ? /Start · up to 2 calls/ : 'Confirm and compare' }))
 }
+
+const pairedDraft = {
+  version: 1, method: 'paired-mae', threshold: 0.5, unit: 'K', count: 2, stepHours: 3,
+  endTime: '2024-07-02T08:00+08:00',
+} as const
+const pairedRows = [
+  'issue_time,valid_time,unit,obs,baseline,candidate',
+  '2024-07-01T18:00Z,2024-07-01T21:00Z,K,280,282,281',
+  '2024-07-01T21:00Z,2024-07-02T00:00Z,K,281,283,282',
+].join('\n')
+const proposal: RunView = {
+  ...view, report: { ...report, candidates: [{ ...report.candidates[0]!, trialDraft: pairedDraft }] },
+}
+
+async function studyWithDraft(
+  submit: (input: RunInput) => Response | Promise<Response>,
+  current: RunView = proposal, enabled = true,
+) {
+  const sends: RunInput[] = []
+  const server = mockServer((path, init) => {
+    if (path === runs && init.method === 'POST') {
+      const input = runInput.parse(JSON.parse(String(init.body)))
+      sends.push(input)
+      return sends.length === 1 ? Response.json(current) : submit(input)
+    }
+    throw new Error('An editor must not verify, resume, or re-read the source run')
+  }, {
+    ...selection, ...(enabled && { localTrialVersion: 1 }), model: { id: 'm1', label: 'Original provider' },
+  })
+  render(<Brainstorm initialSessionId="first" />)
+  await start(true)
+  fireEvent.click(await screen.findByRole('tab', { name: /Hypotheses/ }))
+  return { ...server, sends }
+}
+
+const draftButton = () => screen.getByRole('button', { name: 'Review local draft' })
+function openDraft() {
+  const button = draftButton()
+  button.focus()
+  fireEvent.click(button)
+  return within(screen.getByRole('dialog'))
+}
+
+it('opens a parameter-only trial draft, returns to the same candidate without fetching and creates an independent run', async () => {
+  const { fetch, sends } = await studyWithDraft(input => {
+    const ref = createEvidenceRef({
+      kind: 'artifact', scopeId: 'scope', sourceId: 'observations', revision: 'r1', unitId: 'text', text: pairedRows,
+    }, 0, pairedRows.length)
+    return Response.json({
+      ...view, runId: 'trial', workflowRunId: 'trial', budget: input.budget, usage: local.usage,
+      report: {
+        question: input.question, evidence: [{ ref, title: '', upstream: '', quote: '' }],
+        localTrial: evaluateLocalTrial(input.materials[0]!.localTrial!, pairedRows),
+        works: [], queries: [], conflicts: [], subquestions: [], gaps: [], combinations: [], candidates: [],
+      },
+    }, { status: 202 })
+  })
+  const before = fetch.mock.calls.length
+  expect(draftButton()).toHaveAccessibleDescription(/MAE reduction ≥ 0\.5 K.*2 pairs.*3 h.*2024-07-02 00:00 UTC/)
+  const dialog = openDraft()
+  const data = dialog.getByLabelText(/Sample data/)
+  expect(data).toHaveValue('')
+  expect(dialog.getByLabelText('Method')).toHaveValue('paired-mae')
+  expect(dialog.getByLabelText(/Window end/)).toHaveValue(pairedDraft.endTime)
+  expect(dialog.getByLabelText(/Expected pairs/)).toHaveValue('2')
+  expect(dialog.getByLabelText('Interval (hours)')).toHaveValue('3')
+  expect(dialog.getByLabelText('Unit')).toHaveValue('K')
+  expect(dialog.getByRole('button', { name: 'Import file' })).toBeEnabled()
+  expect(dialog.queryByRole('button', { name: 'Use synthetic sample' })).toBeNull()
+  expect(dialog.queryByLabelText(/Max model calls/)).toBeNull()
+  expect(dialog.getByRole('button', { name: 'Calculate locally' })).toBeDisabled()
+  fireEvent.change(data, { target: { value: pairedRows } })
+  fireEvent.keyDown(data, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(draftButton()).toHaveFocus()
+  expect(screen.getByText('Delay decreases')).toBeVisible()
+  const reopened = openDraft()
+  expect(reopened.getByLabelText(/Sample data/)).toHaveValue('')
+  fireEvent.click(reopened.getByRole('button', { name: 'Cancel' }))
+  const edited = openDraft()
+  expect(fetch).toHaveBeenCalledTimes(before)
+  fireEvent.change(edited.getByLabelText(/Threshold \(K\)/), { target: { value: '0.75' } })
+  fireEvent.change(edited.getByLabelText(/Sample data/), { target: { value: pairedRows } })
+  fireEvent.click(edited.getByRole('button', { name: 'Calculate locally' }))
+  expect(await screen.findByRole('button', { name: 'Verify input' })).toBeVisible()
+  expect(fetch).toHaveBeenCalledTimes(before + 1)
+  expect(sends[0]!.model).toEqual({ id: 'm1', kinds: ['artifact'], allowPrivate: false })
+  expect(sends[1]!.requestId).not.toBe(sends[0]!.requestId)
+  expect(sends[1]!.materials).toEqual([{
+    title: 'Paired MAE', text: pairedRows, localTrial: { ...pairedDraft, threshold: 0.75 },
+  }])
+  expect(sends[1]!.chosen).toEqual({ online: false })
+  expect(sends[1]!.model).toBeUndefined()
+  expect(sends[1]!.budget).toEqual({ calls: 0, tokens: 0, concurrency: 1, seconds: 30 })
+  expect(JSON.stringify(sends[1])).not.toContain('Delay decreases')
+  fireEvent.click(screen.getByRole('button', { name: 'New study' }))
+  const options = within(screen.getByLabelText('Recent runs in this session')).getAllByRole('option')
+  expect(options.map(row => row.getAttribute('value'))).toEqual(['', 'trial', 'job'])
+})
+
+it('opens a kept rainfall draft and discards the unsent sample on a session change', async () => {
+  const trialDraft = { version: 1, method: 'rain-24h', endTime: '2024-07-01T20:00-04:00', threshold: 16.5 } as const
+  const { sends, fetch } = await studyWithDraft(() => Response.error(), {
+    ...view, report: { ...report, candidates: [{ ...report.candidates[0]!, decision: 'keep', trialDraft }] },
+  })
+  expect(draftButton()).toHaveAccessibleDescription(/24-hour rainfall ≥ 16\.5 mm.*2024-07-02 00:00 UTC/)
+  const dialog = openDraft()
+  expect(dialog.getByLabelText('Method')).toHaveValue('rain-24h')
+  expect(dialog.getByLabelText(/Threshold \(mm\)/)).toHaveValue('16.5')
+  expect(dialog.queryByLabelText(/Expected pairs/)).toBeNull()
+  fireEvent.change(dialog.getByLabelText(/Sample data/), { target: { value: 'end_time,amount_mm\nprivate' } })
+  fireEvent.change(screen.getByLabelText('Research session'), { target: { value: 'second' } })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('Delay decreases')).toBeNull()
+  expect(screen.getByRole('switch')).not.toBeChecked()
+  expect(sends).toHaveLength(1)
+  expect(fetch.mock.calls.some(([, init]) => String(init?.body).includes('private'))).toBe(false)
+})
+
+it('blocks a draft during review and removes the old offer when the report revision changes', async () => {
+  let finish!: (response: Response) => void
+  mockServer(path => path === runs ? Response.json(proposal)
+    : new Promise(resolve => { finish = resolve }), { ...selection, localTrialVersion: 1 })
+  render(<Brainstorm initialSessionId="first" />)
+  await start()
+  fireEvent.click(await screen.findByRole('tab', { name: /Hypotheses/ }))
+  const offer = draftButton()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit and decide' }))
+  fireEvent.change(screen.getByLabelText('Falsifiable statement'), { target: { value: 'Changed prediction' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  fireEvent.click(offer)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  const updated = { ...proposal.report!.candidates[0]!, edited: true, statement: 'Changed prediction' }
+  await act(async () => { finish(Response.json({ ...view, revision: 3, report: { ...report, candidates: [updated] } })) })
+  expect(screen.getByText('Changed prediction')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Review local draft' })).toBeNull()
+})
+
+it('rejects edited, rejected, malformed and unsupported draft offers without suppressing the hypothesis', async () => {
+  const original = proposal.report!.candidates[0]!
+  const candidates = [
+    { ...original, edited: true },
+    { ...original, statement: 'Mismatched text' },
+    { ...original, decision: 'reject' as const },
+    { ...original, trialDraft: { ...pairedDraft, count: 90 } },
+    { ...original, trialDraft: { ...pairedDraft, sample: 'hidden rows' } },
+  ].map((candidate, i) => ({ ...candidate, id: 'h' + i }))
+  await studyWithDraft(() => Response.error(), { ...view, report: { ...report, candidates } })
+  expect(screen.getByText('Mismatched text')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Review local draft' })).toBeNull()
+  expect(screen.queryByText('hidden rows')).toBeNull()
+})
+
+it.each(['unsupported', 'failed'] as const)('does not offer a draft on an %s study', async condition => {
+  await studyWithDraft(() => Response.error(), { ...proposal, status: condition === 'failed' ? 'failed' : 'completed' },
+    condition !== 'unsupported')
+  expect(screen.getByText('Delay decreases')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Review local draft' })).toBeNull()
+})
+
+it('keeps an unchanged draft on a failed create, rejects a reused source ID and ignores late success after revocation', async () => {
+  let finish!: (value: Response) => void
+  let attempts = 0
+  const { sends, notify } = await studyWithDraft(() => ++attempts === 1 ? Response.json(proposal)
+    : new Promise(resolve => { finish = resolve }))
+  const dialog = openDraft()
+  fireEvent.change(dialog.getByLabelText(/Sample data/), { target: { value: pairedRows } })
+  const submit = dialog.getByRole('button', { name: 'Calculate locally' })
+  fireEvent.click(submit)
+  expect(await dialog.findByRole('alert')).toBeVisible()
+  expect(dialog.getByLabelText(/Sample data/)).toHaveValue(pairedRows)
+  fireEvent.click(submit)
+  expect(submit).toBeDisabled()
+  expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  expect(sends[2]!.requestId).toBe(sends[1]!.requestId)
+  await act(async () => { notify({ type: 'source-revoked', kind: 'run', runs: ['job'] }) })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => { finish(Response.json({ ...local, runId: 'late' })) })
+  expect(screen.queryByText('Measured delay')).toBeNull()
+  expect(screen.getByLabelText(/Research question/)).toBeVisible()
+})
 
 it('does nothing while closed, polls only a running task and re-reads before verification and export', async () => {
   const { fetch, end } = mockServer((path, init) => {
