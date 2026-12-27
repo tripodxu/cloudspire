@@ -18,6 +18,7 @@ async function run(
   claims: Claim[], reviews: Vote[][], summary: unknown = { answer: ['C1'], context: [], limits: [] },
   allowance?: { total: number | null; spent: number },
   additional: { url: string; claims: Claim[] }[] = [],
+  angleCount = 1,
 ) {
   const prepared = prepareWorkflowScript(DEEP_RESEARCH_SCRIPT)
   if ('error' in prepared) throw new Error(prepared.error)
@@ -38,7 +39,9 @@ async function run(
     runAgentImpl: async ({ prompt, opts }) => {
       prompts.push(prompt)
       let value: unknown
-      if (opts?.label === 'plan angles') value = { angles: [{ angle: 'observations', query: 'skill' }] }
+      if (opts?.label === 'plan angles') value = {
+        angles: Array.from({ length: angleCount }, (_, i) => ({ angle: 'observations ' + i, query: 'skill' })),
+      }
       else if (opts?.phase === 'Survey') value = {
         sources: pages.map(({ url }, index) => ({ url, title: 'study ' + index, why: 'primary' })),
       }
@@ -75,6 +78,35 @@ test('an explicit zero or spent research allowance stops before any survey dispa
   }
   const unconstrained = await run(rows, [[supports, supports]], undefined, { total: null, spent: 0 })
   expect(unconstrained.supported).toMatchObject(rows)
+})
+
+test('overlapping survey angles share identical reads and preserve distinct editions', async () => {
+  const row = claim('Rainfall increased.')
+  const old = { ...claim('A different baseline.'), url: origin + '?edition=1' }
+  const votes = [[supports, supports], [supports, supports]]
+  const result = await run([row], votes, { answer: ['C1', 'C2'], limits: [], context: [] }, undefined, [
+    { url: origin, claims: [row] }, { url: old.url, claims: [old] },
+  ], 4)
+  expect(result.prompts.filter(p => p.startsWith('Use WebSearch'))).toHaveLength(4)
+  expect(result.prompts.filter(p => p.startsWith('WebFetch '))).toHaveLength(2)
+  expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(4)
+  expect(result.prompts).toHaveLength(12)
+  expect(result.supported).toMatchObject([row, old])
+  expect(result.report).toContain(old.url)
+
+  // Reuse is confined to a single run. A new run has to inspect the page again.
+  const next = await run([row], votes)
+  expect(next.prompts.filter(p => p.startsWith('WebFetch '))).toHaveLength(1)
+})
+
+test('the survey never dispatches empty or non-web addresses to the reader', async () => {
+  const row = claim('Temperature increased.')
+  const result = await run([row], [[supports, supports]], undefined, undefined, [
+    { url: ' ', claims: [row] }, { url: 'relative/path', claims: [row] },
+  ])
+  expect(result.prompts.filter(p => p.startsWith('WebFetch '))).toHaveLength(1)
+  expect(result.prompts.join(' ')).not.toContain('relative/path')
+  expect(result.supported).toMatchObject([row])
 })
 
 test('exhausting the budget during planning or search stops before the next stage', async () => {

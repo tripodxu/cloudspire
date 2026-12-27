@@ -109,6 +109,18 @@ const angles = (plan && plan.angles ? plan.angles : []).slice(0, 4)
 if (angles.length === 0) return { error: 'could not decompose the question into search angles' }
 log(angles.length + ' angles: ' + angles.map(a => a.angle).join(', '))
 
+// Every reader gets the same question. Reserve an exact address before
+// scheduling so simultaneous angles cannot pay for the same read twice.
+// Keep query strings, path case and fragment identifiers intact.
+const scheduledReads = new Set()
+function firstRead(source) {
+  if (!sourceKey(source?.url)) return false
+  const address = source.url.trim()
+  if (scheduledReads.has(address)) return false
+  scheduledReads.add(address)
+  return true
+}
+
 const perAngle = await pipeline(
   angles,
   angle =>
@@ -120,7 +132,7 @@ const perAngle = await pipeline(
     ),
   found => exhausted() ? [] :
     parallel(
-      (found && found.sources ? found.sources : []).slice(0, 3).map(source => () =>
+      (found && found.sources ? found.sources : []).slice(0, 3).filter(firstRead).map(source => () =>
         agent(
           'WebFetch ' + source.url + ' and extract every claim in it that bears on: ' + question + '\\n' +
             'Quote the sentence each claim comes from. Do not infer beyond the text. ' +
