@@ -20,6 +20,22 @@ test('the default tool, workflow and Skill lists do not advertise research to or
   expect(trustedBrainstorm({ ...brainstormDefinition, filePath: 'override.js' })).toBeFalse()
 })
 
+test('the guide offers the local-only calculation separately from sharing a question', async () => {
+  const guide = await brainstormGuide()
+  for (const [locale, label] of Object.entries({
+    zh: '本机复算', 'zh-TW': '本機重算', en: 'Local calculation', jp: 'ローカル再計算', kr: '로컬 재계산',
+  })) {
+    const text = guide[locale as keyof typeof guide]
+    expect(text).toContain(label)
+    expect(text).toContain('CSV')
+    expect(text).toContain('TSV')
+    expect(text).toContain('MAE')
+    expect(text.length).toBeLessThan(1024)
+  }
+  expect(brainstormSkill.disableModelInvocation).toBeTrue()
+  expect(brainstormSkill.allowedTools).toEqual([])
+})
+
 test('native reads require the exact owning context and a live grant even if a caller skips the initial check', async () => {
   const state = getDefaultAppState()
   let active = true

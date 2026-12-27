@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { brainstormGuide } from '../../../../tools/ResearchBrainstormTool/skill.js'
 import { compareWork } from './analysis.js'
 import type { Kind, Quote, RunInput } from './contracts.js'
 import { allowedQuotes, applyResponse, finishReport, packet } from './inference.js'
@@ -94,6 +95,22 @@ test('a trial draft is a parameter suggestion and never part of the plan, model 
     expect(JSON.stringify(request)).not.toContain('trialDraft')
     expect(JSON.stringify(request)).not.toContain('trialId')
     expect(request.content).not.toContain('stepHours')
+  }
+})
+
+test('the two copyable examples from every local guide become user-bound proposals with no model-supplied values', async () => {
+  const guide = await brainstormGuide()
+  for (const language of ['zh', 'zh-TW', 'en', 'jp', 'kr'] as const) {
+    const examples = guide[language].split('\n').filter(line => line.includes('T00:00Z') || line.includes('T08:00+08:00'))
+    expect(examples).toHaveLength(2)
+    const question = [input.question, ...examples].join('\n')
+    const request = { ...input, language, question }
+    expect(Array.from(packet('propose', request, sources, []).trials)).toEqual([['T1', rain], ['T2', paired]])
+    for (const altered of [
+      question.replace('≥ 30', '< 30'), question.replace('1 K', '1 k'),
+      question.replace('08:00+08:00', '08:00'), question.replace('30 mm', '30 mm/h'),
+    ]) expect(packet('propose', { ...request, question: altered }, sources, []).trials.size).toBe(0)
+    expect(packet('challenge', request, sources, []).trials.size).toBe(0)
   }
 })
 

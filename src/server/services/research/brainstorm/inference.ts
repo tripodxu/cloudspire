@@ -62,7 +62,7 @@ const instructions = {
 
 // Only complete declarations at the end of the user question are eligible. A malformed
 // line disables the block instead of shifting the meaning of the subsequent aliases.
-const trialPrefix = /^(?:本机复算|Local trial)\s*[:：]\s*/i
+const trialPrefix = /^(?:本机复算|本機重算|Local trial|ローカル再計算|로컬 재계산)\s*[:：]\s*/i
 function declaredTrials(question: string) {
   const trials = new Map<string, LocalTrial>()
   const lines = question.trim().split(/\r?\n/).map(line => line.trim())
@@ -71,10 +71,10 @@ function declaredTrials(question: string) {
   for (const line of lines.slice(first)) {
     if (!trialPrefix.test(line)) return new Map<string, LocalTrial>()
     const parts = line.replace(trialPrefix, '').split(/\s*[;；]\s*/)
-    const endTime = /^(?:截至\s*|end\s+)(\S+)$/.exec(parts.pop()!)?.[1]
-    const rain = /^24(?:\s*小时累计降水量|-hour rainfall)\s*(?:≥|>=)\s*(\d+(?:\.\d{1,3})?)\s*mm$/.exec(parts[0] ?? '')
-    const gain = /^MAE(?:\s*降低量| reduction)\s*(?:≥|>=)\s*(\d+(?:\.\d{1,3})?)\s+(\S+)$/.exec(parts[0] ?? '')
-    const pairs = /^(\d+)\s*(?:对\s*[，,]\s*每|pairs every)\s*(\d+)\s*(?:小时|h)$/.exec(parts[1] ?? '')
+    const endTime = /^(?:截至\s*|(?:end|終了|종료)\s+)(\S+)$/.exec(parts.pop()!)?.[1]
+    const rain = /^24(?:\s*(?:小时累计降水量|小時累積降水量|時間積算降水量|시간 누적 강수량)|-hour rainfall)\s*(?:≥|>=)\s*(\d+(?:\.\d{1,3})?)\s*mm$/.exec(parts[0] ?? '')
+    const gain = /^MAE(?:\s*(?:降低量|改善幅|감소량)| reduction)\s*(?:≥|>=)\s*(\d+(?:\.\d{1,3})?)\s+(\S+)$/.exec(parts[0] ?? '')
+    const pairs = /^(\d+)\s*(?:[对對]\s*[，,]\s*每|pairs every|組[、,]|쌍,)\s*(\d+)\s*(?:小时|小時|h|時間間隔|시간 간격)$/.exec(parts[1] ?? '')
     const spec = localTrialSchema.safeParse(
       rain && parts.length === 1 ? { version: 1, method: 'rain-24h', endTime, threshold: Number(rain[1]) }
         : gain && pairs && parts.length === 2 ? {
