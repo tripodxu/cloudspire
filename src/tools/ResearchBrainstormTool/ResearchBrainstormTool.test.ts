@@ -30,6 +30,9 @@ test('the guide offers the local-only calculation separately from sharing a ques
     expect(text).toContain('CSV')
     expect(text).toContain('TSV')
     expect(text).toContain('MAE')
+    expect(text.split('\n')).toContain('python3 -I -B replay_local_trial.py --calculate local-trial-plan.json SAMPLE NEW.md')
+    // Only the two example lines at the end are intended to become shareable user input.
+    expect(text.split('\n').slice(-2).every(line => line.includes('≥') && !line.includes('SAMPLE'))).toBeTrue()
     expect(text.length).toBeLessThan(1024)
   }
   expect(brainstormSkill.disableModelInvocation).toBeTrue()
