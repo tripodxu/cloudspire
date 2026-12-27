@@ -6,9 +6,12 @@ const timeFormat = z.iso.datetime({ offset: true })
   .regex(/T\d\d:\d\d(?::\d\d)?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/)
 
 export function trialInstant(text: string): number | null {
-  if (!timeFormat.safeParse(text).success) return null
+  // Python datetime must be able to represent both the supplied calendar
+  // date and the UTC instant after applying its offset.
+  if (!timeFormat.safeParse(text).success || text.startsWith('0000-')) return null
   const ms = Date.parse(text)
-  return Number.isFinite(ms) ? ms : null
+  const year = new Date(ms).getUTCFullYear()
+  return year >= 1 && year <= 9999 ? ms : null
 }
 
 const base = {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { localTrialResultSchema, localTrialSchema, type LocalTrialResult } from './researchLocalTrial.js'
+import { localTrialResultSchema, localTrialSchema, trialInstant, type LocalTrialResult } from './researchLocalTrial.js'
 
 const rain = { version: 1, method: 'rain-24h', endTime: '2024-03-01T00:00Z', threshold: 24 } as const
 const pair = {
@@ -34,6 +34,18 @@ test('a plan cannot inject operations, skip a unit or silently round criteria', 
     ...[0, -1, 100001, 0.0001, '0.1', NaN, Infinity].map(threshold => ({ ...rain, threshold })),
   ]) expect(localTrialSchema.safeParse(spec).success).toBeFalse()
   expect(localTrialSchema.parse({ ...rain, threshold: 1.001 }).threshold).toBe(1.001)
+})
+
+test('sample times and endpoints stay inside the calendar available to the offline replayer', () => {
+  for (const endTime of [
+    '0000-05-01T00:00Z', '0000-12-31T23:00-02:00',
+    '0001-01-01T00:00+01:00', '9999-12-31T23:00-02:00',
+  ]) {
+    expect(trialInstant(endTime)).toBeNull()
+    expect(localTrialSchema.safeParse({ ...rain, endTime }).success).toBeFalse()
+  }
+  expect(trialInstant('0001-01-01T01:00+01:00')).toBe(Date.parse('0001-01-01T00:00Z'))
+  expect(trialInstant('9999-12-31T21:00-02:00')).toBe(Date.parse('9999-12-31T23:00Z'))
 })
 
 test('the export projection is closed over numerical results, never raw material', () => {
