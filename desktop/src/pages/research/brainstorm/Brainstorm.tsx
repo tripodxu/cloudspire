@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import { Download } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { evidenceRefSchema, researchIdSchema } from '../../../../../src/shared/research'
+import { ApiError } from '@/api/client'
 import { researchSessionLabel } from '@/components/research/researchSession'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -235,6 +236,10 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
         try {
           checkReport(await client.get(view.runId))
         } catch (err) {
+          // A temporary outage leaves the copy here for an explicit retry.
+          // Changed permissions, references and revisions still clear it.
+          if (err instanceof ApiError && err.status === 503 &&
+              currentRun.current === view.runId && client.current(view.runId)) throw err
           fail(err)
           return
         }

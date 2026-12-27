@@ -222,6 +222,43 @@ it.each(['revision', 'reference', 'bytes'] as const)('never opens a stale sample
   if (reason !== 'bytes') expect(fetch.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
 })
 
+it('keeps edited rows on a temporary 503 and rechecks only on explicit retry', async () => {
+  const { fetch, sends, text } = await localFixture({ missing: true })
+  const editor = await reviseSample()
+  const data = editor.getByLabelText(/Sample data/)
+  fireEvent.change(data, { target: { value: text + '8' } })
+  const calculate = editor.getByRole('button', { name: 'Calculate locally' })
+  const before = fetch.mock.calls.length
+  fetch.mockResolvedValueOnce(Response.json({ message: 'private details' }, { status: 503 }))
+  fireEvent.click(calculate)
+  expect(await screen.findByRole('alert')).not.toHaveTextContent('private details')
+  expect(data).toBeVisible()
+  expect(data).toHaveValue(text + '8')
+  expect(calculate).toBeEnabled()
+  expect(fetch).toHaveBeenCalledTimes(before + 1)
+  expect(sends).toHaveLength(1)
+  fireEvent.click(calculate)
+  expect(await screen.findByText('Threshold met')).toBeVisible()
+  expect(fetch.mock.calls.slice(before).map(([url]) => new URL(String(url)).pathname))
+    .toEqual([runs + '/job', runs + '/job', runs])
+  expect(sends).toHaveLength(2)
+  expect(sends[1]!.materials[0]!.text).toBe(text + '8')
+})
+
+it('clears the retained copy when a manual retry encounters a stale revision', async () => {
+  const { fetch, sends } = await localFixture()
+  const editor = await reviseSample()
+  const calculate = editor.getByRole('button', { name: 'Calculate locally' })
+  fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  fireEvent.click(calculate)
+  await screen.findByRole('alert')
+  expect(calculate).toBeVisible()
+  fetch.mockResolvedValueOnce(Response.json({}, { status: 409 }))
+  fireEvent.click(calculate)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(sends).toHaveLength(1)
+})
+
 it('drops a sample revision when the original run changes while editing', async () => {
   let changed = false
   const { sends } = await localFixture({ change(fresh) { if (changed) fresh.revision++ } })
