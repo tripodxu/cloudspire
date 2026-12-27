@@ -439,6 +439,32 @@ test('a candidate can support either side of a dispute without contradicting its
   }
 })
 
+test('a contested anchor cannot imply a new contradiction on the other side of a conflict', () => {
+  const rows = [
+    quote('ERA5 24 小时降水 RMSE 下降了 1 mm。', 'down'),
+    quote('ERA5 24 小时降水 RMSE 提高了 2 mm。', 'up'),
+  ]
+  for (const origin of [0, 1]) {
+    const report = proposals([draft('Test the error response', origin)], rows)
+    expect(report.conflicts).toHaveLength(1)
+    const item = report.candidates[0]!
+    const check = packet('challenge', input, rows, [item])
+    const sourceId = rows[origin]!.ref.sourceId
+    expect(check.lookup.get('E1')![0]!.ref.sourceId).toBe(sourceId)
+    expect(applyResponse(JSON.stringify({ reviews: [{
+      id: item.id, verdict: 'challenge', reason: 'The effect is reversed.',
+      citations: [{ id: 'E1', relation: 'contradicts' }],
+    }] }), check, report, input)).toBeTrue()
+    finishReport(report, input.language)
+    expect(item.disputed).toBeTrue()
+    expect(item.reasons.quality.startsWith('0 ')).toBeTrue()
+    expect(item.links.map(link => [link.ref.sourceId, link.relation])).toEqual([
+      [sourceId, 'supports'], [sourceId, 'contradicts'],
+    ])
+    expect(report.conflicts[0]!.links).toHaveLength(2)
+  }
+})
+
 test('background alone cannot imply opposition to the proposed explanation', () => {
   const rows = [quote('A reduces latency', 'fast'), quote('A does not reduce latency', 'unknown')]
   const idea = draft('Consider an alternative explanation', 0)

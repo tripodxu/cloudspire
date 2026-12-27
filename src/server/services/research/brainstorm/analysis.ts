@@ -327,13 +327,20 @@ const amount = new RegExp('(?<![a-z0-9_.])' + quantity.source + '\\s*(?:%|％|�
 const effort = /(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:CPUs?|GPUs?|cores?|nodes?|hours?|hrs?|h|minutes?|min|seconds?|s|[kmgt]i?B|runs?|samples?)\b|(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:小时|小時|時間|시간|分(?:钟|鐘)?|秒|核|节点|節點|次|样本|樣本)/iu
 const quantified = (value: string) => bound.test(value) || amount.test(value)
 
-function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
+// A review can dispute the same anchor as the proposal. Retain both roles, but
+// use neither as positive evidence for ranking or inferring further opposition.
+export function supportRoles(links: EvidenceLink[]) {
   const opposed = new Set(links.filter(link => link.relation === 'contradicts').map(link => link.ref.digest))
+  const supporting = new Set(links.filter(link => link.relation === 'supports' && !opposed.has(link.ref.digest))
+    .map(link => link.ref.digest))
+  return { supporting, counter: opposed.size > 0 }
+}
+
+function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
+  const { supporting, counter } = supportRoles(links)
   const byOrigin = new Map<string, Set<string>>()
-  for (const { relation, ref } of links) {
-    // A later review may dispute the same anchor. Keep both links, but grant it no support credit.
-    if (relation !== 'supports' || opposed.has(ref.digest)) continue
-    const row = evidence.get(ref.digest)
+  for (const digest of supporting) {
+    const row = evidence.get(digest)
     if (!row) continue
     const texts = byOrigin.get(row.upstream) ?? new Set<string>()
     texts.add(row.quote)
@@ -355,7 +362,7 @@ function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
     return false
   }
   for (const origin of byOrigin.keys()) assign(origin, new Set())
-  return { count: matched.size, counter: opposed.size > 0 }
+  return { count: matched.size, counter }
 }
 
 export function rank(report: Report, language: Language) {

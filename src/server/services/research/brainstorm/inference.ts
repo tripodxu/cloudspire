@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod/v4'
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { localTrialSchema } from '../../../../shared/researchLocalTrial.js'
-import { evidenceGroup, rank, uniqueLinks } from './analysis.js'
+import { evidenceGroup, rank, supportRoles, uniqueLinks } from './analysis.js'
 import type { Candidate, Kind, LocalTrial, Quote, Report, RunInput } from './contracts.js'
 
 export type ModelStage = 'propose' | 'challenge' | 'dispute'
@@ -276,7 +276,7 @@ function criterion(value: string) {
 
 function attachCounterevidence(candidate: Candidate, report: Report) {
   const digests = new Set(candidate.links.map(link => link.ref.digest))
-  const supporting = new Set(candidate.links.filter(link => link.relation === 'supports').map(link => link.ref.digest))
+  const { supporting } = supportRoles(candidate.links)
   for (const conflict of report.conflicts) {
     if (!conflict.links.some(link => digests.has(link.ref.digest))) continue
     candidate.disputed = true
