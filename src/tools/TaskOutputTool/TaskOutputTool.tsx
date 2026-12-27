@@ -59,6 +59,27 @@ export type { TaskOutputProgress as Progress } from '../../types/tools.js';
 
 // Get output for any task type
 async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
+  const base = {
+    task_id: task.id, task_type: task.type, status: task.status, description: task.description,
+  }
+  if (task.type === 'local_agent') {
+    // The backing file is the child's complete working transcript. Do not
+    // read it as a result, even if no final text was produced.
+    const agent = task as LocalAgentTaskState
+    const text = agent.status === 'completed' && agent.result
+      ? extractTextContent(agent.result.content, '\n') : ''
+    const result = text.trim() ? text : undefined
+    const progress: string[] = []
+    if (agent.status === 'running' && agent.progress) {
+      const { toolUseCount, tokenCount } = agent.progress
+      if (Number.isSafeInteger(toolUseCount) && toolUseCount >= 0) progress.push(toolUseCount + ' tool calls')
+      if (Number.isSafeInteger(tokenCount) && tokenCount >= 0) progress.push(tokenCount + ' tokens')
+    }
+    return {
+      ...base, prompt: agent.prompt, error: agent.error, result,
+      output: result ?? (progress.length ? 'In progress · ' + progress.join(' · ') : ''),
+    }
+  }
   let output: string;
   if (task.type === 'local_bash') {
     const bashTask = task as LocalShellTaskState;
@@ -73,13 +94,7 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
   } else {
     output = await getTaskOutput(task.id);
   }
-  const baseOutput: TaskOutput = {
-    task_id: task.id,
-    task_type: task.type,
-    status: task.status,
-    description: task.description,
-    output
-  };
+  const baseOutput: TaskOutput = { ...base, output }
 
   // Add type-specific fields
   if (task.type === 'local_bash') {
@@ -87,22 +102,6 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
     return {
       ...baseOutput,
       exitCode: bashTask.result?.code ?? null
-    };
-  }
-  if (task.type === 'local_agent') {
-    const agentTask = task as LocalAgentTaskState;
-    // Prefer the clean final answer from the in-memory result over the raw
-    // JSONL transcript on disk. The disk output is a symlink to the full
-    // session transcript (every message, tool use, etc.), not just the
-    // subagent's answer. The in-memory result contains only the final
-    // assistant text content blocks.
-    const cleanResult = agentTask.result ? extractTextContent(agentTask.result.content, '\n') : undefined;
-    return {
-      ...baseOutput,
-      prompt: agentTask.prompt,
-      result: cleanResult || output,
-      output: cleanResult || output,
-      error: agentTask.error
     };
   }
   if (task.type === 'remote_agent') {
@@ -156,7 +155,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     return inputSchema();
   },
   async description() {
-    return '[Deprecated] — prefer Read on the task output file path';
+    return '[Deprecated] Prefer Read for shell logs. Use task_id here for local agent status or the final reply.'
   },
   isConcurrencySafe(_input) {
     return this.isReadOnly?.(_input) ?? false;
@@ -174,7 +173,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     if (getAgentProfile() === 'lean') {
       return 'Retrieve a background task result and status using the task_id returned when it started. block=true waits up to timeout milliseconds; block=false returns immediately. Background completion also sends a notification. Continue independent work while waiting and avoid repeated polling.'
     }
-    return `DEPRECATED: Prefer using the Read tool on the task's output file path instead. Background tasks return their output file path in the tool result, and you receive a <task-notification> with the same path when the task completes — Read that file directly.
+    return `Use task_id to check status or retrieve a final answer. A local agent's output file may contain its entire working transcript. Use this tool for the final reply. For background shell logs prefer Read on the output file.
 
 - Retrieves output from a running or completed task (background shell, agent, or remote session)
 - Takes a task_id parameter identifying the task
@@ -297,7 +296,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       if (data.task.output?.trim()) {
         const {
           content
-        } = formatTaskOutput(data.task.output, data.task.task_id);
+        } = formatTaskOutput(data.task.output, data.task.task_type === 'local_agent' ? undefined : data.task.task_id)
         parts.push(`<output>\n${content.trimEnd()}\n</output>`);
       }
       if (data.task.error) {

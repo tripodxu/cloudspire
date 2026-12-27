@@ -16,12 +16,12 @@ export function getMaxTaskOutputLength(): number {
 
 /**
  * Format task output for API consumption, truncating if too large.
- * When truncated, includes a header with the file path and returns
- * the last N characters that fit within the limit.
+ * Include a path only when the file represents this output. A local agent
+ * reply has no standalone output file.
  */
 export function formatTaskOutput(
   output: string,
-  taskId: string,
+  taskId: string | undefined,
 ): { content: string; wasTruncated: boolean } {
   const maxLen = getMaxTaskOutputLength()
 
@@ -29,9 +29,10 @@ export function formatTaskOutput(
     return { content: output, wasTruncated: false }
   }
 
-  const filePath = getTaskOutputPath(taskId)
-  const header = `[Truncated. Full output: ${filePath}]\n\n`
+  const header = taskId === undefined ? '[Truncated agent reply]\n\n'
+    : `[Truncated. Full output: ${getTaskOutputPath(taskId)}]\n\n`
   const availableSpace = maxLen - header.length
+  if (availableSpace <= 0) return { content: header.slice(0, maxLen), wasTruncated: true }
   const truncated = output.slice(-availableSpace)
 
   return { content: header + truncated, wasTruncated: true }
