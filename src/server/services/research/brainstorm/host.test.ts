@@ -99,6 +99,95 @@ async function setup() {
   return { api, actions, input, reader, host, consent, grant, unit }
 }
 
+const table = [
+  'issue_time,valid_time,unit,obs,baseline,candidate',
+  '2024-02-29T12:00Z,2024-02-29T18:00Z,degC,5,7,4',
+  '2024-02-29T18:00Z,2024-03-01T00:00Z,degC,0,2,1',
+].join('\r\n')
+const paired = {
+  version: 1, method: 'paired-mae', endTime: '2024-03-01T08:00+08:00',
+  threshold: 1, count: 2, stepHours: 6, unit: 'degC',
+} as const
+const local: RunInput = {
+  requestId: 'paired', question: '样本能否达到改善目标？', language: 'zh', strategy: 'batch',
+  materials: [{ title: 'private-fixture', text: table, localTrial: paired }],
+  chosen: { online: false }, budget: { calls: 0, tokens: 0, concurrency: 1, seconds: 30 },
+}
+
+test('local trial covers every row without query matching, model preparation or private borrow', async () => {
+  const { host, api, actions } = await setup()
+  let prepared = 0
+  actions.beforeSend = () => { prepared++ }
+  try {
+    const view = await host.details('session', host.snapshot('session').revision, controller().signal)
+    expect(view.localTrialVersion).toBe(1)
+    const { runId } = await api.create(local)
+    await migrationMaintenance.drain()
+    const completed = await api.get(runId)
+    expect(completed).toMatchObject({
+      status: 'completed', reasons: [], usage: { modelCalls: 0, networkRequests: 0, modelTokens: 0 },
+      coverage: [{ kind: 'artifact', verified: 1, pages: 1, gaps: [] }],
+      report: {
+        works: [], queries: [], candidates: [], subquestions: [],
+        localTrial: { status: 'met', validRows: 2, issues: [], paired: { reduction: 1, leadHours: 6 } },
+      },
+    })
+    // Polling never returns the private sample. Only explicit verification does.
+    expect(JSON.stringify(completed)).not.toContain('private-fixture')
+    expect(JSON.stringify(completed)).not.toContain('issue_time')
+    const ref = completed.report!.evidence[0]!.ref
+    expect(ref).toMatchObject({ start: 0, end: table.length })
+    expect(await api.verify(runId, ref.digest)).toMatchObject({ quote: table, original: table })
+    expect((await api.create(local)).runId).toBe(runId)
+    await expect(api.create({
+      ...local, materials: [{ ...local.materials[0]!, localTrial: { ...paired, threshold: 2 } }],
+    })).rejects.toThrow()
+    expect(prepared).toBe(0)
+    expect(actions.payloads).toEqual([])
+    expect(actions.views).toBe(0)
+    host.revoke('session')
+    await expect(api.get(runId)).rejects.toThrow()
+    await expect(api.verify(runId, ref.digest)).rejects.toThrow()
+  } finally { host.close() }
+})
+
+test('incomplete local samples and denied rechecks never produce research claims', async () => {
+  const { host, api, actions } = await setup()
+  const mock = spyOn(permissions, 'loadAllPermissionRulesFromDisk').mockReturnValue([])
+  try {
+    const { runId } = await api.create({
+      ...local, materials: [{ ...local.materials[0]!, text: table.split('\r\n').slice(0, 2).join('\n') }],
+    })
+    await migrationMaintenance.drain()
+    const result = await api.get(runId)
+    expect(result.report?.localTrial).toMatchObject({
+      status: 'insufficient', expectedRows: 2, validRows: 1, issues: [{ code: 'coverage', count: 1 }],
+    })
+    expect(result.report?.localTrial?.paired).toBeUndefined()
+    expect(result.report?.candidates).toEqual([])
+    mock.mockReturnValue([{
+      ruleValue: { toolName: 'ResearchBrainstorm', ruleContent: 'verify' },
+      ruleBehavior: 'deny', source: 'userSettings',
+    }])
+    await expect(api.get(runId)).rejects.toThrow()
+    expect(actions.payloads).toEqual([])
+    expect(actions.views).toBe(0)
+  } finally { mock.mockRestore(); host.close() }
+})
+
+test('mixing local samples with a bound model or repository fails before any borrow even for direct host calls', async () => {
+  const { host, api, input, actions } = await setup()
+  try {
+    for (const patch of [
+      { model: input.model, budget: input.budget },
+      { chosen: input.chosen }, { materials: [...input.materials, ...local.materials] },
+    ]) await expect(api.create({ ...local, ...patch })).rejects.toThrow()
+    await migrationMaintenance.drain()
+    expect(actions.views).toBe(0)
+    expect(actions.payloads).toEqual([])
+  } finally { host.close() }
+})
+
 async function sourceRevoked(reader: ReadableStreamDefaultReader<Uint8Array>, runId: string) {
   const { value } = await reader.read()
   expect(JSON.parse(new TextDecoder().decode(value))).toMatchObject({ type: 'source-revoked', runs: [runId] })

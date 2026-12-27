@@ -82,6 +82,41 @@ test('router remains off and accepts only the authenticated local renderer', asy
   expect((await run(request(target, { text: 'x'.repeat(1_048_576) }))).status).toBe(413)
 })
 
+test('trusted renderer can run and recheck a private numeric sample without disclosing it on polls', async () => {
+  let modelCalls = 0
+  const { api, state } = await session({
+    id: 'demo', label: 'fixture', async prepare() { modelCalls++; throw Error('Unexpected preparation') },
+  })
+  expect(state.localTrialVersion).toBe(1)
+  const text = ['end_time,amount_mm', ...Array.from({ length: 24 }, (_, i) =>
+    '2024-06-19T' + String(i).padStart(2, '0') + ':00Z,1.25')].join('\r\n')
+  const sample = {
+    ...local, materials: [{ title: 'private file', text, localTrial: {
+      version: 1, method: 'rain-24h', endTime: '2024-06-19T23:00Z', threshold: 30,
+    } }],
+  }
+  for (const patch of [{ chosen: { online: true } }, { budget: modelInput.budget, model: modelInput.model }]) {
+    const denied = await api('', { ...sample, ...patch })
+    expect(denied.status).toBe(400)
+    expect(await denied.text()).not.toContain('amount_mm')
+  }
+  const response = await api('', sample)
+  expect(response.status).toBe(202)
+  const path = '/' + (await response.json() as RunView).runId
+  await migrationMaintenance.drain()
+  const poll = await api(path)
+  expect(poll.headers.get('cache-control')).toContain('no-store')
+  const result = await poll.json() as RunView
+  expect(result.report?.localTrial).toMatchObject({ status: 'met', rain: { totalMm: 30 }, validRows: 24 })
+  expect(JSON.stringify(result)).not.toContain('amount_mm')
+  expect(JSON.stringify(result)).not.toContain('private file')
+  const ref = result.report!.evidence[0]!.ref
+  const original = await api(path + '/verify', { requestId: 'read', digest: ref.digest })
+  expect(original.headers.get('cache-control')).toContain('no-store')
+  expect(await original.json()).toMatchObject({ quote: text, original: text })
+  expect(modelCalls).toBe(0)
+})
+
 test('202, stable identity, exact original and stale request protection with no model', async () => {
   const { api, reader, state } = await session()
   const text = '  📚 Delta encoding reduces transfer time.\r\n  Delta encoding reduces transfer time.'

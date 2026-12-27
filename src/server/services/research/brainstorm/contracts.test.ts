@@ -1,0 +1,50 @@
+import { expect, test } from 'bun:test'
+import { MAX_EVIDENCE_CHARS } from '../../../../shared/research.js'
+import { resumeInput, runInput } from './contracts.js'
+
+const localTrial = {
+  version: 1, method: 'rain-24h', endTime: '2024-06-20T00:00Z', threshold: 25,
+}
+const material = { title: 'fixture', text: 'end_time,amount_mm', localTrial }
+const input = {
+  requestId: 'local', question: 'Check a local sample', language: 'zh', strategy: 'batch',
+  chosen: { online: false }, materials: [material],
+  budget: { calls: 0, tokens: 0, seconds: 30, concurrency: 1 },
+}
+
+test('a local trial requires one full verifiable material and no model or external sources', () => {
+  expect(runInput.safeParse(input).success).toBeTrue()
+  const cap = 'x'.repeat(MAX_EVIDENCE_CHARS)
+  expect(runInput.safeParse({ ...input, materials: [{ ...material, text: cap }] }).success).toBeTrue()
+  for (const patch of [
+    { materials: [{ ...material, text: cap + 'x' }] }, { materials: [{ ...material, text: 'x\uD800' }] },
+    { materials: [material, { title: 'other', text: 'other' }] },
+    { materials: [{ title: 'other', text: 'other' }, material] },
+    { chosen: { online: true } },
+    { chosen: { online: false, github: { revision: 'r', epoch: 'e', sourceIds: [] } } },
+    { chosen: { online: false, papers: { revision: 'r', expectedPicks: [{ id: 'p', revision: 'x', sourceId: 's' }] } } },
+    { budget: { ...input.budget, calls: 1 } }, { budget: { ...input.budget, tokens: 1 } },
+    { model: { id: 'm', kinds: ['artifact'], allowPrivate: false }, budget: { ...input.budget, calls: 1, tokens: 2000 } },
+    { materials: [{ ...material, localTrial: { ...localTrial, command: 'fixture' } }] },
+  ]) expect(runInput.safeParse({ ...input, ...patch }).success).toBeFalse()
+})
+
+test('restoring a local receipt cannot add network or model permissions', () => {
+  const restore = { requestId: 'continue', confirm: true, online: false, restore: input }
+  expect(resumeInput.safeParse(restore).success).toBeTrue()
+  expect(resumeInput.safeParse({ ...restore, online: true }).success).toBeFalse()
+  expect(resumeInput.safeParse({
+    ...restore, model: { id: 'm', kinds: ['artifact'], allowPrivate: false },
+  }).success).toBeFalse()
+})
+
+test('existing materials remain unaffected by local sample constraints', () => {
+  const generic = {
+    ...input, materials: [{ title: 'review', text: 'p'.repeat(8192) }],
+    chosen: { online: true }, model: { id: 'model', kinds: ['artifact'], allowPrivate: false },
+    budget: { ...input.budget, calls: 1, tokens: 4000 },
+  }
+  const result = runInput.safeParse(generic)
+  expect(result.success).toBeTrue()
+  expect(JSON.stringify(result.data)).not.toContain('localTrial')
+})

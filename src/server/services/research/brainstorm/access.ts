@@ -4,7 +4,7 @@ import { areWorkflowsEnabled } from '../../../../utils/workflows/enabled.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import { migrationMaintenance } from '../../../migrationMaintenance.js'
 import { fingerprint } from './artifacts.js'
-import type { RunInput, SelectionView, SourceLoss } from './contracts.js'
+import { localTrialFor, type RunInput, type SelectionView, type SourceLoss } from './contracts.js'
 import { denied, type Project } from './project.js'
 import { sourceFingerprint, type SourceContext, type SourceGrant, type SourcePorts } from './sources.js'
 
@@ -145,7 +145,7 @@ export class Access {
     this.guard()
     const result: SelectionView = {
       version: 1, sessionId: this.sessionId, revision: this.revision,
-      selection: this.selection, available: ['brainstorm'], guide, recent,
+      selection: this.selection, available: ['brainstorm'], guide, recent, localTrialVersion: 1,
     }
     for (const grant of this.grants) {
       if (grant.kind === 'paper' && grant.expectedPicks.length) {
@@ -168,6 +168,7 @@ export class Access {
   }
 
   context(input: RunInput, signal = this.controller.signal): SourceContext {
+    localTrialFor(input)
     const { chosen, model } = input
     if ((model && this.project.model?.id !== model.id) ||
       (chosen.papers && !this.grants.some(g => g.kind === 'paper')) ||

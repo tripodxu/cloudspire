@@ -101,13 +101,15 @@ export function createArtifacts(
   const units = new Map<string, ResearchUnit>()
   const labels = new Map<string, Pick<Quote, 'title' | 'upstream'>>()
   const sections: Passage[][] = []
+  let sample: EvidenceRef | undefined
   for (const [i, item] of materials.entries()) {
     const sourceId = 'material.' + (i + 1)
     const revision = fingerprint(item.title, item.text)
     const unit: ResearchUnit = { scopeId, kind: 'artifact', sourceId, revision, unitId: 'text', text: item.text }
     units.set(sourceId, unit)
     labels.set(sourceId, { title: item.title, upstream: item.upstream || sourceId })
-    sections.push(passages(unit))
+    if (item.localTrial) sample = createEvidenceRef(unit, 0, unit.text.length)
+    else sections.push(passages(unit))
   }
   const source: ResearchSource = {
     async readUnit(key) {
@@ -116,6 +118,9 @@ export function createArtifacts(
     async search({ sourceIds, limit, query, cursor }) {
       const offset = Number(cursor ?? 0)
       if (!Number.isSafeInteger(offset) || offset < 0) throw Error('Expired cursor')
+      // Numeric records can contain no query words. Resolve the whole selected
+      // sample through the same scoped source instead of ranking individual rows.
+      if (sample) return { refs: !offset && sourceIds.includes(sample.sourceId) ? [sample] : [], incomplete: false }
       const { words, ids } = queryParts(query)
       const names = ids.map(id => new RegExp('\\b' + escapeRegExp(id) + '\\b(?!\\.\\d)'))
       const needle = normalized(query)

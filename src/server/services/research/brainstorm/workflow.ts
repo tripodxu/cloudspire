@@ -19,11 +19,14 @@ import type { WorkflowDefinition } from '../../../../utils/workflows/types.js'
 import { compareWork } from './analysis.js'
 import { createArtifacts, fingerprint, researchQueries } from './artifacts.js'
 import { createBudget, emptyUsage } from './budget.js'
-import type { Kind, Quote, Reason, Report, RunInput, RunView, Stage, Usage } from './contracts.js'
+import {
+  localTrialFor, type Kind, type Quote, type Reason, type Report, type RunInput, type RunView, type Stage, type Usage,
+} from './contracts.js'
 import {
   allowedQuotes, applyResponse, finishReport, needsRecheck, packet,
   type BoundModel, type ModelStage,
 } from './inference.js'
+import { evaluateLocalTrial } from './localTrial.js'
 import { RetryableModelError } from './provider.js'
 import type { Coverage, SourceReaders } from './sources.js'
 
@@ -63,6 +66,7 @@ export function workflowPermissions() {
 
 export async function executeBrainstorm(options: WorkflowOptions): Promise<RunView> {
   const { runId, input, selection, readers, model, scopeId } = options
+  const trial = localTrialFor(input)
   const definition = options.definition ?? brainstormDefinition
   if (!trustedBrainstorm(definition) || !selection.brainstorm || !options.current() || !areWorkflowsEnabled()) {
     throw Error('Brainstorm unavailable')
@@ -111,7 +115,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   const ledger = createBudget({
     scopeId, selection, signal, current, input, prior: view.usage, checkpoint,
   })
-  const queries = researchQueries(input.question)
+  const queries = trial ? [trial.method] : researchQueries(input.question)
   if (!queries.length) queries.push(input.question.slice(0, 512))
   const kinds: Kind[] = []
   if (input.materials.length) kinds.push('artifact')
@@ -180,6 +184,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   }
 
   async function admit(stage: ModelStage) {
+    if (trial) return null
     if (!report.evidence.length) { reason('no-evidence'); return null }
     if (!input.model || !model || input.model.id !== model.id) { reason('no-model'); return null }
     if (!workflowPermissions().agent) {
@@ -245,7 +250,18 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
         if (action === 'compare') {
           for (const kind of kinds) for (const hit of found.get(kind)!.hits) index.set(hit.ref.digest, hit)
           options.evidenceSnapshot?.(fingerprint([...index.keys()]))
-          report = compareWork(input, queries, [...index.values()], view.coverage)
+          const evidence = [...index.values()]
+          if (trial) {
+            const sample = evidence[0]
+            if (evidence.length !== 1 || sample?.ref.kind !== 'artifact' || sample.ref.start !== 0 ||
+                sample.ref.end !== input.materials[0]!.text.length) throw Error('Incomplete trial source')
+            await recheck(evidence)
+            report = {
+              question: input.question, subquestions: [], queries: [], evidence, works: [],
+              conflicts: [], gaps: [], combinations: [], candidates: [],
+              localTrial: evaluateLocalTrial(trial, sample.quote),
+            }
+          } else report = compareWork(input, queries, evidence, view.coverage)
           return true
         }
         if (action === 'admit') return admit(arg as ModelStage)

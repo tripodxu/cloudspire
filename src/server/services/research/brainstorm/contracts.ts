@@ -1,8 +1,11 @@
 import { z } from 'zod/v4'
 import {
-  researchIdSchema as id, type EvidenceLink, type EvidenceRef, type ResearchSelection,
+  MAX_EVIDENCE_CHARS, researchIdSchema as id, type EvidenceLink, type EvidenceRef, type ResearchSelection,
 } from '../../../../shared/research.js'
+import { localTrialSchema, type LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
 import type { Coverage } from './sources.js'
+
+export type { LocalTrial, LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
 
 const kind = z.enum(['paper', 'github', 'artifact'])
 export type Kind = z.infer<typeof kind>
@@ -21,6 +24,7 @@ const material = z.strictObject({
   // Evidence offsets are relative to the user's unmodified text, including initial whitespace.
   text: z.string().min(1).max(65_536).refine(value => !!value.trim()),
   upstream: z.string().trim().max(120).optional(),
+  localTrial: localTrialSchema.optional(),
 })
 
 export const runInput = z.strictObject({
@@ -36,6 +40,12 @@ export const runInput = z.strictObject({
   model: permission.optional(),
   strategy: z.enum(['batch', 'dispute']),
 }).refine(({ materials, chosen, model, budget }) =>
+  !materials.some(item => item.localTrial) || (
+    materials.length === 1 && materials[0]!.text.length <= MAX_EVIDENCE_CHARS &&
+    materials[0]!.text.isWellFormed() && !chosen.online && !chosen.github && !chosen.papers &&
+    !model && budget.calls === 0 && budget.tokens === 0
+  ),
+).refine(({ materials, chosen, model, budget }) =>
   (materials.length || chosen.papers || chosen.github?.sourceIds.length) &&
   materials.reduce((sum, item) => sum + item.text.length, 0) <= 192_000 &&
   (!model || (budget.calls && budget.tokens && new Set(model.kinds).size === model.kinds.length &&
@@ -54,17 +64,27 @@ export const resumeInput = stopInput.extend({
   confirm: z.literal(true), online: z.boolean(), model: permission.optional(),
   // After a process restart only a receipt remains. Re-supply the exact selection and materials.
   restore: runInput.optional(),
-})
+}).refine(({ restore, online, model }) => !restore?.materials[0]?.localTrial || (!online && !model))
 export const reviewInput = stopInput.extend({
   expectedRevision: z.int().positive(), candidateId: id, decision: z.enum(['keep', 'reject', 'open']),
   statement: z.string().trim().min(1).max(1500),
 })
 
 export type RunInput = z.infer<typeof runInput>
+// Direct desktop/host calls can arrive without the HTTP parser. Fail closed
+// before borrowing a source, including when the trial is not the first item.
+export function localTrialFor(input: RunInput) {
+  if (!input.materials.some(item => item.localTrial !== undefined)) return undefined
+  const parsed = runInput.safeParse(input)
+  if (!parsed.success) throw new Error('Invalid local trial')
+  return parsed.data.materials[0]!.localTrial
+}
+
 export type ReviewInput = z.infer<typeof reviewInput>
 export type ResumeInput = z.infer<typeof resumeInput>
 export type SelectionView = {
   version: 1
+  localTrialVersion?: 1
   sessionId: string
   revision: string
   selection: ResearchSelection
@@ -131,6 +151,7 @@ export type Candidate = {
 }
 export type Report = {
   question: string
+  localTrial?: LocalTrialResult
   subquestions: string[]
   queries: string[]
   evidence: Quote[]

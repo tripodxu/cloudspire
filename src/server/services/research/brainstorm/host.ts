@@ -141,7 +141,13 @@ export function createBrainstormHost(options: Options = {}) {
     access.guard()
     if (tasks.get(runId) !== task) changed()
     if (review) task.review(review)
-    return structuredClone(task.view)
+    const view = structuredClone(task.view)
+    // The reference is enough to request an explicit recheck. Polls and
+    // repeated create requests should not carry the source data back.
+    if (view.report?.localTrial) {
+      view.report.evidence = view.report.evidence.map(({ ref }) => ({ ref, title: '', upstream: '', quote: '' }))
+    }
+    return view
   }
 
   async function submit(session: Session, input: RunInput, signal: AbortSignal) {
