@@ -89,9 +89,10 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
           return await use({
             scopeId: state.githubScope, sourceIds: state.overrideIds ?? sourceIds, source: {
               kind: 'github',
-              async search(input) {
+              async search(input, signal) {
                 calls.searches++
                 verify()
+                if (state.search) return state.search(input, signal)
                 return { refs: [ref('github', 'unit-1', input.sourceIds[0])], incomplete: false }
               },
               async readUnit(key) {
@@ -417,6 +418,87 @@ describe('private access and lifetime', () => {
       expect(escaped).toBeFalse()
     }
   })
+})
+
+test.each(['paper', 'github'] as const)('a crowded first %s cannot hide a later selected counterexample', async kind => {
+  const ids = ['same', 'later']
+  const f = fixture(kind === 'github' ? ids : [])
+  const picks = ids.map(id => ({ ...f.paper.expectedPicks[0]!, id, sourceId: id }))
+  f.context.chosen.papers!.expectedPicks = picks
+  f.paper.expectedPicks = picks
+  const queries = ['FSS', 'CSI', 'POD', 'ETS', 'MAE', 'RMSE', 'bias', 'tail']
+  const searched: string[] = []
+  f.state.search = async ({ sourceIds, query, limit, cursor }) => {
+    searched.push(query)
+    // Both owners page in selection order and bind cursors to the requested IDs.
+    const key = query + '.' + sourceIds.join('.') + ':'
+    if (cursor && !cursor.startsWith(key)) throw Error('Rebound cursor')
+    const start = cursor ? Number(cursor.slice(key.length)) : 0
+    const refs = sourceIds.flatMap(id => {
+      if (query === 'tail' && id === 'same') return [f.ref(kind, 'tail', id)]
+      if (query !== 'FSS') return []
+      if (id === 'same') return Array.from({ length: 24 }, (_, i) => f.ref(kind, 'header.' + i, id))
+      const text = 'FSS-decreased'
+      const unit = f.unit(kind, text, id)
+      return [createEvidenceRef(unit, unit.text.length - text.length, unit.text.length)]
+    })
+    return {
+      refs: refs.slice(start, start + limit), incomplete: false,
+      nextCursor: refs.length > start + limit ? key + (start + limit) : undefined,
+    }
+  }
+  const { hits, coverage } = await f.use(readers => readers.search(kind, queries))
+  expect(searched.slice(0, 8)).toEqual(queries)
+  expect(hits.some(row => row.ref.unitId === 'tail')).toBeTrue()
+  expect(hits.filter(row => row.quote === 'FSS-decreased').map(row => row.ref.sourceId)).toEqual(['later'])
+  expect(coverage.gaps).toEqual(['limit'])
+  expect(coverage.verified).toBe(24)
+  expect(coverage.pages).toBeLessThanOrEqual(12)
+  expect(f.calls.reads).toBe(24)
+  expect(f.calls.picks).toBe(1)
+  expect(f.calls.borrow).toEqual(kind === 'github' ? [ids] : [])
+  expect(f.calls.requests).toBe(0)
+})
+
+test('supplementary source searches do not take the last pages from queries with an empty first page', async () => {
+  const f = fixture([])
+  const picks = ['same', 'later'].map(id => ({ ...f.paper.expectedPicks[0]!, id, sourceId: id }))
+  f.context.chosen.papers!.expectedPicks = picks
+  f.paper.expectedPicks = picks
+  f.state.search = async ({ sourceIds, query, cursor, limit }) => {
+    if (sourceIds.length === 1) return { refs: [], incomplete: false }
+    if (query <= 'd') return {
+      refs: Array.from({ length: limit }, (_, i) => f.ref('paper', query + i)), incomplete: false, nextCursor: 'full',
+    }
+    if (!cursor) return { refs: [], incomplete: true, nextCursor: 'continue' }
+    return { refs: query === 'h' ? [f.ref('paper', 'late', 'later')] : [], incomplete: false }
+  }
+  const result = await f.use(readers => readers.search('paper', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']))
+  expect(result.hits.some(row => row.ref.unitId === 'late')).toBeTrue()
+  expect(result.coverage).toMatchObject({ pages: 12, verified: 24, gaps: ['incomplete', 'limit'] })
+  expect(f.calls.searches).toBe(12)
+})
+
+test('interleaves a mixed GitHub page without adding private revalidations or replacing the owner cursor', async () => {
+  const ids = ['same', 'private']
+  const f = fixture(ids, ['private'])
+  f.context.chosen.online = true
+  const queries = Array.from({ length: 8 }, (_, index) => 'term-' + index)
+  const observed: string[][] = []
+  f.state.search = async ({ sourceIds, query }) => {
+    observed.push(sourceIds)
+    return {
+      refs: Array.from({ length: 8 }, (_, i) => f.ref('github', query + '-' + i, i === 7 ? 'private' : 'same')),
+      incomplete: false, nextCursor: 'more',
+    }
+  }
+  const { hits, coverage } = await f.use(readers => readers.search('github', queries))
+  expect(hits.filter(row => row.ref.sourceId === 'private')).toHaveLength(8)
+  expect(coverage).toEqual({ kind: 'github', pages: 8, verified: 24, gaps: ['limit'] })
+  expect(observed).toEqual(queries.map(() => ids))
+  expect(f.calls.borrow).toEqual([ids])
+  expect(f.calls.requests).toBe(1 + 8 + 24)
+  expect(f.calls.attempts).toBe(f.calls.requests)
 })
 
 test.each([4, 5, 6, 7, 8])('the only counterexample in term %i gets a turn before earlier full pages spend the budget', async count => {

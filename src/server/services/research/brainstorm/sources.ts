@@ -184,6 +184,24 @@ function bind<K extends Kind>(access: Access<K>, grant: SourceGrant, ids: string
   return { scopeId: access.scopeId, sourceIds: ids, source: access.source, locate: access.locate }
 }
 
+function searchTerm(query: string, sourceIds: readonly string[]) {
+  return { query, sourceIds, cursor: undefined as string | undefined, cursors: new Set<string>(), refs: [] as EvidenceRef[] }
+}
+
+// Preserve each original anchor and its order within a source. A repeated
+// page heading has a different digest on each page and cannot be discarded.
+function interleaveSources(refs: EvidenceRef[]) {
+  const positions = new Map<string, number>()
+  const rounds: EvidenceRef[][] = []
+  for (const ref of refs) {
+    const round = positions.get(ref.sourceId) ?? 0
+    const row = rounds[round] ??= []
+    row.push(ref)
+    positions.set(ref.sourceId, round + 1)
+  }
+  return rounds.flat()
+}
+
 export async function withSources<T>(
   ports: SourcePorts,
   context: SourceContext,
@@ -310,13 +328,16 @@ export async function withSources<T>(
         if (!owner || !bound?.sourceIds.length) {
           if (!missing.size) missing.add('unavailable')
         } else {
-          const pending = [...new Set(queries.map(query => query.trim()).filter(Boolean))].map(query => ({
-            query, cursor: undefined as string | undefined, cursors: new Set<string>(), refs: [] as EvidenceRef[],
-          }))
+          const first = [...new Set(queries.map(query => query.trim()).filter(Boolean))]
+            .map(query => searchTerm(query, bound.sourceIds))
+          const supplements: typeof first = []
+          const pending: typeof first = []
+          const sampleSources = bound.sourceIds.length > 1 && !(kind === 'github' && privateView)
           const seen = new Set<string>()
-          // One new anchor per term per turn. Buffer only refs and recheck each before use.
-          while (pending.length && seen.size < 24) {
-            const term = pending.shift()!
+          while ((first.length || supplements.length || pending.length) && seen.size < 24) {
+            const initial = first.shift()
+            const term = initial ?? supplements.shift() ?? pending.shift()!
+            const before = seen.size
             if (!term.refs.length) {
               if (pages >= 12) {
                 missing.add('limit')
@@ -324,7 +345,7 @@ export async function withSources<T>(
               }
               pages++
               const result = await owner.search('brainstorm', kind, {
-                query: term.query, sourceIds: [...bound.sourceIds], limit: 8, cursor: term.cursor,
+                query: term.query, sourceIds: [...term.sourceIds], limit: 8, cursor: term.cursor,
               })
               check(signal)
               if (result.status !== 'ok') {
@@ -333,7 +354,16 @@ export async function withSources<T>(
               }
               const { refs, incomplete, nextCursor } = result.page
               if (incomplete) missing.add('incomplete')
-              term.refs = refs
+              // Both owners page in selection order. A full page from an early
+              // source can hide all later matches. Probe that suffix once with
+              // its own cursor, never rebind the original. A private GitHub
+              // view revalidates the entire grant per call, so only interleave
+              // its existing pages without making extra requests.
+              if (sampleSources && !term.cursor && nextCursor && refs.length && term.sourceIds.length > 1) {
+                const next = term.sourceIds.indexOf(refs.at(-1)!.sourceId) + 1
+                if (next < term.sourceIds.length) supplements.push(searchTerm(term.query, term.sourceIds.slice(next)))
+              }
+              term.refs = term.sourceIds.length > 1 ? interleaveSources(refs) : refs
               term.cursor = nextCursor
               if (nextCursor && term.cursors.has(nextCursor)) {
                 missing.add('incomplete')
@@ -349,9 +379,13 @@ export async function withSources<T>(
               else missing.add(resolved.status === 'stale' ? 'stale' : 'unavailable')
               break
             }
-            if (term.refs.length || term.cursor) pending.push(term)
+            // An empty or duplicate-only first page still needs its first
+            // verification opportunity before extra probes spend the page budget.
+            if (sampleSources && initial && term.cursor && seen.size === before) first.push(term)
+            else if (term.refs.length || term.cursor) pending.push(term)
           }
-          if (pending.some(term => !term.refs.length || term.cursor || term.refs.some(ref => !seen.has(ref.digest)))) {
+          if (first.length || supplements.length ||
+              pending.some(term => !term.refs.length || term.cursor || term.refs.some(ref => !seen.has(ref.digest)))) {
             missing.add('limit')
           }
           if (!hits.length && !missing.size) missing.add(pages ? 'no-match' : 'unavailable')
