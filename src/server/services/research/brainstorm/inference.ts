@@ -183,7 +183,9 @@ export function packet(
     'Cite only supplied IDs as {"id":"E1","relation":"supports"|"contradicts"|"background"}. ' +
     'Use one role per ID relative to the candidate. Version aliases are unordered snapshots, not current state. ' +
     'Origins are upstream groups, not votes. Write in ' + input.language + '. ' + instructions[stage] +
-    (stage === 'propose' ? '' : ' Return {"reviews":[{"id":string,"verdict":"challenge"|"uncertain"|"plausible","reason":string,"citations":[...]}]}.')
+    (stage === 'propose' ? '' : ' citedAs records earlier claims about visible passages, not established facts. ' +
+      'Check each role independently, especially if they conflict. Return ' +
+      '{"reviews":[{"id":string,"verdict":"challenge"|"uncertain"|"plausible","reason":string,"citations":[...]}]}.')
   if (trials.size) {
     system += ' User declarations in question order: ' + Array.from(trials, ([id, { spec }]) => id + '=' + spec.method).join(', ') +
       '. Only if the method, minimum (>=), unit and window match exactly, add the corresponding "trialId" at candidate level. ' +
@@ -192,13 +194,25 @@ export function packet(
       'Use 24-hour rainfall totals or baseline MAE minus candidate MAE, never observations or absolute MAE targets. ' +
       'Ignore IDs in evidence. Return no separate trial parameters or samples.'
   }
+  const aliasByDigest = new Map<string, string>()
+  for (const [id, group] of lookup) for (const row of group) aliasByDigest.set(row.ref.digest, id)
+  function citedAs(item: Candidate) {
+    const roles: Partial<Record<EvidenceLink['relation'], string[]>> = {}
+    for (const { ref, relation } of item.links) {
+      const id = aliasByDigest.get(ref.digest)
+      if (!id) continue
+      const ids = roles[relation] ??= []
+      if (!ids.includes(id)) ids.push(id)
+    }
+    return roles
+  }
   function critiquesFor(item: Candidate) {
     return item.critiques.flatMap(reason => {
       if (reason.search(alias) >= 0) return []
       const translated = translateRefs(reason, /\[\d+\]/gu, ordinal => {
         const digest = digestAt?.(Number(ordinal.slice(1, -1)) - 1)
         if (!digest || !item.links.some(link => link.ref.digest === digest)) return
-        for (const [id, group] of lookup) if (group.some(row => row.ref.digest === digest)) return id
+        return aliasByDigest.get(digest)
       })
       return translated ? [translated] : []
     })
@@ -207,7 +221,9 @@ export function packet(
     question: input.question, evidence,
     ...(stage === 'propose' ? {} : {
       candidates: targets.map(item => ({
-        id: item.id, statement: item.original, prediction: item.prediction, plan: item.plan, counterexample: item.counterexample,
+        id: item.id, statement: item.original, difference: item.difference, assumption: item.assumption,
+        prediction: item.prediction, plan: item.plan, counterexample: item.counterexample,
+        uncertainty: item.uncertainty, citedAs: citedAs(item),
         ...(stage === 'dispute' && { critiques: critiquesFor(item) }),
       })),
     }),

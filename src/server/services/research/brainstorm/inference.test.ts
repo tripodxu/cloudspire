@@ -347,6 +347,47 @@ test('the same headline can describe opposing predictions and different control 
   }
 })
 
+test('critics can distinguish proposals with different assumptions and inspect only currently available citations', () => {
+  const first = draft('Improve the calibration', 0)
+  const other = draft(first.statement, 1)
+  first.assumption = 'Train and test on independent stations'
+  other.assumption = 'Reuse training stations for testing'
+  const report = proposals([first, other])
+  const [training, reuse] = report.candidates
+  for (const item of report.candidates) item.disputed = true
+  const hidden = quote('Not for review', 'hidden', 'github')
+  training!.links.push({ claimId: training!.id, ref: hidden.ref, relation: 'contradicts' })
+  for (const stage of ['challenge', 'dispute'] as const) {
+    const { request } = packet(stage, input, [...sources].reverse(), report.candidates)
+    const targets = JSON.parse(request.content).candidates
+    expect(targets[0]).toMatchObject({
+      id: training!.id, assumption: first.assumption, uncertainty: first.uncertainty, difference: first.difference,
+      citedAs: { supports: ['E2'] },
+    })
+    expect(targets[1]).toMatchObject({ id: reuse!.id, assumption: other.assumption, citedAs: { supports: ['E1'] } })
+    expect(targets[0].citedAs).toEqual({ supports: ['E2'] })
+    for (const text of [hidden.quote, hidden.ref.digest, sources[0]!.ref.digest, 'private title']) {
+      expect(request.content).not.toContain(text)
+    }
+    const reduced = packet(stage, input, [sources[1]!], report.candidates)
+    expect(JSON.parse(reduced.request.content).candidates[0].citedAs).toEqual({})
+  }
+})
+
+test('reviews see one alias per passage and role, even when distinct rounds disagree on it', () => {
+  const rows = [quote('The same text', 'a'), quote('The same text', 'b')]
+  const report = proposals([draft('Test a baseline', 0)], rows)
+  const item = report.candidates[0]!
+  expect(item.links).toHaveLength(2)
+  const check = packet('challenge', input, rows, [item])
+  expect(applyResponse(JSON.stringify({ reviews: [{
+    id: item.id, verdict: 'challenge', reason: 'Examine the holdout stations',
+    citations: [{ id: 'E1', relation: 'contradicts' }],
+  }] }), check, report, input)).toBeTrue()
+  const { request } = packet('dispute', input, rows, [item])
+  expect(JSON.parse(request.content).candidates[0].citedAs).toEqual({ supports: ['E1'], contradicts: ['E1'] })
+})
+
 test('a candidate can support either side of a dispute without contradicting its own source', () => {
   const rows = [
     quote('ERA5 24 小时降水 RMSE 下降了 1 mm。', 'down'),
