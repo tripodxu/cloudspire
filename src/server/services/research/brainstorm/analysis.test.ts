@@ -112,3 +112,47 @@ test('keeps independent software disputes separate, including negative findings 
     [['study-2', 'supports'], ['study-3', 'contradicts']],
   ])
 })
+
+for (const [one, other] of [
+  ['降水阈值 10 mm', '降水阈值 25 mm'],
+  ['降水 ≥ 10 mm', '降水 > 10 mm'],
+  ['10 mm 阈值', '25 mm 阈值'],
+  ['5 km 邻域', '15 km 邻域'],
+  ['5×5 邻域', '9×9 邻域'],
+  ['00 UTC 起报', '12 UTC 起报'],
+  ['00:00 UTC+08:00 起报', '00:00 UTC+00:00 起报'],
+] as const) {
+  test('requires matching event definitions for ' + one + ' and ' + other, () => {
+    const result = compare('ERA5 24 小时降水预报 ' + one + ' FSS 提高。', 'ERA5 24 小时降水预报 ' + other + ' FSS 下降。')
+    expect(result.conflicts).toEqual([])
+    expect(result.gaps.join(' ')).toContain('口径')
+    const equal = compare('ERA5 24 小时降水预报 ' + one + ' FSS 提高。', 'ERA5 24 小时降水预报 ' + one + ' FSS 下降。')
+    expect(equal.conflicts).toHaveLength(1)
+    expect(equal.gaps.join(' ')).not.toContain('口径')
+  })
+}
+
+test('a matched error improvement agrees with falling error and disagrees with rising error', () => {
+  const { conflicts } = compare(
+    'ERA5 temperature RMSE improved.', 'ERA5 temperature RMSE decreased.', 'ERA5 temperature RMSE increased.',
+  )
+  expect(conflicts).toHaveLength(1)
+  expect(conflicts[0]!.links.map(l => [l.ref.sourceId, l.relation])).toEqual([
+    ['study-0', 'supports'], ['study-1', 'supports'], ['study-2', 'contradicts'],
+  ])
+})
+
+test('declining errors do not oppose a finding that they did not increase', () => {
+  const { conflicts } = compare('ERA5 temperature RMSE decreased.', 'ERA5 temperature RMSE did not increase.')
+  expect(conflicts).toEqual([])
+  const opposed = compare('ERA5 temperature RMSE decreased.', 'ERA5 temperature RMSE did not decrease.')
+  expect(opposed.conflicts).toHaveLength(1)
+})
+
+test('a mixed-direction excerpt does not assign one direction to all its metrics', () => {
+  const { conflicts } = compare(
+    'ERA5 temperature RMSE decreased and FSS increased.',
+    'ERA5 temperature RMSE increased and FSS increased.',
+  )
+  expect(conflicts).toEqual([])
+})

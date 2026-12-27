@@ -24,12 +24,26 @@ const copy = {
     '비교 후보', '원출처 그룹', '반증 있음', '독립 평가 없음', '선택 범위 밖에 반례가 있을 수 있음'],
 } as const
 
+const incomparable: Record<Language, string> = {
+  zh: '有些结果的测量口径不同。先对齐变量、版本、时间窗、空间尺度和阈值，再比较方向。',
+  'zh-TW': '部分結果的測量口徑不同。請先對齊變數、版本、時窗、空間尺度和閾值，再比較方向。',
+  en: 'Some measurement definitions differ. Match variables, releases, time windows, spatial scales and thresholds before comparing directions.',
+  jp: '測定条件が異なる結果があります。変数、版、時間帯、空間スケール、しきい値をそろえてから傾向を比較してください。',
+  kr: '일부 결과의 측정 조건이 다릅니다. 변수, 버전, 시간 구간, 공간 규모, 임계값을 맞춘 뒤 방향을 비교하세요.',
+}
+
 type Field = 'methods' | 'conditions' | 'metrics' | 'datasets' | 'versions' | 'limits'
 const product = /\b(?:ERA5(?:[-‑ ]Land|T)?|(?:GPM\s+)?IMERG|IBTrACS|MERRA-2|CHIRPS|CMIP[56])\b/giu
 const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidity)\b|气温|氣溫|温度|风速|風速|降水|降雨|湿度|濕度/giu
 const scale = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min|hPa)\b|小时|小時|時間|시간|分钟|分鐘|天)/giu
 const quantity = /[+\-−]?\d+(?:[.,]\d+)?/u
 const unit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|m\s*(?:\/\s*s|s[−-]1)\b|°\s*C\b|℃|毫米(?:\/小时)?|米\/秒)/u
+const eventLevel = /(?:threshold|cutoff|阈值|閾值|しきい値|임계값)\s*(?:of|at|为|為|[=:：])?\s*(?:[<>]=?|[≤≥])?|[<>]=?|[≤≥]/u
+const threshold = new RegExp('(?:' + eventLevel.source + ')\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?' +
+  '|' + quantity.source + '\\s*' + unit.source + '\\s*(?:threshold|cutoff|阈值|閾值|しきい値|임계값)', 'iu')
+const spatial = /\d+(?:\.\d+)?\s*(?:-?km\b|千米|公里|キロ|킬로미터)|\d+\s*[×x]\s*\d+(?=\s*(?:grid|pixels?|cells?|邻域|鄰域|格点|格點|近傍|격자))/iu
+const clock = /(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:UTC|GMT)(?:[+−-]\d{1,2}(?::?\d{2})?)?/iu
+const measurementCondition = new RegExp([threshold, clock, spatial, scale].map(r => r.source).join('|'), 'giu')
 const metric = /\b(?:RMSE|MAE|MSE|FSS|CRPS|Brier(?:\s+score)?|Rx1day|bias)\b|(?:气温|氣溫|温度|風速|风速|降水|降雨)?(?:偏差|均方根误差|均方根誤差|平均绝对误差)/giu
 const reading = new RegExp(
   '(?:' + metric.source + ')(?:\\s*(?:is|was|of|为|為|是|[=:：])?\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?)?' +
@@ -56,10 +70,27 @@ export function uniqueLinks(links: EvidenceLink[]) {
 }
 
 function direction(text: string) {
-  if (/\b(?:not|never|no|failed to|fails to|cannot|ineffective|unchanged|without)\b|未能|无效|没有|沒有|未见|未观察|不(?:会|显著|能|改善|提高|降低|增加|减少)|無効|ない|않|없/iu.test(text)) return 'negated'
-  if (/\b(?:reduc\w*|decreas\w*|lower\w*|slower|wors\w*|drop\w*|cut\w*)\b|降低|下降|减少|減少|低下|감소/iu.test(text)) return 'down'
-  if (/\b(?:increas\w*|improv\w*|boost\w*|faster|enhanc\w*|rais\w*|outperform\w*|gain\w*)\b|提升|提高|增加|改善|向上|향상|증가/iu.test(text)) return 'up'
-  return 'unknown'
+  const lowerIsBetter = /\b(?:RMSE|MAE|MSE|CRPS|Brier(?:\s+score)?)\b|均方根误差|均方根誤差|平均绝对误差/iu.test(text)
+  const better = /\b(?:improv\w*|boost\w*|faster|enhanc\w*|outperform\w*|gain\w*)\b|改善|向上|향상/iu.test(text)
+  const worse = /\b(?:slower|wors\w*)\b|恶化|惡化/iu.test(text)
+  const down = (lowerIsBetter ? better : worse) ||
+    /\b(?:reduc\w*|decreas\w*|lower\w*|drop\w*|cuts?)\b|降低|下降|减少|減少|低下|감소/iu.test(text)
+  const up = (lowerIsBetter ? worse : better) || /\b(?:increas\w*|rais\w*)\b|提升|提高|增加|증가/iu.test(text)
+  // One excerpt may describe opposing changes in two different metrics.
+  if (down && up) return 'unknown'
+  if (/\b(?:unchanged|no change|no effect)\b|没有变化|沒有變化|保持不变|保持不變/iu.test(text)) return 'flat'
+  if (!down && !up) return 'unknown'
+  const negated = /\b(?:not|never|no|failed to|fails to|cannot|without)\b|未能|没有|沒有|未见|未观察|不(?:会|显著|能|改善|提高|降低|增加|减少)|ない|않|없/iu.test(text)
+  if (down) return negated ? 'not-down' : 'down'
+  return negated ? 'not-up' : 'up'
+}
+
+type Direction = ReturnType<typeof direction>
+
+function opposes(a: Direction, b: Direction) {
+  if (a === 'up' || b === 'up') return ['down', 'not-up', 'flat'].includes(a === 'up' ? b : a)
+  if (a === 'down' || b === 'down') return ['not-down', 'flat'].includes(a === 'down' ? b : a)
+  return false
 }
 
 function compatible(a: Set<string>, b: Set<string>) {
@@ -78,6 +109,7 @@ function measurementScope(work: Work) {
   if (!metrics.length && !variables.length && !units.length && !work.text.match(product)) return ''
   const keys = [...metrics, ...variables, ...units, ...work.datasets, ...work.conditions]
   const labels = keys.map(value => normalized(value).replace(/\s+/gu, '')
+    .replaceAll('≥', '>=').replaceAll('≤', '<=').replaceAll('×', 'x')
     .replace(/^(\d+(?:\.\d+)?)-?(?:hours?|hrs?|小时|小時|時間|시간)$/u, '$1h')
     .replace(/^mm(?:h[−-]1|\/hrs?)$/u, 'mm/h'))
   return JSON.stringify([...new Set([...labels, ...extract('versions', work.text)])].sort())
@@ -101,7 +133,7 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
     if (!row) {
       row = {
         id: 'work.' + (grouped.size + 1), text: quote, links: [],
-        methods: extract('methods', quote), conditions: extract('conditions', quote, scale),
+        methods: extract('methods', quote), conditions: extract('conditions', quote, measurementCondition),
         metrics: extract('metrics', quote, reading), datasets: extract('datasets', quote, product),
         versions: extract('versions', quote), limits: extract('limits', quote),
       }
@@ -116,16 +148,22 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   const questionDirection = direction(input.question)
   const polar = works.flatMap(work => {
     const effect = direction(work.text)
-    return effect === 'unknown' ? [] : [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect }]
+    return effect === 'unknown' ? [] : [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect } as const]
   })
   // Each group's rebuttals must apply to every supporting passage in that group.
   const disputes = new Map<string, { supporting: Work[]; opposing: Work[] }>()
+  let mismatch = false
   for (const item of polar) {
-    const related = polar.filter(other => other.scope === item.scope && compatible(item.words, other.words))
+    const related = polar.filter(other => {
+      if (!compatible(item.words, other.words)) return false
+      if (other.scope === item.scope) return true
+      if (opposes(other.effect, item.effect)) mismatch = true
+      return false
+    })
     const reference = related.some(row => row.effect === questionDirection)
-      ? questionDirection : related.find(row => row.effect !== 'negated')?.effect
+      ? questionDirection : related.find(row => row.effect === 'up' || row.effect === 'down')?.effect
     if (item.effect !== reference) continue
-    const opposing = related.filter(row => row.effect !== reference).map(row => row.work)
+    const opposing = related.filter(row => opposes(row.effect, item.effect)).map(row => row.work)
     if (!opposing.length) continue
     const key = opposing.map(work => work.id).join('/')
     const dispute = disputes.get(key)
@@ -147,6 +185,7 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   if (coverage.some(s => s.gaps.some(g => g !== 'no-match'))) gaps.push(lang[4])
   if (works.length && !works.some(w => w.datasets.length && w.conditions.length)) gaps.push(lang[5])
   if (works.length && !works.some(w => w.metrics.length)) gaps.push(lang[6])
+  if (mismatch) gaps.push(incomparable[input.language])
   if (works.length && !conflicts.length) gaps.push(lang[11])
   const methods = [...new Set(works.flatMap(w => w.methods))]
   const combinations = methods.slice(1, 5).map(m => lang[7] + ' · ' + methods[0] + ' + ' + m)
