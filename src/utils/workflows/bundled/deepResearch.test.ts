@@ -15,7 +15,7 @@ type Claim = ReturnType<typeof claim>
 
 // Execute the bundled script in its real VM. No tools, network or model are available to this fixture.
 async function run(
-  claims: Claim[], reviews: Vote[][], summary: string | Error = 'A short summary with no opposing evidence.',
+  claims: Claim[], reviews: Vote[][], summary: unknown = { answer: ['C1'], context: [], limits: [] },
   allowance?: { total: number | null; spent: number },
   additional: { url: string; claims: Claim[] }[] = [],
 ) {
@@ -115,10 +115,47 @@ test('a cutoff between or after reviews preserves completed votes and counterevi
       expect(result.report).toContain(text)
     }
   }
-  const complete = await run(rows, reviews, 'Completed report.', { total: 80, spent: 0 })
+  const complete = await run(rows, reviews, undefined, { total: 80, spent: 0 })
   expect(complete.prompts).toHaveLength(8)
-  expect(complete.report).toContain('Completed report.')
+  expect(complete.report).toContain('## Findings')
+  expect(complete.report).toContain(rows[0]!.claim)
   expect(complete.note).toBeUndefined()
+})
+
+test('a synthesizer may organize reviewed statements but never change their quantities, citations or coverage', async () => {
+  const rows = [claim('The accumulation was 30 mm.'), claim('The interval was 24 hours.')]
+  const reviews = rows.map(() => [supports, { ...supports, url: 'https://b.invalid/results' }])
+  const forged = 'The accumulation was 90 mm. [source](https://never.invalid/wrong)'
+  const good = { answer: ['C2'], context: [], limits: ['C1'] }
+  const ordered = await run(rows, reviews, good)
+  expect(ordered.report).toContain('## Findings')
+  expect(ordered.report).toContain('## Scope and limits')
+  expect(ordered.report.indexOf(rows[1]!.claim)).toBeLessThan(ordered.report.indexOf(rows[0]!.claim))
+  for (const text of [origin, rows[0]!.claim, rows[1]!.claim, supports.url, 'https://b.invalid/results']) {
+    expect(ordered.report).toContain(text)
+  }
+  for (const bad of [
+    forged, { ...good, answer: [forged] }, { ...good, answer: ['C1'] }, { ...good, answer: [] },
+    { ...good, limits: ['C3'] }, { ...good, context: 'C1' }, { ...good, title: forged },
+  ]) {
+    const result = await run(rows, reviews, bad)
+    expect(result.prompts).toHaveLength(8)
+    expect(result.report).toContain('summary unavailable')
+    for (const text of [origin, rows[0]!.claim, rows[1]!.claim, supports.url, 'https://b.invalid/results']) {
+      expect(result.report).toContain(text)
+    }
+    expect(result.report).not.toMatch(/90 mm|never\.invalid/)
+  }
+})
+
+test('two positive reviews of one page show one verification URL, never two independent studies', async () => {
+  const variant = { ...supports, url: 'https://A.invalid/data/#also' }
+  const result = await run([claim('FSS increased.')], [[supports, variant]])
+  expect(result.supported).toMatchObject([{ votes: [supports, variant] }])
+  expect(result.report).toContain('2 reviews cite 1 URL')
+  expect(result.report).toContain('independence unknown')
+  expect(result.report.split(supports.url)).toHaveLength(2)
+  expect(result.report).not.toContain(variant.url)
 })
 
 test('a tie and a rejected claim stay out of synthesis, with both sides preserved in the delivered report', async () => {
@@ -220,7 +257,8 @@ test('matching excerpts are bounded literal text, including page URLs and multil
   expect(result.report).toContain('excerpts omitted')
   expect(result.report).not.toContain('https://oversized.invalid')
   expect(result.report.length).toBeLessThan(4000)
-  expect(result.report.split('\n').filter(line => line.startsWith('    ')).length).toBeLessThanOrEqual(9)
+  const matching = result.report.split('## Matching excerpts')[1]!
+  expect(matching.split('\n').filter(line => line.startsWith('    ')).length).toBeLessThanOrEqual(9)
   expect(result.prompts).toHaveLength(16)
 })
 

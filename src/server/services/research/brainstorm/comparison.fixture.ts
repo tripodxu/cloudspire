@@ -147,9 +147,9 @@ export async function publicWorkflow(sample: Sample) {
         excerpt = witness?.text
         value = { verdict, reason: witness?.text ?? 'No independent source', url: witness?.url ?? '' }
       } else if (opts?.phase === 'Report') {
-        // Echo only the claims passed into the synthesis prompt, never the gold set.
-        const claims = JSON.parse(prompt.match(/\[[\s\S]*?\]/u)?.[0] ?? '[]') as PublicClaim[]
-        value = claims.map(c => c.claim + ' ' + c.url).join('\n')
+        // Organize only the IDs in the actual request. No access to the gold set.
+        const claims = JSON.parse(prompt.split('\n').at(-1)!) as { id: string }[]
+        value = { answer: claims.map(c => c.id), context: [], limits: [] }
       } else {
         throw new Error('Unknown public workflow stage')
       }
@@ -175,7 +175,9 @@ export async function publicWorkflow(sample: Sample) {
     report?: string
   } | null
   const claims = result?.supported ?? []
-  const visible = claims.flatMap(c => hits.filter(h => h.url === c.url && h.text === c.quote && h.text === c.claim))
+  const lines = result?.report?.split('\n') ?? []
+  const visible = claims.flatMap(c => hits.filter(h => h.url === c.url && h.text === c.quote && h.text === c.claim &&
+    lines.some(line => line.startsWith('    ' + c.claim + ' — ' + c.url + ' — '))))
   // The 06 rule accepted a one-to-one tie. Count those same votes separately from today's output.
   const ties = [...votes].filter(([, pair]) => pair.has('supported') && pair.has('refuted')).map(([url]) => url)
   const retained = (result?.unverified ?? []).filter(c => result?.report?.includes(c.reason) &&
