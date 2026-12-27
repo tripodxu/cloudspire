@@ -13,7 +13,6 @@ import {
   type ToolUseContext,
 } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
-import { logError } from '../../utils/log.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { getMainLoopModel, getSmallFastModel } from '../../utils/model/model.js'
 import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
@@ -22,6 +21,7 @@ import {
   getApiKeyForProvider,
   getFallbackProvider,
   isWebSearchEnabledForModel,
+  isWebSearchUrl,
   makeWebSearchUnavailableOutput,
   markAnthropicNativeUnsupported,
   resolveWebSearchProvider,
@@ -83,6 +83,15 @@ type OutputSchema = ReturnType<typeof outputSchema>
 
 export type Output = z.infer<OutputSchema>
 
+// Only local diagnostics are safe to repeat from a text-only result, including old transcripts.
+const searchFailure = {
+  disabled: 'Web search is not configured for this model. Check the provider and API key in Settings.',
+  fallback: 'Native web search failed for this endpoint. No fallback provider is configured.',
+  failed: 'Web search failed. No sources were retrieved.',
+  incomplete: 'Web search did not complete. No search results were returned.',
+  limited: 'Web search rate limit exceeded. Retry later.',
+}
+
 // Re-export WebSearchProgress from centralized types to break import cycles
 export type { WebSearchProgress } from '../../types/tools.js'
 
@@ -102,6 +111,7 @@ function makeOutputFromSearchResponse(
   result: BetaContentBlock[],
   query: string,
   durationSeconds: number,
+  failed: boolean,
 ): Output {
   // The result is a sequence of these blocks:
   // - text to start -- always?
@@ -112,6 +122,7 @@ function makeOutputFromSearchResponse(
   //  ]+  (this block repeated for each search)
 
   const results: (SearchResult | string)[] = []
+  let failure = failed ? searchFailure.failed : undefined
   let textAcc = ''
   let inText = true
 
@@ -128,15 +139,12 @@ function makeOutputFromSearchResponse(
     }
 
     if (block.type === 'web_search_tool_result') {
-      // Handle error case - content is a WebSearchToolResultError
       if (!Array.isArray(block.content)) {
-        const errorMessage = `Web search error: ${block.content.error_code}`
-        logError(new Error(errorMessage))
-        results.push(errorMessage)
+        failure = block.content.error_code === 'too_many_requests' ? searchFailure.limited : searchFailure.failed
         continue
       }
-      // Success case - add results to our collection
-      const hits = block.content.map(r => ({ title: r.title, url: r.url }))
+      const hits = block.content.filter(r => isWebSearchUrl(r?.url)).map(r => ({ title: r.title, url: r.url }))
+      if (hits.length !== block.content.length) failure ??= searchFailure.failed
       results.push({
         tool_use_id: block.tool_use_id,
         content: hits,
@@ -157,11 +165,13 @@ function makeOutputFromSearchResponse(
     results.push(textAcc.trim())
   }
 
-  return {
-    query,
-    results,
-    durationSeconds,
+  const pages = results.filter((item): item is SearchResult => typeof item !== 'string')
+  if (!pages.length || (failure && !pages.some(page => page.content.length))) {
+    return makeWebSearchUnavailableOutput(query, durationSeconds, failure ?? searchFailure.incomplete)
   }
+  // Keep usable citations after a partial failure, without presenting generated text as evidence.
+  if (failure) return { query, results: ['Partial web search. Some results were unavailable.', ...pages], durationSeconds }
+  return { query, results, durationSeconds }
 }
 
 export const WebSearchTool = buildTool({
@@ -244,6 +254,7 @@ export const WebSearchTool = buildTool({
     return { result: true }
   },
   async call(input, context, _canUseTool, _parentMessage, onProgress) {
+    context.abortController.signal.throwIfAborted()
     const startTime = performance.now()
     const { query } = input
     const model = context.options.mainLoopModel
@@ -252,11 +263,7 @@ export const WebSearchTool = buildTool({
     if (resolved.provider === 'disabled') {
       const durationSeconds = (performance.now() - startTime) / 1000
       return {
-        data: makeWebSearchUnavailableOutput(
-          query,
-          durationSeconds,
-          'Web search is not configured for this model. Use a supported native search endpoint (Claude or official DeepSeek Anthropic API), or add a Tavily/Brave/DeepSeek API key in Settings.',
-        ),
+        data: makeWebSearchUnavailableOutput(query, durationSeconds, searchFailure.disabled),
       }
     }
 
@@ -272,11 +279,7 @@ export const WebSearchTool = buildTool({
       if (!apiKey) {
         const durationSeconds = (performance.now() - startTime) / 1000
         return {
-          data: makeWebSearchUnavailableOutput(
-            query,
-            durationSeconds,
-            `Web search provider ${resolved.provider} is selected but its API key is missing.`,
-          ),
+          data: makeWebSearchUnavailableOutput(query, durationSeconds, searchFailure.disabled),
         }
       }
       const data = await searchWithExternalProvider(
@@ -305,21 +308,17 @@ export const WebSearchTool = buildTool({
         startTime,
       )
     } catch (error) {
+      context.abortController.signal.throwIfAborted()
       if (!shouldFallbackFromNativeError(error)) {
-        throw error
+        throw new Error('Native web search failed. No sources were retrieved.')
       }
 
       markAnthropicNativeUnsupported(model)
       const fallbackProvider = getFallbackProvider(resolved.settings)
       if (!fallbackProvider) {
         const durationSeconds = (performance.now() - startTime) / 1000
-        logError(error instanceof Error ? error : new Error(String(error)))
         return {
-          data: makeWebSearchUnavailableOutput(
-            query,
-            durationSeconds,
-            'Native web search failed for this endpoint, and no Tavily/Brave/DeepSeek API key is configured for fallback.',
-          ),
+          data: makeWebSearchUnavailableOutput(query, durationSeconds, searchFailure.fallback),
         }
       }
 
@@ -327,15 +326,10 @@ export const WebSearchTool = buildTool({
       if (!apiKey) {
         const durationSeconds = (performance.now() - startTime) / 1000
         return {
-          data: makeWebSearchUnavailableOutput(
-            query,
-            durationSeconds,
-            `Fallback provider ${fallbackProvider} is configured without an API key.`,
-          ),
+          data: makeWebSearchUnavailableOutput(query, durationSeconds, searchFailure.fallback),
         }
       }
 
-      logError(error instanceof Error ? error : new Error(String(error)))
       const data = await searchWithExternalProvider(
         fallbackProvider,
         input,
@@ -347,28 +341,46 @@ export const WebSearchTool = buildTool({
   },
   mapToolResultToToolResultBlockParam(output, toolUseID) {
     const { query, results } = output
-
     let formattedOutput = `Web search results for query: "${query}"\n\n`
-
-    // Process the results array - it can contain both string summaries and search result objects.
-    // Guard against null/undefined entries that can appear after JSON round-tripping
-    // (e.g., from compaction or transcript deserialization).
-    ;(results ?? []).forEach(result => {
-      if (result == null) {
-        return
-      }
+    let hasLinks = false
+    let emptyPage = false
+    let invalidPage = false
+    // Older transcripts can contain missing objects or unvalidated links.
+    for (const result of results ?? []) {
       if (typeof result === 'string') {
-        // Text summary
         formattedOutput += result + '\n\n'
-      } else {
-        // Search result with links
-        if (result.content?.length > 0) {
-          formattedOutput += `Links: ${jsonStringify(result.content)}\n\n`
+      } else if (Array.isArray(result?.content)) {
+        const hits = result.content.filter(hit => isWebSearchUrl(hit?.url))
+        if (hits.length) {
+          hasLinks = true
+          formattedOutput += `Links: ${jsonStringify(hits)}\n\n`
+        } else if (result.content.length) {
+          invalidPage = true
         } else {
+          emptyPage = true
           formattedOutput += 'No links found.\n\n'
         }
       }
-    })
+    }
+
+    if (!hasLinks) {
+      if (emptyPage && !invalidPage) {
+        return {
+          tool_use_id: toolUseID,
+          type: 'tool_result',
+          content: 'No links found. An empty search does not establish that the claim is false.',
+        }
+      }
+      const reason = results?.[0]
+      const diagnostic = typeof reason === 'string' && Object.values(searchFailure).includes(reason)
+        ? reason : searchFailure.failed
+      return {
+        tool_use_id: toolUseID,
+        type: 'tool_result',
+        is_error: true,
+        content: diagnostic + ' Do not infer an answer or cite sources from this failed search.',
+      }
+    }
 
     formattedOutput +=
       '\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.'
@@ -425,6 +437,7 @@ async function callAnthropicNativeWebSearch(
   })
 
   const allContentBlocks: BetaContentBlock[] = []
+  let failed = false
   let currentToolUseId: string | null = null
   let currentToolUseJson = ''
   let progressCounter = 0
@@ -432,7 +445,9 @@ async function callAnthropicNativeWebSearch(
 
   for await (const event of queryStream) {
     if (event.type === 'assistant') {
-      allContentBlocks.push(...event.message.content)
+      // Synthetic API errors may contain upstream diagnostics and are not search commentary.
+      if (event.isApiErrorMessage) failed = true
+      else allContentBlocks.push(...event.message.content)
       continue
     }
 
@@ -522,6 +537,7 @@ async function callAnthropicNativeWebSearch(
   }
 
   // Process the final result
+  context.abortController.signal.throwIfAborted()
   const endTime = performance.now()
   const durationSeconds = (endTime - startTime) / 1000
 
@@ -529,6 +545,7 @@ async function callAnthropicNativeWebSearch(
     allContentBlocks,
     query,
     durationSeconds,
+    failed,
   )
   return { data }
 }

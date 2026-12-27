@@ -29,6 +29,7 @@ type ExternalSearchHit = {
   url: string
   summary?: string
 }
+type ExternalPage = { hits: ExternalSearchHit[]; partial: boolean }
 
 const WEB_SEARCH_MODES = new Set<WebSearchMode>([
   'auto',
@@ -146,7 +147,7 @@ export async function searchWithExternalProvider(
   signal: AbortSignal,
 ): Promise<Output> {
   const startTime = performance.now()
-  const hits =
+  const page =
     provider === 'deepseek'
       ? await searchWithDeepSeek(input, apiKey, signal)
       : provider === 'tavily'
@@ -154,7 +155,7 @@ export async function searchWithExternalProvider(
       : await searchWithBrave(input, apiKey, signal)
   const durationSeconds = (performance.now() - startTime) / 1000
 
-  return makeExternalSearchOutput(provider, input.query, hits, durationSeconds)
+  return makeExternalSearchOutput(provider, input.query, page, durationSeconds)
 }
 
 export function getFallbackProvider(
@@ -229,8 +230,8 @@ async function searchWithTavily(
   input: Input,
   apiKey: string,
   signal: AbortSignal,
-): Promise<ExternalSearchHit[]> {
-  const response = await fetch('https://api.tavily.com/search', {
+): Promise<ExternalPage> {
+  return fetchSearchHits('Tavily', 'https://api.tavily.com/search', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -246,48 +247,24 @@ async function searchWithTavily(
     }),
     signal,
   })
-
-  if (!response.ok) {
-    throw new Error(`Tavily search failed: ${response.status} ${await readErrorBody(response)}`)
-  }
-
-  const body = (await response.json()) as {
-    results?: Array<{ title?: unknown; url?: unknown }>
-  }
-
-  return (body.results ?? [])
-    .map(hit => normalizeHit(hit.title, hit.url))
-    .filter((hit): hit is ExternalSearchHit => hit != null)
 }
 
 async function searchWithBrave(
   input: Input,
   apiKey: string,
   signal: AbortSignal,
-): Promise<ExternalSearchHit[]> {
+): Promise<ExternalPage> {
   const url = new URL('https://api.search.brave.com/res/v1/web/search')
   url.searchParams.set('q', applyDomainFiltersToQuery(input))
   url.searchParams.set('count', '8')
 
-  const response = await fetch(url, {
+  return fetchSearchHits('Brave', url, {
     headers: {
       Accept: 'application/json',
       'X-Subscription-Token': apiKey,
     },
     signal,
   })
-
-  if (!response.ok) {
-    throw new Error(`Brave search failed: ${response.status} ${await readErrorBody(response)}`)
-  }
-
-  const body = (await response.json()) as {
-    web?: { results?: Array<{ title?: unknown; url?: unknown }> }
-  }
-
-  return (body.web?.results ?? [])
-    .map(hit => normalizeHit(hit.title, hit.url))
-    .filter((hit): hit is ExternalSearchHit => hit != null)
 }
 
 function applyDomainFiltersToQuery(input: Input): string {
@@ -303,18 +280,18 @@ function applyDomainFiltersToQuery(input: Input): string {
   return `${allowedClause}${blockedClause}${input.query}`.trim()
 }
 
-function normalizeHit(title: unknown, url: unknown): ExternalSearchHit | null {
-  if (typeof title !== 'string' || typeof url !== 'string') {
-    return null
-  }
-
-  return { title, url }
+export function isWebSearchUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+  } catch { return false }
 }
 
 function makeExternalSearchOutput(
   provider: Exclude<WebSearchProvider, 'anthropic' | 'disabled'>,
   query: string,
-  hits: ExternalSearchHit[],
+  { hits, partial }: ExternalPage,
   durationSeconds: number,
 ): Output {
   const result: SearchResult = {
@@ -324,54 +301,60 @@ function makeExternalSearchOutput(
 
   return {
     query,
-    results: [`Search provider: ${provider}`, result],
+    results: [`Search provider: ${provider}`, result, ...(partial ? ['Partial search. Unusable links omitted.'] : [])],
     durationSeconds,
   }
-}
-
-async function readErrorBody(response: Response): Promise<string> {
-  const text = await response.text().catch(() => '')
-  return text.slice(0, 500)
 }
 
 async function searchWithDeepSeek(
   input: Input,
   apiKey: string,
   signal: AbortSignal,
-): Promise<ExternalSearchHit[]> {
+): Promise<ExternalPage> {
   const query = applyDomainFiltersToQuery(input)
   // Include filters in the limit; never silently truncate the user's query.
   if (!query.trim() || Array.from(query).length > 128) {
     throw new Error('DeepSeek search query (including domain filters) must contain 1–128 Unicode characters.')
   }
-  const response = await fetch('https://api.deepseek.com/v1/tools/search', {
+  return fetchSearchHits('DeepSeek', 'https://api.deepseek.com/v1/tools/search', {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, count: 8, need_content: false }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
   })
+}
+
+async function fetchSearchHits(
+  provider: 'Tavily' | 'Brave' | 'DeepSeek',
+  url: string | URL,
+  init: RequestInit,
+): Promise<ExternalPage> {
+  // Never echo upstream diagnostics into the tool result, transcript or next model turn.
+  const response = await fetch(url, init).catch(() => {
+    init.signal?.throwIfAborted()
+    throw new Error(provider + ' search request failed.')
+  })
   if (!response.ok) {
-    // Do not expose upstream response bodies: they can echo request credentials.
     const reason = response.status === 401 ? 'invalid API key'
       : response.status === 402 ? 'insufficient balance'
       : response.status === 429 ? 'rate limit exceeded; retry later'
       : 'request failed'
-    throw new Error(`DeepSeek search failed: ${response.status} (${reason})`)
+    throw new Error(`${provider} search failed: ${response.status} (${reason})`)
   }
-  const body = await response.json() as { results?: unknown }
-  if (!body || !Array.isArray(body.results)) {
-    throw new Error('DeepSeek search returned an invalid results payload')
+  const body = await response.json().catch(() => null) as { results?: unknown; web?: { results?: unknown } } | null
+  init.signal?.throwIfAborted()
+  const rows = provider === 'Brave' ? body?.web?.results : body?.results
+  if (!Array.isArray(rows)) {
+    throw new Error(provider + ' search returned an invalid results payload')
   }
-  return body.results.flatMap((hit: unknown) => {
+  const hits = rows.flatMap((hit: unknown) => {
     if (!hit || typeof hit !== 'object') return []
-    const row = hit as Record<string, unknown>
-    const normalized = normalizeHit(row.title, row.url)
-    if (!normalized) return []
-    try {
-      if (!['https:', 'http:'].includes(new URL(normalized.url).protocol)) return []
-    } catch { return [] }
-    const summary = typeof row.summary === 'string' && row.summary.trim()
-      ? row.summary : typeof row.snippet === 'string' ? row.snippet : ''
-    return [{ ...normalized, summary: summary.slice(0, 4000) }]
-  }).slice(0, 8)
+    const { title, url, summary, snippet } = hit as Record<string, unknown>
+    if (typeof title !== 'string' || !isWebSearchUrl(url)) return []
+    if (provider !== 'DeepSeek') return [{ title, url }]
+    const text = typeof summary === 'string' && summary.trim() ? summary : typeof snippet === 'string' ? snippet : ''
+    return [{ title, url, summary: text.slice(0, 4000) }]
+  })
+  if (rows.length && !hits.length) throw new Error(provider + ' search returned an invalid results payload')
+  return { hits: provider === 'DeepSeek' ? hits.slice(0, 8) : hits, partial: rows.length !== hits.length }
 }
