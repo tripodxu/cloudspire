@@ -10,6 +10,9 @@ import { githubEvidenceRefSchema } from './schema.js'
 const eventSchema = z.object({
   id: researchIdSchema,
   repo: z.string().min(1).max(256),
+  // Match the authorized observation format. Older event summaries lack the node ID.
+  repoId: z.string().min(1).max(200).optional(),
+  sha: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
   kind: z.string().min(1).max(64),
   title: z.string().max(4096),
   at: z.int().nonnegative(),

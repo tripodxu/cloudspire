@@ -189,6 +189,36 @@ function event(id: string, repo: string, at: number, scopeId = 'fixture') {
   }
 }
 
+test('weekly review follows a repository rename without merging a replacement or legacy name-only evidence', async () => {
+  configure('http://127.0.0.1:9123')
+  const { reviewGitHubChanges } = await import('./review.js')
+  const latest = { ...event('latest', 'org/current', 5), sha: 'a'.repeat(40) }
+  const replacement = event('replacement', 'org/current', 4)
+  const legacy = event('legacy', 'Org/Current', 3)
+  const before = { ...event('before', 'org/before', 2), kind: 'commit', sha: 'b'.repeat(40) }
+  const older = event('older', 'org/current', 1)
+  const data = await reviewGitHubChanges({
+    incomplete: false,
+    events: [
+      { ...before, repoId: 'org/current' }, older, legacy,
+      { ...latest, repoId: 'org/current', path: 'not-for-review', author: 'private-author' },
+      { ...replacement, repoId: 'replacement-id' },
+      { ...event('invalid', 'org/current', 6), repoId: '' },
+      { ...event('wrong', 'org/current', 7), sha: 'main' },
+    ],
+  }, context())
+  expect(data).toMatchObject({
+    incomplete: true, unverified: 2,
+    comparisons: [
+      { repo: 'org/current', eventIndexes: [0, 3], releases: [0], implementation: [3] },
+      { repo: 'org/current', eventIndexes: [1] },
+      { repo: 'Org/Current', eventIndexes: [2, 4] },
+    ],
+  })
+  expect(data.evidence).toEqual([latest, replacement, legacy, before, older])
+  expect(JSON.stringify(data)).not.toContain('replacement-id')
+})
+
 test('one authenticated request feeds the fixed VM with intact citations, no nested calls or repeated evidence', async () => {
   const latest = event('latest', 'acme/a', 3)
   const older = { ...event('older', 'acme/a', 1), kind: 'commit', labels: ['config'] }

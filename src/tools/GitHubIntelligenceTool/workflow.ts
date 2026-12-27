@@ -10,11 +10,12 @@ phase('Group evidence')
 const seen = new Set()
 const projects = new Map()
 const evidence = []
-for (const event of args.events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id))) {
+for (const { repoId, ...event } of args.events.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id))) {
   if (seen.has(event.id)) continue
   seen.add(event.id)
   const index = evidence.push(event) - 1
-  const key = event.repo.toLowerCase()
+  // Keep node IDs local. A historic name can belong to a different repository now.
+  const key = repoId ? 'id:' + repoId : 'name:' + event.repo.toLowerCase()
   if (!projects.has(key)) projects.set(key, { repo: event.repo, events: [], labels: new Map() })
   const project = projects.get(key)
   project.events.push(index)
