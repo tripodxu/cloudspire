@@ -419,6 +419,85 @@ describe('private access and lifetime', () => {
   })
 })
 
+test.each([4, 5, 6, 7, 8])('the only counterexample in term %i gets a turn before earlier full pages spend the budget', async count => {
+  const f = fixture([])
+  const queries = Array.from({ length: count }, (_, i) => 'term-' + i)
+  const searched: string[] = []
+  f.state.search = async ({ query, sourceIds, limit }) => {
+    expect(sourceIds).toEqual(['same'])
+    searched.push(query)
+    const last = query === queries.at(-1)
+    const result = last ? 'FSS-decreased' : 'FSS-increased'
+    const refs = Array.from({ length: last ? 1 : limit }, (_, i) => {
+      const unit = f.unit('paper', [query, i, result].join('.'))
+      return createEvidenceRef(unit, unit.text.length - result.length, unit.text.length)
+    })
+    return { refs, incomplete: false }
+  }
+  const { hits, coverage } = await f.use(readers => readers.search('paper', [' term-0 ', ...queries]))
+  expect(hits.filter(row => row.quote === 'FSS-decreased')).toHaveLength(1)
+  expect(searched).toEqual(queries)
+  expect(hits.slice(0, count).map(row => row.ref.unitId.split('.')[0])).toEqual(queries)
+  expect(coverage).toEqual({ kind: 'paper', pages: count, verified: 24, gaps: ['limit'] })
+  expect(f.calls.reads).toBe(24)
+})
+
+test('the last allowed page still yields all verified anchors when other terms need more pages', async () => {
+  const f = fixture([])
+  const queries = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  f.state.search = async ({ query, cursor }) => {
+    if (!cursor) return { refs: [], incomplete: false, nextCursor: 'next-' + query }
+    expect(cursor).toBe('next-' + query)
+    const refs = query === 'd' ? [f.ref('paper', 'first'), f.ref('paper', 'second')] : []
+    return { refs, incomplete: false }
+  }
+  const result = await f.use(readers => readers.search('paper', queries))
+  expect(result.hits.map(hit => hit.ref.unitId)).toEqual(['first', 'second'])
+  expect(result.coverage).toEqual({ kind: 'paper', pages: 12, verified: 2, gaps: ['limit'] })
+  expect(f.calls.searches).toBe(12)
+})
+
+test('search can read the same owner page twice without consuming its cached refs', async () => {
+  const f = fixture([])
+  const refs = [f.ref('paper', 'first'), f.ref('paper', 'second')]
+  f.state.search = async () => ({ refs, incomplete: false })
+  await f.use(async readers => {
+    for (const query of ['one', 'two']) {
+      const { hits } = await readers.search('paper', [query])
+      expect(hits.map(hit => hit.ref.unitId)).toEqual(['first', 'second'])
+      expect(refs).toHaveLength(2)
+    }
+  })
+})
+
+test('a stale anchor spends one read and duplicate tails alone are not a coverage limit', async () => {
+  const f = fixture([])
+  f.state.search = async ({ query }) => {
+    const refs = Array.from({ length: 6 }, (_, i) => f.ref('paper', query + i))
+    if (query === 'd') refs[1] = { ...refs[1]!, digest: '0'.repeat(64) }
+    return { refs: [...refs, refs[0]!, refs[1]!], incomplete: false }
+  }
+  const result = await f.use(readers => readers.search('paper', ['a', 'b', 'c', 'd']))
+  expect(result.coverage).toEqual({ kind: 'paper', pages: 4, verified: 23, gaps: ['stale'] })
+  expect(result.hits.some(hit => hit.ref.unitId === 'd1')).toBeFalse()
+  expect(f.calls.reads).toBe(24)
+})
+
+test('revocation during another query discards pending and already checked anchors', async () => {
+  const f = fixture([])
+  f.state.search = async ({ query }) => {
+    if (query === 'second') f.paperControl.abort()
+    return { refs: [f.ref('paper', 'first'), f.ref('paper', 'pending')], incomplete: false }
+  }
+  let returned = false
+  await expect(f.use(async readers => {
+    await readers.search('paper', ['first', 'second'])
+    returned = true
+  })).rejects.toThrow('authorization')
+  expect(returned).toBeFalse()
+  expect(f.calls.reads).toBe(1)
+})
+
 test('pagination follows empty pages and bounds repeated cursors, scans and exact duplicates', async () => {
   const f = fixture([])
   await f.use(async readers => {
@@ -442,6 +521,9 @@ test('pagination follows empty pages and bounds repeated cursors, scans and exac
       refs: Array.from({ length: limit }, () => f.ref('paper', 'part-' + (++index))),
       incomplete: false, nextCursor: String(index),
     })
-    expect((await readers.search('paper', ['many'])).coverage).toMatchObject({ gaps: ['limit'], pages: 3, verified: 24 })
+    const first = index + 1
+    const many = await readers.search('paper', ['many'])
+    expect(many.coverage).toMatchObject({ gaps: ['limit'], pages: 3, verified: 24 })
+    expect(many.hits.map(hit => hit.ref.unitId)).toEqual(Array.from({ length: 24 }, (_, i) => 'part-' + (first + i)))
   })
 })

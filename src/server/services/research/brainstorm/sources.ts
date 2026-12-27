@@ -310,44 +310,50 @@ export async function withSources<T>(
         if (!owner || !bound?.sourceIds.length) {
           if (!missing.size) missing.add('unavailable')
         } else {
-          const pending = [...new Set(queries.map(query => query.trim()).filter(Boolean))].map(query =>
-            ({ query, cursor: undefined as string | undefined, cursors: new Set<string>() }))
+          const pending = [...new Set(queries.map(query => query.trim()).filter(Boolean))].map(query => ({
+            query, cursor: undefined as string | undefined, cursors: new Set<string>(), refs: [] as EvidenceRef[],
+          }))
           const seen = new Set<string>()
-          // Round-robin terms. A cursor advances even when this page has no match.
-          while (pending.length && pages < 12 && seen.size < 24) {
+          // One new anchor per term per turn. Buffer only refs and recheck each before use.
+          while (pending.length && seen.size < 24) {
             const term = pending.shift()!
-            pages++
-            const result = await owner.search('brainstorm', kind, {
-              query: term.query, sourceIds: [...bound.sourceIds], limit: 8, cursor: term.cursor,
-            })
-            check(signal)
-            if (result.status !== 'ok') {
-              missing.add('unavailable')
-              break
-            }
-            const { refs, incomplete, nextCursor } = result.page
-            if (incomplete) missing.add('incomplete')
-            for (const ref of refs) {
-              if (seen.has(ref.digest)) continue
-              if (seen.size >= 24) {
+            if (!term.refs.length) {
+              if (pages >= 12) {
                 missing.add('limit')
+                continue // Other terms may still have anchors from pages already fetched.
+              }
+              pages++
+              const result = await owner.search('brainstorm', kind, {
+                query: term.query, sourceIds: [...bound.sourceIds], limit: 8, cursor: term.cursor,
+              })
+              check(signal)
+              if (result.status !== 'ok') {
+                missing.add('unavailable')
                 break
               }
+              const { refs, incomplete, nextCursor } = result.page
+              if (incomplete) missing.add('incomplete')
+              term.refs = refs
+              term.cursor = nextCursor
+              if (nextCursor && term.cursors.has(nextCursor)) {
+                missing.add('incomplete')
+                term.cursor = undefined
+              } else if (nextCursor) term.cursors.add(nextCursor)
+            }
+            while (term.refs.length) {
+              const ref = term.refs.shift()!
+              if (seen.has(ref.digest)) continue
               seen.add(ref.digest)
               const resolved = await resolve(ref)
               if (resolved.status === 'verified') hits.push({ ref: resolved.ref, quote: resolved.quote })
               else missing.add(resolved.status === 'stale' ? 'stale' : 'unavailable')
+              break
             }
-            if (nextCursor) {
-              if (term.cursors.has(nextCursor)) missing.add('incomplete')
-              else {
-                term.cursor = nextCursor
-                term.cursors.add(nextCursor)
-                pending.push(term)
-              }
-            }
+            if (term.refs.length || term.cursor) pending.push(term)
           }
-          if (pending.length) missing.add('limit')
+          if (pending.some(term => !term.refs.length || term.cursor || term.refs.some(ref => !seen.has(ref.digest)))) {
+            missing.add('limit')
+          }
           if (!hits.length && !missing.size) missing.add(pages ? 'no-match' : 'unavailable')
         }
         check(signal)
