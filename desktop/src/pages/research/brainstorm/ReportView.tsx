@@ -14,7 +14,7 @@ import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
 import { LocalTrialReport } from '@/pages/research/brainstorm/LocalTrialReport'
 import type { TrialDelta } from './TrialChanges'
 import {
-  decisions, facts, fields, locator, rankings, sourceKind, steps, type Links, type Quote,
+  decisions, disputeLabel, facts, fields, locator, rankings, sourceKind, steps, type Links, type Quote,
 } from '@/pages/research/brainstorm/record'
 
 type Props = {
@@ -111,27 +111,34 @@ function Editor({ item, onClose, onReview }: {
   )
 }
 
-export function OriginalDialog({ original, onClose, busy, onOpen }: {
-  original: Original; onClose: () => void; busy?: boolean; onOpen?: () => void
+export function OriginalDialog({ original, onClose, busy, onOpen, verifiedSample }: {
+  original: Original; onClose: () => void; busy?: boolean; onOpen?: () => void; verifiedSample?: boolean
 }) {
   const t = useTranslation()
   const { start, end } = original.ref
+  const pane = 'max-h-[42vh] overflow-auto rounded-[var(--radius-md)] border border-[var(--color-border)] p-3 focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
   return (
     <Modal open width={760} onClose={onClose} title={t('research.brainstorm.source')} typography="interface">
       <div className="space-y-3">
         <h3 dir="auto" className="break-all text-sm font-medium">{original.title}</h3>
         <SourceDetails item={original} />
-        <p className={muted}>{t('research.brainstorm.verified')}</p>
+        <p className={muted}>{t(verifiedSample ? 'research.brainstorm.sampleVerified' : 'research.brainstorm.verified')}</p>
         {original.github && onOpen && <div className="flex flex-wrap items-center gap-2">
           <span className={muted + ' break-all'}>{original.github.repo} {original.github.sha}</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={onOpen}>{t('research.github.original')}</Button>
         </div>}
-        <div dir="auto" tabIndex={0} className={text + ' max-h-[42vh] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-border)] p-3 focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'}>
-          {original.original.slice(0, start)}
-          <mark ref={node => node?.scrollIntoView?.({ block: 'center' })}
-            className="bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)]">{original.quote}</mark>
-          {original.original.slice(end)}
-        </div>
+        {/* Nine-column tab stops align issue_time and valid_time with YYYY-MM-DDTHH:mmZ without changing the TSV. */}
+        {verifiedSample ? (
+          <pre role="region" dir="ltr" tabIndex={0} aria-label={t('research.brainstorm.trialResult.verify')}
+            className={pane + ' whitespace-pre font-mono text-[13px] leading-5 [tab-size:9]'}>{original.original}</pre>
+        ) : (
+          <div dir="auto" tabIndex={0} className={pane + ' ' + text}>
+            {original.original.slice(0, start)}
+            <mark ref={node => node?.scrollIntoView?.({ block: 'center' })}
+              className="bg-[var(--color-warning-container)] text-[var(--color-on-warning-container)]">{original.quote}</mark>
+            {original.original.slice(end)}
+          </div>
+        )}
       </div>
     </Modal>
   )
@@ -218,7 +225,11 @@ function ResearchReport({ report, busy, onReview, onVerify, papers, onDraft }: P
         <p className={muted}>{t('research.brainstorm.caution')}</p>
       </div>
       <SegmentedControl as="tablist" size="sm" appearance="chip" label={t('research.brainstorm.results')} value={tab} onChange={setTab}
-        items={tabs.map(value => ({ value, label: t(`research.brainstorm.${value}`) + ' · ' + report[value].length }))} />
+        items={tabs.map(value => ({
+          value, label: value === 'conflicts'
+            ? t('research.brainstorm.conflictCounts', { conflicts: report.conflicts.length, gaps: report.gaps.length })
+            : t(`research.brainstorm.${value}`) + ' · ' + report[value].length,
+        }))} />
       <div role="tabpanel" aria-label={t(`research.brainstorm.${tab}`)} tabIndex={0}
         className="min-w-0 space-y-4 rounded-[var(--radius-md)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
         {tab === 'works' && <>
@@ -237,8 +248,7 @@ function ResearchReport({ report, busy, onReview, onVerify, papers, onDraft }: P
           ))}
         </>}
         {tab === 'conflicts' && <>
-          {report.conflicts.length ? <p className={muted}>{t('research.brainstorm.conflictHint')}</p>
-            : <EmptyState size="sm" title={t('research.brainstorm.noConflict')} />}
+          <p className={muted}>{t(report.conflicts.length ? 'research.brainstorm.conflictHint' : 'research.brainstorm.noConflict')}</p>
           {report.conflicts.map((item, index) => (
             <article key={index} className={section}>
               <p dir="auto" className={heading}>{item.claim}</p>
@@ -275,7 +285,7 @@ function ResearchReport({ report, busy, onReview, onVerify, papers, onDraft }: P
                     <p className={muted + ' border-t border-[var(--color-border)] pt-3'}>{t('research.brainstorm.originalOnly')}</p>
                     <List title={t('research.brainstorm.inference')} items={[item.original]} />
                   </>}
-                  {item.disputed && <Badge tone="warning">{t('research.brainstorm.disputed')}</Badge>}
+                  {item.disputed && <Badge tone="warning">{t(disputeLabel(item, sources))}</Badge>}
                   {citations(item.links)}
                   <Fields items={fields.map(key => [t(`research.brainstorm.candidate.${key}`), item[key]])} />
                   <List title={t('research.brainstorm.critiques')} items={item.critiques} />

@@ -137,6 +137,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     currentRun.current = runId
     setComparison(old => old?.runId === runId ? old : undefined)
     setDraft(undefined)
+    setSource(undefined)
     setRecent(list => [{ runId, stage, status, restoreRequired }, ...list.filter(item => item.runId !== runId)].slice(0, 32))
     setView(next)
     setRestoring(false)
@@ -204,10 +205,12 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   }
 
   function verify(quote: Quote) {
-    if (!view) return
+    if (!view || (localTrial && !showTrial)) return
     void act(async () => {
       const original = await client.verify(view.runId, quote, view.report?.localTrial?.sourceDigest)
-      if (client.current(view.runId)) setSource({ original, access: client.access(view.runId) })
+      if (currentRun.current === view.runId && client.current(view.runId)) {
+        setSource({ original, access: client.access(view.runId) })
+      }
     })
   }
 
@@ -321,7 +324,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
             <PaperOriginal sessionId={selection.sessionId} revision={selection.papers.revision} access={source.access}
               evidence={source.original.ref} onClose={() => setSource(undefined)} />
           </Suspense>
-        : <OriginalDialog original={source.original} onClose={() => setSource(undefined)} busy={busy}
+        : <OriginalDialog original={source.original} verifiedSample={showTrial} onClose={() => setSource(undefined)} busy={busy}
             onOpen={() => void act(() => client.openGitHub(view.runId, source.original))} />)}
     </div>
   )

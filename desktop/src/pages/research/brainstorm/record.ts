@@ -1,5 +1,5 @@
 import type { useTranslation } from '@/i18n'
-import type { Kind, Report, RunView } from '@/pages/research/brainstorm/client'
+import type { Candidate, Kind, Report, RunView } from '@/pages/research/brainstorm/client'
 import { localTrialResultSchema } from '../../../../../src/shared/researchLocalTrial'
 
 export const fields = ['assumption', 'difference', 'prediction', 'counterexample', 'uncertainty'] as const
@@ -19,6 +19,13 @@ export function sourceKind(quote: Quote): Kind {
 
 export function locator({ ref }: Pick<Quote, 'ref'>) {
   return [ref.scopeId, ref.sourceId, ref.revision, ref.unitId, `[${ref.start}, ${ref.end})`].join(' · ')
+}
+
+// An inconclusive review also sets disputed. Only describe a contrary citation
+// if it can be traced to this report's evidence.
+export function disputeLabel(item: Candidate, sources: ReadonlyMap<string, unknown>) {
+  return item.links.some(link => link.relation === 'contradicts' && sources.has(link.ref.digest))
+    ? 'research.brainstorm.counterCited' : 'research.brainstorm.disputed'
 }
 
 // Both display and export must stay on the numerical schema even when a
@@ -107,7 +114,7 @@ export function formatRecord(view: RunView, t: Translate) {
       lines.push(t('research.brainstorm.originalOnly'))
     }
     block(t('research.brainstorm.inference') + '\n' + item.original)
-    if (item.disputed) lines.push(t('research.brainstorm.disputed'))
+    if (item.disputed) lines.push(t(disputeLabel(item, sources)))
     cite(item.links)
     for (const field of fields) block(t(`research.brainstorm.candidate.${field}`) + '\n' + item[field])
     for (const field of rankings) block(t(`research.brainstorm.rank.${field}`) + '\n' + item.reasons[field])

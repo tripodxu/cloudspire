@@ -9,6 +9,48 @@ import { report, source, view } from '@/pages/research/brainstorm/report.fixture
 
 beforeEach(() => useSettingsStore.setState({ locale: 'en' }))
 
+it('keeps untested conditions discoverable even if the sources do not contradict each other', () => {
+  const { rerender } = render(<ReportView report={{ ...report, conflicts: [] }} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
+  fireEvent.click(screen.getByRole('tab', { name: 'Conflicts 0 · Gaps 1' }))
+  expect(screen.getByText('No variance specified')).toBeVisible()
+  rerender(<ReportView report={report} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
+  expect(screen.getByRole('tab', { name: 'Conflicts 1 · Gaps 1', selected: true })).toBeVisible()
+  expect(screen.getByText('Higher or lower delay?')).toBeVisible()
+})
+
+it('distinguishes a review request from a cited objection on the hypothesis and in its record', () => {
+  const candidate = report.candidates[0]!
+  const background = { ...candidate.links[0]!, relation: 'background' as const }
+  const uncertain = {
+    ...report, conflicts: [], candidates: [{ ...candidate, links: [background], critiques: ['Check sample completeness.'] }],
+  }
+  const verify = vi.fn()
+  const { rerender } = render(<ReportView report={uncertain} busy={false} onReview={vi.fn()} onVerify={verify} />)
+  fireEvent.click(screen.getByRole('tab', { name: /Hypotheses/ }))
+  expect(screen.getByText('Check sample completeness.')).toBeVisible()
+  expect(screen.getByText('Needs review')).toBeVisible()
+  expect(screen.queryByText('Counterevidence cited')).toBeNull()
+  const record = formatRecord({ ...view, report: uncertain }, t)
+  expect(record).toContain('Needs review')
+  expect(record).not.toContain('Counterevidence cited')
+  rerender(<ReportView report={{ ...report, evidence: report.evidence.slice(0, 1) }} busy={false} onReview={vi.fn()} onVerify={verify} />)
+  expect(screen.getByText('Needs review')).toBeVisible()
+  rerender(<ReportView report={report} busy={false} onReview={vi.fn()} onVerify={verify} />)
+  expect(screen.getByText('Counterevidence cited')).toBeVisible()
+  expect(formatRecord(view, t)).toContain('Counterevidence cited')
+  fireEvent.click(screen.getByText('Counterevidence [2]'))
+  expect(verify).toHaveBeenCalledWith(report.evidence[1])
+})
+
+it('does not mistake a full-length pasted excerpt for a fingerprint-checked calculation sample', () => {
+  const full = { ...source, ref: { ...source.ref, start: 0 }, quote: source.original }
+  render(<OriginalDialog original={full} onClose={vi.fn()} />)
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveTextContent(/Revision and UTF-16 span match/)
+  expect(dialog.querySelector('mark')?.textContent).toBe(full.original)
+  expect(dialog.querySelector('pre')).toBeNull()
+})
+
 it('navigates by keyboard, retains contrary anchors and edits a hypothesis without altering the original', () => {
   const verify = vi.fn()
   const review = vi.fn()

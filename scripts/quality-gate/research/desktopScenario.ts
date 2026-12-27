@@ -325,7 +325,8 @@ async function trial() {
   await shot(prefix + '-result')
 
   await activate(verified, 'Enter')
-  await wait(one(original + ' mark') + '?.textContent===' + quote(sample) + ' && ' + privateName)
+  const preview = one(original + ' pre')
+  await wait(preview + '?.textContent===' + quote(sample) + ' && ' + preview + '.scrollTop===0 && ' + privateName)
   await shot(prefix + '-verified')
   await step('press', 'Escape')
   await wait('!' + one(original) + ' && !!(' + verified + ') && ' + contains(study, status))
@@ -406,7 +407,7 @@ async function sources() {
   await wait(all(brainstorm + ' input[type="number"]') + '.slice(0,2).map(e=>e.value).join(",")==="0,0"')
   await shot('source-revisions')
   await click('Confirm and compare', brainstorm)
-  await click('Conflicts and gaps · 1', brainstorm)
+  await activate(all(brainstorm + ' [role="tab"]') + '.find(tab=>/^Conflicts 1 · Gaps \\d+$/.test(tab.innerText.trim()))')
   const conflict = brainstorm + ' [role="tabpanel"][aria-label="Conflicts and gaps"] article'
   await wait(contains(conflict, 'Support [') + ' && ' + contains(conflict, 'Counterevidence [') +
     ' && ' + contains(brainstorm, 'Calls 0/0 · Tokens 0/0'))
