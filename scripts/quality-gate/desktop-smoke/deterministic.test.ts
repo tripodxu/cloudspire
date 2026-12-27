@@ -77,6 +77,11 @@ describe('deterministic desktop UI smoke setup', () => {
         apiKey: 'desktop-ui-smoke-fake-key',
         baseUrl: 'http://127.0.0.1:1',
       })
+      seedDesktopUiSmokeProvider(configDir, 31234)
+      const seeded = JSON.parse(readFileSync(join(configDir, 'cloudspire', 'providers.json'), 'utf8'))
+      expect(seeded.providers[0]).toEqual({ ...index.providers[0], baseUrl: 'http://127.0.0.1:31234' })
+      expect(seeded.providers[1]).toEqual(index.providers[1])
+      for (const port of [0, 65536, 1.5, NaN]) expect(() => seedDesktopUiSmokeProvider(configDir, port)).toThrow()
     } finally {
       rmSync(configDir, { recursive: true, force: true })
     }

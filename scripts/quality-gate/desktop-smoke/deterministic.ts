@@ -87,7 +87,10 @@ export function buildDesktopUiSmokePrompt(projectDir: string) {
   }
 }
 
-export function seedDesktopUiSmokeProvider(configDir: string) {
+export function seedDesktopUiSmokeProvider(configDir: string, loopbackPort = 1) {
+  if (!Number.isInteger(loopbackPort) || loopbackPort < 1 || loopbackPort > 65535) {
+    throw new Error('Invalid local fixture port')
+  }
   const cloudspireDir = join(configDir, 'cloudspire')
   mkdirSync(cloudspireDir, { recursive: true })
   writeFileSync(join(cloudspireDir, 'providers.json'), JSON.stringify({
@@ -97,7 +100,7 @@ export function seedDesktopUiSmokeProvider(configDir: string) {
       presetId: 'custom',
       name: 'Desktop UI Smoke (isolated)',
       apiKey: 'desktop-ui-smoke-fake-key',
-      baseUrl: 'http://127.0.0.1:1',
+      baseUrl: 'http://127.0.0.1:' + loopbackPort,
       apiFormat: 'anthropic',
       runtimeKind: 'anthropic_compatible',
       models: {
