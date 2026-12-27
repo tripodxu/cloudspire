@@ -9,19 +9,19 @@ type Language = RunInput['language']
 const copy = {
   zh: ['采用了哪些方法、数据和基线？', '哪些条件会改变结论？', '什么观察能推翻预期？',
     '没有匹配的可回读原文', '来源覆盖不完整', '未给出对照条件或数据集', '缺少可比较的测量指标',
-    '待对照', '上游组', '存在反证', '尚无独立评审', '未找到反例不能排除反例'],
+    '待对照', '个支持来源组', '存在反证', '尚无独立评审', '未找到反例不能排除反例', '未识别到成对的量化阈值'],
   'zh-TW': ['採用了哪些方法、資料和基準？', '哪些條件會改變結論？', '什麼觀察能推翻預期？',
     '沒有符合的可讀原文', '來源涵蓋不完整', '未提供對照條件或資料集', '缺少可比較的測量指標',
-    '待對照', '上游群組', '存在反證', '尚無獨立評審', '未找到反例不能排除反例'],
+    '待對照', '個支持來源群組', '存在反證', '尚無獨立評審', '未找到反例不能排除反例', '未識別出成對的量化閾值'],
   en: ['Which methods, datasets and baselines were used?', 'Under what conditions do the results differ?', 'What observation would refute the prediction?',
     'No matching recoverable text', 'Incomplete coverage', 'No control conditions or dataset specified', 'No comparable metric identified',
-    'Compare', 'upstream groups', 'Counterevidence present', 'No independent critique yet', 'Counterexamples may exist outside this selection'],
+    'Compare', 'supporting source groups', 'Counterevidence present', 'No independent critique yet', 'Counterexamples may exist outside this selection', 'No paired quantitative thresholds identified'],
   jp: ['手法、データ、基準は何か？', 'どの条件で結果が異なるか？', '何が予測を覆すか？',
     '参照可能な該当原文なし', '資料の網羅性が不十分', '対照条件またはデータセットが不明', '比較指標が不明',
-    '比較候補', '情報源グループ', '反証あり', '独立評価なし', '選択範囲外に反例がある可能性'],
+    '比較候補', '件の支持情報源グループ', '反証あり', '独立評価なし', '選択範囲外に反例がある可能性', '定量的なしきい値の対を特定できません'],
   kr: ['방법, 데이터와 기준선은 무엇인가요?', '어떤 조건에서 결과가 다른가요?', '어떤 관찰로 예측을 반박할 수 있나요?',
     '읽을 수 있는 일치 원문 없음', '일부 자료 누락', '대조 조건이나 데이터 세트가 없음', '비교 지표가 없음',
-    '비교 후보', '원출처 그룹', '반증 있음', '독립 평가 없음', '선택 범위 밖에 반례가 있을 수 있음'],
+    '비교 후보', '개 지지 출처 그룹', '반증 있음', '독립 평가 없음', '선택 범위 밖에 반례가 있을 수 있음', '정량적 임계값 쌍을 찾지 못함'],
 } as const
 
 const incomparable: Record<Language, string> = {
@@ -195,22 +195,31 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   }
 }
 
+// Ranking hints only. Product names, release numbers and hardware models contain
+// digits but do not specify an effect size, rejection threshold or resource cost.
+const bound = /(?:[<>≤≥=]|at least|at most|above|below|exceeds?|less than|greater than|至少|至多|超过|超過|低于|低於|高于|高於|不超过|不超過)\s*[+\-−]?(?:\d+(?:[.,]\d+)?|\.\d+)/iu
+const amount = new RegExp('(?<![a-z0-9_.])' + quantity.source + '\\s*(?:%|％|倍|百分点|百分點|K\\b|Pa\\b|hPa\\b|ms\\b|s\\b|' + unit.source + ')', 'iu')
+const effort = /(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:CPUs?|GPUs?|cores?|nodes?|hours?|hrs?|h|minutes?|min|seconds?|s|[kmgt]i?B|runs?|samples?)\b|(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:小时|小時|時間|시간|分(?:钟|鐘)?|秒|核|节点|節點|次|样本|樣本)/iu
+const quantified = (value: string) => bound.test(value) || amount.test(value)
+
 export function rank(report: Report, language: Language) {
   const labels = copy[language]
   const origins = new Map(report.evidence.map(q => [q.ref.digest, q.upstream]))
   const scores = new Map<Candidate, number>()
   for (const item of report.candidates) {
-    const upstreams = new Set(item.links.map(link => origins.get(link.ref.digest)))
+    const upstreams = new Set(item.links.filter(link => link.relation === 'supports')
+      .map(link => origins.get(link.ref.digest)).filter(origin => origin !== undefined))
     const counter = item.links.some(link => link.relation === 'contradicts')
-    const measurable = [item.plan.success, item.plan.falsification].every(value => /\d/u.test(value))
-    const expectedBenefit = /\d/u.test(item.prediction) && /\d/u.test(item.difference)
-    const costed = /\d/u.test(item.plan.resources)
-    const risk = counter ? labels[9] : item.uncertainty
+    const measurable = [item.plan.success, item.plan.falsification].every(quantified)
+    const expectedBenefit = quantified(item.prediction) && quantified(item.difference)
+    const costed = effort.test(item.plan.resources)
+    const risk = [item.uncertainty, counter && labels[9], !item.critiques.length && labels[10]]
     item.reasons = {
       quality: upstreams.size + ' ' + labels[8],
-      testability: item.plan.measurement + ' · ' + item.plan.falsification,
+      testability: [item.plan.measurement, item.plan.success, item.plan.falsification, !measurable && labels[12]]
+        .filter(Boolean).join(' · '),
       value: item.difference + ' · ' + item.prediction, cost: item.plan.resources,
-      risk: risk + (item.critiques.length ? '' : ' · ' + labels[10]),
+      risk: risk.filter(Boolean).join(' · '),
     }
     // Prefer diverse, measurable, bounded proposals. A review never promotes a hypothesis to fact.
     const hours = item.plan.resources.match(/(\d+(?:\.\d+)?)\s*(?:hours?|h\b|小时|小時|時間|시간)/iu)

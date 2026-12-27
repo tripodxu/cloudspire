@@ -141,6 +141,11 @@ function sameTrial(candidate: Candidate, proposed: z.infer<typeof proposal>) {
     (Object.keys(proposed.plan) as (keyof Candidate['plan'])[]).every(key => candidate.plan[key] === proposed.plan[key])
 }
 
+function criterion(value: string) {
+  return value.normalize('NFC').trim().replace(/[。.]+$/u, '').replaceAll('≥', '>=').replaceAll('≤', '<=')
+    .replace(/\s*([<>]=?|=)\s*/gu, '$1').replace(/\s+/gu, ' ')
+}
+
 function attachCounterevidence(candidate: Candidate, report: Report) {
   const digests = new Set(candidate.links.map(link => link.ref.digest))
   const supporting = new Set(candidate.links.filter(link => link.relation === 'supports').map(link => link.ref.digest))
@@ -176,7 +181,7 @@ export function applyResponse(
       const existing = report.candidates.find(c => sameTrial(c, parsed.data))
       const id = existing?.id ?? 'hypothesis.' + (report.candidates.length + 1)
       const bound = links(lookup, citations, id)
-      if (!bound.length || details.plan.success === details.plan.falsification) continue
+      if (!bound.length || criterion(details.plan.success) === criterion(details.plan.falsification)) continue
       accepted++
       if (existing) {
         existing.links = uniqueLinks([...existing.links, ...bound])

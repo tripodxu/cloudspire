@@ -63,6 +63,44 @@ test('formatting and conservative synonyms can still pool independent sources', 
   expect(candidates[0]!.links.map(l => l.ref.sourceId)).toEqual(['a', 'b'])
 })
 
+test('dataset and accelerator identifiers are not measured benefits, decision thresholds or cost estimates', () => {
+  const vague = draft('Try a new correction', 0)
+  vague.difference = 'Replaces ERA5'
+  vague.prediction = 'Improves on IMERG V07'
+  Object.assign(vague.plan, { success: 'Works on ERA5', falsification: 'Fails on CMIP6', resources: 'A100' })
+  const measured = draft('Compare against the same withheld period', 1)
+  measured.difference = 'Error lower by 2 mm'
+  measured.prediction = 'At least 5% lower MAE'
+  measured.plan.resources = '1 GPU hour'
+  const report = proposals([vague, measured])
+  expect(report.candidates.map(c => c.original)).toEqual([measured.statement, vague.statement])
+  expect(report.candidates[0]!.reasons.testability).toContain(measured.plan.success)
+  expect(report.candidates[1]!.reasons.testability).toContain('阈值')
+})
+
+test('a proposal cannot use an identical threshold for success and rejection in different notation', () => {
+  const circular = draft('Circular trial', 0)
+  circular.plan.success = 'FSS ≥ 0.5'
+  circular.plan.falsification = 'FSS >=0.5。'
+  const competing = draft('Useful trial', 1)
+  competing.plan.success = 'FSS ≥ 0.5'
+  competing.plan.falsification = 'FSS < 0.5'
+  expect(proposals([circular, competing]).candidates.map(c => c.original)).toEqual([competing.statement])
+})
+
+test('background citations earn no support credit and counterevidence does not erase uncertainty', () => {
+  const background = draft('Scope only', 0)
+  background.citations = [{ id: 'E1', relation: 'background' }, { id: 'E2', relation: 'background' }]
+  const supported = draft('Supported once', 1)
+  const contested = draft('Contested', 0)
+  contested.citations[0]!.relation = 'contradicts'
+  const { candidates } = proposals([background, supported, contested])
+  expect(candidates.map(c => c.original)).toEqual([supported.statement, background.statement, contested.statement])
+  expect(candidates[1]!.reasons.quality.startsWith('0 ')).toBe(true)
+  expect(candidates[2]!.reasons.risk).toContain(contested.uncertainty)
+  expect(candidates[2]!.reasons.risk).toContain('反证')
+})
+
 test('the same headline can describe opposing predictions and different control designs', () => {
   for (const change of [
     { prediction: 'Larger bias' }, { assumption: 'Unequal windows' },
