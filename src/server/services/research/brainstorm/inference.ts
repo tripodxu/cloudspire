@@ -263,6 +263,15 @@ function sameTrial(candidate: Candidate, proposed: z.infer<typeof proposal>, tri
 function criterion(value: string) {
   return value.normalize('NFC').trim().replace(/[。.]+$/u, '').replaceAll('≥', '>=').replaceAll('≤', '<=')
     .replace(/\s*([<>]=?|=)\s*/gu, '$1').replace(/\s+/gu, ' ')
+    // Only decimal operands. Keep the original precision, version strings, units and surrounding conditions.
+    .replace(/([<>]=?|=)([+\-−]?)(\d+(?:\.\d+)?|\.\d+)(?: ?(mm|K|degC|hPa|m\/s))?(?=$|[\s,，、;；。%％°)）])/gu,
+      (_, op: string, sign: string, literal: string, unit?: string) => {
+        const [whole, fraction = ''] = literal.split('.')
+        const digits = fraction.replace(/0+$/, '')
+        const integer = whole!.replace(/^0+/, '') || '0'
+        const negative = sign && sign !== '+' && (digits || integer !== '0')
+        return op + (negative ? '-' : '') + integer + (digits ? '.' + digits : '') + (unit ? ' ' + unit : '')
+      })
 }
 
 function attachCounterevidence(candidate: Candidate, report: Report) {
@@ -305,7 +314,10 @@ export function applyResponse(
       const existing = report.candidates.find(c => sameTrial(c, parsed.data, trialDraft))
       const id = existing?.id ?? 'hypothesis.' + (report.candidates.length + 1)
       const bound = links(lookup, citations, id)
-      if (!bound.length || criterion(details.plan.success) === criterion(details.plan.falsification)) continue
+      const rejection = criterion(details.plan.falsification)
+      if (!bound.length || criterion(details.plan.success) === rejection) continue
+      // The declaration's window and cadence may be implicit in the opposite condition.
+      if (trialDraft && criterion(details.plan.success.split(/[;；]/, 1)[0]!) === rejection) continue
       accepted++
       if (existing) {
         existing.links = uniqueLinks([...existing.links, ...bound])

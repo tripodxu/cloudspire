@@ -251,6 +251,40 @@ test('a proposal cannot use an identical threshold for success and rejection in 
   expect(proposals([circular, competing]).candidates.map(c => c.original)).toEqual([competing.statement])
 })
 
+test('equivalent decimal success and rejection conditions cannot create a local trial', () => {
+  const valid = localDraft('Hold out one station', 0, 'T1', pairLine)
+  for (const rejection of [
+    valid.plan.success.replace('>= 1 K', '≥ 01.000 K'),
+    'MAE reduction >= 1.0 K',
+  ]) {
+    const other = localDraft('Circular', 1, 'T1', pairLine)
+    other.plan.falsification = rejection
+    const report = proposals([other, valid], sources, 'Compare the predictions\n' + pairLine)
+    expect(report.candidates.map(item => item.original)).toEqual([valid.statement])
+    expect(report.candidates[0]!.trialDraft).toEqual(paired)
+  }
+})
+
+test('decimal equivalence is scoped to comparison operands and never relies on floating point rounding', () => {
+  const control = draft('Separate thresholds', 1)
+  for (const [success, falsification, same] of [
+    ['FSS ≥ .5', 'FSS >= 0.500', true],
+    ['Bias ≤ −0.50 K', 'Bias <= -0.5 K', true],
+    ['Total ≥ 30mm', 'Total >= 30.0 mm', true],
+    ['Rain ≥ 50.000 mm', 'Rain ≥ 50 mm', true],
+    ['MAE > 1.001', 'MAE > 1.000', false],
+    ['Bias ≥ +1.0 K', 'Bias ≥ -1 K', false],
+    ['Gain > 2.0 mW', 'Gain > 2 MW', false],
+    ['Gain > 1.00000000000000001', 'Gain > 1', false],
+    ['Version ≥ 1.2.00', 'Version ≥ 1.2.0', false],
+    ['Gain > 1 (v1.0)', 'Gain > 1 (v1)', false],
+  ] as const) {
+    const proposal = draft('Test', 0)
+    Object.assign(proposal.plan, { success, falsification })
+    expect(proposals([proposal, control]).candidates).toHaveLength(same ? 1 : 2)
+  }
+})
+
 test('background citations earn no support credit and counterevidence does not erase uncertainty', () => {
   const background = draft('Scope only', 0)
   background.citations = [{ id: 'E1', relation: 'background' }, { id: 'E2', relation: 'background' }]
