@@ -2,11 +2,12 @@ import type { Database } from 'bun:sqlite'
 import { z } from 'zod/v4'
 import { researchIdSchema } from '../../../../shared/research.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
-import { changeSchema, discovery, hash, invalid, materialize, parse, repoName, revisionOf, SyncFailure, targetSchema, unavailable, unsafe } from './domain.js'
+import { changeSchema, discovery, hash, invalid, materialize, parse, repoName, revisionOf, SyncFailure, targetSchema, unavailable, unsafe, versionTag } from './domain.js'
 import type { Identity } from './database.js'
 import type { Change, Gap, GitHubEvent, Observation, Subscription } from './types.js'
 
 const hex = z.string().regex(/^[a-f0-9]{40,64}$/)
+const boundary = '[^a-z0-9._+-]'
 const time = z.int().nonnegative()
 const checkpointSchema = z.strictObject({
   cycle: researchIdSchema,
@@ -300,14 +301,29 @@ export class GitHubStore {
     this.get(source, true)
     const { query, limit, offset = 0, since = 0, kind, repoId } = options
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000 || offset < 0 || offset > 100_000 || (query && unsafe(query))) invalid()
-    // Weekly review skips metadata before both the per-source limit and the merged timeline limit.
-    return this.db.query<EventRow, [string, number, number, string, string, string, string, string, string, number, number, number]>(`
-      SELECT * FROM events WHERE source=? AND at>=? AND (?=0 OR entity NOT LIKE 'absent:%') AND (?='' OR instr(lower(body),lower(?))>0)
-        AND (?='' OR json_extract(details,'$.kind')=?) AND (?='' OR json_extract(details,'$.repoId')=?)
-        AND (?=0 OR json_extract(details,'$.kind') NOT IN ('repository','tag'))
-      ORDER BY at DESC,id LIMIT ? OFFSET ?`)
-      .all(source, since, +(!!options.citableOnly), query ?? '', query ?? '', kind ?? '', kind ?? '',
-        repoId ?? '', repoId ?? '', +(!!options.reviewOnly), limit, offset)
+    const version = options.reviewOnly && query && versionTag.test(query) ? query : ''
+    const word = '*' + boundary + version.toLowerCase()
+    const params = {
+      source, since, limit, offset, kind: kind ?? '', repoId: repoId ?? '', query: query ?? '',
+      citable: Number(!!options.citableOnly), review: Number(!!options.reviewOnly),
+      version, mention: word + boundary + '*', sentence: word + '.' + boundary + '*',
+      origin: 'https://' + this.identity.host + '/', releasePath: '/releases/tag/' + encodeURIComponent(version),
+    }
+    // Filter before both limits. A release tag is a locator for its own revision, never the quotation.
+    // A body can mention the version anywhere, including immediately before a sentence-ending period.
+    return this.db.query<EventRow, [typeof params]>(`
+      SELECT * FROM events WHERE source=$source AND at>=$since AND ($citable=0 OR entity NOT LIKE 'absent:%')
+        AND ($kind='' OR json_extract(details,'$.kind')=$kind) AND ($repoId='' OR json_extract(details,'$.repoId')=$repoId)
+        AND ($review=0 OR json_extract(details,'$.kind') NOT IN ('repository','tag'))
+        AND ($query='' OR (instr(lower(body),lower($query))>0 AND (
+          $version='' OR (' ' || lower(body) || ' ') GLOB $mention OR (' ' || lower(body) || ' ') GLOB $sentence
+        )) OR (
+          $version<>'' AND json_extract(details,'$.kind')='release'
+          AND json_extract(details,'$.url')=$origin || json_extract(details,'$.repo') || $releasePath
+          AND (json_extract(details,'$.title')=$version OR instr(json_extract(details,'$.title'),$version || ' · ')=1)
+        ))
+      ORDER BY at DESC,id LIMIT $limit OFFSET $offset`)
+      .all(params)
       .map(row => decodeEvent(row, this.identity.host))
   }
 }

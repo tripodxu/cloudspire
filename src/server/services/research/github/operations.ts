@@ -3,7 +3,7 @@ import type { EvidenceRef, ResearchQuery, ResearchSource } from '../../../../sha
 import { compareLocal, recommend, trend } from './insights.js'
 import { periods, periodEvents } from './reports.js'
 import { createGitHubSource, summarize } from './source.js'
-import { invalid, unsafe } from './domain.js'
+import { invalid, unsafe, versionTag } from './domain.js'
 import type { GitHubStore } from './store.js'
 import type { EventSummary, GitHubEvent, Subscription } from './types.js'
 
@@ -63,6 +63,17 @@ export async function resolve(view: View, ref: EvidenceRef) {
   return { ...resolution, url: event.url }
 }
 
+function ambiguousReleaseBody(event: GitHubEvent) {
+  if (event.kind !== 'release') return false
+  // An empty release body can be stored as the name, the tag, or the complete
+  // title. Even a matching version in that fallback is not an independent quote.
+  const separator = event.title.indexOf(' · ')
+  const name = separator < 0 ? event.title : event.title.slice(separator + 3).trim()
+  const body = event.text.trim()
+  return body === name || body === event.title ||
+    (event.title.length >= 255 && (body.startsWith(name) || body.startsWith(event.title)))
+}
+
 export function feed(view: View, options: {
   query?: string; limit?: number; offset?: number; since?: number; kind?: string; reviewOnly?: boolean
 } = {}) {
@@ -71,10 +82,15 @@ export function feed(view: View, options: {
   const offset = options.offset ?? 0
   if (options.query && unsafe(options.query) || selected.length > 1 && offset) invalid()
   const items = new Map<string, GitHubEvent>()
+  const versionReview = options.reviewOnly && options.query && versionTag.test(options.query)
   let incomplete = false
   for (const sub of selected) {
     if (sub.gaps.length || !sub.lastSuccess) incomplete = true
     for (const row of store.events(sub.id, { ...options, limit: limit + 1, offset })) {
+      if (versionReview && ambiguousReleaseBody(row)) {
+        incomplete = true
+        continue
+      }
       // A repo and a more specific subscription may observe the same upstream revision.
       if (!items.has(row.id)) items.set(row.id, row)
     }

@@ -6,6 +6,9 @@ import { researchIdSchema } from '../../../../shared/research.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import type { Change, Gap, GitHubEvent, Label, Observation, Preferences, Target } from './types.js'
 
+// Match a full release identifier. Search expressions and GLOB metacharacters are not release tags.
+export const versionTag = /^v?\d+\.\d+\.\d+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i
+
 export function hash(...parts: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }

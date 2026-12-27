@@ -122,6 +122,86 @@ test('weekly review excludes metadata before per-source and merged limits withou
   }
 })
 
+test('version review finds the exact release before limiting and verifies its body, never matching another repo by tag', async () => {
+  const { id, state, store, sync, control, connection } = syncFixture({ ...example, kind: 'repository' })
+  try {
+    const tag = 'v1.1.0'
+    const later = new Date(state.time - 1_000).toISOString()
+    const near = ['v1.1.01', 'v1.1.0-rc.1', 'v1.1.0+build', 'v1.1.0.1']
+    state.tags = []
+    state.releases.push(...near.map((version, i) => ({
+      ...release(i + 2), tag_name: version, body: 'Published ' + version, published_at: later,
+    })))
+    state.override = url => url.pathname.endsWith('/issues') ? Response.json([
+      { ...issue, body: 'Check v1.1.0-rc.1 first, then use v1.1.0.', updated_at: later },
+      { ...issue, number: 9, body: 'Only v1.1.01', updated_at: later },
+    ]) : undefined
+    expect((await sync()).complete).toBeTrue()
+    const other = store.change('follow-tag', { action: 'follow', target: { kind: 'release', value: 'lab/other' } })
+    state.repository = { ...repo, full_name: 'Lab/Other', node_id: 'R_other' }
+    state.releases = []
+    state.tags = [{ name: tag, commit: { sha: 'a'.repeat(40) } }]
+    const signal = control.signal
+    const guard = () => signal.throwIfAborted()
+    expect((await syncSubscription({ store, connection, subscriptionId: other.id, signal, guard })).complete).toBeTrue()
+    const view: View = {
+      store, signal, guard, grantId: 'fixture', selected: [store.get(other.id), store.get(id)],
+      now: state.time, selection: { version: 1, github: true },
+    }
+    const result = await agentEvents(view, { action: 'analyze', query: tag, limit: 2 })
+    expect(result.events.map(event => [event.ref.sourceId, event.kind])).toEqual([[id, 'issue'], [id, 'release']])
+    expect(result.events[0]!.quote).toBe('Check v1.1.0-rc.1 first, then use v1.1.0.')
+    expect(result.incomplete).toBeFalse()
+    const version = result.events[1]!
+    const original = store.event(id, version.id)!
+    expect(version).toMatchObject({
+      title: 'v1.1.0 · Edition 1', quote: release(1).body, url: 'https://github.com/Lab/Example/releases/tag/v1.1.0',
+      ref: { unitId: original.id, revision: original.revision, start: 0, end: original.text.length },
+    })
+    expect(version.quote).not.toContain(tag)
+    for (const action of ['events', 'search']) {
+      const ordinary = await agentEvents(view, { action, query: tag })
+      expect(ordinary.events.some(event => event.id === version.id)).toBeFalse()
+      expect(ordinary.events.some(event => event.kind === 'tag' && event.ref.sourceId === other.id)).toBeTrue()
+    }
+    expect((await agentEvents(view, { action: 'analyze', query: 'Edition 1' })).events).toEqual([])
+    expect((await agentEvents(view, { action: 'analyze', query: 'v1.1.0-rc.1' })).events
+      .filter(event => event.kind === 'release').map(event => event.title)).toEqual(['v1.1.0-rc.1 · Edition 3'])
+  } finally {
+    store.close()
+  }
+})
+
+test('a release title with no independent body cannot create new evidence for a version', async () => {
+  const { id, state, store, sync, control } = syncFixture()
+  try {
+    state.releases = [
+      { ...release(1), body: '' },
+      { ...release(2), body: '', name: 'Very long version title '.repeat(20) },
+      { ...release(3), body: 'Original description', name: 'Original description' },
+      { ...release(4), name: 'v1.4.0' },
+      { ...release(5), body: '', name: 'Replaces v1.5.01' },
+      { ...release(6), body: '', name: '' },
+      { ...release(7), body: '', name: 'Release v1.7.0' },
+      { ...release(8), body: '   ' },
+    ]
+    expect((await sync()).complete).toBeTrue()
+    const view: View = {
+      store, grantId: 'fixture', selected: [store.get(id)], now: state.time, signal: control.signal,
+      guard: () => {}, selection: { version: 1, github: true },
+    }
+    for (const query of ['v1.1.0', 'v1.2.0', 'v1.3.0', 'v1.5.0', 'v1.6.0', 'v1.7.0', 'v1.8.0']) {
+      expect(await agentEvents(view, { action: 'analyze', query })).toMatchObject({ events: [], incomplete: true })
+    }
+    const original = await agentEvents(view, { action: 'analyze', query: 'Original description' })
+    expect(original.events[0]?.quote).toBe('Original description')
+    const bare = await agentEvents(view, { action: 'analyze', query: 'v1.4.0' })
+    expect(bare.events[0]).toMatchObject({ title: 'v1.4.0', quote: release(4).body })
+  } finally {
+    store.close()
+  }
+})
+
 test('the first-page poll deadline persists while a later page awaits consistency validation', async () => {
   const { state, store, sync, id } = syncFixture()
   state.override = (url, headers) => {
