@@ -12,9 +12,15 @@ from decimal import Decimal
 
 HELP = """Usage:
   python3 -I -B replay_local_trial.py SAMPLE local-trial.md
+  python3 -I -B replay_local_trial.py --diagnose PLAN.json SAMPLE
   python3 -I -B replay_local_trial.py --calculate PLAN.json SAMPLE NEW.md
 
 By default, read two explicit regular UTF-8 files and verify an export without writes.
+Use --diagnose for the same input checks as --calculate, without scoring or writing.
+It reports one JSON line: ready on stdout, or rejected on stderr with the first
+issue code and a 1-based line only when identifiable (header is line 1).
+Codes: plan, sample, header, row, missing, timestamp, lead, unit, number, negative,
+step, duplicate, coverage. Correct the issue and rerun to check for others.
 Use --calculate with the desktop parameter file to run where SAMPLE is stored.
 This creates a new Markdown file with parameters, counts, input digest and scores.
 Keep it in the data environment. No sample rows, names, paths, uploads or model calls.
@@ -28,7 +34,7 @@ row counts, unit, scores and inclusive threshold. The surrounding prose is ignor
 Only RMSE allows 2e-15 relative roundoff. MAE and its reduction must match the
 exported double exactly. Thresholds and rain totals are checked as decimals.
 Only complete results are eligible. A matching file hash cannot authenticate a report.
-Exit 0 calculated or verified (including not-met), 1 rejected, 2 usage error.
+Exit 0 ready, calculated or verified (including not-met), 1 rejected, 2 usage error.
 """
 HOUR = timedelta(hours=1)
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
@@ -36,8 +42,17 @@ TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
 VALUE = re.compile(r"[+-]?[0-9]{1,6}(?:\.[0-9]{1,3})?")
 
 
-def require(value):
+class TrialIssue(ValueError):
+    def __init__(self, code, line=None):
+        super().__init__(code)
+        self.code = code
+        self.line = line
+
+
+def require(value, code=None, line=None):
     if not value:
+        if code:
+            raise TrialIssue(code, line)
         raise ValueError
 
 
@@ -94,42 +109,51 @@ def read_window(sample, paired, end, count, step, unit):
     text = sample.decode("utf-8")
     require(len(text.encode("utf-16-le")) <= 4096 * 2)
     text = text.removeprefix("\ufeff").replace("\r\n", "\n").removesuffix("\n")
-    # Python strips extra control characters that JS trim() rejects, but not BOM.
-    require(not re.search(r'["\r\x1c-\x1f\x85]', text))
     header = "issue_time,valid_time,unit,obs,baseline,candidate" if paired else "end_time,amount_mm"
     first, *lines = text.split("\n")
     separator = "," if first == header else "\t"
-    require(first == header.replace(",", separator))
-    rows, outside, lead = {}, 0, None
-    for line in lines:
+    require(first == header.replace(",", separator), "header", 1)
+    rows, outside = {}, 0
+    for index, line in enumerate(lines, 2):
+        # Python strips extra control characters that JS trim() rejects, but not BOM.
+        require(not re.search(r'["\r\x1c-\x1f\x85]', line), "row", index)
         cells = [cell.replace("\ufeff", " ").strip() for cell in line.split(separator)]
-        require(len(cells) == (6 if paired else 2))
-        valid = instant(cells[1 if paired else 0])
+        require(len(cells) == (6 if paired else 2), "row", index)
+        require(all(v.lower() not in ("", "na", "nan", "null", "n/a") for v in cells), "missing", index)
+        try:
+            valid = instant(cells[1 if paired else 0])
+            origin = instant(cells[0]) if paired else valid
+        except (ValueError, OverflowError):
+            raise TrialIssue("timestamp", index) from None
+        row_lead, remainder = divmod(valid - origin, HOUR)
+        require(not remainder and 0 <= row_lead <= 720, "lead", index)
         if paired:
-            row_lead, remainder = divmod(valid - instant(cells[0]), HOUR)
-            require(not remainder and 0 <= row_lead <= 720 and cells[2] == unit)
+            require(cells[2] == unit, "unit", index)
         raw = cells[3:] if paired else cells[1:]
-        require(all(VALUE.fullmatch(v) for v in raw))
+        require(all(VALUE.fullmatch(v) for v in raw), "number", index)
         values = tuple(map(Decimal, raw))
-        require(all(abs(v) <= 100000 for v in values))
+        require(all(abs(v) <= 100000 for v in values), "number", index)
         if unit in ("K", "mm", "hPa"):
-            require(min(values) >= 0)
+            require(min(values) >= 0, "negative", index)
         # The window excludes its left edge. Validate every row before filtering.
         delta = end - valid
         if not timedelta() <= delta < count * step:
             outside += 1
             continue
-        require(not delta % step and valid not in rows)
-        if paired:
-            require(lead is None or row_lead == lead)
-            lead = row_lead
-        rows[valid] = values
+        require(not delta % step, "step", index)
+        require(valid not in rows, "duplicate", index)
+        rows[valid] = (index, row_lead, values)
 
-    require(len(rows) == count)
-    return rows.values(), outside, lead
+    # Match the desktop's earliest valid time, even when the file is out of order.
+    ordered = [rows[key] for key in sorted(rows)]
+    lead = ordered[0][1] if ordered else None
+    for index, row_lead, _ in ordered:
+        require(row_lead == lead, "lead", index)
+    require(len(ordered) == count, "coverage")
+    return [values for _, _, values in ordered], outside, lead
 
 
-def calculate(sample, spec):
+def window_parameters(spec):
     require(spec["method"] in ("rain-24h", "paired-mae"))
     paired = spec["method"] == "paired-mae"
     fields(spec, "version method endTime threshold" + (" count stepHours unit" if paired else ""))
@@ -146,10 +170,16 @@ def calculate(sample, spec):
         require(unit in ("K", "degC", "mm", "m/s", "hPa", "1"))
         step = hours * HOUR
 
-    rows, outside, lead = read_window(sample, paired, end, count, step, unit)
+    return paired, end, count, step, unit
+
+
+def calculate(sample, spec, window):
+    rows, outside, lead = window
+    count = len(rows)
+    threshold = number(spec["threshold"])
     result = dict(spec=spec, sourceDigest=hashlib.sha256(sample).hexdigest(),
                   expectedRows=count, validRows=count, outsideRows=outside, issues=[])
-    if not paired:
+    if spec["method"] == "rain-24h":
         total = sum(row[0] for row in rows)
         result["rain"] = {"totalMm": total}
         met = total >= threshold
@@ -170,7 +200,8 @@ def calculate(sample, spec):
 
 
 def verify(sample, report):
-    expected = calculate(sample, report["spec"])
+    spec = report["spec"]
+    expected = calculate(sample, spec, read_window(sample, *window_parameters(spec)))
     require(report.keys() == expected.keys())
     for key in ("sourceDigest", "status", "issues"):
         require(report[key] == expected[key])
@@ -215,21 +246,37 @@ def main(args):
         print(HELP, end="")
         return 0
     computing = args[:1] == ["--calculate"]
-    if len(args) != (4 if computing else 2):
+    diagnosing = args[:1] == ["--diagnose"]
+    if len(args) != (4 if computing else 3 if diagnosing else 2):
         print("usage error", file=sys.stderr)
         return 2
     try:
-        if computing:
+        if computing or diagnosing:
+            stage = "plan"
             plan = json.loads(read_file(args[1], 4096).decode("utf-8-sig"),
                               parse_float=Decimal, object_pairs_hook=unique_object)
+            params = window_parameters(plan)
+            stage = "sample"
             sample = read_file(args[2], 12 * 1024)
-            save_result(args[3], calculate(sample, plan))
+            window = read_window(sample, *params)
+            if diagnosing:
+                print('{"status":"ready"}')
+                return 0
+            save_result(args[3], calculate(sample, plan, window))
         else:
             sample = read_file(args[0], 12 * 1024)
             report = receipt(read_file(args[1], 16 * 1024).decode("utf-8"))
             verify(sample, report)
-    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
-        print("rejected", file=sys.stderr)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as error:
+        if diagnosing:
+            issue = {"status": "rejected", "code": stage}
+            if isinstance(error, TrialIssue):
+                issue["code"] = error.code
+                if error.line is not None:
+                    issue["line"] = error.line
+            print(json.dumps(issue, separators=(",", ":")), file=sys.stderr)
+        else:
+            print("rejected", file=sys.stderr)
         return 1
     print("calculated" if computing else "verified")
     return 0

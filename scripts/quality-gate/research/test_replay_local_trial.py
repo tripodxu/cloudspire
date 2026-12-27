@@ -62,6 +62,72 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual((code, out.getvalue(), err.getvalue()),
                          (0, "calculated\n", "") if expected else (1, "", "rejected\n"))
 
+    def diagnose(self, issue=None, line=None):
+        def snapshot():
+            return {p.name: p.read_bytes() for p in self.plan.parent.iterdir()}
+
+        before = snapshot()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            code = main(["--diagnose", str(self.plan), str(self.sample)])
+        expected = {"status": "rejected", "code": issue} if issue else {"status": "ready"}
+        if line is not None:
+            expected["line"] = line
+        message = json.dumps(expected, separators=(",", ":")) + "\n"
+        self.assertEqual((code, out.getvalue(), err.getvalue()),
+                         (1, "", message) if issue else (0, message, ""))
+        self.assertEqual(snapshot(), before)
+
+    def test_diagnose_accepts_both_methods_without_scores_or_writes(self):
+        for sample, plan in [(RAIN, TOTAL["spec"]), (PAIR, SCORES["spec"])]:
+            self.plan.write_bytes(json.dumps(plan).encode("utf-8-sig"))
+            self.sample.write_bytes(sample.replace(",", "\t").replace("\n", "\r\n").encode("utf-8-sig"))
+            self.diagnose()
+
+    def test_diagnose_matches_calculation_rejections_and_uses_physical_line_numbers(self):
+        header, first, second, *tail = PAIR.splitlines()
+        changed = second.replace("T00:00Z,", "T01:00Z,")
+        for text, issue, line in [
+            (PAIR.replace("obs", "observed"), "header", 1),
+            (PAIR.replace("281,283", '"281",283'), "row", 3),
+            (PAIR.replace("281,283", "N/A,283"), "missing", 3),
+            (PAIR.replace("2024-07-01T12:00Z,K", "2024-02-30T12:00Z,K"), "timestamp", 3),
+            (PAIR.replace("T00:00Z,2024", "T00:30Z,2024"), "lead", 3),
+            (PAIR.replace("K,281", "private-unit,281"), "unit", 3),
+            (PAIR.replace("281,283", "281,100001"), "number", 3),
+            (PAIR.replace("281,283", "-1,283"), "negative", 3),
+            (PAIR + "\n" + second.replace("T12:00Z", "T20:00+08:00"), "duplicate", 6),
+            (PAIR.replace(second, second.replace("T00:", "T01:").replace("T12:", "T13:")), "step", 3),
+            (PAIR.replace(second, changed), "lead", 3),
+            ("\n".join([header, changed, *tail, first]), "lead", 2),
+            (PAIR.rsplit("\n", 1)[0], "coverage", None),
+            (PAIR + "\n2024-07-02T00:00Z,2024-07-02T12:00Z,K,1,NA,2", "missing", 6),
+        ]:
+            with self.subTest(issue=issue, line=line):
+                self.calculate(text, SCORES["spec"], False)
+                self.diagnose(issue, line)
+
+    def test_diagnose_separates_plan_and_sample_failures_without_echoing_files(self):
+        self.diagnose("plan")
+        self.sample.write_bytes(RAIN.encode())
+        for plan in ('{"method":"private-test"}', '{"version":1,"version":1}', 'not json',
+                     json.dumps(dict(TOTAL["spec"], threshold=False))):
+            self.plan.write_bytes(plan.encode())
+            self.diagnose("plan")
+        self.plan.write_bytes(json.dumps(TOTAL["spec"]).encode())
+        self.sample.unlink()
+        self.diagnose("sample")
+        for data in (b"", b"\xff", b"x" * 4097, b"x" * 13000):
+            self.sample.write_bytes(data)
+            self.diagnose("sample")
+
+    def test_diagnose_requires_exactly_a_plan_and_sample(self):
+        for args in ([], ["plan.json"], ["plan.json", "sample", "new.md"]):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stderr(err), redirect_stdout(out):
+                code = main(["--diagnose", *args])
+            self.assertEqual((code, out.getvalue(), err.getvalue()), (2, "", "usage error\n"))
+
     def test_calculate_private_samples_without_model_or_desktop(self):
         changed = PAIR.removesuffix(",284") + ",285.75"
         pairs = "\ufeff" + changed.replace(",", "\t").replace("\n", "\r\n") + "\r\n"
