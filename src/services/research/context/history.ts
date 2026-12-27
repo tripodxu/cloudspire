@@ -264,9 +264,42 @@ function terms(text: string) {
   return result
 }
 
+// Some transcript boundaries cannot supply human text. Use the same row
+// for choosing a query and appending its readback without regrouping history.
+export function isRecallPrompt(row: HistoryRow) {
+  return !row.isSidechain && !row.agentId && !row.isApiErrorMessage && isPrompt(row)
+}
+
+function boundedQuestion(text: string) {
+  if (text.length <= 512) return text
+  // Keep the topic and final constraints within the query limit.
+  // A cut through an identifier must not manufacture a different lookup key.
+  let head = left(text, 192)
+  const start = text.length - (511 - head.length)
+  let tail = text.slice(start)
+  if (/[a-z0-9_-]/i.test(text[head.length]!)) head = head.replace(/[a-z0-9_-]+$/i, '')
+  if (/[a-z0-9_-]/i.test(text[start - 1]!)) tail = tail.replace(/^[a-z0-9_-]+/i, '')
+  return (head + '\n' + tail.replace(/^[\uDC00-\uDFFF]/, '')).trim()
+}
+
+const identifier = /[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/g
+
 export function promptText(messages: readonly HistoryRow[]) {
-  const prompt = messages.findLast(isPrompt)
-  return prompt && parts(prompt).find(b => b.type === 'text')?.text?.trim()
+  const prompt = messages.findLast(isRecallPrompt)
+  if (!prompt) return
+  const text = boundedQuestion(parts(prompt).filter(b => b.type === 'text').map(b => b.text).join('\n').trim())
+  // Dense prose can exhaust the term index even inside a single query.
+  // Preserve complete identifiers from both sides of that cutoff.
+  if (text.length > 256 && terms(text).size === 256) {
+    const ids = text.match(identifier)?.join(' ')
+    if (ids && lookupKeys(terms(ids)).size) return ids
+  }
+  return text
+}
+
+export function containsLookupKey(text: string, keys: ReadonlySet<string>) {
+  for (const [word] of text.matchAll(identifier)) if (keys.has(word.toLowerCase())) return true
+  return false
 }
 
 function lookupKeys(words: Set<string>) {
@@ -505,6 +538,15 @@ export class ContextHistory {
     return matches
   }
 
+  // Use only index membership to identify the failed key. Never reopen an
+  // unavailable source. A partial index cannot safely disambiguate the keys.
+  unavailableKeys(ref: EvidenceRef, query: string) {
+    const keys = lookupKeys(terms(query))
+    const unit = this.units.get(ref.unitId)?.unit
+    if (keys.size <= 1 || !unit || unit.revision !== ref.revision || this.partialUnits.includes(unit)) return keys
+    return [...keys].filter(key => this.postings.get(key)?.includes(unit))
+  }
+
   // A repeated lookup with a new counter is still available to explicit
   // search. Don't spend the automatic budget on copies of the same question
   // once a reading is available. Preserve keyed values and task instructions.
@@ -585,7 +627,7 @@ export class ContextHistory {
       if (keys.size) {
         match = -1
         const matched = new Set<string>()
-        for (const token of unit.text.matchAll(/[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*/g)) {
+        for (const token of unit.text.matchAll(identifier)) {
           const key = token[0].toLowerCase()
           if (!keys.has(key)) continue
           matched.add(key)

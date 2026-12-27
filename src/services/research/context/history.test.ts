@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createEvidenceRef } from '../evidence.js'
 import { teamLaunchedNotice } from '../../../utils/swarm/teamLeadNotice.js'
 import { SHUTDOWN_TEAM_PROMPT } from '../../../utils/swarm/teamShutdownPrompt.js'
-import { ContextHistory, excerpt, isPrompt, type HistoryRow } from './history.js'
+import { ContextHistory, excerpt, isPrompt, promptText, type HistoryRow } from './history.js'
 import { migrateLedger } from './ledger.js'
 import { projectHistory } from './projection.js'
 
@@ -47,6 +47,36 @@ test('internal desktop messages cannot become human text, search results or comp
     expect(history.search(query('inspect ' + id)).refs[0]?.unitId).toBe(id + '.0.0')
   }
   expect(projectHistory(rows, history, ledger, 10000).messages).toContain(internal[0])
+})
+
+test('automatic queries use only the human text blocks and keep complete identifiers at the tail', () => {
+  const question = input('ask', [
+    { type: 'text', text: 'Check SENSOR_001' },
+    { type: 'thinking', text: 'hidden_002' },
+    { type: 'text', text: 'also SENSOR_003' },
+  ])
+  const query = promptText([
+    question, { ...input('meta', 'hidden_004'), isMeta: true },
+    input('result', [result('call', 'hidden_005'), { type: 'text', text: 'hidden_006' }]),
+  ])
+  expect(query).toContain('SENSOR_001')
+  expect(query).toContain('SENSOR_003')
+  expect(query).not.toContain('hidden')
+  const long = '🌟'.repeat(310) + 'Z'.repeat(530) + 'SENSOR_722 核对 SENSOR_721'
+  const bounded = promptText([input('ask', long)])!
+  expect(bounded.length).toBeLessThanOrEqual(512)
+  expect(bounded.isWellFormed()).toBe(true)
+  expect(bounded).toContain('SENSOR_721')
+  expect(bounded).not.toContain('SENSOR_722')
+})
+
+test('a dense question preserves both a middle reading and a final correction past the term cap', () => {
+  const dense = Array.from({ length: 360 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')
+  const prompt = dense.slice(0, 130) + ' SITE_101 ' + dense.slice(130) + ' 补查 SITE_102'
+  const history = new ContextHistory('project', 'conversation')
+  history.append([input('a', 'SITE_101=7'), input('b', 'SITE_102=8')])
+  const text = promptText([input('ask', prompt)])!
+  expect(history.search(query(text)).refs.map(ref => ref.unitId)).toEqual(['b.0.0', 'a.0.0'])
 })
 
 describe('authorized exchange index', () => {

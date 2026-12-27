@@ -14,7 +14,7 @@ import { calculateTokenWarningState, estimateFallbackFixedContextTokens, getAuto
 import { isOpenAIResponsesModel } from '../../openaiAuth/models.js'
 import { roughContextTokenCountEstimation as estimate, roughTokenCountEstimationForMessages } from '../../tokenEstimation.js'
 import type { ContextEngine, Meter } from './engine.js'
-import { excerpt, fingerprint, type HistoryRow, isPrompt, parts, promptText } from './history.js'
+import { containsLookupKey, excerpt, fingerprint, type HistoryRow, isRecallPrompt, parts, promptText } from './history.js'
 import { foldCandidates, projectHistory, type WindowBudget } from './projection.js'
 
 export function modelBudget(model: string): WindowBudget {
@@ -167,6 +167,11 @@ export class ContextTurn {
     let tokens = 0
     const input = promptText(messages)
     const candidates: EvidenceRef[] = []
+    const hidden = (ref: EvidenceRef) => {
+      if (ref.kind !== 'session') return true
+      const row = ref.unitId.replace(/\.\d+\.\d+$/, '')
+      return !existing.has(row) || folded.has(ref.revision) && row !== this.engine.history.group(ref.revision)?.rows[0]?.uuid
+    }
     // No session quote can add information if every source row would be
     // discarded below. Stop at the first gap, bounded by the working set.
     // A folded answer can retain its UUID, so those turns still need search.
@@ -179,13 +184,17 @@ export class ContextTurn {
       const key = fingerprint([this.engine.revision, input])
       if (this.ranked?.key !== key) {
         const result = await this.run.search('memory', 'session', {
-          query: input, sourceIds: [this.engine.options.sessionId], limit: 5,
+          query: input, sourceIds: [this.engine.options.sessionId], limit: 20,
         })
         if (this.withdrawn || this.signal.aborted) return
         this.ranked = result.status === 'ok' ? { key, refs: result.page.refs } : undefined
       }
-      if (this.ranked) candidates.push(...this.ranked.refs)
+      // Filter the bounded page on every attempt: visibility can change
+      // without a new history revision. Keep the five-source read ceiling.
+      if (this.ranked) candidates.push(...this.ranked.refs.filter(hidden).slice(0, 5))
     }
+    const ranked = candidates.length
+    const unavailable = new Set<string>()
     // Rank evidence for this question before filling any spare space with
     // saved facts. Include relative order so corrections remain distinguishable.
     // A tool can save its own readback. Do not move that text into the
@@ -194,25 +203,28 @@ export class ContextTurn {
     if (this.initialPins?.size !== 0) {
       const saved = this.engine.saved(undefined, this.initialPins?.size ?? 8, this.initialPins)
       this.initialPins ??= new Set(saved.map(item => item.ref.digest))
-      candidates.push(...saved.map(item => item.ref))
+      candidates.push(...saved.map(item => item.ref).filter(hidden))
     }
-    for (const ref of candidates) {
+    for (const [index, ref] of candidates.entries()) {
       const group = this.engine.history.owner(ref)
       if (!group || refs.some(r => r.digest === ref.digest)) continue
-      // Never pay to repeat an already visible quote, especially in short chats.
-      if (ref.kind === 'session') {
-        const row = ref.unitId.replace(/\.\d+\.\d+$/, '')
-        if (existing.has(row) && (!folded.has(group.key) || row === group.rows[0]!.uuid)) continue
-        if (quotes.length && input && !this.engine.data.marks[group.key] &&
-            this.engine.history.repeatsLookup(ref, input)) continue
-      }
+      if (ref.kind === 'session' && quotes.length && input && !this.engine.data.marks[group.key] &&
+          this.engine.history.repeatsLookup(ref, input)) continue
       // Even plain ASCII costs at least one estimated token per four UTF-16
       // units, plus the quote envelope. Avoid opening an oversized result
       // only to discard it. Explicit decompression has its own budget.
       if (ref.end - ref.start >= 4 * (limit - tokens)) continue
       const match = await this.run.resolve('memory', ref)
       if (this.withdrawn || this.signal.aborted) return
-      if (match.status !== 'verified') continue
+      if (match.status !== 'verified') {
+        if (index < ranked && input) {
+          for (const key of this.engine.history.unavailableKeys(ref, input)) unavailable.add(key)
+        }
+        continue
+      }
+      // Do not substitute an older value (including a pin) for a correction
+      // that could not be verified. Other keys can still be used.
+      if (unavailable.size && containsLookupKey(match.quote, unavailable)) continue
       if (quotes.some(item => item.text === match.quote)) continue
       const source = ref.kind === 'tool-result' ? ref.sourceId + '.' + ref.unitId : ref.unitId
       const item = { source: source + '@' + ref.start, exchange: group.position + 1, text: match.quote }
@@ -290,7 +302,7 @@ export class ContextTurn {
         const enriched: HistoryRow[] = []
         // Apply the readback to the actual paired tool_result, never as an
         // instruction or by mutating mutableMessages / cache-safe parameters.
-        const tail = next.findLastIndex(isPrompt)
+        const tail = next.findLastIndex(isRecallPrompt)
         // Keep the prior prompt stable when a later tool retrieves the same
         // passage. Its receipt still carries the precise handle and offset.
         const emitted = new Map<string, string>()

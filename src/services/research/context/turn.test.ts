@@ -371,6 +371,93 @@ test('a question recalls only the exact identifier from material outside the cur
   expect(JSON.stringify(question)).not.toContain('193')
 })
 
+test('automatic lookup keeps a final constraint in a long or multipart human question', async () => {
+  history.append([
+    row('past', 'topic'), row('value', 'FLIGHT_4072=193', 'assistant'),
+    row('near', 'other'), row('wrong', 'FLIGHT_40721=811', 'assistant'),
+  ])
+  const tail = '最终必须核对 FLIGHT_4072 的读数'
+  for (const content of [
+    '请对比各组差异，'.repeat(90) + tail,
+    [{ type: 'text', text: '请对比各组差异' }, { type: 'text', text: tail }],
+  ]) {
+    const question = row('ask', content)
+    const original = JSON.stringify(question)
+    const turn = new ContextTurn(engine, true, abort.signal)
+    const sent = await turn.prepare(cache([question]), model)
+    expect(JSON.stringify(sent?.messages)).toContain('FLIGHT_4072=193')
+    expect(JSON.stringify(sent?.messages)).not.toContain('FLIGHT_40721')
+    expect(JSON.stringify(question)).toBe(original)
+  }
+})
+
+test('automatic recall cannot take its query from or append a quote to a non-human follow-up', async () => {
+  history.append([
+    row('past', 'topic'), row('value', 'FLIGHT_4072=193', 'assistant'),
+    row('near', 'other'), row('wrong', 'FLIGHT_40721=811', 'assistant'),
+  ])
+  const other = 'FLIGHT_40721'
+  const rest = [
+    { ...row('meta', other), isMeta: true },
+    { ...row('synthetic', other), isSynthetic: true },
+    { ...row('child', other), agentId: 'child' },
+    { ...row('error', other), isApiErrorMessage: true },
+    { ...row('side', other), isSidechain: true },
+    row('tool', [{ type: 'tool_result', tool_use_id: 'call', content: other }, { type: 'text', text: other }]),
+  ]
+  const messages = [row('ask', 'FLIGHT_4072'), ...rest]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const attempt = await turn.prepare(cache(messages), model)
+  expect(JSON.stringify(attempt?.messages[0])).toContain('FLIGHT_4072=193')
+  expect(attempt?.messages.slice(1)).toEqual(rest)
+})
+
+test('five visible mentions cannot crowd out an answer hidden by a summary', async () => {
+  const messages = [
+    row('first', 'topic'), row('start', 'ready', 'assistant'),
+    row('past', 'measure'), row('answer', 'background '.repeat(100) + ' SENSOR_701=42', 'assistant'),
+    ...Array.from({ length: 5 }, (_, i) => [
+      row('question' + i, 'progress'), row('reply' + i, 'SENSOR_701 note ' + i, 'assistant'),
+    ]).flat(),
+    row('ask', 'Please retrieve SENSOR_701'),
+  ]
+  history.append(messages)
+  const group = history.groups[1]!
+  engine.data.marks[group.key] = { kind: 'summary', ref: excerpt(group.units[0]!) }
+  const reads: string[] = []
+  engine.options.verifySource = async source => {
+    reads.push(source.key)
+    return true
+  }
+  const attempt = await new ContextTurn(engine, true, abort.signal).prepare(cache(messages), model)
+  expect(JSON.stringify(attempt?.messages.find(m => m.uuid === 'answer'))).not.toContain('SENSOR_701')
+  expect(JSON.stringify(attempt?.messages.at(-1))).toContain('SENSOR_701=42')
+  expect(reads).toEqual([group.key])
+})
+
+test('a failed correction cannot silently revive an older pinned value for the same key', async () => {
+  history.append([
+    row('past', 'measure'), row('old', 'SENSOR_701=42', 'assistant'),
+    row('extra', 'SENSOR_7012=39'),
+    row('new', 'corrected'), row('fix', 'SENSOR_701=97', 'assistant'),
+    row('saved', 'keep calibration notes'),
+  ])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'pinned', ref: excerpt(old.units[1]!) }
+  const saved = history.groups[3]!
+  engine.data.marks[saved.key] = { kind: 'pinned', ref: excerpt(saved.units[0]!) }
+  engine.options.verifySource = async group => group !== history.groups[2]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const params = cache([row('ask', 'Please retrieve SENSOR_701 and SENSOR_7012')])
+  const attempt = await turn.prepare(params, model)
+  expect(attempt?.tool?.name).toBe('ResearchContext')
+  expect(JSON.stringify(attempt?.messages)).not.toContain('SENSOR_701=')
+  expect(JSON.stringify(attempt?.messages)).toContain('SENSOR_7012=39')
+  expect(JSON.stringify(attempt?.messages)).toContain('keep calibration notes')
+  engine.options.verifySource = async () => true
+  expect(JSON.stringify((await turn.prepare(params, model))?.messages)).toContain('SENSOR_701=97')
+})
+
 test('an exact question reserves space for the correction even with three unrelated pinned exchanges', async () => {
   history.append([
     row('old', 'topic'), row('prior', 'BATCH_731=22', 'assistant'),
