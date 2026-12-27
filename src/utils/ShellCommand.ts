@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'child_process'
 import { stat } from 'fs/promises'
+import { constants as osConstants } from 'node:os'
 import type { Readable } from 'stream'
 import treeKill from 'tree-kill'
 import { generateTaskId } from '../Task.js'
@@ -285,13 +286,10 @@ class ShellCommandImpl implements ShellCommand {
     if (this.#status === 'killed') {
       return
     }
-    const exitCode =
-      code !== null && code !== undefined
-        ? code
-        : signal === 'SIGTERM'
-          ? 144
-          : 1
-    this.#resolveExitCode(exitCode)
+    // ChildProcess supplies a signal instead of an exit status. Use the shell
+    // convention for that platform without attributing the cause to our timeout.
+    const number = signal && osConstants.signals[signal]
+    this.#resolveExitCode(code ?? (number ? 128 + number : 1))
   }
 
   #errorHandler(): void {

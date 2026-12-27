@@ -127,22 +127,22 @@ describe('ShellCommand Windows process-tree kill', () => {
     })
   }
 
-  test('external signals do not establish a local cancellation or timeout', async () => {
-    for (const signal of ['SIGKILL', 'SIGTERM'] as const) {
+  for (const [signal, code] of [['SIGKILL', 137], ['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]] as const) {
+    test('external ' + signal + ' keeps its shell status without claiming a local cancellation or timeout', async () => {
       const child = createFakeChild(0)
       const command = wrapSpawn(child, new AbortController().signal, 5_000, new TaskOutput(signal, null))
       try {
         child.signalCode = signal
         child.emit('exit', null, signal)
         const result = await command.result
-        expect(result.code).not.toBe(0)
+        expect(result.code).toBe(code)
         expect(result.interrupted).toBe(false)
         expect(result.stderr).toBe('')
       } finally {
         command.cleanup()
       }
-    }
-  })
+    })
+  }
 
   test('a child exit and cancellation in the same turn preserve the first outcome', async () => {
     for (const abortFirst of [false, true]) {
