@@ -1,4 +1,4 @@
-"""Check one Cloudspire local-trial export using only Python's standard library."""
+"""Calculate or check a Cloudspire local trial with Python's standard library."""
 
 import hashlib
 import json
@@ -10,11 +10,16 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 
-HELP = """Usage: python3 -I -B replay_local_trial.py SAMPLE local-trial.md
+HELP = """Usage:
+  python3 -I -B replay_local_trial.py SAMPLE local-trial.md
+  python3 -I -B replay_local_trial.py --calculate PLAN.json SAMPLE NEW.md
 
-Read two explicit regular UTF-8 files. No discovery, uploads, models or writes.
+By default, read two explicit regular UTF-8 files and verify an export without writes.
+Use --calculate with the desktop parameter file to run where SAMPLE is stored.
+This creates a new Markdown file with parameters, counts, input digest and scores.
+Keep it in the data environment. No sample rows, names, paths, uploads or model calls.
 SAMPLE must match the submitted bytes (including BOM, tabs and line endings).
-Limits: 4096 UTF-16 units / 12 KiB for SAMPLE, 16 KiB for the Markdown export.
+Limits: 4096 UTF-16 units / 12 KiB for SAMPLE, 4 KiB for PLAN, 16 KiB for Markdown.
 Checks the unique JSON block, v1 parameters, SHA-256, complete UTC time grid,
 row counts, unit, scores and inclusive threshold. The surrounding prose is ignored.
   rain-24h    24 hourly increments in mm ending at endTime
@@ -22,7 +27,7 @@ row counts, unit, scores and inclusive threshold. The surrounding prose is ignor
               MAE and RMSE, and baseline MAE minus candidate MAE
 Paired scores allow 2e-15 relative roundoff. Thresholds and rain totals are exact.
 Only complete results are eligible. A matching file hash cannot authenticate a report.
-Exit 0 verified (including not-met), 1 rejected, 2 usage error.
+Exit 0 calculated or verified (including not-met), 1 rejected, 2 usage error.
 """
 HOUR = timedelta(hours=1)
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?"
@@ -35,8 +40,14 @@ def require(value):
         raise ValueError
 
 
-def read_file(path, limit):
+def local_path(path):
     require(path != "-" and "://" not in path and not path.replace("\\", "/").startswith("//"))
+    if os.name == "nt":
+        require(":" not in os.path.splitdrive(path)[1])
+
+
+def read_file(path, limit):
+    local_path(path)
     info = os.stat(path, follow_symlinks=False)
     require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -117,14 +128,11 @@ def read_window(sample, paired, end, count, step, unit):
     return rows.values(), outside, lead
 
 
-def verify(sample, report):
-    require(report["sourceDigest"] == hashlib.sha256(sample).hexdigest())
-    spec = report["spec"]
+def calculate(sample, spec):
     require(spec["method"] in ("rain-24h", "paired-mae"))
     paired = spec["method"] == "paired-mae"
-    fields(report, "spec sourceDigest status validRows expectedRows outsideRows issues " + ("paired" if paired else "rain"))
     fields(spec, "version method endTime threshold" + (" count stepHours unit" if paired else ""))
-    require(type(spec["version"]) is int and spec["version"] == 1 and report["issues"] == [])
+    require(type(spec["version"]) is int and spec["version"] == 1)
     end = instant(spec["endTime"])
     require(end.minute == end.second == 0)
     threshold = number(spec["threshold"])
@@ -138,49 +146,85 @@ def verify(sample, report):
         step = hours * HOUR
 
     rows, outside, lead = read_window(sample, paired, end, count, step, unit)
-    for key, expected in (("expectedRows", count), ("validRows", count), ("outsideRows", outside)):
-        require(type(report[key]) is int and report[key] == expected)
+    result = dict(spec=spec, sourceDigest=hashlib.sha256(sample).hexdigest(),
+                  expectedRows=count, validRows=count, outsideRows=outside, issues=[])
     if not paired:
-        fields(report["rain"], "totalMm")
         total = sum(row[0] for row in rows)
-        require(number(report["rain"]["totalMm"]) == total)
+        result["rain"] = {"totalMm": total}
         met = total >= threshold
     else:
-        scores = report["paired"]
-        fields(scores, "leadHours baselineMae candidateMae reduction baselineRmse candidateRmse")
-        require(type(scores["leadHours"]) is int and scores["leadHours"] == lead)
         totals = []
-        expected = {}
+        scores = {"leadHours": lead}
         for i, name in ((1, "baseline"), (2, "candidate")):
             errors = [abs(row[i] - row[0]) for row in rows]
             totals.append(sum(errors))
-            expected[name + "Mae"] = totals[-1] / count
-            expected[name + "Rmse"] = (sum(v * v for v in errors) / count).sqrt()
+            scores[name + "Mae"] = totals[-1] / count
+            scores[name + "Rmse"] = (sum(v * v for v in errors) / count).sqrt()
         reduction = totals[0] - totals[1]
-        expected["reduction"] = reduction / count
+        scores["reduction"] = reduction / count
+        result["paired"] = scores
         met = reduction >= threshold * count
+    result["status"] = "met" if met else "not-met"
+    return result
+
+
+def verify(sample, report):
+    expected = calculate(sample, report["spec"])
+    require(report.keys() == expected.keys())
+    for key in ("sourceDigest", "status", "issues"):
+        require(report[key] == expected[key])
+    for key in ("expectedRows", "validRows", "outsideRows"):
+        require(type(report[key]) is int and report[key] == expected[key])
+    if "rain" in expected:
+        fields(report["rain"], "totalMm")
+        require(number(report["rain"]["totalMm"]) == expected["rain"]["totalMm"])
+        return
+    scores = report["paired"]
+    fields(scores, "leadHours baselineMae candidateMae reduction baselineRmse candidateRmse")
+    for name, value in expected["paired"].items():
+        if name == "leadHours":
+            require(type(scores[name]) is int and scores[name] == value)
+            continue
         # Only the reported binary floating-point scores need rounding tolerance.
-        for name, value in expected.items():
-            actual = number(scores[name])
-            require(actual == value or (value and abs(actual - value) <= abs(value) * Decimal("2e-15")))
-    require(report["status"] == ("met" if met else "not-met"))
+        actual = number(scores[name])
+        require(actual == value or (value and abs(actual - value) <= abs(value) * Decimal("2e-15")))
+
+
+def save_result(path, result):
+    local_path(path)
+    require(path.lower().endswith(".md"))
+    # Convert decimals only after deciding the inclusive threshold. All keys
+    # and string fields were checked against the v1 parameter contract.
+    block = json.dumps(result, indent=2, allow_nan=False, default=float)
+    data = ("# Cloudspire local trial\n\n```json\n" + block + "\n```\n").encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode))
+        stream.write(data)
 
 
 def main(args):
     if args in (["-h"], ["--help"]):
         print(HELP, end="")
         return 0
-    if len(args) != 2:
+    computing = args[:1] == ["--calculate"]
+    if len(args) != (4 if computing else 2):
         print("usage error", file=sys.stderr)
         return 2
     try:
-        sample = read_file(args[0], 12 * 1024)
-        report = receipt(read_file(args[1], 16 * 1024).decode("utf-8"))
-        verify(sample, report)
+        if computing:
+            plan = json.loads(read_file(args[1], 4096).decode("utf-8-sig"),
+                              parse_float=Decimal, object_pairs_hook=unique_object)
+            sample = read_file(args[2], 12 * 1024)
+            save_result(args[3], calculate(sample, plan))
+        else:
+            sample = read_file(args[0], 12 * 1024)
+            report = receipt(read_file(args[1], 16 * 1024).decode("utf-8"))
+            verify(sample, report)
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         print("rejected", file=sys.stderr)
         return 1
-    print("verified")
+    print("calculated" if computing else "verified")
     return 0
 
 

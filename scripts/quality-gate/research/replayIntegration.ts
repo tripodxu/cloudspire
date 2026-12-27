@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { en } from '../../../desktop/src/i18n/locales/en.js'
@@ -39,18 +39,23 @@ function replay(python: string) {
     const env = createSandboxedTestEnvironment(home)
     const sample = join(home, 'sample.txt')
     const record = join(home, 'local-trial.md')
+    const plan = join(home, 'local-trial-plan.json')
     const checker = join(import.meta.dir, 'replay_local_trial.py')
-    function check(text: string, markdown: string, accepted: boolean) {
-      writeFileSync(sample, text)
-      writeFileSync(record, markdown)
+    function run(args: string[], expected: 'verified' | 'calculated' | 'rejected') {
       const result = Bun.spawnSync({
-        cmd: [python, '-I', '-B', checker, sample, record], cwd: home, env,
+        cmd: [python, '-I', '-B', checker, ...args], cwd: home, env,
         stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 2500,
       })
       // Require the entire output to match, including on rejection.
+      const accepted = expected !== 'rejected'
       assert.equal(result.exitCode, accepted ? 0 : 1)
-      assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? 'verified\n' : '')
+      assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? expected + '\n' : '')
       assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : 'rejected\n')
+    }
+    function check(text: string, markdown: string, accepted: boolean) {
+      writeFileSync(sample, text)
+      writeFileSync(record, markdown)
+      run([sample, record], accepted ? 'verified' : 'rejected')
     }
     let verified = 0
     function exercise(spec: LocalTrial, text: string, expected: 'met' | 'not-met' = 'met') {
@@ -65,6 +70,23 @@ function replay(python: string) {
       if (localTrial.rain) assert.equal(original, rainMarkdown)
       if (text === pairedSample) assert.equal(original, pairedMarkdown)
       check(text, original, true)
+      // Start again from just the plan and the source file, as on a Linux
+      // host without a desktop client. Compare independent decimal arithmetic
+      // with the actual TypeScript calculation before accepting the report.
+      writeFileSync(plan, JSON.stringify(spec, null, 2) + '\n')
+      const calculated = join(home, 'result-' + verified + '.md')
+      run(['--calculate', plan, sample, calculated], 'calculated')
+      const markdown = readFileSync(calculated, 'utf8')
+      const block = markdown.split('```json\n')[1]!.split('\n```')[0]!
+      const actual = localTrialResultSchema.parse(JSON.parse(block))
+      for (const key of ['baselineRmse', 'candidateRmse'] as const) {
+        if (!actual.paired || !localTrial.paired) break
+        const value = localTrial.paired[key]
+        assert(Math.abs(value - actual.paired[key]) <= value * 2e-15)
+        actual.paired[key] = value
+      }
+      assert.deepEqual(actual, localTrial)
+      assert(!markdown.includes('sample.txt') && !markdown.includes(text.split('\n')[0]!.trim()))
       // A final newline leaves the measurements unchanged but changes the digest.
       check(text + '\n', original, false)
       // Alter the exported bytes. A plausible score can pass structural checks,
@@ -101,7 +123,7 @@ if (import.meta.main) {
       const python = Bun.which(process.platform === 'win32' ? 'python' : 'python3')
       assert(python)
       const count = replay(python)
-      console.log(`Verified ${count} originals and rejected ${count} changed inputs and ${count} changed scores.`)
+      console.log(`Verified ${count} originals and ${count} standalone calculations. Rejected ${count} changed inputs and ${count} changed scores.`)
     } catch {
       // Assertions and subprocess errors can contain paths, samples or the exported record.
       console.error('Offline local-trial replay failed. Check Python 3.9+ and the trial export contract.')

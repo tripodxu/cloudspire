@@ -39,6 +39,7 @@ class ReplayTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.sample = Path(folder.name, "private-sample.tsv")
         self.report = Path(folder.name, "local-trial.md")
+        self.plan = Path(folder.name, "private-plan.json")
 
     def invoke(self, expected):
         out, err = io.StringIO(), io.StringIO()
@@ -51,6 +52,55 @@ class ReplayTest(unittest.TestCase):
         self.sample.write_bytes(sample.encode())
         self.report.write_bytes((record(sample, report) if isinstance(report, dict) else report).encode())
         self.invoke(expected)
+
+    def calculate(self, sample, plan, expected, destination=None):
+        self.sample.write_bytes(sample.encode())
+        self.plan.write_bytes((json.dumps(plan) if isinstance(plan, dict) else plan).encode())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            code = main(["--calculate", str(self.plan), str(self.sample), str(destination or self.report)])
+        self.assertEqual((code, out.getvalue(), err.getvalue()),
+                         (0, "calculated\n", "") if expected else (1, "", "rejected\n"))
+
+    def test_calculate_private_samples_without_model_or_desktop(self):
+        changed = PAIR.removesuffix(",284") + ",285.75"
+        pairs = "\ufeff" + changed.replace(",", "\t").replace("\n", "\r\n") + "\r\n"
+        below = dict(SCORES, status="not-met", paired=dict(
+            SCORES["paired"], candidateMae=1.4375, candidateRmse=1.625, reduction=0.5625))
+        for sample, result in [(RAIN, TOTAL), (PAIR, SCORES), (pairs, below)]:
+            with self.subTest(status=result["status"], method=result["spec"]["method"]):
+                self.calculate(sample, result["spec"], True)
+                payload = self.report.read_text(encoding="utf-8")
+                self.assertNotIn("private-", payload)
+                self.assertNotIn(sample.splitlines()[0], payload)
+                self.assertNotIn(sample.splitlines()[1], payload)
+                actual = json.loads(payload.split("```json")[1].split("```")[0])
+                self.assertEqual(actual, dict(result, sourceDigest=hashlib.sha256(sample.encode()).hexdigest()))
+                self.invoke(True)
+                if os.name == "posix":
+                    self.assertEqual(self.report.stat().st_mode & 0o077, 0)
+                self.report.unlink()
+
+    def test_calculate_rejects_incomplete_inputs_or_extra_instructions_before_writing(self):
+        spec = TOTAL["spec"]
+        for sample, plan in [
+            (RAIN.replace(",7", ",NaN"), spec), (RAIN.split("\n", 1)[1], spec),
+            (RAIN[:-1] + " ", spec), (RAIN, {**spec, "command": "private-test"}),
+            (RAIN, {**spec, "threshold": True}), (RAIN, {**spec, "method": "other"}),
+            (RAIN, '{"version":1,' + json.dumps(spec)[1:]), (RAIN, " " * 4096 + json.dumps(spec)),
+            (PAIR, {**SCORES["spec"], "unit": "mm"}), (RAIN, SCORES["spec"]),
+        ]:
+            self.calculate(sample, plan, False)
+            self.assertFalse(self.report.exists())
+
+    def test_calculate_never_clobbers_existing_files_or_writes_to_standard_output(self):
+        spec = TOTAL["spec"]
+        self.report.write_text("keep this", encoding="utf-8")
+        for target in (self.plan, self.sample, self.report, "-", self.report.parent):
+            self.calculate(RAIN, spec, False, target)
+            self.assertEqual(self.sample.read_bytes(), RAIN.encode())
+            self.assertEqual(self.report.read_text(encoding="utf-8"), "keep this")
+            self.assertEqual(json.loads(self.plan.read_bytes()), spec)
 
     def test_desktop_samples_and_exact_window(self):
         self.check(RAIN, TOTAL, True)
