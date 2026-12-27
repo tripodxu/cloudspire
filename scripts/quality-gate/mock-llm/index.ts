@@ -33,6 +33,7 @@ import { runResearchContextScenario } from './researchContext'
 import { runContextUsageScenario } from './contextUsage'
 import { runOutputTokensRecoveryScenario } from './outputTokensRecovery'
 import { runBackgroundNotificationScenario } from './backgroundNotifications'
+import { runShellJobScenario } from './shellJobs'
 import { runPlanModeModelSwitchScenario } from './planModeModelSwitch'
 import { runPaperLibraryScenario } from './paperLibrary'
 import { runGitHubScenario } from './github'
@@ -54,6 +55,7 @@ const RESEARCH_CONTEXT_SCENARIO = 'mock-research-context'
 const CONTEXT_SUMMARY_SCENARIO = 'mock-context-summary'
 const OUTPUT_TOKENS_SCENARIO = 'mock-output-tokens-recovery'
 const BACKGROUND_NOTIFICATIONS_SCENARIO = 'mock-background-notifications'
+const SHELL_JOBS_SCENARIO = 'mock-shell-jobs'
 const PLAN_MODE_MODEL_SWITCH_SCENARIO = 'mock-plan-mode-model-switch'
 const PAPER_LIBRARY_SCENARIO = 'mock-paper-library'
 const GITHUB_SCENARIO = 'mock-github-review'
@@ -71,6 +73,7 @@ async function main() {
     console.log(`  ${PAPER_LIBRARY_SCENARIO.padEnd(32)} Dedicated paper chat, selected page and note approval through the desktop SDK`)
     console.log(`  ${GITHUB_SCENARIO.padEnd(32)} GitHub review with isolated CLI, offline release evidence and one-time approvals`)
     console.log(`  ${BACKGROUND_NOTIFICATIONS_SCENARIO.padEnd(32)} Settled background agents receive one internal-update instruction while preserving transcript and SDK facts`)
+    console.log(`  ${SHELL_JOBS_SCENARIO.padEnd(32)} Local submission fixture and echo preserve identical receipts with guidance only for the job`)
     console.log(`  ${PLAN_MODE_MODEL_SWITCH_SCENARIO.padEnd(32)} ExitPlanMode switches models in-process on Keep planning and across providers on Approve`)
     console.log(`  ${OUTPUT_TOKENS_SCENARIO.padEnd(32)} Bounded output escalation, clean replay and continuation preserve native and explicit budgets`)
     console.log(`  ${RESEARCH_CONTEXT_SCENARIO.padEnd(32)} Opt-in memory, reversible compaction, scoped history tool and immediate exit`)
@@ -107,10 +110,11 @@ async function main() {
   const runContextSummary = only.length === 0 || only.includes(CONTEXT_SUMMARY_SCENARIO)
   const runOutputTokens = only.length === 0 || only.includes(OUTPUT_TOKENS_SCENARIO)
   const runBackgroundNotifications = only.length === 0 || only.includes(BACKGROUND_NOTIFICATIONS_SCENARIO)
+  const runShellJobs = only.length === 0 || only.includes(SHELL_JOBS_SCENARIO)
   const runPlanModeModelSwitch = only.length === 0 || only.includes(PLAN_MODE_MODEL_SWITCH_SCENARIO)
   const runPaperLibrary = only.length === 0 || only.includes(PAPER_LIBRARY_SCENARIO)
   const runGitHub = only.length === 0 || only.includes(GITHUB_SCENARIO)
-  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runBackgroundNotifications && !runPlanModeModelSwitch) {
+  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runBackgroundNotifications && !runShellJobs && !runPlanModeModelSwitch) {
     throw new Error(`--only ${only.join(',')} matches no scenario. Use --list.`)
   }
 
@@ -136,6 +140,10 @@ async function main() {
   if (runBackgroundNotifications) {
     await runBackgroundNotificationScenario(rootDir, join(artifactDir, 'background-notifications'))
     console.log(`[agent-e2e] PASS ${BACKGROUND_NOTIFICATIONS_SCENARIO}`)
+  }
+  if (runShellJobs) {
+    await runShellJobScenario(rootDir, join(artifactDir, 'shell-jobs'))
+    console.log(`[agent-e2e] PASS ${SHELL_JOBS_SCENARIO}`)
   }
   if (runOutputTokens) {
     await runOutputTokensRecoveryScenario(rootDir, join(artifactDir, 'output-tokens-recovery'))
