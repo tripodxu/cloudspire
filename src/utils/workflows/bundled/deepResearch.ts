@@ -88,10 +88,19 @@ const VERDICT_SCHEMA = {
   },
 }
 
-// Compare citations, not provenance. Two URLs may still share an upstream.
-function sourceKey(url) {
-  const parts = typeof url === 'string' && /^(https?:\\/\\/[^\\s/?#@]+)((?:[/?][^\\s#]*)?)(?:#\\S*)?$/i.exec(url.trim())
-  return parts ? parts[1].toLowerCase() + parts[2].replace(/\\/$/, '') : ''
+// Reading a particular passage requires the requested address. Counting
+// review pages ignores fragments, but a trailing slash in a query is data.
+function sourceKey(url, passage = false) {
+  const parts = typeof url === 'string' && /^(https?:\\/\\/[^\\s/?#@]+)(\\/[^\\s?#]*)?(\\?[^\\s#]*)?(#\\S*)?$/i.exec(url.trim())
+  if (!parts) return ''
+  const [, host, path = '', query = '', fragment = ''] = parts
+  return host.toLowerCase() + (passage ? path + query + fragment : path.replace(/\\/$/, '') + query)
+}
+
+function hasPassage(quote) {
+  // A fetch may return notices followed by an actual excerpt. Keep the
+  // notices visible in that case, but do not treat them alone as evidence.
+  return typeof quote === 'string' && !!quote.replace(/\\[(?:Partial (?:source|extraction)\\. [^\\]\\r\\n]*|Content truncated due to length\\.\\.\\.)\\]/gi, '').trim()
 }
 
 phase('Survey')
@@ -114,9 +123,8 @@ log(angles.length + ' angles: ' + angles.map(a => a.angle).join(', '))
 // Keep query strings, path case and fragment identifiers intact.
 const scheduledReads = new Set()
 function firstRead(source) {
-  if (!sourceKey(source?.url)) return false
-  const address = source.url.trim()
-  if (scheduledReads.has(address)) return false
+  const address = sourceKey(source?.url, true)
+  if (!address || scheduledReads.has(address)) return false
   scheduledReads.add(address)
   return true
 }
@@ -149,13 +157,13 @@ const readings = new Map()
 const missing = new Map()
 const scheduled = new Set()
 for (const batch of perAngle.flat().filter(Boolean)) {
-  const source = sourceKey(batch.url)
+  const source = sourceKey(batch.url, true)
   for (const row of batch.claims || []) {
     const text = (row.claim || '').trim()
     if (!text) continue
     // Only an aligned passage can reserve the review slot. Never attach a
     // quotation from a different URL to the page that was actually requested.
-    if (!source || source !== sourceKey(row.url) || !(row.quote || '').trim()) {
+    if (!source || source !== sourceKey(row.url, true) || !hasPassage(row.quote)) {
       if (!readings.has(text) && !missing.has(text)) missing.set(text, batch.url)
       continue
     }

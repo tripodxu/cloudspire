@@ -236,6 +236,41 @@ test('a reader cannot replace the requested page with another URL or supply an e
   expect(result.prompts).toHaveLength(3)
 })
 
+test('the reader must return the same section, query and path even when verification counts pages', async () => {
+  const row = { ...claim('The rain threshold is 30 mm.'), url: origin + '?region=west#rain' }
+  const pages = [
+    { url: row.url, claims: [
+      { ...row, url: origin + '?region=west#wind' },
+      { ...claim('Wrong query.'), url: origin + '?region=west/#rain' },
+      { ...claim('Wrong path.'), url: origin + '/?region=west#rain' },
+      { ...claim('The correct page.'), url: row.url.replace('fixture', 'FIXTURE') },
+    ] },
+  ]
+  const review = { ...supports, url: origin + '?region=west#appendix' }
+  const result = await run([], [[supports, review], ...Array(3).fill([supports, supports])], undefined, undefined, pages)
+  expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(2)
+  expect(result.supported).toEqual([])
+  expect(result.unverified.filter(r => !r.votes.length).map(r => r.claim)).toEqual([row.claim, 'Wrong query.', 'Wrong path.'])
+  expect(result.unverified.find(r => r.votes.length)).toMatchObject({ claim: 'The correct page.', url: row.url })
+  expect(result.report).not.toMatch(/#wind|west\//)
+})
+
+test('WebFetch notices alone cannot serve as a passage or hide a later excerpt', async () => {
+  const warning = '[Partial source. The server returned HTTP 206.]'
+  const cut = '[Partial extraction. The model reached its output or context limit.]'
+  const rain = claim('Rainfall increased.')
+  const real = { ...rain, quote: warning + '\nThe west side received more rain.' }
+  const result = await run([
+    { ...rain, quote: warning + '\n' + cut }, real,
+    { ...claim('All clear.'), quote: ' [Content truncated due to length...] ' },
+    { ...claim('Complete record.'), quote: '[Partial source. WebFetch examined the first 500 of 515 UTF-16 units.]' },
+  ], Array(3).fill([supports, supports]))
+  expect(result.supported).toMatchObject([real])
+  expect(result.unverified.map(row => row.claim)).toEqual(['All clear.', 'Complete record.'])
+  expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(2)
+  expect(result.prompts.join(' ')).not.toContain(cut)
+})
+
 test('a missing or mismatched first citation cannot suppress a later aligned passage', async () => {
   const first = claim('Rainfall increased.')
   const second = { ...claim('Storms intensified.'), url: 'https://second.invalid/paper' }
