@@ -122,12 +122,20 @@ test('trial smoke cancels downloads and accepts only the isolated sample record'
     let cancelled = false
     let reads = 0
     const url = { createObjectURL: (_blob: unknown) => 'blob:' + origin + '/fixture' }
-    arm({
+    let registered = 0
+    const install = () => arm({
       documentElement: { dataset },
       addEventListener(type: string, handler: typeof listener, capture: boolean) {
-        if (type === 'click' && capture) listener = handler
+        if (type === 'click' && capture) {
+          registered++
+          listener = handler
+        }
       },
     }, { origin }, url, () => { throw Error('The export check cannot fetch a URL') })
+    install()
+    // A transport EOF can lose the acknowledgement after successful setup.
+    install()
+    expect(registered).toBe(1)
     const blob = new Blob([text])
     url.createObjectURL({ arrayBuffer() { reads++; return blob.arrayBuffer() } })
     const pending = listener!({

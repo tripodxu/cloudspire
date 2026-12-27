@@ -50,9 +50,10 @@ if (process.platform === 'win32') {
 }
 writeFileSync(env.AGENT_BROWSER_CONFIG, '{}')
 const port = await getPort()
-const step = (...args: string[]) => runLoggedCommand(agentBrowserCommand(['--cdp', String(port), ...args]), {
-  cwd: root, env, logPath: log, timeoutMs: 20_000, maxLogChars: 2400,
+const runStep = (args: string[], allowFailure = false) => runLoggedCommand(agentBrowserCommand(['--cdp', String(port), ...args]), {
+  cwd: root, env, logPath: log, timeoutMs: 20_000, maxLogChars: 2400, allowFailure,
 })
+const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
 const wait = (condition: string) => step('wait', '--fn', condition)
 const quote = (value: string) => JSON.stringify(value)
@@ -256,7 +257,15 @@ async function trial() {
     await wait('document.documentElement.lang==="zh-CN" && document.documentElement.dataset.theme==="dark" && !!' +
       one(DESKTOP_SMOKE_COMPOSER_SELECTOR))
   }
-  await step('eval', capture)
+  // The Windows daemon can lose the first eval acknowledgement. Only this
+  // idempotent setup may be repeated, before any study or export action.
+  const setup = await runStep(['eval', capture], true)
+  if (setup.exitCode !== 0) {
+    if (!(setup.stdout + setup.stderr).includes('Invalid response: EOF while parsing a value')) {
+      throw Error('Export capture setup failed. See browser.log')
+    }
+    await step('eval', capture)
+  }
   await wait('document.documentElement.dataset.trialExport==="armed"')
   const group = await researchNav(t['research.workspace.title'])
   await click(t['research.brainstorm.title'], group)

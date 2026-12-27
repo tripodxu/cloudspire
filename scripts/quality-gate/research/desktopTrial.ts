@@ -60,7 +60,8 @@ export function injectPairedFile(selector: string) {
 // Read only the Blob actually assigned to the export link. No URL fetch.
 const captureExport = (markdown: string) => `(() => {
   const state = document.documentElement.dataset
-  state.trialExport = 'armed'
+  if (state.trialExport === 'armed') return
+  if (state.trialExport) throw Error('Export capture already used')
   const create = URL.createObjectURL.bind(URL)
   let pending
   URL.createObjectURL = blob => {
@@ -90,6 +91,7 @@ const captureExport = (markdown: string) => `(() => {
     } catch { state.trialExport = 'rejected'; state.trialFailure = 'read' }
     finally { pending = undefined }
   }, true)
+  state.trialExport = 'armed'
 })()`
 
 export const captureTrialExport = captureExport(rainMarkdown)
