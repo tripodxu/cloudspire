@@ -202,6 +202,11 @@ async function verifySource(kind: string) {
   await activate(entry + '?.querySelector(\'button[aria-label^="Verify source"]\')')
 }
 
+const thresholdChange = 'Original hypothesis ≥ 35 mm · This run ≥ 30 mm'
+const visibleTrialRow = (selector: string) => '!!' + one(selector) + ' && ' + all(selector) + '.every(el=>{' +
+  'const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight && ' +
+  'el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})'
+
 async function openTrialDraft(study: string) {
   const { draftQuestion, draftExcerpt } = await import('./desktopDraft')
   const source = study + ' section[aria-label] '
@@ -221,17 +226,20 @@ async function openTrialDraft(study: string) {
   await shot('trial-draft-offer')
   await activate(open, 'Enter')
   const draft = named(dialog, 'Review local draft')
+  const changes = draft + ' [data-trial-changes="draft"]'
   const threshold = draft + ' input[inputmode="decimal"]'
   await wait(one(threshold) + '?.value==="35" && ' + one(draft + ' textarea') + '?.value==="" && ' +
     '!!(' + button('Calculate locally', draft) + ')?.disabled && !(' + button('Use synthetic sample', draft) + ')')
   await shot('trial-draft-empty')
   // Confirm that changing a parameter in the new form does not mutate the proposed experiment.
   await step('fill', threshold, '30')
+  await wait(contains(changes, thresholdChange))
   await step('press', 'Escape')
   await wait('!' + one(draft) + ' && ' + contains(study, '24-hour rainfall ≥ 35 mm'))
   await activate(open)
-  await wait(one(threshold) + '?.value==="35" && ' + one(draft + ' textarea') + '?.value===""')
+  await wait(one(threshold) + '?.value==="35" && ' + one(draft + ' textarea') + '?.value==="" && !' + one(changes))
   await step('fill', threshold, '30')
+  await wait(contains(changes, thresholdChange))
   return draft
 }
 
@@ -277,6 +285,7 @@ async function trial() {
   }
   // The textarea normalizes line endings. The source and export must not.
   await wait(one(form + ' textarea') + '?.value===' + quote(sample.replaceAll('\r\n', '\n')))
+  if (pairedTrial) await wait(visibleTrialRow(study + ' input[inputmode="decimal"]'))
   await shot(prefix + '-input')
 
   await click(t['research.brainstorm.trialInput.submit'], form)
@@ -287,8 +296,12 @@ async function trial() {
     ' && ' + one(study) + '.textContent.includes(' + quote(digest) + ')' +
     ' && !' + one(study) + '.textContent.includes(' + quote(pairedTrial ? 'issue_time' : 'end_time,amount_mm') +
     ') && !' + one(original))
+  const changes = study + ' [data-trial-changes="result"]'
+  if (draftTrial) await wait(contains(changes, thresholdChange) + ' && ' + visibleTrialRow(changes))
+  else await wait('!' + one(changes))
   if (pairedTrial) {
-    await wait(privateName + ' && ' + one(study) + '.scrollWidth<=' + one(study) + '.clientWidth+2 && ' +
+    await wait(privateName + ' && ' + visibleTrialRow(study + ' dd') + ' && ' +
+      one(study) + '.scrollWidth<=' + one(study) + '.clientWidth+2 && ' +
       all(study + ' table tbody tr > *') + '.map(el=>el.textContent.trim()).join("|")==="MAE|2|1.4375|RMSE|2|1.625"')
   }
   await observe('trial result', active)
