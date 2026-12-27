@@ -47,13 +47,11 @@ const COMMAND_SEMANTICS: Map<string, CommandSemantic> = new Map([
     }),
   ],
 
-  // find: 0=success, 1=partial success (some dirs inaccessible), 2+=error
+  // A nonzero find status alone does not identify the cause.
   [
     'find',
     (exitCode, _stdout, _stderr) => ({
       isError: exitCode >= 2,
-      message:
-        exitCode === 1 ? 'Some directories were inaccessible' : undefined,
     }),
   ],
 
@@ -89,36 +87,6 @@ const COMMAND_SEMANTICS: Map<string, CommandSemantic> = new Map([
 ])
 
 /**
- * Get the semantic interpretation for a command
- */
-function getCommandSemantic(command: string): CommandSemantic {
-  // Extract the base command (first word, handling pipes)
-  const baseCommand = heuristicallyExtractBaseCommand(command)
-  const semantic = COMMAND_SEMANTICS.get(baseCommand)
-  return semantic !== undefined ? semantic : DEFAULT_SEMANTIC
-}
-
-/**
- * Extract just the command name (first word) from a single command string.
- */
-function extractBaseCommand(command: string): string {
-  return command.trim().split(/\s+/)[0] || ''
-}
-
-/**
- * Extract the primary command from a complex command line;
- * May get it super wrong - don't depend on this for security
- */
-function heuristicallyExtractBaseCommand(command: string): string {
-  const segments = splitCommand_DEPRECATED(command)
-
-  // Take the last command as that's what determines the exit code
-  const lastCommand = segments[segments.length - 1] || command
-
-  return extractBaseCommand(lastCommand)
-}
-
-/**
  * Interpret command result based on semantic rules
  */
 export function interpretCommandResult(
@@ -130,11 +98,14 @@ export function interpretCommandResult(
   isError: boolean
   message?: string
 } {
-  const semantic = getCommandSemantic(command)
+  // Keep existing error classification (Bash errors cancel sibling tools).
+  // A short-circuit or pipeline may return a different command's status.
+  const segments = splitCommand_DEPRECATED(command)
+  const last = (segments.at(-1) || command).trim().split(/\s+/)[0] || ''
+  const semantic = COMMAND_SEMANTICS.get(last) ?? DEFAULT_SEMANTIC
   const result = semantic(exitCode, stdout, stderr)
-
-  return {
-    isError: result.isError,
-    message: result.message,
-  }
+  if (result.isError || exitCode === 0) return result
+  const status = `Exit code ${exitCode}`
+  const meaning = segments.length === 1 ? result.message : undefined
+  return { isError: false, message: meaning ? `${status}: ${meaning}` : status }
 }

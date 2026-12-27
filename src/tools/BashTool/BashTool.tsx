@@ -556,6 +556,7 @@ export const BashTool = buildTool({
     interrupted,
     stdout,
     stderr,
+    returnCodeInterpretation,
     isImage,
     backgroundTaskId,
     backgroundedByUser,
@@ -614,10 +615,12 @@ export const BashTool = buildTool({
         backgroundInfo = `Command running in background with ID: ${backgroundTaskId}. Output is being written to: ${outputPath}`;
       }
     }
+    // Preserve the exact persisted-output envelope and pending/abort status.
+    const status = interrupted || backgroundTaskId || persistedOutputPath ? undefined : returnCodeInterpretation
     return {
       tool_use_id: toolUseID,
       type: 'tool_result',
-      content: [processedStdout, errorMessage, backgroundInfo].filter(Boolean).join('\n'),
+      content: [processedStdout, errorMessage, backgroundInfo, status].filter(Boolean).join('\n'),
       is_error: interrupted
     };
   },
