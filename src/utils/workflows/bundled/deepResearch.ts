@@ -125,25 +125,40 @@ const perAngle = await pipeline(
 
 const claims = []
 const unverified = []
-const seen = new Set()
+const readings = new Map()
+const missing = new Map()
 const scheduled = new Set()
 for (const batch of perAngle.flat().filter(Boolean)) {
+  const source = sourceKey(batch.url)
   for (const row of batch.claims || []) {
     const text = (row.claim || '').trim()
-    if (!text || seen.has(text)) continue
-    seen.add(text)
+    if (!text) continue
+    // Only an aligned passage can reserve the review slot. Never attach a
+    // quotation from a different URL to the page that was actually requested.
+    if (!source || source !== sourceKey(row.url) || !(row.quote || '').trim()) {
+      if (!readings.has(text) && !missing.has(text)) missing.set(text, batch.url)
+      continue
+    }
     const claim = { claim: row.claim, url: batch.url, quote: row.quote }
+    const earlier = readings.get(text)
+    if (earlier) {
+      if (!earlier.has(source)) earlier.set(source, claim)
+      continue
+    }
+    missing.delete(text)
+    readings.set(text, new Map([[source, claim]]))
     // Keep the previous fan-out ceiling without transferring a vote from mW to MW.
     const key = text.toLowerCase().replace(/\\s+/g, ' ')
-    const aligned = sourceKey(batch.url) && sourceKey(batch.url) === sourceKey(row.url) && (row.quote || '').trim()
-    if (!aligned || scheduled.has(key)) {
-      const reason = aligned ? 'Distinct wording needs separate verification.' : 'Missing quote or mismatched source.'
-      unverified.push({ ...claim, status: 'unverifiable', reason, votes: [] })
+    if (scheduled.has(key)) {
+      unverified.push({ ...claim, status: 'unverifiable', reason: 'Distinct wording needs separate verification.', votes: [] })
       continue
     }
     scheduled.add(key)
     claims.push(claim)
   }
+}
+for (const [claim, url] of missing) {
+  unverified.push({ claim, url, quote: '', status: 'unverifiable', reason: 'Missing quote or mismatched source.', votes: [] })
 }
 log(claims.length + ' distinct claims to verify')
 if (!claims.length && !unverified.length) return { question, claims: [], unverified: [], note: 'no claims found' }
@@ -195,12 +210,31 @@ const [summary] = supported.length ? await parallel([() => agent(
 function section(heading, items) {
   if (!items.length) return ''
   const notes = items.map(item => '    ' + [item.status, item.claim, item.url, item.reason]
-    .filter(Boolean).join(' — ').replace(/[\\r\\n]+/g, ' '))
+    .filter(Boolean).join(' — ').replace(/[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+/g, ' '))
   return '## ' + heading + '\\n\\n' + notes.join('\\n')
 }
+// Additional readings are not votes. Keep them out of the synthesis prompt
+// and show bounded literal excerpts, never a shortened or substituted URL.
+function excerpt(text, limit) {
+  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\\uD800-\\uDBFF]$/, '') + '…'
+}
+const matching = []
+let omitted = false
+for (const pages of readings.values()) {
+  if (pages.size < 2) continue
+  for (const row of pages.values()) {
+    if (matching.length >= 8 || row.url.length > 192) {
+      omitted = true
+      continue
+    }
+    matching.push({ claim: excerpt(row.claim, 96), url: row.url, reason: excerpt(row.quote, 128) })
+  }
+}
+if (omitted) matching.push({ reason: 'Additional excerpts omitted.' })
 const report = [
   summary || section('Supporting reviews (summary unavailable)', supported),
   section('Unverified', unverified),
+  section('Matching excerpts (no additional reviews, independence unknown)', matching),
 ].filter(Boolean).join('\\n\\n')
 
 return { question, report, supported, unverified }

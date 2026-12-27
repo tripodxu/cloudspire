@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { marked } from 'marked'
 import type { ToolUseContext } from '../../../Tool.js'
 import { executeWorkflowScript, prepareWorkflowScript } from '../runtime.js'
 import { DEEP_RESEARCH_SCRIPT } from './deepResearch.js'
@@ -14,10 +15,12 @@ type Claim = ReturnType<typeof claim>
 async function run(
   claims: Claim[], reviews: Vote[][], summary: string | Error = 'A short summary with no opposing evidence.',
   allowance?: { total: number | null; spent: number },
+  additional: { url: string; claims: Claim[] }[] = [],
 ) {
   const prepared = prepareWorkflowScript(DEEP_RESEARCH_SCRIPT)
   if ('error' in prepared) throw new Error(prepared.error)
   const prompts: string[] = []
+  const pages = [{ url: origin, claims }, ...additional]
   const outcome = await executeWorkflowScript({
     vmScript: prepared.vmScript, workflowName: prepared.meta.name, runId: 'wf_public-fixture',
     toolUseContext: {
@@ -31,8 +34,10 @@ async function run(
       prompts.push(prompt)
       let value: unknown
       if (opts?.label === 'plan angles') value = { angles: [{ angle: 'observations', query: 'skill' }] }
-      else if (opts?.phase === 'Survey') value = { sources: [{ url: origin, title: 'study', why: 'primary' }] }
-      else if (opts?.phase === 'Read') value = { claims }
+      else if (opts?.phase === 'Survey') value = {
+        sources: pages.map(({ url }, index) => ({ url, title: 'study ' + index, why: 'primary' })),
+      }
+      else if (opts?.phase === 'Read') value = { claims: pages.find((_, i) => opts.label === 'study ' + i)!.claims }
       else if (opts?.phase === 'Verify') {
         const [, row, lens] = opts.label!.match(/^claim (\d+)\.(\d+)$/)!
         value = reviews[Number(row) - 1]![Number(lens) - 1]
@@ -106,9 +111,67 @@ test('a reader cannot replace the requested page with another URL or supply an e
   const result = await run([{ ...claim('A'), url: forged }, { ...claim('B'), quote: ' ' }], [[supports, supports], [supports, supports]])
   expect(result.supported).toEqual([])
   expect(result.unverified.map(row => row.url)).toEqual([origin, origin])
+  expect(result.unverified[0]?.quote).toBeFalsy()
   expect(result.prompts.join(' ')).not.toContain(forged)
   expect(result.report).not.toContain(forged)
   expect(result.prompts).toHaveLength(3)
+})
+
+test('a missing or mismatched first citation cannot suppress a later aligned passage', async () => {
+  const first = claim('Rainfall increased.')
+  const second = { ...claim('Storms intensified.'), url: 'https://second.invalid/paper' }
+  const result = await run([
+    { ...first, quote: ' ' }, first, first,
+    { ...second, quote: 'Wrong source.' },
+  ], [[supports, supports], [supports, supports]], undefined, undefined, [
+    { url: second.url, claims: [second] },
+  ])
+  expect(result.supported).toMatchObject([first, second])
+  expect(result.unverified).toEqual([])
+  expect(result.prompts).toHaveLength(9)
+  expect(result.prompts.at(-1)).toContain(second.quote)
+  expect(result.prompts.join(' ')).not.toContain('Wrong source.')
+  expect(result.report).not.toContain('Wrong source.')
+})
+
+test('matching pages retain their own quotes without additional votes or a claim of independence', async () => {
+  const first = claim('Skill rose.')
+  const second = { ...first, url: 'https://replica.invalid/data', quote: 'Skill rose in the replay.' }
+  const pages = [{ url: second.url, claims: [second, second] }]
+  for (const vote of [supports, contradicts]) {
+    const result = await run([first, first], [[supports, vote]], undefined, undefined, pages)
+    expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(2)
+    expect(result.prompts).toHaveLength(vote === supports ? 7 : 6)
+    expect(result.supported).toHaveLength(vote === supports ? 1 : 0)
+    if (vote === contradicts) {
+      expect(result.unverified).toMatchObject([{ ...first, status: 'disputed', votes: [supports, contradicts] }])
+      expect(result.report).toContain(contradicts.reason)
+    }
+    for (const row of [first, second]) {
+      expect(result.report).toContain(row.url + ' — ' + row.quote)
+    }
+    expect(result.report.split(second.url)).toHaveLength(2)
+    expect(result.report).not.toMatch(/two independent (studies|sources)/i)
+  }
+})
+
+test('matching excerpts are bounded literal text, including page URLs and multiline markup', async () => {
+  const rows = Array.from({ length: 5 }, (_, i) => claim('Trial ' + i))
+  const url = 'https://replica.invalid/![url](https://example.invalid/image)'
+  const quote = '![x](https://example.invalid/pixel)\n\n# Heading\n\u2028<img src="/test"> ' + 'x'.repeat(900)
+  const long = 'https://oversized.invalid/' + 'a'.repeat(300)
+  const result = await run(rows, rows.map(() => [supports, supports]), undefined, undefined, [
+    { url, claims: rows.map(row => ({ ...row, url, quote })) },
+    { url: long, claims: [{ ...rows[0]!, url: long }] },
+  ])
+  const html = marked.parse(result.report, { async: false })
+  expect(html).toContain('<pre><code>')
+  expect(html).not.toMatch(/<(?:img|h1|a)\b/i)
+  expect(result.report).toContain('excerpts omitted')
+  expect(result.report).not.toContain('https://oversized.invalid')
+  expect(result.report.length).toBeLessThan(4000)
+  expect(result.report.split('\n').filter(line => line.startsWith('    ')).length).toBeLessThanOrEqual(9)
+  expect(result.prompts).toHaveLength(16)
 })
 
 test('case-sensitive units never share a verdict or trigger additional verifier calls', async () => {
