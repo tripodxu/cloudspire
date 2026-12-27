@@ -32,6 +32,14 @@ const incomparable: Record<Language, string> = {
   kr: '일부 결과의 측정 조건이 다릅니다. 변수, 버전, 시간 구간, 공간 규모, 임계값을 맞춘 뒤 방향을 비교하세요.',
 }
 
+const qualifiedFinding: Record<Language, string> = {
+  zh: '部分结果带有限定，未自动判定变化方向。请核对原文中的证据和适用条件。',
+  'zh-TW': '部分結果帶有限定，未自動判定變化方向。請核對原文中的證據和適用條件。',
+  en: 'Some findings are qualified. Check the evidence and conditions in the original text before assigning a direction.',
+  jp: '一部の結果には留保があり、変化の方向を判定していません。原文の根拠と適用条件を確認してください。',
+  kr: '일부 결과는 조건이 있어 변화 방향을 판단하지 않았습니다. 원문의 근거와 적용 조건을 확인하세요.',
+}
+
 type Field = 'methods' | 'conditions' | 'metrics' | 'datasets' | 'versions' | 'limits'
 const product = /\b(?:ERA5(?:[-‑ ]Land|T)?|(?:GPM\s+)?IMERG|IBTrACS|MERRA-2|CHIRPS|CMIP[56])\b/giu
 const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidity)\b|气温|氣溫|温度|风速|風速|降水|降雨|湿度|濕度/giu
@@ -118,20 +126,38 @@ export function uniqueLinks(links: EvidenceLink[]) {
   return [...new Map(links.map(l => [[l.claimId, l.relation, l.ref.digest].join('/'), l])).values()]
 }
 
+// Only a denial attached to the change itself ("did not decrease") negates
+// it. A qualification elsewhere can concern significance, evidence or scope.
+const denialWord = /\b(?:not|never|no|failed to|fails to|cannot)\b|n['’]t\b|[没沒]有|未能|不[会會能]/iu
+const directDenial = new RegExp('(?:' + denialWord.source + '|未|不)\\s*$', 'iu')
+const sentenceEnd = /[。！？；;]|[.!?](?=\s)/u
+const condition = /\b(?:without|if|unless)\b|如果|若(?!干)|[无無]缺[测測]|未[见見观觀]/iu
+// An explicit caveat may follow in its own sentence. Unrelated negatives
+// ("No restart needed.") only matter in the sentence containing the change.
+const uncertainEnglish = /\b(?:(?:no|not)(?: statistically)? |non[- ]?|in)significan\w*|\b(?:insufficient|no|lack(?:s|ed)? (?:of )?)\s*evidence\b/iu
+const uncertainChinese = /(?:未|不)(?:[达達]到?|具有?)?(?:[统統][计計](?:学|學|上)?)?[显顯]著|[证證][据據]不足|(?:[无無]|缺乏)(?:充分|足[够夠])?[证證][据據]/u
+
 function direction(text: string) {
   // In "no less than" and "lower than", the comparator describes the event, not the effect.
   if (/\b(?:FSS|threshold|cutoff)\b|阈值|閾值/iu.test(text)) text = symbolicRainBounds(text)
   const lowerIsBetter = /\b(?:RMSE|MAE|MSE|CRPS|Brier(?:\s+score)?)\b|均方根误差|均方根誤差|平均绝对误差/iu.test(text)
-  const better = /\b(?:improv\w*|boost\w*|faster|enhanc\w*|outperform\w*|gain\w*)\b|改善|向上|향상/iu.test(text)
-  const worse = /\b(?:slower|wors\w*)\b|恶化|惡化/iu.test(text)
-  const down = (lowerIsBetter ? better : worse) ||
-    /\b(?:reduc\w*|decreas\w*|lower\w*|drop\w*|cuts?)\b|降低|下降|减少|減少|低下|감소/iu.test(text)
-  const up = (lowerIsBetter ? worse : better) || /\b(?:increas\w*|rais\w*)\b|提升|提高|增加|증가/iu.test(text)
+  const better = /\b(?:improv\w*|boost\w*|faster|enhanc\w*|outperform\w*|gain\w*)\b|改善|向上|향상/iu.exec(text)
+  const worse = /\b(?:slower|wors\w*)\b|恶化|惡化/iu.exec(text)
+  const down = (lowerIsBetter ? better : worse) ??
+    /\b(?:reduc\w*|decreas\w*|lower\w*|drop\w*|cuts?)\b|降低|下降|减少|減少|低下|감소/iu.exec(text)
+  const up = (lowerIsBetter ? worse : better) ?? /\b(?:increas\w*|rais\w*)\b|提升|提高|增加|上升|증가/iu.exec(text)
+  const flat = /\b(?:unchanged|no change|no effect)\b|没有变化|沒有變化|保持不变|保持不變/iu.exec(text)
   // One excerpt may describe opposing changes in two different metrics.
-  if (down && up) return 'unknown'
-  if (/\b(?:unchanged|no change|no effect)\b|没有变化|沒有變化|保持不变|保持不變/iu.test(text)) return 'flat'
-  if (!down && !up) return 'unknown'
-  const negated = /\b(?:not|never|no|failed to|fails to|cannot|without)\b|未能|没有|沒有|未见|未观察|不(?:会|显著|能|改善|提高|降低|增加|减少)|ない|않|없/iu.test(text)
+  const change = down ?? up ?? flat
+  if (!change || (down && up) || (flat && (down || up))) return 'unknown'
+  const denial = directDenial.exec(text.slice(0, change.index))
+  const before = text.slice(0, denial?.index ?? change.index).split(sentenceEnd).at(-1)!
+  const after = text.slice(change.index + change[0].length).split(sentenceEnd, 1)[0]!
+  const context = before + ' ' + after
+  if (denialWord.test(context) || condition.test(context) ||
+      uncertainEnglish.test(text) || uncertainChinese.test(text)) return 'qualified'
+  if (flat) return denial ? 'qualified' : 'flat'
+  const negated = denial || /ない|않|없/u.test(after)
   if (down) return negated ? 'not-down' : 'down'
   return negated ? 'not-up' : 'up'
 }
@@ -241,9 +267,12 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   const conflicts: Report['conflicts'] = []
   // Opposition is a lead for review. Similar topics across conditions are not proof of equivalence.
   const questionDirection = direction(input.question)
+  let qualified = false
   const polar = works.flatMap(work => {
     const effect = direction(work.text)
-    return effect === 'unknown' ? [] : [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect } as const]
+    if (effect === 'qualified') qualified = true
+    if (effect === 'qualified' || effect === 'unknown') return []
+    return [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect } as const]
   })
   // Each group's rebuttals must apply to every supporting passage in that group.
   const disputes = new Map<string, { supporting: Work[]; opposing: Work[] }>()
@@ -281,6 +310,7 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   if (works.length && !works.some(w => w.datasets.length && w.conditions.length)) gaps.push(lang[5])
   if (works.length && !works.some(w => w.metrics.length)) gaps.push(lang[6])
   if (mismatch) gaps.push(incomparable[input.language])
+  if (qualified) gaps.push(qualifiedFinding[input.language])
   if (works.length && !conflicts.length) gaps.push(lang[11])
   const methods = [...new Set(works.flatMap(w => w.methods))]
   const combinations = methods.slice(1, 5).map(m => lang[7] + ' · ' + methods[0] + ' + ' + m)

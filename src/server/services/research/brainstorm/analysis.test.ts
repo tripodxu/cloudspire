@@ -346,6 +346,63 @@ test('declining errors do not oppose a finding that they did not increase', () =
   expect(opposed.conflicts).toHaveLength(1)
 })
 
+for (const qualified of [
+  'ERA5 降水 RMSE 降低了，但差异不显著。',
+  'ERA5 降水 RMSE 没有显著降低。',
+  '没有足够证据表明 ERA5 降水 RMSE 降低。',
+  'ERA5 降水 RMSE 降低的证据不足。',
+  '没有缺测时，ERA5 降水 RMSE 降低。',
+  '无缺测时，ERA5 降水 RMSE 降低。',
+  '如果没有偏差校正，ERA5 降水 RMSE 会降低。',
+  'ERA5 rainfall RMSE decreased, but the difference was not statistically significant.',
+  'ERA5 rainfall RMSE decreased. The difference was not statistically significant.',
+  'ERA5 rainfall RMSE did not significantly decrease.',
+  'There is no evidence that ERA5 rainfall RMSE decreased.',
+  'There is insufficient evidence of a decrease in ERA5 rainfall RMSE.',
+  'ERA5 rainfall RMSE decreased without calibration.',
+  'If calibration is applied, ERA5 rainfall RMSE would decrease.',
+]) {
+  test('leaves unresolved directions out of both sides of a real dispute: ' + qualified, () => {
+    const [down, up] = /\p{Script=Han}/u.test(qualified)
+      ? ['ERA5 降水 RMSE 降低。', 'ERA5 降水 RMSE 增加。']
+      : ['ERA5 rainfall RMSE decreased.', 'ERA5 rainfall RMSE increased.']
+    expect(compare(down, qualified).conflicts).toHaveLength(0)
+    expect(compare(up, qualified).conflicts).toHaveLength(0)
+    const report = compare(down, up, qualified)
+    expect(report.conflicts.map(group => group.links.map(link => link.ref.sourceId))).toEqual([['study-0', 'study-1']])
+    expect(report.gaps.join(' ')).toContain('核对原文')
+    expect(report.works[2]!.text).toBe(qualified)
+    expect(report.works[2]!.links).toEqual([
+      { claimId: report.works[2]!.id, relation: 'background', ref: report.evidence[2]!.ref },
+    ])
+  })
+}
+
+test('retains explicit negative and unchanged outcomes alongside significant changes', () => {
+  for (const opposite of ['没有改善', '没有降低', '保持不变', '显著上升']) {
+    expect(compare('ERA5 降水 RMSE 显著降低。', 'ERA5 降水 RMSE ' + opposite + '。').conflicts).toHaveLength(1)
+  }
+  for (const opposite of ['did not decrease', "didn't decrease", 'showed no improvement', 'remained unchanged', 'increased significantly']) {
+    expect(compare('ERA5 rainfall RMSE significantly decreased.', 'ERA5 rainfall RMSE ' + opposite + '.').conflicts).toHaveLength(1)
+  }
+})
+
+test('distinguishes missing software evidence from a measured negative result', () => {
+  const improve = 'Raster caching improves frame rate on static scenes.'
+  const unclear = 'There is no evidence that raster caching improves frame rate on static scenes.'
+  expect(compare(improve, unclear).conflicts).toHaveLength(0)
+  expect(compare(improve, 'Raster caching does not improve frame rate on static scenes.').conflicts).toHaveLength(1)
+})
+
+test('keeps an unrelated release note in another sentence from suppressing a genuine regression', () => {
+  const source = 'Raster caching improves frame rate on static scenes.'
+  const regression = 'Raster caching does not improve frame rate on static scenes.'
+  for (const note of ['No restart needed. ' + source, source + ' No restart needed.']) {
+    expect(compare(note, regression).conflicts).toHaveLength(1)
+  }
+  expect(compare('无需重启。栅格缓存的渲染速度没有改善。', '栅格缓存的渲染速度改善。').conflicts).toHaveLength(1)
+})
+
 test('a mixed-direction excerpt does not assign one direction to all its metrics', () => {
   const { conflicts } = compare(
     'ERA5 temperature RMSE decreased and FSS increased.',
