@@ -119,6 +119,17 @@ class ReplayTest(unittest.TestCase):
         self.check(sample, dict(SCORES, spec=dict(spec, threshold=1.251), paired=metrics, status="not-met"), True)
         self.check(sample, dict(SCORES, spec=dict(spec, threshold=1.251), paired=metrics))
 
+    def test_rejects_rounded_across_threshold_or_modified_mae(self):
+        # A discrepancy inside RMSE tolerance must never reverse the verdict.
+        for name, value in (("reduction", 0.9999999999999999),
+                            ("candidateMae", 1.0000000000000002), ("baselineMae", 1.9999999999999998)):
+            with self.subTest(name=name):
+                self.check(PAIR, dict(SCORES, paired={**SCORES["paired"], name: value}))
+        # An edit to the decimal string may even round back to 1 as a double.
+        raw = record(PAIR, SCORES).replace('"reduction": 1,', '"reduction": 0.99999999999999999,')
+        self.check(PAIR, raw)
+        self.check(PAIR, dict(SCORES, paired={**SCORES["paired"], "baselineRmse": 2.0000000000000004}), True)
+
     def test_exact_rain_sum_and_worsening_candidate_with_repeating_decimal(self):
         sample = "\n".join(line.rsplit(",", 1)[0] + ",1.001" if i else line
                            for i, line in enumerate(RAIN.splitlines()))

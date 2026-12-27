@@ -25,7 +25,8 @@ row counts, unit, scores and inclusive threshold. The surrounding prose is ignor
   rain-24h    24 hourly increments in mm ending at endTime
   paired-mae  2-48 matching observations at one lead, baseline and candidate
               MAE and RMSE, and baseline MAE minus candidate MAE
-Paired scores allow 2e-15 relative roundoff. Thresholds and rain totals are exact.
+Only RMSE allows 2e-15 relative roundoff. MAE and its reduction must match the
+exported double exactly. Thresholds and rain totals are checked as decimals.
 Only complete results are eligible. A matching file hash cannot authenticate a report.
 Exit 0 calculated or verified (including not-met), 1 rejected, 2 usage error.
 """
@@ -185,9 +186,15 @@ def verify(sample, report):
         if name == "leadHours":
             require(type(scores[name]) is int and scores[name] == value)
             continue
-        # Only the reported binary floating-point scores need rounding tolerance.
         actual = number(scores[name])
-        require(actual == value or (value and abs(actual - value) <= abs(value) * Decimal("2e-15")))
+        if name.endswith("Rmse"):
+            # sqrt may differ by a few ulps between the two implementations.
+            require(actual == value or (value and abs(actual - value) <= abs(value) * Decimal("2e-15")))
+        else:
+            # Each MAE and the reduction are a single ratio of exact counts.
+            # Compare the exported decimal, even when an edit rounds to the
+            # same double. A tolerance here can cross the inclusive threshold.
+            require(actual == Decimal(str(float(value))))
 
 
 def save_result(path, result):
