@@ -56,6 +56,32 @@ describe('remote job evidence in model-bound tool results', () => {
     expect(failure).toContain('"is_error":true')
   })
 
+  test('PBS environment export still submits, including an explicit remote executable after SSH options', () => {
+    for (const command of [
+      'qsub -V run.pbs',
+      '/opt/pbs/bin/qsub -q short -V run.pbs',
+      'ssh compute "qsub -V run.pbs"',
+      "ssh -T -p 2222 -i '/keys/with spaces' -o 'BatchMode yes' -J gateway -- user@compute '/opt/pbs/bin/qsub -V run.pbs'",
+      'ssh -p2222 -i/keys/one -oBatchMode=yes -Jgateway compute /opt/slurm/bin/sbatch run.sh',
+      'ssh -- compute qsub -V run.pbs',
+    ]) expect(projected(pair(command, '731.cluster'))).toContain(hint)
+  })
+
+  test('only the remote command position identifies a scheduler, even with an apparent receipt', () => {
+    for (const command of [
+      'ssh compute "echo sbatch"', 'ssh compute cat /tmp/sbatch',
+      'ssh sbatch', 'ssh qsub hostname', 'ssh -- qsub pwd',
+      'ssh -i /tmp/sbatch compute hostname', 'ssh -J qsub compute hostname',
+      'ssh -o "ProxyCommand echo sbatch" compute pwd', 'ssh -o HostName=sbatch compute pwd',
+      'ssh -p 22 compute "echo /opt/slurm/bin/sbatch"',
+      'ssh compute "sbatch --test-only demo"', 'ssh compute "sbatch --version"',
+      'ssh compute "sbatch -V"', 'ssh compute "qsub --help"',
+      'qsub -V --help', 'qsub --version', 'sbatch -V', 'bsub -V', 'ssh -V',
+    ]) expect(projected(pair(command, 'Submitted batch job 731'))).not.toContain(hint)
+    expect(projected(pair('ssh -V', 'version', 'Bash', true))).not.toContain(hint)
+    expect(projected(pair('ssh -p 2222 compute run.sh', 'Exit code 255', 'Bash', true))).toContain(hint)
+  })
+
   test('unrelated tools, help, dry runs, indirect mentions and unpaired results do not cause advice', () => {
     for (const [cmd, tool] of [
       ['echo sbatch', 'Bash'], ['sbatch-helper task', 'Bash'], ['sbatch --help', 'Bash'],

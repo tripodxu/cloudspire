@@ -10,18 +10,53 @@ import { jsonParse } from './slowOperations.js'
 export const SHELL_JOB_GUIDANCE = 'For remote jobs: A submission receipt or local client exit alone cannot prove job success or cancellation. An empty queue or disconnected client leaves the outcome unknown. Check the same job ID and terminal state before resubmitting, and verify exit status and expected outputs before reporting success.'
 
 const scheduler = /^(?:sbatch|squeue|sacct|scancel|qsub|qstat|qdel|bsub|bjobs|bkill)$/
-const remoteScheduler = /(?:^|[\s'"/])(?:sbatch|squeue|sacct|scancel|qsub|qstat|qdel|bsub|bjobs|bkill)(?=$|[\s'"])/
-const infoFlag = /(?:^|\s)(?:--help|--version|--usage|--test-only|-V)(?=\s|$)/
+const infoFlag = /(?:^|\s)(?:--help|--version|--usage|--test-only)(?=\s|$)/
+const versionFlag = /(?:^|\s)-V(?=\s|$)/
+
+function programName(first: string) {
+  return first.slice(Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')) + 1).replace(/\.(?:exe|cmd|ps1)$/i, '')
+}
+
+// Consume only simple SSH options and the destination. Never search arguments
+// for a scheduler name: a host, identity file or echoed string can share it.
+function sshCommand(args: string) {
+  if (args.length > 8192) return
+  const word = /\s*(?:"([^"]*)"|'([^']*)'|([^\s'"]+))(?=\s|$)/y
+  function next() {
+    const match = word.exec(args)
+    return match?.[1] ?? match?.[2] ?? match?.[3]
+  }
+  let host = next()
+  while (host?.startsWith('-')) {
+    if (host === '--') {
+      host = next()
+      break
+    }
+    if (/^-[pioJlF]/.test(host)) {
+      if (host.length === 2 && !next()) return
+    } else if (!/^-[46AaCfnqTtvXxY]+$/.test(host)) return
+    host = next()
+  }
+  if (!host) return
+  let remote = next()
+  if (remote === '--') remote = next()
+  if (remote) return remote.trim() + args.slice(word.lastIndex)
+}
 
 function jobCommand(input: unknown, failed: boolean) {
   if (!input || typeof input !== 'object' || !('command' in input) || typeof input.command !== 'string') return false
   const command = input.command.trim()
   // Don't infer anything from a compound shell, an arbitrary wrapper, or tool output.
   const first = command.split(/\s/, 1)[0] ?? ''
-  const name = first.slice(Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')) + 1).replace(/\.(?:exe|cmd|ps1)$/i, '')
+  const name = programName(first)
   if (name !== 'ssh' && !scheduler.test(name)) return false
-  if (/[\r\n;&|`]/.test(command) || infoFlag.test(command)) return false
-  return name !== 'ssh' || failed || remoteScheduler.test(command.slice(first.length))
+  if (/[\r\n;&|`]/.test(command)) return false
+  const remote = name === 'ssh' ? sshCommand(command.slice(first.length)) : undefined
+  const program = remote ? programName(remote.split(/\s/, 1)[0] ?? '') : name
+  if (name === 'ssh' && !failed && !scheduler.test(program)) return false
+  // In PBS, qsub -V exports the environment to the submitted job.
+  const invocation = remote ?? command
+  return !infoFlag.test(invocation) && (program === 'qsub' || !versionFlag.test(invocation))
 }
 
 function localClient(tool: string, output: unknown) {
