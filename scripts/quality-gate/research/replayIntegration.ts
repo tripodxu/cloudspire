@@ -41,16 +41,19 @@ function replay(python: string) {
     const record = join(home, 'local-trial.md')
     const plan = join(home, 'local-trial-plan.json')
     const checker = join(import.meta.dir, 'replay_local_trial.py')
-    function run(args: string[], expected: 'verified' | 'calculated' | 'rejected') {
+    type Outcome = 'verified' | 'calculated' | 'rejected' | 'ready' | { code: string; line?: number }
+    function run(args: string[], expected: Outcome) {
       const result = Bun.spawnSync({
         cmd: [python, '-I', '-B', checker, ...args], cwd: home, env,
         stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 2500,
       })
       // Require the entire output to match, including on rejection.
-      const accepted = expected !== 'rejected'
+      const accepted = typeof expected === 'string' && expected !== 'rejected'
+      const ok = expected === 'ready' ? '{"status":"ready"}' : expected
+      const error = typeof expected === 'string' ? 'rejected' : JSON.stringify({ status: 'rejected', ...expected })
       assert.equal(result.exitCode, accepted ? 0 : 1)
-      assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? expected + '\n' : '')
-      assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : 'rejected\n')
+      assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? ok + '\n' : '')
+      assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : error + '\n')
     }
     function check(text: string, markdown: string, accepted: boolean) {
       writeFileSync(sample, text)
@@ -74,6 +77,7 @@ function replay(python: string) {
       // host without a desktop client. Compare independent decimal arithmetic
       // with the actual TypeScript calculation before accepting the report.
       writeFileSync(plan, JSON.stringify(spec, null, 2) + '\n')
+      run(['--diagnose', plan, sample], 'ready')
       const calculated = join(home, 'result-' + verified + '.md')
       run(['--calculate', plan, sample, calculated], 'calculated')
       const markdown = readFileSync(calculated, 'utf8')
@@ -99,14 +103,39 @@ function replay(python: string) {
       check(text, original.replace(payload, JSON.stringify(changed, null, 2)), false)
       verified++
     }
-    exercise({ version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 }, rainSample)
+    const rain: LocalTrial = { version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 }
+    const paired: LocalTrial = { version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 1,
+      unit: 'K', stepHours: 6, count: 4 }
+    exercise(rain, rainSample)
     exercise({ version: 1, method: 'paired-mae', endTime: '2024-03-01T08:00+08:00', threshold: 1,
       unit: 'K', stepHours: 6, count: 3 }, pairs)
-    exercise({ version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 1,
-      unit: 'K', stepHours: 6, count: 4 }, pairedSample, 'not-met')
+    exercise(paired, pairedSample, 'not-met')
     exercise({ version: 1, method: 'paired-mae', endTime: '2024-01-01T23:00Z', threshold: 4166.668,
       unit: 'degC', stepHours: 1, count: 48 }, extreme)
-    return verified
+
+    const problems: [LocalTrial, string, string][] = [
+      [rain, rainSample.replace('amount_mm', 'rate_mm_h'), 'header'],
+      [rain, rainSample + ',1', 'row'],
+      [rain, rainSample.replace(',7', ',NA'), 'missing'],
+      [rain, rainSample.replace('07-02', '02-31'), 'timestamp'],
+      [rain, rainSample.replace(',7', ',private-note'), 'number'],
+      [rain, rainSample.replace(',7', ',-1'), 'negative'],
+      [rain, rainSample.replace('01:00Z', '01:30Z'), 'step'],
+      [rain, rainSample + '\n2024-07-02T08:00+08:00,7', 'duplicate'],
+      [rain, rainSample.slice(0, rainSample.lastIndexOf('\n')), 'coverage'],
+      [paired, pairedSample.replace('06:00Z\t2024-07-01T18', '05:00Z\t2024-07-01T18'), 'lead'],
+      [paired, pairedSample.replace('\tK\t', '\tdegC\t'), 'unit'],
+    ]
+    for (const [spec, text, code] of problems) {
+      writeFileSync(plan, JSON.stringify(spec))
+      writeFileSync(sample, text)
+      const trial = evaluateLocalTrial(spec, text)
+      assert.equal(trial.status, 'insufficient')
+      const issue = trial.issues[0]!
+      assert.equal(issue.code, code)
+      run(['--diagnose', plan, sample], { code, line: issue.line })
+    }
+    return { count: verified, problems: problems.length }
   } finally {
     removeSandboxDirectorySync(home)
     assert(!existsSync(home))
@@ -122,7 +151,8 @@ if (import.meta.main) {
     try {
       const python = Bun.which(process.platform === 'win32' ? 'python' : 'python3')
       assert(python)
-      const count = replay(python)
+      const { count, problems } = replay(python)
+      console.log('Matched ' + problems + ' input diagnostics, including physical line numbers.')
       console.log(`Verified ${count} originals and ${count} standalone calculations. Rejected ${count} changed inputs and ${count} changed scores.`)
     } catch {
       // Assertions and subprocess errors can contain paths, samples or the exported record.
