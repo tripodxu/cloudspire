@@ -131,11 +131,8 @@ function streamReply(
   })
 }
 
-function handleMessages(
-  record: RecordedRequest, replyFor: (request: MockRequest) => MockReply, estimate?: TokenEstimate,
-): Response {
+function handleMessages(record: RecordedRequest, reply: MockReply, estimate?: TokenEstimate): Response {
   const request = record.body
-  const reply = replyFor(request)
   if (reply.kind === 'error') {
     record.outcome = 'error'
     return Response.json(
@@ -163,7 +160,9 @@ function handleMessages(
   })
 }
 
-export function startMockLlmServer(replyFor = decideReply, estimate?: TokenEstimate): MockLlmServer {
+type Responder = (request: MockRequest) => MockReply | Promise<MockReply>
+
+export function startMockLlmServer(replyFor: Responder = decideReply, estimate?: TokenEstimate): MockLlmServer {
   const requests: RecordedRequest[] = []
   const imageRequests: MockLlmServer['imageRequests'] = []
   const searchRequests: MockLlmServer['searchRequests'] = []
@@ -219,7 +218,7 @@ export function startMockLlmServer(replyFor = decideReply, estimate?: TokenEstim
       if (path.endsWith('/v1/messages')) {
         const record: RecordedRequest = { path, stream: body.stream === true, body, receivedAt: Date.now(), outcome: 'pending' }
         requests.push(record)
-        return handleMessages(record, replyFor, estimate)
+        return handleMessages(record, await replyFor(body), estimate)
       }
       return new Response('not found', { status: 404 })
     },
