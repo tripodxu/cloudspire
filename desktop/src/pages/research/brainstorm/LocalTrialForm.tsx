@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
@@ -23,7 +24,7 @@ const headers = {
   'rain-24h': 'end_time,amount_mm',
   'paired-mae': 'issue_time,valid_time,unit,obs,baseline,candidate',
 }
-const empty = { text: '', endTime: '', threshold: '', count: '', stepHours: '6', unit: 'K' }
+const empty = { text: '', imported: false, endTime: '', threshold: '', count: '', stepHours: '6', unit: 'K' }
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const options = (values: string[]) => values.map(value => ({ value, label: value }))
 const intervals = options(['1', '3', '6', '12', '24'])
@@ -49,19 +50,55 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
   const t = useTranslation()
   const [method, setMethod] = useState<Method>('rain-24h')
   const [drafts, setDrafts] = useState({ 'rain-24h': empty, 'paired-mae': empty })
+  const picker = useRef<HTMLInputElement>(null)
+  const readVersion = useRef(0)
+  const [fileState, setFileState] = useState<'reading' | 'fileLimit' | 'fileFailed'>()
+  useLayoutEffect(() => {
+    if (busy) setFileState(undefined)
+    return () => { readVersion.current++ }
+  }, [busy])
   const draft = drafts[method]
   const { text, endTime, threshold, count, stepHours, unit } = draft
   const rain = method === 'rain-24h'
   const header = headers[method]
   const example = useMemo(() => sample(method), [method])
-  const sampleHint = text === example.text &&
+  const sampleHint = !draft.imported && text === example.text &&
     (rain ? t('research.brainstorm.trialInput.rainExample') : t('research.brainstorm.trialInput.pairedExample'))
   const methods = [
     { value: 'rain-24h', label: t('research.brainstorm.trialInput.rain') },
     { value: 'paired-mae', label: t('research.brainstorm.trialInput.paired') },
   ] as const
+  function cancelRead() {
+    readVersion.current++
+    setFileState(undefined)
+  }
   function edit(patch: Partial<typeof empty>) {
+    cancelRead()
     setDrafts(current => ({ ...current, [method]: { ...current[method], ...patch } }))
+  }
+
+  async function importFile(file: File) {
+    if (busy) return
+    // Clear the replaced sample immediately, including on a failed import.
+    edit({ text: '', imported: false })
+    if (!file.size || !/\.(csv|tsv|txt)$/i.test(file.name)) return setFileState('fileFailed')
+    // A UTF-16 code unit needs at most three UTF-8 bytes.
+    if (file.size > 3 * MAX_EVIDENCE_CHARS) return setFileState('fileLimit')
+    const version = readVersion.current
+    setFileState('reading')
+    try {
+      const bytes = await file.arrayBuffer()
+      if (version !== readVersion.current) return
+      if (bytes.byteLength !== file.size) return setFileState('fileFailed')
+      // ignoreBOM retains U+FEFF. Submit from state, never the textarea's
+      // normalized value, so untouched CRLF files keep their input digest.
+      const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+      if (raw.length > MAX_EVIDENCE_CHARS) return setFileState('fileLimit')
+      if (raw.includes('\0')) return setFileState('fileFailed')
+      edit({ text: raw, imported: true })
+    } catch {
+      if (version === readVersion.current) setFileState('fileFailed')
+    }
   }
 
   // Check the envelope here. The local calculation reports missing, conflicting or invalid rows.
@@ -69,6 +106,7 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
   const format = t('research.brainstorm.trialInput.format')
   const validText = text.length <= MAX_EVIDENCE_CHARS && !/["\uD800-\uDFFF]/u.test(text) &&
     (first === header || first === header.replaceAll(',', '\t')) && text.includes('\n')
+  const fileError = fileState && fileState !== 'reading' ? t(`research.brainstorm.trialInput.${fileState}`) : undefined
   const spec = localTrialSchema.safeParse({
     version: 1, method, endTime,
     threshold: /^(?:\d+|\d*\.\d{1,3})$/.test(threshold) ? Number(threshold) : NaN,
@@ -80,7 +118,7 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
     : t('research.brainstorm.trialInput.pairedQuestion', { threshold: spec.data.threshold, unit }))
 
   function submit() {
-    if (busy || !spec.success || !validText || !question) return
+    if (busy || fileState || !spec.success || !validText || !question) return
     onSubmit({
       question, language, strategy: 'batch', chosen: { online: false }, budget: localTrialBudget,
       materials: [{ title: sampleHint || methods[rain ? 0 : 1].label, text, localTrial: spec.data }],
@@ -96,18 +134,31 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
       <div className="grid min-w-0 items-start gap-4 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)]">
         <div className="min-w-0 space-y-3">
           <SelectField label={t('research.brainstorm.trialInput.method')} value={method}
-            options={methods} size="md" onChange={setMethod}
+            options={methods} size="md" onChange={next => { cancelRead(); setMethod(next) }}
             hint={rain ? t('research.brainstorm.trialInput.rainHint') : t('research.brainstorm.trialInput.pairedHint')} />
           <div className="flex flex-wrap items-center gap-2">
+            <input type="file" ref={picker} hidden tabIndex={-1} accept=".csv,.tsv,.txt"
+              aria-label={t('research.brainstorm.trialInput.importFile')}
+              onChange={event => {
+                const file = event.currentTarget.files?.[0]
+                event.currentTarget.value = ''
+                if (file) void importFile(file)
+              }} />
+            <Button size="sm" variant="secondary" icon={<FolderOpen size={14} strokeWidth={1.75} aria-hidden />}
+              onClick={() => picker.current?.click()}>
+              {t('research.brainstorm.trialInput.importFile')}
+            </Button>
             <Button size="sm" variant="secondary" disabled={!!text} onClick={() => edit(example)}>
               {t('research.brainstorm.trialInput.sample')}
             </Button>
             {sampleHint && <p className={muted} role="status">{sampleHint}</p>}
+            {fileState === 'reading' && <p className={muted} role="status">{t('research.brainstorm.trialInput.reading')}</p>}
+            {draft.imported && validText && <p className={muted} role="status">{t('research.brainstorm.trialInput.imported')}</p>}
           </div>
           <TextArea label={t('research.brainstorm.trialInput.data')} value={text} mono rows={8} required
             spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
-            placeholder={header} onChange={event => edit({ text: event.target.value })}
-            hint={format} error={text && !validText ? format + ' · ' + header : undefined} />
+            placeholder={header} onChange={event => edit({ text: event.target.value, imported: false })}
+            hint={format} error={fileError ?? (text && !validText ? format + ' · ' + header : undefined)} />
         </div>
         <Card surface="low" padding="md" className="@container min-w-0 space-y-3">
           <Input label={t('research.brainstorm.trialInput.end')} size="md" value={endTime}
@@ -135,7 +186,7 @@ export function LocalTrialForm({ language, busy, restoring, onSubmit }: Props) {
       </div>
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--color-border)] pt-3">
         {question && <p className="mr-auto text-sm font-medium">{question}</p>}
-        <Button onClick={submit} loading={busy} disabled={!validText || !spec.success} className="max-w-full">
+        <Button onClick={submit} loading={busy} disabled={!!fileState || !validText || !spec.success} className="max-w-full">
           {restoring ? t('research.brainstorm.authorizeResume') : t('research.brainstorm.trialInput.submit')}
         </Button>
       </div>

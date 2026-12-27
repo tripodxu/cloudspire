@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import '@/components/research/library/abortSignalAny.testHelpers'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -21,9 +21,142 @@ const enter = () => fireEvent.click(screen.getByRole('radio', { name: 'Local cal
 const fill = () => fireEvent.click(screen.getByRole('button', { name: 'Use synthetic sample' }))
 const submit = () => screen.getByRole('button', { name: 'Calculate locally' })
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { exact: false }), { target: { value } })
+const sampleData = () => screen.getByLabelText(/Sample data/) as HTMLTextAreaElement
+const picker = () => screen.getByLabelText('Import file') as HTMLInputElement
+const importButton = () => screen.getByRole('button', { name: 'Import file' })
+
+function choose(content: string | number[], name = 'private.csv', read?: () => Promise<ArrayBuffer>) {
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : Uint8Array.from(content)
+  const file = new File([bytes], name)
+  const arrayBuffer = vi.fn(read ?? (async () => bytes.buffer))
+  // jsdom does not implement File.arrayBuffer. Simulate the bytes and the
+  // extra local metadata that a desktop host might attach to a selected file.
+  Object.defineProperties(file, { arrayBuffer: { value: arrayBuffer }, path: { value: '/secret/data.csv' } })
+  fireEvent.change(picker(), { target: { files: [file] } })
+  return arrayBuffer
+}
+
+function startRead(text: string) {
+  let finish!: (data: ArrayBuffer) => void
+  const pending = new Promise<ArrayBuffer>(resolve => { finish = resolve })
+  choose(text, 'pending.txt', () => pending)
+  return () => act(async () => { finish(new TextEncoder().encode(text).buffer); await pending })
+}
 
 beforeEach(() => useSettingsStore.setState({ locale: 'en' }))
 afterEach(cleanup)
+
+it.each(['CSV', 'tsv', 'txt'])('imports %s only on demand and preserves the exact UTF-8 sample through calculation', async extension => {
+  const send = vi.fn<(input: RunInput) => void>()
+  const { container } = render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+  enter()
+  const open = vi.spyOn(picker(), 'click')
+  expect(open).not.toHaveBeenCalled()
+  expect(picker().accept).toBe('.csv,.tsv,.txt')
+  expect(sampleData()).toHaveAccessibleDescription(/UTF-8.*CSV.*TSV.*TXT/)
+  fireEvent.click(importButton())
+  expect(open).toHaveBeenCalledOnce()
+  fill()
+  const raw = '\uFEFF' + sampleData().value.replaceAll(',', extension === 'tsv' ? '\t' : ',').replaceAll('\n', '\r\n') + '\r\n'
+  choose(raw, 'private.' + extension)
+  await waitFor(() => expect(submit()).toBeEnabled())
+  expect(screen.getByRole('status')).toHaveTextContent(/line endings/i)
+  expect(container.innerHTML).not.toMatch(/private\.|secret\/data/)
+  expect(send).not.toHaveBeenCalled()
+  change('Threshold (mm)', '29')
+  change('Method', 'paired-mae')
+  fill()
+  change('Method', 'rain-24h')
+  fireEvent.click(submit())
+  const input = runInput.parse(send.mock.calls[0]![0])
+  expect(JSON.stringify(input)).not.toMatch(/private\.|secret\/data/)
+  expect(input).toMatchObject({ chosen: { online: false }, budget: { calls: 0, tokens: 0 } })
+  expect(input.model).toBeUndefined()
+  const material = input.materials[0]!
+  expect(material.text).toBe(raw)
+  expect(evaluateLocalTrial(material.localTrial!, material.text)).toMatchObject({ status: 'met', rain: { totalMm: 30 } })
+  change('Sample data', sampleData().value.replace(',7', ',9') + '\n')
+  expect(screen.queryByText(/line endings/i)).toBeNull()
+})
+
+it('bounds the decoded sample by UTF-16 units even when a character needs two units', async () => {
+  const send = vi.fn<(input: RunInput) => void>()
+  render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+  enter()
+  fill()
+  const boundary = sampleData().value.padEnd(4094, ' ') + '🌧'
+  choose(boundary)
+  await waitFor(() => expect(submit()).toBeEnabled())
+  fireEvent.click(submit())
+  expect(send.mock.calls[0]![0].materials[0]!.text).toBe(boundary)
+  choose(boundary + 'x')
+  expect(await screen.findByRole('alert')).toHaveTextContent('4,096 UTF-16')
+  expect(sampleData()).toHaveValue('')
+  expect(submit()).toBeDisabled()
+})
+
+it('rejects oversized, malformed and unreadable files without reusing a previous sample', async () => {
+  const send = vi.fn()
+  const { container } = render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+  enter()
+  for (const invalid of [
+    () => expect(choose('x'.repeat(12 * 1024 + 1))).not.toHaveBeenCalled(),
+    () => expect(choose('x'.repeat(4097))).toHaveBeenCalledOnce(),
+    () => expect(choose('ignored', 'private.pdf')).not.toHaveBeenCalled(),
+    () => choose([0xc3, 0x28]),
+    () => choose('failed', 'private.csv', async () => { throw Error('/secret/data.csv') }),
+  ]) {
+    fill()
+    expect(submit()).toBeEnabled()
+    invalid()
+    await screen.findByRole('alert')
+    expect(sampleData()).toHaveValue('')
+    expect(submit()).toBeDisabled()
+    expect(container.innerHTML).not.toMatch(/private\.|secret\/data/)
+    fireEvent.click(submit())
+  }
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('invalidates slow imports after another file, any edit, a method switch, a busy transition or leaving local mode', async () => {
+  const send = vi.fn()
+  const form = render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+  enter()
+  fill()
+  const raw = sampleData().value
+  const finish = startRead(raw)
+  expect(submit()).toBeDisabled()
+  fireEvent.click(submit())
+  const second = raw.replace(',7', ',8')
+  choose(second)
+  await waitFor(() => expect(sampleData()).toHaveValue(second))
+  await finish()
+  expect(sampleData()).toHaveValue(second)
+  for (const interrupt of [
+    () => change('Threshold (mm)', '10'),
+    () => { change('Method', 'paired-mae'); change('Method', 'rain-24h') },
+    () => {
+      form.rerender(<ScopeForm busy selection={enabled} onSubmit={send} />)
+      form.rerender(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+    },
+    () => {
+      form.rerender(<ScopeForm busy={false} selection={selection} onSubmit={send} />)
+      form.rerender(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+    },
+    () => { fireEvent.click(screen.getByRole('radio', { name: 'Compare sources' })); enter() },
+  ]) {
+    const done = startRead(raw)
+    interrupt()
+    await done()
+    expect(sampleData()).toHaveValue('')
+    expect(submit()).toBeDisabled()
+  }
+  const done = startRead(raw)
+  change('Sample data', 'edited locally')
+  await done()
+  expect(sampleData()).toHaveValue('edited locally')
+  expect(send).not.toHaveBeenCalled()
+})
 
 it('keeps an old server on the existing workflow and opts in to one local sample on a capable server', () => {
   const send = vi.fn<(input: RunInput) => void>()
