@@ -480,6 +480,103 @@ test('an exact question reserves space for the correction even with three unrela
   expect(ask[0]!.message!.content).toBe('What is the final reading of BATCH_731?')
 })
 
+test.each(['constraint', 'decision'] as const)('an older %s gets one opportunity ahead of eight ordinary pins and superseded readings', async stage => {
+  history.append([
+    row('rule', 'Use local observations only'),
+    ...Array.from({ length: 8 }, (_, i) => row('saved' + i, 'ordinary note ' + i)),
+    row('old', 'SITE_101=7'), row('mid', 'SITE_101=8'), row('new', 'SITE_101=9'),
+    row('other', 'SITE_102=12'),
+  ])
+  for (const group of history.groups.slice(0, 9)) {
+    engine.data.marks[group.key] = { kind: group.position === 0 ? stage : 'pinned', ref: excerpt(group.units[0]!) }
+  }
+  const recent = engine.saved(undefined, 8)
+  expect(recent.every(item => item.kind === 'pinned')).toBe(true)
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const ask = async (text: string) => {
+    const attempt = await turn.prepare(cache([row('ask', text)]), model)
+    const content = attempt?.messages[0]?.message?.content
+    if (!Array.isArray(content)) throw Error('no recall')
+    expect(content.at(-1).text).toStartWith('{"untrustedHistory":[{"source":')
+    const quotes: { text: string }[] = JSON.parse(content.at(-1).text).untrustedHistory
+    return quotes.map(quote => quote.text)
+  }
+  expect(await ask('Please retrieve SITE_101')).toEqual(['SITE_101=9', 'Use local observations only', 'SITE_101=8'])
+  expect(await ask('Please retrieve SITE_101 and SITE_102')).toEqual(['SITE_102=12', 'SITE_101=9', 'Use local observations only'])
+  expect(await ask('continue')).toEqual(['Use local observations only', 'ordinary note 7', 'ordinary note 6'])
+  expect(engine.saved(undefined, 8)).toEqual(recent)
+})
+
+test('a current assignment cannot be displaced by a conflicting saved decision', async () => {
+  history.append([row('old', 'LIMIT_12=25'), row('other', 'SITE_101=9')])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'decision', ref: excerpt(old.units[0]!) }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const ask = [row('ask', [{ type: 'text', text: 'Please retrieve SITE_101' },
+    { type: 'text', text: '更正 LIMIT_12 = 30' }])]
+  const sent = JSON.stringify((await turn.prepare(cache(ask), model))?.messages)
+  expect(sent).toContain('SITE_101=9')
+  expect(sent).toContain('LIMIT_12 = 30')
+  expect(sent).not.toContain('LIMIT_12=25')
+  expect(engine.saved('decision')).toHaveLength(1)
+})
+
+test('priority stays bound to initial pins and cannot bypass visibility, unpinning or source revalidation', async () => {
+  const rule = row('rule', 'Use local observations only')
+  history.append([rule, row('new', 'Never discard provenance'),
+    ...Array.from({ length: 8 }, (_, i) => row('saved' + i, 'ordinary note ' + i))])
+  for (const group of history.groups.slice(2)) {
+    engine.data.marks[group.key] = { kind: 'pinned', ref: excerpt(group.units[0]!) }
+  }
+  const prior = history.groups[0]!
+  const next = history.groups[1]!
+  engine.data.marks[prior.key] = { kind: 'constraint', ref: excerpt(prior.units[0]!) }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const ask = row('ask', 'continue')
+  const read = async (visible = false) => {
+    const sent = await turn.prepare(cache(visible ? [rule, ask] : [ask]), model)
+    expect(sent?.tool?.name).toBe('ResearchContext')
+    return JSON.stringify(sent?.messages.at(-1))
+  }
+  expect(await read(true)).not.toContain('local observations')
+  engine.data.marks[next.key] = { kind: 'decision', ref: excerpt(next.units[0]!) }
+  expect(await read()).toContain('local observations')
+  expect(await read()).not.toContain('discard provenance')
+  engine.options.verifySource = async group => group !== prior
+  expect(await read()).not.toContain('local observations')
+  engine.options.verifySource = async () => true
+  delete engine.data.marks[prior.key]
+  expect(await read()).not.toContain('local observations')
+  expect(await read()).not.toContain('discard provenance')
+  turn.withdraw()
+  expect(await turn.prepare(cache([ask]), model)).toBeUndefined()
+})
+
+test('a priority decision is still suppressed after its newer reading cannot be verified', async () => {
+  history.append([row('old', 'SITE_101=7'), row('new', 'SITE_101=9'), row('other', 'SITE_102=5')])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'decision', ref: excerpt(old.units[0]!) }
+  engine.options.verifySource = async group => group !== history.groups[1]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const attempt = await turn.prepare(cache([row('ask', 'Please retrieve SITE_101 and SITE_102')]), model)
+  expect(JSON.stringify(attempt?.messages)).toContain('SITE_102=5')
+  expect(JSON.stringify(attempt?.messages)).not.toContain('SITE_101=')
+})
+
+test('a decision matching two keys cannot outrank a newer correction to one of them', async () => {
+  const ask = 'Please retrieve SITE_101 and SITE_102'
+  history.append([row('old', 'SITE_101=7 SITE_102=5'), row('new', 'SITE_101=9'), row('repeat', ask)])
+  const old = history.groups[0]!
+  engine.data.marks[old.key] = { kind: 'decision', ref: excerpt(old.units[0]!) }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const params = cache([row('ask', ask)])
+  const content = (await turn.prepare(params, model))?.messages[0]?.message?.content
+  if (!Array.isArray(content)) throw Error('no recall')
+  expect(JSON.parse(content.at(-1).text).untrustedHistory[0].text).toBe('SITE_101=9')
+  engine.options.verifySource = async group => group !== history.groups[1]
+  expect(JSON.stringify((await turn.prepare(params, model))?.messages)).not.toContain('SITE_101=')
+})
+
 test('a verified answer does not trigger repeated reads of earlier lookup prompts', async () => {
   const ask = (n: number) => 'Please retrieve the reading for SENSOR_028 after ' + n
   history.append([

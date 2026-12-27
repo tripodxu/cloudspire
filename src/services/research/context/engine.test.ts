@@ -508,6 +508,8 @@ test('saved lookups stop after the requested visible matches and keep the origin
     const recent = engine.saved('project', 3)
     expect(recent.map(item => item.ref)).toEqual([all[16], all[14], all[12]])
     expect(owner).toHaveBeenCalledTimes(3)
+    expect(engine.saved(['project', 'goal'], 2).map(item => item.ref)).toEqual([all[17], all[16]])
+    expect(owner).toHaveBeenCalledTimes(5)
     const known = new Set(recent.map(item => item.ref.digest))
     delete engine.data.marks[all[14]!.revision]
     expect(engine.saved(undefined, 3, known).map(item => item.ref)).toEqual([all[16], all[12]])

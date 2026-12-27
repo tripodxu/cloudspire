@@ -51,12 +51,20 @@ type Attempt = {
   sent: (message: HistoryRow | undefined) => Promise<void>
 }
 
+// Only compare explicit assignments. A historical label is never authority
+// to overwrite the user's current value or to interpret free-form prose.
+function* assignments(text: string) {
+  for (const match of text.matchAll(/(?:^|[^a-z0-9_-])([a-z_][a-z0-9_-]*)\s*=(?![=>])\s*([^\s=,;?!，；。？！]+)/gi)) {
+    yield [match[1]!.toLowerCase(), match[2]!] as const
+  }
+}
+
 export class ContextTurn {
   private withdrawn = false
   private readonly selectedModel: string
   private readonly reads = new AbortController()
   private readonly run
-  private initialPins?: Set<string>
+  private initialPins?: { digests: Set<string>; priority?: string }
   private ranked?: { key: string; refs: EvidenceRef[] }
   private tool?: ReturnType<typeof contextTool>
   private authorizedNow: () => boolean = () => false
@@ -159,6 +167,43 @@ export class ContextTurn {
     }
   }
 
+  private recallPins() {
+    const known = this.initialPins?.digests
+    if (known?.size === 0) return []
+    const saved = this.engine.saved(undefined, known?.size ?? 8, known)
+    if (!this.initialPins) {
+      let priority = saved.find(item => item.kind === 'constraint' || item.kind === 'decision')
+      if (!priority && saved.length === 8) {
+        priority = this.engine.saved(['constraint', 'decision'], 1)[0]
+        if (priority) saved.push(priority)
+      }
+      this.initialPins = { digests: new Set(saved.map(item => item.ref.digest)), priority: priority?.ref.digest }
+    }
+    return saved
+  }
+
+  private orderWithPriority(ranked: EvidenceRef[], priority: EvidenceRef, input: string) {
+    const history = this.engine.history
+    const hits = ranked.map(ref => ({
+      ref, keys: [...history.unavailableKeys(ref, input)], position: history.owner(ref)?.position ?? -1,
+    }))
+    // A joint match receives a higher search score, even if a newer
+    // correction covers just one of its keys. Verify that correction first.
+    if (hits.some(hit => hit.keys.length > 1)) hits.sort((a, b) => b.position - a.position)
+    const seen = new Set<string>()
+    const leading: EvidenceRef[] = []
+    const older: EvidenceRef[] = []
+    for (const { ref, keys } of hits) {
+      if (history.repeatsLookup(ref, input) || leading.length && keys.every(key => seen.has(key))) {
+        older.push(ref)
+        continue
+      }
+      leading.push(ref)
+      for (const key of keys) seen.add(key)
+    }
+    return [...leading, priority, ...older]
+  }
+
   private async collect(messages: HistoryRow[], folded: Set<string>, limit: number) {
     const existing = new Set(messages.map(m => m.uuid))
     const refs: EvidenceRef[] = []
@@ -166,7 +211,7 @@ export class ContextTurn {
     let addition: { type: 'text'; text: string } | undefined
     let tokens = 0
     const input = promptText(messages)
-    const candidates: EvidenceRef[] = []
+    let ranked: EvidenceRef[] = []
     const hidden = (ref: EvidenceRef) => {
       if (ref.kind !== 'session') return true
       const row = ref.unitId.replace(/\.\d+\.\d+$/, '')
@@ -191,33 +236,42 @@ export class ContextTurn {
       }
       // Filter the bounded page on every attempt: visibility can change
       // without a new history revision. Keep the five-source read ceiling.
-      if (this.ranked) candidates.push(...this.ranked.refs.filter(hidden).slice(0, 5))
+      if (this.ranked) ranked = this.ranked.refs.filter(hidden).slice(0, 5)
     }
-    const ranked = candidates.length
     const unavailable = new Set<string>()
     // Rank evidence for this question before filling any spare space with
     // saved facts. Include relative order so corrections remain distinguishable.
     // A tool can save its own readback. Do not move that text into the
     // earlier user prompt on the next tool call. Keep digests only, recheck
     // visibility and resolve again so an unpin or revocation takes effect.
-    if (this.initialPins?.size !== 0) {
-      const saved = this.engine.saved(undefined, this.initialPins?.size ?? 8, this.initialPins)
-      this.initialPins ??= new Set(saved.map(item => item.ref.digest))
-      candidates.push(...saved.map(item => item.ref).filter(hidden))
+    const saved = this.recallPins().filter(item => hidden(item.ref))
+    const priority = saved.find(item => item.ref.digest === this.initialPins?.priority &&
+      (item.kind === 'constraint' || item.kind === 'decision'))
+    const candidates = priority ? this.orderWithPriority(ranked, priority.ref, input ?? '') : [...ranked]
+    const current = new Map<string, string>()
+    if (priority) {
+      const prompt = messages.findLast(isRecallPrompt)
+      if (prompt) for (const block of parts(prompt)) {
+        if (block.type !== 'text' || !block.text) continue
+        for (const [key, value] of assignments(block.text)) current.set(key, value)
+      }
     }
-    for (const [index, ref] of candidates.entries()) {
+    candidates.push(...saved.filter(item => item !== priority).slice(0, priority ? 7 : 8).map(item => item.ref))
+    const checked = new Set<string>()
+    for (const ref of candidates) {
       const group = this.engine.history.owner(ref)
-      if (!group || refs.some(r => r.digest === ref.digest)) continue
+      if (!group || checked.has(ref.digest)) continue
       if (ref.kind === 'session' && quotes.length && input && !this.engine.data.marks[group.key] &&
           this.engine.history.repeatsLookup(ref, input)) continue
       // Even plain ASCII costs at least one estimated token per four UTF-16
       // units, plus the quote envelope. Avoid opening an oversized result
       // only to discard it. Explicit decompression has its own budget.
       if (ref.end - ref.start >= 4 * (limit - tokens)) continue
+      checked.add(ref.digest)
       const match = await this.run.resolve('memory', ref)
       if (this.withdrawn || this.signal.aborted) return
       if (match.status !== 'verified') {
-        if (index < ranked && input) {
+        if (ranked.some(item => item.digest === ref.digest) && input) {
           for (const key of this.engine.history.unavailableKeys(ref, input)) unavailable.add(key)
         }
         continue
@@ -225,6 +279,8 @@ export class ContextTurn {
       // Do not substitute an older value (including a pin) for a correction
       // that could not be verified. Other keys can still be used.
       if (unavailable.size && containsLookupKey(match.quote, unavailable)) continue
+      if (current.size && [...assignments(match.quote)].some(([key, value]) =>
+        current.has(key) && current.get(key) !== value)) continue
       if (quotes.some(item => item.text === match.quote)) continue
       const source = ref.kind === 'tool-result' ? ref.sourceId + '.' + ref.unitId : ref.unitId
       const item = { source: source + '@' + ref.start, exchange: group.position + 1, text: match.quote }

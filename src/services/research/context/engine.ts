@@ -181,14 +181,15 @@ export class ContextEngine {
 
   // Filter out hidden branches before paging. Recheck every selected citation
   // through ResearchRun before it enters a tool response or model request.
-  saved(stage?: MarkKind, limit = Infinity, within?: ReadonlySet<string>) {
+  saved(stage?: MarkKind | readonly MarkKind[], limit = Infinity, within?: ReadonlySet<string>) {
     const { marks } = this.data
+    const stages = typeof stage === 'string' ? [stage] : stage
     const result: ReturnType<typeof anchors> = []
     for (const id of Object.keys(marks).reverse()) {
       const mark = marks[id]!
       if (!pinned(mark.kind) || !this.history.group(id)) continue
       for (const item of anchors(mark).reverse()) {
-        if ((stage && item.kind !== stage) || !pinned(item.kind) ||
+        if ((stages && !stages.includes(item.kind)) || !pinned(item.kind) ||
             (within && !within.has(item.ref.digest)) || this.history.owner(item.ref)?.key !== id) continue
         result.push(item)
         if (result.length >= limit) return result
