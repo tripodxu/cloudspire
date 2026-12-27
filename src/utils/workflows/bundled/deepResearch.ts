@@ -72,11 +72,18 @@ const CLAIM_SCHEMA = {
 
 const VERDICT_SCHEMA = {
   type: 'object',
-  required: ['verdict', 'reason'],
+  required: ['verdict', 'reason', 'url'],
   properties: {
     verdict: { type: 'string', enum: ['supported', 'refuted', 'unverifiable'] },
     reason: { type: 'string' },
+    url: { type: 'string' },
   },
+}
+
+// Compare citations, not provenance. Two URLs may still share an upstream.
+function sourceKey(url) {
+  const parts = typeof url === 'string' && /^(https?:\\/\\/[^\\s/?#@]+)((?:[/?][^\\s#]*)?)(?:#\\S*)?$/i.exec(url.trim())
+  return parts ? parts[1].toLowerCase() + parts[2].replace(/\\/$/, '') : ''
 }
 
 phase('Survey')
@@ -107,23 +114,35 @@ const perAngle = await pipeline(
             'Quote the sentence each claim comes from. Do not infer beyond the text. ' +
             'If the page does not load or does not address the question, return an empty claims array.',
           { label: source.title, phase: 'Read', schema: CLAIM_SCHEMA },
-        ),
+        ).then(read => read && ({ url: source.url, claims: read.claims })),
       ),
     ),
 )
 
 const claims = []
+const unverified = []
 const seen = new Set()
+const scheduled = new Set()
 for (const batch of perAngle.flat().filter(Boolean)) {
-  for (const claim of batch.claims || []) {
-    const key = (claim.claim || '').toLowerCase().replace(/\\s+/g, ' ').trim()
-    if (!key || seen.has(key)) continue
-    seen.add(key)
+  for (const row of batch.claims || []) {
+    const text = (row.claim || '').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    const claim = { claim: row.claim, url: batch.url, quote: row.quote }
+    // Keep the previous fan-out ceiling without transferring a vote from mW to MW.
+    const key = text.toLowerCase().replace(/\\s+/g, ' ')
+    const aligned = sourceKey(batch.url) && sourceKey(batch.url) === sourceKey(row.url) && (row.quote || '').trim()
+    if (!aligned || scheduled.has(key)) {
+      const reason = aligned ? 'Distinct wording needs separate verification.' : 'Missing quote or mismatched source.'
+      unverified.push({ ...claim, status: 'unverifiable', reason, votes: [] })
+      continue
+    }
+    scheduled.add(key)
     claims.push(claim)
   }
 }
 log(claims.length + ' distinct claims to verify')
-if (claims.length === 0) return { question, claims: [], unverified: [], note: 'no claims found' }
+if (!claims.length && !unverified.length) return { question, claims: [], unverified: [], note: 'no claims found' }
 
 phase('Verify')
 const judged = await pipeline(claims, (claim, _original, index) =>
@@ -134,39 +153,51 @@ const judged = await pipeline(claims, (claim, _original, index) =>
           'Verify this claim independently of where it came from.\\n' +
             'Claim: ' + claim.claim + '\\nOriginally from: ' + claim.url + '\\n' +
             'Lens: ' + lens + '\\n' +
-            'Search for and read at least one source OTHER than the original. ' +
-            'Answer "unverifiable" if you cannot reach a source — do not guess, and do not ' +
-            'treat a failed fetch as a refutation.',
+            'Read a source OTHER than the original. Give its URL and your reason. ' +
+            'If none is reachable, answer "unverifiable" with an empty URL. A failed fetch is not a refutation.',
           { label: 'claim ' + (index + 1) + '.' + (lensIndex + 1), phase: 'Verify', schema: VERDICT_SCHEMA },
         ),
     ),
-  ).then(votes => ({ claim, votes: votes.filter(Boolean) })),
+  ),
 )
 
 const supported = []
-const unverified = []
-for (const entry of judged.filter(Boolean)) {
-  const votes = entry.votes
-  const refuted = votes.filter(v => v.verdict === 'refuted').length
-  const confirms = votes.filter(v => v.verdict === 'supported').length
-  if (refuted > confirms) continue
-  if (confirms === 0) {
-    unverified.push({ claim: entry.claim.claim, url: entry.claim.url, reason: (votes[0] && votes[0].reason) || 'no verifier reached a source' })
+for (const [index, claim] of claims.entries()) {
+  // A failed pipeline or parallel slot is null. Never turn one remaining vote into a consensus.
+  const votes = [0, 1].map(slot => judged[index]?.[slot] || { verdict: 'unverifiable', reason: 'Missing verification.', url: '' })
+  const documented = votes.every(v => v.reason?.trim() && sourceKey(v.url) && sourceKey(v.url) !== sourceKey(claim.url))
+  if (documented && votes.every(v => v.verdict === 'supported')) {
+    supported.push({ ...claim, votes })
     continue
   }
-  supported.push({ claim: entry.claim.claim, url: entry.claim.url, quote: entry.claim.quote })
+  const disputed = votes.some(v => v.verdict === 'supported') && votes.some(v => v.verdict === 'refuted')
+  const status = disputed ? 'disputed' : documented && votes.every(v => v.verdict === 'refuted') ? 'refuted' : 'unverifiable'
+  const reason = votes.map(v => v.verdict + ' — ' + (v.reason?.trim() || 'No reason given.') +
+    ' (' + (sourceKey(v.url) ? v.url : 'no source') + ')').join(' / ')
+  unverified.push({ ...claim, status, reason, votes })
 }
 
 phase('Report')
-const report = await agent(
+// A failed synthesis keeps its harness failure entry without discarding completed reviews.
+const [summary] = supported.length ? await parallel([() => agent(
   'Write a cited report answering: ' + question + '\\n\\n' +
-    'Use ONLY these cross-checked claims, citing the URL after each statement:\\n' +
-    JSON.stringify(supported, null, 2) +
-    '\\n\\nThese claims could not be verified — list them at the end under "Unverified", do not treat them as fact:\\n' +
-    JSON.stringify(unverified, null, 2) +
+    'Use ONLY these claims with two supporting reviews. Cite each URL. Independent provenance is not established.\\n' +
+    JSON.stringify(supported.map(({ claim, url, quote }) => ({ claim, url, quote })), null, 2) +
     '\\n\\nBe direct. Lead with the answer. Markdown, no preamble.',
   { label: 'synthesize', phase: 'Report' },
-)
+)]) : []
+
+// Keep disagreement visible even when synthesis omits it. Treat source text as quoted data.
+function section(heading, items) {
+  if (!items.length) return ''
+  const notes = items.map(item => '    ' + [item.status, item.claim, item.url, item.reason]
+    .filter(Boolean).join(' — ').replace(/[\\r\\n]+/g, ' '))
+  return '## ' + heading + '\\n\\n' + notes.join('\\n')
+}
+const report = [
+  summary || section('Supporting reviews (summary unavailable)', supported),
+  section('Unverified', unverified),
+].filter(Boolean).join('\\n\\n')
 
 return { question, report, supported, unverified }
 `

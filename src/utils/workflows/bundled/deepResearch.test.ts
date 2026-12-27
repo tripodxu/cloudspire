@@ -1,0 +1,117 @@
+import { expect, test } from 'bun:test'
+import type { ToolUseContext } from '../../../Tool.js'
+import { executeWorkflowScript, prepareWorkflowScript } from '../runtime.js'
+import { DEEP_RESEARCH_SCRIPT } from './deepResearch.js'
+
+const origin = 'https://fixture.invalid/paper'
+const supports = { verdict: 'supported', reason: 'Reproduced in a second sample.', url: 'https://a.invalid/data' }
+const contradicts = { verdict: 'refuted', reason: 'Skill fell on the held-out storms.', url: 'https://b.invalid/results' }
+const claim = (text: string) => ({ claim: text, quote: 'Observed: ' + text, url: origin })
+type Vote = typeof supports | null | Error
+type Claim = ReturnType<typeof claim>
+
+// Execute the bundled script in its real VM. No tools, network or model are available to this fixture.
+async function run(claims: Claim[], reviews: Vote[][], summary: string | Error = 'A short summary with no opposing evidence.') {
+  const prepared = prepareWorkflowScript(DEEP_RESEARCH_SCRIPT)
+  if ('error' in prepared) throw new Error(prepared.error)
+  const prompts: string[] = []
+  const outcome = await executeWorkflowScript({
+    vmScript: prepared.vmScript, workflowName: prepared.meta.name, runId: 'wf_public-fixture',
+    toolUseContext: {
+      abortController: new AbortController(), options: { mainLoopModel: 'fixture' },
+    } as unknown as ToolUseContext,
+    args: 'What was observed?',
+    canUseTool: async () => { throw Error('No tools in this fixture') },
+    onAgentController() {},
+    runAgentImpl: async ({ prompt, opts }) => {
+      prompts.push(prompt)
+      let value: unknown
+      if (opts?.label === 'plan angles') value = { angles: [{ angle: 'observations', query: 'skill' }] }
+      else if (opts?.phase === 'Survey') value = { sources: [{ url: origin, title: 'study', why: 'primary' }] }
+      else if (opts?.phase === 'Read') value = { claims }
+      else if (opts?.phase === 'Verify') {
+        const [, row, lens] = opts.label!.match(/^claim (\d+)\.(\d+)$/)!
+        value = reviews[Number(row) - 1]![Number(lens) - 1]
+        if (value instanceof Error) throw value
+      } else if (opts?.phase === 'Report') {
+        if (summary instanceof Error) throw summary
+        value = summary
+      } else throw Error('Unexpected stage')
+      return { agentId: 'fixture-' + prompts.length, value, tokens: 10, toolCalls: 0 }
+    },
+  })
+  expect(outcome.error).toBeUndefined()
+  const result = outcome.result as {
+    supported: Claim[]
+    unverified: (Claim & { status: string; reason: string; votes: Vote[] })[]
+    report: string
+  }
+  return { ...result, prompts, failures: outcome.failures }
+}
+
+test('a tie and a rejected claim stay out of synthesis, with both sides preserved in the delivered report', async () => {
+  const rows = [claim('Rainfall increased.'), claim('Wind strengthened.'), claim('FSS doubled.')]
+  const result = await run(rows, [[supports, supports], [supports, contradicts], [contradicts, contradicts]])
+  expect(result.supported.map(c => c.claim)).toEqual([rows[0]!.claim])
+  expect(result.prompts).toHaveLength(10)
+  const synthesis = result.prompts.at(-1)!
+  expect(synthesis).toContain(rows[0]!.quote)
+  expect(synthesis).not.toContain(rows[1]!.claim)
+  expect(synthesis).not.toContain(contradicts.reason)
+  expect(result.unverified).toMatchObject([
+    { ...rows[1], status: 'disputed', votes: [supports, contradicts] },
+    { ...rows[2], status: 'refuted' },
+  ])
+  for (const text of [rows[1]!.claim, rows[2]!.claim, origin, supports.url, supports.reason, contradicts.url, contradicts.reason]) {
+    expect(result.report).toContain(text)
+  }
+})
+
+test('missing, failed, uncertain and uncited votes cannot turn one confirmation into a fact', async () => {
+  const reviews: Vote[][] = [
+    [supports, null], [new Error('verifier failed'), supports], [null, null],
+    [supports, { verdict: 'unverifiable', reason: 'No observations.', url: '' }],
+    [supports, { ...supports, reason: ' ' }], [supports, { ...supports, url: '' }],
+    [supports, { ...supports, url: origin + '/#section' }],
+  ]
+  const rows = reviews.map((_, i) => claim('Trial ' + i))
+  const result = await run(rows, reviews)
+  expect(result.supported).toEqual([])
+  expect(result.unverified.map(c => c.claim)).toEqual(rows.map(c => c.claim))
+  expect(result.unverified.every(c => c.status === 'unverifiable' && c.reason.trim())).toBeTrue()
+  expect(result.report).toContain('No observations.')
+  expect(result.prompts).toHaveLength(3 + 2 * rows.length)
+  expect(result.failures).toHaveLength(1)
+})
+
+test('a reader cannot replace the requested page with another URL or supply an empty quote', async () => {
+  const forged = 'https://other.invalid/replaced'
+  const result = await run([{ ...claim('A'), url: forged }, { ...claim('B'), quote: ' ' }], [[supports, supports], [supports, supports]])
+  expect(result.supported).toEqual([])
+  expect(result.unverified.map(row => row.url)).toEqual([origin, origin])
+  expect(result.prompts.join(' ')).not.toContain(forged)
+  expect(result.report).not.toContain(forged)
+  expect(result.prompts).toHaveLength(3)
+})
+
+test('case-sensitive units never share a verdict or trigger additional verifier calls', async () => {
+  const low = claim('The sensor drew 1 mW.')
+  const high = claim('The sensor drew 1 MW.')
+  const result = await run([low, low, high], [[supports, supports]])
+  expect(result.supported.map(row => row.claim)).toEqual([low.claim])
+  expect(result.unverified.map(row => row.claim)).toEqual([high.claim])
+  expect(result.report).toContain(high.claim)
+  expect(result.prompts).toHaveLength(6)
+})
+
+test('failed synthesis preserves the original reviews and records a failure without retrying', async () => {
+  const rows = [claim('Rainfall increased.'), claim('Wind strengthened.')]
+  const result = await run(rows, [[supports, supports], [contradicts, supports]], new Error('synthesis unavailable'))
+  expect(result.failures).toHaveLength(1)
+  expect(result.supported).toMatchObject([rows[0]])
+  expect(result.unverified).toMatchObject([{ ...rows[1], status: 'disputed' }])
+  expect(result.report).toContain(rows[0]!.claim)
+  expect(result.report).toContain(contradicts.reason)
+  expect(result.report).toContain(supports.url)
+  expect(result.prompts).toHaveLength(8)
+})

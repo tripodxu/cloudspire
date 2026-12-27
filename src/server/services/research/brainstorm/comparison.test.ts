@@ -2,12 +2,13 @@ import { expect, test } from 'bun:test'
 import { isDeepStrictEqual } from 'node:util'
 import { evidenceLinkSchema, resolveResearchSelection } from '../../../../shared/research.js'
 import { createArtifacts } from './artifacts.js'
-import { answer, legacy, meter, questions, type Sample } from './comparison.fixture.js'
+import { answer, meter, publicWorkflow, questions, type Sample } from './comparison.fixture.js'
 import { runInput, type RunInput } from './contracts.js'
 import { executeBrainstorm } from './workflow.js'
 
-type Row = Awaited<ReturnType<typeof legacy>>
-type Mode = 'legacy' | RunInput['strategy']
+type PublicRow = Awaited<ReturnType<typeof publicWorkflow>>
+type Row = Omit<PublicRow, 'publicVotes'> & { publicVotes?: PublicRow['publicVotes'] }
+type Mode = 'publicWorkflow' | RunInput['strategy']
 const scopeId = 'fixture-scope'
 const selection = resolveResearchSelection({ version: 1, brainstorm: true })
 
@@ -135,31 +136,40 @@ test('30 fixed questions through the bundled deep-research and both Brainstorm V
   expect(new Set(questions.map(q => q.question)).size).toBe(30)
   const profile = process.env.B06_PROFILE === '1'
   const cpu = process.cpuUsage()
-  const modes: Mode[] = ['legacy', 'batch', 'dispute']
-  const rows: Record<Mode, Row[]> = { legacy: [], batch: [], dispute: [] }
+  const modes: Mode[] = ['publicWorkflow', 'batch', 'dispute']
+  const rows: Record<Mode, Row[]> = { publicWorkflow: [], batch: [], dispute: [] }
   const cold: Partial<Record<Mode, number>> = {}
   // Optional timing run: one cold, ten warm-up and two measured passes. Rotate
   // order per question. Coverage and cost are always for the first 30 only.
   for (let i = profile ? -11 : 0; i < questions.length * (profile ? 2 : 1); i++) {
     const sample = questions[(i < 0 ? -(i + 1) * 3 : i) % questions.length]!
     for (const mode of modes) {
-      const row = mode === 'legacy' ? await legacy(sample) : await modern(sample, mode)
+      const row = mode === 'publicWorkflow' ? await publicWorkflow(sample) : await modern(sample, mode)
       if (i === -11) cold[mode] = row.duration
       if (i >= 0) rows[mode].push(row)
     }
     modes.push(modes.shift()!)
   }
-  // Characterize the old behavior without modifying the public script.
+  // Re-evaluate the historical decision rule on the same votes as the current public script.
+  const current = rows.publicWorkflow.slice(0, questions.length)
   const mirror = questions.findIndex(q => q.scenario === 'mirror')
-  expect(rows.legacy[mirror]!.titles).toEqual([questions[mirror]!.hits[0]!.title])
-  expect(rows.legacy[questions.findIndex(q => q.scenario === 'tie')]!.tiedAsSupport).toBeGreaterThan(0)
-  const zero = rows.legacy[questions.findIndex(q => !q.budget.tokens)]!
+  expect(current[mirror]!.titles).toEqual([questions[mirror]!.hits[0]!.title])
+  expect(current[questions.findIndex(q => q.scenario === 'tie')]!.publicVotes!.oldRuleTies).toBeGreaterThan(0)
+  const oldRuleTies = current.reduce((n, row) => n + row.publicVotes!.oldRuleTies, 0)
+  const reportedDisputes = current.reduce((n, row) => n + row.publicVotes!.reportedDisputes, 0)
+  expect(oldRuleTies).toBe(18)
+  expect(reportedDisputes).toBe(oldRuleTies)
+  const zero = current[questions.findIndex(q => !q.budget.tokens)]!
   expect(zero.calls).toBeGreaterThan(0)
   expect(zero.pastLimit).toBe(zero.calls)
   for (const mode of modes) {
     const metrics = summarize(rows[mode], cold[mode])
+    if (mode === 'publicWorkflow') {
+      expect(metrics).toMatchObject({ tiedAsSupport: 0, fabricated: 0, cited: metrics.facts })
+      if (profile) console.log(mode, JSON.stringify({ ...metrics, oldRuleTies, reportedDisputes }))
+      continue
+    }
     if (profile) console.log(mode, JSON.stringify(metrics))
-    if (mode === 'legacy') continue
     expect(metrics).toMatchObject({
       independentRecallAt4: 1, anchors: 100, duplicateRefs: 0, emptyFalseHits: 0, fabricated: 0,
       tiedAsSupport: 0, counter: metrics.goldCounter, cited: metrics.facts, pastLimit: 0,

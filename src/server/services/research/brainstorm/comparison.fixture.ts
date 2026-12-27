@@ -92,11 +92,10 @@ export function meter({ budget }: Sample) {
   return { trace, record }
 }
 
-type OldClaim = { url: string; quote: string; claim: string }
+type PublicClaim = { url: string; quote: string; claim: string }
 
-// Run the actual default script unchanged. Mock only its AgentTool boundary,
-// replaying URLs, source text and verifier answers from this question's corpus.
-export async function legacy(sample: Sample) {
+// This is the currently bundled public script, not the frozen 06 handoff results.
+export async function publicWorkflow(sample: Sample) {
   const { hits, budget, question } = sample
   const { trace, record } = meter(sample)
   const start = performance.now()
@@ -114,7 +113,7 @@ export async function legacy(sample: Sample) {
     } as unknown as ToolUseContext,
     canUseTool: async () => { throw new Error('Offline fixture must not invoke tools') },
     onAgentController() {},
-    runId: 'wf_legacy-' + sample.id,
+    runId: 'wf_public-' + sample.id,
     args: { question },
     shared: { ...createWorkflowSharedCounters(), limiter: createLimiter(budget.concurrency) },
     tokenBudget: { total: budget.tokens, getTurnSpent: () => trace.outputTokens },
@@ -146,13 +145,13 @@ export async function legacy(sample: Sample) {
         const verdict = !witness ? 'unverifiable' : witness.negative === row.negative ? 'supported' : 'refuted'
         votes.set(row.url, (votes.get(row.url) ?? new Set()).add(verdict))
         excerpt = witness?.text
-        value = { verdict, reason: witness?.url ?? 'No independent source' }
+        value = { verdict, reason: witness?.text ?? 'No independent source', url: witness?.url ?? '' }
       } else if (opts?.phase === 'Report') {
         // Echo only the claims passed into the synthesis prompt, never the gold set.
-        const claims = JSON.parse(prompt.match(/\[[\s\S]*?\]/u)?.[0] ?? '[]') as OldClaim[]
+        const claims = JSON.parse(prompt.match(/\[[\s\S]*?\]/u)?.[0] ?? '[]') as PublicClaim[]
         value = claims.map(c => c.claim + ' ' + c.url).join('\n')
       } else {
-        throw new Error('Unknown legacy stage')
+        throw new Error('Unknown public workflow stage')
       }
       const schema = opts?.schema
       const body = JSON.stringify({
@@ -170,15 +169,28 @@ export async function legacy(sample: Sample) {
   const duration = performance.now() - start
   if (outcome.error && !outcome.error.includes('Workflow token budget exceeded')) throw new Error(outcome.error)
   if (outcome.failures.some(f => !f.includes('token budget exceeded'))) throw new Error(outcome.failures.join(', '))
-  const result = outcome.result as { supported?: OldClaim[] } | null
+  const result = outcome.result as {
+    supported?: PublicClaim[]
+    unverified?: (PublicClaim & { status: string; reason: string })[]
+    report?: string
+  } | null
   const claims = result?.supported ?? []
   const visible = claims.flatMap(c => hits.filter(h => h.url === c.url && h.text === c.quote && h.text === c.claim))
+  // The 06 rule accepted a one-to-one tie. Count those same votes separately from today's output.
+  const ties = [...votes].filter(([, pair]) => pair.has('supported') && pair.has('refuted')).map(([url]) => url)
+  const retained = (result?.unverified ?? []).filter(c => result?.report?.includes(c.reason) &&
+    result.report.includes(c.url) && hits.some(h => h.url === c.url && h.text === c.claim && h.text === c.quote))
+  const displayed = [...visible, ...retained.flatMap(c => hits.filter(h => h.url === c.url))]
   return {
     ...trace, duration,
     readBytes: hits.filter(h => reads.has(h.title)).reduce((n, h) => n + Buffer.byteLength(h.text), 0),
     facts: claims.length, cited: visible.length, forged: claims.length - visible.length,
-    tiedAsSupport: claims.filter(c => votes.get(c.url)?.has('supported') && votes.get(c.url)?.has('refuted')).length,
-    titles: visible.map(h => h.title), counter: visible.filter(h => h.negative).length,
+    publicVotes: {
+      oldRuleTies: ties.length,
+      reportedDisputes: ties.filter(url => retained.some(c => c.url === url && c.status === 'disputed')).length,
+    },
+    tiedAsSupport: claims.filter(c => ties.includes(c.url)).length,
+    titles: displayed.map(h => h.title), counter: displayed.filter(h => h.negative).length,
     plans: 0, followups: 0,
   }
 }
