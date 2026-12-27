@@ -145,7 +145,8 @@ export async function publicWorkflow(sample: Sample) {
         const verdict = !witness ? 'unverifiable' : witness.negative === row.negative ? 'supported' : 'refuted'
         votes.set(row.url, (votes.get(row.url) ?? new Set()).add(verdict))
         excerpt = witness?.text
-        value = { verdict, reason: witness?.text ?? 'No independent source', url: witness?.url ?? '' }
+        // The scripted reader copies the entire claim from this exact passage.
+        value = { aligned: true, verdict, reason: witness?.text ?? 'No independent source', url: witness?.url ?? '' }
       } else if (opts?.phase === 'Report') {
         // Organize only the IDs in the actual request. No access to the gold set.
         const claims = JSON.parse(prompt.split('\n').at(-1)!) as { id: string }[]
