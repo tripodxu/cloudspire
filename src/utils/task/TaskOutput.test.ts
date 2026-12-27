@@ -89,6 +89,26 @@ test('file mode preserves the size and only marks a complete read redundant', as
   expect(output.outputFileRedundant).toBe(true)
 })
 
+test('failed output reuses a matching progress sample but refreshes a stale one once', async () => {
+  const output = createOutput('file-error-cache', mock(() => {}), true)
+  const text = 'x'.repeat(getMaxOutputLength()) + 'cached diagnostic'
+  await writeTaskOutput(output.taskId, text)
+  const clock = spyOn(globalThis, 'setInterval')
+  const read = spyOn(fsOperations, 'tailFile')
+    .mockResolvedValueOnce({ content: 'cached diagnostic', bytesRead: 17, bytesTotal: text.length })
+  TaskOutput.startPolling(output.taskId)
+  const tick = clock.mock.calls.at(-1)![0] as () => void
+  tick()
+  await Promise.resolve()
+  expect(await output.failurePreview(await output.getStdout())).toEndWith('cached diagnostic')
+  expect(read).toHaveBeenCalledTimes(1)
+  await writeTaskOutput(output.taskId, text + '\nnew diagnostic')
+  expect(await output.failurePreview(await output.getStdout())).toEndWith('new diagnostic')
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls[1]![0]).toBe(output.path)
+  expect(read.mock.calls[1]![1]).toBeLessThanOrEqual(4096)
+})
+
 test('a slow file poll never stacks reads and a failed read allows the next tick', async () => {
   const progress = mock(() => {})
   const output = createOutput('file-slow', progress, true)

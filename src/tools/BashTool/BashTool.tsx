@@ -716,7 +716,7 @@ export const BashTool = buildTool({
       }
       if (interpretationResult.isError && !isInterrupt) {
         // stderr is merged into stdout (merged fd); outputWithSbFailures
-        // already has the full output. Pass '' for stdout to avoid
+        // already has the diagnostic preview. Pass '' for stdout to avoid
         // duplication in getErrorParts() and processBashCommand.
         throw new ShellError('', outputWithSbFailures, result.code, result.interrupted);
       }
@@ -903,6 +903,19 @@ async function* runShellCommand({
   // Start the command execution
   const resultPromise = shellCommand.result;
 
+  function finishForeground(result: ExecResult) {
+    try {
+      if (!result.outputFileSize || result.code === 0 || result.interrupted || result.backgroundTaskId ||
+          abortController.signal.aborted || !interpretCommandResult(command, result.code, result.stdout, '').isError) {
+        return result
+      }
+      // Capture progress before cleanup clears the task's last tail sample.
+      return shellCommand.taskOutput.failurePreview(result.stdout).then(stdout => ({ ...result, stdout }))
+    } finally {
+      shellCommand.cleanup()
+    }
+  }
+
   // Helper to spawn a background task and return its ID
   async function spawnBackgroundTask(): Promise<string> {
     const handle = await spawnShellTask({
@@ -1012,8 +1025,7 @@ async function* runShellCommand({
       t.unref();
     })]);
     if (initialResult !== null) {
-      shellCommand.cleanup();
-      return initialResult;
+      return finishForeground(initialResult)
     }
     if (backgroundShellId) {
       return {
@@ -1073,8 +1085,7 @@ async function* runShellCommand({
         }
         // Clean up stream resources for foreground commands
         // (backgrounded commands are cleaned up by LocalShellTask)
-        shellCommand.cleanup();
-        return result;
+        return finishForeground(result)
       }
 
       // Check if command was backgrounded (either via old mechanism or new backgroundAll)

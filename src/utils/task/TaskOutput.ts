@@ -1,4 +1,4 @@
-import { unlink } from 'fs/promises'
+import { lstat, unlink } from 'fs/promises'
 import { CircularBuffer } from '../CircularBuffer.js'
 import { logForDebugging } from '../debug.js'
 import { readFileRange, tailFile } from '../fsOperations.js'
@@ -53,6 +53,7 @@ export class TaskOutput {
   #outputFileRedundant = false
   /** Set by getStdout() — total file size in bytes. */
   #outputFileSize = 0
+  #previewAt = 0
 
   // --- Shared poller state ---
 
@@ -336,6 +337,7 @@ export class TaskOutput {
       // the <persisted-output> formatting and persistence downstream.
       this.#outputFileSize = bytesTotal
       this.#outputFileRedundant = bytesTotal <= bytesRead
+      if (!this.#outputFileRedundant) this.#previewAt = Date.now()
       return content
     } catch (err) {
       // Surface the error instead of silently returning empty. An ENOENT here
@@ -351,6 +353,32 @@ export class TaskOutput {
       )
       return `<bash output unavailable: output file ${this.path} could not be read (${code}). This usually means another Claude Code process in the same project deleted it during startup cleanup.>`
     }
+  }
+
+  /** Only for a failed foreground command whose file exceeded the inline preview. */
+  async failurePreview(stdout: string): Promise<string> {
+    const size = this.#outputFileSize
+    if (!this.stdoutToFile || this.#outputFileRedundant || !size) return stdout
+    // Fit both excerpts inside the original preview and formatError's 10k cap.
+    const limit = Math.min(PROGRESS_TAIL_BYTES, Math.floor(stdout.length / 2))
+    if (!limit) return stdout + '\n[Output truncated. Log tail unavailable.]'
+    const head = stdout.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
+    const cached = this.#lastFileProgress
+    let tail = cached?.[3] === size ? cached[1].slice(-limit) : ''
+    if (!tail) {
+      try {
+        const stat = await lstat(this.path)
+        if (stat.isFile() && stat.nlink === 1 && stat.size === size && stat.mtimeMs < this.#previewAt + 1) {
+          const sample = await tailFile(this.path, limit)
+          if (sample.bytesTotal === size && sample.bytesRead === limit) tail = sample.content
+        }
+      } catch {
+        // A missing or unreadable log must not mask the command's exit.
+      }
+    }
+    return tail
+      ? head + '\n[Output truncated. Last observed log excerpt follows.]\n' + tail.replace(/^[\uDC00-\uDFFF]/, '')
+      : head + '\n[Output truncated. Log tail unavailable.]'
   }
 
   /** Sync getter for ExecResult.stderr */
