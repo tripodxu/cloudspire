@@ -701,6 +701,8 @@ export const jp: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.pairedHint': '単位と間隔を統一し、予報のリードタイム（0～720 時間）を揃えます。基準の MAE から候補の MAE を引いた値が改善量です。',
   'research.brainstorm.trialInput.sample': '合成サンプルを入力',
   'research.brainstorm.trialInput.importFile': 'ファイルを読み込む',
+  'research.brainstorm.trialInput.exportPlan': 'パラメーターを出力',
+  'research.brainstorm.trialInput.exportPlanHint': 'Linux や HPC クラスターでのオフライン計算用に、現在のパラメーターだけを JSON で保存します。サンプルは不要で、ファイルにも含まれません。',
   'research.brainstorm.trialInput.reading': '読み込み中…',
   'research.brainstorm.trialInput.imported': '元ファイルの内容を保持しています。編集すると改行コードが変わる場合があります。',
   'research.brainstorm.trialInput.fileFailed': 'サンプルを読み込めません。UTF-8 の CSV、TSV、TXT ファイルを選択してください。',

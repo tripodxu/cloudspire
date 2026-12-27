@@ -701,6 +701,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.pairedHint': '使用相同單位、固定間隔與相同預報時效（0–720 小時）。改善量為基準 MAE 減去候選 MAE。',
   'research.brainstorm.trialInput.sample': '填入合成樣本',
   'research.brainstorm.trialInput.importFile': '匯入檔案',
+  'research.brainstorm.trialInput.exportPlan': '匯出參數',
+  'research.brainstorm.trialInput.exportPlanHint': '僅將目前參數匯出為 JSON，供 Linux 或 HPC 叢集離線重算。無須提供樣本，檔案也不含樣本。',
   'research.brainstorm.trialInput.reading': '正在讀取檔案…',
   'research.brainstorm.trialInput.imported': '已保留原始檔案內容。編輯文字可能會改變換行符號。',
   'research.brainstorm.trialInput.fileFailed': '無法讀取樣本。請選擇 UTF-8 編碼的 CSV、TSV 或 TXT 檔案。',

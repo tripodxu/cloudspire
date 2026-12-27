@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { FolderOpen } from 'lucide-react'
+import { Download, FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
 import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
+import { downloadTextFile } from '@/lib/sessionMarkdown'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
 import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
@@ -134,6 +135,11 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
     ? t('research.brainstorm.trialInput.rainQuestion', { threshold: spec.data.threshold })
     : t('research.brainstorm.trialInput.pairedQuestion', { threshold: spec.data.threshold, unit }))
 
+  function exportPlan() {
+    if (busy || !spec.success) return
+    downloadTextFile(JSON.stringify(spec.data, null, 2) + '\n', 'local-trial-plan.json', 'application/json;charset=utf-8')
+  }
+
   function submit() {
     if (busy || fileState || !spec.success || !validText || !question) return
     onSubmit({
@@ -194,6 +200,10 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
             {example && <Button size="sm" variant="secondary" disabled={!!text} onClick={() => edit(example)}>
               {t('research.brainstorm.trialInput.sample')}
             </Button>}
+            <Button size="sm" variant="ghost" className="ms-auto" icon={<Download size={14} strokeWidth={1.75} aria-hidden />}
+              title={t('research.brainstorm.trialInput.exportPlanHint')} disabled={busy || !spec.success} onClick={exportPlan}>
+              {t('research.brainstorm.trialInput.exportPlan')}
+            </Button>
             {sampleHint && <p className={muted} role="status">{sampleHint}</p>}
             {fileState === 'reading' && <p className={muted} role="status">{t('research.brainstorm.trialInput.reading')}</p>}
             {draft.imported && validText && <p className={muted} role="status">{t('research.brainstorm.trialInput.imported')}</p>}

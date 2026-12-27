@@ -701,6 +701,8 @@ export const kr: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.pairedHint': '단위, 간격, 예보 선행 시간(0~720시간)을 통일하세요. 개선량은 기준 MAE에서 후보 MAE를 뺀 값입니다.',
   'research.brainstorm.trialInput.sample': '합성 예시 입력',
   'research.brainstorm.trialInput.importFile': '파일 가져오기',
+  'research.brainstorm.trialInput.exportPlan': '매개변수 내보내기',
+  'research.brainstorm.trialInput.exportPlanHint': 'Linux 또는 HPC 클러스터에서 오프라인으로 계산할 수 있도록 현재 매개변수만 JSON으로 저장합니다. 표본은 필요하지 않으며 파일에도 포함되지 않습니다.',
   'research.brainstorm.trialInput.reading': '파일 읽는 중…',
   'research.brainstorm.trialInput.imported': '파일 원문을 보존했습니다. 텍스트를 편집하면 줄바꿈 형식이 달라질 수 있습니다.',
   'research.brainstorm.trialInput.fileFailed': '표본을 읽을 수 없습니다. UTF-8로 인코딩한 CSV, TSV 또는 TXT 파일을 선택하세요.',

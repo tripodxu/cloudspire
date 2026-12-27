@@ -4,12 +4,15 @@ import '@/components/research/library/abortSignalAny.testHelpers'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDefaultBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
 import { browserHost } from '@/lib/desktopHost/browserHost'
+import { downloadTextFile } from '@/lib/sessionMarkdown'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { ScopeForm } from '@/pages/research/brainstorm/ScopeForm'
+import { ScopeForm, TrialDraftDialog } from '@/pages/research/brainstorm/ScopeForm'
 import { BrainstormClient, type RunInput, type SelectionView } from '@/pages/research/brainstorm/client'
 import { runInput } from '../../../../../src/server/services/research/brainstorm/contracts'
 import { evaluateLocalTrial } from '../../../../../src/server/services/research/brainstorm/localTrial'
+
+vi.mock('@/lib/sessionMarkdown', () => ({ downloadTextFile: vi.fn() }))
 
 const selection: SelectionView = {
   version: 1, sessionId: 'first', revision: 'r1', recent: [], available: ['brainstorm'],
@@ -43,8 +46,72 @@ function startRead(text: string) {
   return () => act(async () => { finish(new TextEncoder().encode(text).buffer); await pending })
 }
 
-beforeEach(() => useSettingsStore.setState({ locale: 'en' }))
+beforeEach(() => {
+  useSettingsStore.setState({ locale: 'en' })
+  vi.mocked(downloadTextFile).mockClear()
+})
 afterEach(cleanup)
+
+it('exports parameters for offline use with no sample, calculation, file picker or network request', () => {
+  const send = vi.fn()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'))
+  try {
+    render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+    change('Research question', 'Private question')
+    expect(screen.queryByRole('button', { name: 'Export parameters' })).toBeNull()
+    enter()
+    const open = vi.spyOn(picker(), 'click')
+    const plan = screen.getByRole('button', { name: 'Export parameters' })
+    expect(plan).toBeDisabled()
+    change('Window end', '2024-07-02T08:00+08:00')
+    change('Threshold (mm)', '35.1234')
+    fireEvent.click(plan)
+    expect(downloadTextFile).not.toHaveBeenCalled()
+    change('Threshold (mm)', '35.125')
+    expect(plan).toBeEnabled()
+    expect(plan).toHaveAccessibleDescription(/JSON.*sample/i)
+    expect(submit()).toBeDisabled()
+    plan.focus()
+    fireEvent.click(plan)
+    expect(plan).toHaveFocus()
+    expect(downloadTextFile).toHaveBeenCalledExactlyOnceWith(expect.any(String),
+      'local-trial-plan.json', 'application/json;charset=utf-8')
+    const [text] = vi.mocked(downloadTextFile).mock.calls[0]!
+    const parsed = JSON.parse(String(text))
+    expect(parsed).toEqual({ version: 1, method: 'rain-24h', threshold: 35.125, endTime: '2024-07-02T08:00+08:00' })
+    expect(text).toBe(JSON.stringify(parsed, null, 2) + '\n')
+    expect(sampleData()).toHaveValue('')
+    expect(open).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { fetch.mockRestore() }
+})
+
+it('exports only edited paired draft parameters and leaves the imported sample and dialog untouched', async () => {
+  const send = vi.fn()
+  const cancel = vi.fn()
+  const spec = {
+    version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 1, stepHours: 6, count: 4, unit: 'K',
+  } as const
+  render(<TrialDraftDialog spec={spec} busy={false} onSubmit={send} onCancel={cancel} />)
+  change('Threshold (K)', '0.625')
+  change('Interval (hours)', '3')
+  change('Expected pairs', '2')
+  const raw = 'issue_time,valid_time,unit,obs,baseline,candidate\nprivate-row'
+  choose(raw)
+  await waitFor(() => expect(sampleData()).toHaveValue(raw))
+  const plan = screen.getByRole('button', { name: 'Export parameters' })
+  fireEvent.click(plan)
+  expect(downloadTextFile).toHaveBeenCalledOnce()
+  const [text] = vi.mocked(downloadTextFile).mock.calls[0]!
+  expect(JSON.parse(String(text))).toEqual({ ...spec, threshold: 0.625, stepHours: 3, count: 2 })
+  change('Expected pairs', '49')
+  expect(plan).toBeDisabled()
+  expect(sampleData()).toHaveValue(raw)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(send).not.toHaveBeenCalled()
+  expect(cancel).not.toHaveBeenCalled()
+})
 
 it.each(['CSV', 'tsv', 'txt'])('imports %s only on demand and preserves the exact UTF-8 sample through calculation', async extension => {
   const send = vi.fn<(input: RunInput) => void>()

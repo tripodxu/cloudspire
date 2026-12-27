@@ -699,6 +699,8 @@ export const en = {
   'research.brainstorm.trialInput.pairedHint': 'Use one unit, a fixed interval and the same forecast lead (0–720 h). Improvement equals baseline MAE minus candidate MAE.',
   'research.brainstorm.trialInput.sample': 'Use synthetic sample',
   'research.brainstorm.trialInput.importFile': 'Import file',
+  'research.brainstorm.trialInput.exportPlan': 'Export parameters',
+  'research.brainstorm.trialInput.exportPlanHint': 'Save the current parameters as JSON for offline use on Linux or an HPC cluster. No sample is needed or included.',
   'research.brainstorm.trialInput.reading': 'Reading file…',
   'research.brainstorm.trialInput.imported': 'Original bytes preserved. Editing the text can change line endings.',
   'research.brainstorm.trialInput.fileFailed': 'Could not read the sample. Choose a UTF-8 CSV, TSV or TXT file.',
