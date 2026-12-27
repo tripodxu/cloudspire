@@ -6376,11 +6376,15 @@ export class SessionService {
     fallbackWorkDir?: string,
     preservedPermissionMode?: string,
     preservedCustomTitle?: string | null,
+    launchPlaceholder?: { filePath: string },
   ): Promise<void> {
     if (isSideChatId(sessionId)) throw ApiError.conflict('Open a new side chat to clear temporary history')
-    researchLifecycle.revoke?.(sessionId)
-    this.antigravityAppendTargets.delete(this.memorySessionKey(sessionId))
     const persist = this.shouldPersistSession()
+    // A user clear always ends readers immediately, even on an empty session.
+    // Preparing the same metadata-only file for its first CLI keeps the
+    // selection. It never creates a permission or restores a cancelled one.
+    if (!launchPlaceholder || !persist) researchLifecycle.revoke?.(sessionId)
+    this.antigravityAppendTargets.delete(this.memorySessionKey(sessionId))
     const nextEpoch = (this.taskNotificationMutationEpochs.get(sessionId) ?? 0) + 1
     this.taskNotificationMutationEpochs.set(sessionId, nextEpoch)
     this.clearingTaskNotificationSessions.add(sessionId)
@@ -6391,6 +6395,7 @@ export class SessionService {
       await Promise.allSettled(pendingWrites.map((pending) => pending.promise))
 
       if (!persist || !this.shouldPersistSession()) {
+        if (persist && launchPlaceholder) researchLifecycle.revoke?.(sessionId)
         const storedInfo = await this.getSessionLaunchInfo(sessionId)
         const workDir = fallbackWorkDir && normalizeDriveRootPathForPlatform(fallbackWorkDir)
         const projectDir = workDir && this.sanitizePath(workDir)
@@ -6415,6 +6420,9 @@ export class SessionService {
         return
       }
       let found = await this.findSessionFile(sessionId)
+      if (launchPlaceholder && found?.filePath !== launchPlaceholder.filePath) {
+        throw ApiError.conflict('Session placeholder changed before launch')
+      }
       if (!found && fallbackWorkDir) {
         const resolvedPath = path.resolve(normalizeDriveRootPathForPlatform(fallbackWorkDir))
         const absWorkDir = await fs.realpath(resolvedPath).catch(() => resolvedPath)
@@ -6438,8 +6446,11 @@ export class SessionService {
         permissionMode: undefined as string | undefined,
         runtime: {} as { runtimeProviderId?: string | null, runtimeModelId?: string, effortLevel?: string, openAIFastMode?: boolean } }
       let detachesAntigravity = false
-      await streamBoundedHistory(found.filePath, entry => {
+      const scan = await streamBoundedHistory(found.filePath, entry => {
         const record = entry as RawEntry
+        if (launchPlaceholder && this.hasConversationTranscript([record])) {
+          throw ApiError.conflict('Session placeholder received a message before launch')
+        }
         if (record.type === 'session-meta') {
           // Unknown extension fields merge as patches. The runtime selection does
           // not: a complete selection without effortLevel means auto, so it is
@@ -6462,6 +6473,10 @@ export class SessionService {
       }, undefined, { maxRecordBytes: HISTORY_SEMANTIC_RECORD_BYTES }).catch(error => {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       })
+      if (launchPlaceholder && (!scan || scan.omittedRecords)) {
+        throw ApiError.conflict('Session placeholder could not be verified')
+      }
+      if (launchPlaceholder && detachesAntigravity) researchLifecycle.revoke?.(sessionId)
       const workDir = (preserved.workDir && normalizeDriveRootPathForPlatform(preserved.workDir))
         || (preserved.cwd && normalizeDriveRootPathForPlatform(preserved.cwd))
         || this.desanitizePath(found.projectDir) || fallbackWorkDir || process.cwd()
@@ -6533,6 +6548,7 @@ export class SessionService {
       }
       this.invalidateSessionListCache()
     } catch (error) {
+      if (launchPlaceholder) researchLifecycle.revoke?.(sessionId)
       // Clear aborts old-generation appends so none can land after a successful
       // transcript replacement. If replacement itself fails, restore any
       // terminal notification that the barrier interrupted; otherwise a

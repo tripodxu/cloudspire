@@ -939,13 +939,14 @@ export class ConversationService {
     if (shouldReplacePlaceholder) {
       // A collaboration session is named before its first turn starts. Replacing
       // that empty launch placeholder must not erase the only title copy before
-      // the CLI creates the real worktree transcript. User-initiated /clear does
-      // not pass a title and therefore keeps its existing reset semantics.
+      // the CLI creates the real worktree transcript. Bind this first-launch
+      // operation to its file so it cannot clear a different conversation.
       await sessionService.clearSessionTranscript(
         sessionId,
         workDir,
         undefined,
         launchInfo.customTitle,
+        { filePath: launchInfo.filePath },
       )
       // Replacing the empty placeholder must not erase the session's runtime
       // choice before its first turn writes a real transcript.

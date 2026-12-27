@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../../../scripts/pr/test-environment.js'
@@ -203,6 +203,51 @@ test('replacement, credential changes, restart and disabled ordinary memory neve
   expect(disabled.available).not.toContain('memory')
   expect((await request(endpoint, intent(disabled, 'memory', 'billion-context'))).status).toBe(403)
   expect((await select()).selection.memory).toBe('standard')
+})
+
+test('first launch of an empty session keeps pending choices but never grants authorization', async () => {
+  const { sessionService } = await import('../../services/sessionService.js')
+  const { requireResearchModule } = await import('../../services/research/selection.js')
+  const fresh = await sessionService.createSession(root)
+  sessionId = fresh.sessionId
+  endpoint = 'selection/' + sessionId
+  const launch = (await sessionService.getSessionLaunchInfo(sessionId))!
+  const picked = await select(intent(await select(), 'memory', 'billion-context'))
+  const pending = await select(intent(picked, 'papers', true))
+  expect(pending.pending).toBeTrue()
+  const access = await requireResearchModule(sessionId, 'papers')
+  await sessionService.clearSessionTranscript(sessionId, root, undefined, launch.customTitle, { filePath: launch.filePath })
+  expect(access.aborted).toBeFalse()
+  expect(await select()).toMatchObject({
+    pending: true, authorized: false, selection: pending.selection, revision: pending.revision,
+  })
+  // Clearing the same still-empty session manually must revoke immediately.
+  await sessionService.clearSessionTranscript(sessionId, root)
+  expect(access.aborted).toBeTrue()
+  expect((await select()).selection).toEqual(resolveResearchSelection(undefined))
+})
+
+test('launch cannot overwrite a placeholder that now has a conversation or an unreadable record', async () => {
+  const { sessionService } = await import('../../services/sessionService.js')
+  const { requireResearchModule } = await import('../../services/research/selection.js')
+  for (const record of [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'New turn' } }),
+    '{"type":"user",',
+  ]) {
+    const fresh = await sessionService.createSession(root)
+    sessionId = fresh.sessionId
+    endpoint = 'selection/' + sessionId
+    const launch = (await sessionService.getSessionLaunchInfo(sessionId))!
+    await select(intent(await select(), 'papers', true))
+    const access = await requireResearchModule(sessionId, 'papers')
+    appendFileSync(launch.filePath, record + '\n')
+    const original = readFileSync(launch.filePath)
+    await expect(sessionService.clearSessionTranscript(sessionId, root, undefined, null, {
+      filePath: launch.filePath,
+    })).rejects.toThrow(/placeholder/i)
+    expect(access.aborted).toBeTrue()
+    expect(readFileSync(launch.filePath)).toEqual(original)
+  }
 })
 
 test('archive, clear and deletion immediately end active readers without a later GET', async () => {

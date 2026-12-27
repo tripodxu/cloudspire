@@ -1469,7 +1469,7 @@ describe('ConversationService', () => {
       await expect(service.startSession(sessionId, tmpDir, 'ws://127.0.0.1/sdk/fixture', {
         providerId: 'openai-official', model: 'future-model', openAIFastMode: true,
       })).rejects.toThrow('Fixture stops before spawning')
-      expect(clear).toHaveBeenCalledWith(sessionId, tmpDir, undefined, null)
+      expect(clear).toHaveBeenCalledWith(sessionId, tmpDir, undefined, null, { filePath: info.filePath })
       expect(persist).toHaveBeenCalledWith(sessionId, expect.objectContaining({
         runtimeProviderId: 'openai-official', runtimeModelId: 'future-model', openAIFastMode: true,
       }))
