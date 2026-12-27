@@ -11,7 +11,10 @@ type Vote = typeof supports | null | Error
 type Claim = ReturnType<typeof claim>
 
 // Execute the bundled script in its real VM. No tools, network or model are available to this fixture.
-async function run(claims: Claim[], reviews: Vote[][], summary: string | Error = 'A short summary with no opposing evidence.') {
+async function run(
+  claims: Claim[], reviews: Vote[][], summary: string | Error = 'A short summary with no opposing evidence.',
+  allowance?: { total: number | null; spent: number },
+) {
   const prepared = prepareWorkflowScript(DEEP_RESEARCH_SCRIPT)
   if ('error' in prepared) throw new Error(prepared.error)
   const prompts: string[] = []
@@ -21,6 +24,7 @@ async function run(claims: Claim[], reviews: Vote[][], summary: string | Error =
       abortController: new AbortController(), options: { mainLoopModel: 'fixture' },
     } as unknown as ToolUseContext,
     args: 'What was observed?',
+    tokenBudget: allowance && { total: allowance.total, getTurnSpent: () => allowance.spent },
     canUseTool: async () => { throw Error('No tools in this fixture') },
     onAgentController() {},
     runAgentImpl: async ({ prompt, opts }) => {
@@ -45,9 +49,22 @@ async function run(claims: Claim[], reviews: Vote[][], summary: string | Error =
     supported: Claim[]
     unverified: (Claim & { status: string; reason: string; votes: Vote[] })[]
     report: string
+    note?: string
   }
   return { ...result, prompts, failures: outcome.failures }
 }
+
+test('an explicit zero or spent research allowance stops before any survey dispatch', async () => {
+  const rows = [claim('Rainfall increased.')]
+  for (const allowance of [{ total: 0, spent: 0 }, { total: 10, spent: 10 }, { total: 10, spent: 12 }]) {
+    const skipped = await run(rows, [[supports, supports]], undefined, allowance)
+    expect(skipped.prompts).toEqual([])
+    expect(skipped.supported).toEqual([])
+    expect(skipped.note).toContain('budget')
+  }
+  const unconstrained = await run(rows, [[supports, supports]], undefined, { total: null, spent: 0 })
+  expect(unconstrained.supported).toMatchObject(rows)
+})
 
 test('a tie and a rejected claim stay out of synthesis, with both sides preserved in the delivered report', async () => {
   const rows = [claim('Rainfall increased.'), claim('Wind strengthened.'), claim('FSS doubled.')]

@@ -20,6 +20,10 @@ export const DEEP_RESEARCH_SCRIPT = `export const meta = {
 
 const question = typeof args === 'string' ? args : (args && args.question) || ''
 if (!question) return { error: 'deep-research needs a question. Run /deep-research <question>.' }
+// A missing allowance is unbounded. An explicit zero is a request not to dispatch.
+if (budget.total !== null && budget.remaining() <= 0) {
+  return { question, supported: [], unverified: [], note: 'No research token budget remaining.' }
+}
 
 const ANGLE_SCHEMA = {
   type: 'object',

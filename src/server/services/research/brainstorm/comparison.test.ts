@@ -132,6 +132,13 @@ function summarize(rows: Row[], coldMs?: number) {
   }
 }
 
+test('the zero-allowance fixture still exposes the historical tie when run as a funded control', async () => {
+  const sample = questions.find(q => !q.budget.tokens)!
+  const control = await publicWorkflow({ ...sample, budget: { ...sample.budget, calls: 12, tokens: 24_000 } })
+  expect(control.publicVotes).toEqual({ oldRuleTies: 1, reportedDisputes: 1 })
+  expect(control.tiedAsSupport).toBe(0)
+})
+
 test('30 fixed questions through the bundled deep-research and both Brainstorm VM policies', async () => {
   expect(new Set(questions.map(q => q.question)).size).toBe(30)
   const profile = process.env.B06_PROFILE === '1'
@@ -157,11 +164,13 @@ test('30 fixed questions through the bundled deep-research and both Brainstorm V
   expect(current[questions.findIndex(q => q.scenario === 'tie')]!.publicVotes!.oldRuleTies).toBeGreaterThan(0)
   const oldRuleTies = current.reduce((n, row) => n + row.publicVotes!.oldRuleTies, 0)
   const reportedDisputes = current.reduce((n, row) => n + row.publicVotes!.reportedDisputes, 0)
-  expect(oldRuleTies).toBe(18)
+  // One of the historical 18 disputes came from a zero-allowance question.
+  // It now stops before survey. Exercise that same vote pair separately below.
+  expect(oldRuleTies).toBe(17)
   expect(reportedDisputes).toBe(oldRuleTies)
   const zero = current[questions.findIndex(q => !q.budget.tokens)]!
-  expect(zero.calls).toBeGreaterThan(0)
-  expect(zero.pastLimit).toBe(zero.calls)
+  expect(zero.calls).toBe(0)
+  expect(zero.pastLimit).toBe(0)
   for (const mode of modes) {
     const metrics = summarize(rows[mode], cold[mode])
     if (mode === 'publicWorkflow') {
