@@ -197,7 +197,8 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     const visible = compareWork(input, queries, sent, [])
     const conflicts = visible.conflicts.flatMap(c => c.links)
     if (stage === 'dispute' && !needsRecheck(report.candidates, conflicts)) return null
-    const data = packet(stage, input, sent, report.candidates, conflicts)
+    const data = packet(stage, input, sent, report.candidates, conflicts,
+      stage === 'dispute' ? index => report.evidence[index]?.ref.digest : undefined)
     const included = [...data.lookup.values()].flat()
     if (included.length < sent.length) {
       for (const coverage of view.coverage) {

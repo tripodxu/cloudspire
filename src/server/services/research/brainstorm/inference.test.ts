@@ -288,6 +288,86 @@ test('a dispute is bound to the subset actually sent, even if the report changes
   expect(target!.critiques).toEqual(['Check the baseline'])
 })
 
+test('review aliases follow the cited passage after renumbering without sending local or hidden identifiers', () => {
+  const hidden = quote('Private finding', 'hidden', 'github')
+  const rows = [hidden, ...sources]
+  const permitted = allowedQuotes(input, ['hidden'], rows)
+  const report = compareWork(input, [], rows, [])
+  const initial = packet('propose', input, permitted, [])
+  expect(applyResponse(JSON.stringify({ candidates: [draft('Lower error', 1)] }), initial, report, input)).toBe(true)
+  const item = report.candidates[0]!
+  const check = packet('challenge', input, permitted, [item])
+  expect(check.lookup.get('E2')![0]!.ref.sourceId).toBe('a')
+  const review = { id: item.id, verdict: 'challenge', reason: 'E2 contradicts the prediction.',
+    citations: [{ id: 'E2', relation: 'contradicts' }] }
+  expect(applyResponse(JSON.stringify({ reviews: [review] }), check, report, input)).toBe(true)
+  expect(item.critiques).toEqual(['[2] contradicts the prediction.'])
+  expect(item.links.map(link => link.ref.sourceId)).toEqual(['b', 'a'])
+
+  const rebuilt = structuredClone(item)
+  const digestAt = (index: number) => report.evidence[index]?.ref.digest
+  const second = packet('dispute', input, permitted, [rebuilt], [], digestAt)
+  expect(second.lookup.get('E1')![0]!.ref.sourceId).toBe('a')
+  expect(JSON.parse(second.request.content).candidates[0].critiques).toEqual(['E1 contradicts the prediction.'])
+  expect(second.request.content).not.toContain('Private finding')
+  expect(second.request.content).not.toContain(sources[0]!.ref.digest)
+  for (const limited of [
+    packet('dispute', input, [sources[1]!], [rebuilt], [], digestAt),
+    packet('dispute', input, permitted, [rebuilt]),
+    packet('dispute', input, permitted, [{ ...rebuilt, links: [] }], [], digestAt),
+  ]) expect(JSON.parse(limited.request.content).candidates[0].critiques).toEqual([])
+  const reply = { ...review, reason: 'E2 supports a separate observation.', verdict: 'plausible',
+    citations: [{ id: 'E2', relation: 'supports' }] }
+  expect(applyResponse(JSON.stringify({ reviews: [reply] }), second, report, input)).toBe(true)
+  expect(item.critiques).toEqual(['[2] contradicts the prediction.', '[3] supports a separate observation.'])
+})
+
+test('reviews reject unbound prose aliases without changing the candidate, preserving scientific notation', () => {
+  const report = propose(['Compare ERA5, E-2, 1E2 and the altitude response'])
+  const item = report.candidates[0]!
+  const check = packet('challenge', input, sources, [item])
+  const assess = (reason: string) => applyResponse(JSON.stringify({ reviews: [{
+    id: item.id, verdict: 'challenge', reason, citations: [{ id: 'E1', relation: 'supports' }],
+  }] }), check, report, input)
+  for (const prose of ['E2 was not cited', '未知来源E91。', '[2] was not assigned by the host']) {
+    expect(assess(prose)).toBe(false)
+  }
+  expect(item.disputed).toBe(false)
+  expect(item.critiques).toEqual([])
+  const legitimate = 'ERA5, E-2, 3.1E2 and CASE2 need a longer baseline.'
+  expect(assess(legitimate)).toBe(true)
+  expect(item.critiques).toEqual([legitimate])
+  expect(item.links.map(link => link.relation)).toEqual(['supports'])
+})
+
+test('a single vote cannot use one alias to support and contradict the same candidate', () => {
+  const proposal = draft('Unclear relation', 0)
+  proposal.citations.push({ id: 'E1', relation: 'contradicts' })
+  const report = proposals([proposal, draft('Valid control', 1)])
+  expect(report.candidates.map(item => item.original)).toEqual(['Valid control'])
+  const item = report.candidates[0]!
+  item.disputed = true
+  for (const stage of ['challenge', 'dispute'] as const) {
+    const check = packet(stage, input, sources, [item])
+    const assess = (citations: typeof proposal.citations) => applyResponse(JSON.stringify({
+      reviews: [{ id: item.id, verdict: 'challenge', reason: 'Check the sample.', citations }],
+    }), check, report, input)
+    expect(assess(proposal.citations)).toBe(false)
+    expect(item.links).toHaveLength(1)
+    expect(assess([proposal.citations[0]!, proposal.citations[0]!])).toBe(true)
+    expect(item.links).toHaveLength(1)
+    expect(item.links[0]!.relation).toBe('supports')
+  }
+  expect(item.critiques).toHaveLength(2)
+})
+
+test('proposal fields cannot carry transient evidence aliases into the next stage', () => {
+  const unsafe = draft('Recheck the control', 0)
+  unsafe.plan.measurement = 'Compare against E1'
+  const report = proposals([unsafe, draft('Use ERA5 in area E-2', 1)])
+  expect(report.candidates.map(item => item.original)).toEqual(['Use ERA5 in area E-2'])
+})
+
 test('large deliveries preserve counterevidence, source types and independent origins within the same cap', () => {
   const long = Array.from({ length: 44 }, (_, i) => quote('Result ' + i, 'mirror.' + i, 'artifact', 'one'))
   const tail = [

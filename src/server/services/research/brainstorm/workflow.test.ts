@@ -106,6 +106,33 @@ test('research transport observes Retry-After before another attempt and cancels
   } finally { wait.mockRestore() }
 })
 
+test('review aliases stay on the original passage when the VM reprioritizes evidence for a dispute', async () => {
+  const calls: ModelRequest[] = []
+  const view = await executeBrainstorm({
+    ...options, input: { ...input, materials: sample.materials.slice(0, 2), strategy: 'dispute' },
+    model: { id: 'm', label: 'review', async prepare(request) {
+      const body = JSON.stringify(request)
+      return { body, outputLimit: request.maxOutputTokens, async send() {
+        calls.push(request)
+        const reply = request.stage === 'propose'
+          ? { candidates: [JSON.parse(answer(sample, request)).candidates[1]] }
+          : { reviews: [{
+            id: 'hypothesis.1', verdict: 'challenge', reason: 'E2 raises a concern.',
+            citations: [{ id: 'E2', relation: 'contradicts' }],
+          }] }
+        return { text: JSON.stringify(reply), usage: { inputTokens: 100, outputTokens: 100 } }
+      } }
+    } },
+  })
+  expect(calls.map(request => request.stage)).toEqual(['propose', 'challenge', 'dispute'])
+  const check = JSON.parse(calls[1]!.content)
+  const reconsider = JSON.parse(calls[2]!.content)
+  expect(reconsider.evidence[0].text).toBe(check.evidence[1].text)
+  expect(reconsider.candidates[0].critiques).toEqual(['E1 raises a concern.'])
+  expect(view.report!.candidates[0]!.critiques).toEqual(['[1] raises a concern.', '[2] raises a concern.'])
+  expect(view.usage).toMatchObject({ modelCalls: 3, networkRequests: 0, reservedTokens: 0 })
+})
+
 test('a name cannot activate a user script and the normal workflow switch gates the VM', async () => {
   await expect(executeBrainstorm({ ...options, definition: { ...brainstormDefinition, source: 'inline' } })).rejects.toThrow()
   const before = process.env.CLAUDE_CODE_DISABLE_WORKFLOWS
