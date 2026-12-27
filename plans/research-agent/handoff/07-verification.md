@@ -36,6 +36,27 @@ bun --no-env-file $run exec bun --no-env-file scripts/pr/impact-report.ts --file
 
 `--files` 仅固定影响分析的路径集合。`--smoke impact` 使用仓库的 `check:impact`，会同时读取当前改动。主目录已有开发者改动时，请从精确提交的干净副本重做整体验收，保留原目录。脚本把 `PR_BASE_REF` 固定到 `137d22aef81f8be1f52b02f00799e8a86703d6c6`，需要本地已有该对象。基准端以 `git archive` 导出到临时目录，双方解析当前检出的同一份锁定依赖。候选端使用当前文件，不依赖 01～07 兄弟工作树。
 
+## 合入后的本地复核与 CLI 批准
+
+2026-12-27 16:38 UTC，项目方在本次会话明确批准这次 CLI 核心改动。范围限于基线 `137d22a` 至功能提交 `9b2cf469d3e57c0a142b493325f2b3874323d63d` 的研究集成、会话控制、工具分发及选定性能改动。没有批准缺少测试、变更覆盖率基线或跳过其他门禁。保留最初无标签的结果，便于复核。
+
+| 取证点 | 输入 | 结果 |
+| --- | --- | --- |
+| 07 合入前 | 无标签，`check:impact` | `Blocked: yes`，唯一原因是 CLI 核心变动需要批准 |
+| 合入后本地复核 | 本次 444 个路径，显式 `--labels allow-cli-core-change` | `Blocked: no`，退出 0，12 个检查保持不变 |
+
+两次覆盖 cli-core、desktop、docs、server，图中另有 3244 个文件依赖改动路径。标签参数只用于本次本地影响分析。未更改策略、全局设置或 GitHub 标签，未创建 PR。远程 PR 仍按仓库的提交者身份、标签和 CI 决定。后续无标签运行仍会按原规则报告。
+
+```powershell
+$run = 'scripts/quality-gate/research/run.ts'
+$paths = (Import-Csv -Delimiter "`t" -Encoding UTF8 plans/research-agent/handoff/07-files.tsv).path -join ','
+bun --no-env-file $run exec bun --no-env-file scripts/pr/impact-report.ts --files $paths --labels allow-cli-core-change
+```
+
+功能提交快进合入本地 `main` 后，按冻结锁离线补齐依赖，核验 XML、PDF、Zod 和桌面依赖从主目录解析。`inventory.ts --committed` 报 444 个路径、0 项差异。独立比对全部文件与 07 磁盘快照，314 个文件仅有换行差别。主目录 27 项已有改动的状态和内容摘要均保持原样。性能树 273 项亦保持原样。
+
+在该主目录逐项复跑 `matrix` 7 项、`admission` 1 项、`tools` 7 项、`sources` 6 项，合计 21 项通过。桌面脚本 `--self-test` 通过，版本定向 2 项通过、15 项未选。下文与各分报告中的 07 阶段结果不重复计入这组主目录数据。本次后续记录只更新两份说明及其清单，无执行代码变化。
+
 ## 本次实际结果
 
 下列是各阶段的通过组，前后有重叠。用例数、断言数、请求数分别统计，不把不同阶段加成总通过数。原始日志为本机临时产物。
@@ -72,7 +93,7 @@ bun --no-env-file $run --smoke impact
 
 ### 未通过、未运行与历史情况
 
-- **维护者门槛仍在。** 最终 `check:impact` 命令退出 0，识别 444 个路径，涉及 cli-core、desktop、docs、server。依赖图另有 3244 个文件导入了本次修改文件。报告为 `Blocked: yes`，要求维护者批准 CLI 核心变更并加 `allow-cli-core-change`。没有自行加标签或改策略。
+- **影响分析未豁免任何测试。** CLI 核心改动获批后的本地报告已解除该项阻塞，仓库完整门禁仍未运行。
 - **局部静态检查。** 以桌面 TypeScript API 读取各自 tsconfig 的定向诊断，桌面 147 文件为 0。根侧 225 文件仍有 13 个诊断。与基线核对，分布在相同的 5 个文件、位置对应的代码和诊断类型上。`local-index-activity-parity.test.ts` 2 个，`conversationService.ts` 4 个，`localIndex/activityIndex.ts` 1 个，`sessionService.ts` 5 个，`tokenEstimation.ts` 1 个。未做全仓类型通过声明。基线比对仅针对对应诊断点，不要求报文逐字相同。
 - **历史失败仍保留。** 05 单树的通用桌面冒烟曾失败，policy 和 chat-contract 没有整套通过，native 中止。05 的持久化和提供方检查早于其最后修改。07 通用权限手测与专用模拟不能替代这些检查。05 关闭态四组热 p95 都超标，retry 未完成。02 原生十压后自动找回 27/30，低于 95% 目标。
 - **本次未运行。** 最终影响清单中的 policy、desktop、mobile、server、provider-contract、chat-contract、agent-e2e、native、persistence-upgrade、docs、coverage 完整任务均按用户要求留待后续。另未运行完整 verify、通用 desktop-ui-smoke、五语全主题浏览器矩阵、Windows 编译或打包、真实账号和模型、原生通知、真实双窗口与整机回退。未验证项不能视作通过。
