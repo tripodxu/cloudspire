@@ -808,7 +808,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.failed': '未能完成请求。请检查本地服务后重试。',
   'research.brainstorm.recent': '本会话近期任务',
   'research.brainstorm.receipt': '本次报告未保留正文，仅有运行收据。若需重新分析，请新建研究。',
-  'research.brainstorm.saveHint': '报告仅在本次授权期间可用。需要留存时，请在关闭或切换会话前导出记录。',
+  'research.brainstorm.saveHint': '报告仅在本次授权期间可用。如需留存，请在关闭窗口或切换会话前导出。文件包含研究问题、入选的原文摘录及其来源，分享前请核对。',
   'research.brainstorm.new': '新建研究',
   'research.brainstorm.resume': '恢复研究',
   'research.brainstorm.authorizeResume': '重新授权并恢复',

@@ -808,7 +808,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.brainstorm.failed': '요청에 실패했습니다. 로컬 서비스를 확인한 뒤 다시 시도하세요.',
   'research.brainstorm.recent': '이 세션의 최근 실행',
   'research.brainstorm.receipt': '실행 기록만 남아 있습니다. 다시 분석하려면 새 연구를 시작하세요.',
-  'research.brainstorm.saveHint': '이 권한이 유지되는 동안에만 보고서를 볼 수 있습니다. 보관하려면 닫거나 세션을 변경하기 전에 내보내세요.',
+  'research.brainstorm.saveHint': '보고서는 이번 권한이 유효한 동안에만 볼 수 있습니다. 보관하려면 창을 닫거나 세션을 전환하기 전에 내보내세요. 파일에는 연구 질문과 선택한 원문 발췌문, 출처가 포함됩니다. 공유 전에 내용을 확인하세요.',
   'research.brainstorm.new': '새 연구',
   'research.brainstorm.resume': '연구 재개',
   'research.brainstorm.authorizeResume': '다시 허용하고 재개',

@@ -808,7 +808,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.brainstorm.failed': '処理できませんでした。ローカルサービスを確認し、再試行してください。',
   'research.brainstorm.recent': 'このセッションの最近の実行',
   'research.brainstorm.receipt': '実行記録のみが残っています。再分析するには、新しい調査を開始してください。',
-  'research.brainstorm.saveHint': 'レポートは今回の許可が有効な間のみ閲覧できます。保存する場合は閉じる前やセッションの切り替え前にエクスポートしてください。',
+  'research.brainstorm.saveHint': 'レポートは今回の許可が有効な間のみ閲覧できます。保存する場合は、ウィンドウを閉じる前やセッションを切り替える前にエクスポートしてください。ファイルには研究の問い、選択した原文の抜粋と出典が含まれます。共有前に内容をご確認ください。',
   'research.brainstorm.new': '新しい調査',
   'research.brainstorm.resume': '調査を再開',
   'research.brainstorm.authorizeResume': '再許可して再開',

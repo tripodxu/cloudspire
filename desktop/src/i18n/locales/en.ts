@@ -806,7 +806,7 @@ export const en = {
   'research.brainstorm.failed': 'Request failed. Check the local service and retry.',
   'research.brainstorm.recent': 'Recent runs in this session',
   'research.brainstorm.receipt': 'Only the run receipt remains. Start a new study to analyze the material again.',
-  'research.brainstorm.saveHint': 'Reports are available only during this session grant. To keep a copy, export before closing or switching sessions.',
+  'research.brainstorm.saveHint': 'This report is available only while access is active. To keep a copy, export before closing this window or switching sessions. The file includes your research question, selected excerpts and their sources. Review it before sharing.',
   'research.brainstorm.new': 'New study',
   'research.brainstorm.resume': 'Resume study',
   'research.brainstorm.authorizeResume': 'Authorize and resume',
