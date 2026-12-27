@@ -198,7 +198,8 @@ test('editing or rejecting a candidate discards its trial draft permanently with
     const reply = answer(sample, request)
     if (request.stage !== 'propose') return reply
     const base = JSON.parse(reply).candidates[0]
-    const plan = { ...base.plan, measurement: 'MAE improvement', success: 'Gain >= 1 degC', falsification: 'Gain < 1 degC' }
+    const plan = { ...base.plan, measurement: 'MAE reduction', falsification: 'Gain < 1 degC',
+      success: 'MAE reduction >= 1 degC; 2 pairs every 6 h; end 2024-03-01T08:00+08:00' }
     return JSON.stringify({ candidates: ['Compare station forecasts', 'Check the coastal sites'].map(statement =>
       ({ ...base, statement, plan, trialId: 'T1' })) })
   })

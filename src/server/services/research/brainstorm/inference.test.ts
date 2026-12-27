@@ -40,6 +40,14 @@ function draft(statement: string, i: number) {
 }
 
 type Proposal = ReturnType<typeof draft> & { trialId?: unknown; trialDraft?: unknown }
+function localDraft(statement: string, source: number, trialId: string, declaration: string) {
+  const candidate = draft(statement, source)
+  const success = declaration.replace(/^[^:：]+[:：]\s*/, '')
+  const measurement = success.split(/≥|>=/, 1)[0]!.trim()
+  const falsification = success.split(/[;；]/, 1)[0]!.replace(/≥|>=/, '<')
+  return { ...candidate, trialId, plan: { ...candidate.plan, measurement, success, falsification } }
+}
+
 function proposals(candidates: Proposal[], rows = sources, question = input.question) {
   const study = { ...input, question }
   const report = compareWork(study, [], rows, [])
@@ -82,8 +90,7 @@ test('a trial draft is a parameter suggestion and never part of the plan, model 
   }
   const report = compareWork(study, [], sources, [])
   const propose = packet('propose', study, sources, [])
-  const candidate = draft('Compare the paired temperature predictions', 0)
-  Object.assign(candidate.plan, { measurement: 'Baseline MAE minus candidate MAE', success: 'Gain ≥ 1 K', falsification: 'Gain < 1 K' })
+  const candidate = localDraft('Compare the paired temperature predictions', 0, 'T1', study.question.split('\n')[1]!)
   expect(propose.request.system).toContain('trialId')
   const reply = JSON.stringify({ candidates: [{ ...candidate, trialId: 'T1' }] })
   expect(applyResponse(reply, propose, report, study)).toBeTrue()
@@ -107,7 +114,13 @@ test('the two copyable examples from every local guide become user-bound proposa
     expect(examples).toHaveLength(2)
     const question = [input.question, ...examples].join('\n')
     const request = { ...input, language, question }
-    expect(Array.from(packet('propose', request, sources, []).trials)).toEqual([['T1', rain], ['T2', paired]])
+    const data = packet('propose', request, sources, [])
+    expect(data.request.system).toContain('plan.success')
+    expect(data.request.system).toContain('plan.measurement')
+    const report = compareWork(request, [], sources, [])
+    const candidates = examples.map((line, i) => localDraft('Test ' + i, i, 'T' + (i + 1), line))
+    expect(applyResponse(JSON.stringify({ candidates }), data, report, request)).toBeTrue()
+    expect(report.candidates.map(c => c.trialDraft)).toEqual([rain, paired])
     for (const altered of [
       question.replace('≥ 30', '< 30'), question.replace('1 K', '1 k'),
       question.replace('08:00+08:00', '08:00'), question.replace('30 mm', '30 mm/h'),
@@ -142,24 +155,48 @@ test('trial drafts require a complete, unambiguous declaration from the user, ne
   }
 })
 
+test('an alias cannot bind an unrelated or altered success criterion to a local calculation', () => {
+  const rainPlan = localDraft('Check a day of rainfall', 0, 'T1', rainLine)
+  const pairPlan = localDraft('Test forecast error', 0, 'T2', pairLine)
+  const question = [input.question, rainLine, pairLine].join('\n')
+  for (const [candidate, wrongPlan] of [
+    [rainPlan, pairPlan.plan],
+    [pairPlan, rainPlan.plan],
+    [rainPlan, { measurement: 'Paired MAE reduction' }],
+    [rainPlan, { success: '24 小时累计降水量 ≥ 50 mm；截至 2024-07-02T00:00Z' }],
+    [rainPlan, { success: rainPlan.plan.success.replace('≥', '>') }],
+    [pairPlan, { success: pairPlan.plan.success.replace('4 pairs', '3 pairs') }],
+    [pairPlan, { success: pairPlan.plan.success.replace('6 h', '12 h') }],
+    [pairPlan, { success: pairPlan.plan.success.replace('07-02', '07-03') }],
+    [pairPlan, { success: pairPlan.plan.success.replace('1 K', '1 degC') }],
+    [pairPlan, { success: 'MAE <= 1 K' }],
+  ] as const) {
+    const next = { ...candidate, plan: { ...candidate.plan, ...wrongPlan } }
+    const result = proposals([next], sources, question)
+    expect(result.candidates[0]!.plan).toEqual(next.plan)
+    expect(result.candidates[0]).not.toHaveProperty('trialDraft')
+  }
+})
+
 test('trial draft IDs are bound to the request and cannot import a different threshold, time, or sample', () => {
-  const study = { ...input, question: 'Local trial: 24-hour rainfall >= 30 mm; end 2024-07-02T00:00Z' }
+  const rule = 'Local trial: 24-hour rainfall >= 30 mm; end 2024-07-02T00:00Z'
+  const study = { ...input, question: rule }
   const report = compareWork(study, [], sources, [])
   const data = packet('propose', study, sources, [])
   study.question = pairLine
-  const candidate = { ...draft('Rainfall total', 0), trialId: 'T1' }
+  const candidate = localDraft('Rainfall total', 0, 'T1', rule)
   expect(applyResponse(JSON.stringify({ candidates: [candidate] }), data, report, study)).toBeTrue()
   expect(report.candidates[0]!.trialDraft).toEqual(rain)
   expect(report.candidates[0]).not.toHaveProperty('trialId')
   for (const trialId of ['T2', 'T0', 'T01', 'T1 ', 'E1', null, 1, { id: 'T1', sample: 'private' }]) {
-    expect(proposals([{ ...candidate, trialId }], sources, pairLine).candidates[0]).not.toHaveProperty('trialDraft')
+    expect(proposals([{ ...candidate, trialId }], sources, rule).candidates[0]).not.toHaveProperty('trialDraft')
   }
   for (const trialDraft of [
     rain, null, 'rain', [rain], { ...rain, endTime: '2024-07-02T01:00Z' }, { ...rain, threshold: 30.001 },
     { ...rain, sample: 'hidden observations' }, { ...paired, chosen: { online: true } },
   ]) {
     const untrusted = { ...candidate, trialDraft }
-    const result = proposals([untrusted], sources, rainLine)
+    const result = proposals([untrusted], sources, rule)
     expect(result.candidates[0]!.links[0]!.ref.sourceId).toBe('a')
     expect(result.candidates[0]).not.toHaveProperty('trialDraft')
     expect(JSON.stringify(result)).not.toContain('hidden observations')
@@ -168,14 +205,16 @@ test('trial draft IDs are bound to the request and cannot import a different thr
 
 test('trial drafts with different windows or thresholds keep separate evidence when the headline is identical', () => {
   const idea = 'Check the rainfall threshold'
+  const higher = rainLine.replace('30 mm', '35 mm')
+  const later = rainLine.replace('07-02', '07-03')
   const rows = [
-    { ...draft(idea, 0), trialId: 'T1' },
-    { ...draft(idea, 1), trialId: 'T1' },
-    { ...draft(idea, 1), trialId: 'T2' },
-    { ...draft(idea, 0), trialId: 'T3' },
+    localDraft(idea, 0, 'T1', rainLine),
+    localDraft(idea, 1, 'T1', rainLine),
+    localDraft(idea, 1, 'T2', higher),
+    localDraft(idea, 0, 'T3', later),
     draft(idea, 1),
   ]
-  const question = [rainLine, rainLine.replace('30 mm', '35 mm'), rainLine.replace('07-02', '07-03')].join('\r\n')
+  const question = [rainLine, higher, later].join('\r\n')
   const report = proposals(rows, sources, question)
   expect(report.candidates).toHaveLength(4)
   const sourcesFor = (spec?: { threshold: number; endTime: string }) => report.candidates

@@ -13,7 +13,8 @@ const proposal = {
   counterexample: 'The total is below 35 mm.', uncertainty: 'One day cannot establish a trend.',
   plan: {
     baseline: '35 mm', variable: 'Hourly rainfall', data: 'A complete day',
-    measurement: 'Sum 24 hourly amounts', success: 'Total ≥ 35 mm', falsification: 'Total < 35 mm',
+    measurement: '24-hour rainfall', success: '24-hour rainfall ≥ 35 mm; end 2024-07-02T00:00Z',
+    falsification: 'Total < 35 mm',
     resources: 'One local calculation', stop: 'Stop at a missing hour.',
   },
   citations, trialId: 'T1',
