@@ -24,6 +24,23 @@ test('empty, partial or invalid commands cannot start a long lane', () => {
   expect(() => jobs(['exec', '--desktop', 'cmd'])).toThrow()
 })
 
+test('agent checks are individually selectable and repetition is explicitly opt-in', () => {
+  const names = ['agent-evidence', 'agent-recall', 'agent-tools']
+  expect(jobs(['--smoke', 'agent-repeat'])).toEqual([])
+  const repeat = jobs(['--full', 'agent-repeat'])
+  expect(repeat.map(job => job.id)).toEqual(names)
+  for (const name of names) {
+    const [short] = jobs(['--smoke', name])
+    expect(short!.command).toContain('test')
+    expect(short!.command.join(' ')).not.toMatch(/--rerun|--full|verify|--live/)
+    const long = repeat.find(job => job.id === name)!
+    expect(long.command.filter(arg => !arg.startsWith('--rerun-each='))).toEqual(short!.command)
+    expect(long.command).toContain('--rerun-each=10')
+    expect(long.record).toBeTrue()
+    expect(short!.command.filter(arg => arg.endsWith('.test.ts')).every(arg => arg.startsWith('./src/'))).toBeTrue()
+  }
+})
+
 test('profile groups keep measurements and diagnostics even on failure', async () => {
   const output = await mkdtemp(join(tmpdir(), 'research-logs-'))
   try {

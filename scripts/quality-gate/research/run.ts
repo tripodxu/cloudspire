@@ -13,7 +13,23 @@ const test = [...bun, 'test', '--max-concurrency=1']
 type Job = { id: string; command: string[]; desktop?: boolean; record?: boolean; env?: Record<string, string> }
 const check = (id: string): Job => ({ id, command: [...bun, 'run', 'check:' + id], env: { PR_BASE_REF: RESEARCH_BASE } })
 const tests = (id: string, ...files: string[]): Job => ({ id, command: [...test, ...files] })
+const brainstorm = './src/server/services/research/brainstorm/'
+const agentChecks = [
+  tests('agent-evidence', ...['artifacts', 'sources', 'analysis', 'inference', 'comparison', 'provider', 'workflow', 'host']
+    .map(name => brainstorm + name + '.test.ts'), './src/server/services/research/library/relationships.test.ts'),
+  tests('agent-recall', './src/services/research/context/history.test.ts', './src/services/research/context/turn.test.ts',
+    './src/tools/ResearchContextTool/ResearchContextTool.test.ts', './src/services/api/dumpPrompts.test.ts',
+    './src/services/api/traceCapture.semantic.test.ts', './src/server/services/diagnosticRedaction.test.ts',
+    './src/server/services/research/insights/trace.test.ts'),
+  tests('agent-tools', './src/utils/workflows/bundled/deepResearch.test.ts',
+    './src/tools/WebSearchTool/feedback.test.ts', './src/tools/WebSearchTool/backend.test.ts',
+    './src/tools/WebSearchTool/deepseekSearch.test.ts', './src/tools/WebFetchTool/WebFetchTool.test.ts',
+    './src/tools/WebFetchTool/utils.test.ts', './src/tools/BashTool/commandSemantics.test.ts',
+    './src/tools/BashTool/failureOutput.test.ts', './src/utils/task/TaskOutput.test.ts',
+    './src/tools/GitHubIntelligenceTool/GitHubIntelligenceTool.test.ts'),
+]
 const smoke: Job[] = [
+  ...agentChecks,
   { ...tests('matrix', './src/server/api/research/selection.test.ts'), env: { CLOUDSPIRE_RESEARCH_MATRIX: '1' } },
   tests('admission', './src/services/research/context/admission.test.ts'),
   tests('sources', './src/server/services/research/brainstorm/desktopSources.test.ts'),
@@ -27,6 +43,9 @@ const smoke: Job[] = [
   check('impact'),
 ]
 const groups: Record<string, Job[]> = {
+  'agent-repeat': agentChecks.map(job => ({
+    id: job.id, command: [...test, '--rerun-each=10', ...job.command.slice(test.length)],
+  })),
   baseline: [
     { id: 'cli', command: [...bun, folder + 'cli.ts', '--full'] },
     { id: 'cli-fallback', command: [...bun, folder + 'cli.ts', '--full', 'fallback'] },
@@ -81,7 +100,7 @@ export function jobs(args: string[]): Job[] {
   if (!name || more.length) return []
   if (flag === '--smoke') return smoke.filter(job => job.id === name)
   if (flag === '--full' && Object.hasOwn(groups, name)) {
-    return groups[name]!.map(job => ({ ...job, record: ['context', 'papers', 'github', 'brainstorm'].includes(name) }))
+    return groups[name]!.map(job => ({ ...job, record: ['context', 'papers', 'github', 'brainstorm', 'agent-repeat'].includes(name) }))
   }
   if (flag === '--full' && laneNames.includes(name)) return [check(name)]
   return []
@@ -142,7 +161,7 @@ async function main(args: string[]) {
   if (dirname(await realpath(root)) !== await realpath(candidateRoot)) throw new Error('Unexpected evidence path')
   const evidence = await mkdtemp(join(root, 'research-check-'))
   console.log('Evidence', evidence)
-  const results = []
+  const results: (Awaited<ReturnType<typeof execute>> | { id: string; code: number; error: string })[] = []
   for (const job of selected) {
     console.log('Starting', job.id)
     const result = await execute(job, evidence).catch(error => ({
