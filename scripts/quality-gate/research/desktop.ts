@@ -10,12 +10,14 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --preview
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-paired
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-draft
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
 No arguments only shows this text. --self-test parses fixture code without starting a server.
 --preview opens no browser. Use the printed localhost URL and Ctrl+C to clean up.
 --trial runs just the synthetic 24-hour rainfall, verification and in-memory export check.
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
+--trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
 The integrated run clicks the ordinary Write permission and traces two local sources.
 Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
@@ -26,18 +28,19 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
   if (args.length === 1 && args[0] === '--preview') return 'preview'
   if (args.length === 1 && args[0] === '--trial') return 'trial'
   if (args.length === 1 && args[0] === '--trial-paired') return 'trial-paired'
+  if (args.length === 1 && args[0] === '--trial-draft') return 'trial-draft'
   if (args.length === 1 && args[0] === '--full') return 'both'
   const scenario = args[2]
   if (args.length === 3 && args[0] === '--full' && args[1] === '--only' &&
       (scenario === 'permission' || scenario === 'sources' || scenario === 'appearance')) return scenario
-  throw Error('Unknown arguments. Use --help. Automated scenarios require --trial, --trial-paired or --full.')
+  throw Error('Unknown arguments. Use --help. Specify one trial or --full.')
 }
 
 const root = resolve(import.meta.dir, '../../..')
@@ -48,6 +51,7 @@ async function selfTest() {
   assert.equal(parse(['--preview']), 'preview')
   assert.equal(parse(['--trial']), 'trial')
   assert.equal(parse(['--trial-paired']), 'trial-paired')
+  assert.equal(parse(['--trial-draft']), 'trial-draft')
   assert.throws(() => parse(['--full', '--only', 'trial']))
   assert.equal(parse(['--full']), 'both')
   for (const mode of ['permission', 'sources', 'appearance']) {
@@ -130,11 +134,13 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
   })
   const children: { child: Bun.Subprocess; log: string; name: string }[] = []
   const { state, runtime } = fixtureRuntime()
+  const draft = mode === 'trial-draft' ? (await import('./desktopDraft')).draftProvider() : undefined
   state.releases = [Object.assign(release(1), { body: releaseBody, target_commitish: head })]
   const github = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     fetch(request) {
       const url = new URL(request.url)
+      if (draft && request.method === 'POST') return draft.respond(request)
       if (request.method !== 'GET' || request.headers.has('authorization')) return new Response(null, { status: 403 })
       return runtime.send('https://api.github.com' + url.pathname + url.search,
         { method: 'GET', headers: request.headers, redirect: 'manual' })
@@ -155,7 +161,7 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
   const started = Date.now()
   let failure: unknown
   try {
-    seedDesktopUiSmokeProvider(sandbox.configDir)
+    seedDesktopUiSmokeProvider(sandbox.configDir, draft ? github.port : undefined)
     const project = join(sandbox.home, 'project')
     const pdf = join(project, 'alpha.pdf')
     mkdirSync(project)
@@ -207,13 +213,14 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const flags = mode === 'trial' || mode === 'trial-paired' ? ['--' + mode] : ['--full', mode]
+      const flags = mode.startsWith('trial') ? ['--' + mode] : ['--full', mode]
       const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
       })
       const code = await Promise.race([driver.exited, failureWatch, stop.promise.then(() => -1)])
       assert.equal(code, 0, 'UI driver failed. See ' + out)
+      if (draft) writeFileSync(join(out, 'model-stages.json'), JSON.stringify(draft.verifiedStages()) + '\n')
       if (mode === 'sources' || mode === 'both') {
         assert.ok(state.requests.some(r => r.path.includes('/releases')), 'Missing loopback release')
       } else {

@@ -1,15 +1,39 @@
 import { expect, test } from 'bun:test'
 import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
+import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
   capturePairedExport, captureTrialExport, injectPairedFile, pairedDigest, pairedFileName, pairedMarkdown, pairedSample,
-  rainDigest, rainMarkdown,
+  rainDigest, rainMarkdown, rainSample,
 } from './desktopTrial.js'
 import { evaluateLocalTrial } from '../../../src/server/services/research/brainstorm/localTrial.js'
 import { formatRecord } from '../../../desktop/src/pages/research/brainstorm/record.js'
 import { report, view } from '../../../desktop/src/pages/research/brainstorm/report.fixture.js'
 import { en } from '../../../desktop/src/i18n/locales/en.js'
 import { zh } from '../../../desktop/src/i18n/locales/zh.js'
+
+test('the draft provider admits one public proposal and review but never a local sample or a third call', async () => {
+  const fixture = draftProvider()
+  const request = (review = false, text = draftExcerpt) => new Request('http://127.0.0.1:1/v1/messages', {
+    method: 'POST',
+    body: JSON.stringify({
+      stream: false, system: review ? 'Review' : 'T1=rain-24h',
+      messages: [{ role: 'user', content: JSON.stringify({
+        question: draftQuestion, evidence: [{ id: 'E1', kind: 'artifact', text, origins: 1 }],
+        ...(review && { candidates: [{ id: 'hypothesis.1' }] }),
+      }) }],
+    }),
+  })
+  expect((await fixture.respond(request())).status).toBe(200)
+  expect(() => fixture.verifiedStages()).toThrow()
+  expect((await fixture.respond(request(true))).status).toBe(200)
+  expect(fixture.verifiedStages()).toEqual(['propose', 'challenge'])
+  expect((await fixture.respond(request())).status).toBe(400)
+  expect(() => fixture.verifiedStages()).toThrow()
+  const rejected = await draftProvider().respond(request(false, rainSample))
+  expect(rejected.status).toBe(400)
+  expect(await rejected.text()).not.toContain('amount_mm')
+})
 
 test('the paired case seeds a disposable Chinese dark profile before the first desktop import', () => {
   const html = '<script type="module" src="/src/main.tsx"></script>'
@@ -35,6 +59,10 @@ test('the isolated local trial is opt-in and never implied by broader desktop mo
     expect(() => parse(args)).toThrow()
   }
   expect(parse(['--trial-paired'])).toBe('trial-paired')
+  expect(parse(['--trial-draft'])).toBe('trial-draft')
+  for (const args of [['--trial-draft', '--trial'], ['--full', '--only', 'trial-draft'], ['--trial-draft', '--full']]) {
+    expect(() => parse(args)).toThrow()
+  }
 })
 
 test('paired import sends the raw UTF-8 file and yields a distinct below-threshold record', async () => {

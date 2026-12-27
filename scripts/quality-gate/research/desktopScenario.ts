@@ -18,7 +18,8 @@ const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, S
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
 const root = resolve(import.meta.dir, '../../..')
 const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-paired'
-const trialOnly = pairedTrial || process.argv.length === 3 && process.argv[2] === '--trial'
+const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-draft'
+const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
 const mode = trialOnly ? 'trial' : process.argv[3]
 assert.ok(import.meta.main && (trialOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
@@ -201,9 +202,44 @@ async function verifySource(kind: string) {
   await activate(entry + '?.querySelector(\'button[aria-label^="Verify source"]\')')
 }
 
+async function openTrialDraft(study: string) {
+  const { draftQuestion, draftExcerpt } = await import('./desktopDraft')
+  const source = study + ' section[aria-label] '
+  const field = study + ' textarea[required]'
+  await wait('!!' + one(field) + ' && !!' + one(study + ' input[max="12"]:enabled'))
+  await step('fill', field, draftQuestion)
+  await step('fill', source + 'input[maxlength="120"]:not([placeholder])', 'Synthetic bulletin')
+  await step('fill', source + 'textarea', draftExcerpt)
+  await step('fill', study + ' input[max="12"]', '2')
+  await step('fill', study + ' input[max="1048576"]', '24000')
+  await activate(all(study + ' label') + '.find(l=>l.innerText.includes("Local material"))?.querySelector(\'input[type="checkbox"]\')')
+  await click('Start · up to 2 calls and 24000 tokens', study)
+  await activate(all(study + ' [role="tab"]') + '.find(el=>el.innerText.includes("Hypotheses") && el.innerText.includes("1"))')
+  const open = button('Review local draft', study)
+  await wait('!!(' + open + ') && ' + contains(study, '24-hour rainfall ≥ 35 mm'))
+  await step('eval', '(' + open + ').scrollIntoView({block:"center"})')
+  await shot('trial-draft-offer')
+  await activate(open, 'Enter')
+  const draft = named(dialog, 'Review local draft')
+  const threshold = draft + ' input[inputmode="decimal"]'
+  await wait(one(threshold) + '?.value==="35" && ' + one(draft + ' textarea') + '?.value==="" && ' +
+    '!!(' + button('Calculate locally', draft) + ')?.disabled && !(' + button('Use synthetic sample', draft) + ')')
+  await shot('trial-draft-empty')
+  // Confirm that changing a parameter in the new form does not mutate the proposed experiment.
+  await step('fill', threshold, '30')
+  await step('press', 'Escape')
+  await wait('!' + one(draft) + ' && ' + contains(study, '24-hour rainfall ≥ 35 mm'))
+  await activate(open)
+  await wait(one(threshold) + '?.value==="35" && ' + one(draft + ' textarea') + '?.value===""')
+  await step('fill', threshold, '30')
+  return draft
+}
+
 async function trial() {
   const { trialFixture, injectPairedFile, pairedFileName } = await import('./desktopTrial')
-  const { t, sample, digest, capture, prefix, status, metrics } = trialFixture(pairedTrial)
+  const fixture = trialFixture(pairedTrial)
+  const { t, sample, digest, capture, status, metrics } = fixture
+  const prefix = draftTrial ? 'trial-draft' : fixture.prefix
   const study = named(dialog, t['research.brainstorm.title'])
   const original = named(dialog, t['research.brainstorm.source'])
   const off = { papers: false, github: false, brainstorm: false }
@@ -222,14 +258,16 @@ async function trial() {
   }
   await observe('before local trial', off)
   await activate(one(study + ' input[role="switch"]:not(:checked)'))
-  await click(t['research.brainstorm.trialInput.trial'], study)
+  const form = draftTrial ? await openTrialDraft(study) : study
+  if (!draftTrial) await click(t['research.brainstorm.trialInput.trial'], study)
   if (pairedTrial) {
     const method = study + ' select:has(option[value="paired-mae"])'
     await wait('!!' + one(method))
     await step('select', method, 'paired-mae')
     await wait(contains(study, t['research.brainstorm.trialInput.pairedHint']))
   }
-  await click(t['research.brainstorm.trialInput.sample'], study)
+  if (draftTrial) await step('fill', form + ' textarea', sample)
+  else await click(t['research.brainstorm.trialInput.sample'], study)
   const privateName = '!document.body.textContent.includes(' + quote(pairedFileName) + ')'
   if (pairedTrial) {
     await wait(contains(study, t['research.brainstorm.trialInput.pairedExample']) +
@@ -238,10 +276,10 @@ async function trial() {
     await wait(contains(study, t['research.brainstorm.trialInput.imported']) + ' && ' + privateName)
   }
   // The textarea normalizes line endings. The source and export must not.
-  await wait(one(study + ' textarea') + '?.value===' + quote(sample.replaceAll('\r\n', '\n')))
+  await wait(one(form + ' textarea') + '?.value===' + quote(sample.replaceAll('\r\n', '\n')))
   await shot(prefix + '-input')
 
-  await click(t['research.brainstorm.trialInput.submit'], study)
+  await click(t['research.brainstorm.trialInput.submit'], form)
   const verified = button(t['research.brainstorm.trialResult.verify'], study)
   await wait('!!(' + verified + ') && ' + contains(study, status) +
     ' && ' + contains(study, t['research.brainstorm.usage'].replace(/\{\w+\}/g, '0')) +
