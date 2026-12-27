@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import type { PermissionUpdate } from '../../types/permissions.js'
+import { AbortError, isAbortError } from '../../utils/errors.js'
 import { formatFileSize } from '../../utils/format.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { getAgentProfile } from '../../utils/agentProfile.js'
@@ -216,6 +217,7 @@ ${DESCRIPTION}`
     const start = Date.now()
 
     const response = await getURLMarkdownContent(url, abortController)
+    if (abortController.signal.aborted) throw new AbortError()
 
     // Check if we got a redirect to a different host
     if ('type' in response && response.type === 'redirect') {
@@ -262,6 +264,11 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
       persistedSize,
     } = response as FetchedContent
 
+    // A failed summary should still point to the saved original for direct inspection.
+    const saved = persistedPath
+      ? `\n\n[Binary content (${contentType}, ${formatFileSize(persistedSize ?? bytes)}) also saved to ${persistedPath}]`
+      : ''
+    if (!content.trim()) throw new Error('WebFetch returned no readable text. Check another source.' + saved)
     const isPreapproved = isPreapprovedUrl(url)
 
     let result: string
@@ -278,15 +285,14 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
         abortController.signal,
         isNonInteractiveSession,
         isPreapproved,
-      )
+      ).catch(error => {
+        if (!saved || isAbortError(error)) throw error
+        throw new Error('WebFetch retrieved the file but extraction failed.' + saved)
+      })
     }
 
-    // Binary content (PDFs, etc.) was additionally saved to disk with a
-    // mime-derived extension. Note it so Claude can inspect the raw file
-    // if the Haiku summary above isn't enough.
-    if (persistedPath) {
-      result += `\n\n[Binary content (${contentType}, ${formatFileSize(persistedSize ?? bytes)}) also saved to ${persistedPath}]`
-    }
+    if (code === 206) result = '[Partial source. The server returned HTTP 206.]\n' + result
+    result += saved
 
     const output: Output = {
       bytes,

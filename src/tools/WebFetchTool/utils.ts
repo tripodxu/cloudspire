@@ -1,13 +1,15 @@
 import axios, { type AxiosResponse } from 'axios'
 import { LRUCache } from 'lru-cache'
+import { NO_CONTENT_MESSAGE } from '../../constants/messages.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../../services/analytics/index.js'
 import { queryHaiku } from '../../services/api/claude.js'
-import { AbortError } from '../../utils/errors.js'
+import { AbortError, isAbortError } from '../../utils/errors.js'
 import { getWebFetchUserAgent } from '../../utils/http.js'
 import { logError } from '../../utils/log.js'
+import { extractTextContent } from '../../utils/messages.js'
 import {
   isBinaryContentType,
   persistBinaryContent,
@@ -443,7 +445,8 @@ export async function getURLMarkdownContent(
   // This lets GC reclaim up to MAX_HTTP_CONTENT_LENGTH (10MB) before Turndown
   // builds its DOM tree (which can be 3-5x the HTML size).
   ;(response as { data: unknown }).data = null
-  const contentType = response.headers['content-type'] ?? ''
+  const header = response.headers['content-type']
+  const contentType = typeof header === 'string' ? header : ''
 
   // Binary content: save raw bytes to disk with a proper extension so Claude
   // can inspect the file later. We still fall through to the utf-8 decode +
@@ -501,18 +504,20 @@ export async function applyPromptToMarkdown(
   isNonInteractiveSession: boolean,
   isPreapprovedDomain: boolean,
 ): Promise<string> {
-  // Truncate content to avoid "Prompt is too long" errors from the secondary model
-  const truncatedContent =
-    markdownContent.length > MAX_MARKDOWN_LENGTH
-      ? markdownContent.slice(0, MAX_MARKDOWN_LENGTH) +
-        '\n\n[Content truncated due to length...]'
-      : markdownContent
+  // A limit seen only by the extractor can disappear from the main agent's evidence.
+  const limited = markdownContent.length > MAX_MARKDOWN_LENGTH
+  const end = limited && /[\uDC00-\uDFFF]/.test(markdownContent[MAX_MARKDOWN_LENGTH]!)
+    ? MAX_MARKDOWN_LENGTH - 1 : MAX_MARKDOWN_LENGTH
+  const truncatedContent = limited
+    ? markdownContent.slice(0, end) + '\n\n[Content truncated due to length...]'
+    : markdownContent
 
   const modelPrompt = makeSecondaryModelPrompt(
     truncatedContent,
     prompt,
     isPreapprovedDomain,
   )
+  const failure = 'WebFetch retrieved the page but extraction failed. Check another source before citing it.'
   const assistantMessage = await queryHaiku({
     systemPrompt: asSystemPrompt([]),
     userPrompt: modelPrompt,
@@ -524,6 +529,9 @@ export async function applyPromptToMarkdown(
       hasAppendSystemPrompt: false,
       mcpTools: [],
     },
+  }).catch(error => {
+    if (signal.aborted || isAbortError(error)) throw new AbortError()
+    throw new Error(failure)
   })
 
   // We need to bubble this up, so that the tool call throws, causing us to return
@@ -532,12 +540,12 @@ export async function applyPromptToMarkdown(
     throw new AbortError()
   }
 
-  const { content } = assistantMessage.message
-  if (content.length > 0) {
-    const contentBlock = content[0]
-    if ('text' in contentBlock!) {
-      return contentBlock.text
-    }
-  }
-  return 'No response from model'
+  const { content, stop_reason } = assistantMessage.message
+  if (assistantMessage.isApiErrorMessage || stop_reason === 'refusal') throw new Error(failure)
+  const text = extractTextContent(content, '\n')
+  if (!text.trim() || text.trim() === NO_CONTENT_MESSAGE) throw new Error(failure)
+  const warning = limited
+    ? `[Partial source. WebFetch examined the first ${end} of ${markdownContent.length} UTF-16 units.]\n` : ''
+  const cut = stop_reason === 'max_tokens' || stop_reason === 'model_context_window_exceeded'
+  return warning + (cut ? '[Partial extraction. The model reached its output or context limit.]\n' : '') + text
 }
