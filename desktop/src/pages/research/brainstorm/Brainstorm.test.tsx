@@ -3,6 +3,7 @@ import '@testing-library/jest-dom'
 import '@/components/research/library/abortSignalAny.testHelpers'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDefaultBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
+import { t } from '@/i18n'
 import { browserHost } from '@/lib/desktopHost/browserHost'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import { useProviderStore } from '@/stores/providerStore'
@@ -196,6 +197,8 @@ it('puts the local verdict before usage while keeping the zero counts and export
 
 it('opens a full local sample only after digest verification and exports the refreshed numerical record', async () => {
   const { fetch, button, text } = await localFixture()
+  expect(screen.getByText(t('research.brainstorm.trialResult.saveHint'))).toBeVisible()
+  expect(screen.queryByText(t('research.brainstorm.saveHint'))).toBeNull()
   expect(screen.queryByText(/end_time,amount_mm/)).toBeNull()
   fireEvent.click(button)
   const dialog = await screen.findByRole('dialog')
@@ -521,12 +524,19 @@ it('does nothing while closed, polls only a running task and re-reads before ver
   expect(await screen.findByRole('progressbar')).toBeInTheDocument()
   expect(await screen.findByText('Measured delay', {}, { timeout: 2500 })).toBeInTheDocument()
   expect(screen.getByText(/No model was used/)).toBeVisible()
+  expect(screen.getByText(t('research.brainstorm.saveHint'))).toBeVisible()
+  expect(screen.queryByText(t('research.brainstorm.trialResult.saveHint'))).toBeNull()
   fireEvent.click(screen.getByText('Support [1]'))
   const dialog = await screen.findByRole('dialog')
   expect(dialog.querySelector('mark')?.textContent).toBe(source.quote)
   fireEvent.keyDown(dialog, { key: 'Escape' })
   fireEvent.click(screen.getByText('Export cited record'))
   await waitFor(() => expect(downloadTextFile).toHaveBeenCalledWith(expect.stringContaining(source.ref.digest), 'brainstorm-job.md'))
+  // A study with zero model calls still exports the cited material and its origin.
+  const [markdown] = vi.mocked(downloadTextFile).mock.calls[0]!
+  for (const field of [report.question, source.title, source.upstream, source.quote.split('\n')[0]!]) {
+    expect(markdown).toContain(field)
+  }
   expect(fetch.mock.calls.filter(([url]) => String(url).includes('/runs/job?'))).toHaveLength(2)
   await act(async () => { end() })
   expect(screen.queryByText('Measured delay')).toBeNull()
