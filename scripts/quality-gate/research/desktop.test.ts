@@ -14,23 +14,33 @@ import { zh } from '../../../desktop/src/i18n/locales/zh.js'
 
 test('the draft provider admits one public proposal and review but never a local sample or a third call', async () => {
   const fixture = draftProvider()
-  const request = (review = false, text = draftExcerpt) => new Request('http://127.0.0.1:1/v1/messages', {
+  const request = (review?: Record<string, unknown>, text = draftExcerpt) => new Request('http://127.0.0.1:1/v1/messages', {
     method: 'POST',
     body: JSON.stringify({
       stream: false, system: review ? 'Review' : 'T1=rain-24h',
       messages: [{ role: 'user', content: JSON.stringify({
         question: draftQuestion, evidence: [{ id: 'E1', kind: 'artifact', text, origins: 1 }],
-        ...(review && { candidates: [{ id: 'hypothesis.1' }] }),
+        ...(review && { candidates: [review] }),
       }) }],
     }),
   })
-  expect((await fixture.respond(request())).status).toBe(200)
+  const first = await fixture.respond(request())
+  expect(first.status).toBe(200)
+  const body = await first.json() as { content: { text: string }[] }
+  const { trialId, citations, ...design } = JSON.parse(body.content[0]!.text).candidates[0]
+  expect(trialId).toBe('T1')
+  const review = { ...design, id: 'hypothesis.1', citedAs: { background: [citations[0].id] } }
   expect(() => fixture.verifiedStages()).toThrow()
-  expect((await fixture.respond(request(true))).status).toBe(200)
+  expect((await fixture.respond(request(review))).status).toBe(200)
   expect(fixture.verifiedStages()).toEqual(['propose', 'challenge'])
   expect((await fixture.respond(request())).status).toBe(400)
   expect(() => fixture.verifiedStages()).toThrow()
-  const rejected = await draftProvider().respond(request(false, rainSample))
+  for (const bad of [{ ...review, assumption: undefined }, { ...review, citedAs: { supports: ['E1'] } }]) {
+    const wrong = draftProvider()
+    await wrong.respond(request())
+    expect((await wrong.respond(request(bad))).status).toBe(400)
+  }
+  const rejected = await draftProvider().respond(request(undefined, rainSample))
   expect(rejected.status).toBe(400)
   expect(await rejected.text()).not.toContain('amount_mm')
 })

@@ -5,7 +5,7 @@ export const draftQuestion = 'Can the synthetic rainfall event reach the specifi
 export const draftExcerpt = 'A rainfall event may extend across the full day. Check every hourly interval before adding amounts.'
 
 const citations = [{ id: 'E1', relation: 'background' }]
-const proposal = {
+const design = {
   statement: 'The 24-hour rainfall total may reach 35 mm.',
   difference: 'Fix the ending instant before adding the hourly amounts.',
   assumption: 'The 24 hourly intervals are consecutive.',
@@ -17,8 +17,8 @@ const proposal = {
     falsification: 'Total < 35 mm',
     resources: 'One local calculation', stop: 'Stop at a missing hour.',
   },
-  citations, trialId: 'T1',
 }
+const proposal = { ...design, citations, trialId: 'T1' }
 
 // Two exact synthetic exchanges. Record only stage names; a third request or
 // sample data in either request fails the entire scenario even if the UI recovers.
@@ -46,8 +46,7 @@ export function draftProvider() {
           assert.equal(attempt, 1)
           assert.deepEqual(Object.keys(packet).sort(), ['candidates', 'evidence', 'question'])
           assert.doesNotMatch(JSON.stringify(body), /trialId/)
-          assert.equal(packet.candidates.length, 1)
-          assert.equal(packet.candidates[0].id, 'hypothesis.1')
+          assert.deepEqual(packet.candidates, [{ ...design, id: 'hypothesis.1', citedAs: { background: ['E1'] } }])
         }
         const reply = attempt === 0 ? { candidates: [proposal] } : {
           reviews: [{ id: 'hypothesis.1', verdict: 'uncertain', reason: 'Check sample completeness.', citations }],
