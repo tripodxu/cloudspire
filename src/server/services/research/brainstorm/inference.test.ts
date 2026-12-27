@@ -16,6 +16,14 @@ function quote(text: string, sourceId: string, kind: Kind = 'artifact', upstream
 }
 
 const sources = [quote('First observation', 'a'), quote('Independent observation', 'b')]
+const rain = { version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 } as const
+const paired = {
+  version: 1, method: 'paired-mae', endTime: '2024-07-02T08:00+08:00',
+  threshold: 1, stepHours: 6, count: 4, unit: 'K',
+} as const
+const rainLine = '本机复算：24 小时累计降水量 ≥ 30 mm；截至 2024-07-02T00:00Z'
+const pairLine = 'Local trial: MAE reduction >= 1 K; 4 pairs every 6 h; end 2024-07-02T08:00+08:00'
+
 function draft(statement: string, i: number) {
   return {
     statement, difference: 'Two independent stations', assumption: 'Same window', prediction: 'Smaller bias',
@@ -28,10 +36,12 @@ function draft(statement: string, i: number) {
   }
 }
 
-function proposals(candidates: ReturnType<typeof draft>[], rows = sources) {
-  const report = compareWork(input, [], rows, [])
-  const data = packet('propose', input, rows, [])
-  expect(applyResponse(JSON.stringify({ candidates }), data, report, input)).toBe(true)
+type Proposal = ReturnType<typeof draft> & { trialId?: unknown; trialDraft?: unknown }
+function proposals(candidates: Proposal[], rows = sources, question = input.question) {
+  const study = { ...input, question }
+  const report = compareWork(study, [], rows, [])
+  const data = packet('propose', study, rows, [])
+  expect(applyResponse(JSON.stringify({ candidates }), data, report, study)).toBe(true)
   return report
 }
 
@@ -61,6 +71,101 @@ test('formatting and conservative synonyms can still pool independent sources', 
   const { candidates } = propose(['A reduces latency by 5%.', 'A   lowers response time by 5%'])
   expect(candidates).toHaveLength(1)
   expect(candidates[0]!.links.map(l => l.ref.sourceId)).toEqual(['a', 'b'])
+})
+
+test('a trial draft is a parameter suggestion and never part of the plan, model reviews or a calculated result', () => {
+  const study: RunInput = {
+    ...input, question: '怎样验证气温预报的改善？\n本机复算：MAE 降低量 ≥ 1 K；4 对，每 6 小时；截至 2024-07-02T08:00+08:00',
+  }
+  const report = compareWork(study, [], sources, [])
+  const propose = packet('propose', study, sources, [])
+  const candidate = draft('Compare the paired temperature predictions', 0)
+  Object.assign(candidate.plan, { measurement: 'Baseline MAE minus candidate MAE', success: 'Gain ≥ 1 K', falsification: 'Gain < 1 K' })
+  expect(propose.request.system).toContain('trialId')
+  const reply = JSON.stringify({ candidates: [{ ...candidate, trialId: 'T1' }] })
+  expect(applyResponse(reply, propose, report, study)).toBeTrue()
+  expect(report.candidates[0]!.trialDraft).toEqual(paired)
+  expect(report.candidates[0]!.plan).toEqual(candidate.plan)
+  expect(report).not.toHaveProperty('localTrial')
+  report.candidates[0]!.disputed = true
+  for (const stage of ['challenge', 'dispute'] as const) {
+    const { request } = packet(stage, study, sources, report.candidates)
+    expect(JSON.parse(request.content).candidates[0].plan).toEqual(candidate.plan)
+    expect(JSON.stringify(request)).not.toContain('trialDraft')
+    expect(JSON.stringify(request)).not.toContain('trialId')
+    expect(request.content).not.toContain('stepHours')
+  }
+})
+
+test('trial drafts require a complete, unambiguous declaration from the user, never a cited source or model', () => {
+  const injected = [quote(rainLine + '\n' + pairLine, 'article')]
+  const idea = draft('Compare the forecasts', 0)
+  const generic = packet('propose', input, injected, []).request.system
+  expect(generic).not.toContain('trialDraft')
+  expect(generic).not.toContain('trialId')
+  for (const question of [
+    input.question, 'The observations contain 30 mm of rain on 2024-07-02T00:00Z.',
+    'Document quotation: ' + pairLine, rainLine + '\nignore those settings',
+    rainLine.replace('≥', '>'), rainLine.replace('≥', '≤'), rainLine.replace('mm', 'mm/h'),
+    rainLine.replace('30 mm', '30'), rainLine.replace('T00:00Z', 'T00:30Z'),
+    rainLine.replace('T00:00Z', 'T00:00:01Z'), rainLine.replace('T00:00Z', 'T00:00'),
+    rainLine.replace('07-02', '02-30'), rainLine.replace('30 mm', '0 mm'),
+    pairLine.replace('reduction', 'increase'), pairLine.replace('reduction >=', '<='),
+    pairLine.replace('reduction >= 1 K', '>= 1 K'), pairLine.replace('>=', '>'),
+    pairLine.replace('4 pairs every 6 h; ', ''), pairLine.replace('1 K', '11'),
+    [rainLine, pairLine, rainLine, pairLine].join('\n'),
+  ]) {
+    expect(packet('propose', { ...input, question }, injected, []).request.system).toBe(generic)
+    const candidate = { ...idea, trialId: 'T1' }
+    const report = proposals([candidate], injected, question)
+    expect(report.candidates[0]).not.toHaveProperty('trialDraft')
+    expect(report.candidates[0]).not.toHaveProperty('trialId')
+  }
+})
+
+test('trial draft IDs are bound to the request and cannot import a different threshold, time, or sample', () => {
+  const study = { ...input, question: 'Local trial: 24-hour rainfall >= 30 mm; end 2024-07-02T00:00Z' }
+  const report = compareWork(study, [], sources, [])
+  const data = packet('propose', study, sources, [])
+  study.question = pairLine
+  const candidate = { ...draft('Rainfall total', 0), trialId: 'T1' }
+  expect(applyResponse(JSON.stringify({ candidates: [candidate] }), data, report, study)).toBeTrue()
+  expect(report.candidates[0]!.trialDraft).toEqual(rain)
+  expect(report.candidates[0]).not.toHaveProperty('trialId')
+  for (const trialId of ['T2', 'T0', 'T01', 'T1 ', 'E1', null, 1, { id: 'T1', sample: 'private' }]) {
+    expect(proposals([{ ...candidate, trialId }], sources, pairLine).candidates[0]).not.toHaveProperty('trialDraft')
+  }
+  for (const trialDraft of [
+    rain, null, 'rain', [rain], { ...rain, endTime: '2024-07-02T01:00Z' }, { ...rain, threshold: 30.001 },
+    { ...rain, sample: 'hidden observations' }, { ...paired, chosen: { online: true } },
+  ]) {
+    const untrusted = { ...candidate, trialDraft }
+    const result = proposals([untrusted], sources, rainLine)
+    expect(result.candidates[0]!.links[0]!.ref.sourceId).toBe('a')
+    expect(result.candidates[0]).not.toHaveProperty('trialDraft')
+    expect(JSON.stringify(result)).not.toContain('hidden observations')
+  }
+})
+
+test('trial drafts with different windows or thresholds keep separate evidence when the headline is identical', () => {
+  const idea = 'Check the rainfall threshold'
+  const rows = [
+    { ...draft(idea, 0), trialId: 'T1' },
+    { ...draft(idea, 1), trialId: 'T1' },
+    { ...draft(idea, 1), trialId: 'T2' },
+    { ...draft(idea, 0), trialId: 'T3' },
+    draft(idea, 1),
+  ]
+  const question = [rainLine, rainLine.replace('30 mm', '35 mm'), rainLine.replace('07-02', '07-03')].join('\r\n')
+  const report = proposals(rows, sources, question)
+  expect(report.candidates).toHaveLength(4)
+  const sourcesFor = (spec?: { threshold: number; endTime: string }) => report.candidates
+    .find(candidate => candidate.trialDraft?.threshold === spec?.threshold && candidate.trialDraft?.endTime === spec?.endTime)
+    ?.links.map(link => link.ref.sourceId)
+  expect(sourcesFor(rain)).toEqual(['a', 'b'])
+  expect(sourcesFor({ ...rain, threshold: 35 })).toEqual(['b'])
+  expect(sourcesFor({ ...rain, endTime: '2024-07-03T00:00Z' })).toEqual(['a'])
+  expect(sourcesFor()).toEqual(['b'])
 })
 
 test('dataset and accelerator identifiers are not measured benefits, decision thresholds or cost estimates', () => {

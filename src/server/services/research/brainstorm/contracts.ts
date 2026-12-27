@@ -2,7 +2,7 @@ import { z } from 'zod/v4'
 import {
   MAX_EVIDENCE_CHARS, researchIdSchema as id, type EvidenceLink, type EvidenceRef, type ResearchSelection,
 } from '../../../../shared/research.js'
-import { localTrialSchema, type LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
+import { localTrialSchema, type LocalTrial, type LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
 import type { Coverage } from './sources.js'
 
 export type { LocalTrial, LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
@@ -143,6 +143,8 @@ export type Candidate = {
   uncertainty: string
   links: EvidenceLink[]
   plan: ValidationPlan
+  /** Suggested parameters only. Running a trial requires a separate, explicit local submission. */
+  trialDraft?: LocalTrial
   reasons: { quality: string; testability: string; value: string; cost: string; risk: string }
   critiques: string[]
   decision: ReviewInput['decision']

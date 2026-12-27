@@ -214,6 +214,7 @@ export class BrainstormTask {
     item.decision = input.decision
     item.statement = input.statement
     item.edited = item.original !== item.statement
+    if (item.edited || item.decision === 'reject') delete item.trialDraft
     this.view.revision = next.revision
   }
 }

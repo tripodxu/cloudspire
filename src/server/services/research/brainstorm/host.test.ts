@@ -35,7 +35,7 @@ test('closing a pending enable prevents a late project lookup from opening or de
   } finally { host.close() }
 })
 
-async function setup() {
+async function setup(respond = answer) {
   const sessionId = 'session'
   const consent = controller()
   const watch = controller()
@@ -78,7 +78,7 @@ async function setup() {
       return { body, outputLimit: input.maxOutputTokens, async send() {
         actions.payloads.push(body)
         await actions.onSend()
-        return { text: answer(sample, input), usage: { inputTokens: 123, outputTokens: 250 } }
+        return { text: respond(sample, input), usage: { inputTokens: 123, outputTokens: 250 } }
       } }
     },
   }
@@ -192,6 +192,44 @@ async function sourceRevoked(reader: ReadableStreamDefaultReader<Uint8Array>, ru
   const { value } = await reader.read()
   expect(JSON.parse(new TextDecoder().decode(value))).toMatchObject({ type: 'source-revoked', runs: [runId] })
 }
+
+test('editing or rejecting a candidate discards its trial draft permanently without new model calls', async () => {
+  const { host, input, api, actions } = await setup((sample, request) => {
+    const reply = answer(sample, request)
+    if (request.stage !== 'propose') return reply
+    const base = JSON.parse(reply).candidates[0]
+    const plan = { ...base.plan, measurement: 'MAE improvement', success: 'Gain >= 1 degC', falsification: 'Gain < 1 degC' }
+    return JSON.stringify({ candidates: ['Compare station forecasts', 'Check the coastal sites'].map(statement =>
+      ({ ...base, statement, plan, trialId: 'T1' })) })
+  })
+  try {
+    input.question += '\nLocal trial: MAE reduction >= 1 degC; 2 pairs every 6 h; end 2024-03-01T08:00+08:00'
+    const { runId } = await api.create(input)
+    await migrationMaintenance.drain()
+    const initial = await api.get(runId)
+    const [first, second] = initial.report!.candidates
+    expect(initial.report!.candidates.map(item => item.trialDraft)).toEqual([paired, paired])
+    expect(initial.report!.localTrial).toBeUndefined()
+    expect(actions.payloads).toHaveLength(2)
+    expect(actions.payloads[1]).not.toContain('trialDraft')
+    expect(actions.payloads[1]).not.toContain('trialId')
+    const edited = await api.review(runId, {
+      requestId: 'edit', candidateId: first!.id, expectedRevision: initial.revision, decision: 'keep', statement: 'New hypothesis',
+    })
+    expect(edited.report!.candidates[0]).not.toHaveProperty('trialDraft')
+    expect(edited.report!.candidates[1]!.trialDraft).toEqual(paired)
+    const rejected = await api.review(runId, {
+      requestId: 'reject', candidateId: second!.id, expectedRevision: edited.revision, decision: 'reject', statement: second!.statement,
+    })
+    expect(rejected.report!.candidates[1]).not.toHaveProperty('trialDraft')
+    await api.review(runId, {
+      requestId: 'undo', candidateId: first!.id, expectedRevision: rejected.revision, decision: 'open', statement: first!.statement,
+    })
+    const final = await api.get(runId)
+    expect(final.report!.candidates.every(item => !item.trialDraft)).toBeTrue()
+    expect(actions.payloads).toHaveLength(2)
+  } finally { host.close() }
+})
 
 test('consent to read privately cannot affect a public review or trigger a private follow-up', async () => {
   const { host, api, input, actions, consent, reader } = await setup()
