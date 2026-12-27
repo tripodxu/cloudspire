@@ -69,3 +69,41 @@ test('unquoted identifiers near the end of an English research question survive 
   expect(queries).toHaveLength(8)
   for (const key of ['era5-land', 'imerg v07', 'fss', 'rainfall']) expect(queries).toContain(key)
 })
+
+test('standalone scientific abbreviations do not pick up unrelated embedded names', async () => {
+  for (const key of ['FSS', 'IMERG', 'CRPS', 'IBTrACS', 'RMSE']) {
+    const archive = materials('Results for ' + key + '.\n' + key + 'extra\nold' + key)
+    const { hits } = await archive.search(researchQueries(key))
+    expect(hits.map(hit => hit.quote)).toEqual(['Results for ' + key + '.'])
+  }
+})
+
+test('a full page of repeated statements cannot hide a later distinct result in the same material', async () => {
+  const repeated = 'FSS improved for the control'
+  const opposite = 'FSS did not improve for the control'
+  const text = [...Array<string>(60).fill(repeated), opposite].join('\n')
+  const archive = materials(text, 'FSS other source')
+  const { hits, coverage } = await archive.search(['FSS'])
+  expect(coverage).toEqual({ kind: 'artifact', pages: 4, verified: 48, gaps: ['limit'] })
+  expect(hits.slice(0, 3).map(hit => hit.quote)).toEqual([repeated, 'FSS other source', opposite])
+  expect(new Set(hits.map(hit => hit.ref.digest)).size).toBe(48)
+  expect(await archive.original(hits[2]!.ref)).toBe(text)
+})
+
+test('case-sensitive measurements are distinct even if their search views agree', async () => {
+  const first = 'Power 1 mW'
+  const second = 'Power 1 MW'
+  const text = [...Array<string>(55).fill(first), second].join('\n')
+  const { hits } = await materials(text).search(['power'])
+  expect(hits.slice(0, 2).map(hit => hit.quote)).toEqual([first, second])
+  const small = await materials([first, first, second].join('\n')).search(['power'])
+  expect(small.hits.map(hit => hit.quote)).toEqual([first, first, second])
+})
+
+test('duplicates from other sources do not displace distinct passages that fit the cap', async () => {
+  const titles = Array.from({ length: 40 }, (_, i) => 'FSS observation ' + i)
+  const repeated = Array<string>(30).fill('FSS repeated').join('\n')
+  const { hits } = await materials(repeated, titles.join('\n'), repeated).search(['FSS'])
+  expect(hits.filter(hit => hit.quote.startsWith('FSS observation'))).toHaveLength(titles.length)
+  expect(new Set(hits.map(hit => hit.ref.sourceId)).size).toBe(3)
+})

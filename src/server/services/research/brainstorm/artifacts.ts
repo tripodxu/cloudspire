@@ -43,6 +43,7 @@ export function terms(text: string) {
 // Word segmentation can split a hyphenated name next to Han text. Keep an
 // adjacent release with its product so a bare version cannot match another one.
 const identifier = /\b[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?:\s+v\d+(?:\.\d+)*(?:r\d+|[a-z])?)?\b/gi
+const studyAbbreviation = /^(?:imerg|ibtracs|chirps|smap|rmse|mae|mse|fss|crps|ets|csi|auc)$/i
 
 function queryParts(text: string) {
   const ids = new Set<string>()
@@ -51,7 +52,7 @@ function queryParts(text: string) {
   const topic = text.normalize('NFKC').replace(identifier, raw => {
     const word = normalized(raw)
     if (word.length < 2 || common.has(word.split(' ')[0]!)) return raw
-    if (/[\d._-]|[A-Z].*[A-Z]/.test(raw)) ids.add(word)
+    if (/[\d._-]|[A-Z].*[A-Z]/.test(raw) || studyAbbreviation.test(word)) ids.add(word)
     else if (mixed && word.length <= 5) abbreviations.add(word)
     else return raw
     return ' '
@@ -71,6 +72,7 @@ export function researchQueries(question: string) {
 }
 
 type Passage = { ref: EvidenceRef; text: string; ordinal: number }
+const hitLimit = 48
 
 function passages(unit: ResearchUnit) {
   const out: Passage[] = []
@@ -127,8 +129,19 @@ export function createArtifacts(
         return score ? [{ ...p, score }] : []
       }).sort((a, b) => b.score - a.score || a.ordinal - b.ordinal))
       // Round-robin before truncating so a long source cannot crowd out a counterexample.
-      const all = ranked.flatMap(rows => rows.map((row, rank) => ({ rank, ...row })))
-        .sort((a, b) => a.rank - b.rank || b.score - a.score)
+      // If capped, fill spare seats with duplicate anchors only after distinct passages.
+      const capped = ranked.reduce((count, rows) => count + rows.length, 0) > hitLimit
+      const all = ranked.flatMap(rows => {
+        const seen = new Set<string>()
+        let repeats = 0
+        return rows.map(({ ref, score }, index) => {
+          if (!capped) return { ref, score, rank: index }
+          const quote = units.get(ref.sourceId)!.text.slice(ref.start, ref.end)
+          if (seen.has(quote)) return { ref, score, rank: hitLimit + repeats++ }
+          seen.add(quote)
+          return { ref, score, rank: seen.size - 1 }
+        })
+      }).sort((a, b) => a.rank - b.rank || b.score - a.score)
       return {
         refs: all.slice(offset, offset + limit).map(row => row.ref),
         ...(offset + limit < all.length && { nextCursor: String(offset + limit) }),
@@ -150,7 +163,7 @@ export function createArtifacts(
       const sourceIds = [...units.keys()]
       const query = queries.join(' ').slice(0, 512)
       let cursor: string | undefined
-      while (sourceIds.length && query && hits.length < 48) {
+      while (sourceIds.length && query && hits.length < hitLimit) {
         const result = await run.search('brainstorm', 'artifact', { query, limit: 12, sourceIds, cursor })
         signal.throwIfAborted()
         coverage.pages++
