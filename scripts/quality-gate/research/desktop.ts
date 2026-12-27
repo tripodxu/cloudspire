@@ -8,10 +8,12 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --help
   bun --no-env-file scripts/quality-gate/research/desktop.ts --self-test
   bun --no-env-file scripts/quality-gate/research/desktop.ts --preview
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --trial
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
 No arguments only shows this text. --self-test parses fixture code without starting a server.
 --preview opens no browser. Use the printed localhost URL and Ctrl+C to clean up.
+--trial runs just the synthetic 24-hour rainfall, verification and in-memory export check.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
 The integrated run clicks the ordinary Write permission and traces two local sources.
 Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
@@ -22,16 +24,17 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'both' | 'permission' | 'sources' | 'appearance'
-function parse(args: string[]): Mode {
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'both' | 'permission' | 'sources' | 'appearance'
+export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
   if (args.length === 1 && args[0] === '--preview') return 'preview'
+  if (args.length === 1 && args[0] === '--trial') return 'trial'
   if (args.length === 1 && args[0] === '--full') return 'both'
   const scenario = args[2]
   if (args.length === 3 && args[0] === '--full' && args[1] === '--only' &&
       (scenario === 'permission' || scenario === 'sources' || scenario === 'appearance')) return scenario
-  throw Error('Unknown arguments. Use --help. Automated scenarios require --full.')
+  throw Error('Unknown arguments. Use --help. Automated scenarios require --trial or --full.')
 }
 
 const root = resolve(import.meta.dir, '../../..')
@@ -40,6 +43,8 @@ const desktop = join(root, 'desktop')
 async function selfTest() {
   assert.equal(parse([]), 'help')
   assert.equal(parse(['--preview']), 'preview')
+  assert.equal(parse(['--trial']), 'trial')
+  assert.throws(() => parse(['--full', '--only', 'trial']))
   assert.equal(parse(['--full']), 'both')
   for (const mode of ['permission', 'sources', 'appearance']) {
     assert.equal(parse(['--full', '--only', mode]), mode)
@@ -197,7 +202,8 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), '--full', mode], root, {
+      const flags = mode === 'trial' ? ['--trial'] : ['--full', mode]
+      const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
       })

@@ -17,8 +17,10 @@ import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type A
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
 const root = resolve(import.meta.dir, '../../..')
-const mode = process.argv[3]
-assert.ok(import.meta.main && process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))
+const trialOnly = process.argv.length === 3 && process.argv[2] === '--trial'
+const mode = trialOnly ? 'trial' : process.argv[3]
+assert.ok(import.meta.main && (trialOnly ||
+  (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
 assert.ok(home && home === process.env.HOME && project === join(home, 'project') && pdf === join(project, 'alpha.pdf'))
 assert.ok(out && dirname(out) === join(root, 'artifacts/desktop-ui-smoke/research-07'))
 assert.ok(executable && existsSync(executable) && id && /^[a-f0-9-]{36}$/i.test(id))
@@ -35,9 +37,15 @@ const env = {
   AGENT_BROWSER_CONFIG: join(home, 'browser-config.json'),
   AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1,localhost',
   AGENT_BROWSER_DEFAULT_TIMEOUT: '16000',
+  ...(trialOnly ? { AGENT_BROWSER_DOWNLOAD_PATH: project } : {}),
 }
 mkdirSync(env.AGENT_BROWSER_SOCKET_DIR)
 mkdirSync(profile)
+// Chromium on Windows resolves its default profile using the shell known
+// folders, even with a separate --user-data-dir. Keep both under the fixture.
+if (process.platform === 'win32') {
+  for (const name of ['Local', 'Roaming']) mkdirSync(join(home, 'AppData', name), { recursive: true })
+}
 writeFileSync(env.AGENT_BROWSER_CONFIG, '{}')
 const port = await getPort()
 const step = (...args: string[]) => runLoggedCommand(agentBrowserCommand(['--cdp', String(port), ...args]), {
@@ -190,6 +198,44 @@ async function verifySource(kind: string) {
   await activate(entry + '?.querySelector("details:not([open]) > summary")')
   await wait('!!(' + entry + ')?.querySelector("details[open] > :not(summary)")?.textContent.trim()')
   await activate(entry + '?.querySelector(\'button[aria-label^="Verify source"]\')')
+}
+
+async function trial() {
+  const { captureTrialExport, rainSample, rainDigest } = await import('./desktopTrial')
+  const off = { papers: false, github: false, brainstorm: false }
+  const active = { ...off, brainstorm: true }
+  await step('eval', captureTrialExport)
+  await wait('document.documentElement.dataset.trialExport==="armed"')
+  const group = await researchNav()
+  await click('Research Brainstorm', group)
+  await observe('before local trial', off)
+  await activate(one(brainstorm + ' input[role="switch"]:not(:checked)'))
+  await click('Local calculation', brainstorm)
+  await click('Use synthetic sample', brainstorm)
+  await wait(one(brainstorm + ' textarea') + '?.value===' + quote(rainSample))
+  await shot('trial-input')
+
+  await click('Calculate locally', brainstorm)
+  const verified = button('Verify input', brainstorm)
+  await wait('!!(' + verified + ') && ' + contains(brainstorm, 'Threshold met') +
+    ' && ' + contains(brainstorm, 'Calls 0/0 · Tokens 0/0 · Reserved 0 · Online checks 0') +
+    ' && ' + all(brainstorm + ' dd') + '.map(d=>d.textContent.trim()).join("|")==="30 mm|≥ 30 mm|24 / 24"' +
+    ' && ' + one(brainstorm) + '.textContent.includes(' + quote(rainDigest) + ')' +
+    ' && !' + one(brainstorm) + '.textContent.includes("end_time,amount_mm") && !' + one(git))
+  await observe('trial result', active)
+  await shot('trial-result')
+
+  await activate(verified, 'Enter')
+  await wait(one(git + ' mark') + '?.textContent===' + quote(rainSample))
+  await shot('trial-verified')
+  await step('press', 'Escape')
+  await wait('!' + one(git) + ' && !!(' + verified + ') && ' + contains(brainstorm, 'Threshold met'))
+  await click('Export result', brainstorm)
+  await wait('["verified","rejected"].includes(document.documentElement.dataset.trialExport)')
+  await step('eval', '(() => { const s = document.documentElement.dataset; if (s.trialExport !== "verified") throw Error("Export check failed: " + s.trialFailure) })()')
+  await observe('trial export verified', active)
+  await closeModal(brainstorm)
+  await observe('trial closed', off)
 }
 
 async function sources() {
@@ -392,7 +438,8 @@ try {
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
     ' && ' + contains('body', 'project'))
-  if (mode === 'appearance') await appearance()
+  if (trialOnly) await trial()
+  else if (mode === 'appearance') await appearance()
   else {
     if (mode === 'permission' || mode === 'both') await permission()
     if (mode === 'sources' || mode === 'both') await sources()
