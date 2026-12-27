@@ -297,20 +297,49 @@ const amount = new RegExp('(?<![a-z0-9_.])' + quantity.source + '\\s*(?:%|％|�
 const effort = /(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:CPUs?|GPUs?|cores?|nodes?|hours?|hrs?|h|minutes?|min|seconds?|s|[kmgt]i?B|runs?|samples?)\b|(?<![a-z0-9_.])\d+(?:\.\d+)?\s*(?:小时|小時|時間|시간|分(?:钟|鐘)?|秒|核|节点|節點|次|样本|樣本)/iu
 const quantified = (value: string) => bound.test(value) || amount.test(value)
 
+function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
+  const opposed = new Set(links.filter(link => link.relation === 'contradicts').map(link => link.ref.digest))
+  const byOrigin = new Map<string, Set<string>>()
+  for (const { relation, ref } of links) {
+    // A later review may dispute the same anchor. Keep both links, but grant it no support credit.
+    if (relation !== 'supports' || opposed.has(ref.digest)) continue
+    const row = evidence.get(ref.digest)
+    if (!row) continue
+    const texts = byOrigin.get(row.upstream) ?? new Set<string>()
+    texts.add(row.quote)
+    byOrigin.set(row.upstream, texts)
+  }
+
+  // Maximum matching: each upstream and each verbatim text can earn credit once.
+  // Reassign a flexible origin so a mirror with only one text isn't blocked by input order.
+  const matched = new Map<string, string>()
+  function assign(origin: string, visited: Set<string>): boolean {
+    for (const text of byOrigin.get(origin)!) {
+      if (visited.has(text)) continue
+      visited.add(text)
+      const owner = matched.get(text)
+      if (owner !== undefined && !assign(owner, visited)) continue
+      matched.set(text, origin)
+      return true
+    }
+    return false
+  }
+  for (const origin of byOrigin.keys()) assign(origin, new Set())
+  return { count: matched.size, counter: opposed.size > 0 }
+}
+
 export function rank(report: Report, language: Language) {
   const labels = copy[language]
-  const origins = new Map(report.evidence.map(q => [q.ref.digest, q.upstream]))
+  const evidence = new Map(report.evidence.map(q => [q.ref.digest, q]))
   const scores = new Map<Candidate, number>()
   for (const item of report.candidates) {
-    const upstreams = new Set(item.links.filter(link => link.relation === 'supports')
-      .map(link => origins.get(link.ref.digest)).filter(origin => origin !== undefined))
-    const counter = item.links.some(link => link.relation === 'contradicts')
+    const { count, counter } = supportCredit(item.links, evidence)
     const measurable = [item.plan.success, item.plan.falsification].every(quantified)
     const expectedBenefit = quantified(item.prediction) && quantified(item.difference)
     const costed = effort.test(item.plan.resources)
     const risk = [item.uncertainty, counter && labels[9], !item.critiques.length && labels[10]]
     item.reasons = {
-      quality: upstreams.size + ' ' + labels[8],
+      quality: count + ' ' + labels[8],
       testability: [item.plan.measurement, item.plan.success, item.plan.falsification, !measurable && labels[12]]
         .filter(Boolean).join(' · '),
       value: item.difference + ' · ' + item.prediction, cost: item.plan.resources,
@@ -318,7 +347,7 @@ export function rank(report: Report, language: Language) {
     }
     // Prefer diverse, measurable, bounded proposals. A review never promotes a hypothesis to fact.
     const hours = item.plan.resources.match(/(\d+(?:\.\d+)?)\s*(?:hours?|h\b|小时|小時|時間|시간)/iu)
-    scores.set(item, Math.min(3, upstreams.size) * 2 + Number(measurable) * 2 + Number(costed)
+    scores.set(item, Math.min(3, count) * 2 + Number(measurable) * 2 + Number(costed)
       + Number(expectedBenefit) - Number(counter || item.disputed) - Number(hours && Number(hours[1]) > 24))
   }
   report.candidates.sort((a, b) => scores.get(b)! - scores.get(a)!)

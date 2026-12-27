@@ -264,6 +264,73 @@ test('background citations earn no support credit and counterevidence does not e
   expect(candidates[2]!.reasons.risk).toContain('反证')
 })
 
+test('only an explicit cross-round contradiction of the same anchor cancels its support credit', () => {
+  const rows = [...sources, quote('Third observation', 'c'), quote('Fourth observation', 'd')]
+  for (const [id, relation, count] of [
+    ['E2', 'contradicts', 1], ['E2', 'supports', 2], ['E4', 'contradicts', 2],
+  ] as const) {
+    const first = draft('Two initial sources', 0)
+    first.citations.push({ id: 'E2', relation: 'supports' })
+    const other = draft('One uncontested source', 2)
+    const report = proposals([first, other], rows)
+    const item = report.candidates[0]!
+    expect(item.original).toBe(first.statement)
+    const check = packet('challenge', input, rows, report.candidates)
+    const review = { id: item.id, verdict: 'challenge', reason: 'Check the sample.', citations: [{ id, relation }] }
+    expect(applyResponse(JSON.stringify({ reviews: [review] }), check, report, input)).toBe(true)
+    finishReport(report, input.language)
+    expect(item.disputed).toBe(true)
+    expect(item.reasons.risk.includes('反证')).toBe(relation === 'contradicts')
+    expect(item.links.map(link => [link.ref.sourceId, link.relation])).toEqual([
+      ['a', 'supports'], ['b', 'supports'],
+      ...(relation === 'contradicts' ? [[id === 'E2' ? 'b' : 'd', 'contradicts']] : []),
+    ])
+    expect(item.reasons.quality.startsWith(count + ' ')).toBe(true)
+    expect(report.candidates[0]!.original).toBe(count === 1 ? other.statement : first.statement)
+  }
+})
+
+test('one repeated excerpt cannot outrank two distinct sources even with three default material IDs', async () => {
+  const materials = ['copy A', 'copy B', 'copy C'].map(title => ({ title, text: 'ERA5 shared observation.' }))
+  const selection = resolveResearchSelection({ version: 1, brainstorm: true })
+  const local = createArtifacts('session', materials, selection, new AbortController().signal)
+  const copies = (await local.search(['ERA5'])).hits
+  const distinct = draft('Two distinct observations', 1)
+  distinct.citations.push({ id: 'E3', relation: 'supports' })
+  const report = proposals([draft('One observation copied', 0), distinct], [...copies, ...sources])
+  finishReport(report, input.language)
+  expect(report.candidates[0]!.original).toBe(distinct.statement)
+  expect(report.candidates[1]!.reasons.quality.startsWith('1 ')).toBe(true)
+  expect(report.candidates[1]!.links.map(link => link.ref)).toEqual(copies.map(row => row.ref))
+  expect(new Set(copies.map(row => row.upstream)).size).toBe(3)
+})
+
+test('support matches distinct upstreams to distinct passages in either input order', () => {
+  // B and C can only support X. A must take Y or Z, so three origins and three texts earn two credits.
+  const rows = [
+    quote('X', 'ax', 'artifact', 'A'), quote('X', 'bx', 'artifact', 'B'), quote('X', 'cx', 'artifact', 'C'),
+    quote('Y', 'ay', 'artifact', 'A'), quote('Z', 'az', 'artifact', 'A'),
+  ]
+  for (const order of [rows, rows.toReversed()]) {
+    const candidate = draft('Crossed origins', 0)
+    candidate.citations.push({ id: 'E2', relation: 'supports' }, { id: 'E3', relation: 'supports' })
+    const report = proposals([candidate], order)
+    finishReport(report, input.language)
+    expect(report.candidates[0]!.links).toHaveLength(5)
+    expect(report.candidates[0]!.reasons.quality.startsWith('2 ')).toBe(true)
+  }
+})
+
+test('verbatim credit crosses source types but preserves case-sensitive units', () => {
+  const rows = [quote('1 mW', 'a'), quote('1 mW', 'b', 'paper'), quote('1 MW', 'c', 'github')]
+  const candidate = draft('Power estimate', 0)
+  candidate.citations.push({ id: 'E2', relation: 'supports' }, { id: 'E3', relation: 'supports' })
+  const report = proposals([candidate], rows)
+  finishReport(report, input.language)
+  expect(report.candidates[0]!.links.map(link => link.ref)).toEqual(rows.map(row => row.ref))
+  expect(report.candidates[0]!.reasons.quality.startsWith('2 ')).toBe(true)
+})
+
 test('the same headline can describe opposing predictions and different control designs', () => {
   for (const change of [
     { prediction: 'Larger bias' }, { assumption: 'Unequal windows' },
