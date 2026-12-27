@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, setSystemTime, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +11,43 @@ const saved = SavedProviderSchema.parse({
   baseUrl: 'http://127.0.0.1:1', models: { main: 'demo', opus: '', sonnet: '', haiku: '' },
 })
 const request = { stage: 'propose' as const, system: 'Policy', content: '合成文本 📚', maxOutputTokens: 2048 }
+
+test('research transport rejects malformed and private failures without exposing response details', async () => {
+  const prepared = await bindModel(saved, 'demo', () => true)!.prepare(request)
+  const network = spyOn(globalThis, 'fetch')
+  try {
+    for (const failure of [
+      () => new Response('private-response', { status: 401 }),
+      () => new Response('{"private-response":'),
+      () => Response.json({ content: [{ type: 'text', text: ['private-response'] }] }),
+      () => new Response('private-response'.repeat(40_000)),
+      () => { throw new TypeError('private-endpoint') },
+    ]) {
+      network.mockImplementation(async () => failure())
+      const error = await prepared!.send(new AbortController().signal).then(() => null, cause => cause)
+      expect(error?.message).toBe('Model unavailable')
+      expect(error?.cause).toBeUndefined()
+      expect(JSON.stringify(error)).not.toContain('private')
+    }
+  } finally { network.mockRestore() }
+})
+
+test('research transport honors HTTP dates without surfacing upstream metadata', async () => {
+  const prepared = await bindModel(saved, 'demo', () => true)!.prepare(request)
+  const now = Date.parse('2026-01-01T00:00:00Z')
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, {
+    status: 503, headers: { 'Retry-After': new Date(now + 3000).toUTCString() },
+  }))
+  try {
+    setSystemTime(now)
+    await expect(prepared!.send(new AbortController().signal)).rejects.toMatchObject({
+      message: 'Model unavailable', delayMs: 3000,
+    })
+  } finally {
+    setSystemTime()
+    network.mockRestore()
+  }
+})
 
 for (const format of ['anthropic', 'openai_chat', 'openai_responses'] as const) {
   test('metered ' + format + ' sends the reserved body once, counts caches and obeys the saved output limit', async () => {

@@ -8,6 +8,7 @@ import {
 import { createBrainstormTool, operationBlocked } from '../../../../tools/ResearchBrainstormTool/ResearchBrainstormTool.js'
 import { applyPermissionRulesToPermissionContext } from '../../../../utils/permissions/permissions.js'
 import { loadAllPermissionRulesFromDisk } from '../../../../utils/permissions/permissionsLoader.js'
+import { sleep } from '../../../../utils/sleep.js'
 import { brainstormDefinition, trustedBrainstorm } from '../../../../utils/workflows/bundled/brainstorm.js'
 import { areWorkflowsEnabled } from '../../../../utils/workflows/enabled.js'
 import { createWorkflowSharedCounters } from '../../../../utils/workflows/harness.js'
@@ -23,6 +24,7 @@ import {
   allowedQuotes, applyResponse, finishReport, needsRecheck, packet,
   type BoundModel, type ModelStage,
 } from './inference.js'
+import { RetryableModelError } from './provider.js'
 import type { Coverage, SourceReaders } from './sources.js'
 
 export type WorkflowOptions = {
@@ -88,6 +90,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   const view = initialView(runId, input, options.prior)
   const parent = readers ? AbortSignal.any([options.signal, readers.signal]) : options.signal
   const abort = () => pauseWorkflowTask(runId, setAppState)
+  const deadline = Date.now() + input.budget.seconds * 1000
   const timeout = setTimeout(() => { reason('deadline'); abort() }, input.budget.seconds * 1000)
   timeout.unref?.()
   const signal = controller.signal
@@ -121,7 +124,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   const journal = options.journal
   let previous = fingerprint(definition.script, runId)
   let report: Report
-  let pending: { key: string; stage: ModelStage; data: ReturnType<typeof packet> } | undefined
+  let pending: { key: string; stage: ModelStage; data: ReturnType<typeof packet>; delayMs?: number } | undefined
   let sent: Quote[] = []
 
   async function verify(ref: EvidenceRef) {
@@ -246,7 +249,13 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
           return true
         }
         if (action === 'admit') return admit(arg as ModelStage)
-        if (action === 'retry') return ledger.available() && pending?.stage === arg
+        if (action === 'retry') {
+          if (!pending || pending.stage !== arg || pending.delayMs === undefined || !ledger.available()) return false
+          if (pending.delayMs >= deadline - Date.now()) return false
+          if (pending.delayMs) await sleep(pending.delayMs, signal)
+          guard()
+          return Date.now() < deadline && ledger.available()
+        }
         if (action === 'finish') {
           await recheck(report.evidence)
           finishReport(report, input.language)
@@ -277,10 +286,12 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
           }
           journal?.results.set(key, { agentId, result: result.result })
           return response(true)
-        } catch {
+        } catch (error) {
           guard()
           if (view.reasons.some(r => r === 'stale' || r === 'unavailable' || r === 'not-authorized')) throw Error('Source invalidated')
           reason('model-failed')
+          if (!(error instanceof RetryableModelError) || abortController.signal.aborted) return response(false)
+          pending.delayMs = error.delayMs
           return response(false, ledger.available())
         }
       },

@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import { normalizeAnthropicBaseUrl } from '../../../../services/api/anthropicBaseUrl.js'
 import { resolveModelApiBaseUrl, resolveModelApiRule } from '../../../../shared/modelApiFormats.js'
+import { AbortError, getErrnoCode, isAbortError } from '../../../../utils/errors.js'
 import { normalizeModelStringForAPI } from '../../../../utils/model/model.js'
 import { getTokenCountFromUsage } from '../../../../utils/tokens.js'
 import { isLoopbackHost } from '../../../h5AccessPolicy.js'
@@ -34,10 +35,36 @@ const counters = z.object({
   prompt_tokens_details: z.object({ cached_tokens: count }).optional(),
 })
 
+// Only the native transport can opt in to the workflow's one metered retry.
+// Never attach the upstream URL, error cause, headers or response body.
+export class RetryableModelError extends Error {
+  constructor(readonly delayMs = 0) {
+    super('Model unavailable')
+  }
+}
+
+const temporaryNetworkCodes = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ConnectionRefused', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN',
+  'ENETUNREACH', 'EHOSTUNREACH', 'ERR_NETWORK', 'ERR_SOCKET_CLOSED', 'ERR_STREAM_PREMATURE_CLOSE',
+  'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+])
+
+function httpFailure(response: Response) {
+  const unavailable = Error('Model unavailable')
+  if (![429, 500, 502, 503, 504, 529].includes(response.status)) return unavailable
+  const after = response.headers.get('retry-after')
+  if (after === null) return response.status === 429 ? unavailable : new RetryableModelError()
+  // A rate limit needs an explicit future retry point. Do not truncate a long
+  // wait to the remaining workflow time, or interpret an invalid date as zero.
+  const delay = /^\d+$/.test(after) ? Number(after) * 1000
+    : new Date(after).toUTCString() === after ? Date.parse(after) - Date.now() : NaN
+  return Number.isSafeInteger(delay) && delay > 0 ? new RetryableModelError(delay) : unavailable
+}
+
 async function responseText(response: Response, format: string): Promise<ModelResponse> {
   if (!response.ok || !response.body) {
-    await response.body?.cancel()
-    throw Error('Model unavailable')
+    await response.body?.cancel().catch(() => {})
+    throw httpFailure(response)
   }
   const chunks: Uint8Array[] = []
   let size = 0
@@ -115,10 +142,19 @@ export function bindModel(
       return {
         body, outputLimit, current,
         async send(signal) {
-          signal.throwIfAborted()
+          if (signal.aborted) throw new AbortError('Request cancelled')
           if (!current()) throw Error('Provider changed')
-          const response = await fetch(url, { ...network, method: 'POST', body, headers, signal, redirect: 'error' })
-          return responseText(response, format)
+          try {
+            const response = await fetch(url, { ...network, method: 'POST', body, headers, signal, redirect: 'error' })
+            return await responseText(response, format)
+          } catch (error) {
+            if (signal.aborted || isAbortError(error)) throw new AbortError('Request cancelled')
+            if (!current()) throw Error('Provider changed')
+            if (error instanceof RetryableModelError) throw error
+            const code = getErrnoCode(error) ?? (error instanceof Error ? getErrnoCode(error.cause) : undefined)
+            if (code && temporaryNetworkCodes.has(code)) throw new RetryableModelError()
+            throw Error('Model unavailable')
+          }
         },
       }
     },

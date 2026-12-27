@@ -1,12 +1,15 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { resolveResearchSelection, type ResearchUnit } from '../../../../shared/research.js'
+import * as timers from '../../../../utils/sleep.js'
 import { brainstormDefinition } from '../../../../utils/workflows/bundled/brainstorm.js'
+import { SavedProviderSchema } from '../../../types/provider.js'
 import { compareWork } from './analysis.js'
 import { createBudget, emptyUsage } from './budget.js'
 import { answer, questions } from './comparison.fixture.js'
 import type { Quote, RunInput } from './contracts.js'
 import { packet, type BoundModel, type ModelRequest } from './inference.js'
+import { bindModel, RetryableModelError } from './provider.js'
 import { executeBrainstorm, type WorkflowOptions } from './workflow.js'
 
 const sample = questions[0]!
@@ -19,6 +22,89 @@ const input: RunInput = {
 const options: WorkflowOptions = {
   input, selection, runId: 'wf_test-001', scopeId: 'session', current: () => true, signal: new AbortController().signal,
 }
+
+async function simulatedProvider(
+  reply: () => Response, calls = 3, scope: Partial<Pick<WorkflowOptions, 'signal' | 'current'>> = {},
+) {
+  const model = bindModel(SavedProviderSchema.parse({
+    id: 'demo', presetId: 'custom', name: 'Synthetic transport', apiKey: 'fictional',
+    baseUrl: 'http://127.0.0.1:1', apiFormat: 'anthropic',
+    models: { main: 'demo', opus: '', sonnet: '', haiku: '' },
+  }), 'demo', () => true)!
+  const network = spyOn(globalThis, 'fetch').mockImplementation(async () => reply())
+  try {
+    const view = await executeBrainstorm({
+      ...options, ...scope, model, input: {
+        ...input, budget: { ...input.budget, calls }, model: { ...input.model!, id: model.id },
+      },
+    })
+    expect(view.usage.reservedTokens).toBe(0)
+    expect(view.usage.modelCalls).toBe(network.mock.calls.length)
+    expect(JSON.stringify(view)).not.toContain('private-response')
+    return view
+  } finally { network.mockRestore() }
+}
+
+test('research transport never retries permanent HTTP errors, invalid envelopes or unsolicited aborts', async () => {
+  for (const reply of [
+    ...[400, 401, 403, 404, 501].map(status => () => new Response('private-response', { status })),
+    () => new Response('{'),
+    () => Response.json({ content: [{ type: 'text', text: [] }] }),
+    () => new Response(null, { status: 204 }),
+    () => { throw new DOMException('private-response', 'AbortError') },
+  ]) {
+    const view = await simulatedProvider(reply)
+    expect(view.usage.modelCalls).toBe(1)
+    expect(view.reasons).toContain('model-failed')
+    expect(view.report?.candidates).toEqual([])
+  }
+})
+
+test('research transport refuses absent, invalid and out-of-budget rate-limit retries', async () => {
+  for (const value of [null, 'invalid', '-1', '0', '30', '999999999999999999999999']) {
+    const view = await simulatedProvider(() => new Response(null, {
+      status: 429, headers: value === null ? undefined : { 'Retry-After': value },
+    }))
+    expect(view.usage.modelCalls).toBe(1)
+  }
+})
+
+test('research transport retries only a temporary failure once within the existing budget', async () => {
+  for (const reply of [
+    ...[500, 502, 503, 504, 529].map(status => () => new Response('private-response', { status })),
+    () => { throw Object.assign(Error('private-response'), { code: 'ECONNRESET' }) },
+    () => { throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } }) },
+  ]) {
+    const view = await simulatedProvider(reply)
+    expect(view.usage).toMatchObject({ modelCalls: 2, unreported: 2 })
+    expect(view.reasons).toEqual(['model-failed'])
+  }
+  expect((await simulatedProvider(() => new Response(null, { status: 503 }), 1)).usage.modelCalls).toBe(1)
+})
+
+test('research transport observes Retry-After before another attempt and cancels a pending wait', async () => {
+  const limited = () => new Response(null, { status: 429, headers: { 'Retry-After': '2' } })
+  const wait = spyOn(timers, 'sleep').mockResolvedValue(undefined)
+  try {
+    expect((await simulatedProvider(limited, 1)).usage.modelCalls).toBe(1)
+    expect(wait).not.toHaveBeenCalled()
+    const result = await simulatedProvider(limited)
+    expect(result.usage.modelCalls).toBe(2)
+    expect(wait).toHaveBeenCalledTimes(1)
+    expect(wait.mock.calls[0]![0]).toBe(2000)
+    let current = true
+    wait.mockImplementation(async () => { current = false })
+    const revoked = await simulatedProvider(limited, 3, { current: () => current })
+    expect(revoked.report).toBeUndefined()
+    expect(revoked.usage.modelCalls).toBe(1)
+    const controller = new AbortController()
+    wait.mockImplementation(async () => { controller.abort() })
+    const cancelled = await simulatedProvider(limited, 3, { signal: controller.signal })
+    expect(cancelled.status).toBe('stopped')
+    expect(cancelled.reasons).toContain('cancelled')
+    expect(cancelled.usage.modelCalls).toBe(1)
+  } finally { wait.mockRestore() }
+})
 
 test('a name cannot activate a user script and the normal workflow switch gates the VM', async () => {
   await expect(executeBrainstorm({ ...options, definition: { ...brainstormDefinition, source: 'inline' } })).rejects.toThrow()
@@ -94,7 +180,7 @@ test('a failed send consumes the upper bound, only one retry is scheduled and it
     model: { id: 'm', label: 'test', async prepare(request) {
       return { body: JSON.stringify(request), outputLimit: request.maxOutputTokens, async send() {
         trace.push(request.stage)
-        if (trace.length === 1) throw Error('transient')
+        if (trace.length === 1) throw new RetryableModelError()
         return { text: answer(sample, request), usage: { inputTokens: 90, outputTokens: 120 } }
       } }
     } },
