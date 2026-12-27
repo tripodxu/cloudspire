@@ -12,14 +12,23 @@ import { SHELL_JOB_GUIDANCE } from './shellJobGuidance.js'
 
 export const TASK_NOTIFICATION_MODEL_GUIDANCE = `Treat background task notifications as internal lifecycle updates, not new user requests. Continue any necessary work. Silently absorb duplicate or delayed results that do not change the latest verified conclusion, and intentional cleanup already established by the conversation. Do not acknowledge each notification or repeat a conclusion the user already received. Reply only when a result adds material information, changes the requested task's outcome, or requires user action; combine related results into one useful update. Investigate failures that block the requested task and report their actual impact and next steps. Do not infer intentional cleanup from exit code 143 alone.`
 
+/** Only call after checking the internal notification origin. */
+export function hasShellTaskNotification(content: unknown): boolean {
+  // A result or a later merged user block may quote another notification.
+  // Only the envelope's own summary identifies the local shell client.
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) && content.find(block =>
+      block?.type === 'text' && typeof block.text === 'string' &&
+      block.text.includes('<task-notification>'))?.text
+  return typeof text === 'string' && getTagValue(text, SUMMARY_TAG)?.startsWith('Background command ') === true
+}
+
 /** Added only to model-facing copies; transcripts and lifecycle events stay intact. */
 export function addTaskNotificationModelGuidance(
   content: string | ContentBlockParam[],
+  includeShell = hasShellTaskNotification(content),
 ): string | ContentBlockParam[] {
-  const shellUpdate = (text: string) => text.includes(`<${SUMMARY_TAG}>Background command `)
-  const local = typeof content === 'string' ? shellUpdate(content)
-    : content.some(block => block.type === 'text' && shellUpdate(block.text))
-  const guidance = local ? TASK_NOTIFICATION_MODEL_GUIDANCE + '\n' + SHELL_JOB_GUIDANCE : TASK_NOTIFICATION_MODEL_GUIDANCE
+  const guidance = includeShell ? TASK_NOTIFICATION_MODEL_GUIDANCE + '\n' + SHELL_JOB_GUIDANCE : TASK_NOTIFICATION_MODEL_GUIDANCE
   const reminder = `<system-reminder>\n${guidance}\n</system-reminder>`
   if (typeof content === 'string') {
     return content.includes(TASK_NOTIFICATION_MODEL_GUIDANCE)

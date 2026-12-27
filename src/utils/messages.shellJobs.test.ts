@@ -98,6 +98,65 @@ describe('remote job evidence in model-bound tool results', () => {
     }
   })
 
+  test('local stop evidence survives unrelated attachments without trusting their contents', () => {
+    const call = createAssistantMessage({ content: [
+      { type: 'tool_use', name: 'TaskStop', id: 'stop', input: { task_id: 'test' } },
+    ] })
+    const result = (task_type: string) => createUserMessage({ content: [
+      { type: 'tool_result', tool_use_id: 'stop', content: JSON.stringify({
+        task_type, task_id: 'test', message: 'Successfully stopped task',
+      }) },
+    ] })
+    const fragment = createAssistantMessage({ content: 'Another part of the same response.' })
+    fragment.message.id = call.message.id
+    expect(projected([call, result('local_bash'), fragment]).split(hint)).toHaveLength(2)
+    for (const attachment of [
+      createAttachmentMessage({ type: 'skill_listing', content: 'some skill', skillCount: 1, isInitial: false }),
+      createAttachmentMessage({ type: 'queued_command', commandMode: 'task-notification',
+        prompt: '<task-notification><summary>Agent completed</summary></task-notification>' }),
+    ]) {
+      const messages = [call, result('local_bash'), attachment]
+      const before = JSON.stringify(messages)
+      const text = projected(messages)
+      expect(text.split(hint)).toHaveLength(2)
+      expect(text).toContain('Successfully stopped task')
+      expect(JSON.stringify(messages)).toBe(before)
+      expect(projected([call, result('local_agent'), attachment])).not.toContain(hint)
+    }
+  })
+
+  test('shell and agent notifications share one reminder in either order, including a parallel receipt', () => {
+    const shell = '<task-notification><summary>Background command &quot;submit&quot; completed (exit code 0)</summary></task-notification>'
+    const agent = '<task-notification><summary>Agent completed</summary></task-notification>'
+    const policy = 'Treat background task notifications as internal lifecycle updates'
+    for (const notification of [
+      (content: string) => createUserMessage({ content, origin: { kind: 'task-notification' } }),
+      (prompt: string) => createAttachmentMessage({ type: 'queued_command', commandMode: 'task-notification', prompt }),
+    ]) {
+      for (const updates of [[notification(shell), notification(agent)], [notification(agent), notification(shell)]]) {
+        for (const messages of [updates, [...pair('sbatch run.sh', '7123'), ...updates]]) {
+          const before = JSON.stringify(messages)
+          const normalized = normalizeMessagesForAPI(messages)
+          const text = JSON.stringify(normalized.map(m => m.message.content))
+          expect(text.split(hint)).toHaveLength(2)
+          expect(text.split(policy)).toHaveLength(2)
+          expect(text).toContain(shell)
+          expect(text).toContain(agent)
+          expect(JSON.stringify(messages)).toBe(before)
+          expect(projected(normalized).split(hint)).toHaveLength(2)
+        }
+      }
+      const reply = createAssistantMessage({ content: 'Checked.' })
+      expect(projected([notification(shell), reply, notification(agent)])).not.toContain(hint)
+      const quote = [notification(agent), createUserMessage({ content: shell })]
+      expect(projected(quote)).not.toContain(hint)
+      expect(projected(normalizeMessagesForAPI(quote))).not.toContain(hint)
+      const nested = agent.replace('</task-notification>', '<result>' + shell + '</result></task-notification>')
+      expect(projected([notification(nested)])).not.toContain(hint)
+      expect(projected([...pair('pwd', shell), notification(agent)])).not.toContain(hint)
+    }
+  })
+
   test('shell lifecycle updates also qualify the meaning of local completion and preserve the original XML', () => {
     const xml = '<task-notification><task-id>shell-1</task-id><status>completed</status><summary>Background command &quot;client&quot; completed (exit code 0)</summary></task-notification>'
     const update = createUserMessage({ content: xml, origin: { kind: 'task-notification' } })

@@ -39,19 +39,26 @@ function localClient(tool: string, output: unknown) {
 }
 
 type Turn = { type: string; message: Pick<MessageParam, 'content'> }
+// Identity keeps a second normalization idempotent without trusting quoted text.
+const reminder = Object.freeze({ type: 'text' as const, text: '<system-reminder>\n' + SHELL_JOB_GUIDANCE + '\n</system-reminder>' })
 
 // Project onto the latest API exchange only. Raw tool results, persisted-output
 // envelopes, approval feedback, transcripts and SDK lifecycle events are unchanged.
-export function withShellJobGuidance<T extends Turn>(messages: T[]): T[] {
+export function withShellJobGuidance<T extends Turn>(
+  messages: T[],
+  shellUpdate = false,
+  originalReceipt: (block: ToolResultBlockParam) => ToolResultBlockParam['content'] = block => block.content,
+): T[] {
   const user = messages.at(-1)
   const assistant = messages.at(-2)
-  if (user?.type !== 'user' || assistant?.type !== 'assistant') return messages
-  const content = user.message.content
-  const calls = assistant.message.content
-  if (!Array.isArray(content) || !Array.isArray(calls)) return messages
+  if (user?.type !== 'user') return messages
+  const raw = user.message.content
+  const calls = assistant?.type === 'assistant' ? assistant.message.content : undefined
+  if (!shellUpdate && (!Array.isArray(raw) || !Array.isArray(calls))) return messages
+  const content = typeof raw === 'string' ? [{ type: 'text' as const, text: raw }] : raw
   // Parallel tool results may be out of order. Avoid indexing ordinary exchanges.
   let byId: Map<string, ToolResultBlockParam> | undefined
-  const relevant = calls.some(call => {
+  const relevant = shellUpdate || (Array.isArray(calls) && calls.some(call => {
     if (call.type !== 'tool_use') return false
     const shell = call.name === BASH_TOOL_NAME || call.name === POWERSHELL_TOOL_NAME
     if (!shell && call.name !== TASK_OUTPUT_TOOL_NAME && call.name !== TASK_STOP_TOOL_NAME) return false
@@ -61,9 +68,8 @@ export function withShellJobGuidance<T extends Turn>(messages: T[]): T[] {
     }
     const block = byId ? byId.get(call.id) : content[0]
     return block?.type === 'tool_result' && block.tool_use_id === call.id &&
-      (shell ? jobCommand(call.input, !!block.is_error) : localClient(call.name, block.content))
-  })
-  if (!relevant || content.some(block => block.type === 'text' && block.text.includes(SHELL_JOB_GUIDANCE))) return messages
-  const reminder = { type: 'text' as const, text: '<system-reminder>\n' + SHELL_JOB_GUIDANCE + '\n</system-reminder>' }
+      (shell ? jobCommand(call.input, !!block.is_error) : localClient(call.name, originalReceipt(block)))
+  }))
+  if (!relevant || content.includes(reminder)) return messages
   return [...messages.slice(0, -1), { ...user, message: { ...user.message, content: [...content, reminder] } }]
 }

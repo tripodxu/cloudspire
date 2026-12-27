@@ -7,6 +7,17 @@ import {
 } from './taskNotificationPolicy.js'
 
 describe('task notification policy', () => {
+  test('standalone shell updates keep both instructions when the caller is not merging receipts', () => {
+    const xml = '<task-notification><summary>Background command &quot;submit&quot; completed</summary></task-notification>'
+    const standalone = addTaskNotificationModelGuidance(xml)
+    expect(standalone).toContain('A submission receipt or local client exit')
+    expect(addTaskNotificationModelGuidance(standalone)).toBe(standalone)
+    const grouped = addTaskNotificationModelGuidance(xml, false)
+    expect(grouped).toContain('Treat background task notifications as internal lifecycle updates')
+    expect(grouped).not.toContain('A submission receipt or local client exit')
+    expect(parseTaskNotificationXml(grouped as string)).toEqual(parseTaskNotificationXml(xml))
+  })
+
   test('preserves lifecycle payloads when adding model-only guidance', () => {
     const notification = '<task-notification><task-id>failure</task-id><status>failed</status><summary>Failed with exit code 143</summary><result>Original details</result></task-notification>'
     const guided = addTaskNotificationModelGuidance(notification)

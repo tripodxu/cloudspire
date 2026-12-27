@@ -102,7 +102,7 @@ import { quote } from './bash/shellQuote.js'
 import { formatNumber, formatTokens } from './format.js'
 import { getPewterLedgerVariant } from './planModeV2.js'
 import { jsonStringify } from './slowOperations.js'
-import { addTaskNotificationModelGuidance } from './taskNotificationPolicy.js'
+import { addTaskNotificationModelGuidance, hasShellTaskNotification } from './taskNotificationPolicy.js'
 import { withShellJobGuidance } from './shellJobGuidance.js'
 
 // Hook attachments that have a hookName field (excludes HookPermissionDecisionAttachment)
@@ -2107,13 +2107,14 @@ function isRequestTooLargeAnchor(
 
 function prepareTaskNotificationForAPI(message: UserMessage): UserMessage {
   if (message.origin?.kind !== 'task-notification') return message
-  const content = addTaskNotificationModelGuidance(message.message.content)
+  // Shell receipts and notifications share one reminder after merging.
+  const content = addTaskNotificationModelGuidance(message.message.content, false)
   return content === message.message.content
     ? message
     : { ...message, message: { ...message.message, content } }
 }
 
-function isBackgroundTaskNotification(message: Message): boolean {
+function backgroundTaskNotification(message: Message): unknown {
   let content: unknown
   if (message.type === 'user' && message.origin?.kind === 'task-notification') {
     content = message.message.content
@@ -2124,15 +2125,16 @@ function isBackgroundTaskNotification(message: Message): boolean {
   ) {
     content = message.attachment.prompt
   } else {
-    return false
+    return undefined
   }
   // The queue mode is also used for hook and cancellation instructions.
   // Only lifecycle XML should receive the background-result guidance.
-  return typeof content === 'string'
+  const lifecycle = typeof content === 'string'
     ? content.includes('<task-notification>')
     : Array.isArray(content) && content.some(block =>
       block !== null && typeof block === 'object' && block.type === 'text' &&
       typeof block.text === 'string' && block.text.includes('<task-notification>'))
+  return lifecycle ? content : undefined
 }
 
 export function normalizeMessagesForAPI(
@@ -2174,7 +2176,7 @@ export function normalizeMessagesForAPI(
   )
   // One instruction covers all results in this request. Keep it next to the
   // newest internal update rather than adding another copy for every old task.
-  const latestTaskNotification = reorderedMessages.findLast(isBackgroundTaskNotification)
+  const latestTaskNotification = reorderedMessages.findLast(backgroundTaskNotification)
 
   // Build a fallback map from legacy error text → which block types to strip
   // from the preceding user message. New synthetic errors use stable
@@ -2280,6 +2282,8 @@ export function normalizeMessagesForAPI(
   const result: (UserMessage | AssistantMessage)[] = []
   const assistantIndexByMessageId = new Map<string, number>()
   let indexedResultLength = 0
+  let exchangeStart: Message | undefined
+  let shellUpdate = false
   reorderedMessages
     .filter(
       (
@@ -2300,6 +2304,10 @@ export function normalizeMessagesForAPI(
       },
     )
     .forEach(message => {
+      if (latestTaskNotification && !shellUpdate) {
+        const notification = backgroundTaskNotification(message)
+        if (notification !== undefined) shellUpdate = hasShellTaskNotification(notification)
+      }
       switch (message.type) {
         case 'system': {
           // local_command system messages need to be included as user messages
@@ -2513,6 +2521,9 @@ export function normalizeMessagesForAPI(
             return
           }
 
+          // Interleaved fragments of the same response stay in its exchange.
+          exchangeStart = message
+          shellUpdate = false
           result.push(normalizedMessage)
           return
         }
@@ -2652,7 +2663,23 @@ export function normalizeMessagesForAPI(
   // Validate all images are within API size limits before sending
   validateImagesForAPI(sanitized)
 
-  return withShellJobGuidance(sanitized)
+  // TaskStop is a JSON envelope before attachments are folded into the result.
+  // Only index this exchange if a matched task tool needs its original receipt.
+  let receipts: Map<string, ToolResultBlockParam> | undefined
+  return withShellJobGuidance(sanitized, shellUpdate, resultBlock => {
+    if (!receipts) {
+      receipts = new Map()
+      const start = exchangeStart ? reorderedMessages.lastIndexOf(exchangeStart) + 1 : 0
+      for (let i = start; i < reorderedMessages.length; i++) {
+        const msg = reorderedMessages[i]!
+        if (msg.type !== 'user' || !Array.isArray(msg.message.content)) continue
+        for (const block of msg.message.content) {
+          if (block.type === 'tool_result') receipts.set(block.tool_use_id, block)
+        }
+      }
+    }
+    return receipts.get(resultBlock.tool_use_id)?.content
+  })
 }
 
 export function mergeUserMessagesAndToolResults(
