@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { createResearchRun } from '../../../../services/research/run.js'
+import { escapeRegExp } from '../../../../utils/stringUtils.js'
 import type {
   EvidenceRef, ResearchSelection, ResearchSource, ResearchUnit,
 } from '../../../../shared/research.js'
@@ -39,9 +40,34 @@ export function terms(text: string) {
   return [...result]
 }
 
+// Word segmentation can split a hyphenated name next to Han text. Keep an
+// adjacent release with its product so a bare version cannot match another one.
+const identifier = /\b[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*(?:\s+v\d+(?:\.\d+)*)?\b/gi
+
+function queryParts(text: string) {
+  const ids = new Set<string>()
+  const abbreviations = new Set<string>()
+  const topic = /\p{Script=Han}/u.test(text) ? text.normalize('NFKC').replace(identifier, raw => {
+    const word = normalized(raw)
+    if (word.length < 2 || common.has(word)) return raw
+    if (/[\d._-]|[A-Z].*[A-Z]/.test(raw)) ids.add(word)
+    else if (word.length <= 5) abbreviations.add(word)
+    else return raw
+    return ' '
+  }) : text
+  for (const word of abbreviations) ids.add(word)
+  return { ids: [...ids], words: terms(topic) }
+}
+
 export function researchQueries(question: string) {
-  const keywords = [...question.matchAll(/["“「『](.{1,120}?)["”」』]/gu)].map(m => m[1]!)
-  return [...new Set([...keywords, ...terms(question)])].slice(0, 8)
+  const quoted = /["“「『](.{1,120}?)["”」』]/gu
+  const keywords = [...question.matchAll(quoted)].map(m => m[1]!)
+  const original = [...new Set([...keywords, ...terms(question)])]
+  if (original.length <= 8 || !/\p{Script=Han}/u.test(question)) return original.slice(0, 8)
+  const { ids, words } = queryParts(question.replace(quoted, ' '))
+  if (!ids.length) return original.slice(0, 8)
+  // Leave room for the topic and preserve the order of explicit quotations.
+  return [...new Set([...keywords, ...ids.slice(0, 4), ...words, ...ids.slice(4)])].slice(0, 8)
 }
 
 type Passage = { ref: EvidenceRef; text: string; ordinal: number }
@@ -88,11 +114,13 @@ export function createArtifacts(
     async search({ sourceIds, limit, query, cursor }) {
       const offset = Number(cursor ?? 0)
       if (!Number.isSafeInteger(offset) || offset < 0) throw Error('Expired cursor')
-      const keys = terms(query)
+      const { words, ids } = queryParts(query)
+      const names = ids.map(id => new RegExp('\\b' + escapeRegExp(id) + '\\b(?!\\.\\d)'))
       const needle = normalized(query)
       const ranked = sections.map(group => group.flatMap(p => {
         if (!sourceIds.includes(p.ref.sourceId)) return []
-        const matches = keys.reduce((count, key) => count + Number(p.text.includes(key)), 0)
+        const matches = words.reduce((count, key) => count + Number(p.text.includes(key)), 0)
+          + names.reduce((count, name) => count + Number(name.test(p.text)), 0)
         const score = 2 * Number(p.text.includes(needle)) + matches
         return score ? [{ ...p, score }] : []
       }).sort((a, b) => b.score - a.score || a.ordinal - b.ordinal))
