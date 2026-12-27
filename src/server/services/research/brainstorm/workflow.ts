@@ -206,7 +206,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     const cached = journal?.results.get(key)?.result
     if (typeof cached === 'string') {
       await recheck(sent, true)
-      if (applyResponse(cached, stage, data.lookup, report, input)) {
+      if (applyResponse(cached, data, report, input)) {
         ledger.replay()
         return { replayed: true }
       }
@@ -257,7 +257,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
       async runAgentImpl({ prompt, abortController, onAgentId, workflow }) {
         guard()
         if (!model || !pending || prompt !== pending.key) throw Error('Unknown dispatch')
-        const { stage, key, data } = pending
+        const { key, data } = pending
         const agentId = runId + '-' + workflow!.agentIndex
         const tokens = ledger.usage().modelTokens
         onAgentId(agentId)
@@ -271,7 +271,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
             reason(result.reason)
             return response(false)
           }
-          if (!result.result || !applyResponse(result.result, stage, data.lookup, report, input)) {
+          if (!result.result || !applyResponse(result.result, data, report, input)) {
             reason('invalid-result')
             return response(false)
           }

@@ -1,7 +1,6 @@
 import { z } from 'zod/v4'
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { evidenceGroup, rank, uniqueLinks } from './analysis.js'
-import { normalized, terms } from './artifacts.js'
 import type { Candidate, Kind, Quote, Report, RunInput } from './contracts.js'
 
 export type ModelStage = 'propose' | 'challenge' | 'dispute'
@@ -56,6 +55,19 @@ const instructions = {
   dispute: 'Re-examine disputed points against the rechecked evidence. Seek disconfirming evidence. Preserve unresolved disagreements.',
 }
 
+const evidenceLimit = 32
+
+// Stable round-robin within a priority tier. Only already-authorized groups enter this selection.
+function interleave(groups: Quote[][], keyOf: (row: Quote) => string) {
+  const counts = new Map<string, number>()
+  return groups.map(group => {
+    const key = keyOf(group[0]!)
+    const round = counts.get(key) ?? 0
+    counts.set(key, round + 1)
+    return { group, round }
+  }).sort((a, b) => a.round - b.round).map(row => row.group)
+}
+
 export function packet(
   stage: ModelStage, input: RunInput, permitted: Quote[], candidates: Candidate[], conflicts: EvidenceLink[] = [],
 ) {
@@ -69,13 +81,17 @@ export function packet(
   // Group within the permitted set only. A private duplicate must never influence a public packet.
   const lookup = new Map<string, Quote[]>()
   const counter = new Set(conflicts.filter(c => c.relation === 'contradicts').map(c => c.ref.digest))
-  const focus = new Set(candidates.filter(c => stage === 'challenge' || c.disputed)
-    .flatMap(c => c.links.map(link => link.ref.digest)))
+  const targets = stage === 'propose' ? [] : candidates.filter(c => stage === 'challenge' || c.disputed)
+  const focus = new Set(targets.flatMap(c => c.links.map(link => link.ref.digest)))
   const priority = (group: Quote[]) => 2 * Number(group.some(q => counter.has(q.ref.digest))) +
     Number(group.some(q => focus.has(q.ref.digest)))
-  const sorted = [...groups.values()].sort((a, b) => priority(b) - priority(a))
+  const ordered = [...groups.values()]
+  const sorted = ordered.length > evidenceLimit
+    ? interleave(interleave(ordered, row => row.upstream), row => row.ref.kind)
+    : ordered
+  sorted.sort((a, b) => priority(b) - priority(a))
   const revisions = new Map<string, string>()
-  const evidence = sorted.slice(0, 32).map((group, index) => {
+  const evidence = sorted.slice(0, evidenceLimit).map((group, index) => {
     const id = 'E' + (index + 1)
     lookup.set(id, group)
     const { ref, quote } = group[0]!
@@ -91,15 +107,14 @@ export function packet(
   const content = JSON.stringify({
     question: input.question, evidence,
     ...(stage === 'propose' ? {} : {
-      candidates: candidates.filter(c => stage === 'challenge' || c.disputed)
-        .map(({ id, original, prediction, plan, critiques, counterexample }) => ({
-          id, statement: original, prediction, plan, counterexample,
-          ...(stage === 'dispute' && { critiques }),
-        })),
+      candidates: targets.map(({ id, original, prediction, plan, critiques, counterexample }) => ({
+        id, statement: original, prediction, plan, counterexample,
+        ...(stage === 'dispute' && { critiques }),
+      })),
     }),
   })
   const request = { stage, system, content, maxOutputTokens: stage === 'propose' ? 2048 : 1024 }
-  return { request, lookup }
+  return { request, lookup, reviewIds: new Set(targets.map(item => item.id)) }
 }
 
 function links(lookup: Map<string, Quote[]>, refs: z.infer<typeof citations>, claimId: string) {
@@ -109,21 +124,12 @@ function links(lookup: Map<string, Quote[]>, refs: z.infer<typeof citations>, cl
   }))))
 }
 
-function synonym(statement: string) {
-  return normalized(statement)
+function statementKey(statement: string) {
+  // Search tokens discard signs, symbols, unit case and repeated words. They are unsafe for identity.
+  return statement.normalize('NFC').trim().replace(/\s+/gu, ' ').replace(/[。.!?！？]+$/u, '')
     .replace(/\b(?:lower|decrease|reduce|cut)(?:s|d|ed|ing)?\b|降低|减少|下降/giu, 'reduce')
-    .replace(/\b(?:increase|improve|boost|raise)(?:s|d|ed|ing)?\b|提高|提升/giu, 'improve')
+    .replace(/\b(?:improve|boost)(?:s|d|ed|ing)?\b|提高|提升/giu, 'improve')
     .replace(/\bresponse time\b|延迟|时延/giu, 'latency')
-    .replace(/[^\p{L}\p{N}.%<>=]+/gu, ' ').replace(/\.(?!\d)/gu, '').trim()
-}
-
-function equivalent(a: string, b: string) {
-  const left = synonym(a)
-  const right = synonym(b)
-  if (left === right) return true
-  // Keep direction, negation, measurements and word order. Opposed or versioned claims cannot merge.
-  return terms(left).length >= 4 && terms(left).join(' ') === terms(right).join(' ') &&
-    (left.match(/[\d.<>=%]+/gu) ?? []).join() === (right.match(/[\d.<>=%]+/gu) ?? []).join()
 }
 
 function attachCounterevidence(candidate: Candidate, report: Report) {
@@ -140,20 +146,21 @@ function attachCounterevidence(candidate: Candidate, report: Report) {
 
 /** Only bound aliases can create edges. The model never constructs a ref or a factual row. */
 export function applyResponse(
-  raw: string, stage: ModelStage, lookup: Map<string, Quote[]>, report: Report, input: RunInput,
+  raw: string, { request, lookup, reviewIds }: ReturnType<typeof packet>, report: Report, input: RunInput,
 ) {
   if (Buffer.byteLength(raw) > 96 * 1024) return false
   let data: unknown
   try { data = JSON.parse(raw) } catch { return false }
   let accepted = 0
-  if (stage === 'propose') {
+  if (request.stage === 'propose') {
     const batch = proposals.safeParse(data)
     if (!batch.success) return false
     for (const value of batch.data.candidates) {
       const parsed = proposal.safeParse(value)
       if (!parsed.success) continue
       const { statement, citations, ...details } = parsed.data
-      const existing = report.candidates.find(c => equivalent(c.original, statement))
+      const key = statementKey(statement)
+      const existing = report.candidates.find(c => statementKey(c.original) === key)
       const id = existing?.id ?? 'hypothesis.' + (report.candidates.length + 1)
       const bound = links(lookup, citations, id)
       if (!bound.length || details.plan.success === details.plan.falsification) continue
@@ -174,6 +181,7 @@ export function applyResponse(
       const parsed = review.safeParse(value)
       if (!parsed.success) continue
       const { id, verdict, reason, citations } = parsed.data
+      if (!reviewIds.has(id)) continue
       const item = report.candidates.find(c => c.id === id)
       const bound = links(lookup, citations, id)
       if (!item || !bound.length) continue
