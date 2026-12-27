@@ -4,14 +4,15 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { en } from '../../../desktop/src/i18n/locales/en.js'
+import { zh } from '../../../desktop/src/i18n/locales/zh.js'
 import { formatRecord } from '../../../desktop/src/pages/research/brainstorm/record.js'
 import { report, view } from '../../../desktop/src/pages/research/brainstorm/report.fixture.js'
 import { evaluateLocalTrial } from '../../../src/server/services/research/brainstorm/localTrial.js'
 import { createEvidenceRef } from '../../../src/services/research/evidence.js'
-import type { LocalTrial } from '../../../src/shared/researchLocalTrial.js'
+import { localTrialResultSchema, type LocalTrial } from '../../../src/shared/researchLocalTrial.js'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment.js'
 import { removeSandboxDirectorySync } from '../sandbox.js'
-import { rainMarkdown, rainSample } from './desktopTrial.js'
+import { pairedMarkdown, pairedSample, rainMarkdown, rainSample } from './desktopTrial.js'
 
 // Three paired observations across leap day plus one outside the window.
 // The errors [3, 2, 1] and [1, 1, 1] also exercise non-integral RMSE.
@@ -52,28 +53,35 @@ function replay(python: string) {
       assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : 'rejected\n')
     }
     let verified = 0
-    function exercise(spec: LocalTrial, text: string) {
+    function exercise(spec: LocalTrial, text: string, expected: 'met' | 'not-met' = 'met') {
       const localTrial = evaluateLocalTrial(spec, text)
-      assert.equal(localTrial.status, 'met')
+      assert.equal(localTrial.status, expected)
       const unit = { kind: 'artifact' as const, scopeId: 's', sourceId: 'a', revision: 'r', unitId: 'u', text }
       const ref = createEvidenceRef(unit, 0, text.length)
       const evidence = [{ ref, title: 'private-fixture', upstream: 'private-fixture', quote: text }]
-      const render = () => formatRecord({ ...view, report: { ...report, evidence, localTrial } }, key => en[key])
-      const original = render()
+      const locale = expected === 'not-met' ? zh : en
+      const original = formatRecord({ ...view, report: { ...report, evidence, localTrial } }, key => locale[key])
       assert(!original.includes('private-fixture') && !original.includes(text.split('\n')[0]!.trim()))
       if (localTrial.rain) assert.equal(original, rainMarkdown)
+      if (text === pairedSample) assert.equal(original, pairedMarkdown)
       check(text, original, true)
       // A final newline leaves the measurements unchanged but changes the digest.
       check(text + '\n', original, false)
-      // Keep the schema and status valid so only independent recomputation catches this.
-      if (localTrial.rain) localTrial.rain.totalMm++
-      else localTrial.paired!.candidateRmse++
-      check(text, render(), false)
+      // Alter the exported bytes. A plausible score can pass structural checks,
+      // so the independent replayer must actually recompute it from the sample.
+      const payload = original.split('```json\n')[1]!.split('\n```')[0]!
+      const changed = JSON.parse(payload)
+      if (changed.rain) changed.rain.totalMm += 0.001
+      else changed.paired.baselineRmse += 0.001
+      localTrialResultSchema.parse(changed)
+      check(text, original.replace(payload, JSON.stringify(changed, null, 2)), false)
       verified++
     }
     exercise({ version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 }, rainSample)
     exercise({ version: 1, method: 'paired-mae', endTime: '2024-03-01T08:00+08:00', threshold: 1,
       unit: 'K', stepHours: 6, count: 3 }, pairs)
+    exercise({ version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 1,
+      unit: 'K', stepHours: 6, count: 4 }, pairedSample, 'not-met')
     exercise({ version: 1, method: 'paired-mae', endTime: '2024-01-01T23:00Z', threshold: 4166.668,
       unit: 'degC', stepHours: 1, count: 48 }, extreme)
     return verified

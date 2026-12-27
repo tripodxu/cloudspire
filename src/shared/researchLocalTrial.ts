@@ -1,5 +1,7 @@
 import { z } from 'zod/v4'
 
+export const MAX_TRIAL_MAGNITUDE = 100_000
+
 // Require a real calendar date and an explicit offset. Fractional seconds and
 // normalized rollover dates cannot be rounded into an adjacent sample bin.
 const timeFormat = z.iso.datetime({ offset: true })
@@ -20,7 +22,7 @@ const base = {
     const instant = trialInstant(text)
     return instant !== null && instant % 3_600_000 === 0
   }),
-  threshold: z.number().positive().max(100_000).refine(n => Number(n.toFixed(3)) === n),
+  threshold: z.number().positive().max(MAX_TRIAL_MAGNITUDE).refine(n => Number(n.toFixed(3)) === n),
 }
 
 export const localTrialSchema = z.discriminatedUnion('method', [
@@ -33,6 +35,10 @@ export const localTrialSchema = z.discriminatedUnion('method', [
 ])
 export type LocalTrial = z.infer<typeof localTrialSchema>
 
+export function nonnegativeTrialValues(spec: LocalTrial) {
+  return spec.method === 'rain-24h' || ['K', 'mm', 'hPa'].includes(spec.unit)
+}
+
 const issue = z.object({
   code: z.enum(['header', 'row', 'timestamp', 'missing', 'number', 'negative',
     'duplicate', 'step', 'unit', 'lead', 'coverage']),
@@ -44,6 +50,26 @@ const paired = z.object({
   baselineMae: errorSize, candidateMae: errorSize, reduction: z.number(),
   leadHours: z.int().min(0).max(720), baselineRmse: errorSize, candidateRmse: errorSize,
 })
+
+// Reconstruct sums in thousandths. Directly subtracting two rounded means
+// can cross a threshold, e.g. 1.001 - 0.001 < 1 in binary floating point.
+function consistentPair(spec: Extract<LocalTrial, { method: 'paired-mae' }>, scores: z.infer<typeof paired>) {
+  const scale = spec.count * 1000
+  const max = MAX_TRIAL_MAGNITUDE * (nonnegativeTrialValues(spec) ? 1 : 2)
+  const errorSum = (mae: number, rmse: number) => {
+    const total = Math.round(mae * scale)
+    if (mae > max || total / scale !== mae) return
+    // Each absolute error is bounded by both the input range and the sum.
+    // Thus MAE <= RMSE <= sqrt(MAE * min(range, sum)).
+    const upper = Math.sqrt(mae * Math.min(max, total / 1000))
+    const tolerance = 8 * Number.EPSILON * Math.max(upper, rmse)
+    if (rmse + tolerance < mae || rmse > upper + tolerance) return
+    return total
+  }
+  const baseline = errorSum(scores.baselineMae, scores.baselineRmse)
+  const candidate = errorSum(scores.candidateMae, scores.candidateRmse)
+  return baseline !== undefined && candidate !== undefined && (baseline - candidate) / scale === scores.reduction
+}
 
 // Re-validate at the desktop export boundary. No free text is part of a result.
 export const localTrialResultSchema = z.object({
@@ -61,8 +87,12 @@ export const localTrialResultSchema = z.object({
   if (expectedRows !== (spec.method === 'rain-24h' ? 24 : spec.count) || validRows > expectedRows) return false
   if (status === 'insufficient') return issues.length > 0 && !rain && !paired
   if (issues.length || validRows !== expectedRows) return false
-  if (spec.method === 'rain-24h' ? !rain || paired : !paired || rain) return false
-  const metric = rain?.totalMm ?? paired!.reduction
-  return (status === 'met') === (metric >= spec.threshold)
+  if (spec.method === 'rain-24h') {
+    if (!rain || paired || rain.totalMm > expectedRows * MAX_TRIAL_MAGNITUDE ||
+        Number(rain.totalMm.toFixed(3)) !== rain.totalMm) return false
+    return (status === 'met') === (rain.totalMm >= spec.threshold)
+  }
+  if (rain || !paired || !consistentPair(spec, paired)) return false
+  return (status === 'met') === (paired.reduction >= spec.threshold)
 })
 export type LocalTrialResult = z.infer<typeof localTrialResultSchema>

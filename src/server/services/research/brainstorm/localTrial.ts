@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
-  localTrialResultSchema, trialInstant, type LocalTrial, type LocalTrialResult,
+  localTrialResultSchema, MAX_TRIAL_MAGNITUDE, nonnegativeTrialValues, trialInstant,
+  type LocalTrial, type LocalTrialResult,
 } from '../../../../shared/researchLocalTrial.js'
 
 type Issue = LocalTrialResult['issues'][number]
@@ -70,7 +71,7 @@ export function evaluateLocalTrial(spec: LocalTrial, text: string): LocalTrialRe
   if (!delimiter) problem('header', 1)
   const slots = new Map<number, Row | null>()
   let outsideRows = 0
-  const nonnegative = !paired || ['K', 'mm', 'hPa'].includes(spec.unit)
+  const nonnegative = nonnegativeTrialValues(spec)
   for (let i = 1; delimiter && i < lines.length; i++) {
     const line = i + 1
     const raw = lines[i]!
@@ -90,7 +91,7 @@ export function evaluateLocalTrial(spec: LocalTrial, text: string): LocalTrialRe
     if (!Number.isInteger(lead) || lead < 0 || lead > 720) { problem('lead', line); continue }
     if (paired && cells[2] !== spec.unit) { problem('unit', line); continue }
     const fields = cells.slice(paired ? 3 : 1)
-    if (fields.some(field => !/^[+-]?\d{1,6}(?:\.\d{1,3})?$/.test(field) || Math.abs(Number(field)) > 100_000)) {
+    if (fields.some(field => !/^[+-]?\d{1,6}(?:\.\d{1,3})?$/.test(field) || Math.abs(Number(field)) > MAX_TRIAL_MAGNITUDE)) {
       problem('number', line)
       continue
     }

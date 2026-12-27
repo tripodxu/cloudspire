@@ -66,3 +66,32 @@ test('the export projection is closed over numerical results, never raw material
     { ...receipt, spec: rain, validRows: 24, expectedRows: 24 }, { ...receipt, status: 'not-met' },
   ]) expect(localTrialResultSchema.safeParse(data).success).toBeFalse()
 })
+
+test('a verdict cannot contradict the paired errors or the precision of the observations', () => {
+  const accept = (change: Partial<NonNullable<LocalTrialResult['paired']>>, unit = 'K') =>
+    localTrialResultSchema.safeParse({ ...receipt, spec: { ...pair, unit }, paired: { ...receipt.paired, ...change } }).success
+  for (const change of [
+    { reduction: 2 }, { reduction: 1 + Number.EPSILON },
+    { baselineMae: 2.0001, reduction: 1.0001, baselineRmse: 2.5 },
+    { baselineRmse: 1.99 }, { candidateRmse: 0.99 },
+    { baselineRmse: 3 }, { candidateRmse: 1.42 },
+    { baselineMae: 90_000, reduction: 89_999, baselineRmse: 99_999 },
+  ]) expect(accept(change)).toBeFalse()
+
+  expect(accept({ candidateRmse: Math.sqrt(2) })).toBeTrue()
+  // The exact difference at the threshold is 1, although subtracting the two
+  // binary floating point means gives a value just below 1.
+  expect(accept({ baselineMae: 1.001, candidateMae: 0.001, baselineRmse: 1.001, candidateRmse: 0.001 })).toBeTrue()
+  const signed = { baselineMae: 200_000, reduction: 199_999, baselineRmse: 200_000 }
+  expect(accept(signed, 'degC')).toBeTrue()
+  for (const unit of ['K', 'mm', 'hPa']) expect(accept(signed, unit)).toBeFalse()
+})
+
+test('a 24-hour total must be representable by 24 validated millimetre amounts', () => {
+  const accept = (totalMm: number) => localTrialResultSchema.safeParse({
+    ...receipt, spec: rain, paired: undefined, expectedRows: 24, validRows: 24, rain: { totalMm },
+  }).success
+  expect(accept(2_400_000)).toBeTrue()
+  expect(accept(2_400_000.001)).toBeFalse()
+  expect(accept(24.0001)).toBeFalse()
+})
