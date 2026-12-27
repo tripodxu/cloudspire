@@ -730,6 +730,8 @@ export const kr: Record<TranslationKey, string> = {
   'research.brainstorm.trialDraft.pairs': '{count}쌍 · {hours}시간 간격',
   'research.brainstorm.trialDraft.end': '종료 {time} UTC',
   'research.brainstorm.trialDraft.hint': '매개변수를 확인하고 표본을 추가하세요. 모델, 문헌 보관함, GitHub를 사용하지 않고 이 기기에서 별도로 계산합니다. 닫으면 초안이 지워집니다.',
+  'research.brainstorm.trialDraft.reviseHint': '확인된 표본의 사본을 수정합니다. 모델이나 네트워크를 사용하지 않고 이 기기에서 별도 결과를 만듭니다. 닫으면 수정 내용이 사라집니다.',
+  'research.brainstorm.trialResult.revise': '표본 수정',
   'research.brainstorm.trialResult.export': '결과 내보내기',
   'research.brainstorm.trialResult.saveHint': '보관하려면 세션을 닫거나 전환하기 전에 내보내세요. 파일에는 계산 방법과 설정, 건수, 문제, 결과와 입력 지문만 포함되며 원문과 제목은 제외됩니다.',
   'research.brainstorm.trialResult.invalid': '결과를 확인할 수 없습니다. 입력을 확인하고 다시 계산하세요.',

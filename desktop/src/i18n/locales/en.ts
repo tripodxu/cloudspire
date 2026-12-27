@@ -728,6 +728,8 @@ export const en = {
   'research.brainstorm.trialDraft.pairs': '{count} pairs · {hours} h interval',
   'research.brainstorm.trialDraft.end': 'Ends {time} UTC',
   'research.brainstorm.trialDraft.hint': 'Check the parameters, then add your own sample. This runs separately on this device with no model, paper library or GitHub access. Closing clears the draft.',
+  'research.brainstorm.trialDraft.reviseHint': 'Edit a verified copy. Calculating locally creates a separate result without model or online access. Closing discards your edits.',
+  'research.brainstorm.trialResult.revise': 'Revise sample',
   'research.brainstorm.trialResult.export': 'Export result',
   'research.brainstorm.trialResult.saveHint': 'Export before closing or switching sessions. The file includes settings, counts, issues, results and the input fingerprint. Source rows and titles stay out of the file.',
   'research.brainstorm.trialResult.invalid': 'Unable to verify this result. Check the input and run it again.',

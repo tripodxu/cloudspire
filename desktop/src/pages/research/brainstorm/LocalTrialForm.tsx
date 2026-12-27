@@ -15,11 +15,13 @@ import { TrialChanges, trialDelta } from './TrialChanges'
 export const localTrialBudget = { calls: 0, tokens: 0, concurrency: 1, seconds: 30 } as const
 
 type Method = LocalTrial['method']
+export type TrialRevision = { text: string; hypothesis?: LocalTrial }
 type Props = {
   language: RunInput['language']
   busy: boolean
   restoring: boolean
   initial?: LocalTrial
+  revision?: TrialRevision
   onCancel?: () => void
   onSubmit: (intent: Omit<RunInput, 'requestId'>) => void
 }
@@ -50,11 +52,11 @@ function sample(method: Method) {
   }
 }
 
-function initialDrafts(spec?: LocalTrial) {
+function initialDrafts(spec?: LocalTrial, text = '') {
   const drafts = { 'rain-24h': empty, 'paired-mae': empty }
   if (spec) {
     drafts[spec.method] = {
-      ...empty, endTime: spec.endTime, threshold: String(spec.threshold),
+      ...empty, text, endTime: spec.endTime, threshold: String(spec.threshold),
       ...(spec.method === 'paired-mae' && {
         count: String(spec.count), stepHours: String(spec.stepHours), unit: spec.unit,
       }),
@@ -63,10 +65,11 @@ function initialDrafts(spec?: LocalTrial) {
   return drafts
 }
 
-export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, onCancel }: Props) {
+export function LocalTrialForm({ language, busy, restoring, initial, revision, onSubmit, onCancel }: Props) {
   const t = useTranslation()
   const [method, setMethod] = useState<Method>(initial?.method ?? 'rain-24h')
-  const [drafts, setDrafts] = useState(() => initialDrafts(initial))
+  // Preserve the verified input verbatim until a text edit, including BOM and CRLF.
+  const [drafts, setDrafts] = useState(() => initialDrafts(initial, revision?.text))
   const picker = useRef<HTMLInputElement>(null)
   const readVersion = useRef(0)
   const [fileState, setFileState] = useState<'reading' | 'fileLimit' | 'fileFailed'>()
@@ -129,7 +132,8 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
     threshold: /^(?:\d+|\d*\.\d{1,3})$/.test(threshold) ? Number(threshold) : NaN,
     ...(!rain && { unit, stepHours: Number(stepHours), count: /^\d+$/.test(count) ? Number(count) : NaN }),
   })
-  const changes = initial && spec.success && trialDelta(initial, spec.data)
+  const hypothesis = revision ? revision.hypothesis : initial
+  const changes = hypothesis && spec.success && trialDelta(hypothesis, spec.data)
   const invalid = (key: string) => spec.error?.issues.some(issue => issue.path[0] === key)
   const question = spec.success && (rain
     ? t('research.brainstorm.trialInput.rainQuestion', { threshold: spec.data.threshold })
@@ -153,7 +157,8 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
       event.stopPropagation()
       if (event.clipboardData.files.length) event.preventDefault()
     }} onDrop={event => { event.preventDefault(); event.stopPropagation() }}>
-      <p className={muted}>{t(initial ? 'research.brainstorm.trialDraft.hint' : 'research.brainstorm.trialInput.privacy')}</p>
+      <p className={muted}>{t(revision ? 'research.brainstorm.trialDraft.reviseHint' :
+        initial ? 'research.brainstorm.trialDraft.hint' : 'research.brainstorm.trialInput.privacy')}</p>
       <div className="grid min-w-0 items-start gap-3 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)] @[700px]:grid-rows-[auto_1fr]">
         <SelectField label={t('research.brainstorm.trialInput.method')} value={method}
           options={methods} size="md" onChange={next => { cancelRead(); setMethod(next) }}

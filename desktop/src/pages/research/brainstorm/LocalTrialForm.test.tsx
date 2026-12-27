@@ -87,6 +87,23 @@ it('exports parameters for offline use with no sample, calculation, file picker 
   } finally { fetch.mockRestore() }
 })
 
+it('preserves the verified BOM and CRLF for parameter-only changes and isolates each method', () => {
+  const send = vi.fn<(input: RunInput) => void>()
+  const spec = { version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 } as const
+  const raw = '\uFEFFend_time,amount_mm\r\n2024-07-02T00:00Z,7\r\n'
+  render(<TrialDraftDialog spec={spec} revision={{ text: raw }} busy={false} onSubmit={send} onCancel={vi.fn()} />)
+  expect(sampleData()).toHaveValue(raw.replaceAll('\r\n', '\n'))
+  change('Threshold (mm)', '20')
+  fireEvent.click(submit())
+  expect(send.mock.calls[0]![0].materials[0]!.text).toBe(raw)
+  change('Sample data', sampleData().value.replace(',7', ',8'))
+  fireEvent.click(submit())
+  expect(send.mock.calls[1]![0].materials[0]!.text).toBe(raw.replace(',7', ',8').replaceAll('\r\n', '\n'))
+  change('Method', 'paired-mae')
+  expect(sampleData()).toHaveValue('')
+  expect(submit()).toBeDisabled()
+})
+
 it('exports only edited paired draft parameters and leaves the imported sample and dialog untouched', async () => {
   const send = vi.fn()
   const cancel = vi.fn()

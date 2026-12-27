@@ -14,7 +14,7 @@ import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
 import type { Kind, LocalTrial, RunInput, SelectionView } from '@/pages/research/brainstorm/client'
-import { LocalTrialForm, localTrialBudget } from '@/pages/research/brainstorm/LocalTrialForm'
+import { LocalTrialForm, localTrialBudget, type TrialRevision } from '@/pages/research/brainstorm/LocalTrialForm'
 
 type Material = RunInput['materials'][number]
 type Budget = RunInput['budget']
@@ -48,8 +48,9 @@ function useRunIntent({ busy, onSubmit }: Pick<Props, 'busy' | 'onSubmit'>) {
   return { commit, clear: () => { last.current = null } }
 }
 
-export function TrialDraftDialog({ spec, busy, error, onCancel, onSubmit }: Pick<Props, 'busy' | 'onSubmit'> & {
+export function TrialDraftDialog({ spec, revision, busy, error, onCancel, onSubmit }: Pick<Props, 'busy' | 'onSubmit'> & {
   spec: LocalTrial
+  revision?: TrialRevision
   error?: string
   onCancel: () => void
 }) {
@@ -57,11 +58,12 @@ export function TrialDraftDialog({ spec, busy, error, onCancel, onSubmit }: Pick
   const language = useSettingsStore(state => state.locale)
   const { commit } = useRunIntent({ busy, onSubmit })
   return (
-    <Modal open width={824} typography="interface" title={t('research.brainstorm.trialDraft.open')}
+    <Modal open width={824} typography="interface"
+      title={t(revision ? 'research.brainstorm.trialResult.revise' : 'research.brainstorm.trialDraft.open')}
       onClose={() => { if (!busy) onCancel() }}>
       <fieldset disabled={busy} className="@container min-w-0 space-y-3 [overflow-wrap:anywhere]">
         {error && <ErrorState size="sm" title={error} />}
-        <LocalTrialForm initial={spec} busy={busy} language={language} restoring={false}
+        <LocalTrialForm initial={spec} revision={revision} busy={busy} language={language} restoring={false}
           onSubmit={commit} onCancel={onCancel} />
       </fieldset>
     </Modal>

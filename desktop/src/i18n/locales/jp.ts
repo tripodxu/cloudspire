@@ -730,6 +730,8 @@ export const jp: Record<TranslationKey, string> = {
   'research.brainstorm.trialDraft.pairs': '{count} 組 · {hours} 時間間隔',
   'research.brainstorm.trialDraft.end': '終了 {time} UTC',
   'research.brainstorm.trialDraft.hint': 'パラメーターを確認し、サンプルを追加してください。モデル、文献ライブラリ、GitHub を使わず、この端末で個別に計算します。閉じると下書きは消去されます。',
+  'research.brainstorm.trialDraft.reviseHint': '照合済みのコピーを編集します。モデルやネットワークを使わず、この端末で別の結果を作成します。閉じると変更は破棄されます。',
+  'research.brainstorm.trialResult.revise': 'サンプルを修正',
   'research.brainstorm.trialResult.export': '結果を書き出す',
   'research.brainstorm.trialResult.saveHint': '保存する場合はセッションを閉じる前や切り替える前に書き出してください。手法と設定、件数、問題点、結果、入力の指紋のみを含み、原文やタイトルは含みません。',
   'research.brainstorm.trialResult.invalid': '結果を確認できません。入力を確認して再計算してください。',

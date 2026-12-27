@@ -103,37 +103,48 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'desktopHost')
 })
 
-async function localFixture(change?: (result: RunView) => void, swap = false, deferVerification = false) {
-  let result: RunView
-  let text = ''
-  let ref = source.ref
+function trialRun(runId: string, input: RunInput): RunView {
+  const material = input.materials[0]!
+  const { text } = material
+  const ref = createEvidenceRef({
+    kind: 'artifact', scopeId: 'scope', sourceId: 'sample', revision: 'r1', unitId: 'text', text,
+  }, 0, text.length)
+  return {
+    ...view, runId, workflowRunId: runId, budget: input.budget, usage: local.usage, reasons: [],
+    report: {
+      question: 'private question', queries: [], subquestions: [], works: [], gaps: [], combinations: [],
+      conflicts: [], candidates: [], evidence: [{ ref, title: '', upstream: '', quote: '' }],
+      localTrial: evaluateLocalTrial(material.localTrial!, text),
+    },
+  }
+}
+
+async function localFixture({ change, swap, deferVerification, missing }: {
+  change?: (result: RunView) => void
+  swap?: boolean
+  deferVerification?: boolean
+  missing?: boolean
+} = {}) {
+  const sends: RunInput[] = []
   let release: () => void
   const pending = new Promise<void>(resolve => { release = resolve })
-  const { fetch } = mockServer((path, init) => {
+  const server = mockServer((path, init) => {
     if (path === runs) {
       const input = runInput.parse(JSON.parse(String(init.body)))
-      const material = input.materials[0]!
-      text = material.text
-      ref = createEvidenceRef({
-        kind: 'artifact', scopeId: 'scope', sourceId: 'sample', revision: 'r1', unitId: 'text', text,
-      }, 0, text.length)
-      result = {
-        ...view, budget: input.budget, usage: local.usage, reasons: [],
-        report: {
-          question: 'private question', queries: [], subquestions: [], works: [], gaps: [], combinations: [],
-          conflicts: [], candidates: [], evidence: [{ ref, title: '', upstream: '', quote: '' }],
-          localTrial: evaluateLocalTrial(material.localTrial!, text),
-        },
-      }
-      return Response.json(result, { status: 202 })
+      sends.push(input)
+      return Response.json(trialRun(sends.length === 1 ? 'job' : 'revised', input), { status: 202 })
     }
+    const first = path.startsWith(runs + '/job')
+    const input = sends[first ? 0 : 1]!
+    const copy = trialRun(first ? 'job' : 'revised', input)
     if (path.endsWith('/verify')) {
+      const ref = copy.report!.evidence[0]!.ref
+      const text = input.materials[0]!.text
       expect(JSON.parse(String(init.body)).digest).toBe(ref.digest)
       const original = swap ? text.replace(',7', ',8') : text
       const reply = Response.json({ original, quote: original, ref, title: 'private title' })
       return deferVerification ? pending.then(() => reply) : reply
     }
-    const copy = structuredClone(result)
     change?.(copy)
     return Response.json(copy)
   }, { ...selection, localTrialVersion: 1 })
@@ -141,14 +152,113 @@ async function localFixture(change?: (result: RunView) => void, swap = false, de
   fireEvent.click(screen.getByRole('switch'))
   fireEvent.click(await screen.findByRole('radio', { name: 'Local calculation' }))
   fireEvent.click(screen.getByRole('button', { name: 'Use synthetic sample' }))
+  if (missing) {
+    const data = screen.getByLabelText(/Sample data/) as HTMLTextAreaElement
+    fireEvent.change(data, { target: { value: data.value.replace(',7', ',') } })
+  }
   fireEvent.click(screen.getByRole('button', { name: 'Calculate locally' }))
   const button = await screen.findByRole('button', { name: 'Verify input' })
-  return { fetch, button, text, release: release! }
+  return { ...server, sends, button, text: sends[0]!.materials[0]!.text, release: release! }
 }
+
+const reviseButton = () => screen.getByRole('button', { name: 'Revise sample' })
+async function reviseSample() {
+  const button = reviseButton()
+  button.focus()
+  fireEvent.click(button)
+  return within(await screen.findByRole('dialog', { name: 'Revise sample' }))
+}
+
+it('revises a verified copy of incomplete data, discards a cancelled edit and keeps both local runs available', async () => {
+  const { fetch, sends, text } = await localFixture({ missing: true })
+  expect(screen.getByText('No score')).toBeVisible()
+  const before = fetch.mock.calls.length
+  const cancelled = await reviseSample()
+  expect(fetch.mock.calls.slice(before).map(([url]) => new URL(String(url)).pathname))
+    .toEqual([runs + '/job', runs + '/job/verify'])
+  expect(cancelled.getByLabelText(/Sample data/)).toHaveValue(text)
+  fireEvent.change(cancelled.getByLabelText(/Sample data/), { target: { value: text + '999' } })
+  fireEvent.click(cancelled.getByRole('button', { name: 'Cancel' }))
+  expect(reviseButton()).toHaveFocus()
+  expect(screen.getByText('No score')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(before + 2)
+  const editor = await reviseSample()
+  expect(editor.getByLabelText(/Sample data/)).toHaveValue(text)
+  expect(editor.queryByText(/add your own sample/)).toBeNull()
+  fireEvent.change(editor.getByLabelText(/Sample data/), { target: { value: text + '7' } })
+  fireEvent.change(editor.getByLabelText(/Threshold \(mm\)/), { target: { value: '29' } })
+  expect(editor.queryByText(/Original hypothesis/)).toBeNull()
+  expect(sends).toHaveLength(1)
+  fireEvent.click(editor.getByRole('button', { name: 'Calculate locally' }))
+  expect(await screen.findByText('Threshold met')).toBeVisible()
+  expect(screen.queryByText(/Original hypothesis/)).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(sends).toHaveLength(2)
+  expect(sends[1]!.requestId).not.toBe(sends[0]!.requestId)
+  expect(sends[1]!.chosen).toEqual({ online: false })
+  expect(sends[1]!.model).toBeUndefined()
+  expect(sends[1]!.budget).toEqual({ calls: 0, tokens: 0, concurrency: 1, seconds: 30 })
+  expect(sends[1]!.materials[0]!.text).toBe(text + '7')
+  expect(JSON.stringify(sends[1])).not.toContain('private')
+  expect(downloadTextFile).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'New study' }))
+  const recent = screen.getByLabelText('Recent runs in this session')
+  expect(within(recent).getAllByRole('option').map(row => row.getAttribute('value'))).toEqual(['', 'revised', 'job'])
+  fireEvent.change(recent, { target: { value: 'job' } })
+  expect(await screen.findByText('No score')).toBeVisible()
+})
+
+it.each(['revision', 'reference', 'bytes'] as const)('never opens a stale sample copy after a %s change', async reason => {
+  const { fetch, sends } = await localFixture({ swap: reason === 'bytes', change(fresh) {
+    if (reason === 'revision') fresh.revision++
+    if (reason === 'reference') fresh.report!.evidence[0]!.ref.revision = 'r2'
+  } })
+  fireEvent.click(reviseButton())
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByDisplayValue(/end_time,amount_mm/)).toBeNull()
+  expect(sends).toHaveLength(1)
+  if (reason !== 'bytes') expect(fetch.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(false)
+})
+
+it('drops a sample revision when the original run changes while editing', async () => {
+  let changed = false
+  const { sends } = await localFixture({ change(fresh) { if (changed) fresh.revision++ } })
+  const editor = await reviseSample()
+  changed = true
+  fireEvent.change(editor.getByLabelText(/Threshold \(mm\)/), { target: { value: '35' } })
+  fireEvent.click(editor.getByRole('button', { name: 'Calculate locally' }))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(sends).toHaveLength(1)
+})
+
+it('discards a late sample read when the user switches sessions', async () => {
+  const { fetch, sends, release } = await localFixture({ deferVerification: true })
+  fireEvent.click(reviseButton())
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).includes('/verify'))).toBe(true))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Research session'), { target: { value: 'second' } })
+  await act(async () => release())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByRole('switch')).not.toBeChecked()
+  expect(sends).toHaveLength(1)
+})
+
+it('clears an editable sample immediately on revocation without starting a run', async () => {
+  const { sends, notify } = await localFixture()
+  const editor = await reviseSample()
+  expect(editor.getByLabelText(/Sample data/)).toBeVisible()
+  await act(async () => notify({ type: 'source-revoked', kind: 'run', runs: ['job'] }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Revise sample' })).toBeNull()
+  expect(sends).toHaveLength(1)
+})
 
 it('retains a verified local result when session prewarm fills in the same default provider', async () => {
   useProviderStore.setState({ activeId: 'fixture-provider' })
-  const { fetch, button, release } = await localFixture(undefined, false, true)
+  const { fetch, button, release } = await localFixture({ deferVerification: true })
   fireEvent.click(button)
   const request = fetch.mock.calls.find(([url]) => String(url).includes('/verify'))!
   act(() => useSessionStore.setState(state => ({
@@ -167,7 +277,7 @@ it.each([
   { runtimeProviderId: 'fixture-provider', runtimeModelId: 'new-model' }, { projectPath: '/other' },
 ])('still clears a private sample on a genuine session change %o', async update => {
   useProviderStore.setState({ activeId: 'fixture-provider' })
-  const { fetch, button, release } = await localFixture(undefined, false, true)
+  const { fetch, button, release } = await localFixture({ deferVerification: true })
   fireEvent.click(button)
   const request = fetch.mock.calls.find(([url]) => String(url).includes('/verify'))!
   act(() => useSessionStore.setState(state => ({
@@ -219,7 +329,7 @@ it('opens a full local sample only after digest verification and exports the ref
 })
 
 it('discards an original with matching reference metadata but a different local sample fingerprint', async () => {
-  const { button } = await localFixture(undefined, true)
+  const { button } = await localFixture({ swap: true })
   fireEvent.click(button)
   expect(await screen.findByRole('alert')).toBeVisible()
   expect(screen.queryByRole('dialog')).toBeNull()
@@ -229,14 +339,14 @@ it('discards an original with matching reference metadata but a different local 
 it.each(['downgrade', 'digest', 'criteria', 'reference', 'status'])(
   'refuses local export after a same-revision %s change',
   async change => {
-    await localFixture(fresh => {
+    await localFixture({ change(fresh) {
       const result = fresh.report!
       if (change === 'downgrade') delete result.localTrial
       if (change === 'digest') result.localTrial!.sourceDigest = 'a'.repeat(64)
       if (change === 'criteria') result.localTrial!.spec.threshold = 1
       if (change === 'reference') result.evidence[0]!.ref.digest = 'b'.repeat(64)
       if (change === 'status') fresh.status = 'stopped'
-    })
+    } })
     fireEvent.click(screen.getByRole('button', { name: 'Export result' }))
     expect(await screen.findByRole('alert')).toBeVisible()
     expect(downloadTextFile).not.toHaveBeenCalled()
@@ -281,6 +391,10 @@ async function studyWithDraft(
       return sends.length === 1 ? Response.json(current) : submit(input)
     }
     if (getTrial && path === runs + '/trial') return Response.json(getTrial())
+    if (getTrial && path === runs + '/trial/verify') {
+      const original = sends[1]!.materials[0]!.text
+      return Response.json({ original, quote: original, ref: getTrial().report!.evidence[0]!.ref, title: 'Private' })
+    }
     throw new Error('An editor must not verify, resume, or re-read the source run')
   }, {
     ...selection, ...(enabled && { localTrialVersion: 1 }), model: { id: 'm1', label: 'Original provider' },
@@ -298,6 +412,35 @@ function openDraft() {
   fireEvent.click(button)
   return within(screen.getByRole('dialog'))
 }
+
+it.each(['0.5', '0.75'])('retains the original hypothesis through a sample revision after a %s K first run', async first => {
+  let trial: RunView
+  const { sends, notify } = await studyWithDraft(input => {
+    const next = trialRun(trial ? 'revised' : 'trial', input)
+    trial ??= next
+    return Response.json(next)
+  }, proposal, true, () => trial)
+  const fromCandidate = openDraft()
+  fireEvent.change(fromCandidate.getByLabelText(/Threshold \(K\)/), { target: { value: first } })
+  fireEvent.change(fromCandidate.getByLabelText(/Sample data/), { target: { value: pairedRows } })
+  fireEvent.click(fromCandidate.getByRole('button', { name: 'Calculate locally' }))
+  expect(await screen.findByText('Threshold met')).toBeVisible()
+  const revised = await reviseSample()
+  expect(revised.getByLabelText(/Threshold \(K\)/)).toHaveValue(first)
+  const changed = 'Original hypothesis ≥ 0.5 K · This run ≥ 1.25 K'
+  fireEvent.change(revised.getByLabelText(/Threshold \(K\)/), { target: { value: '1.25' } })
+  expect(revised.getByText(changed)).toBeVisible()
+  fireEvent.click(revised.getByRole('button', { name: 'Calculate locally' }))
+  expect(await screen.findByText('Below threshold')).toBeVisible()
+  expect(screen.getByText(changed)).toBeVisible()
+  expect(sends).toHaveLength(3)
+  expect(sends[2]!.model).toBeUndefined()
+  expect(sends[2]!.chosen).toEqual({ online: false })
+  expect(sends[2]!.materials[0]!.text).toBe(pairedRows)
+  await act(async () => notify({ type: 'source-revoked', kind: 'run', runs: ['job'] }))
+  expect(screen.queryByText(changed)).toBeNull()
+  expect(screen.getByText('Below threshold')).toBeVisible()
+})
 
 it('opens a parameter-only trial draft, returns to the same candidate without fetching and creates an independent run', async () => {
   const { fetch, sends } = await studyWithDraft(input => {
@@ -574,12 +717,13 @@ it.each(['completed', 'stopped'] as const)('keeps a %s receipt read-only after c
   const receipt = { runId: 'job', stage: 'report' as const, status, restoreRequired: false }
   const { fetch } = mockServer(() => Response.json({
     ...local, ...receipt, report: undefined, reasons: status === 'stopped' ? ['deadline'] : [],
-  }), { ...selection, recent: [receipt] })
+  }), { ...selection, localTrialVersion: 1, recent: [receipt] })
   render(<Brainstorm initialSessionId="first" />)
   fireEvent.click(screen.getByRole('switch'))
   fireEvent.change(await screen.findByLabelText('Recent runs in this session'), { target: { value: 'job' } })
   expect(await screen.findByText(status === 'completed' ? /Only the run receipt/ : /Time limit reached/)).toBeVisible()
   expect(screen.queryByText('Resume study')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Revise sample' })).toBeNull()
   expect(screen.queryByText('Export cited record')).toBeNull()
   expect(fetch.mock.calls.some(([url]) => String(url).includes('/resume'))).toBe(false)
 })

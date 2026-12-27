@@ -730,6 +730,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.trialDraft.pairs': '{count} 組配對 · 間隔 {hours} 小時',
   'research.brainstorm.trialDraft.end': '截至 {time} UTC',
   'research.brainstorm.trialDraft.hint': '請核對參數並加入樣本。本次重算在本機獨立執行，不使用模型、文獻庫或 GitHub。關閉視窗會清除草稿。',
+  'research.brainstorm.trialDraft.reviseHint': '正在編輯已核驗的樣本副本。重算會在本機產生獨立結果，不連網或呼叫模型。關閉視窗會捨棄修改。',
+  'research.brainstorm.trialResult.revise': '修正並重算',
   'research.brainstorm.trialResult.export': '匯出重算結果',
   'research.brainstorm.trialResult.saveHint': '如需保留，請在關閉或切換對話前匯出。檔案僅含演算法和參數、計數、問題、結果與輸入指紋，不含原文和標題。',
   'research.brainstorm.trialResult.invalid': '無法核對重算結果，請檢查輸入後重新計算。',

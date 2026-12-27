@@ -730,6 +730,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.trialDraft.pairs': '{count} 对 · 间隔 {hours} 小时',
   'research.brainstorm.trialDraft.end': '截至 {time} UTC',
   'research.brainstorm.trialDraft.hint': '请核对参数并添加样本。本次复算在本机单独运行，不调用模型、文献库或 GitHub。关闭弹窗会清空草稿。',
+  'research.brainstorm.trialDraft.reviseHint': '正在编辑已核验的样本副本。复算会在本机生成独立结果，不联网或调用模型。关闭弹窗将放弃修改。',
+  'research.brainstorm.trialResult.revise': '修正并复算',
   'research.brainstorm.trialResult.export': '导出复算结果',
   'research.brainstorm.trialResult.saveHint': '若需留存，请在关闭或切换会话前导出。文件仅含算法和参数、计数、问题、结果与输入指纹，不含原文和标题。',
   'research.brainstorm.trialResult.invalid': '无法核对复算结果，请检查输入后重新计算。',

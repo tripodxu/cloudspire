@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { researchIdSchema } from '../../../../../src/shared/research'
+import { evidenceRefSchema, researchIdSchema } from '../../../../../src/shared/research'
 import { researchSessionLabel } from '@/components/research/researchSession'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -26,7 +26,7 @@ import {
 import { ScopeForm, TrialDraftDialog } from '@/pages/research/brainstorm/ScopeForm'
 import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
 import { formatRecord, readTrial, type Quote } from '@/pages/research/brainstorm/record'
-import { trialDelta, type TrialDelta } from './TrialChanges'
+import { trialDelta } from './TrialChanges'
 
 const PaperOriginal = lazy(() => import('./PaperOriginal'))
 const tones = { running: 'info', stopped: 'warning', failed: 'danger', revoked: 'danger', completed: 'success' } as const
@@ -98,14 +98,22 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   const [busy, setBusy] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const [draft, setDraft] = useState<{ from: RunView; spec: LocalTrial; error?: TranslationKey }>()
-  const [comparison, setComparison] = useState<{ originRunId: string; runId: string; changes: TrialDelta }>()
+  const [draft, setDraft] = useState<{ from: RunView; spec: LocalTrial; text?: string; error?: TranslationKey }>()
+  // A second calculation can change the threshold even if the first kept it.
+  // Only the hypothesis parameters follow the active run, never its input rows.
+  const [comparison, setComparison] = useState<{ originRunId: string; runId: string; spec: LocalTrial }>()
   const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
   const permissions = useRef(new Map<string, Permission>())
   const permission = view && permissions.current.get(view.runId)
   const localTrial = view?.report?.localTrial !== undefined
-  const canDraft = selection.localTrialVersion === 1 && view?.status === 'completed' &&
-    view.stage === 'report' && !view.restoreRequired && !!view.report && !localTrial && !restoring && !error
+  const trial = view?.status === 'completed' && view.report && localTrial ? readTrial(view.report) : undefined
+  const showTrial = !!trial
+  const anchor = trial && evidenceRefSchema.safeParse(view?.report?.evidence[0]?.ref).data
+  const editable = selection.localTrialVersion === 1 && view?.status === 'completed' &&
+    view.stage === 'report' && !view.restoreRequired && !!view.report && !restoring && !error
+  const canDraft = editable && !localTrial
+  const canRevise = editable && anchor?.start === 0
+  const hypothesis = comparison && comparison.runId === view?.runId ? comparison : undefined
   const inFlight = useRef(false)
 
   // A source notice may arrive after receive() schedules a render but before it commits.
@@ -189,17 +197,57 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     })
   }
 
-  function submitDraft(input: RunInput) {
-    if (!draft || !canDraft || draft.from !== view || currentRun.current !== view.runId || !client.current(view.runId)) return
+  function checkReport(fresh: RunView) {
+    if (!view || currentRun.current !== view.runId || !client.current(view.runId) || !fresh.report ||
+        fresh.status !== 'completed' || fresh.revision !== view.revision ||
+        localTrial !== (fresh.report.localTrial !== undefined)) {
+      throw new Error('Report changed')
+    }
+    if (localTrial) {
+      const checked = readTrial(fresh.report)
+      const ref = evidenceRefSchema.safeParse(fresh.report.evidence[0]?.ref).data
+      if (!trial || !checked || !anchor || fresh.restoreRequired || fresh.stage !== view.stage ||
+          JSON.stringify(trial) !== JSON.stringify(checked) || JSON.stringify(anchor) !== JSON.stringify(ref)) {
+        throw new Error('Sample changed')
+      }
+    }
+  }
+
+  function revise() {
+    if (!canRevise || !view?.report || !trial || draft || source || busy || !client.current(view.runId)) return
+    const sample = view.report.evidence[0]!
     void act(async () => {
-      // Create a separate run. Never resume, verify or borrow access from the proposal.
+      checkReport(await client.get(view.runId))
+      const original = await client.verify(view.runId, sample, trial.sourceDigest)
+      if (currentRun.current === view.runId && client.current(view.runId)) {
+        setDraft({ from: view, spec: trial.spec, text: original.original })
+      }
+    })
+  }
+
+  function submitDraft(input: RunInput) {
+    if (!draft || draft.from !== view || currentRun.current !== view.runId || !client.current(view.runId)) return
+    const revising = draft.text !== undefined
+    if (revising ? !canRevise : !canDraft) return
+    void act(async () => {
+      if (revising) {
+        // Reject changes since opening the editor before sending any edited rows.
+        try {
+          checkReport(await client.get(view.runId))
+        } catch (err) {
+          fail(err)
+          return
+        }
+      }
+      // Always create an independent local calculation without the proposal's access.
       const result = await client.create(input)
       if (currentRun.current !== view.runId || !client.current(view.runId) || !client.current(result.runId)) return
       if (recent.some(item => item.runId === result.runId)) throw new Error('Expected a new run')
       permissions.current.set(result.runId, { online: false })
-      const submitted = input.materials[0]?.localTrial
-      const changes = submitted && trialDelta(draft.spec, submitted)
-      if (changes) setComparison({ originRunId: view.runId, runId: result.runId, changes })
+      const origin = revising ? hypothesis : { originRunId: view.runId, spec: draft.spec }
+      if (origin && client.current(origin.originRunId)) {
+        setComparison({ originRunId: origin.originRunId, runId: result.runId, spec: origin.spec })
+      }
       return result
     }, err => setDraft(current => current === draft ? { ...draft, error: messageFor(err) } : current))
   }
@@ -224,7 +272,6 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     setSource(undefined)
   }
 
-  const showTrial = view?.status === 'completed' && !!view.report && localTrial && !!readTrial(view.report)
   const actions = view && (
     <div className="flex flex-wrap items-center justify-end gap-2">
       {view.status === 'running' ? (
@@ -232,6 +279,10 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
           onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
       ) : <>
         <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>
+        {canRevise && <Button variant={trial?.status === 'insufficient' ? 'primary' : 'secondary'} size="base"
+          aria-disabled={busy || !!draft} className="aria-disabled:opacity-50" onClick={revise}>
+          {t('research.brainstorm.trialResult.revise')}
+        </Button>}
         {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
           <Button size="base" disabled={busy} onClick={() => {
             if (view.restoreRequired || !permission) setRestoring(true)
@@ -243,18 +294,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
             icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
             onClick={() => void act(async () => {
               const fresh = await client.get(view.runId)
-              if (!client.current(view.runId) || !fresh.report || fresh.status !== 'completed' ||
-                  fresh.revision !== view.revision || localTrial !== (fresh.report.localTrial !== undefined)) {
-                throw new Error('Report changed')
-              }
-              if (localTrial) {
-                const shown = readTrial(view.report!)
-                const checked = readTrial(fresh.report)
-                if (!shown || !checked || JSON.stringify(shown) !== JSON.stringify(checked) ||
-                    view.report!.evidence[0]!.ref.digest !== fresh.report.evidence[0]!.ref.digest) {
-                  throw new Error('Sample changed')
-                }
-              }
+              checkReport(fresh)
               downloadTextFile(formatRecord(fresh, t), localTrial ? 'local-trial.md' : 'brainstorm-' + fresh.runId + '.md')
               return fresh
             })}>{t(localTrial ? 'research.brainstorm.trialResult.export' : 'research.brainstorm.export')}</Button>
@@ -298,7 +338,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
       )}
       {view?.report && !restoring && <ReportView key={view.runId} report={view.report} busy={busy || !!draft} papers={selection.papers}
         trialActions={showTrial ? actions : undefined}
-        trialChanges={showTrial && comparison?.runId === view.runId ? comparison.changes : undefined}
+        trialChanges={trial && hypothesis && trialDelta(hypothesis.spec, trial.spec)}
         onDraft={canDraft ? spec => {
           if (!busy && !inFlight.current && !draft && !source && currentRun.current === view.runId && client.current(view.runId)) {
             setDraft({ from: view, spec })
@@ -308,9 +348,11 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
           ...change, requestId: crypto.randomUUID(), expectedRevision: view.revision,
         }))} />}
       {view && showTrial && <Status key={'usage/' + view.runId} view={view} compact />}
-      {draft && draft.from === view && canDraft && <TrialDraftDialog spec={draft.spec} busy={busy}
-        error={draft.error && t(draft.error)} onSubmit={submitDraft}
-        onCancel={() => { if (!inFlight.current) setDraft(undefined) }} />}
+      {draft && draft.from === view && (draft.text !== undefined ? canRevise : canDraft) &&
+        <TrialDraftDialog spec={draft.spec} busy={busy}
+          revision={draft.text !== undefined ? { text: draft.text, hypothesis: hypothesis?.spec } : undefined}
+          error={draft.error && t(draft.error)} onSubmit={submitDraft}
+          onCancel={() => { if (!inFlight.current) setDraft(undefined) }} />}
       {selection.guide?.[language] && (
         <details className="space-y-2 border-t border-[var(--color-border)] pt-2">
           <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
