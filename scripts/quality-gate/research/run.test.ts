@@ -25,7 +25,7 @@ test('empty, partial or invalid commands cannot start a long lane', () => {
 })
 
 test('agent checks are individually selectable and repetition is explicitly opt-in', () => {
-  const names = ['agent-evidence', 'agent-recall', 'agent-tools']
+  const names = ['agent-evidence', 'agent-recall', 'agent-tools', 'agent-trials']
   expect(jobs(['--smoke', 'agent-repeat'])).toEqual([])
   const repeat = jobs(['--full', 'agent-repeat'])
   expect(repeat.map(job => job.id)).toEqual(names)

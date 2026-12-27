@@ -27,6 +27,8 @@ const agentChecks = [
     './src/tools/WebFetchTool/utils.test.ts', './src/tools/BashTool/commandSemantics.test.ts',
     './src/tools/BashTool/failureOutput.test.ts', './src/utils/task/TaskOutput.test.ts',
     './src/tools/GitHubIntelligenceTool/GitHubIntelligenceTool.test.ts'),
+  tests('agent-trials', './src/shared/researchLocalTrial.test.ts', brainstorm + 'contracts.test.ts',
+    brainstorm + 'localTrial.test.ts', './src/server/api/research/brainstorm.test.ts'),
 ]
 const smoke: Job[] = [
   ...agentChecks,
