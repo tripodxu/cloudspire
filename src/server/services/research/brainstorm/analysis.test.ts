@@ -185,6 +185,77 @@ test('a matched error improvement agrees with falling error and disagrees with r
   ])
 })
 
+for (const [one, other] of [
+  ['降水超过 25 mm', '降水超过 50 mm'],
+  ['降水超过 25 mm', '降水不少于 25 mm'],
+  ['降水低于 25 mm', '降水不超过 25 mm'],
+  ['降水超过 25 mm', '降水超过 25 mm/h'],
+  ['rainfall above 25 mm', 'rainfall at least 25 mm'],
+  ['rainfall below 25 mm', 'rainfall below 50 mm'],
+] as const) {
+  test('rainfall event wording distinguishes ' + one + ' from ' + other, () => {
+    const report = /\p{Script=Han}/u.test(one)
+      ? compare('ERA5 24 小时' + one + ' 的 FSS 提高。', 'ERA5 24 小时' + other + ' 的 FSS 下降。')
+      : compare('ERA5 FSS increased for ' + one + '.', 'ERA5 FSS decreased for ' + other + '.')
+    expect(report.conflicts).toHaveLength(0)
+    expect(report.gaps.join(' ')).toContain('口径')
+  })
+}
+
+for (const [words, symbol] of [
+  ['超过', '>'], ['不少于', '≥'], ['低于', '<'], ['不超过', '<='],
+  ['exceeding', '>'], ['at least', '>='], ['no less than', '≥'], ['lower than', '<'], ['at most', '≤'],
+] as const) {
+  test('rainfall event wording ' + words + ' is equivalent to ' + symbol, () => {
+    const statements = /[a-z]/.test(words)
+      ? ['ERA5 FSS increased for rainfall ' + words + ' 25 mm.', 'ERA5 FSS decreased for rainfall ' + symbol + ' 25 mm.']
+      : ['ERA5 24 小时降水' + words + ' 25 mm 的 FSS 提高。', 'ERA5 24 小时降水 ' + symbol + ' 25 mm 的 FSS 下降。']
+    const report = compare(...statements)
+    expect(report.works[0]!.text).toBe(statements[0])
+    expect(report.works[0]!.conditions.join(' ')).toContain(words + ' 25 mm')
+    expect(report.conflicts).toHaveLength(1)
+    expect(report.gaps.join(' ')).not.toContain('口径')
+  })
+}
+
+test('rainfall event wording does not negate the claimed change or hide real negation', () => {
+  const first = 'ERA5 FSS increased for rainfall no less than 25 mm.'
+  expect(compare(first, 'ERA5 FSS increased for rainfall >= 25 mm.').conflicts).toHaveLength(0)
+  expect(compare(first, 'ERA5 FSS did not increase for rainfall >= 25 mm.').conflicts).toHaveLength(1)
+})
+
+test('rainfall event wording accepts equivalent rates and conditional clauses', () => {
+  expect(compare(
+    'ERA5 降水超过 25 mm 时，FSS 提高。', 'ERA5 降水 > 25 mm 的 FSS 下降。',
+  ).conflicts).toHaveLength(1)
+  for (const first of [
+    'When rainfall exceeds 25 mm/h, ERA5 FSS increased.',
+    'ERA5 FSS increased when rainfall exceeded 25 mm/h.',
+    'ERA5 FSS increased when rainfall was above 25 mm/h.',
+    'ERA5 FSS increased for a rainfall threshold above 25 mm/h.',
+  ]) {
+    const report = compare(first, 'ERA5 FSS decreased for rainfall > 25 mm h-1.')
+    expect(report.conflicts).toHaveLength(1)
+    expect(report.gaps.join(' ')).not.toContain('口径')
+  }
+})
+
+test('rainfall event wording excludes measured amounts, forecast results and error reductions', () => {
+  for (const text of [
+    'ERA5 降水 RMSE 降低了 1 mm。', 'ERA5 rainfall RMSE decreased by more than 1 mm.',
+    '实测降水超过 25 mm，ERA5 的 FSS 提高。', '预报雨量不少于 25 mm，ERA5 的 FSS 提高。',
+    '实测降水 > 25 mm，ERA5 的 FSS 提高。', '预报雨量 ≥ 25 mm，ERA5 的 FSS 提高。',
+    'Observed rainfall exceeded 25 mm. ERA5 FSS increased.',
+    'Measured rainfall > 25 mm. ERA5 FSS increased.',
+    'Forecast rainfall was at least 25 mm and ERA5 FSS increased.',
+  ]) expect(compare(text).works[0]!.conditions).toEqual([])
+})
+
+test('rainfall event wording keeps the condition display bounded', () => {
+  const text = Array.from({ length: 8 }, (_, i) => '条件: A' + i + '。').join('') + '降水超过 25 mm 的 FSS 提高。'
+  expect(compare(text).works[0]!.conditions).toHaveLength(8)
+})
+
 test('declining errors do not oppose a finding that they did not increase', () => {
   const { conflicts } = compare('ERA5 temperature RMSE decreased.', 'ERA5 temperature RMSE did not increase.')
   expect(conflicts).toEqual([])

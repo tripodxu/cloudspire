@@ -38,13 +38,57 @@ const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidit
 const duration = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min)\b|小时|小時|時間|시간|分钟|分鐘|天)/u
 const pressure = /\d+(?:\.\d+)?\s*-?hPa\b/u
 const quantity = /[+\-−]?\d+(?:[.,]\d+)?/u
-const unit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|m\s*(?:\/\s*s|s[−-]1)\b|°\s*C\b|℃|毫米(?:\/小时)?|米\/秒)/u
+const rainfallUnit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|毫米(?:\/小时)?)/u
+const otherUnit = /m\s*(?:\/\s*s|s[−-]1)\b|°\s*C\b|℃|米\/秒/u
+const unit = new RegExp('(?:' + rainfallUnit.source + '|' + otherUnit.source + ')', 'u')
 const eventLevel = /(?:threshold|cutoff|阈值|閾值|しきい値|임계값)\s*(?:of|at|为|為|[=:：])?\s*(?:[<>]=?|[≤≥])?|[<>]=?|[≤≥]/u
 const threshold = new RegExp('(?:' + eventLevel.source + ')\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?' +
   '|' + quantity.source + '\\s*' + unit.source + '\\s*(?:threshold|cutoff|阈值|閾值|しきい値|임계값)', 'iu')
 const spatial = /\d+(?:\.\d+)?\s*(?:-?km\b|千米|公里|キロ|킬로미터)|\d+\s*[×x]\s*\d+(?=\s*(?:grid|pixels?|cells?|邻域|鄰域|格点|格點|近傍|격자))/iu
 const clock = /(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:UTC|GMT)(?:[+−-]\d{1,2}(?::?\d{2})?)?/iu
-const measurementCondition = new RegExp([threshold, clock, spatial, duration, pressure].map(r => r.source).join('|'), 'giu')
+const rainBounds = [
+  ['>=', /不少[于於]|不低[于於]|至少|\b(?:at least|no less than)\b/iu],
+  ['<=', /不超[过過]|不高[于於]|至多|\b(?:at most|no more than)\b/iu],
+  ['>', /超[过過]|[高大多][于於]|\b(?:exceed(?:s|ed|ing)?|above|greater than|more than)\b/iu],
+  ['<', /[低小少][于於]|\b(?:below|less than|lower than)\b/iu],
+] as const
+const rainBound = new RegExp('(?<words>' + rainBounds.map(([, pattern]) => pattern.source).join('|') + ')\\s*(' +
+  quantity.source + '\\s*' + rainfallUnit.source + ')', 'giu')
+const measurementCondition = new RegExp([rainBound, threshold, clock, spatial, duration, pressure].map(r => r.source).join('|'), 'giu')
+const rainSubject = /(?:降[雨水]量?|雨量|\b(?:rainfall|precipitation)(?:\s+(?:is|was))?)\s*/u
+const beforeRainBound = new RegExp(rainSubject.source + '$', 'iu')
+const whenRain = new RegExp('\\bwhen\\s+(?=' + rainSubject.source + '(?:' + rainBound.source + '|' + threshold.source + '))', 'giu')
+
+function isCondition(text: string, match: RegExpExecArray) {
+  const words = match.groups?.words
+  if (!words && !/^[<>≤≥]/u.test(match[0])) return true
+  const before = text.slice(0, match.index)
+  const rain = beforeRainBound.exec(before)
+  const after = text.slice(match.index + match[0].length)
+  if (rain && /^\s*的?\s*FSS\b/iu.test(after)) return true
+  const reported = /(?:实测|观测|预报|预测|實測|觀測|預報|預測|observed|measured|forecast|predicted)\s*$/iu
+  if (rain && reported.test(before.slice(0, rain.index))) return false
+  if (!words || /(?:threshold|cutoff|阈值|閾值)\s*(?:of|at|为|為|[=:：])?\s*$/iu.test(before)) return true
+  if (!rain) return false
+  return /\bFSS\b[^.;。；，,]{0,60}$/iu.test(before) ||
+    /^\s*(?:时|時)?\s*(?:[,，][^.;。；]{0,40})?FSS\b/iu.test(after)
+}
+
+function conditions(text: string) {
+  // "When rainfall exceeds X, FSS increased" contains one condition, not the effect as well.
+  const result = new Set(extract('conditions', /\bFSS\b/iu.test(text) ? text.replace(whenRain, '') : text))
+  for (const match of text.matchAll(measurementCondition)) {
+    if (result.size >= 8) break
+    if (isCondition(text, match)) result.add(match[0])
+  }
+  return [...result]
+}
+
+function symbolicRainBounds(text: string) {
+  return text.replace(rainBound, (_, words: string, value: string) =>
+    rainBounds.find(([, pattern]) => pattern.test(words))![0] + value)
+}
+
 const metric = /\b(?:RMSE|MAE|MSE|FSS|CRPS|Brier(?:\s+score)?|Rx1day|bias)\b|(?:气温|氣溫|温度|風速|风速|降水|降雨)?(?:偏差|均方根误差|均方根誤差|平均绝对误差)/giu
 const reading = new RegExp(
   '(?:' + metric.source + ')(?:\\s*(?:is|was|of|为|為|是|[=:：])?\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?)?' +
@@ -71,6 +115,8 @@ export function uniqueLinks(links: EvidenceLink[]) {
 }
 
 function direction(text: string) {
+  // In "no less than" and "lower than", the comparator describes the event, not the effect.
+  if (/\b(?:FSS|threshold|cutoff)\b|阈值|閾值/iu.test(text)) text = symbolicRainBounds(text)
   const lowerIsBetter = /\b(?:RMSE|MAE|MSE|CRPS|Brier(?:\s+score)?)\b|均方根误差|均方根誤差|平均绝对误差/iu.test(text)
   const better = /\b(?:improv\w*|boost\w*|faster|enhanc\w*|outperform\w*|gain\w*)\b|改善|向上|향상/iu.test(text)
   const worse = /\b(?:slower|wors\w*)\b|恶化|惡化/iu.test(text)
@@ -113,10 +159,11 @@ const timeRoles = {
   accumulation: labeledDuration(/累[计計积積](?:时窗|時窗|时长|時長)?|\b(?:accumulated|accumulation(?: window)?)\b/u),
 }
 function scopeLabel(value: string) {
-  return normalized(value).replace(/\s+/gu, '')
+  return normalized(symbolicRainBounds(value)).replace(/\s+/gu, '')
     .replaceAll('≥', '>=').replaceAll('≤', '<=').replaceAll('×', 'x')
+    .replace(/^(?:threshold|cutoff|阈值|閾值)(?:of|at|为|為|[=:])?(?=[<>])/u, '')
     .replace(/^(\d+(?:\.\d+)?)-?(?:hours?|hrs?|h|小时|小時|時間|시간)$/u, '$1h')
-    .replace(/^mm(?:h[−-]1|\/hrs?)$/u, 'mm/h')
+    .replace(/mm(?:h[−-]1|\/hrs?)$/u, 'mm/h')
 }
 function measurementScope(work: Work) {
   const metrics = work.text.match(metric) ?? []
@@ -150,7 +197,7 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
     if (!row) {
       row = {
         id: 'work.' + (grouped.size + 1), text: quote, links: [],
-        methods: extract('methods', quote), conditions: extract('conditions', quote, measurementCondition),
+        methods: extract('methods', quote), conditions: conditions(quote),
         metrics: extract('metrics', quote, reading), datasets: extract('datasets', quote, product),
         versions: extract('versions', quote), limits: extract('limits', quote),
       }
