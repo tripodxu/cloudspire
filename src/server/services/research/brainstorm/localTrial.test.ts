@@ -101,6 +101,26 @@ test('same observations and lead yield paired MAE and descriptive RMSE, even in 
   expect(check({ ...pair, threshold: 1.002 }, pHeader, fractional).status).toBe('not-met')
 })
 
+test('RMSE preserves small signed errors after a maximum error across all 48 pairs', () => {
+  const spec = { ...pair, count: 48, stepHours: 1, threshold: 4166.668 } as const
+  const rows = Array.from({ length: 48 }, (_, i) => {
+    const time = stamp(i - 47)
+    return [time, time, 'degC', ...(i === 0 ? [-100000, 100000, -100000] : [0, -0.002, 0])].join(',')
+  })
+  const result = check(spec, pHeader, rows)
+  expect(result).toMatchObject({ status: 'met', paired: { reduction: 4166.668625, candidateRmse: 0 } })
+  // Decimal reference for sqrt((200000² + 47 × 0.002²) / 48).
+  const expected = 28_867.513459481356
+  expect(Math.abs(result.paired!.baselineRmse - expected)).toBeLessThanOrEqual(expected * 2e-15)
+  const swapped = rows.map(row => {
+    const [issue, valid, unit, obs, base, candidate] = row.split(',')
+    return [issue, valid, unit, obs, candidate, base].join(',')
+  })
+  const worse = check(spec, pHeader, swapped)
+  expect(worse).toMatchObject({ status: 'not-met', paired: { reduction: -4166.668625, baselineRmse: 0 } })
+  expect(Math.abs(worse.paired!.candidateRmse - expected)).toBeLessThanOrEqual(expected * 2e-15)
+})
+
 test('no silent complete-case deletion, mixed lead times, implicit unit conversion or off-grid interpolation', () => {
   const rows = paired.slice(0, 2)
   function last(first: string, valid: string, values = 'degC,10,11,11') {

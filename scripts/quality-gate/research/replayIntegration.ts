@@ -23,6 +23,15 @@ const pairs = '\ufeff' + [
   '2024-02-29T18:00Z\t2024-03-01T08:00+08:00\tK\t283\t284\t284',
 ].join('\r\n')
 
+// The large error arrives first. All 47 small errors must survive until the final square root.
+const extreme = [
+  'issue_time,valid_time,unit,obs,baseline,candidate',
+  ...Array.from({ length: 48 }, (_, i) => {
+    const time = new Date(Date.UTC(2023, 11, 31, i)).toISOString().slice(0, 16) + 'Z'
+    return [time, time, 'degC', ...(i === 0 ? [-100000, 100000, -100000] : [0, -0.002, 0])].join(',')
+  }),
+].join('\n')
+
 function replay(python: string) {
   const home = mkdtempSync(join(tmpdir(), 'cs-replay-'))
   try {
@@ -42,6 +51,7 @@ function replay(python: string) {
       assert.equal(result.stdout.toString().replaceAll('\r\n', '\n'), accepted ? 'verified\n' : '')
       assert.equal(result.stderr.toString().replaceAll('\r\n', '\n'), accepted ? '' : 'rejected\n')
     }
+    let verified = 0
     function exercise(spec: LocalTrial, text: string) {
       const localTrial = evaluateLocalTrial(spec, text)
       assert.equal(localTrial.status, 'met')
@@ -59,10 +69,14 @@ function replay(python: string) {
       if (localTrial.rain) localTrial.rain.totalMm++
       else localTrial.paired!.candidateRmse++
       check(text, render(), false)
+      verified++
     }
     exercise({ version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 }, rainSample)
     exercise({ version: 1, method: 'paired-mae', endTime: '2024-03-01T08:00+08:00', threshold: 1,
       unit: 'K', stepHours: 6, count: 3 }, pairs)
+    exercise({ version: 1, method: 'paired-mae', endTime: '2024-01-01T23:00Z', threshold: 4166.668,
+      unit: 'degC', stepHours: 1, count: 48 }, extreme)
+    return verified
   } finally {
     removeSandboxDirectorySync(home)
     assert(!existsSync(home))
@@ -78,8 +92,8 @@ if (import.meta.main) {
     try {
       const python = Bun.which(process.platform === 'win32' ? 'python' : 'python3')
       assert(python)
-      replay(python)
-      console.log('Verified 2 originals and rejected 2 changed inputs and 2 changed scores.')
+      const count = replay(python)
+      console.log(`Verified ${count} originals and rejected ${count} changed inputs and ${count} changed scores.`)
     } catch {
       // Assertions and subprocess errors can contain paths, samples or the exported record.
       console.error('Offline local-trial replay failed. Check Python 3.9+ and the trial export contract.')

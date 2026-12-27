@@ -16,6 +16,17 @@ function sum(values: number[]) {
   return values.reduce((total, value) => total + value, 0)
 }
 
+function rmse(errors: number[]) {
+  // A single squared error in thousandths can exceed Number.MAX_SAFE_INTEGER.
+  // Keep the entire sum exact so a large error cannot erase smaller ones.
+  let squares = 0n
+  for (const error of errors) {
+    const scaled = BigInt(error)
+    squares += scaled * scaled
+  }
+  return Math.sqrt(Number(squares) / errors.length) / 1000
+}
+
 // Decimal input is limited to six integer digits and three fractional digits.
 // All sums and threshold comparisons stay exact in integer thousandths.
 function score(spec: LocalTrial, rows: Row[]): Pick<LocalTrialResult, 'status' | 'rain' | 'paired'> {
@@ -29,7 +40,6 @@ function score(spec: LocalTrial, rows: Row[]): Pick<LocalTrialResult, 'status' |
   const candidate = errors(2)
   const reduction = sum(baseline) - sum(candidate)
   const n = rows.length
-  const rmse = (errors: number[]) => Math.hypot(...errors) / Math.sqrt(n) / 1000
   return {
     status: reduction >= threshold * n ? 'met' : 'not-met',
     paired: {
