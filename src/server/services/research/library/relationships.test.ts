@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,9 +9,11 @@ import { resolveWithAnchor, type PaperAccess } from './reading.js'
 import { comparePapers } from './relationships.js'
 import { PaperStore } from './storage.js'
 
+type Comparison = Awaited<ReturnType<typeof comparePapers>>
+
 async function compareFixture(lines: string[], targets: string[], verify: (
-  op: PaperAccess, paper: Awaited<ReturnType<typeof comparePapers>>['timeline'][number], targetIds: string[],
-) => Promise<void>) {
+  op: PaperAccess, paper: Comparison['timeline'][number], targetIds: string[], graph: Comparison,
+) => Promise<void>, ...pages: string[][]) {
   // With no persisted library and no create flag the store uses private in-memory SQLite.
   const store = new PaperStore({ home: join(tmpdir(), randomUUID()), scopeId: 'comparison', index: false })
   const op: PaperAccess = {
@@ -21,7 +23,7 @@ async function compareFixture(lines: string[], targets: string[], verify: (
     check() { this.signal.throwIfAborted() },
   }
   try {
-    const pdf = { name: 'study.pdf', storage: 'managed', data: Buffer.from(createSyntheticPdf([lines])).toString('base64') }
+    const pdf = { name: 'study.pdf', storage: 'managed', data: Buffer.from(createSyntheticPdf([lines, ...pages])).toString('base64') }
     const source = await importPaper(op, importSchema.parse({ requestId: 'study', pdf }))
     const others = targets.length
       ? (await importPaper(op, importSchema.parse({ requestId: 'targets', input: targets.join('\n') }))).items : []
@@ -31,7 +33,7 @@ async function compareFixture(lines: string[], targets: string[], verify: (
     }))
     const ids = op.picks.map(pick => pick.sourceId)
     const graph = await comparePapers(op, ids)
-    await verify(op, graph.timeline.find(p => p.sourceId === ids[0])!, ids.slice(1))
+    await verify(op, graph.timeline.find(p => p.sourceId === ids[0])!, ids.slice(1), graph)
   } finally {
     store.close()
   }
@@ -51,6 +53,73 @@ test('comparison keeps short inline evidence, skips bare numbered headings and m
       expect(await resolveWithAnchor(op, extract.ref)).toMatchObject({
         status: 'verified', quote: extract.quote, anchor: { page: 1 },
       })
+    }
+  })
+})
+
+test('repeated page headings do not hide the first methods or experimental evidence', async () => {
+  const method = 'We compared daily totals at 12 stations.'
+  const experiment = 'Four storms were held out.'
+  await compareFixture(['Methods'], [], async (op, paper, _, graph) => {
+    expect(graph.incomplete).toBeFalse()
+    expect(paper.extracts.map(item => [item.section, item.quote])).toEqual([
+      ['methods', method], ['experiments', experiment],
+    ])
+    for (const [i, item] of paper.extracts.entries()) {
+      expect(op.picks[0]!.sourceRevision).toBe(item.ref.revision)
+      expect(await resolveWithAnchor(op, item.ref)).toMatchObject({
+        status: 'verified', quote: item.quote, anchor: { page: 5, paragraph: i === 0 ? 2 : 7 },
+      })
+    }
+  }, ['Methods'], ['Methods'], ['Methods'], [
+    '2. Methods', method, 'Experiments', 'Experiments', 'Experiments', 'Experiments', experiment,
+  ])
+})
+
+test('a bounded section scan distinguishes exhausted headings from unread paragraphs', async () => {
+  await compareFixture([
+    ...Array(32).fill('Methods'), ...Array(32).fill('Experiments'), 'Data beyond the scan.', 'Results', 'Five cases.',
+  ], [], async (_, paper, _ids, graph) => {
+    expect(graph.incomplete).toBeTrue()
+    expect(paper.missing).toContain('methods')
+    expect(paper.missing).not.toContain('experiments')
+    expect(paper.extracts.map(item => item.quote)).toEqual(['Five cases.'])
+  })
+})
+
+test('missing pages and metadata-only records leave unobserved sections unknown', async () => {
+  await compareFixture(['Methods', 'Three baselines.'], ['10.1234/other'], async (_, paper, ids, graph) => {
+    expect(graph.incomplete).toBeTrue()
+    expect(paper.quality).toBe('partial')
+    expect(paper.extracts[0]?.quote).toBe('Three baselines.')
+    expect(paper.missing).toEqual([])
+    expect(graph.timeline.find(row => row.sourceId === ids[0])).toMatchObject({ quality: 'metadata', missing: [] })
+  }, [])
+})
+
+test('repeated headings share a continuation budget without labelling skipped evidence missing', async () => {
+  const sections = ['Methods', 'Experiments', 'Results', 'Conclusion', 'Related work']
+  const lines = sections.flatMap((name, index) => [...Array(31).fill(name), 'Observed sample ' + index + '.'])
+  await compareFixture(lines, [], async (_, paper, _ids, graph) => {
+    expect(graph.incomplete).toBeTrue()
+    expect(paper.extracts.map(e => e.section)).toEqual(['methods', 'experiments', 'results', 'conclusion'])
+    expect(paper.missing).toEqual([])
+  })
+})
+
+test('a removed selection stops the scan before another page or a stale anchor can escape', async () => {
+  await compareFixture([...Array(4).fill('Methods'), 'Late evidence.'], [], async (op, paper) => {
+    const read = op.store.units.bind(op.store)
+    const pages = spyOn(op.store, 'units').mockImplementation((...args) => {
+      const rows = read(...args)
+      op.picks = []
+      return rows
+    })
+    try {
+      await expect(comparePapers(op, [paper.sourceId])).rejects.toThrow('Source unavailable')
+      expect(pages).toHaveBeenCalledTimes(1)
+    } finally {
+      pages.mockRestore()
     }
   })
 })

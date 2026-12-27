@@ -152,27 +152,49 @@ function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string) {
   }
 }
 
+function timelineItem({ sourceId, paper, attachment }: Edition) {
+  const { citation, labels } = paper
+  return {
+    id: paper.id, workId: paper.workId, sourceId, title: citation.title, year: citation.year,
+    authors: citation.authors?.slice(0, 8), doi: citation.doi, arxiv: citation.arxiv,
+    annotations: {
+      methods: labels.methods, datasets: labels.datasets, topics: labels.topics,
+      experiments: labels.experiments, repositories: labels.repositories, questions: labels.questions,
+    },
+    extracts: [] as Array<Pick<PaperUnit, 'section' | 'page' | 'method'> & { quote: string; ref: ReturnType<typeof paperRef> }>,
+    citations: [] as Citation[],
+    missing: [] as string[],
+    quality: attachment?.quality ?? 'metadata',
+  }
+}
+
 async function readSelection(op: PaperAccess, ids: string[], compare: boolean, cursor?: string) {
   const records = [...new Set(ids)].map(sourceId => ({ sourceId, ...selected(op, sourceId) }))
   const window = referenceWindow(op, records, cursor)
-  const timeline = []
+  const timeline: ReturnType<typeof timelineItem>[] = []
   let incomplete = false
   let remaining = 128
   let later = records.filter(r => r.attachment).length
-  for (const [index, { sourceId, paper, attachment }] of records.entries()) {
-    const { citation, labels } = paper
-    const item = {
-      id: paper.id, workId: paper.workId, sourceId, title: citation.title, year: citation.year,
-      authors: citation.authors?.slice(0, 8), doi: citation.doi, arxiv: citation.arxiv,
-      annotations: {
-        methods: labels.methods, datasets: labels.datasets, topics: labels.topics,
-        experiments: labels.experiments, repositories: labels.repositories, questions: labels.questions,
-      },
-      extracts: [] as Array<Pick<PaperUnit, 'section' | 'page' | 'method'> & { quote: string; ref: ReturnType<typeof paperRef> }>,
-      citations: [] as Citation[],
-      missing: [] as string[],
-      quality: attachment?.quality ?? 'metadata',
+  // Keep each section's initial four rows. Only repeated headings draw on
+  // the shared continuation budget, independently of excerpts and references.
+  let extraRows = 128
+  function firstPassage(sourceId: string, section: string) {
+    for (let offset = 0; offset < 32; offset += 4) {
+      if (offset && !extraRows) break
+      if (offset) selected(op, sourceId)
+      const count = offset ? Math.min(4, extraRows) : 4
+      // On continuation, one lookahead distinguishes an exact end from a cutoff.
+      const limit = offset ? count + 1 : count
+      const rows = op.store.units(sourceId, offset, limit, section)
+      if (offset) extraRows -= Math.min(count, rows.length)
+      const unit = rows.slice(0, count).find(row => !isSectionHeading(row.text))
+      if (unit || rows.length < limit) return { unit, limited: false }
     }
+    return { unit: undefined, limited: true }
+  }
+  for (const [index, record] of records.entries()) {
+    const { sourceId, attachment } = record
+    const item = timelineItem(record)
     const trace = window.includes(index)
     if (attachment && (compare || trace)) {
       const source = op.store.source(sourceId)
@@ -184,10 +206,17 @@ async function readSelection(op: PaperAccess, ids: string[], compare: boolean, c
         // Long bibliographies have an independent continuation and budget.
         later--
         for (const section of focus) {
-          if (!attachment.sections.includes(section)) continue
+          if (!attachment.sections.includes(section)) {
+            if (attachment.quality === 'text') item.missing.push(section)
+            continue
+          }
           if (remaining <= later * 2) { incomplete = true; break }
-          const unit = op.store.units(sourceId, 0, 4, section).find(u => !isSectionHeading(u.text))
-          if (!unit) continue
+          const { unit, limited } = firstPassage(sourceId, section)
+          if (!unit) {
+            if (limited) incomplete = true
+            else if (attachment.quality === 'text') item.missing.push(section)
+            continue
+          }
           const original: ResearchUnit = {
             kind: 'paper', scopeId: op.store.scopeId, sourceId, revision: attachment.revision,
             unitId: unit.unitId, text: unit.text,
@@ -198,7 +227,6 @@ async function readSelection(op: PaperAccess, ids: string[], compare: boolean, c
         }
       }
     }
-    item.missing = focus.filter(name => !item.extracts.some(e => e.section === name))
     incomplete ||= !attachment || attachment.quality !== 'text'
     timeline.push(item)
   }
