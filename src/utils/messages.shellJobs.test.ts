@@ -1,0 +1,115 @@
+import { describe, expect, test } from 'bun:test'
+import { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } from './messages.js'
+import { createAttachmentMessage } from './attachments.js'
+
+const hint = 'A submission receipt or local client exit'
+function pair(command: string, output: string, tool = 'Bash', failed = false) {
+  const assistant = createAssistantMessage({ content: [
+    { type: 'tool_use', id: 'call-1', name: tool, input: { command } },
+  ] })
+  const user = createUserMessage({ content: [
+    { type: 'tool_result', tool_use_id: 'call-1', content: output, is_error: failed },
+  ] })
+  return [assistant, user]
+}
+const projected = (messages: Parameters<typeof normalizeMessagesForAPI>[0]) =>
+  JSON.stringify(normalizeMessagesForAPI(messages).map(m => m.message.content))
+
+describe('remote job evidence in model-bound tool results', () => {
+  test('a submission is not a completion, including wait options, background starts and persisted output', () => {
+    for (const [command, receipt, tool] of [
+      ['sbatch --parsable simulate.sh', '7123;cluster', 'Bash'],
+      ['/opt/slurm/bin/sbatch -W simulate.sh', 'job exited', 'Bash'],
+      ['qsub -q short run.pbs', 'Job running in background with ID: local1', 'Bash'],
+      ['bsub < forecast.lsf', '<persisted-output>\nreport\n</persisted-output>', 'Bash'],
+      ['ssh.exe compute "sbatch --parsable job.sh"', '7123', 'PowerShell'],
+      ['.\\sbatch.cmd demo', '7123', 'PowerShell'],
+    ] as const) {
+      const messages = pair(command, receipt, tool)
+      const before = JSON.stringify(messages)
+      const normalized = normalizeMessagesForAPI(messages)
+      const last = normalized.at(-1)!
+      const content = last.message.content
+      expect(Array.isArray(content) && content[0]).toEqual({
+        type: 'tool_result', tool_use_id: 'call-1', content: receipt, is_error: false,
+      })
+      const text = JSON.stringify(content)
+      expect(text).toContain(hint)
+      expect(text).toContain('same job ID')
+      expect(text).toContain('expected outputs')
+      expect(text).not.toContain(command)
+      expect(JSON.stringify(messages)).toBe(before)
+      expect(projected(normalized).split(hint)).toHaveLength(2)
+    }
+  })
+
+  test('query absence, cancellation, and SSH failures are inconclusive without terminal evidence', () => {
+    for (const command of ['squeue -j 42', 'sacct -j 42', 'qstat -x 42', 'bjobs 42', 'scancel 42', 'qdel 42', 'bkill 42']) {
+      const text = projected(pair(command, '(Bash completed with no output)'))
+      expect(text).toContain('empty queue')
+      expect(text).toContain('cancellation')
+      expect(text).toContain('resubmitting')
+    }
+    const failure = projected(pair('ssh compute run.sh', 'Connection lost\nExit code 255', 'Bash', true))
+    expect(failure).toContain('Exit code 255')
+    expect(failure).toContain('resubmitting')
+    expect(failure).toContain('"is_error":true')
+  })
+
+  test('unrelated tools, help, dry runs, indirect mentions and unpaired results do not cause advice', () => {
+    for (const [cmd, tool] of [
+      ['echo sbatch', 'Bash'], ['sbatch-helper task', 'Bash'], ['sbatch --help', 'Bash'],
+      ['sbatch --test-only simulate.sh', 'Bash'], ['cd d && sbatch run', 'Bash'],
+      ['sbatch run | tee receipt', 'Bash'], ['ssh compute hostname', 'Bash'],
+      ['sbatch run', 'Read'], ['qstat -x', 'mcp__service__Bash'],
+    ] as const) expect(projected(pair(cmd, 'Submitted batch job 123', tool))).not.toContain(hint)
+    const user = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'other', content: 'qstat' }] })
+    const messages = pair('sbatch run', '700')
+    expect(projected([messages[0]!, user])).not.toContain(hint)
+    expect(projected([messages[1]!])).not.toContain(hint)
+    expect(projected([createUserMessage({ content: 'sbatch run' })])).not.toContain(hint)
+  })
+
+  test('a mixed parallel call gets one reminder after all results, with no stale advice on a new topic', () => {
+    const assistant = createAssistantMessage({ content: ['qsub run.sh', 'qstat', 'pwd'].map((command, i) => ({
+      type: 'tool_use' as const, id: String(i), name: 'Bash', input: { command },
+    })) })
+    const results = ['1', '2', '0'].map(id => createUserMessage({ content: [
+      { type: 'tool_result', tool_use_id: id, content: 'ok' },
+    ] }))
+    expect(projected([assistant, ...results]).split(hint)).toHaveLength(2)
+    const response = createAssistantMessage({ content: [{ type: 'text', text: 'done', citations: [] }] })
+    const question = createUserMessage({ content: 'next topic' })
+    expect(projected([assistant, ...results, response, question])).not.toContain(hint)
+  })
+
+  test('a successful output read or task stop only speaks for the local client', () => {
+    for (const [name, output] of [
+      ['TaskOutput', '<retrieval_status>success</retrieval_status>\n\n<task_id>test</task_id>\n\n<task_type>local_bash</task_type>\n\n<status>failed</status>'],
+      ['TaskStop', JSON.stringify({ message: 'Successfully stopped task', task_id: 'test', task_type: 'local_bash' })],
+    ] as const) {
+      const [message, result] = pair('irrelevant', output, name)
+      const call = createAssistantMessage({ content: [
+        { type: 'tool_use', name, id: 'call-1', input: { task_id: 'test' } },
+      ] })
+      expect(projected([call, result!])).toContain(hint)
+      expect(projected(pair('irrelevant', output.replace('local_bash', 'local_agent'), name))).not.toContain(hint)
+      expect(projected([message!])).not.toContain(hint)
+    }
+  })
+
+  test('shell lifecycle updates also qualify the meaning of local completion and preserve the original XML', () => {
+    const xml = '<task-notification><task-id>shell-1</task-id><status>completed</status><summary>Background command &quot;client&quot; completed (exit code 0)</summary></task-notification>'
+    const update = createUserMessage({ content: xml, origin: { kind: 'task-notification' } })
+    const queued = createAttachmentMessage({ type: 'queued_command', commandMode: 'task-notification', prompt: xml })
+    for (const msg of [update, queued]) {
+      const before = JSON.stringify(msg)
+      expect(projected([msg])).toContain(hint)
+      expect(JSON.stringify(msg)).toBe(before)
+    }
+    expect(projected([createUserMessage({ content: xml })])).not.toContain(hint)
+    expect(projected([createUserMessage({
+      content: xml.replace('Background command', 'Agent'), origin: { kind: 'task-notification' },
+    })])).not.toContain(hint)
+  })
+})

@@ -103,6 +103,7 @@ import { formatNumber, formatTokens } from './format.js'
 import { getPewterLedgerVariant } from './planModeV2.js'
 import { jsonStringify } from './slowOperations.js'
 import { addTaskNotificationModelGuidance } from './taskNotificationPolicy.js'
+import { withShellJobGuidance } from './shellJobGuidance.js'
 
 // Hook attachments that have a hookName field (excludes HookPermissionDecisionAttachment)
 type HookAttachmentWithName = Exclude<
@@ -2651,7 +2652,7 @@ export function normalizeMessagesForAPI(
   // Validate all images are within API size limits before sending
   validateImagesForAPI(sanitized)
 
-  return sanitized
+  return withShellJobGuidance(sanitized)
 }
 
 export function mergeUserMessagesAndToolResults(

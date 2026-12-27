@@ -1,0 +1,69 @@
+import type { MessageParam, ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
+import { BASH_TOOL_NAME } from '../tools/BashTool/toolName.js'
+import { POWERSHELL_TOOL_NAME } from '../tools/PowerShellTool/toolName.js'
+import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
+import { TASK_STOP_TOOL_NAME } from '../tools/TaskStopTool/prompt.js'
+import { jsonParse } from './slowOperations.js'
+
+// A conditional reminder, never a job-state parser or permission to take action.
+// Keep commands, IDs, hosts and remote output out of the added text.
+export const SHELL_JOB_GUIDANCE = 'For remote jobs: A submission receipt or local client exit alone cannot prove job success or cancellation. An empty queue or disconnected client leaves the outcome unknown. Check the same job ID and terminal state before resubmitting, and verify exit status and expected outputs before reporting success.'
+
+const scheduler = /^(?:sbatch|squeue|sacct|scancel|qsub|qstat|qdel|bsub|bjobs|bkill)$/
+const remoteScheduler = /(?:^|[\s'"/])(?:sbatch|squeue|sacct|scancel|qsub|qstat|qdel|bsub|bjobs|bkill)(?=$|[\s'"])/
+const infoFlag = /(?:^|\s)(?:--help|--version|--usage|--test-only|-V)(?=\s|$)/
+
+function jobCommand(input: unknown, failed: boolean) {
+  if (!input || typeof input !== 'object' || !('command' in input) || typeof input.command !== 'string') return false
+  const command = input.command.trim()
+  // Don't infer anything from a compound shell, an arbitrary wrapper, or tool output.
+  const first = command.split(/\s/, 1)[0] ?? ''
+  const name = first.slice(Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\')) + 1).replace(/\.(?:exe|cmd|ps1)$/i, '')
+  if (name !== 'ssh' && !scheduler.test(name)) return false
+  if (/[\r\n;&|`]/.test(command) || infoFlag.test(command)) return false
+  return name !== 'ssh' || failed || remoteScheduler.test(command.slice(first.length))
+}
+
+function localClient(tool: string, output: unknown) {
+  if (typeof output !== 'string') return false
+  if (tool === TASK_OUTPUT_TOOL_NAME) {
+    // Only inspect the TaskOutput envelope, never the embedded command log.
+    return /^<retrieval_status>\w+<\/retrieval_status>\s*<task_id>[^<]+<\/task_id>\s*<task_type>local_bash<\/task_type>/.test(output)
+  }
+  if (tool !== TASK_STOP_TOOL_NAME) return false
+  try {
+    return jsonParse(output)?.task_type === 'local_bash'
+  } catch {
+    return false
+  }
+}
+
+type Turn = { type: string; message: Pick<MessageParam, 'content'> }
+
+// Project onto the latest API exchange only. Raw tool results, persisted-output
+// envelopes, approval feedback, transcripts and SDK lifecycle events are unchanged.
+export function withShellJobGuidance<T extends Turn>(messages: T[]): T[] {
+  const user = messages.at(-1)
+  const assistant = messages.at(-2)
+  if (user?.type !== 'user' || assistant?.type !== 'assistant') return messages
+  const content = user.message.content
+  const calls = assistant.message.content
+  if (!Array.isArray(content) || !Array.isArray(calls)) return messages
+  // Parallel tool results may be out of order. Avoid indexing ordinary exchanges.
+  let byId: Map<string, ToolResultBlockParam> | undefined
+  const relevant = calls.some(call => {
+    if (call.type !== 'tool_use') return false
+    const shell = call.name === BASH_TOOL_NAME || call.name === POWERSHELL_TOOL_NAME
+    if (!shell && call.name !== TASK_OUTPUT_TOOL_NAME && call.name !== TASK_STOP_TOOL_NAME) return false
+    if (!byId && content.length > 1) {
+      byId = new Map()
+      for (const block of content) if (block.type === 'tool_result') byId.set(block.tool_use_id, block)
+    }
+    const block = byId ? byId.get(call.id) : content[0]
+    return block?.type === 'tool_result' && block.tool_use_id === call.id &&
+      (shell ? jobCommand(call.input, !!block.is_error) : localClient(call.name, block.content))
+  })
+  if (!relevant || content.some(block => block.type === 'text' && block.text.includes(SHELL_JOB_GUIDANCE))) return messages
+  const reminder = { type: 'text' as const, text: '<system-reminder>\n' + SHELL_JOB_GUIDANCE + '\n</system-reminder>' }
+  return [...messages.slice(0, -1), { ...user, message: { ...user.message, content: [...content, reminder] } }]
+}
