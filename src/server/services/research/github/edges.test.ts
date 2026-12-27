@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
-import { commit, example, identity, release, repo, syncFixture } from './github.fixture.js'
+import { commit, example, identity, issue, release, repo, syncFixture } from './github.fixture.js'
 import { agentEvents, type View } from './operations.js'
 import { createGitHubSource } from './source.js'
+import { syncSubscription } from './sync.js'
 import { counters, GitHubConnection } from './transport.js'
 
 function link(url: URL, page: number, rel: string) {
@@ -77,6 +78,48 @@ test('agent search quotes the match rather than an unrelated prefix', async () =
   expect(result.events[0]!.quote).toContain('target match')
   expect(result.events[0]!.ref.start).toBeGreaterThan(0)
   store.close()
+})
+
+test('weekly review excludes metadata before per-source and merged limits without changing the feed or grants', async () => {
+  const { id, state, store, sync, control, connection } = syncFixture()
+  try {
+    // The latest tags alone would fill the default review. One release is in the window and one is too old.
+    state.tags = Array.from({ length: 12 }, (_, i) => ({ name: 'v0.' + i, commit: { sha: 'a'.repeat(40) } }))
+    const old = new Date(state.time - 8 * 86_400_000).toISOString()
+    state.releases.push({ ...release(2), published_at: old, created_at: old })
+    expect((await sync()).complete).toBeTrue()
+    const other = store.change('follow-other', { action: 'follow', target: { kind: 'issue', value: 'lab/other', detail: '8' } })
+    state.repository = { ...repo, full_name: 'Lab/Other', node_id: 'R_other' }
+    state.override = url => url.pathname.endsWith('/issues/8')
+      ? Response.json({ ...issue, updated_at: new Date(state.time - 1000).toISOString() }) : undefined
+    const signal = control.signal
+    const guard = () => signal.throwIfAborted()
+    expect((await syncSubscription({ store, connection, subscriptionId: other.id, signal, guard })).complete).toBeTrue()
+    const selected: View = {
+      store, signal, guard, grantId: 'fixture', selected: [store.get(id)], now: state.time,
+      selection: { version: 1, github: true },
+    }
+    const feed = await agentEvents(selected, { action: 'events', limit: 1 })
+    expect(feed.events[0]?.kind).toBe('tag')
+    const review = await agentEvents(selected, { action: 'analyze' })
+    expect(review.events.map(event => [event.kind, event.title, event.ref.sourceId])).toEqual([
+      ['release', 'v1.1.0 · Edition 1', id],
+    ])
+    expect(review.incomplete).toBeFalse()
+
+    const both = { ...selected, selected: [store.get(id), store.get(other.id)] }
+    const latest = await agentEvents(both, { action: 'analyze', limit: 1 })
+    expect(latest.events.map(event => event.kind)).toEqual(['issue'])
+    expect(latest.incomplete).toBeTrue()
+    const pair = await agentEvents(both, { action: 'analyze', limit: 2 })
+    expect(pair.events.map(event => [event.kind, event.ref.sourceId])).toEqual([['issue', other.id], ['release', id]])
+    expect(pair.incomplete).toBeFalse()
+    const filtered = await agentEvents(both, { action: 'analyze', query: 'Alpha 1', limit: 1 })
+    expect(filtered.events).toEqual(review.events)
+    expect(filtered.incomplete).toBeFalse()
+  } finally {
+    store.close()
+  }
 })
 
 test('the first-page poll deadline persists while a later page awaits consistency validation', async () => {

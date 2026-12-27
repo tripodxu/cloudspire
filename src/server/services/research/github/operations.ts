@@ -64,7 +64,7 @@ export async function resolve(view: View, ref: EvidenceRef) {
 }
 
 export function feed(view: View, options: {
-  query?: string; limit?: number; offset?: number; since?: number; kind?: string
+  query?: string; limit?: number; offset?: number; since?: number; kind?: string; reviewOnly?: boolean
 } = {}) {
   const { store, selected } = view
   const limit = options.limit ?? 40
@@ -129,12 +129,11 @@ export async function agentEvents(view: View, input: { action: string; query?: s
   }
   const analyze = input.action === 'analyze'
   const result = feed(view, {
-    query: input.query, limit: input.limit ?? 12, since: analyze ? view.now - 7 * 86_400_000 : 0,
+    query: input.query, limit: input.limit ?? 12, since: analyze ? view.now - 7 * 86_400_000 : 0, reviewOnly: analyze,
   })
   const { run } = githubReader(view)
   const events: EventSummary[] = []
   for (const event of result.events) {
-    if (analyze && ['repository', 'tag'].includes(event.kind)) continue
     const value = await run.resolve('github', event.ref)
     view.guard()
     if (value.status !== 'verified' || value.quote !== event.quote || event.ref.start !== 0) {

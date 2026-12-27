@@ -295,15 +295,19 @@ export class GitHubStore {
 
   events(source: string, options: {
     limit: number; offset?: number; query?: string; since?: number; kind?: string; repoId?: string; citableOnly?: boolean
+    reviewOnly?: boolean
   }): GitHubEvent[] {
     this.get(source, true)
     const { query, limit, offset = 0, since = 0, kind, repoId } = options
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000 || offset < 0 || offset > 100_000 || (query && unsafe(query))) invalid()
-    return this.db.query<EventRow, [string, number, number, string, string, string, string, string, string, number, number]>(`
+    // Weekly review skips metadata before both the per-source limit and the merged timeline limit.
+    return this.db.query<EventRow, [string, number, number, string, string, string, string, string, string, number, number, number]>(`
       SELECT * FROM events WHERE source=? AND at>=? AND (?=0 OR entity NOT LIKE 'absent:%') AND (?='' OR instr(lower(body),lower(?))>0)
         AND (?='' OR json_extract(details,'$.kind')=?) AND (?='' OR json_extract(details,'$.repoId')=?)
+        AND (?=0 OR json_extract(details,'$.kind') NOT IN ('repository','tag'))
       ORDER BY at DESC,id LIMIT ? OFFSET ?`)
-      .all(source, since, +(!!options.citableOnly), query ?? '', query ?? '', kind ?? '', kind ?? '', repoId ?? '', repoId ?? '', limit, offset)
+      .all(source, since, +(!!options.citableOnly), query ?? '', query ?? '', kind ?? '', kind ?? '',
+        repoId ?? '', repoId ?? '', +(!!options.reviewOnly), limit, offset)
       .map(row => decodeEvent(row, this.identity.host))
   }
 }
