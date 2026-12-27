@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -9,7 +9,7 @@ import { useTranslation } from '@/i18n'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
-import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
+import { localTrialSchema, trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { TrialChanges, trialDelta } from './TrialChanges'
 
 export const localTrialBudget = { calls: 0, tokens: 0, concurrency: 1, seconds: 30 } as const
@@ -34,7 +34,7 @@ const empty = { text: '', imported: false, endTime: '', threshold: '', count: ''
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const options = (values: string[]) => values.map(value => ({ value, label: value }))
 const intervals = options(['1', '3', '6', '12', '24'])
-const units = options(['K', 'degC', 'mm', 'm/s', 'hPa', '1'])
+const units = options(['K', 'degC', 'mm', 'm/s', 'hPa'])
 const exampleEnd = '2024-07-02T00:00Z'
 
 function sample(method: Method) {
@@ -80,8 +80,15 @@ export function LocalTrialForm({ language, busy, restoring, initial, revision, o
   const draft = drafts[method]
   const { text, endTime, threshold, count, stepHours, unit } = draft
   const rain = method === 'rain-24h'
+  const unitless = t('research.brainstorm.trialResult.unitless')
   const header = headers[method]
   const example = useMemo(() => initial ? undefined : sample(method), [initial, method])
+  const sampleHelp = useId()
+  const sampleMismatch = example && !text && (
+    (!!endTime && trialInstant(endTime) !== Date.parse(example.endTime)) ||
+    (!rain && (unit !== example.unit || stepHours !== example.stepHours ||
+      (!!count && Number(count) !== Number(example.count))))
+  )
   const sampleHint = !draft.imported && text === example?.text &&
     (rain ? t('research.brainstorm.trialInput.rainExample') : t('research.brainstorm.trialInput.pairedExample'))
   const methods = [
@@ -137,7 +144,7 @@ export function LocalTrialForm({ language, busy, restoring, initial, revision, o
   const invalid = (key: string) => spec.error?.issues.some(issue => issue.path[0] === key)
   const question = spec.success && (rain
     ? t('research.brainstorm.trialInput.rainQuestion', { threshold: spec.data.threshold })
-    : t('research.brainstorm.trialInput.pairedQuestion', { threshold: spec.data.threshold, unit }))
+    : t('research.brainstorm.trialInput.pairedQuestion', { threshold: spec.data.threshold, unit: unit === '1' ? unitless : unit }))
 
   function exportPlan() {
     if (busy || !spec.success) return
@@ -180,9 +187,11 @@ export function LocalTrialForm({ language, busy, restoring, initial, revision, o
                 value={stepHours} onChange={stepHours => edit({ stepHours })} />
             </div>}
             <div className={rain ? undefined : 'grid min-w-0 gap-3 @[240px]:grid-cols-2'}>
-              {!rain && <SelectField label={t('research.brainstorm.trialInput.unit')} size="md" options={units}
+              {!rain && <SelectField label={t('research.brainstorm.trialInput.unit')} size="md"
+                options={[...units, { value: '1', label: '1 ' + unitless }]}
                 value={unit} onChange={unit => edit({ unit })} />}
-              <Input label={t('research.brainstorm.trialInput.threshold', { unit: rain ? 'mm' : unit })}
+              <Input label={!rain && unit === '1' ? t('research.brainstorm.trialResult.threshold') + ' ' + unitless
+                : t('research.brainstorm.trialInput.threshold', { unit: rain ? 'mm' : unit })}
                 size="md" value={threshold} inputMode="decimal" autoComplete="off" required
                 onChange={event => edit({ threshold: event.target.value })}
                 error={threshold && invalid('threshold') ? t('research.brainstorm.trialInput.invalidThreshold') : undefined} />
@@ -202,7 +211,14 @@ export function LocalTrialForm({ language, busy, restoring, initial, revision, o
               onClick={() => picker.current?.click()}>
               {t('research.brainstorm.trialInput.importFile')}
             </Button>
-            {example && <Button size="sm" variant="secondary" disabled={!!text} onClick={() => edit(example)}>
+            {example && <Button size="sm" variant="secondary" disabled={!!text} aria-disabled={sampleMismatch || undefined}
+              aria-describedby={sampleMismatch ? sampleHelp : undefined} className="aria-disabled:opacity-50"
+              onClick={() => {
+                if (!sampleMismatch) edit({
+                  text: example.text, imported: false, endTime: endTime || example.endTime,
+                  threshold: threshold || example.threshold, count: count || example.count,
+                })
+              }}>
               {t('research.brainstorm.trialInput.sample')}
             </Button>}
             <Button size="sm" variant="ghost" className="ms-auto" icon={<Download size={14} strokeWidth={1.75} aria-hidden />}
@@ -210,6 +226,13 @@ export function LocalTrialForm({ language, busy, restoring, initial, revision, o
               {t('research.brainstorm.trialInput.exportPlan')}
             </Button>
             {sampleHint && <p className={muted} role="status">{sampleHint}</p>}
+            {sampleMismatch && <p id={sampleHelp} className={muted} role="status">
+              {t('research.brainstorm.trialInput.sample') + ' · ' +
+                t('research.brainstorm.trialDraft.end', { time: example.endTime.slice(0, 16).replace('T', ' ') })}
+              {!rain && ' · ' + t('research.brainstorm.trialDraft.pairs', {
+                count: example.count, hours: example.stepHours,
+              }) + ' · ' + example.unit}
+            </p>}
             {fileState === 'reading' && <p className={muted} role="status">{t('research.brainstorm.trialInput.reading')}</p>}
             {draft.imported && validText && <p className={muted} role="status">{t('research.brainstorm.trialInput.imported')}</p>}
           </div>

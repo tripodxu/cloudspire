@@ -3,6 +3,7 @@ import '@testing-library/jest-dom'
 import '@/components/research/library/abortSignalAny.testHelpers'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDefaultBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
+import { t } from '@/i18n'
 import { browserHost } from '@/lib/desktopHost/browserHost'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
@@ -51,6 +52,73 @@ beforeEach(() => {
   vi.mocked(downloadTextFile).mockClear()
 })
 afterEach(cleanup)
+
+it('fills only missing parameters and keeps the planned threshold in both the export and verdict', () => {
+  const send = vi.fn<(input: RunInput) => void>()
+  render(<ScopeForm busy={false} selection={enabled} onSubmit={send} />)
+  enter()
+  const end = '2024-07-02T08:00+08:00'
+  change('Window end', end)
+  change('Threshold (mm)', '35')
+  fill()
+  expect(screen.getByLabelText(/Threshold \(mm\)/)).toHaveValue('35')
+  expect(screen.getByLabelText(/Window end/)).toHaveValue(end)
+  fireEvent.click(screen.getByRole('button', { name: 'Export parameters' }))
+  const exported = JSON.parse(String(vi.mocked(downloadTextFile).mock.calls[0]![0]))
+  expect(exported).toEqual({ version: 1, method: 'rain-24h', endTime: end, threshold: 35 })
+  fireEvent.click(submit())
+  const { localTrial, text } = send.mock.calls[0]![0].materials[0]!
+  expect(localTrial).toEqual(exported)
+  expect(evaluateLocalTrial(localTrial!, text)).toMatchObject({ status: 'not-met', rain: { totalMm: 30 } })
+})
+
+it('explains an incompatible synthetic sample without replacing any planned values', () => {
+  render(<ScopeForm busy={false} selection={enabled} onSubmit={vi.fn()} />)
+  enter()
+  const synthetic = screen.getByRole('button', { name: 'Use synthetic sample' })
+  change('Window end', '2025-07-02T00:00Z')
+  fill()
+  expect(sampleData()).toHaveValue('')
+  expect(synthetic).toHaveAccessibleDescription(/2024-07-02 00:00 UTC/)
+  change('Method', 'paired-mae')
+  change('Threshold (K)', '1.25')
+  for (const [field, different, compatible] of [
+    ['Expected pairs', '8', '4'], ['Interval (hours)', '12', '6'], ['Unit', 'mm', 'K'],
+  ] as const) {
+    change(field, different)
+    fill()
+    expect(screen.getByLabelText(field, { exact: false })).toHaveValue(different)
+    expect(sampleData()).toHaveValue('')
+    expect(synthetic).toHaveAccessibleDescription(/4 pairs.*6 h interval.*K/)
+    change(field, compatible)
+  }
+  fill()
+  expect(sampleData().value).toContain('issue_time,valid_time')
+  expect(screen.getByLabelText(/Threshold \(K\)/)).toHaveValue('1.25')
+  expect(screen.getByLabelText(/Window end/)).toHaveValue('2024-07-02T00:00Z')
+})
+
+it.each(['en', 'zh', 'zh-TW', 'jp', 'kr'] as const)('labels unitless MAE without changing its wire value in %s', locale => {
+  useSettingsStore.setState({ locale })
+  const spec = {
+    version: 1, method: 'paired-mae', endTime: '2024-07-02T00:00Z', threshold: 0.5, stepHours: 6, count: 2, unit: '1',
+  } as const
+  const send = vi.fn<(input: RunInput) => void>()
+  render(<TrialDraftDialog spec={spec} busy={false} onSubmit={send} onCancel={vi.fn()} />)
+  const unitless = t('research.brainstorm.trialResult.unitless')
+  expect(screen.getByRole('option', { name: '1 ' + unitless, selected: true })).toHaveValue('1')
+  const threshold = screen.getByLabelText(unitless, { exact: false })
+  expect(threshold).toHaveValue('0.5')
+  expect(threshold).not.toHaveAccessibleName(/[(（][(（]/)
+  const question = t('research.brainstorm.trialInput.pairedQuestion', { threshold: 0.5, unit: unitless })
+  expect(screen.getByText(question)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: t('research.brainstorm.trialInput.exportPlan') }))
+  expect(JSON.parse(String(vi.mocked(downloadTextFile).mock.calls[0]![0]))).toEqual(spec)
+  const data = 'issue_time,valid_time,unit,obs,baseline,candidate\n2024-07-01T12:00Z,2024-07-02T00:00Z,1,1,3,2'
+  change(t('research.brainstorm.trialInput.data'), data)
+  fireEvent.click(screen.getByRole('button', { name: t('research.brainstorm.trialInput.submit') }))
+  expect(send.mock.calls[0]![0]).toMatchObject({ question, materials: [{ text: data, localTrial: spec }] })
+})
 
 it('exports parameters for offline use with no sample, calculation, file picker or network request', () => {
   const send = vi.fn()

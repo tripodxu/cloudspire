@@ -323,7 +323,16 @@ async function trial() {
     await step('select', method, 'paired-mae')
     await wait(contains(study, t['research.brainstorm.trialInput.pairedHint']))
   }
-  if (!draftTrial) await click(t['research.brainstorm.trialInput.sample'], study)
+  if (!draftTrial) {
+    const threshold = study + ' input[inputmode="decimal"]'
+    if (!pairedTrial) await step('fill', threshold, '35')
+    await click(t['research.brainstorm.trialInput.sample'], study)
+    if (!pairedTrial) {
+      // Filling synthetic rows must not weaken a cutoff the user has set.
+      await wait(one(threshold) + '?.value==="35" && ' + one(study + ' textarea') + '?.value===' + quote(sample))
+      await step('fill', threshold, '30')
+    }
+  }
   const privateName = '!document.body.textContent.includes(' + quote(pairedFileName) + ')'
   if (pairedTrial) {
     await wait(contains(study, t['research.brainstorm.trialInput.pairedExample']) +
