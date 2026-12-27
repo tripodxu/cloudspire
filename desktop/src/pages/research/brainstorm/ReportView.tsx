@@ -10,6 +10,7 @@ import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
 import type { Candidate, Original, Report, ReviewInput, SelectionView } from '@/pages/research/brainstorm/client'
+import { LocalTrialReport } from '@/pages/research/brainstorm/LocalTrialReport'
 import {
   decisions, facts, fields, locator, rankings, sourceKind, steps, type Links, type Quote,
 } from '@/pages/research/brainstorm/record'
@@ -131,7 +132,14 @@ export function OriginalDialog({ original, onClose, busy, onOpen }: {
   )
 }
 
-export function ReportView({ report, busy, onReview, onVerify, papers }: Props) {
+export function ReportView(props: Props) {
+  if (props.report.localTrial !== undefined) {
+    return <LocalTrialReport report={props.report} busy={props.busy} onVerify={props.onVerify} />
+  }
+  return <ResearchReport {...props} />
+}
+
+function ResearchReport({ report, busy, onReview, onVerify, papers }: Props) {
   const t = useTranslation()
   const [tab, setTab] = useState<(typeof tabs)[number]>('works')
   const [editing, setEditing] = useState<Candidate>()

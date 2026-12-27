@@ -7,11 +7,13 @@ import { Checkbox } from '@/components/ui/Checkbox'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
 import type { Kind, RunInput, SelectionView } from '@/pages/research/brainstorm/client'
+import { LocalTrialForm, localTrialBudget } from '@/pages/research/brainstorm/LocalTrialForm'
 
 type Material = RunInput['materials'][number]
 type Budget = RunInput['budget']
@@ -36,6 +38,7 @@ type Props = {
 export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
   const t = useTranslation()
   const language = useSettingsStore(state => state.locale)
+  const [local, setLocal] = useState(false)
   const [question, setQuestion] = useState('')
   const [drafts, setDrafts] = useState<Material[]>([empty()])
   const [selectedPapers, setSelectedPapers] = useState(false)
@@ -95,9 +98,17 @@ export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
     resetModel()
   }
 
+  function commit(intent: Omit<RunInput, 'requestId'>) {
+    if (busy) return
+    // A lost 202 may still have started work. Only a changed intent gets another request ID.
+    const body = JSON.stringify(intent)
+    if (last.current?.body !== body) last.current = { body, requestId: crypto.randomUUID() }
+    onSubmit({ ...intent, requestId: last.current.requestId })
+  }
+
   function submit() {
     if (!ready || busy) return
-    const intent: Omit<RunInput, 'requestId'> = {
+    commit({
       question: question.trim(), language, materials, budget, strategy,
       chosen: {
         online: canVerify,
@@ -109,16 +120,35 @@ export function ScopeForm({ selection, busy, restore, onSubmit }: Props) {
       ...(model && hasModel ? { model: {
         id: model.id, kinds: grants, allowPrivate: canVerify && grants.includes('github') && allowPrivate,
       } } : {}),
-    }
-    // A lost 202 may still have started work. Only a changed intent gets another request ID.
-    const body = JSON.stringify(intent)
-    if (last.current?.body !== body) last.current = { body, requestId: crypto.randomUUID() }
-    onSubmit({ ...intent, requestId: last.current.requestId })
+    })
   }
+
+  const canCalculate = selection.localTrialVersion === 1 &&
+    (!restore || limits.every(key => restore[key] === localTrialBudget[key]))
+  const intro = <>
+    {restore && <p className="text-sm leading-6">{t('research.brainstorm.restoreHint')}</p>}
+    {canCalculate && <SegmentedControl label={t('research.brainstorm.trialInput.mode')} appearance="chip"
+      value={local ? 'trial' : 'study'} items={[
+        { value: 'study', label: t('research.brainstorm.trialInput.study') },
+        { value: 'trial', label: t('research.brainstorm.trialInput.trial') },
+      ]} onChange={mode => {
+        if (busy || (mode === 'trial') === local) return
+        setLocal(mode === 'trial')
+        resetModel()
+        setOnline(false)
+        last.current = null
+      }} />}
+  </>
+  if (canCalculate && local) return (
+    <fieldset disabled={busy} className="@container min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {intro}
+      <LocalTrialForm busy={busy} language={language} restoring={!!restore} onSubmit={commit} />
+    </fieldset>
+  )
 
   return (
     <fieldset disabled={busy} className="@container min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      {restore && <p className="text-sm leading-6">{t('research.brainstorm.restoreHint')}</p>}
+      {intro}
       <TextArea rows={2} label={t('research.brainstorm.question')} placeholder={t('research.brainstorm.questionHint')}
         maxLength={1024} required value={question} onChange={e => { setQuestion(e.target.value); resetModel() }} />
       <div className="grid min-w-0 items-start gap-5 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)]">

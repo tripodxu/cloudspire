@@ -11,7 +11,7 @@ import type {
 } from '../../../../../src/server/services/research/brainstorm/contracts'
 
 export type {
-  Candidate, Kind, Original, Report, ResumeInput, ReviewInput, RunInput, RunView, SelectionView,
+  Candidate, Kind, LocalTrial, Original, Report, ResumeInput, ReviewInput, RunInput, RunView, SelectionView,
 } from '../../../../../src/server/services/research/brainstorm/contracts'
 
 const pinned = { pinServer: true, timeout: 30_000 }
@@ -88,7 +88,7 @@ export class BrainstormClient {
     }
   }
 
-  async enable() {
+  async enable(): Promise<SelectionView> {
     this.check()
     this.unsubscribe = useServerConnectionStore.subscribe(state => {
       if (state.switching || !this.sameServer()) this.revoke()
@@ -130,7 +130,10 @@ export class BrainstormClient {
     this.check()
     // Keep unrelated grants and module details out of the report workspace.
     const { version, sessionId, available, selection, recent, guide, model, papers, github } = view
-    return { version, sessionId, revision: this.revision, available, selection, recent, guide, model, papers, github }
+    return {
+      version, sessionId, revision: this.revision, available, selection, recent, guide, model, papers, github,
+      ...(view.localTrialVersion === 1 ? { localTrialVersion: 1 } : {}),
+    }
   }
 
   onSourceLoss(listener: (notice: SourceLoss) => void) {
@@ -232,14 +235,30 @@ export class BrainstormClient {
   resume(id: string, input: ResumeInput) { return this.run(id, '/resume', input) }
   review(id: string, input: ReviewInput) { return this.run(id, '/review', input) }
 
-  async verify(id: string, expected: Pick<Original, 'ref' | 'quote'>) {
+  async verify(id: string, expected: Pick<Original, 'ref' | 'quote'>, sampleDigest?: string) {
     const result = await this.request<Original>('/' + researchIdSchema.parse(id) + '/verify', {
       requestId: crypto.randomUUID(), digest: expected.ref.digest,
     }, id)
     const ref = evidenceRefSchema.safeParse(result.ref).data
     if (!ref || (Object.keys(ref) as (keyof typeof ref)[]).some(key => ref[key] !== expected.ref[key]) ||
-      result.quote !== expected.quote || typeof result.original !== 'string' || ref.end > result.original.length ||
+      typeof result.original !== 'string' || ref.end > result.original.length ||
       result.original.slice(ref.start, ref.end) !== result.quote) {
+      this.revoke()
+      expired()
+    }
+    if (sampleDigest !== undefined) {
+      // Trial polls deliberately omit raw rows. Bind the full reply to the
+      // displayed UTF-8 fingerprint before allowing a preview.
+      const bytes = new TextEncoder().encode(result.original)
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+      if (!this.current(id)) throw new ApiError(409, null)
+      const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
+      if (ref.kind !== 'artifact' || ref.start !== 0 || ref.end !== result.original.length ||
+          digest !== sampleDigest) {
+        this.revoke()
+        expired()
+      }
+    } else if (result.quote !== expected.quote) {
       this.revoke()
       expired()
     }

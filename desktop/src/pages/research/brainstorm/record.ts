@@ -1,5 +1,6 @@
 import type { useTranslation } from '@/i18n'
 import type { Kind, Report, RunView } from '@/pages/research/brainstorm/client'
+import { localTrialResultSchema } from '../../../../../src/shared/researchLocalTrial'
 
 export const fields = ['assumption', 'difference', 'prediction', 'counterexample', 'uncertainty'] as const
 export const facts = ['methods', 'conditions', 'metrics', 'datasets', 'versions', 'limits'] as const
@@ -20,11 +21,43 @@ export function locator({ ref }: Pick<Quote, 'ref'>) {
   return [ref.scopeId, ref.sourceId, ref.revision, ref.unitId, `[${ref.start}, ${ref.end})`].join(' · ')
 }
 
+// Both display and export must stay on the numerical schema even when a
+// malformed local result arrives alongside otherwise valid report text.
+export function readTrial(report: Report) {
+  if (report.evidence?.length !== 1 || report.evidence[0]?.ref?.kind !== 'artifact') return undefined
+  const parsed = localTrialResultSchema.safeParse(report.localTrial)
+  return parsed.success ? parsed.data : undefined
+}
+
+function formatTrial(report: Report, t: Translate) {
+  const trial = readTrial(report)
+  if (!trial) throw new Error('Invalid local trial')
+  const { spec, sourceDigest, status, validRows, expectedRows, outsideRows, issues, rain, paired } = trial
+  // spec is a strict discriminated union. Keep the other fields explicitly
+  // allowlisted so new server metadata cannot silently change this download.
+  const record: NonNullable<Report['localTrial']> = {
+    spec, sourceDigest, status, validRows, expectedRows, outsideRows,
+    issues: issues.map(({ code, line, count }) => ({ code, line, count })),
+    rain: rain && { totalMm: rain.totalMm },
+    paired: paired && {
+      baselineMae: paired.baselineMae, candidateMae: paired.candidateMae, reduction: paired.reduction,
+      leadHours: paired.leadHours, baselineRmse: paired.baselineRmse, candidateRmse: paired.candidateRmse,
+    },
+  }
+  return [
+    '# ' + t(`research.brainstorm.trialResult.method.${spec.method}`), '',
+    t(`research.brainstorm.trialResult.status.${status}`), '',
+    t(`research.brainstorm.trialResult.rule.${spec.method}`), '',
+    '```json', JSON.stringify(record, null, 2), '```', '',
+  ].join('\n')
+}
+
 // Content stays verbatim inside indented code blocks. Embedded Markdown links, HTML and images
 // in primary sources or model suggestions must remain plain text in the downloaded record too.
 export function formatRecord(view: RunView, t: Translate) {
   const report = view.report
   if (!report || view.status !== 'completed') throw new Error('Report unavailable')
+  if (report.localTrial !== undefined) return formatTrial(report, t)
   const lines = ['# ' + t('research.brainstorm.title'), '', t('research.brainstorm.caution'), '']
   const sources = new Map(report.evidence.map(({ ref }, i) => [ref.digest, i + 1]))
   function block(value: string) {

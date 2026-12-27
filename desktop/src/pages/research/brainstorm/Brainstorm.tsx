@@ -16,6 +16,7 @@ import { useTranslation, type TranslationKey } from '@/i18n'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import { isSideChatSession } from '@/lib/sideChatSessions'
 import { getSessionWorkspaceState } from '@/lib/sessionWorkspace'
+import { useProviderStore } from '@/stores/providerStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -24,7 +25,7 @@ import {
 } from '@/pages/research/brainstorm/client'
 import { ScopeForm } from '@/pages/research/brainstorm/ScopeForm'
 import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
-import { formatRecord, type Quote } from '@/pages/research/brainstorm/record'
+import { formatRecord, readTrial, type Quote } from '@/pages/research/brainstorm/record'
 
 const PaperOriginal = lazy(() => import('./PaperOriginal'))
 const tones = { running: 'info', stopped: 'warning', failed: 'danger', revoked: 'danger', completed: 'success' } as const
@@ -96,6 +97,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
   const permissions = useRef(new Map<string, Permission>())
   const permission = view && permissions.current.get(view.runId)
+  const localTrial = view?.report?.localTrial !== undefined
   const inFlight = useRef(false)
 
   // A source notice may arrive after receive() schedules a render but before it commits.
@@ -176,7 +178,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   function verify(quote: Quote) {
     if (!view) return
     void act(async () => {
-      const original = await client.verify(view.runId, quote)
+      const original = await client.verify(view.runId, quote, view.report?.localTrial?.sourceDigest)
       if (client.current(view.runId)) setSource({ original, access: client.access(view.runId) })
     })
   }
@@ -220,17 +222,29 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
                   icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
                   onClick={() => void act(async () => {
                     const fresh = await client.get(view.runId)
-                    if (!client.current(view.runId) || !fresh.report || fresh.revision !== view.revision) throw new Error('Report changed')
-                    downloadTextFile(formatRecord(fresh, t), 'brainstorm-' + fresh.runId + '.md')
+                    if (!client.current(view.runId) || !fresh.report || fresh.status !== 'completed' ||
+                        fresh.revision !== view.revision || localTrial !== (fresh.report.localTrial !== undefined)) {
+                      throw new Error('Report changed')
+                    }
+                    if (localTrial) {
+                      const shown = readTrial(view.report!)
+                      const checked = readTrial(fresh.report)
+                      if (!shown || !checked || JSON.stringify(shown) !== JSON.stringify(checked) ||
+                          view.report!.evidence[0]!.ref.digest !== fresh.report.evidence[0]!.ref.digest) {
+                        throw new Error('Sample changed')
+                      }
+                    }
+                    downloadTextFile(formatRecord(fresh, t), localTrial ? 'local-trial.md' : 'brainstorm-' + fresh.runId + '.md')
                     return fresh
-                  })}>{t('research.brainstorm.export')}</Button>
+                  })}>{t(localTrial ? 'research.brainstorm.trialResult.export' : 'research.brainstorm.export')}</Button>
               )}
             </>}
           </div>
         </Status>
       )}
       {view?.status === 'completed' && !error && (
-        <p className={muted}>{t(view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
+        <p className={muted}>{t(localTrial ? 'research.brainstorm.trialResult.saveHint'
+          : view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
       )}
       {(!view || restoring) && <ScopeForm busy={busy} selection={selection} restore={view?.budget} onSubmit={submit} />}
       {view && confirm && permission && (
@@ -333,6 +347,10 @@ export default function Brainstorm({ initialSessionId }: { initialSessionId: str
   const eligible = sessions.filter(item => !item.archived && getSessionWorkspaceState(item) === 'available' &&
     !isSideChatSession(item.id) && researchIdSchema.safeParse(item.id).success)
   const target = eligible.find(item => item.id === requested) ?? eligible[0]
+  // New sessions inherit the active provider until prewarm writes it to
+  // the session list. Explicit null means the official provider.
+  const provider = useProviderStore(state =>
+    target?.runtimeProviderId === undefined ? state.activeId : target.runtimeProviderId)
   if (changing) return <ErrorState title={t('research.brainstorm.expired')} />
   if (!target) return <EmptyState title={t('research.brainstorm.noSessions')} variant="plain" />
   return (
@@ -341,7 +359,7 @@ export default function Brainstorm({ initialSessionId }: { initialSessionId: str
         <SelectField label={t('research.brainstorm.session')} size="md" value={target.id} onChange={setRequested}
           title={target.workDir || undefined} containerClassName="min-w-0" hint={t('research.workspace.sourceHint')}
           options={eligible.map(item => ({ value: item.id, label: researchSessionLabel(item.id, item.title || t('tabs.untitled'), item.workDir) }))} />
-        <Session key={JSON.stringify([target.id, target.projectPath, target.runtimeProviderId, target.runtimeModelId])} sessionId={target.id} />
+        <Session key={JSON.stringify([target.id, target.projectPath, provider, target.runtimeModelId])} sessionId={target.id} />
       </div>
     </div>
   )

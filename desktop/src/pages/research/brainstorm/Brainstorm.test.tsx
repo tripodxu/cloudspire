@@ -5,12 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDefaultBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
 import { browserHost } from '@/lib/desktopHost/browserHost'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
+import { useProviderStore } from '@/stores/providerStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import Brainstorm from '@/pages/research/brainstorm/Brainstorm'
 import { report, source, view } from '@/pages/research/brainstorm/report.fixture'
-import type { SelectionView } from '@/pages/research/brainstorm/client'
+import type { RunView, SelectionView } from '@/pages/research/brainstorm/client'
+import { createEvidenceRef } from '../../../../../src/services/research/evidence'
+import { runInput } from '../../../../../src/server/services/research/brainstorm/contracts'
+import { evaluateLocalTrial } from '../../../../../src/server/services/research/brainstorm/localTrial'
 
 vi.mock('@/components/research/library/PaperPdf', () => ({
   PaperPdf: ({ anchor }: { anchor: { page: number } }) => <div>Fixture page {anchor.page}</div>,
@@ -88,6 +92,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useProviderStore.setState({ activeId: null })
   vi.restoreAllMocks()
   vi.clearAllMocks()
   useSessionStore.setState({ sessions: [] })
@@ -96,6 +101,126 @@ afterEach(() => {
   setBaseUrl(getDefaultBaseUrl())
   Reflect.deleteProperty(window, 'desktopHost')
 })
+
+async function localFixture(change?: (result: RunView) => void, swap = false, deferVerification = false) {
+  let result: RunView
+  let text = ''
+  let ref = source.ref
+  let release: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const { fetch } = mockServer((path, init) => {
+    if (path === runs) {
+      const input = runInput.parse(JSON.parse(String(init.body)))
+      const material = input.materials[0]!
+      text = material.text
+      ref = createEvidenceRef({
+        kind: 'artifact', scopeId: 'scope', sourceId: 'sample', revision: 'r1', unitId: 'text', text,
+      }, 0, text.length)
+      result = {
+        ...view, budget: input.budget, usage: local.usage, reasons: [],
+        report: {
+          question: 'private question', queries: [], subquestions: [], works: [], gaps: [], combinations: [],
+          conflicts: [], candidates: [], evidence: [{ ref, title: '', upstream: '', quote: '' }],
+          localTrial: evaluateLocalTrial(material.localTrial!, text),
+        },
+      }
+      return Response.json(result, { status: 202 })
+    }
+    if (path.endsWith('/verify')) {
+      expect(JSON.parse(String(init.body)).digest).toBe(ref.digest)
+      const original = swap ? text.replace(',7', ',8') : text
+      const reply = Response.json({ original, quote: original, ref, title: 'private title' })
+      return deferVerification ? pending.then(() => reply) : reply
+    }
+    const copy = structuredClone(result)
+    change?.(copy)
+    return Response.json(copy)
+  }, { ...selection, localTrialVersion: 1 })
+  render(<Brainstorm initialSessionId="first" />)
+  fireEvent.click(screen.getByRole('switch'))
+  fireEvent.click(await screen.findByRole('radio', { name: 'Local calculation' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Use synthetic sample' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Calculate locally' }))
+  const button = await screen.findByRole('button', { name: 'Verify input' })
+  return { fetch, button, text, release: release! }
+}
+
+it('retains a verified local result when session prewarm fills in the same default provider', async () => {
+  useProviderStore.setState({ activeId: 'fixture-provider' })
+  const { fetch, button, release } = await localFixture(undefined, false, true)
+  fireEvent.click(button)
+  const request = fetch.mock.calls.find(([url]) => String(url).includes('/verify'))!
+  act(() => useSessionStore.setState(state => ({
+    sessions: state.sessions.map(item => item.id === 'first' ? { ...item, runtimeProviderId: 'fixture-provider' } : item),
+  })))
+  expect(screen.getByRole('switch')).toBeChecked()
+  expect(button).toBeInTheDocument()
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
+  expect(request[1]!.signal?.aborted).toBe(false)
+  await act(async () => release())
+  expect(await screen.findByRole('dialog')).toBeVisible()
+})
+
+it.each([
+  { runtimeProviderId: 'different' }, { runtimeProviderId: null },
+  { runtimeProviderId: 'fixture-provider', runtimeModelId: 'new-model' }, { projectPath: '/other' },
+])('still clears a private sample on a genuine session change %o', async update => {
+  useProviderStore.setState({ activeId: 'fixture-provider' })
+  const { fetch, button, release } = await localFixture(undefined, false, true)
+  fireEvent.click(button)
+  const request = fetch.mock.calls.find(([url]) => String(url).includes('/verify'))!
+  act(() => useSessionStore.setState(state => ({
+    sessions: state.sessions.map(item => item.id === 'first' ? { ...item, ...update } : item),
+  })))
+  expect(screen.getByRole('switch')).not.toBeChecked()
+  expect(button).not.toBeInTheDocument()
+  expect(request[1]!.signal?.aborted).toBe(true)
+  await act(async () => release())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(2)
+  expect(downloadTextFile).not.toHaveBeenCalled()
+})
+
+it('opens a full local sample only after digest verification and exports the refreshed numerical record', async () => {
+  const { fetch, button, text } = await localFixture()
+  expect(screen.queryByText(/end_time,amount_mm/)).toBeNull()
+  fireEvent.click(button)
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.querySelector('mark')?.textContent).toBe(text)
+  fireEvent.keyDown(dialog, { key: 'Escape' })
+  fireEvent.click(screen.getByRole('button', { name: 'Export result' }))
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalledTimes(1))
+  const [body, filename] = vi.mocked(downloadTextFile).mock.calls[0]!
+  expect(filename).toBe('local-trial.md')
+  expect(body).toContain('"totalMm": 30')
+  expect(body).not.toMatch(/private|end_time|amount_mm|sourceId|workflowRunId/)
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('/runs/job?'))).toHaveLength(1)
+})
+
+it('discards an original with matching reference metadata but a different local sample fingerprint', async () => {
+  const { button } = await localFixture(undefined, true)
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(downloadTextFile).not.toHaveBeenCalled()
+})
+
+it.each(['downgrade', 'digest', 'criteria', 'reference', 'status'])(
+  'refuses local export after a same-revision %s change',
+  async change => {
+    await localFixture(fresh => {
+      const result = fresh.report!
+      if (change === 'downgrade') delete result.localTrial
+      if (change === 'digest') result.localTrial!.sourceDigest = 'a'.repeat(64)
+      if (change === 'criteria') result.localTrial!.spec.threshold = 1
+      if (change === 'reference') result.evidence[0]!.ref.digest = 'b'.repeat(64)
+      if (change === 'status') fresh.status = 'stopped'
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Export result' }))
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(downloadTextFile).not.toHaveBeenCalled()
+  },
+)
 
 async function start() {
   fireEvent.click(screen.getByRole('switch'))
@@ -199,7 +324,7 @@ it('discards late responses on session change and aborts all pending reads', asy
   expect(screen.queryByDisplayValue(source.original)).toBeNull()
   expect(screen.getByRole('switch')).not.toBeChecked()
   expect(fetch.mock.calls.some(([url]) => String(url).includes('/second'))).toBe(false)
-  expect(fetch.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'PATCH', keepalive: true })
+  expect(fetch.mock.calls[fetch.mock.calls.length - 1]?.[1]).toMatchObject({ method: 'PATCH', keepalive: true })
 })
 
 it('clears sensitive results if access changes between reading and exporting', async () => {
@@ -220,7 +345,7 @@ it('revokes the first grant immediately when switching servers and blocks remote
   expect(await screen.findByText('Measured delay')).toBeInTheDocument()
   act(() => useServerConnectionStore.setState({ switching: true }))
   expect(screen.queryByText('Measured delay')).toBeNull()
-  expect(fetch.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'PATCH', keepalive: true })
+  expect(fetch.mock.calls[fetch.mock.calls.length - 1]?.[1]).toMatchObject({ method: 'PATCH', keepalive: true })
   act(() => useServerConnectionStore.setState({ activeMode: 'remote', switching: false }))
   expect(screen.queryByRole('switch')).toBeNull()
 })
