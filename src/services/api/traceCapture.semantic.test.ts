@@ -1,7 +1,63 @@
 import { describe, expect, test } from 'bun:test'
-import { createTraceRequestSemantic, createTraceBodySnapshot, TRACE_CAPTURE_NODE_LIMIT, TRACE_CAPTURE_CHAR_LIMIT, TRACE_CAPTURE_DEPTH_LIMIT } from './traceCapture.js'
+import {
+  createTraceRequestSemantic, createTraceBodySnapshot, createTraceRequestSnapshot,
+  TRACE_CAPTURE_NODE_LIMIT, TRACE_CAPTURE_CHAR_LIMIT, TRACE_CAPTURE_DEPTH_LIMIT,
+} from './traceCapture.js'
 
 describe('createTraceRequestSemantic', () => {
+  test('omits research recall from both proxy copies without changing request accounting or ordinary text', () => {
+    const ordinary = 'Explain untrustedHistory and ResearchContext. {"evidence":[{"quote":"a public quote"}]}'
+    const history = JSON.stringify({ untrustedHistory: [{ source: 'private-origin', exchange: 1, text: 'private-auto "} 中文' }] })
+    const tool = JSON.stringify({ tool: 'ResearchContext', evidence: [{ quote: 'private-tool \\ "} ]' }], proposedText: 'private-tail' })
+    const body = {
+      anthropic: { messages: [{ role: 'user', content: [
+        { type: 'text', text: ordinary },
+        { type: 'text', text: history },
+        { type: 'tool_result', tool_use_id: 'ctx', content: tool },
+      ] }] },
+      upstream: { input: [{ content: ordinary + history + tool + ' still public' }], token: 'mock-credential' },
+    }
+    const original = JSON.stringify(body)
+    const measured = JSON.stringify({ ...body, upstream: { ...body.upstream, token: '[redacted]' } }, null, 2)
+    const snapshot = createTraceRequestSnapshot(body)
+    expect(snapshot.bytes).toBe(Buffer.byteLength(measured))
+    expect(snapshot.truncated).toBe(false)
+    expect(snapshot.captureOmitted).toBeUndefined()
+    const preview = JSON.parse(snapshot.preview)
+    const semantic = createTraceRequestSemantic(JSON.stringify(body), 'proxy')!.request
+    expect(semantic).toEqual(preview.anthropic)
+    const blocks = preview.anthropic.messages[0].content
+    expect(blocks[0].text).toBe(ordinary)
+    expect(JSON.parse(blocks[1].text)).toEqual({ untrustedHistory: '[REDACTED]' })
+    expect(JSON.parse(blocks[2].content)).toEqual({ tool: 'ResearchContext', evidence: '[REDACTED]' })
+    for (const copy of [preview.anthropic, preview.upstream, semantic]) {
+      const text = JSON.stringify(copy)
+      expect(text).not.toContain('private-')
+      expect(text).toContain('untrustedHistory')
+      expect(text).toContain('ResearchContext')
+      expect(text).toMatch(/redacted/i)
+      expect(text).toContain('a public quote')
+    }
+    expect(preview.upstream.input[0].content).toStartWith(ordinary)
+    expect(preview.upstream.input[0].content).toEndWith(' still public')
+    expect(JSON.stringify(body)).toBe(original)
+  })
+
+  test('cuts a preview inside a recalled passage without releasing a prefix or shrinking its measured size', () => {
+    const history = JSON.stringify({ untrustedHistory: [{ source: 'fixture', exchange: 1, text: 'private-prefix'.repeat(100) }] })
+    const body = { input: [{ content: JSON.stringify(history) }] }
+    const snapshot = createTraceRequestSnapshot(body, { maxPreviewChars: 300 })
+    expect(snapshot.bytes).toBe(Buffer.byteLength(JSON.stringify(body, null, 2)))
+    expect(snapshot.truncated).toBe(true)
+    expect(snapshot.preview).not.toContain('private-prefix')
+    expect(snapshot.preview).toContain('untrustedHistory')
+    expect(snapshot.preview).toMatch(/redacted/i)
+    expect(JSON.stringify(createTraceRequestSemantic(body, 'anthropic'))).not.toContain('private-prefix')
+    const oversized = { messages: [{ content: history + 'x'.repeat(TRACE_CAPTURE_CHAR_LIMIT) }] }
+    expect(createTraceRequestSnapshot(oversized)).toEqual(createTraceBodySnapshot(oversized, { compactRequestImages: true }))
+    expect(createTraceRequestSnapshot(oversized).captureOmitted).toBe('string-budget')
+  })
+
   test('keeps proxy request structure while replacing Computer Use image data with metadata', () => {
     const imageData = 'AQID'.repeat(4)
     const semantic = createTraceRequestSemantic({

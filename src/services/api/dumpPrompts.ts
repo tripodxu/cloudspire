@@ -1,5 +1,6 @@
 import type { ClientOptions } from '@anthropic-ai/sdk'
 import { getRequestBodyAudit } from './requestBodyAudit.js'
+import { redactResearchRecall } from './recallRedaction.js'
 import { createHash } from 'crypto'
 import { promises as fs } from 'fs'
 import { dirname, join } from 'path'
@@ -10,7 +11,7 @@ import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import {
   captureResponseTraceSnapshot,
   createTraceCallId,
-  createTraceBodySnapshot,
+  createTraceRequestSnapshot,
   shouldCaptureApiTrace,
   traceCaptureService,
 } from './traceCapture.js'
@@ -137,11 +138,11 @@ function dumpRequest(
   state: DumpState,
   filePath: string,
 ): void {
+  if (process.env.USER_TYPE !== 'ant') return
   try {
-    const req = jsonParse(body) as Record<string, unknown>
+    const req = jsonParse(redactResearchRecall(body)) as Record<string, unknown>
     addApiRequestToCache(req)
 
-    if (process.env.USER_TYPE !== 'ant') return
     const entries: string[] = []
     const messages = (req.messages ?? []) as Array<{ role?: string }>
 
@@ -189,11 +190,11 @@ function dumpRequest(
 
 function createRequestPendingSnapshot(body: unknown): TraceBodySnapshot {
   if (typeof body === 'string') {
-    return createTraceBodySnapshot(body.slice(0, 4096), {
+    return createTraceRequestSnapshot(body.slice(0, 4096), {
       alreadyTruncated: body.length > 4096,
     })
   }
-  return createTraceBodySnapshot({
+  return createTraceRequestSnapshot({
     pending: true,
     note: 'request body captured on call completion',
   })

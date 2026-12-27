@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildLargeToolResultMessage, generatePreview, PREVIEW_SIZE_BYTES } from '../../utils/toolResultStorage.js'
 import type { ToolUseContext } from '../../Tool.js'
+import { createTraceRequestSemantic, createTraceRequestSnapshot } from '../../services/api/traceCapture.js'
 import { ContextEngine } from '../../services/research/context/engine.js'
 import { ContextHistory, type HistoryRow } from '../../services/research/context/history.js'
 import { ContextLedger } from '../../services/research/context/ledger.js'
@@ -92,6 +93,22 @@ test('the transient readback identifies its tool before any sensitive bytes, inc
   }
   expect(preview.value.proposedText).toBeTruthy()
   expect(page.value.view).toBe('summary')
+})
+
+test('the actual readback is visible to the authorized request but absent from both diagnostic views', async () => {
+  const { content, toolUseId, value } = await read({ action: 'search', query: 'source_fact_1' })
+  const body = { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content }] }] }
+  const original = JSON.stringify(body)
+  expect(original).toContain('source_fact_1')
+  const preview = createTraceRequestSnapshot(body)
+  const semantic = createTraceRequestSemantic(body, 'anthropic')
+  for (const copy of [preview.preview, JSON.stringify(semantic)]) {
+    expect(copy).toContain('ResearchContext')
+    expect(copy).toContain('[REDACTED]')
+    expect(copy).not.toContain('source_fact_1')
+    expect(copy).not.toContain(value.evidence[0].handle)
+  }
+  expect(JSON.stringify(body)).toBe(original)
 })
 
 test('tool calls receive opaque receipts, exact UTF-16 reads are scoped to a single authorized turn', async () => {

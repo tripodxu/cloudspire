@@ -4,6 +4,7 @@ import { promises as fs } from 'fs'
 import type { Stats } from 'fs'
 import { dirname, isAbsolute, join, resolve } from 'path'
 import { getClaudeConfigHomeDir, isEnvDefinedFalsy, isEnvTruthy } from '../../utils/envUtils.js'
+import { redactResearchRecall } from './recallRedaction.js'
 import {
   openTraceIndexDatabase,
   type TraceIndexDatabase,
@@ -614,6 +615,16 @@ export function createTraceBodySnapshot(
   }
 }
 
+// Keep the existing credential-filtered byte count and truncation decision
+// used by Insights. Only inspect the bounded diagnostic preview here.
+export function createTraceRequestSnapshot(
+  body: unknown, options?: { maxPreviewChars?: number; alreadyTruncated?: boolean },
+): TraceBodySnapshot {
+  const snapshot = createTraceBodySnapshot(body, { ...options, compactRequestImages: true })
+  snapshot.preview = redactResearchRecall(snapshot.preview).slice(0, options?.maxPreviewChars ?? TRACE_PREVIEW_CHARS)
+  return snapshot
+}
+
 export function trimTraceCallPreviews(
   call: TraceCallRecord,
   maxPreviewChars = TRACE_LIST_PREVIEW_CHARS,
@@ -694,7 +705,7 @@ function traceRequestSemanticFromValue(
   }
   return {
     version: 1,
-    request: redactBoundedValue(request) as TraceJsonRecord,
+    request: redactBoundedValue(request, '', true) as TraceJsonRecord,
   }
 }
 
@@ -801,7 +812,7 @@ class TraceCaptureService {
         headers: sanitizeHeaders(input.request.headers),
         body: input.request.bodySnapshot
           ? boundedBodySnapshot(input.request.bodySnapshot)
-          : createTraceBodySnapshot(requestBody, { compactRequestImages: true }),
+          : createTraceRequestSnapshot(requestBody),
         ...createRequestSemanticField(requestBody, input.source),
       },
       ...(input.response
@@ -1425,18 +1436,24 @@ function redactSensitiveValue(value: unknown, key = ''): unknown {
   return redactBoundedValue(boundedTraceValue(value).value, key)
 }
 
-function redactBoundedValue(value: unknown, key = ''): unknown {
+function redactBoundedValue(value: unknown, key = '', request = false): unknown {
   if (SENSITIVE_KEY_RE.test(key)) return '[redacted]'
-  if (Array.isArray(value)) return value.map((entry) => redactBoundedValue(entry))
+  if (Array.isArray(value)) return value.map((entry) => redactBoundedValue(entry, '', request))
   if (value && typeof value === 'object') {
+    if (request && isTraceRecord(value)) {
+      if (Array.isArray(value.untrustedHistory)) return { untrustedHistory: '[REDACTED]' }
+      if (value.tool === 'ResearchContext' && Array.isArray(value.evidence)) {
+        return { tool: 'ResearchContext', evidence: '[REDACTED]' }
+      }
+    }
     return Object.fromEntries(
       Object.entries(value).map(([entryKey, entryValue]) => [
         entryKey,
-        redactBoundedValue(entryValue, entryKey),
+        redactBoundedValue(entryValue, entryKey, request),
       ]),
     )
   }
-  if (typeof value === 'string') return redactSecretsInText(value)
+  if (typeof value === 'string') return redactSecretsInText(request ? redactResearchRecall(value) : value)
   return value
 }
 

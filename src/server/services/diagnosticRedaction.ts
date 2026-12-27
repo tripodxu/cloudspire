@@ -1,3 +1,5 @@
+import { redactResearchRecall } from '../../services/api/recallRedaction.js'
+
 const REDACTED = '[REDACTED]'
 
 function isQuote(char: string | undefined): boolean {
@@ -6,7 +8,7 @@ function isQuote(char: string | undefined): boolean {
 
 /** Shared only by adapter/host diagnostics and their export boundary. */
 export function isSensitiveDiagnosticKey(key: string): boolean {
-  return /(?:appid|apikey|token|secret|password|authorization|cookie|oauth)$/i.test(key.replace(/[^a-z0-9]/gi, ''))
+  return key === 'untrustedHistory' || /(?:appid|apikey|token|secret|password|authorization|cookie|oauth)$/i.test(key.replace(/[^a-z0-9]/gi, ''))
 }
 
 function quotedEnd(text: string, start: number): number {
@@ -62,6 +64,7 @@ function valueEnd(text: string, start: number): number {
  */
 export function redactDiagnosticText(text: string, depth = 0): string {
   if (depth > 8) return REDACTED
+  text = redactResearchRecall(text)
   let result = ''
   let index = 0
   while (index < text.length) {

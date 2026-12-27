@@ -3,6 +3,28 @@ import { inspect } from 'node:util'
 import { isSensitiveDiagnosticKey, redactDiagnosticText } from './diagnosticRedaction'
 
 describe('diagnostic credential redaction', () => {
+  test('omits whole research recall envelopes, including private review metadata in nested and clipped summaries', () => {
+    const ordinary = 'Explain untrustedHistory, ResearchContext and {"evidence":[{"quote":"public"}]}'
+    expect(redactDiagnosticText(ordinary)).toBe(ordinary)
+    expect(isSensitiveDiagnosticKey('untrustedHistory')).toBe(true)
+    for (const envelope of [
+      { untrustedHistory: [{ source: 'private-origin', exchange: 1, text: 'private-auto' }] },
+      { tool: 'ResearchContext', evidence: [{ quote: 'private-tool "} \\' }], proposedText: 'private-review' },
+    ]) {
+      let message = JSON.stringify(envelope)
+      for (let i = 0; i < 3; i++) {
+        const result = redactDiagnosticText('Status=200 ' + message + ' duration=120')
+        expect(result).not.toContain('private-')
+        expect(result).toMatch(/untrustedHistory|ResearchContext/)
+        expect(result).toMatch(/redacted/i)
+        expect(result).toEndWith(' duration=120')
+        expect(redactDiagnosticText(result)).toBe(result)
+        expect(redactDiagnosticText(message.slice(0, -4))).not.toContain('private-')
+        message = JSON.stringify({ content: message })
+      }
+    }
+  })
+
   test('preserves prose apostrophes before quoted credentials', () => {
     for (const contraction of ["Can't", "Don't", "Couldn't", "users'"]) {
       const result = redactDiagnosticText(`Error: ${contraction} complete request\n{ token: 'fixture-prose-secret', status: 400 }`)
