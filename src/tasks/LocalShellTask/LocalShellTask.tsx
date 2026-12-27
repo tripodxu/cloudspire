@@ -73,19 +73,14 @@ function startStallWatchdog(taskId: string, description: string, kind: BashTaskK
         clearInterval(timer);
         const toolUseIdLine = toolUseId ? `\n<${TOOL_USE_ID_TAG}>${toolUseId}</${TOOL_USE_ID_TAG}>` : '';
         const summary = `${BACKGROUND_BASH_SUMMARY_PREFIX}"${description}" appears to be waiting for interactive input`;
-        // No <status> tag — print.ts treats <status> as a terminal
-        // signal and an unknown value falls through to 'completed',
-        // falsely closing the task for SDK consumers. Statusless
-        // notifications are skipped by the SDK emitter (progress ping).
+        // Keep progress statusless for SDK consumers. Use the output
+        // tail only for detection, since it may contain private data.
         const message = `<${TASK_NOTIFICATION_TAG}>
 <${TASK_ID_TAG}>${taskId}</${TASK_ID_TAG}>${toolUseIdLine}
 <${OUTPUT_FILE_TAG}>${outputPath}</${OUTPUT_FILE_TAG}>
 <${SUMMARY_TAG}>${escapeXml(summary)}</${SUMMARY_TAG}>
 </${TASK_NOTIFICATION_TAG}>
-Last output:
-${content.trimEnd()}
-
-The command is likely blocked on an interactive prompt. Kill this task and re-run with piped input (e.g., \`echo y | command\`) or a non-interactive flag if one exists.`;
+Check the current task state and intended input against the original request. Do not guess a response or repeat work that may already have started.`;
         enqueuePendingNotification({
           value: message,
           mode: 'task-notification',

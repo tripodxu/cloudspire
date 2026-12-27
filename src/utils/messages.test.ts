@@ -81,6 +81,19 @@ describe('background task guidance at the model boundary', () => {
     expect(JSON.stringify([human, update])).toBe(before)
   })
 
+  test.each(['failed', 'killed', 'stopped', 'unknown', ''])('does not announce completion for a queued update with status "%s"', status => {
+    const state = status ? '<status>' + status + '</status>' : ''
+    const xml = '<task-notification><task-id>check</task-id>' + state + '<summary>Check</summary></task-notification>'
+    const update = createAttachmentMessage({
+      type: 'queued_command', commandMode: 'task-notification',
+      prompt: status ? xml : [{ type: 'text', text: xml }],
+    })
+    const normalized = normalizeMessagesForAPI([update])
+    expect(text(normalized)).toContain(xml)
+    expect(text(normalized)).not.toContain('completed a task')
+    expect(text(normalizeMessagesForAPI(normalized)).split(guidance)).toHaveLength(2)
+  })
+
   test('does not reclassify a user quoting a task notification as an internal update', () => {
     const message = createUserMessage({ content: `Why did this fail? ${notification}` })
     expect(text(normalizeMessagesForAPI([message]))).not.toContain(guidance)
