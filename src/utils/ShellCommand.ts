@@ -53,6 +53,7 @@ export type ShellCommand = {
 
 const SIGKILL = 137
 const SIGTERM = 143
+type KillReason = 'cancel' | 'timeout' | 'size'
 
 // Background tasks write stdout/stderr directly to a file fd (no JS involvement),
 // so a stuck append loop can fill the disk. Poll file size and kill when exceeded.
@@ -205,7 +206,7 @@ class ShellCommandImpl implements ShellCommand {
   #childProcess: ChildProcess
   #timeoutId: NodeJS.Timeout | null = null
   #sizeWatchdog: NodeJS.Timeout | null = null
-  #killedForSize = false
+  #killReason?: KillReason
   #maxOutputBytes: number
   #abortSignal: AbortSignal
   #onTimeoutCallback:
@@ -220,10 +221,11 @@ class ShellCommandImpl implements ShellCommand {
   readonly taskOutput: TaskOutput
 
   static #handleTimeout(self: ShellCommandImpl): void {
+    if (self.#status !== 'running' || !self.#exitCodeResolver) return
     if (self.#shouldAutoBackground && self.#onTimeoutCallback) {
       self.#onTimeoutCallback(self.background.bind(self))
     } else {
-      void self.#doKill(SIGTERM)
+      void self.#doKill('timeout')
     }
   }
 
@@ -273,7 +275,7 @@ class ShellCommandImpl implements ShellCommand {
   #abortHandler(): void {
     // On 'interrupt' (user submitted a new message), don't kill — let the
     // caller background the process so the model can see partial output.
-    if (this.#abortSignal.reason === 'interrupt') {
+    if (this.#abortSignal.reason === 'interrupt' || !this.#exitCodeResolver) {
       return
     }
     void this.kill()
@@ -340,9 +342,8 @@ class ShellCommandImpl implements ShellCommand {
             this.#status === 'backgrounded' &&
             this.#sizeWatchdog !== null
           ) {
-            this.#killedForSize = true
             this.#clearSizeWatchdog()
-            void this.#doKill(SIGKILL)
+            void this.#doKill('size')
           }
         },
         () => {
@@ -354,8 +355,9 @@ class ShellCommandImpl implements ShellCommand {
   }
 
   #createResultPromise(): Promise<ExecResult> {
-    this.#boundAbortHandler = this.#abortHandler.bind(this)
-    this.#abortSignal.addEventListener('abort', this.#boundAbortHandler, {
+    const onAbort = this.#abortHandler.bind(this)
+    this.#boundAbortHandler = onAbort
+    this.#abortSignal.addEventListener('abort', onAbort, {
       once: true,
     })
 
@@ -397,7 +399,8 @@ class ShellCommandImpl implements ShellCommand {
       code,
       stdout,
       stderr: this.taskOutput.getStderr(),
-      interrupted: code === SIGKILL,
+      // A child (including a remote launcher) can itself exit with 137 or 143.
+      interrupted: this.#killReason === 'cancel' || this.#killReason === 'size',
       backgroundTaskId: this.#backgroundTaskId,
     }
 
@@ -413,12 +416,12 @@ class ShellCommandImpl implements ShellCommand {
       }
     }
 
-    if (this.#killedForSize) {
+    if (this.#killReason === 'size') {
       result.stderr = prependStderr(
         `Background command killed: output file exceeded ${MAX_TASK_OUTPUT_BYTES_DISPLAY}`,
         result.stderr,
       )
-    } else if (code === SIGTERM) {
+    } else if (this.#killReason === 'timeout') {
       result.stderr = prependStderr(
         `Command timed out after ${formatDuration(this.#timeout)}`,
         result.stderr,
@@ -433,29 +436,33 @@ class ShellCommandImpl implements ShellCommand {
     }
   }
 
-  #doKill(code?: number): Promise<void> {
-    this.#status = 'killed'
-    if (!this.#killPromise) {
-      if (!this.#exitCodeResolver && this.taskOutput.isOverflowed) {
-        // Only the spill is outstanding. Never signal a now-reusable PID.
+  #doKill(reason: KillReason): Promise<void> {
+    if (this.#killPromise) return this.#killPromise
+    if (!this.#exitCodeResolver) {
+      // The exit won. Explicit cleanup can still cancel an outstanding spill,
+      // but must not signal a now-reusable PID or replace the child's result.
+      if (this.taskOutput.isOverflowed) {
+        if (this.#resultResolver) this.#status = 'killed'
         this.taskOutput.cancelPendingWrites()
-        this.#killPromise = Promise.resolve()
-        return this.#killPromise
       }
-      const childProcess = this.#childProcess
-      this.#killPromise = childProcess?.pid
-        ? killShellProcessTree(childProcess)
-        : Promise.resolve()
-      const settle = (): void => {
-        this.#resolveExitCode(code ?? SIGKILL)
-      }
-      void this.#killPromise.then(settle, settle)
+      this.#killPromise = Promise.resolve()
+      return this.#killPromise
     }
+    this.#status = 'killed'
+    this.#killReason = reason
+    const childProcess = this.#childProcess
+    this.#killPromise = childProcess?.pid
+      ? killShellProcessTree(childProcess)
+      : Promise.resolve()
+    const settle = (): void => {
+      this.#resolveExitCode(reason === 'timeout' ? SIGTERM : SIGKILL)
+    }
+    void this.#killPromise.then(settle, settle)
     return this.#killPromise
   }
 
   kill(): Promise<void> {
-    return this.#doKill()
+    return this.#doKill('cancel')
   }
 
   background(taskId: string): boolean {

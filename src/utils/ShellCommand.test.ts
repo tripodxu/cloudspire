@@ -110,6 +110,61 @@ describe('ShellCommand Windows process-tree kill', () => {
     _resetTaskOutputDirForTest()
   })
 
+  for (const code of [137, 143]) {
+    test(`child exit ${code} does not imply an interruption or timeout`, async () => {
+      const child = createFakeChild(0)
+      const output = new TaskOutput('child-exit-' + code, null)
+      const command = wrapSpawn(child, new AbortController().signal, 5_000, output)
+      try {
+        output.writeStderr('child diagnostic')
+        child.exitCode = code
+        child.emit('exit', code, null)
+        expect(await command.result).toMatchObject({ code, interrupted: false, stderr: 'child diagnostic' })
+        expect(command.status).toBe('completed')
+      } finally {
+        command.cleanup()
+      }
+    })
+  }
+
+  test('external signals do not establish a local cancellation or timeout', async () => {
+    for (const signal of ['SIGKILL', 'SIGTERM'] as const) {
+      const child = createFakeChild(0)
+      const command = wrapSpawn(child, new AbortController().signal, 5_000, new TaskOutput(signal, null))
+      try {
+        child.signalCode = signal
+        child.emit('exit', null, signal)
+        const result = await command.result
+        expect(result.code).not.toBe(0)
+        expect(result.interrupted).toBe(false)
+        expect(result.stderr).toBe('')
+      } finally {
+        command.cleanup()
+      }
+    }
+  })
+
+  test('a child exit and cancellation in the same turn preserve the first outcome', async () => {
+    for (const abortFirst of [false, true]) {
+      const child = createFakeChild(0)
+      const controller = new AbortController()
+      const command = wrapSpawn(child, controller.signal, 5_000, new TaskOutput('exit-race', null))
+      try {
+        if (abortFirst) controller.abort()
+        child.exitCode = 7
+        child.emit('exit', 7, null)
+        if (!abortFirst) {
+          controller.abort()
+          await command.kill()
+        }
+        expect(await command.result).toMatchObject({ code: abortFirst ? 137 : 7, interrupted: abortFirst })
+        expect(command.status).toBe(abortFirst ? 'killed' : 'completed')
+      } finally {
+        command.cleanup()
+      }
+    }
+  })
+
   test('uses direct System32 taskkill.exe without cmd.exe when killing on win32', async () => {
     setPlatform('win32')
     process.env.SystemRoot = 'C:\\Windows'
@@ -373,7 +428,7 @@ describe('ShellCommand Windows process-tree kill', () => {
       expect(child.killCalls).toBe(1)
     } finally {
       resolveTaskkill?.(128)
-      handle.cleanup()
+      handle.cleanup?.()
     }
   })
 
@@ -512,6 +567,8 @@ describe('ShellCommand Windows process-tree kill', () => {
       const result = await command.result
       expect(result.stdout).toContain('END')
       expect(result.stdout).not.toContain('descendant')
+      await command.kill()
+      expect(command.status).toBe('completed')
       expect(await fsPromises.readFile(output.path, 'utf8')).toBe('first\nEND')
       command.cleanup()
       releaseLate.resolve()
@@ -654,7 +711,7 @@ describe('ShellCommand Windows process-tree kill', () => {
       expect(appState.tasks[handle.taskId]?.status).toBe('completed')
       expect(getCleanupTimeoutMs()).toBe(2_000)
     } finally {
-      handle.cleanup()
+      handle.cleanup?.()
     }
   })
 
@@ -724,9 +781,12 @@ describe('ShellCommand Windows process-tree kill', () => {
     expect(result2Resolved).toBe(false)
     expect(child2.killCalls).toBe(0)
 
+    controller2.abort()
     resolveTimeoutTaskkill(128)
     const res2 = await result2Promise
     expect(res2.code).toBe(143)
+    expect(res2.interrupted).toBe(false)
+    expect(res2.stderr).toContain('Command timed out after')
     expect(child2.killCalls).toBe(1)
     cmd2.cleanup()
   })
