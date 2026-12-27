@@ -227,6 +227,21 @@ describe('sessionsApi', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('isolates pending Git reads when the new server uses the same session id', async () => {
+    let release!: (response: Response) => void
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockResolvedValueOnce(Response.json({ branch: 'new' }))
+    const old = sessionsApi.getGitInfo('same').catch(error => error)
+    setBaseUrl('http://127.0.0.1:37188')
+    const current = sessionsApi.getGitInfo('same')
+    release(Response.json({ branch: 'old' }))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(await old).toMatchObject({ name: 'AbortError' })
+    expect(await current).toMatchObject({ branch: 'new' })
+  })
+
   it('starts a fresh Git request after a directory change and keeps it when the old request settles', async () => {
     const resolvers: Array<(response: Response) => void> = []
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(resolve => resolvers.push(resolve)))

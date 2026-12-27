@@ -223,8 +223,8 @@ export function sanitizeSessionFilename(title: string): string {
   return `${stem}.md`
 }
 
-export function downloadTextFile(content: string, filename: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }))
+export function downloadTextFile(content: string | Blob, filename: string, type = 'text/markdown;charset=utf-8'): void {
+  const url = URL.createObjectURL(new Blob([content], { type }))
   const revoke = typeof URL.revokeObjectURL === 'function' ? URL.revokeObjectURL.bind(URL) : undefined
   const link = document.createElement('a')
   link.href = url

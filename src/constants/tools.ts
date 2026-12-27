@@ -41,8 +41,10 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   ...(process.env.USER_TYPE === 'ant' ? [] : [AGENT_TOOL_NAME]),
   ASK_USER_QUESTION_TOOL_NAME,
   TASK_STOP_TOOL_NAME,
+  'ResearchLibrary', // The user selected sources for the main conversation only.
   // Prevent recursive workflow execution inside subagents.
   WORKFLOW_TOOL_NAME,
+  'GitHubIntelligence',
 ])
 
 export const CUSTOM_AGENT_DISALLOWED_TOOLS = new Set([

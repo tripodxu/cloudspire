@@ -1,0 +1,154 @@
+import { expect, test } from 'bun:test'
+import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { resolveResearchSelection, type ResearchUnit } from '../../../../shared/research.js'
+import { brainstormDefinition } from '../../../../utils/workflows/bundled/brainstorm.js'
+import { compareWork } from './analysis.js'
+import { createBudget, emptyUsage } from './budget.js'
+import { answer, questions } from './comparison.fixture.js'
+import type { Quote, RunInput } from './contracts.js'
+import { packet, type BoundModel, type ModelRequest } from './inference.js'
+import { executeBrainstorm, type WorkflowOptions } from './workflow.js'
+
+const sample = questions[0]!
+const selection = resolveResearchSelection({ version: 1, brainstorm: true, papers: true, github: true })
+const input: RunInput = {
+  requestId: 'request', language: 'en', strategy: 'batch', question: sample.question,
+  materials: sample.materials, budget: sample.budget, chosen: { online: false },
+  model: { id: 'm', kinds: ['artifact'], allowPrivate: false },
+}
+const options: WorkflowOptions = {
+  input, selection, runId: 'wf_test-001', scopeId: 'session', current: () => true, signal: new AbortController().signal,
+}
+
+test('a name cannot activate a user script and the normal workflow switch gates the VM', async () => {
+  await expect(executeBrainstorm({ ...options, definition: { ...brainstormDefinition, source: 'inline' } })).rejects.toThrow()
+  const before = process.env.CLAUDE_CODE_DISABLE_WORKFLOWS
+  try {
+    process.env.CLAUDE_CODE_DISABLE_WORKFLOWS = '1'
+    await expect(executeBrainstorm(options)).rejects.toThrow()
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_DISABLE_WORKFLOWS
+    else process.env.CLAUDE_CODE_DISABLE_WORKFLOWS = before
+  }
+})
+
+test('the complete envelope including UTF-8 bytes and output ceiling is reserved before the one allowed concurrent send', async () => {
+  const request: ModelRequest = { system: 'guide', content: '研究📚', maxOutputTokens: 256, stage: 'propose' }
+  const body = JSON.stringify({ ...request, context: '测'.repeat(500), tools: [{ name: 'fixture' }] })
+  const context = Buffer.byteLength(body) + 1024
+  const limit = context + 256
+  let sends = 0
+  const model: BoundModel = { id: 'm', label: 'test', async prepare() {
+    return { body, outputLimit: 256, async send() { sends++; return { text: 'No usage' } } }
+  } }
+  for (const tokens of [0, limit - 1, limit]) {
+    const checkpoints: number[] = []
+    const ledger = createBudget({
+      ...options, input: { ...input, budget: { ...input.budget, tokens } }, prior: emptyUsage(),
+      checkpoint: usage => { checkpoints.push(usage.reservedTokens) },
+    })
+    const send = () => ledger.send(model, request, async () => {}, new AbortController().signal)
+    await Promise.all([send(), send()])
+    if (tokens < limit) {
+      expect(sends).toBe(0)
+      expect(ledger.usage()).toEqual(emptyUsage())
+    } else {
+      expect(sends).toBe(1)
+      expect(checkpoints).toEqual([limit, 0])
+      expect(ledger.usage()).toMatchObject({
+        modelTokens: limit, modelCalls: 1, contextTokens: context, unreported: 1, reservedTokens: 0,
+      })
+    }
+  }
+})
+
+test('unknown wire limits, permission loss on precharge and inconsistent provider counts all stop further stages', async () => {
+  for (const kind of ['unmetered', 'revoked', 'overrun']) {
+    let active = true
+    let sends = 0
+    const result = await executeBrainstorm({
+      ...options,
+      checkpoint: next => { if (kind === 'revoked' && next.usage.reservedTokens) active = false },
+      model: { id: 'm', label: 'meter', async prepare(request) {
+        if (kind === 'unmetered') return null
+        return {
+          body: JSON.stringify(request), outputLimit: 256, current: () => active,
+          async send() {
+            sends++
+            return { text: answer(sample, request), usage: { inputTokens: 300, outputTokens: 512 } }
+          },
+        }
+      } },
+    })
+    expect(result.reasons).toContain(kind === 'revoked' ? 'not-authorized' : 'unmetered')
+    expect(result.report?.candidates).toEqual([])
+    expect(result.usage.reservedTokens).toBe(0)
+    expect(sends).toBe(kind === 'overrun' ? 1 : 0)
+  }
+})
+
+test('a failed send consumes the upper bound, only one retry is scheduled and it uses the same ledger', async () => {
+  const trace: string[] = []
+  const result = await executeBrainstorm({
+    ...options, input: { ...input, budget: { ...input.budget, calls: 2 } },
+    model: { id: 'm', label: 'test', async prepare(request) {
+      return { body: JSON.stringify(request), outputLimit: request.maxOutputTokens, async send() {
+        trace.push(request.stage)
+        if (trace.length === 1) throw Error('transient')
+        return { text: answer(sample, request), usage: { inputTokens: 90, outputTokens: 120 } }
+      } }
+    } },
+  })
+  expect(trace).toEqual(['propose', 'propose'])
+  expect(result.usage).toMatchObject({ modelCalls: 2, unreported: 1, reservedTokens: 0 })
+  expect(result.usage.modelTokens).toBeGreaterThan(210)
+  expect(result.report?.candidates).toHaveLength(1)
+  expect(result.reasons).toEqual(['model-failed', 'budget'])
+})
+
+test('separate repository versions stay addressable and a late counterexample survives the packet limit', () => {
+  function quote(text: string, revision: string, unitId: string): Quote {
+    const unit: ResearchUnit = { scopeId: 'scope', sourceId: 'secret-source', unitId, kind: 'github', revision, text }
+    return { ref: createEvidenceRef(unit, 0, text.length), quote: text, title: 'Local title', upstream: 'repository' }
+  }
+  const rows = Array.from({ length: 35 }, (_, i) => quote('Delta encoding reduces transfer time on archive chunks.', 'revision.' + i, 'event.' + i))
+  rows.push(quote('Delta encoding does not reduce transfer time on archive chunks.', 'last', 'event.last'))
+  const report = compareWork(input, ['delta'], rows, [])
+  expect(report.works).toHaveLength(36)
+  expect(report.works.at(-1)?.versions).toEqual(['last'])
+  const data = packet('propose', input, rows, [], report.conflicts.flatMap(c => c.links))
+  expect(data.lookup.size).toBe(32)
+  expect(data.request.content).toContain('does not reduce transfer')
+  expect(data.request.content).not.toContain('secret-source')
+  expect(data.request.content).not.toContain('Local title')
+})
+
+for (const concurrency of [1, 2]) {
+  test('VM bounds independent owner searches to concurrency ' + concurrency, async () => {
+    let inflight = 0
+    let high = 0
+    const result = await executeBrainstorm({
+      ...options, input: { ...input, budget: { ...input.budget, concurrency }, materials: [],
+        chosen: { online: false,
+          papers: { revision: 'paper', expectedPicks: [{ id: 'paper', revision: 'edition', sourceId: 'item', sourceRevision: 'r' }] },
+          github: { revision: 'github', epoch: 'e', sourceIds: ['sub'] },
+        },
+      },
+      readers: {
+        signal: options.signal, networkRequests: () => 0, privateIds: [],
+        async search(kind) {
+          high = Math.max(high, ++inflight)
+          await new Promise<void>(resolve => setImmediate(resolve))
+          inflight--
+          return { hits: [], coverage: { kind, pages: 1, verified: 0, gaps: ['no-match'] } }
+        },
+        describe: () => { throw Error('No evidence') },
+        async resolve() { throw Error('No evidence') },
+        async original() { throw Error('No evidence') },
+      },
+    })
+    expect(result.status).toBe('completed')
+    expect(result.reasons).toContain('no-evidence')
+    expect(high).toBe(concurrency)
+  })
+}

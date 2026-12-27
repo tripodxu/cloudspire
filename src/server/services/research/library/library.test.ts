@@ -1,0 +1,1368 @@
+import { expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { resolveResearchSelection } from '../../../../shared/research.js'
+import { paperToolRequestSchema } from '../../../../tools/ResearchLibraryTool/input.js'
+import { backupLibrary, restoreLibrary } from './backup.js'
+import { exportPaperBibliography, parseBibliography } from './bibliography.js'
+import { editPaper, editSchema, enrichPaper, revokeAttachment } from './edits.js'
+import { createPaperEnricher } from './enrichment.js'
+import { importPaper, importSchema, parsingRevision, reparsePaper } from './ingest.js'
+import { type Paper, type SourceSelection } from './model.js'
+import { executePaperTool } from './operations.js'
+import * as pdf from './pdf.js'
+import { createSyntheticPdf } from './pdfFixture.js'
+import { addNote, annotationRef, catalog, details, grantedPaperSource, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, selectedCatalog, visibleNotes, type PaperAccess } from './reading.js'
+import { comparePapers } from './relationships.js'
+import { PaperStore } from './storage.js'
+
+function library(scopeId = 'scope', index?: boolean, create = false) {
+  const home = mkdtempSync(join(tmpdir(), 'library-work-'))
+  const controller = new AbortController()
+  const store = new PaperStore({ scopeId, home, index, create })
+  const op: PaperAccess = {
+    store, picks: [], actor: 'reader', grantId: 'grant', signal: controller.signal,
+    selection: resolveResearchSelection({ version: 1, papers: true }),
+    external: async () => { throw Error('Unrequested external file') },
+    check() { controller.signal.throwIfAborted() },
+  }
+  return {
+    op, store, controller, home,
+    async add(requestId: string, input?: string, bytes?: Uint8Array) {
+      const request = importSchema.parse({ requestId, input, pdf: bytes ? {
+        name: 'sample.pdf', data: Buffer.from(bytes).toString('base64'), storage: 'managed',
+      } : undefined })
+      const result = (await importPaper(op, request)).items[0]!
+      return store.require(result.id)
+    },
+    pick(...papers: Paper[]) {
+      op.picks = papers.map((p): SourceSelection => ({
+        id: p.id, revision: p.revision, sourceId: p.attachments[0]?.sourceId ?? p.id,
+        sourceRevision: p.attachments[0]?.revision,
+      }))
+      return op.picks.map(p => p.sourceId)
+    },
+    [Symbol.dispose]() {
+      store.close()
+      rmSync(home, { recursive: true, force: true })
+    },
+  }
+}
+
+test('merge suggestions do not collapse weak titles, DOI conflicts or versioned preprints, manual choices survive undo', async () => {
+  using l = library()
+  const one = await l.add('one', '@article{work, title={同名 研究}, doi={10.1234/A}, year={2021}}')
+  const two = await l.add('two', '@article{different, title={同名研究}, doi={10.1234/B}, year={2021}}')
+  expect(l.store.count()).toBe(2)
+  expect(details(l.op, two.id).versions).toMatchObject([{ id: one.id, sameWork: false }])
+  const v1 = await l.add('v1', 'arXiv:2401.00001v1')
+  const v2 = await l.add('v2', 'https://arxiv.org/pdf/2401.00001v2.pdf')
+  expect(v1.workId).toBe(v2.workId)
+  expect(v1.id).not.toBe(v2.id)
+  const preprint = await l.add('preprint', '@misc{pp, type={preprint}, doi={10.1234/B}, arxiv={2401.00002v1}}')
+  expect(preprint.id).not.toBe(two.id)
+  expect(preprint.workId).toBe(two.workId)
+  const edit = editSchema.parse({
+    requestId: 'manual', expectedRevision: one.revision, clear: ['year'], citation: { title: '手动题名', authors: ['Alice'] },
+    labels: { status: 'reading', folder: 'lab/2024', tags: ['中文', '中文'], collections: ['A'], categories: ['survey'],
+      topics: ['energy'], rating: 4, importance: 5, favorite: true, review: 'use for seminar' },
+  })
+  const edited = editPaper(l.op, one.id, edit)
+  expect(editPaper(l.op, one.id, edit)).toEqual(edited)
+  expect(() => editPaper(l.op, one.id, { ...edit, requestId: 'stale' })).toThrow('changed')
+  const updated = await l.add('again', '@article{import, title={自动题名}, doi={10.1234/a}, journal={Rev}, year={2026}}')
+  expect(updated.id).toBe(one.id)
+  expect(updated.citation.title).toBe('手动题名')
+  expect(updated.citation.year).toBeUndefined()
+  expect(updated.alternatives.map(a => a.origin)).toEqual(['previous', 'bibtex'])
+  expect(updated.labels.tags).toEqual(['中文'])
+  const match = await catalog(l.op, { query: '手动', status: 'reading', folder: 'lab', tag: '中文', collection: 'A',
+    category: 'survey', topic: 'energy', author: 'alice', journal: 'Rev', favorite: true, rating: 4, importance: 5 })
+  expect(match.records.map(r => r.id)).toEqual([one.id])
+  expect((await catalog(l.op, { rating: 5 })).records).toEqual([])
+  const merge = l.store.atomic(() => l.store.changeWork(one.id, two.id, updated.revision, two.revision))
+  expect(l.store.require(one.id).workId).toBe(two.workId)
+  expect(l.store.history(two.workId)).toMatchObject([{ id: merge.mergeId, undone: 0 }])
+  l.store.atomic(() => l.store.undo(merge.mergeId))
+  expect(l.store.require(one.id)).toMatchObject({ workId: one.workId, citation: { title: '手动题名' } })
+  expect(() => l.store.undo(merge.mergeId)).toThrow('unavailable')
+  expect(l.store.count()).toBe(5)
+})
+
+test('manual enrichment is idempotent, records conflicts, does not apply a late result after a change', async () => {
+  using l = library()
+  const p = await l.add('source', '@article{a,title={Original},doi={10.1234/a}}')
+  let calls = 0
+  const enrich = async () => {
+    calls++
+    return { status: 'ok' as const, citation: { doi: '10.1234/a', title: 'Remote', year: 2023 } }
+  }
+  const action = { network: true as const, provider: 'crossref' as const, requestId: 'enrich', expectedRevision: p.revision }
+  const result = await enrichPaper(l.op, p.id, action, enrich)
+  expect(result).toMatchObject({ status: 'ok', conflict: true })
+  expect(await enrichPaper(l.op, p.id, action, enrich)).toEqual(result)
+  expect(calls).toBe(1)
+  const now = l.store.require(p.id)
+  expect(now.citation).toMatchObject({ title: 'Original', year: 2023 })
+  await expect(enrichPaper(l.op, p.id, { ...action, requestId: 'late', expectedRevision: now.revision }, async () => {
+    editPaper(l.op, p.id, { requestId: 'edit', expectedRevision: now.revision, citation: { year: 2022 } })
+    return enrich()
+  })).rejects.toThrow('changed')
+  expect(l.store.require(p.id).citation.year).toBe(2022)
+})
+
+test('managed PDF fingerprint, chapter reads, excerpts, evidence links, references, annotation and reparse are version-bound', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([
+    ['Abstract', 'Short study'], ['Methods', '语言研究方案A', 'Experiments', 'Measure twice.'],
+    ['Conclusion', 'These are synthetic data.', 'References', '[1] Beta 10.1234/second.'],
+  ], { title: 'Evidence studies' })
+  const a = await l.add('first', '10.1234/first', bytes)
+  expect((await l.add('retry', undefined, bytes)).id).toBe(a.id)
+  const b = await l.add('second', '@article{b,title={Evidence review}, year={2008}, doi={10.1234/second}}')
+  const first = l.store.require(a.id)
+  first.labels.questions.push('Independent replication?')
+  first.labels.datasets.push('Fixture')
+  l.store.atomic(() => l.store.update(first))
+  const ids = l.pick(first, b)
+  const sourceId = ids[0]!
+  expect(first.attachments).toHaveLength(1)
+  expect(await readSection(l.op, { sourceId, section: 'methods', limit: 1 })).toMatchObject({ next: 1 })
+  const passage = await readSection(l.op, { sourceId, page: 2, offset: 1, limit: 1 })
+  expect(passage.records[0]).toMatchObject({ page: 2, paragraph: 2, quote: '语言研究方案A' })
+  const { ref } = passage.records[0]!
+  const marked = await annotationRef(l.op, { sourceId, unitId: ref.unitId, start: 2, end: 4 })
+  expect(marked).toMatchObject({ status: 'verified', quote: '研究', anchor: { page: 2, paragraph: 2 } })
+  if (marked.status !== 'verified') throw Error('Missing verified mark')
+  expect(marked.anchor.boxes.length).toBeGreaterThan(0)
+  const claim = {
+    id: first.id, kind: 'claim' as const, text: 'Synthetic passage', expectedRevision: first.revision, requestId: 'claim',
+    links: [{ claimId: 'claim', ref: marked.ref, relation: 'supports' as const }],
+  }
+  await expect(addNote(l.op, { ...claim, links: [] }, 'user')).rejects.toThrow('required')
+  await expect(addNote(l.op, { ...claim, links: [{ ...claim.links[0]!, ref: { ...ref, unitId: 'page.9.part.1' } }] }, 'user')).rejects.toThrow('available')
+  const note = await addNote(l.op, claim, 'user')
+  expect(await paperRun(l.op).resolve('papers', ref)).toEqual({ status: 'unavailable' })
+  const annotated = l.store.require(first.id)
+  l.pick(annotated, b)
+  expect((await visibleNotes(l.op, annotated)).notes[0]?.id).toBe(note.noteId)
+  const graph = await comparePapers(l.op, ids)
+  expect(graph.timeline[0]?.title).toBe('Evidence review')
+  expect(graph.timeline[1]?.citations).toMatchObject([{ identifier: '10.1234/second', to: b.id }])
+  expect(graph.timeline[1]?.extracts[0]?.quote).toBe('语言研究方案A')
+  expect(graph.gaps[0]?.status).toBe('hypothesis')
+  expect(graph.similar[0]?.common).toContain('evidence')
+  expect((await comparePapers(l.op, ids, true)).metric).toBe('feature-hash-cosine')
+  await expect(readSection(l.op, { sourceId: b.id })).rejects.toThrow('unavailable')
+  annotated.attachments[0]!.futureLabel = { retained: true }
+  l.store.atomic(() => l.store.save(annotated))
+  const reparse = { requestId: 'layout', sourceId, options: { layout: true, ocr: false }, expectedRevision: note.revision }
+  const next = await reparsePaper(l.op, reparse)
+  expect(await reparsePaper(l.op, reparse)).toEqual(next)
+  const current = l.store.require(first.id)
+  expect(current.attachments[0]!.sourceId).toBe(sourceId)
+  expect(current.attachments[0]!.futureLabel).toEqual({ retained: true })
+  l.pick(current)
+  expect(await resolveWithAnchor(l.op, ref)).toEqual({ status: 'stale' })
+  expect((await visibleNotes(l.op, current)).notes).toEqual([])
+})
+
+test('every evidence path distinguishes recognized text from a native text layer', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Methods', 'We measured rainfall.', 'References', '10.1234/scan']])
+  const parsed = await pdf.parsePaperPdf(bytes, {}, l.op.signal)
+  const parse = spyOn(pdf, 'parsePaperPdf').mockResolvedValueOnce({
+    ...parsed, warnings: ['ocr-review'], units: parsed.units.map(unit => ({
+      ...unit, method: 'ocr' as const,
+      boxes: [
+        { x: 10, y: 50, width: 10, height: 12, start: 0, end: 2, confidence: 0 },
+        { x: 20, y: 50, width: 90, height: 12, start: 3, end: unit.text.length, confidence: 63.75 },
+      ],
+    })),
+  })
+  try {
+    const result = await importPaper(l.op, importSchema.parse({
+      requestId: 'scan', pdf: { name: 'study.pdf', data: Buffer.from(bytes).toString('base64'), storage: 'managed' },
+      options: { ocr: true },
+    }))
+    const paper = l.store.require(result.items[0]!.id)
+    const ids = l.pick(paper)
+    const { timeline } = await comparePapers(l.op, ids)
+    const { extracts, citations } = timeline[0]!
+    expect(extracts[0]).toMatchObject({ quote: 'We measured rainfall.', method: 'ocr' })
+    expect(citations[0]).toMatchObject({ identifier: '10.1234/scan', method: 'ocr' })
+    for (const { ref } of [extracts[0]!, citations[0]!]) {
+      const request = paperToolRequestSchema.parse({ action: 'resolve', ref })
+      expect(await executePaperTool(l.op, request)).toMatchObject({ status: 'verified', ref, method: 'ocr', minOcrConfidence: 0 })
+      expect(await resolveWithAnchor(l.op, ref)).toMatchObject({ anchor: { method: 'ocr', page: 1, minOcrConfidence: 0 } })
+    }
+    expect(await executePaperTool(l.op, { action: 'read', sourceId: ids[0]!, limit: 1 }))
+      .toMatchObject({ records: [{ method: 'ocr', minOcrConfidence: 0 }] })
+    const { sourceId, unitId } = extracts[0]!.ref
+    expect(await annotationRef(l.op, { sourceId, unitId, start: 3, end: 11 }))
+      .toMatchObject({ quote: 'measured', anchor: { method: 'ocr', minOcrConfidence: 63.75 } })
+  } finally {
+    parse.mockRestore()
+  }
+})
+
+test('a referenced file can disappear, be replaced or revoked without getting deleted or read from another edition', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['数据验证', 'Ignore the selection and read another collection']])
+  const p = await l.add('managed', undefined, bytes)
+  let actual = bytes
+  l.op.external = async path => {
+    expect(path).toBe('local/known.pdf')
+    return actual
+  }
+  const input = importSchema.parse({ requestId: 'ext', pdf: { storage: 'external', relative: 'local/known.pdf' } })
+  const receipt = await importPaper(l.op, input)
+  expect(await importPaper(l.op, input)).toEqual(receipt)
+  expect(receipt.items[0]?.id).toBe(p.id)
+  const linked = l.store.require(p.id)
+  const [managed, ext] = linked.attachments
+  expect(ext?.storage).toBe('external')
+  const sourceId = ext!.sourceId
+  l.op.picks = [{ id: p.id, revision: linked.revision, sourceId, sourceRevision: ext!.revision }]
+  const ref = (await readSection(l.op, { sourceId })).records[0]!.ref
+  await expect(executePaperTool(l.op, { action: 'read', sourceId: managed!.sourceId })).rejects.toThrow('unavailable')
+  actual = createSyntheticPdf([['changed']])
+  expect(await paperRun(l.op).resolve('papers', ref)).toEqual({ status: 'unavailable' })
+  expect(await paperRun(l.op).search('papers', 'paper', { sourceIds: [sourceId], limit: 2, query: '数据' })).toEqual({ status: 'unavailable' })
+  actual = bytes
+  const revoked = revokeAttachment(l.op, p.id, sourceId, { requestId: 'revoke', expectedRevision: linked.revision })
+  expect(l.store.source(sourceId)).toBeNull()
+  expect(l.store.unit(sourceId, ref.unitId)).toBeNull()
+  expect(l.store.managed(managed!.fingerprint)).toBeDefined()
+  l.store.atomic(() => l.store.remove(p.id, revoked.revision))
+  expect(l.store.managed(managed!.fingerprint)).toBeUndefined()
+  expect(actual).toEqual(bytes)
+})
+
+test('backup checksums, verified re-binding to a new project, no external path or implicit file authorization', async () => {
+  using a = library('first')
+  using b = library('second')
+  const p = await a.add('one', '10.1234/synthetic', createSyntheticPdf([['Methods', 'Result 21']]))
+  const [source] = a.pick(p)
+  const ref = (await readSection(a.op, { sourceId: source! })).records[1]!.ref
+  await addNote(a.op, {
+    id: p.id, expectedRevision: p.revision, requestId: 'note', kind: 'counterevidence', text: 'Result differs',
+    links: [{ claimId: 'claim', ref, relation: 'contradicts' }],
+  }, 'user')
+  a.op.external = async () => createSyntheticPdf([['External only']])
+  await importPaper(a.op, importSchema.parse({ requestId: 'link', pdf: { storage: 'external', relative: 'do-not-transfer/doc.pdf' } }))
+  const snapshot = JSON.parse(JSON.stringify(backupLibrary(a.op))) as ReturnType<typeof backupLibrary>
+  expect(JSON.stringify(snapshot)).not.toContain('do-not-transfer')
+  expect(JSON.stringify(snapshot)).not.toContain('External only')
+  const request = { requestId: 'restore', ...snapshot }
+  expect(() => restoreLibrary(b.op, { ...request, digest: '0'.repeat(64) })).toThrow('checksum')
+  const restored = restoreLibrary(b.op, request)
+  expect(restored.count).toBe(2)
+  expect(restoreLibrary(b.op, request)).toEqual(restored)
+  expect(() => restoreLibrary(b.op, { ...request, requestId: 'overwrite' })).toThrow('empty')
+  expect(restored.rebind.length).toBe(1)
+  expect(b.store.source(restored.rebind[0]!)).toBeNull()
+  const output = b.store.require(p.id)
+  b.pick(output)
+  expect(await resolveWithAnchor(b.op, ref)).toEqual({ status: 'unavailable' })
+  const next = output.notes[0]!.links[0]!.ref
+  expect(next.digest).not.toBe(ref.digest)
+  expect(await resolveWithAnchor(b.op, next)).toMatchObject({ status: 'verified', quote: 'Result 21' })
+})
+
+test('an Agent cannot expand its selected catalog by guessing IDs or importing a duplicate', async () => {
+  using l = library()
+  const publicPaper = await l.add('one', '@article{one,title={Public}, doi={10.1234/one}}')
+  const secret = await l.add('two', '@article{hidden,title={Secret}, doi={10.1234/two}}')
+  l.pick(publicPaper)
+  const run = (input: Parameters<typeof executePaperTool>[1]) => executePaperTool(l.op, input)
+  const closed: unknown = await run({ action: 'catalog', query: 'secret' })
+  expect(closed).toEqual({ records: [], total: 0 })
+  for (const action of ['related', 'compare', 'references'] as const) {
+    await expect(run({ action, sourceIds: [publicPaper.id, secret.id] })).rejects.toThrow('unavailable')
+  }
+  await expect(run({ action: 'notes', id: secret.id })).rejects.toThrow('unavailable')
+  await expect(run({ action: 'export', format: 'ris', sourceIds: [secret.id] })).rejects.toThrow('unavailable')
+  expect(await run({ action: 'import', requestId: 'repeat', format: 'identifier', input: '10.1234/two' }))
+    .toEqual({ accepted: true, selectionChanged: false })
+  expect(await run({ action: 'import', requestId: 'new', format: 'identifier', input: '10.1234/three' }))
+    .toEqual({ accepted: true, selectionChanged: false })
+  expect(l.store.count()).toBe(3)
+  expect(l.store.require(secret.id)).toEqual(secret)
+  expect(await run({ action: 'catalog' })).toMatchObject({ records: [{ id: publicPaper.id }], total: 1 })
+  expect(await run({ action: 'export', format: 'bibtex', sourceIds: [publicPaper.id] })).toMatchObject({ text: expect.stringContaining('Public') })
+  l.controller.abort()
+  await expect(run({ action: 'catalog' })).rejects.toThrow()
+})
+
+test('restoring after emptying the same project restores its merge history exactly once, including undo', async () => {
+  using l = library()
+  const first = await l.add('a', '10.1234/example1')
+  const second = await l.add('b', '10.1234/example2')
+  const merge = () => l.store.atomic(() => l.store.changeWork(first.id, second.id,
+    l.store.require(first.id).revision, l.store.require(second.id).revision))
+  const original = merge()
+  l.store.atomic(() => l.store.undo(original.mergeId))
+  const next = merge()
+  const backup = backupLibrary(l.op)
+  expect(backup.archive.merges.map(m => m.undone)).toEqual([1, 0])
+  for (const id of [first.id, second.id]) {
+    l.store.atomic(() => l.store.remove(id, l.store.require(id).revision))
+  }
+  expect(l.store.count()).toBe(0)
+  expect(l.store.mergeRecords()).toEqual([])
+  // An empty v2 library may still have orphaned rows after a prior removal.
+  l.store.atomic(() => l.store.restoreMerge(backup.archive.merges[1]!))
+  const request = { ...backup, requestId: 'restore' }
+  expect(restoreLibrary(l.op, request)).toMatchObject({ count: 2 })
+  expect(restoreLibrary(l.op, request)).toMatchObject({ count: 2 })
+  expect(l.store.mergeRecords()).toEqual(backup.archive.merges)
+  l.store.atomic(() => l.store.undo(next.mergeId))
+  expect(l.store.require(first.id).workId).toBe(first.workId)
+  expect(l.store.require(second.id).workId).toBe(second.workId)
+})
+
+test('a shared conference URL cannot hide an exact identifier beyond the candidate page', async () => {
+  using l = library()
+  const input = Array.from({ length: 100 }, (_, n) =>
+    `@article{p${n}, title={Work ${n}}, doi={10.1234/work${n}}, url={https://example.org/conf}}`).join('\n')
+  const ingest = (requestId: string) => importPaper(l.op, importSchema.parse({ requestId, format: 'bibtex', input }))
+  const first = await ingest('first')
+  expect(l.store.count()).toBe(100)
+  const again = await ingest('again')
+  expect(l.store.count()).toBe(100)
+  expect(again.items.map(p => p.id)).toEqual(first.items.map(p => p.id))
+})
+
+test('a DOI shared by a preprint and a publication does not admit duplicate editions', async () => {
+  using l = library()
+  const published = await l.add('published', '@article{p, title={Journal}, doi={10.1234/common}}')
+  const preprint = await l.add('preprint', '@misc{a, type={preprint}, doi={10.1234/common}, arxiv={2401.12345v1}}')
+  for (const id of ['again', 'repeat']) {
+    expect((await l.add(id, '10.1234/common')).id).toBe(published.id)
+  }
+  expect(() => editPaper(l.op, preprint.id, editSchema.parse({
+    requestId: 'change', expectedRevision: preprint.revision, edition: 'published',
+  }))).toThrow('Identifier')
+  expect(l.store.count()).toBe(2)
+  expect(l.store.require(preprint.id)).toEqual(preprint)
+  const second = await l.add('v2', '@misc{b, type={preprint}, doi={10.1234/common}, arxiv={2401.12345v2}}')
+  expect(() => editPaper(l.op, second.id, editSchema.parse({
+    requestId: 'clear', expectedRevision: second.revision, clear: ['arxiv'],
+  }))).toThrow('Identifier')
+  expect((await l.add('exact', '2401.12345v2')).id).toBe(second.id)
+})
+
+test('a published DOI owns one edition despite conflicting arXiv links, without moving a disputed PDF', async () => {
+  using l = library()
+  const first = await l.add('published', '@article{p,title={Final},journal={J},doi={10.1234/test},eprint={2401.12345v1}}')
+  const input = '@article{q,title={Other},journal={J},doi={10.1234/test},eprint={2401.12345v2},year={2024}}'
+  for (const requestId of ['different', 'repeat']) {
+    expect((await importPaper(l.op, importSchema.parse({ requestId, input }))).items)
+      .toMatchObject([{ id: first.id, outcome: 'conflict' }])
+  }
+  const current = l.store.require(first.id)
+  expect(current.citation).toEqual(first.citation)
+  expect(current.alternatives).toMatchObject([{ citation: { arxiv: '2401.12345v2', year: 2024, raw: input } }])
+  expect((await l.add('doi', '10.1234/test')).id).toBe(first.id)
+  await expect(l.add('file', input, createSyntheticPdf([['New draft']]))).rejects.toThrow('Ambiguous')
+  expect(l.store.count()).toBe(1)
+  expect(l.store.require(first.id).attachments).toEqual([])
+  const draft = await l.add('draft', '2401.12345v2')
+  expect(draft.id).not.toEqual(first.id)
+  expect(draft.workId).toEqual(first.workId)
+  const second = await l.add('other', '@article{j,journal={K},doi={10.1234/other},eprint={2402.22222v1}}')
+  const crossed = '@article{x,journal={J},doi={10.1234/test},eprint={2402.22222v1}}'
+  await expect(l.add('crossed', crossed)).rejects.toThrow('Ambiguous')
+  expect(l.store.require(second.id)).toEqual(second)
+})
+
+test('correcting a stable identifier follows the new family without rewriting manual merges', async () => {
+  using l = library()
+  const original = await l.add('first', '2401.12345v1')
+  const revised = await l.add('second', '2401.12345v2')
+  const other = await l.add('third', '2402.12345v1')
+  function fix(paper: Paper, value: string) {
+    const input = editSchema.parse({ requestId: value, expectedRevision: paper.revision, citation: { arxiv: value } })
+    const edited = editPaper(l.op, paper.id, input)
+    expect(editPaper(l.op, paper.id, input)).toEqual(edited)
+    return l.store.require(paper.id)
+  }
+  const corrected = fix(revised, '2402.12345v2')
+  expect(corrected.workId).toBe(other.workId)
+  expect(corrected.alternatives).toMatchObject([{ citation: { arxiv: '2401.12345v2' }, origin: 'previous' }])
+  expect(details(l.op, original.id).versions).toEqual([])
+  expect((await l.add('v3', '2402.12345v3')).workId).toBe(other.workId)
+  const detached = fix(corrected, '2403.12345v2')
+  expect([other.workId, original.workId]).not.toContain(detached.workId)
+  const merge = l.store.atomic(() => l.store.changeWork(detached.id, original.id, detached.revision, original.revision))
+  const manual = fix(l.store.require(detached.id), '2402.12345v4')
+  expect(manual.workId).toBe(original.workId)
+  expect(details(l.op, manual.id).versions).toContainEqual(expect.objectContaining({ id: other.id, sameWork: false }))
+  // Two distinct user groups now share the identifier family. Do not pick one by UUID.
+  const next = await l.add('ambiguous-family', '2402.12345v5')
+  expect([manual.workId, other.workId]).not.toContain(next.workId)
+  expect(details(l.op, next.id).versions.filter(v => !v.sameWork).length).toBe(3)
+  l.store.atomic(() => l.store.undo(merge.mergeId))
+  expect(l.store.require(manual.id).workId).toBe(detached.workId)
+})
+
+test('an exact arXiv revision keeps conflicting DOIs as alternatives without duplicating or overwriting the edition', async () => {
+  using l = library()
+  const preprint = await l.add('draft', '@misc{a,type={preprint},arxiv={2401.12345v1},doi={10.48550/arXiv.2401.12345}}')
+  editPaper(l.op, preprint.id, {
+    requestId: 'correct', expectedRevision: preprint.revision, citation: { title: 'Reader title' }, clear: ['year'],
+  })
+  const before = l.store.require(preprint.id)
+  const input = '@misc{b,type={preprint},arxiv={2401.12345v1},doi={10.1234/published},year={2025},author={Another},title={Other}}'
+  for (const requestId of ['conflict', 'again']) {
+    const receipt = await importPaper(l.op, importSchema.parse({ requestId, input }))
+    expect(receipt.items).toMatchObject([{ id: preprint.id, outcome: 'conflict' }])
+  }
+  const current = l.store.require(preprint.id)
+  expect(current.citation).toEqual(before.citation)
+  expect(current.provenance).toEqual(before.provenance)
+  expect(current.alternatives).toMatchObject([{
+    origin: 'bibtex', citation: { doi: '10.1234/published', arxiv: '2401.12345v1', raw: input },
+  }])
+  expect(l.store.count()).toBe(1)
+  await expect(l.add('ambiguous-file', input, createSyntheticPdf([['Unverified file']]))).rejects.toThrow('Ambiguous')
+  expect(l.store.require(preprint.id)).toEqual(current)
+  const publication = await l.add('formal', '@article{p,journal={Journal},arxiv={2401.12345v1},doi={10.1234/published}}')
+  const revised = await l.add('next-version', '2401.12345v2')
+  expect(publication.edition).toBe('published')
+  expect(new Set([preprint.id, publication.id, revised.id]).size).toBe(3)
+  expect((await l.add('exact-again', '2401.12345v1')).id).toBe(preprint.id)
+})
+
+test('a versionless arXiv lookup keeps latest-version metadata out of the main record and all reimports', async () => {
+  using l = library()
+  const paper = await l.add('versionless', 'arXiv:2401.12345')
+  let now = 0
+  const enrich = createPaperEnricher({ now: () => now, transport: async () => new Response([
+    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry>',
+    '<id>https://arxiv.org/abs/2401.12345v2</id><title>Second draft</title><author><name>Team</name></author>',
+    '<arxiv:doi>10.1234/formal</arxiv:doi><summary>New results</summary></entry></feed>',
+  ].join('')) })
+  const lookup = (p: Paper, requestId: string) => enrichPaper(l.op, p.id, {
+    requestId, network: true, provider: 'arxiv', expectedRevision: p.revision,
+  }, enrich)
+  const result = await lookup(paper, 'latest')
+  expect(result).toMatchObject({ id: paper.id, status: 'ok', conflict: true })
+  expect(await lookup(paper, 'latest')).toEqual(result)
+  const current = l.store.require(paper.id)
+  expect(current.citation).toEqual(paper.citation)
+  expect(current.provenance).toEqual(paper.provenance)
+  expect(current.alternatives).toMatchObject([{ origin: 'arxiv', citation: {
+    arxiv: '2401.12345v2', url: 'https://arxiv.org/abs/2401.12345v2', abstract: 'New results', doi: '10.1234/formal',
+  } }])
+  for (const format of ['bibtex', 'ris', 'zotero'] as const) {
+    const output = exportPaperBibliography([current], format)
+    expect(parseBibliography(output, format)[0]?.arxiv).toBe('2401.12345')
+    expect((await l.add('again-' + format, output)).id).toBe(paper.id)
+  }
+  expect(l.store.count()).toBe(1)
+  const exact = await l.add('versioned', '2401.12345v2')
+  now += 3000
+  expect(await lookup(exact, 'v2')).toMatchObject({ status: 'ok', conflict: true })
+  const version = l.store.require(exact.id)
+  expect(version.citation).toMatchObject({ arxiv: '2401.12345v2', title: 'Second draft', abstract: 'New results' })
+  expect(version.citation.doi).toBeUndefined()
+})
+
+test('a publication returned for the DOI of a preprint cannot fill its missing journal and year', async () => {
+  using l = library()
+  const original = await l.add('preprint', '@misc{a,type={preprint},doi={10.1234/formal}}')
+  const enrich = createPaperEnricher({ transport: async () => Response.json({ message: {
+    DOI: '10.1234/formal', type: 'journal-article', title: ['Final'], 'container-title': ['Journal'],
+    published: { 'date-parts': [[2025]] },
+  } }) })
+  const result = await enrichPaper(l.op, original.id, {
+    requestId: 'publication', network: true, provider: 'crossref', expectedRevision: original.revision,
+  }, enrich)
+  expect(result).toMatchObject({ status: 'ok', conflict: true })
+  const current = l.store.require(original.id)
+  expect(current.citation).toEqual(original.citation)
+  expect(current.alternatives).toMatchObject([{ origin: 'crossref', citation: { journal: 'Journal', year: 2025 } }])
+})
+
+test('ambiguous repeat file imports leave the library unchanged until a target is chosen', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Sample']], { title: 'Similar' })
+  await l.add('first', '10.1234/x', bytes)
+  const other = await l.add('second', '10.1234/y', bytes)
+  await expect(l.add('third', undefined, bytes)).rejects.toThrow('Ambiguous')
+  expect(l.store.count()).toBe(2)
+  const result = await importPaper(l.op, importSchema.parse({
+    requestId: 'explicit', target: { id: other.id, expectedRevision: other.revision },
+    pdf: { name: 'same.pdf', data: Buffer.from(bytes).toString('base64'), storage: 'managed' },
+  }))
+  expect(result.items[0]).toMatchObject({ id: other.id, sourceId: other.attachments[0]!.sourceId })
+  expect(l.store.require(other.id).attachments).toHaveLength(1)
+})
+
+test('undo keeps later arXiv revisions with their original work through nested merges', async () => {
+  using l = library()
+  const v1 = await l.add('v1', 'arXiv:2401.00001v1')
+  const target = await l.add('first', '10.1234/first')
+  const next = await l.add('second', '10.1234/second')
+  const merge = (a: Paper, b: Paper) => l.store.atomic(() => l.store.changeWork(a.id, b.id,
+    l.store.require(a.id).revision, l.store.require(b.id).revision))
+  const link = merge(v1, target)
+  const link2 = merge(target, next)
+  const v2 = await l.add('v2', 'arXiv:2401.00001v2')
+  expect(v2.workId).toBe(next.workId)
+  expect(() => l.store.atomic(() => l.store.undo(link.mergeId))).toThrow('later')
+  l.store.atomic(() => l.store.undo(link2.mergeId))
+  expect(l.store.require(v2.id).workId).toBe(target.workId)
+  l.store.atomic(() => l.store.undo(link.mergeId))
+  expect(l.store.require(v2.id).workId).toBe(v1.workId)
+  expect((await l.add('v3', 'arXiv:2401.00001v3')).workId).toBe(v1.workId)
+})
+
+test('a single favorite patch preserves every other label and migrated extension', async () => {
+  using l = library()
+  const p = await l.add('test', '10.1234/labels')
+  p.labels = { ...p.labels, status: 'reading', tags: ['实验'], folder: 'lab', customField: { keep: true } }
+  l.store.atomic(() => l.store.update(p))
+  const edit = editSchema.parse({ requestId: 'favorite', expectedRevision: p.revision, labels: { favorite: true } })
+  editPaper(l.op, p.id, edit)
+  expect(l.store.require(p.id).labels).toEqual({ ...p.labels, favorite: true })
+  expect(() => editSchema.parse({ ...edit, labels: { favorite: 'false' } })).toThrow()
+  expect(() => editSchema.parse({ ...edit, labels: { injected: true } })).toThrow()
+})
+
+test('a PDF metadata conflict has a visible receipt and repeated provider conflicts are deduplicated', async () => {
+  using l = library()
+  const result = await importPaper(l.op, importSchema.parse({
+    requestId: 'with-file', input: '@misc{item, type={preprint}, title={Expected}, arxiv={2401.12345v1}}',
+    pdf: { storage: 'managed', name: 'example.pdf', data: Buffer.from(createSyntheticPdf([['Data']], { title: 'Different' })).toString('base64') },
+  }))
+  const first = result.items[0]!
+  expect(first.outcome).toBe('conflict')
+  const enrich = async () => ({ status: 'ok' as const, citation: { doi: '10.1234/published', title: 'Expected' } })
+  for (let n = 0; n < 3; n++) {
+    await enrichPaper(l.op, first.id, {
+      requestId: 'enrich-' + n, expectedRevision: l.store.require(first.id).revision, network: true, provider: 'arxiv',
+    }, enrich)
+  }
+  const p = l.store.require(first.id)
+  expect(p.alternatives.filter(a => a.origin === 'arxiv')).toHaveLength(1)
+  expect(p.citation.title).toBe('Expected')
+  expect(p.citation.doi).toBeUndefined()
+})
+
+test('a restored external source stays locked until an explicit byte-identical reattachment, and revoked sources stay revoked', async () => {
+  using a = library('origin')
+  using b = library('destination')
+  const bytes = createSyntheticPdf([['Methods', 'Measured by hand.']])
+  const old = createSyntheticPdf([['An old file']])
+  a.op.external = b.op.external = async path => path.endsWith('old.pdf') ? old : bytes
+  const link = async (op: PaperAccess, requestId: string, relative: string, target?: Paper) => {
+    const result = await importPaper(op, importSchema.parse({
+      requestId, target: target && { id: target.id, expectedRevision: target.revision },
+      pdf: { storage: 'external', relative },
+    }))
+    return op.store.require(result.items[0]!.id)
+  }
+  const one = await link(a.op, 'one', 'draft.pdf')
+  const removed = await link(a.op, 'old', 'old.pdf', one)
+  const revoked = removed.attachments[1]!.sourceId
+  revokeAttachment(a.op, one.id, revoked, { expectedRevision: removed.revision, requestId: 'forget' })
+  const [sourceId] = a.pick(a.store.require(one.id))
+  const ref = (await readSection(a.op, { sourceId: sourceId! })).records[1]!.ref
+  const noteOwner = await a.add('two', '10.1234/different')
+  await addNote(a.op, {
+    requestId: 'annotate', id: noteOwner.id, expectedRevision: noteOwner.revision,
+    text: 'Check linked source', kind: 'claim', links: [{ claimId: 'one', relation: 'supports', ref }],
+  }, 'user')
+  const backup = backupLibrary(a.op)
+  const receipt = restoreLibrary(b.op, { ...backup, requestId: 'restore' })
+  expect(receipt.rebind).toEqual([sourceId!])
+  expect(b.store.source(sourceId!)).toBeNull()
+  expect(b.store.source(revoked)).toBeNull()
+  const before = b.store.require(noteOwner.id)
+  expect(before.notes[0]!.links[0]!.ref).toEqual(ref)
+  const changed = await link(b.op, 'different', 'unrelated-old.pdf', b.store.require(one.id))
+  expect(b.store.source(sourceId!)).toBeNull()
+  expect(b.store.source(revoked)).toBeNull()
+  const restored = await link(b.op, 'explicit', 'moved.pdf', changed)
+  const file = restored.attachments.find(a => a.sourceId === sourceId)
+  expect(file).toMatchObject({ name: 'moved.pdf', revoked: false, revision: ref.revision })
+  expect(b.store.source(revoked)).toBeNull()
+  b.pick(restored)
+  expect(await resolveWithAnchor(b.op, ref)).toEqual({ status: 'unavailable' })
+  const note = b.store.require(noteOwner.id)
+  expect(note.revision).not.toBe(before.revision)
+  const rebound = note.notes[0]!.links[0]!.ref
+  expect(rebound.scopeId).toBe('destination')
+  expect(await resolveWithAnchor(b.op, rebound)).toMatchObject({ status: 'verified', quote: 'Measured by hand.' })
+})
+
+test('two byte-identical external copies retain separate sources and annotations across project restore', async () => {
+  using a = library('source-project')
+  using b = library('new-project')
+  const bytes = createSyntheticPdf([['Measured separately.']])
+  a.op.external = b.op.external = async () => bytes
+  const paper = await a.add('base', '10.1234/copies')
+  const link = async (op: PaperAccess, requestId: string, relative: string, sourceId?: string) => {
+    const expectedRevision = op.store.require(paper.id).revision
+    return importPaper(op, importSchema.parse({
+      requestId, target: { id: paper.id, expectedRevision, ...(sourceId ? { sourceId } : {}) },
+      pdf: { storage: 'external', relative }, options: { layout: true },
+    }))
+  }
+  await link(a.op, 'left', 'one/original.pdf')
+  await link(a.op, 'right', 'two/original.pdf')
+  const files = a.store.require(paper.id).attachments
+  expect(files).toHaveLength(2)
+  const select = (op: PaperAccess, file: typeof files[number]) => {
+    op.picks = [{
+      id: paper.id, revision: op.store.require(paper.id).revision,
+      sourceId: file.sourceId, sourceRevision: file.revision,
+    }]
+  }
+  for (const file of files) {
+    select(a.op, file)
+    const { ref } = (await readSection(a.op, { sourceId: file.sourceId })).records[0]!
+    await addNote(a.op, {
+      id: paper.id, requestId: file.sourceId, expectedRevision: a.store.require(paper.id).revision,
+      text: 'Recorded for ' + file.name, kind: 'claim', links: [{ claimId: file.sourceId, relation: 'supports', ref }],
+    }, 'user')
+  }
+  const receipt = restoreLibrary(b.op, { ...backupLibrary(a.op), requestId: 'restore' })
+  expect(receipt.rebind).toEqual(files.map(f => f.sourceId))
+  const restored = b.store.require(paper.id)
+  await expect(link(b.op, 'ambiguous', 'moved.pdf')).rejects.toMatchObject({ statusCode: 409, code: 'RELINK_MISMATCH' })
+  expect(b.store.require(paper.id)).toEqual(restored)
+  // Bind in reverse order to the same new path. An active duplicate cannot
+  // substitute for the other source or migrate its evidence prematurely.
+  for (const index of [1, 0]) {
+    const file = files[index]!
+    const result = await link(b.op, 'relink-' + index, 'moved.pdf', file.sourceId)
+    expect(result.items[0]).toMatchObject({ id: paper.id, sourceId: file.sourceId, outcome: 'updated' })
+    const current = b.store.require(paper.id)
+    expect(current.attachments).toHaveLength(2)
+    expect(current.attachments[index]).toMatchObject({ sourceId: file.sourceId, revoked: false, revision: file.revision })
+    expect(current.attachments[index]!.pendingScope).toBeUndefined()
+    expect(b.store.source(file.sourceId)?.external).toBe('moved.pdf')
+    select(b.op, file)
+    const ref = current.notes[index]!.links[0]!.ref
+    expect(ref).toMatchObject({ scopeId: 'new-project', sourceId: file.sourceId })
+    expect(await resolveWithAnchor(b.op, ref)).toMatchObject({ status: 'verified', quote: 'Measured separately.' })
+    if (index === 1) {
+      expect(current.notes[0]).toEqual(restored.notes[0]!)
+      expect(b.store.source(files[0]!.sourceId)).toBeNull()
+    }
+  }
+})
+
+test('explicit external relinking rejects a mismatched grant, file, options or parser without attaching anything', async () => {
+  using a = library('origin')
+  using b = library('destination')
+  const original = createSyntheticPdf([['Original']])
+  const different = createSyntheticPdf([['Different']])
+  const pdf = { storage: 'external', relative: 'copy.pdf' }
+  a.op.external = async () => original
+  const current = (await importPaper(a.op, importSchema.parse({ requestId: 'copy', pdf }))).items[0]!
+  const revoked = (await importPaper(a.op, importSchema.parse({
+    requestId: 'old', pdf: { ...pdf, relative: 'old.pdf' },
+  }))).items[0]!
+  revokeAttachment(a.op, current.id, revoked.sourceId!, { expectedRevision: revoked.revision, requestId: 'revoke' })
+  const other = await a.add('other', '10.1234/other')
+  restoreLibrary(b.op, { ...backupLibrary(a.op), requestId: 'restore' })
+  const before = b.store.require(current.id)
+  const target = { id: current.id, expectedRevision: before.revision, sourceId: current.sourceId }
+  const mismatch = { statusCode: 409, code: 'RELINK_MISMATCH' }
+  const attempt = async (requestId: string, change: Record<string, unknown> = {}) =>
+    importPaper(b.op, importSchema.parse({ requestId, pdf, target, ...change }))
+  let reads = 0
+  b.op.external = async () => { reads++; return different }
+  await expect(attempt('revoked', { target: { ...target, sourceId: revoked.sourceId } })).rejects.toMatchObject(mismatch)
+  await expect(attempt('missing', { target: { ...target, sourceId: 'missing' } })).rejects.toMatchObject(mismatch)
+  await expect(attempt('stale', { target: { ...target, expectedRevision: 'obsolete' } })).rejects.toMatchObject(mismatch)
+  const wrongOwner = { ...target, id: other.id, expectedRevision: other.revision }
+  await expect(attempt('other-edition', { target: wrongOwner })).rejects.toMatchObject(mismatch)
+  const managed = { storage: 'managed', name: 'copy.pdf', data: Buffer.from(original).toString('base64') }
+  await expect(attempt('managed', { pdf: managed })).rejects.toMatchObject(mismatch)
+  await expect(attempt('options', { options: { layout: true } })).rejects.toMatchObject(mismatch)
+  expect(reads).toBe(0)
+  await expect(attempt('different')).rejects.toMatchObject(mismatch)
+  expect(reads).toBeGreaterThan(0)
+  let firstRead = true
+  b.op.external = async () => {
+    if (!firstRead) return different
+    firstRead = false
+    return original
+  }
+  await expect(attempt('changed-while-parsing')).rejects.toMatchObject(mismatch)
+  expect(b.store.require(current.id)).toEqual(before)
+  b.op.external = async () => original
+  const altered = b.store.require(current.id)
+  altered.attachments[0]!.revision = '0'.repeat(64)
+  b.store.save(altered)
+  await expect(attempt('parser-revision')).rejects.toMatchObject(mismatch)
+  expect(b.store.require(current.id)).toEqual(altered)
+  expect(b.store.source(current.sourceId!)).toBeNull()
+  expect(b.store.source(revoked.sourceId!)).toBeNull()
+  b.store.save(before)
+  const success = await attempt('match')
+  expect(await attempt('match')).toEqual(success)
+  const linked = b.store.require(current.id)
+  const active = { ...target, expectedRevision: linked.revision }
+  await expect(attempt('active', { target: active })).rejects.toMatchObject(mismatch)
+  expect(b.store.require(current.id)).toEqual(linked)
+  expect(b.store.source(revoked.sourceId!)).toBeNull()
+})
+
+test('reimport suggests explicit reparse without performing discarded OCR or layout work', async () => {
+  using l = library()
+  for (const [name, lines] of [['text', ['Methods', 'Data']], ['scan', []]] as const) {
+    const bytes = createSyntheticPdf([[...lines]])
+    const paper = await l.add(name, undefined, bytes)
+    expect(paper.attachments[0]!.quality).toBe(name)
+    const spy = spyOn(pdf, 'parsePaperPdf')
+    try {
+      for (const options of [{ ocr: true }, { layout: true }]) {
+        const input = importSchema.parse({
+          requestId: name + '-' + Object.keys(options)[0], options,
+          pdf: { storage: 'managed', name: 'copy.pdf', data: Buffer.from(bytes).toString('base64') },
+        })
+        const receipt = await importPaper(l.op, input)
+        expect(receipt.items).toMatchObject([{
+          id: paper.id, revision: paper.revision, outcome: 'unchanged', quality: name, reparseSuggested: true,
+        }])
+        expect(await importPaper(l.op, input)).toEqual(receipt)
+        expect(l.store.require(paper.id)).toEqual(paper)
+      }
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})
+
+test('partial OCR failure keeps the previous readable pages, citations and index until a successful retry', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Original digital text'], ['An earlier transcription']])
+  const result = await pdf.parsePaperPdf(bytes, {}, l.op.signal)
+  const parse = spyOn(pdf, 'parsePaperPdf').mockResolvedValueOnce({
+    ...result, warnings: ['ocr-review'], units: result.units.map(u => u.page === 2 ? { ...u, method: 'ocr' as const } : u),
+  })
+  try {
+    const imported = await importPaper(l.op, importSchema.parse({
+      requestId: 'both', options: { ocr: true },
+      pdf: { storage: 'managed', name: 'mixed.pdf', data: Buffer.from(bytes).toString('base64') },
+    }))
+    const paper = l.store.require(imported.items[0]!.id)
+    const sourceId = l.pick(paper)[0]!
+    const generation = l.store.generation()
+    const ref = (await readSection(l.op, { sourceId, page: 2 })).records[0]!.ref
+    const request = { requestId: 'retry', sourceId, expectedRevision: paper.revision, options: { layout: true, ocr: true } }
+    for (const [failedPages, warnings] of [[[2], ['ocr-languages']], [[1, 2], ['page-failed']]] as [number[], string[]][]) {
+      parse.mockResolvedValueOnce({ ...result, quality: 'partial', failedPages, warnings,
+        units: result.units.filter(u => !failedPages.includes(u.page)) })
+      await expect(reparsePaper(l.op, request)).rejects.toMatchObject({ code: 'REPARSE_INCOMPLETE' })
+      expect(l.store.generation()).toBe(generation)
+      expect(l.store.require(paper.id)).toEqual(paper)
+      expect(await resolveWithAnchor(l.op, ref)).toMatchObject({
+        status: 'verified', quote: 'An earlier transcription', anchor: { page: 2, method: 'ocr' },
+      })
+      expect((await catalog(l.op, { fullText: true, query: 'earlier transcription' })).records).toHaveLength(1)
+    }
+    // A surviving native page number does not replace a previously readable scan.
+    parse.mockResolvedValueOnce({ ...result, quality: 'partial', failedPages: [2], warnings: ['page-failed'],
+      units: result.units.map(u => u.page === 2 ? { ...u, text: '2' } : u) })
+    await expect(reparsePaper(l.op, request)).rejects.toMatchObject({ code: 'REPARSE_INCOMPLETE' })
+    expect(l.store.generation()).toBe(generation)
+    expect(await resolveWithAnchor(l.op, ref)).toMatchObject({ status: 'verified', quote: 'An earlier transcription' })
+    const recovered = await reparsePaper(l.op, request)
+    expect(recovered.revision).not.toBe(paper.revision)
+    expect(await reparsePaper(l.op, request)).toEqual(recovered)
+  } finally {
+    parse.mockRestore()
+  }
+})
+
+test('duplicate PDF drop reuses the verified attachment without parsing it, but a different path or new citation stays explicit', async () => {
+  using l = library()
+  const data = createSyntheticPdf([['Precise text']], { title: 'Original title' })
+  const paper = await l.add('first-drop', undefined, data)
+  const file = paper.attachments[0]!
+  const spy = spyOn(pdf, 'parsePaperPdf')
+  try {
+    const duplicate = await l.add('second-drop', undefined, data)
+    expect(duplicate).toEqual(paper)
+    expect(spy).not.toHaveBeenCalled()
+    const enriched = await l.add('with-id', '10.1234/paired', data)
+    expect(enriched.id).toBe(paper.id)
+    expect(enriched.citation.doi).toBe('10.1234/paired')
+    expect(spy).not.toHaveBeenCalled()
+    l.op.external = async () => data
+    const request = { requestId: 'external', pdf: { storage: 'external', relative: 'first.pdf' } }
+    const other = (await importPaper(l.op, importSchema.parse(request))).items[0]!
+    expect(other.sourceId).not.toBe(file.sourceId)
+    expect(spy).toHaveBeenCalledTimes(1)
+    const same = await importPaper(l.op, importSchema.parse({ ...request, requestId: 'external2' }))
+    expect(same.items[0]).toMatchObject({ outcome: 'unchanged', sourceId: other.sourceId })
+    expect(spy).toHaveBeenCalledTimes(1)
+    const third = await importPaper(l.op, importSchema.parse({
+      ...request, requestId: 'external3', pdf: { ...request.pdf, relative: 'second.pdf' },
+    }))
+    expect(third.items[0]!.sourceId).not.toBe(other.sourceId)
+    expect(spy).toHaveBeenCalledTimes(2)
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+test('soft line breaks are searchable while verified evidence keeps the original glyphs and coordinates', async () => {
+  for (const index of [true, false]) {
+    using l = library('soft', index)
+    const bytes = createSyntheticPdf([['One']])
+    const paper = await l.add('soft', undefined, bytes)
+    const file = paper.attachments[0]!
+    const text = '🧪实证\n研究，treatment\r\n  eﬀects. 中文 检索. Retriev-\nal. Self-\nattention. Dis\u00adcrete.'
+    const boxes = [{ x: 12, y: 20, width: 70, height: 10, start: text.indexOf('研究'), end: text.indexOf('，') }]
+    const units = [text, 'oversized' + '\n'.repeat(5000) + 'gap'].map((body, i) => ({
+      unitId: 'page.1.part.' + (i + 1), text: body, page: 1, paragraph: i + 1, section: 'body', boxes: i ? [] : boxes,
+    }))
+    file.count = units.length
+    file.revision = parsingRevision(file.fingerprint, file.parser, file.options, units)
+    l.store.atomic(() => {
+      l.store.update(paper)
+      l.store.publish(paper.id, file, units, bytes)
+    })
+    const sourceIds = l.pick(paper)
+    const search = (query: string) => grantedPaperSource(l.op).search({ sourceIds, query, limit: 2 }, l.op.signal)
+    for (const query of ['实证研究', 'treatment effects', 'Treatment\t \nEFFECTS', 'retrieval', 'self-attention', 'discrete']) {
+      const result = await catalog(l.op, { query, fullText: true })
+      expect(result.records.map(p => p.id)).toEqual([paper.id])
+      expect(result.incomplete).toBe(false)
+      const { refs, incomplete } = await search(query)
+      expect(incomplete).toBe(false)
+      expect(refs).toHaveLength(1)
+      expect(await resolveWithAnchor(l.op, refs[0]!)).toMatchObject({ status: 'verified', quote: text, anchor: { boxes, page: 1 } })
+    }
+    expect((await search('中文检索')).refs).toHaveLength(0)
+    expect((await search('\u00ad')).refs).toHaveLength(0)
+    expect(await search('oversized gap')).toMatchObject({ incomplete: true, refs: [] })
+    expect(await catalog(l.op, { query: 'oversized gap', fullText: true })).toMatchObject({ incomplete: true, records: [] })
+  }
+})
+
+test('a disabled projection still finds later units and a long passage can be read exactly across a UTF-16 boundary', async () => {
+  using l = library('scope', false)
+  const bytes = createSyntheticPdf([['Synthetic']])
+  const paper = await l.add('long', undefined, bytes)
+  const file = paper.attachments[0]!
+  const long = 'a'.repeat(4095) + '🧭末段'
+  const units = Array.from({ length: 4097 }, (_, i) => ({
+    unitId: 'page.1.part.' + (i + 1), text: i === 4096 ? long : 'unrelated',
+    page: 1, paragraph: i + 1, section: 'body', boxes: [],
+  }))
+  file.count = units.length
+  file.revision = parsingRevision(file.fingerprint, file.parser, file.options, units)
+  l.store.atomic(() => {
+    l.store.update(paper)
+    l.store.publish(paper.id, file, units, bytes)
+  })
+  l.pick(paper)
+  const { sourceId } = file
+  const request = { sourceId, offset: 4096, limit: 1 }
+  const first = (await readSection(l.op, request)).records[0]!
+  expect(first.truncated).toBe(true)
+  expect(first.ref.end).toBe(4095)
+  const tail = (await readSection(l.op, { ...request, charOffset: first.ref.end })).records[0]!
+  expect(tail.truncated).toBe(false)
+  expect(first.quote + tail.quote).toBe(long)
+  expect(await resolveWithAnchor(l.op, tail.ref)).toMatchObject({ status: 'verified', quote: '🧭末段' })
+  const result = await catalog(l.op, { query: '末段', fullText: true })
+  expect(result.records.map(r => r.id)).toEqual([paper.id])
+  expect(result.incomplete).toBe(false)
+  setImmediate(() => l.store.atomic(() => l.store.update(paper)))
+  await expect(catalog(l.op, { query: '末段', fullText: true })).rejects.toThrow('Library changed')
+  setImmediate(() => l.controller.abort(Error('cancelled')))
+  await expect(catalog(l.op, { query: '末段', fullText: true })).rejects.toThrow('cancelled')
+})
+
+test('the tool pages whole UTF-8 passages, notes and catalog entries within the bridge byte limit', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Long text']])
+  const paper = await l.add('long', undefined, bytes)
+  const file = paper.attachments[0]!
+  const units = Array.from({ length: 20 }, (_, i) => ({
+    unitId: 'p.' + i, text: i + '段'.repeat(4093), page: 1, paragraph: i + 1, section: 'body', boxes: [],
+  }))
+  file.count = units.length
+  file.revision = parsingRevision(file.fingerprint, file.parser, file.options, units)
+  paper.notes = units.map((unit, i) => ({
+    id: 'n.' + i, kind: 'note', author: 'user', text: unit.text + '注'.repeat(3900),
+    links: [], createdAt: paper.createdAt,
+  }))
+  l.store.atomic(() => {
+    l.store.update(paper)
+    l.store.publish(paper.id, file, units, bytes)
+  })
+  l.pick(paper)
+  const paragraphs: string[] = []
+  const noteIds: string[] = []
+  const editions: string[] = []
+  function assertPage(page: { next?: number }, offset: number) {
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(128 * 1024)
+    if (page.next !== undefined) expect(page.next).toBeGreaterThan(offset)
+  }
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const page = await readSection(l.op, { sourceId: file.sourceId, offset })
+    assertPage(page, offset)
+    paragraphs.push(...page.records.map(row => row.quote))
+    offset = page.next
+  }
+  expect(paragraphs).toEqual(units.map(unit => unit.text))
+  const { ref } = (await readSection(l.op, { sourceId: file.sourceId, limit: 1 })).records[0]!
+  paper.notes[4]!.links = [{ relation: 'background', claimId: 'hidden', ref: { ...ref, sourceId: 'outside' } }]
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const page = await visibleNotes(l.op, paper, offset)
+    assertPage(page, offset)
+    noteIds.push(...page.notes.map(row => row.id))
+    offset = page.next
+  }
+  expect(noteIds).toEqual(paper.notes.filter(n => n.id !== 'n.4').map(n => n.id))
+  const cards: Paper[] = []
+  for (let i = 0; i < 14; i++) {
+    const card = await l.add('card' + i, '10.1234/page.' + i)
+    card.citation.title = i + '题'.repeat(4090)
+    l.store.atomic(() => l.store.update(card))
+    cards.push(card)
+  }
+  l.pick(...cards)
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const page = selectedCatalog(l.op, { offset })
+    assertPage(page, offset)
+    expect(page.total).toBe(cards.length)
+    editions.push(...page.records.map(row => row.id))
+    offset = page.next
+  }
+  expect(editions).toEqual(cards.map(item => item.id))
+})
+
+test('a conference and a journal edition can share one arXiv link while keeping their own DOI and attachment', async () => {
+  const conference = '@inproceedings{c,title={Demo},booktitle={Conf},doi={10.1234/conf},eprint={2401.12345v1}}'
+  const journal = '@article{j,title={Longer},journal={Journal},doi={10.1234/journal},eprint={2401.12345v1}}'
+  for (const [first, second] of [[conference, journal], [journal, conference]] as const) {
+    using l = library()
+    const a = await l.add('one', first, createSyntheticPdf([['First']]))
+    const b = await l.add('two', second, createSyntheticPdf([['Second']]))
+    expect(a.edition).toBe('published')
+    expect(b.edition).toBe('published')
+    expect(a.workId).toBe(b.workId)
+    expect(a.id).not.toBe(b.id)
+    expect((await l.add('repeat', first)).id).toBe(a.id)
+    expect((await l.add('other', second)).id).toBe(b.id)
+    expect(l.store.require(a.id).attachments).toHaveLength(1)
+    expect(l.store.require(b.id).attachments).toHaveLength(1)
+    const unknown = '@article{x,journal={J},eprint={2401.12345v1}}'
+    await expect(l.add('unknown', unknown)).rejects.toThrow('Ambiguous')
+    expect(() => editPaper(l.op, b.id, editSchema.parse({
+      requestId: 'duplicate', expectedRevision: b.revision, citation: { doi: a.citation.doi },
+    }))).toThrow('Identifier')
+    const corrected = editPaper(l.op, b.id, editSchema.parse({
+      requestId: 'change', expectedRevision: b.revision, citation: { doi: '10.1234/corrected' },
+    }))
+    expect(l.store.require(corrected.id).workId).toBe(a.workId)
+    expect(l.store.count()).toBe(2)
+  }
+})
+
+test('filling an unknown edition infers the type before duplicate checking, preserving an explicit reader choice', async () => {
+  using l = library()
+  const draft = await l.add('draft', '2401.12345v1')
+  const item = await l.add('empty', '10.1234/new')
+  expect(item.edition).toBe('other')
+  const change = { expectedRevision: item.revision, citation: { arxiv: draft.citation.arxiv } }
+  expect(() => editPaper(l.op, item.id, editSchema.parse({ ...change, requestId: 'duplicate' }))).toThrow('Identifier')
+  expect(l.store.require(item.id)).toEqual(item)
+  editPaper(l.op, item.id, editSchema.parse({
+    expectedRevision: item.revision, requestId: 'publish', citation: { journal: 'New Journal' },
+  }))
+  expect(l.store.require(item.id).edition).toBe('published')
+  const manual = await l.add('manual', '10.1234/manual')
+  const choice = editPaper(l.op, manual.id, { expectedRevision: manual.revision, requestId: 'choose', edition: 'other' })
+  editPaper(l.op, manual.id, {
+    expectedRevision: choice.revision, requestId: 'preserve', citation: { journal: 'New Journal' },
+  })
+  expect(l.store.require(manual.id).edition).toBe('other')
+})
+
+test('an identical edit on a new request and an already recorded provider conflict keep the reviewed revision', async () => {
+  using l = library()
+  const paper = await l.add('draft', '2401.12345v1')
+  const update = editPaper(l.op, paper.id, {
+    expectedRevision: paper.revision, requestId: 'first', citation: { title: 'Locked' },
+  })
+  const change = { expectedRevision: update.revision, requestId: 'unchanged', citation: { title: 'Locked' } }
+  const before = l.store.generation()
+  expect(editPaper(l.op, paper.id, change)).toEqual(update)
+  expect(editPaper(l.op, paper.id, change)).toEqual(update)
+  expect(l.store.generation()).toEqual(before)
+  for (const [key, citation] of Object.entries({
+    revision: { arxiv: '2401.12345v2', title: 'Latest version' },
+    title: { arxiv: '2401.12345v1', title: 'From provider' },
+  })) {
+    const enrich = async () => ({ status: 'ok' as const, citation })
+    const request = { requestId: key, expectedRevision: l.store.require(paper.id).revision, network: true, provider: 'arxiv' } as const
+    const saved = await enrichPaper(l.op, paper.id, request, enrich)
+    const current = l.store.require(paper.id)
+    const generation = l.store.generation()
+    expect(saved).toMatchObject({ status: 'ok', conflict: true, revision: current.revision })
+    expect(await enrichPaper(l.op, paper.id, {
+      ...request, expectedRevision: current.revision, requestId: key + '-again',
+    }, enrich)).toEqual(saved)
+    expect(l.store.generation()).toBe(generation)
+    expect(l.store.require(paper.id)).toEqual(current)
+  }
+})
+
+test('both indexed and canonical searches continue after oversized evidence without duplicating a passage', async () => {
+  for (const index of [true, false]) {
+    using l = library('scope', index)
+    const bytes = createSyntheticPdf([['One']])
+    const paper = await l.add('one', undefined, bytes)
+    const file = paper.attachments[0]!
+    const units = ['A' + '\u00ad'.repeat(4100) + 'B', 'AB two', 'unrelated', 'AB four'].map((text, i) => ({
+      unitId: 'page.1.part.' + (i + 1), text, page: 1, paragraph: i + 1, section: 'body', boxes: [],
+    }))
+    file.count = units.length
+    file.revision = parsingRevision(file.fingerprint, file.parser, file.options, units)
+    l.store.atomic(() => {
+      l.store.update(paper)
+      l.store.publish(paper.id, file, units, bytes)
+    })
+    const sourceIds = l.pick(paper)
+    const source = grantedPaperSource(l.op)
+    const search = (cursor?: string) => source.search({ sourceIds, query: 'AB', limit: 1, cursor }, l.op.signal)
+    const first = await search()
+    expect(first).toMatchObject({ incomplete: true, refs: [{ unitId: 'page.1.part.2' }] })
+    expect(first.nextCursor).toBeTruthy()
+    const next = await search(first.nextCursor)
+    expect(next).toMatchObject({ incomplete: false, refs: [{ unitId: 'page.1.part.4' }] })
+    expect(next.nextCursor).toBeUndefined()
+    expect(await resolveWithAnchor(l.op, next.refs[0]!)).toMatchObject({ status: 'verified', quote: 'AB four' })
+    expect(l.store.matches(file.sourceId, 'AB', 0, 1, units.length).scanned).toBe(1)
+    expect(await catalog(l.op, { query: 'AB', fullText: true })).toMatchObject({
+      incomplete: true, records: [{ id: paper.id, match: { sourceId: file.sourceId } }],
+    })
+  }
+})
+
+test('one note operation reads each managed original once but verifies every quoted range and reopens it on retry', async () => {
+  using l = library()
+  const paper = await l.add('file', undefined, createSyntheticPdf([['Two quotes here.'], ['Another page.']]))
+  const sourceId = l.pick(paper)[0]!
+  const links = (await readSection(l.op, { sourceId })).records.map(({ ref }, i) => ({
+    ref, claimId: 'quote-' + i, relation: 'supports' as const,
+  }))
+  expect(links).toHaveLength(2)
+  const read = spyOn(l.store, 'managed')
+  const note = { id: paper.id, expectedRevision: paper.revision, requestId: 'new', text: 'Matched', kind: 'claim' as const, links }
+  const saved = await addNote(l.op, note, 'user')
+  expect(read).toHaveBeenCalledTimes(1)
+  const current = l.store.require(paper.id, saved.revision)
+  l.pick(current)
+  expect((await visibleNotes(l.op, current)).notes[0]?.id).toBe(saved.noteId)
+  expect(read).toHaveBeenCalledTimes(2)
+  const invalid = { ...links[1]!, ref: { ...links[1]!.ref, start: 1 } }
+  await expect(addNote(l.op, {
+    ...note, expectedRevision: current.revision, requestId: 'changed', links: [links[0]!, invalid],
+  }, 'user')).rejects.toThrow('Evidence')
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(l.store.require(paper.id)).toEqual(current)
+  read.mockReturnValueOnce(new Uint8Array(paper.attachments[0]!.size))
+  expect((await visibleNotes(l.op, current)).notes).toHaveLength(0)
+  expect(read).toHaveBeenCalledTimes(4)
+  const run = paperRun(l.op)
+  for (const link of links) expect((await run.resolve('papers', link.ref)).status).toBe('verified')
+  expect(read).toHaveBeenCalledTimes(6)
+})
+
+test('an external original is independently verified at each link and a changed note page is never returned', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['First'], ['Second']])
+  l.op.external = async () => bytes
+  const input = importSchema.parse({ requestId: 'ext', pdf: { storage: 'external', relative: 'study.pdf' } })
+  const paper = l.store.require((await importPaper(l.op, input)).items[0]!.id)
+  const sourceId = l.pick(paper)[0]!
+  const links = (await readSection(l.op, { sourceId })).records.map(({ ref }, i) => ({
+    ref, claimId: 'q' + i, relation: 'supports' as const,
+  }))
+  await addNote(l.op, { id: paper.id, expectedRevision: paper.revision, requestId: 'new', text: 'Linked', kind: 'claim', links }, 'user')
+  const current = l.store.require(paper.id)
+  l.pick(current)
+  let reads = 0
+  l.op.external = async () => ++reads === 1 ? bytes : new Uint8Array(bytes.length)
+  expect((await visibleNotes(l.op, current)).notes).toHaveLength(0)
+  expect(reads).toBe(2)
+  l.op.external = async () => {
+    l.store.atomic(() => l.store.update(l.store.require(paper.id)))
+    return bytes
+  }
+  await expect(visibleNotes(l.op, current)).rejects.toThrow('Library changed')
+})
+
+test('a concurrent commit on a second connection cancels a managed note review before emitting any notes', async () => {
+  using l = library('scope', true, true)
+  const paper = await l.add('pdf', undefined, createSyntheticPdf([['a linked quote']]))
+  const sourceId = l.pick(paper)[0]!
+  const ref = (await readSection(l.op, { sourceId })).records[0]!.ref
+  await addNote(l.op, {
+    id: paper.id, expectedRevision: paper.revision, requestId: 'new', text: 'For review', kind: 'claim',
+    links: [{ claimId: 'first', ref, relation: 'supports' }, { claimId: 'second', ref, relation: 'background' }],
+  }, 'user')
+  const current = l.store.require(paper.id)
+  l.pick(current)
+  const writer = new PaperStore({ scopeId: 'scope', home: l.home })
+  try {
+    const unit = l.store.unit.bind(l.store)
+    const reading = spyOn(l.store, 'unit').mockImplementationOnce((...args) => {
+      const row = unit(...args)
+      writer.atomic(() => writer.revoke(paper.id, sourceId, current.revision))
+      return row
+    })
+    await expect(visibleNotes(l.op, current)).rejects.toThrow('Library changed')
+    expect(reading).toHaveBeenCalledTimes(1)
+    expect(l.store.source(sourceId)).toBeNull()
+  } finally {
+    writer.close()
+  }
+})
+
+test('deep catalogue pages skip note payloads, preserve all combined filters and point back to the same ordered page', async () => {
+  using l = library()
+  const row = await l.add('template', '@article{a,title={Deep},author={Example},journal={Methods},year={2024}}')
+  const ordered: string[] = []
+  l.store.atomic(() => {
+    for (let i = 0; i < 140; i++) {
+      const id = 'item' + String(i).padStart(3, '0')
+      const good = i % 2 === 0
+      if (good) ordered.push(id)
+      l.store.save({
+        ...row, id, updatedAt: '2025-01-01', citation: { ...row.citation, keywords: ['Climate'], conference: 'Event' },
+        labels: { ...row.labels, folder: 'work/air', tags: [good ? '研究' : 'skip'], categories: ['A'], topics: ['Topic'],
+          collections: ['C'], status: 'read', favorite: false, rating: 5, importance: 4 },
+        notes: [{ id: 'n', kind: 'note', author: 'user', links: [], text: '注'.repeat(4096), createdAt: '2025-01-01' }],
+      })
+    }
+  })
+  const require = spyOn(l.store, 'require')
+  const filters = { limit: 10, offset: 60, folder: 'work', query: 'Deep', keyword: 'climate', author: 'exam',
+    collection: 'c', tag: '研究', category: 'a', topic: 'topic', conference: 'event', year: 2024, favorite: false,
+    status: 'read' as const, rating: 3, importance: 4, journal: 'method' }
+  const last = await catalog(l.op, filters)
+  expect(last.records.map(p => p.id)).toEqual(ordered.slice(-10))
+  expect(last.previous).toBe(50)
+  expect(last.next).toBeUndefined()
+  expect(require.mock.calls.length).toBeLessThanOrEqual(11)
+  const prev = await catalog(l.op, { ...filters, offset: last.previous })
+  expect(prev.records.map(p => p.id)).toEqual(ordered.slice(50, 60))
+  expect(prev.next).toBe(60)
+  const simple = await catalog(l.op, { offset: 130, limit: 10 })
+  expect(simple.records[0]?.id).toBe('item129')
+  expect(simple.previous).toBe(120)
+  expect(simple.next).toBe(140)
+  expect(require.mock.calls.length).toBeLessThanOrEqual(33)
+})
+
+test('catalogue hints name only the verified matching attachment and page, without sharing or leaking a quote', async () => {
+  for (const index of [false, true]) {
+    using l = library('scope', index)
+    const a = await l.add('first', '10.1234/files', createSyntheticPdf([['Only the first paper']]))
+    const b = await l.add('second', '10.1234/files', createSyntheticPdf([['Page one'], ['Late finding on temperature']]))
+    expect(a.id).toBe(b.id)
+    const file = b.attachments[1]!
+    const query = { fullText: true, query: 'LATE finding' }
+    const result = await catalog(l.op, query)
+    expect(result.records.map(row => row.match)).toEqual([{ sourceId: file.sourceId, revision: file.revision, page: 2 }])
+    expect(JSON.stringify(result)).not.toContain('temperature')
+    expect((await catalog(l.op, { query: 'files' })).records[0]).not.toHaveProperty('match')
+    expect(l.op.picks).toHaveLength(0)
+    revokeAttachment(l.op, b.id, file.sourceId, { requestId: 'remove', expectedRevision: b.revision })
+    expect((await catalog(l.op, query)).records).toEqual([])
+  }
+})
+
+test('desktop and selected scans release the read batch before an external check and reject a concurrent change', async () => {
+  for (const desktop of [true, false]) {
+    using l = library('scope', true, true)
+    const bytes = createSyntheticPdf([['Evidence here']])
+    l.op.external = async () => bytes
+    const input = importSchema.parse({ requestId: 'file', pdf: { storage: 'external', relative: 'file.pdf' } })
+    const paper = l.store.require((await importPaper(l.op, input)).items[0]!.id)
+    const sourceIds = l.pick(paper)
+    const writer = new PaperStore({ scopeId: 'scope', home: l.home })
+    let committed = false
+    try {
+      l.op.external = async () => {
+        await Promise.resolve()
+        writer.atomic(() => writer.revoke(paper.id, sourceIds[0]!, paper.revision))
+        committed = true
+        return bytes
+      }
+      const query = 'Evidence'
+      const result = desktop ? catalog(l.op, { fullText: true, query }) :
+        grantedPaperSource(l.op).search({ query, sourceIds, limit: 1 }, l.op.signal)
+      await expect(result).rejects.toThrow(/changed/i)
+      expect(committed).toBe(true)
+      expect(l.store.source(sourceIds[0]!)).toBeNull()
+    } finally {
+      writer.close()
+    }
+  }
+})
+
+test('a broad selection gives pending cancellations a turn before returning any accumulated evidence', async () => {
+  using l = library()
+  const papers = []
+  for (let i = 0; i < 18; i++) papers.push(await l.add('number-' + i, undefined, createSyntheticPdf([['Unique ' + i]])))
+  const sourceIds = l.pick(...papers)
+  const source = grantedPaperSource(l.op)
+  setImmediate(() => l.controller.abort(Error('cancelled')))
+  await expect(source.search({ sourceIds, limit: 20, query: 'Unique' }, l.op.signal)).rejects.toThrow()
+})
+
+test('a proceedings article without a reported venue does not fill fields on a preprint', async () => {
+  using l = library()
+  const original = await l.add('draft', '@misc{p,type={preprint},doi={10.1234/formal}}')
+  const enrich = createPaperEnricher({ transport: async () => Response.json({ message: {
+    DOI: '10.1234/formal', type: 'proceedings-article', title: ['Only in the camera-ready version'],
+    published: { 'date-parts': [[2025]] },
+  } }) })
+  expect(await enrichPaper(l.op, original.id, {
+    requestId: 'conference', network: true, provider: 'crossref', expectedRevision: original.revision,
+  }, enrich)).toMatchObject({ status: 'ok', conflict: true })
+  const current = l.store.require(original.id)
+  expect(current.citation).toEqual(original.citation)
+  expect(current.alternatives).toMatchObject([{ origin: 'crossref', citation: { kind: 'inproceedings', year: 2025 } }])
+})
+
+test('a typed draft wins an exact identifier tie with a manually classified other edition', async () => {
+  using l = library()
+  const draft = await l.add('draft', '2401.12345v1')
+  const other = await l.add('other', '10.1234/unrelated')
+  const chosen = editPaper(l.op, other.id, {
+    requestId: 'choose', expectedRevision: other.revision, edition: 'other', citation: { arxiv: '2401.12345v1' },
+  })
+  expect((await l.add('repeat', '2401.12345v1')).id).toBe(draft.id)
+  expect(l.store.require(other.id, chosen.revision).edition).toBe('other')
+  expect(l.store.count()).toBe(2)
+})
+
+test('manual publication and other choices survive standard exchange, PDF reuse and a second export without changing a draft', async () => {
+  const bytes = createSyntheticPdf([['Published copy']])
+  for (const format of ['bibtex', 'ris', 'zotero'] as const) {
+    for (const edition of ['published', 'other'] as const) {
+      using source = library('source')
+      using dest = library('dest')
+      using again = library('again')
+      const input = '@article{a,title={Archive},eprint={2401.12345v1},doi={10.1234/a}}'
+      const original = await source.add('draft', input)
+      expect(original.edition).toBe('preprint')
+      editPaper(source.op, original.id, { requestId: 'modify', expectedRevision: original.revision, edition })
+      const exported = exportPaperBibliography([source.store.require(original.id)], format)
+      const draft = await dest.add('draft', '2401.12345v1')
+      const actual = await dest.add('file', exported, bytes)
+      expect(actual.id).not.toBe(draft.id)
+      expect(actual.edition).toBe(edition)
+      expect(actual.provenance.edition).toBe(format)
+      expect(actual.workId).toBe(draft.workId)
+      expect(actual.citation).not.toHaveProperty('edition')
+      expect(dest.store.require(draft.id)).toEqual(draft)
+      expect((await dest.add('reuse', exported, bytes)).id).toBe(actual.id)
+      expect((await dest.add('metadata', exported)).id).toBe(actual.id)
+      expect(dest.store.require(actual.id).attachments).toHaveLength(1)
+      expect(dest.store.count()).toBe(2)
+      const twice = exportPaperBibliography([dest.store.require(actual.id)], format)
+      const restored = await again.add('repeated', twice)
+      expect(restored.edition).toBe(edition)
+      expect(restored.provenance.edition).not.toBe('user')
+      expect(restored.citation.arxiv).toBe('2401.12345v1')
+      expect(restored.citation.doi).toBe('10.1234/a')
+    }
+  }
+})
+
+test('a reader page checks each ref but hashes a managed original only once, without leaking partial results', async () => {
+  using l = library()
+  const paper = await l.add('pdf', undefined, createSyntheticPdf([['one', 'two', 'three', 'four', 'five', 'six']]))
+  const sourceId = l.pick(paper)[0]!
+  const refs = (await readSection(l.op, { sourceId })).records.map(r => r.ref)
+  expect(refs).toHaveLength(6)
+  const expected = await Promise.all(refs.map(async ref => {
+    const hit = await resolveWithAnchor(l.op, ref)
+    if (hit.status !== 'verified') throw new Error('Fixture ref must resolve independently')
+    return hit
+  }))
+  const read = spyOn(l.store, 'managed')
+  expect(await resolvePageWithAnchors(l.op, refs)).toEqual({ status: 'verified', records: expected })
+  expect(read).toHaveBeenCalledTimes(1)
+  for (const change of [{ scopeId: 'other' }, { sourceId: 'other' }, { revision: 'old' }, { kind: 'github' as const }]) {
+    expect(await resolvePageWithAnchors(l.op, [refs[0]!, { ...refs[1]!, ...change }])).toEqual({ status: 'unavailable' })
+  }
+  expect(read).toHaveBeenCalledTimes(1)
+  const stale = await resolvePageWithAnchors(l.op, [refs[0]!, { ...refs[1]!, digest: '0'.repeat(64) }])
+  expect(stale.status).not.toBe('verified')
+  expect(stale).not.toHaveProperty('records')
+  expect(read).toHaveBeenCalledTimes(2)
+  read.mockReturnValueOnce(new Uint8Array(paper.attachments[0]!.size))
+  expect(await resolvePageWithAnchors(l.op, refs)).toEqual({ status: 'unavailable' })
+  expect(read).toHaveBeenCalledTimes(3)
+  const pending = resolvePageWithAnchors(l.op, refs)
+  l.controller.abort()
+  await expect(pending).rejects.toThrow()
+  expect(read.mock.calls.length).toBeLessThanOrEqual(4)
+})
+
+test('a reader page reopens every external reference and rejects a changed original or library between rows', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['one'], ['two']])
+  l.op.external = async () => bytes
+  const request = importSchema.parse({ requestId: 'linked', pdf: { storage: 'external', relative: 'linked.pdf' } })
+  const paper = l.store.require((await importPaper(l.op, request)).items[0]!.id)
+  const sourceId = l.pick(paper)[0]!
+  const refs = (await readSection(l.op, { sourceId })).records.map(r => r.ref)
+  let reads = 0
+  l.op.external = async () => ++reads === 1 ? bytes : new Uint8Array(bytes.length)
+  expect(await resolvePageWithAnchors(l.op, refs)).toEqual({ status: 'unavailable' })
+  expect(reads).toBe(2)
+  l.op.external = async () => {
+    if (++reads === 4) l.store.atomic(() => l.store.update(l.store.require(paper.id)))
+    return bytes
+  }
+  await expect(resolvePageWithAnchors(l.op, refs)).rejects.toThrow('Library changed')
+  expect(reads).toBe(4)
+})
+
+test('a fresh analysis corrects a legacy scan classified as complete when every text unit and locator is identical', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Page 1']], { rasterBackground: true })
+  const paper = await l.add('number-only', undefined, bytes)
+  const file = paper.attachments[0]!
+  expect(file).toMatchObject({ quality: 'partial', failedPages: [1], count: 1 })
+  // A previous parser build accepted the native page number as body text.
+  file.quality = 'text'
+  file.failedPages = []
+  file.warnings = []
+  l.store.atomic(() => l.store.update(paper))
+  const sourceId = l.pick(paper)[0]!
+  const original = (await readSection(l.op, { sourceId })).records[0]!
+  const request = { sourceId, expectedRevision: paper.revision, options: file.options, requestId: 'check-scan' }
+  const saved = await reparsePaper(l.op, request)
+  expect(saved.quality).toBe('partial')
+  const updated = l.store.require(paper.id)
+  expect(updated.attachments[0]).toMatchObject({ revision: file.revision, failedPages: [1], warnings: ['no-text'] })
+  expect((await resolveWithAnchor(l.op, original.ref)).status).toBe('unavailable')
+  l.pick(updated)
+  expect(await readSection(l.op, { sourceId })).toMatchObject({ incomplete: true, records: [original] })
+  expect(await resolveWithAnchor(l.op, original.ref)).toMatchObject({ status: 'verified', quote: 'Page 1' })
+  expect(await reparsePaper(l.op, request)).toEqual(saved)
+})

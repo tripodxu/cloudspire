@@ -685,6 +685,7 @@ describe('ChatInput file mentions', () => {
       tabs: [...state.tabs, { sessionId: '__settings__', title: 'Settings', type: 'settings', status: 'idle' }],
     }))
     const { rerender } = render(<ChatInput sessionId={sessionId} />)
+    expect(screen.getByTestId('context-usage-indicator')).toBeInTheDocument()
     setComposerText('keep this draft', 15)
     act(() => getComposerElement().focus())
     expect(getComposerElement()).toHaveFocus()
@@ -693,11 +694,13 @@ describe('ChatInput file mentions', () => {
     rerender(<ChatInput sessionId={sessionId} visible={false} />)
 
     expect(getComposerText()).toBe('keep this draft')
+    expect(screen.queryByTestId('context-usage-indicator')).toBeNull()
     expect(getComposerElement()).not.toHaveFocus()
     expect(useChatStore.getState().sessions['__settings__']).toBeUndefined()
 
     act(() => useTabStore.getState().setActiveTab(sessionId))
     rerender(<ChatInput sessionId={sessionId} visible />)
+    expect(screen.getByTestId('context-usage-indicator')).toBeInTheDocument()
     expect(getComposerText()).toBe('keep this draft')
   })
 

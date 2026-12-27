@@ -1,7 +1,36 @@
-import type { ScheduledTaskResult } from '@/lib/scheduledTask'
+import { taskIsAttached, type ScheduledTaskResult } from '@/lib/scheduledTask'
 import { create } from 'zustand'
 import { tasksApi } from '../api/tasks'
 import type { CronTask, CreateTaskInput, TaskRun } from '../types/task'
+
+const EMPTY_ATTACHED_TASKS: readonly CronTask[] = []
+const attachedTasksIndexCache = new WeakMap<readonly CronTask[], Map<string, CronTask[]>>()
+
+/**
+ * Memoized O(1) lookup of tasks attached to a session, indexed once per `tasks`
+ * array identity. Prevents O(S * T) array filtering across every sidebar row
+ * and keeps selectors reference-stable for sessions with no attached schedules.
+ */
+export function getAttachedTasksForSession(
+  tasks: readonly CronTask[],
+  sessionId: string,
+): readonly CronTask[] {
+  if (tasks.length === 0) return EMPTY_ATTACHED_TASKS
+  let index = attachedTasksIndexCache.get(tasks)
+  if (!index) {
+    index = new Map<string, CronTask[]>()
+    for (const task of tasks) {
+      if (task.execution?.kind !== 'session') continue
+      const targetSessionId = task.execution.targetSessionId
+      if (!targetSessionId || !taskIsAttached(task, targetSessionId)) continue
+      const list = index.get(targetSessionId)
+      if (list) list.push(task)
+      else index.set(targetSessionId, [task])
+    }
+    attachedTasksIndexCache.set(tasks, index)
+  }
+  return index.get(sessionId) ?? EMPTY_ATTACHED_TASKS
+}
 
 type TaskStore = {
   tasks: CronTask[]

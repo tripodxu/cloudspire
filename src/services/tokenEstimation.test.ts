@@ -50,6 +50,46 @@ describe('roughTokenCountEstimationForContent', () => {
     ).toBe(4)
   })
 
+  test('rechecks the interpretation as well as the string when a block is reused', () => {
+    const data = OPENAI_REASONING_ENVELOPE_PREFIX + JSON.stringify({
+      summary: [{ type: 'summary_text', text: 'okok' }], encrypted_content: 'x'.repeat(512),
+    })
+    const block = { type: 'redacted_thinking' as const, data, text: data }
+    const count = () => roughTokenCountEstimationForContent([block])
+    expect(count()).toBe(1)
+    Object.assign(block, { type: 'text' })
+    expect(count()).toBe(roughContextTokenCountEstimation(data))
+    Object.assign(block, { type: 'redacted_thinking', data: 'x'.repeat(80) })
+    expect(count()).toBe(20)
+    Object.assign(block, { data })
+    expect(count()).toBe(1)
+  })
+
+  test('recomputes mutable nested tool arguments and tool result arrays after in-place edits', () => {
+    const input = { fields: ['short'] }
+    const tool = { type: 'tool_use' as const, id: 't1', name: 'Inspect', input }
+    const block = { type: 'text' as const, text: 'one' }
+    const result = { type: 'tool_result' as const, tool_use_id: 't1', content: [block] }
+    const messages = [
+      { type: 'assistant', message: { content: [tool] } },
+      { type: 'user', message: { content: [result] } },
+    ]
+    const count = () => roughTokenCountEstimationForMessages(messages)
+    const original = count()
+    expect(count()).toBe(original)
+    input.fields.push('long field'.repeat(40))
+    block.text = 'expanded'.repeat(30)
+    result.content.push({ type: 'text', text: 'abcdefgh' })
+    const call = roughContextTokenCountEstimation(tool.name + JSON.stringify(input))
+    expect(count()).toBe(call + roughContextTokenCountEstimation(block.text) + 2)
+    Object.assign(result, { content: 'x'.repeat(400) })
+    expect(count()).toBe(call + 100)
+    Object.assign(result, { content: 'abcd' })
+    expect(count()).toBe(call + 1)
+    Object.assign(result, { content: [] })
+    expect(count()).toBe(call)
+  })
+
   test('keeps estimating non-OpenAI redacted thinking payloads', () => {
     expect(
       roughTokenCountEstimationForContent([
@@ -137,6 +177,21 @@ describe('roughTokenCountEstimationForMessages', () => {
     expect(roughTokenCountEstimationForMessages(messages)).toBe(
       question.length + answer.length,
     )
+  })
+
+  test('caches repeated string/block estimates safely and invalidates on property reassignment', () => {
+    const userMsg = { type: 'user', message: { content: '中文消息缓存验证'.repeat(100) } }
+    const textBlock = { type: 'text' as const, text: 'hello world '.repeat(200) }
+    const assistantMsg = { type: 'assistant', message: { content: [textBlock] } }
+
+    const first = roughTokenCountEstimationForMessages([userMsg, assistantMsg])
+    const second = roughTokenCountEstimationForMessages([userMsg, assistantMsg])
+    expect(second).toBe(first)
+
+    userMsg.message.content = '短消息'
+    textBlock.text = 'short'
+    const updated = roughTokenCountEstimationForMessages([userMsg, assistantMsg])
+    expect(updated).toBe(3 + Math.round(5 / 4))
   })
 })
 

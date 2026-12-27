@@ -1,0 +1,481 @@
+import { randomUUID } from 'node:crypto'
+import { createResearchRun } from '../../../../services/research/run.js'
+import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { MAX_EVIDENCE_CHARS, type EvidenceRef, type EvidenceLink, type ResearchSelection } from '../../../../shared/research.js'
+import { PAPER_TOOL_RESULT_BYTES } from '../../../../tools/ResearchLibraryTool/input.js'
+import { ApiError } from '../../../middleware/errorHandler.js'
+import type { Operation } from './ingest.js'
+import { originalRange, PAPER_READER_PAGE_SIZE, projectionFor } from './textMatch.js'
+import { card, catalogText, matchesFilter, type CatalogFilter, type CatalogMatch, type Note, type Paper, type SourceSelection, withoutRaw } from './model.js'
+import type { PaperUnit } from './pdf.js'
+import type { StoredSource } from './storage.js'
+import { createPaperSource, originalBytes, storageReader } from './source.js'
+
+export type PaperAccess = Operation & {
+  grantId: string
+  selection: ResearchSelection
+  picks: readonly SourceSelection[]
+}
+
+export function selectedRecord(op: PaperAccess, pick: SourceSelection) {
+  op.check()
+  const paper = op.store.require(pick.id, pick.revision)
+  if (pick.id === pick.sourceId && !pick.sourceRevision) return { paper, attachment: null }
+  const attachment = paper.attachments.find(a => a.sourceId === pick.sourceId &&
+    a.revision === pick.sourceRevision && !a.revoked)
+  if (!attachment) throw ApiError.notFound('Source unavailable')
+  return { paper, attachment }
+}
+
+// Review and grant use the same ordered selection. A stale page cannot
+// silently replace the edition, attachment or revision being shared.
+export function reviewPicks(op: PaperAccess, expected: readonly SourceSelection[]) {
+  op.check()
+  if (op.picks.length !== expected.length || op.picks.some((pick, index) => {
+    const other = expected[index]!
+    return pick.id !== other.id || pick.revision !== other.revision ||
+      pick.sourceId !== other.sourceId || pick.sourceRevision !== other.sourceRevision
+  })) throw ApiError.conflict('Review the selected editions before sharing')
+  return op.picks.map(pick => {
+    const { paper, attachment } = selectedRecord(op, pick)
+    const { title, doi, arxiv, url } = paper.citation
+    return { sourceId: pick.sourceId, title: title || doi || arxiv || url, file: attachment?.name }
+  })
+}
+
+export function selected(op: PaperAccess, sourceId: string) {
+  const pick = op.picks.find(s => s.sourceId === sourceId)
+  if (!pick) throw ApiError.notFound('Source unavailable')
+  return selectedRecord(op, pick)
+}
+
+export function grantedPaperSource(op: PaperAccess) {
+  return bindSource(op)
+}
+
+function bindSource(op: PaperAccess, review?: string) {
+  const { scopeId } = op.store
+  const picks = new Map(op.picks.map(p => [p.sourceId, p]))
+  const validated = review ? new Set<string>() : undefined
+  return createPaperSource({
+    scopeId, grantId: op.grantId, reader: storageReader(op.store, op.external, review),
+    selected: op.picks.flatMap(s => s.sourceRevision ? [{ sourceId: s.sourceId, revision: s.sourceRevision }] : []),
+    canRead(sourceId, revision) {
+      op.check()
+      const pick = picks.get(sourceId)
+      if (!pick || pick.sourceRevision !== revision || review && op.store.readStamp() !== review) return false
+      if (validated?.has(sourceId)) return true
+      if (!op.store.isCurrent(pick.id, pick.revision, sourceId, revision)) return false
+      validated?.add(sourceId)
+      return true
+    },
+  })
+}
+
+export function paperRun(op: PaperAccess) {
+  return boundRun(op)
+}
+
+function boundRun(op: PaperAccess, review?: string) {
+  return createResearchRun({
+    scopeId: op.store.scopeId, signal: op.signal, selection: op.selection, sources: { paper: bindSource(op, review) },
+  })
+}
+
+export async function catalog(op: Operation, f: CatalogFilter) {
+  op.check()
+  const { store } = op
+  const limit = f.limit ?? 50
+  const offset = f.offset ?? 0
+  const generation = store.generation()
+  const check = () => {
+    op.check()
+    if (store.generation() !== generation) throw ApiError.conflict('Library changed')
+  }
+  const budget = 8 * 1024 * 1024
+  const newPage = () => resultPage<ReturnType<typeof card>>(budget)
+  let page = newPage()
+  let previous = 0
+  let incomplete = false
+  let skipped = 0
+  const query = f.query?.trim() ?? ''
+  let next: number | undefined
+  const textSearch = f.fullText && query
+  const ids = textSearch ? store.fullTextIds() : store.ids(query, 0, 10001)
+  const { offset: _offset, limit: _limit, fullText: _text, query: _query, ...filters } = f
+  const facets = Object.values(filters).some(value => value !== undefined) ? filters : undefined
+  let priorIds: string[] | undefined = offset && !textSearch ? [] : undefined
+  let priorBytes = 0
+  // Advance one bounded chunk of local lookups in a single SQLite read
+  // snapshot. Yield a candidate to verify outside the lock, or give the
+  // host a chance to process revocation before scanning the next chunk.
+  function* scan(): Generator<StoredSource | 'pause', void, boolean> {
+    // A catalog operation belongs to the desktop owner. Agents only receive
+    // selectedCatalog and cannot broaden their grant by changing a filter.
+    for (let index = 0; index < ids.length; index++) {
+      if (index >= 10000) { incomplete = true; break }
+      if (index && index % 32 === 0) yield 'pause'
+      op.check()
+      const id = ids[index]!
+      if (!textSearch && (priorIds || facets)) {
+        const bytes = store.catalogEstimate(id, facets)
+        if (!bytes) continue
+        if (priorIds) {
+          if (priorIds.length === limit) {
+            previous = skipped
+            priorIds = []
+            priorBytes = 0
+          }
+          priorBytes += bytes
+          if (priorBytes <= budget - 1024) {
+            priorIds.push(id)
+            if (++skipped === offset) priorIds = undefined
+            continue
+          }
+          // Large records make the upper bound inconclusive. Reconstruct
+          // just this page and continue with the original exact byte budget.
+          for (const prior of priorIds) page.append(card(store.require(prior)))
+          priorIds = undefined
+        }
+      }
+      const paper = store.require(id)
+      if (!matchesFilter(paper, f)) continue
+      let match: CatalogMatch | undefined
+      if (textSearch) {
+        for (const file of paper.attachments) {
+          if (file.revoked) continue
+          if (file.quality !== 'text') incomplete = true
+          // The unindexed reader scans bounded batches. Exhaust them before
+          // treating a missing hit as conclusive, yielding for cancellation.
+          let cursor = 0
+          while (cursor < file.count) {
+            const batch = store.matches(file.sourceId, query, cursor, 1, file.count)
+            const row = batch.rows[0]
+            if (row && originalRange(row.body, query, MAX_EVIDENCE_CHARS)) {
+              const source = store.source(file.sourceId)
+              const unit = store.unit(file.sourceId, row.unitId)
+              if (unit && source?.id === id && source.attachment.revision === file.revision &&
+                  (yield source)) {
+                match = { sourceId: file.sourceId, revision: file.revision, page: unit.page }
+              } else incomplete = true
+              break
+            }
+            if (row) incomplete = true
+            const end = row ? row.ordinal + 1 : batch.scanned
+            if (end <= cursor) { incomplete = true; break }
+            cursor = end
+            if (cursor < file.count) yield 'pause'
+          }
+          if (match) break
+        }
+        if (!match) continue
+      }
+      // Reconstruct the real page boundaries as we scan the filtered set.
+      // A byte-limited page can end well before the requested item limit.
+      const item = card(paper, match)
+      if (page.items.length === limit || !page.append(item)) {
+        if (skipped >= offset) { next = offset + page.items.length; break }
+        previous = skipped
+        page = newPage()
+        page.append(item)
+      }
+      if (skipped < offset && ++skipped === offset) page = newPage()
+    }
+  }
+
+  const work = scan()
+  let verified = false
+  while (true) {
+    const step = store.readBatch(() => {
+      check()
+      return work.next(verified)
+    })
+    if (step.done === true) break
+    if (step.value === 'pause') {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      verified = false
+    } else {
+      verified = !!await originalBytes(store, step.value, op.external, op.signal).catch(() => null)
+    }
+  }
+  check()
+  return { records: page.items, previous: offset ? previous : undefined, next, incomplete, total: store.count(), indexed: store.index }
+}
+
+// The bridge limits bytes, not characters. Keep complete records and reserve
+// space for the JSON envelope including the continuation and revision.
+function resultPage<T>(bytes = PAPER_TOOL_RESULT_BYTES, allowLargeItem = false) {
+  const items: T[] = []
+  let remaining = bytes - 1024
+  return {
+    items,
+    append(value: T) {
+      const bytes = Buffer.byteLength(JSON.stringify(value)) + 1
+      if (bytes > remaining && (items.length || !allowLargeItem)) {
+        if (!items.length) throw new ApiError(413, 'Record too large', 'TOO_LARGE')
+        return false
+      }
+      remaining -= bytes
+      items.push(value)
+      return true
+    },
+  }
+}
+
+export function selectedCatalog(op: PaperAccess, f: Pick<CatalogFilter, 'query' | 'offset' | 'limit'>) {
+  const offset = f.offset ?? 0
+  const limit = f.limit ?? 20
+  const records = op.picks.flatMap(pick => {
+    const { paper, attachment } = selectedRecord(op, pick)
+    if (f.query && !catalogText(paper).includes(projectionFor(f.query))) return []
+    const { id, workId, revision, edition } = paper
+    return [{
+      id, workId, revision, edition, sourceId: pick.sourceId, sourceRevision: pick.sourceRevision,
+      sections: attachment?.sections ?? [], quality: attachment?.quality ?? 'metadata',
+      citation: card(paper).citation,
+    }]
+  })
+  const page = resultPage<(typeof records)[number]>()
+  for (const record of records.slice(offset, offset + limit)) {
+    if (!page.append(record)) break
+  }
+  const next = offset + page.items.length
+  return { records: page.items, total: records.length, ...(next < records.length && { next }) }
+}
+
+// Offset counts back from the latest item. Within each slice preserve the
+// persisted order. A single large historical record must remain accessible.
+function historySlice<T>(records: T[], offset: number, present: (value: T) => T) {
+  if (offset > records.length) throw ApiError.badRequest('Invalid history offset')
+  const page = resultPage<T>(1024 * 1024, true)
+  for (let i = records.length - offset - 1; i >= 0 && page.items.length < 20; i--) {
+    if (!page.append(present(records[i]!))) break
+  }
+  return page.items.reverse()
+}
+
+const alternativeView = (item: Paper['alternatives'][number]) => ({ ...item, citation: withoutRaw(item.citation) })
+
+export function paperHistory(op: Operation, id: string, input: {
+  expectedRevision: string; kind: 'notes' | 'alternatives'; offset: number
+}) {
+  op.check()
+  const { kind, expectedRevision, offset } = input
+  const paper = op.store.require(id, expectedRevision)
+  const items = kind === 'notes'
+    ? historySlice(paper.notes, offset, note => note)
+    : historySlice(paper.alternatives, offset, alternativeView)
+  return { id, revision: paper.revision, kind, offset, total: paper[kind].length, items }
+}
+
+export function details(op: Operation, id: string) {
+  op.check()
+  const paper = op.store.require(id)
+  const versions = op.store.relatedVersions(paper).map(v => {
+    const other = op.store.require(v.id)
+    return { ...v, revision: other.revision, edition: other.edition, title: other.citation.title, arxiv: other.citation.arxiv, doi: other.citation.doi }
+  })
+  const { citation, alternatives, notes, ...rest } = paper
+  return {
+    ...rest, citation: withoutRaw(citation),
+    notes: historySlice(notes, 0, note => note), noteCount: notes.length,
+    alternatives: historySlice(alternatives, 0, alternativeView), alternativeCount: alternatives.length,
+    versions, merges: op.store.history(paper.workId),
+  }
+}
+
+// Report the weakest OCR word touched by this excerpt only. A Tesseract
+// score is not a calibrated probability or a claim about the whole page.
+function recognitionScore(unit: PaperUnit, ref: EvidenceRef) {
+  if (unit.method !== 'ocr') return {}
+  let lowest = Infinity
+  for (const box of unit.boxes) {
+    if (box.end > ref.start && box.start < ref.end && box.confidence !== undefined &&
+        box.confidence >= 0 && box.confidence <= 100) lowest = Math.min(lowest, box.confidence)
+  }
+  return lowest === Infinity ? {} : { minOcrConfidence: lowest }
+}
+
+export async function readSection(op: PaperAccess, input: {
+  sourceId: string; section?: string; page?: number; offset?: number; limit?: number; charOffset?: number
+}) {
+  const { sourceId, section, page, offset = 0, limit = 12, charOffset = 0 } = input
+  if (charOffset && limit !== 1) throw ApiError.badRequest('Read one passage at a time')
+  const { attachment } = selected(op, sourceId)
+  const source = op.store.source(sourceId)
+  if (!attachment || !source || !await originalBytes(op.store, source, op.external, op.signal)) {
+    throw ApiError.notFound('Original unavailable')
+  }
+  selected(op, sourceId)
+  const units = op.store.units(sourceId, offset, limit + 1, section, page)
+  const records = units.slice(0, limit).map(unit => {
+    let end = Math.min(unit.text.length, charOffset + MAX_EVIDENCE_CHARS)
+    if (end < unit.text.length && /[\uDC00-\uDFFF]/u.test(unit.text[end]!)) end--
+    const ref = createEvidenceRef({
+      kind: 'paper', sourceId, scopeId: op.store.scopeId,
+      revision: attachment.revision, unitId: unit.unitId, text: unit.text,
+    }, charOffset, end)
+    return {
+      ref, page: unit.page, paragraph: unit.paragraph, section: unit.section, method: unit.method,
+      ...recognitionScore(unit, ref),
+      quote: unit.text.slice(ref.start, ref.end), truncated: ref.end !== unit.text.length,
+    }
+  })
+  const result = resultPage<(typeof records)[number]>()
+  for (const record of records) {
+    if (!result.append(record)) break
+  }
+  const next = units.length > result.items.length ? offset + result.items.length : undefined
+  return { records: result.items, next, incomplete: attachment.quality !== 'text' }
+}
+
+export async function resolveWithAnchor(op: PaperAccess, ref: EvidenceRef) {
+  return locate(op, ref, paperRun(op))
+}
+
+async function locate(op: PaperAccess, ref: EvidenceRef, run: ReturnType<typeof paperRun>) {
+  const result = await run.resolve('papers', ref)
+  if (result.status !== 'verified') return result
+  op.check()
+  const unit = op.store.unit(ref.sourceId, ref.unitId)
+  if (!unit || !selected(op, ref.sourceId).attachment) return { status: 'unavailable' as const }
+  const { page, paragraph, section, boxes, method, pageWidth, pageHeight } = unit
+  return { ...result, anchor: {
+    page, paragraph, section, method, pageWidth, pageHeight, ...recognitionScore(unit, ref),
+    boxes: boxes.filter(b => b.end > ref.start && b.start < ref.end),
+  } }
+}
+
+export async function annotationRef(op: PaperAccess, input: { sourceId: string; unitId: string; start: number; end: number }) {
+  const { sourceId, unitId, start, end } = input
+  const { attachment } = selected(op, sourceId)
+  if (!attachment) throw ApiError.notFound('No original')
+  const unit = op.store.unit(sourceId, unitId)
+  if (!unit) throw ApiError.notFound('Unit unavailable')
+  const ref = createEvidenceRef({
+    kind: 'paper', scopeId: op.store.scopeId, sourceId, unitId, revision: attachment.revision, text: unit.text,
+  }, start, end)
+  return resolveWithAnchor(op, ref)
+}
+
+type NoteReceipt = { id: string; revision: string; noteId: string }
+
+// Return a complete, verified page or no excerpts. The request-local
+// review shares a managed file check, never an authorization or a quote.
+export async function resolvePageWithAnchors(op: PaperAccess, refs: EvidenceRef[]) {
+  const review = evidenceReview(op)
+  const first = refs[0]
+  if (!first || refs.length > PAPER_READER_PAGE_SIZE || refs.some(ref =>
+    ref.kind !== 'paper' || ref.scopeId !== op.store.scopeId ||
+    ref.sourceId !== first.sourceId || ref.revision !== first.revision)) {
+    return { status: 'unavailable' as const }
+  }
+  const records = []
+  for (const ref of refs) {
+    const hit = await locate(op, ref, review.run)
+    review.check()
+    if (hit.status !== 'verified') return hit
+    records.push(hit)
+  }
+  return { status: 'verified' as const, records }
+}
+
+function evidenceReview(op: PaperAccess) {
+  op.check()
+  const stamp = op.store.readStamp()
+  const run = boundRun(op, stamp)
+  const check = () => {
+    op.check()
+    if (op.store.readStamp() !== stamp) throw ApiError.conflict('Library changed')
+  }
+  return {
+    run, check,
+    async verified(link: EvidenceLink) {
+      const valid = link.ref.kind === 'paper' && (await run.resolve('papers', link.ref)).status === 'verified'
+      check()
+      return valid
+    },
+  }
+}
+
+async function verifyLinks(op: PaperAccess, links: EvidenceLink[]) {
+  const review = evidenceReview(op)
+  const sources = new Set<string>()
+  for (const link of links) {
+    if (!await review.verified(link)) throw ApiError.conflict('Evidence no longer available')
+    sources.add(link.ref.sourceId)
+  }
+  return () => {
+    review.check()
+    for (const source of sources) selected(op, source)
+  }
+}
+
+export async function editNote(op: PaperAccess, id: string, noteId: string, input: {
+  requestId: string; expectedRevision: string; text: string
+}) {
+  op.check()
+  const action = ['editNote', id, noteId, input]
+  const prior = op.store.replay<NoteReceipt>(op.actor, input.requestId, action)
+  if (prior) return prior
+  const paper = op.store.require(id, input.expectedRevision)
+  const note = paper.notes.find(n => n.id === noteId)
+  if (!note) throw ApiError.notFound('Note unavailable')
+  const check = await verifyLinks(op, note.links)
+  return op.store.receipt(op.actor, input.requestId, action, () => {
+    // A source or the note itself may have changed while reading the original PDF.
+    op.store.require(id, input.expectedRevision)
+    check()
+    note.text = input.text
+    note.userEditedAt = new Date().toISOString()
+    return { ...op.store.update(paper), noteId }
+  })
+}
+
+export async function addNote(op: PaperAccess, input: {
+  id: string; expectedRevision: string; kind: Note['kind']; text: string; links?: EvidenceLink[]; requestId: string
+}, author: Note['author']) {
+  op.check()
+  // Saving the first note advances the edition and retires the old pick.
+  // A retry only returns identifiers, never a quote from that retired grant.
+  const prior = op.store.replay<NoteReceipt>(op.actor, input.requestId, ['note', input])
+  if (prior) return prior
+  const links = [...new Map((input.links ?? []).map(link => [
+    [link.claimId, link.relation, link.ref.digest].join(':'), link,
+  ])).values()]
+  if ((input.kind === 'claim' && !links.some(l => l.relation === 'supports')) ||
+      (input.kind === 'counterevidence' && !links.some(l => l.relation === 'contradicts'))) {
+    throw ApiError.badRequest('Evidence required')
+  }
+  const check = await verifyLinks(op, links)
+  return op.store.receipt(op.actor, input.requestId, ['note', input], () => {
+    const paper = op.store.require(input.id, input.expectedRevision)
+    check()
+    const note: Note = {
+      id: randomUUID(), text: input.text, author, kind: input.kind, links, createdAt: new Date().toISOString(),
+    }
+    paper.notes.push(note)
+    return { ...op.store.update(paper), noteId: note.id }
+  })
+}
+
+export async function visibleNotes(op: PaperAccess, paper: Paper, offset = 0, limit = 20) {
+  const review = evidenceReview(op)
+  const page = resultPage<Note>()
+  let index = offset
+  // Never expose a linked note if any cited source stopped being readable.
+  // Limit verification work even if all of the links are stale.
+  for (; index < Math.min(paper.notes.length, offset + limit); index++) {
+    const note = paper.notes[index]!
+    let include = true
+    for (const link of note.links) {
+      if (!await review.verified(link)) {
+        include = false
+        break
+      }
+    }
+    if (include && !page.append(note)) break
+  }
+  review.check()
+  return { notes: page.items, next: index < paper.notes.length ? index : undefined, revision: paper.revision }
+}

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 
-import type { ActivityStatsResponse } from '../../api/activityStats'
 import { SettingsGroup, SettingsSection } from '@/components/settings/SettingsSection'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { cx } from '@/lib/cx'
@@ -11,6 +10,7 @@ import {
   buildHeatmapDays,
   buildMonthLabels,
   formatDateLabel,
+  type HeatmapData,
   type HeatmapDay,
   type HeatmapMode,
 } from './heatmapModel'
@@ -65,14 +65,22 @@ function cellTitle(day: HeatmapDay, locale: Locale, t: Translate) {
   return formatDateLabel(day.date, locale)
 }
 
-function cellDetail(day: HeatmapDay, locale: Locale, t: Translate) {
+function cellDetail(day: HeatmapDay, locale: Locale, t: Translate, missingLabel?: string) {
+  const sessions = t(day.sessionCount === 1 ? 'settings.activity.count.sessionOne' : 'settings.activity.count.sessionOther', { count: day.sessionCount })
+  if (missingLabel && day.tokens === 0) {
+    return day.sessionCount > 0 && day.mode !== 'cumulative' ? `${sessions} · ${missingLabel}` : missingLabel
+  }
   const tokens = formatTokenAmount(day.tokens, locale).text
   if (day.mode === 'cumulative') return t('settings.activity.tokenValue', { tokens })
-  const sessions = t(day.sessionCount === 1 ? 'settings.activity.count.sessionOne' : 'settings.activity.count.sessionOther', { count: day.sessionCount })
   return `${sessions} · ${tokens} ${t('settings.activity.tokens')}`
 }
 
-export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; locale: Locale }) {
+export function TokenHeatmap({ stats, locale, missingLabel }: {
+  stats: HeatmapData
+  locale: Locale
+  /** A sampled source cannot establish zero usage for an empty cell. */
+  missingLabel?: string
+}) {
   const t = useTranslation()
   const measureRef = useRef<HTMLDivElement | null>(null)
   const tooltipRef = useRef<HTMLDivElement | null>(null)
@@ -197,12 +205,13 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
               >
                 {days.map((day) => {
                   const title = cellTitle(day, locale, t)
-                  const detail = cellDetail(day, locale, t)
+                  const detail = cellDetail(day, locale, t, missingLabel)
                   return (
                     <button
                       key={day.date}
                       type="button"
                       role="gridcell"
+                      tabIndex={missingLabel && day.tokens === 0 && day.sessionCount === 0 ? -1 : undefined}
                       aria-label={`${title}: ${detail}`}
                       aria-describedby={activeDate === day.date ? `activity-day-tooltip-${day.date}` : undefined}
                       className={cx(
@@ -233,8 +242,9 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
                 style={tooltipStyle}
               >
                 <div className="truncate font-medium text-[var(--color-activity-tooltip-text)]">{cellTitle(tooltipDay, locale, t)}</div>
-                <div className="mt-0.5 truncate tabular-nums text-[var(--color-activity-tooltip-muted)]" title={tokenAmountTitle(tooltipDay.tokens, locale)}>
-                  {cellDetail(tooltipDay, locale, t)}
+                <div className="mt-0.5 truncate tabular-nums text-[var(--color-activity-tooltip-muted)]"
+                  title={missingLabel && tooltipDay.tokens === 0 ? missingLabel : tokenAmountTitle(tooltipDay.tokens, locale)}>
+                  {cellDetail(tooltipDay, locale, t, missingLabel)}
                 </div>
               </div>
             ) : null}

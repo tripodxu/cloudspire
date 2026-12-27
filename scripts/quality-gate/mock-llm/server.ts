@@ -33,9 +33,13 @@ export type MockLlmServer = {
 export const MOCK_IMAGE_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='
 const MODEL_FALLBACK = 'mock-model'
 
-function usage(outputTokens: number) {
+// Optional, only for workloads that need real window pressure. All regular
+// mock scenarios retain the fixed 12 input / 8 output token fixture.
+type TokenEstimate = (value: unknown) => number
+
+function usage(outputTokens: number, inputTokens = 12) {
   return {
-    input_tokens: 12,
+    input_tokens: inputTokens,
     output_tokens: outputTokens,
     cache_creation_input_tokens: 0,
     cache_read_input_tokens: 0,
@@ -62,6 +66,8 @@ function streamReply(
   content: MockContentBlock[],
   stopReason: string,
   chunkDelayMs: number,
+  inputTokens: number,
+  outputTokens: number,
 ): Response {
   const encoder = new TextEncoder()
   let cancelled = false
@@ -80,7 +86,7 @@ function streamReply(
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: usage(1),
+          usage: usage(1, inputTokens),
         },
       })
       for (const [index, block] of content.entries()) {
@@ -108,7 +114,7 @@ function streamReply(
       push('message_delta', {
         type: 'message_delta',
         delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: { output_tokens: 8 },
+        usage: { output_tokens: outputTokens },
       })
       push('message_stop', { type: 'message_stop' })
       if (cancelled) return
@@ -125,7 +131,9 @@ function streamReply(
   })
 }
 
-function handleMessages(record: RecordedRequest, replyFor: (request: MockRequest) => MockReply): Response {
+function handleMessages(
+  record: RecordedRequest, replyFor: (request: MockRequest) => MockReply, estimate?: TokenEstimate,
+): Response {
   const request = record.body
   const reply = replyFor(request)
   if (reply.kind === 'error') {
@@ -137,8 +145,10 @@ function handleMessages(record: RecordedRequest, replyFor: (request: MockRequest
   }
 
   const model = request.model || MODEL_FALLBACK
+  const inputTokens = estimate?.(request) ?? 12
+  const outputTokens = estimate?.(reply.content) ?? 8
   if (request.stream) {
-    return streamReply(record, model, reply.content, reply.stopReason, reply.chunkDelayMs ?? 0)
+    return streamReply(record, model, reply.content, reply.stopReason, reply.chunkDelayMs ?? 0, inputTokens, outputTokens)
   }
   record.outcome = 'completed'
   return Response.json({
@@ -149,11 +159,11 @@ function handleMessages(record: RecordedRequest, replyFor: (request: MockRequest
     content: reply.content,
     stop_reason: reply.stopReason,
     stop_sequence: null,
-    usage: usage(8),
+    usage: usage(outputTokens, inputTokens),
   })
 }
 
-export function startMockLlmServer(replyFor = decideReply): MockLlmServer {
+export function startMockLlmServer(replyFor = decideReply, estimate?: TokenEstimate): MockLlmServer {
   const requests: RecordedRequest[] = []
   const imageRequests: MockLlmServer['imageRequests'] = []
   const searchRequests: MockLlmServer['searchRequests'] = []
@@ -204,12 +214,12 @@ export function startMockLlmServer(replyFor = decideReply): MockLlmServer {
 
       const body = (await req.json().catch(() => ({}))) as MockRequest & { stream?: boolean }
       if (path.endsWith('/v1/messages/count_tokens')) {
-        return Response.json({ input_tokens: 12 })
+        return Response.json({ input_tokens: estimate?.(body) ?? 12 })
       }
       if (path.endsWith('/v1/messages')) {
         const record: RecordedRequest = { path, stream: body.stream === true, body, receivedAt: Date.now(), outcome: 'pending' }
         requests.push(record)
-        return handleMessages(record, replyFor)
+        return handleMessages(record, replyFor, estimate)
       }
       return new Response('not found', { status: 404 })
     },

@@ -1,4 +1,5 @@
 import { api, apiGetBlob, type ApiRequestOptions } from './client'
+import { connectionTarget } from './connectionScope'
 import type { SlashCommandOption } from '../types/slashCommand'
 import type { AgentTaskNotification } from '../types/chat'
 import type { AgentProfile, LocalIndexStatus, SessionListItem, MessageEntry } from '../types/session'
@@ -572,7 +573,7 @@ export type TurnCheckpointDiffResult = WorkspaceDiffResult & {
 type GitInfoListener = (info: SessionGitInfo) => void
 type GitInfoInvalidateListener = () => void
 
-const gitInfoRequests = new Map<string, Promise<SessionGitInfo>>()
+const gitInfoRequests = new Map<string, { signal: AbortSignal; promise: Promise<SessionGitInfo> }>()
 const gitInfoInFlightCounts = new Map<string, number>()
 const gitInfoGenerations = new Map<string, number>()
 const gitInfoListeners = new Map<string, Set<GitInfoListener>>()
@@ -598,13 +599,15 @@ function notifyGitInfoListeners(sessionId: string, info: SessionGitInfo) {
 }
 
 function getSessionGitInfo(sessionId: string) {
+  const { signal } = connectionTarget()
   const pending = gitInfoRequests.get(sessionId)
-  if (pending) return pending
+  if (pending?.signal === signal) return pending.promise
 
   const generation = gitInfoGenerations.get(sessionId) ?? 0
   gitInfoInFlightCounts.set(sessionId, (gitInfoInFlightCounts.get(sessionId) ?? 0) + 1)
-  const request = api.get<SessionGitInfo>(`/api/sessions/${sessionId}/git-info`)
+  const request = api.get<SessionGitInfo>(`/api/sessions/${sessionId}/git-info`, { signal })
   const trackedRequest = request.then((info) => {
+    signal.throwIfAborted()
     if ((gitInfoGenerations.get(sessionId) ?? 0) === generation) {
       notifyGitInfoListeners(sessionId, info)
     }
@@ -616,12 +619,12 @@ function getSessionGitInfo(sessionId: string) {
     } else {
       gitInfoInFlightCounts.set(sessionId, remaining)
     }
-    if (gitInfoRequests.get(sessionId) === trackedRequest) {
+    if (gitInfoRequests.get(sessionId)?.promise === trackedRequest) {
       gitInfoRequests.delete(sessionId)
     }
     cleanupGitInfoSessionState(sessionId)
   })
-  gitInfoRequests.set(sessionId, trackedRequest)
+  gitInfoRequests.set(sessionId, { signal, promise: trackedRequest })
   return trackedRequest
 }
 
@@ -838,11 +841,11 @@ export const sessionsApi = {
     return api.get<{ call: TraceCallRecord }>(`/api/sessions/${sessionId}/trace/calls/${callId}${suffix}`)
   },
 
-  create(input?: string | CreateSessionRequest) {
+  create(input?: string | CreateSessionRequest, options?: ApiRequestOptions) {
     const body = typeof input === 'string'
       ? (input ? { workDir: input } : {})
       : (input ?? {})
-    return api.post<CreateSessionResponse>('/api/sessions', body)
+    return api.post<CreateSessionResponse>('/api/sessions', body, options)
   },
 
   branch(sessionId: string, body: BranchSessionRequest) {

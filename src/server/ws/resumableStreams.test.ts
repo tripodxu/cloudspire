@@ -786,6 +786,33 @@ describe('resumable session streams', () => {
       { seq: 2, type: 'content_delta', text: 'kept' },
     ])
   })
+
+  test('high-churn acknowledgements compact the O(1) frame queue without losing subsequent replay ordering', () => {
+    const { inner, handler } = setup({ frames: 1000, bytes: 1024 * 1024 })
+    const first = socket({ streamId: STREAM, ack: 0 })
+    handler.open(first)
+    const virtual = inner.opened[0]!
+    // Keep two unacknowledged frames. A full ACK would only exercise the clear path.
+    for (let i = 1; i <= 600; i++) {
+      virtual.send(JSON.stringify({ type: 'delta', idx: i }))
+      if (i % 150 === 0) {
+        handler.message(first, JSON.stringify({ type: 'ping', ack: i - 1 }))
+      }
+    }
+    handler.close(first, 1006, '')
+    virtual.send('{"type":"delta","idx":601}')
+    virtual.send('{"type":"delta","idx":602}')
+
+    const second = socket({ streamId: STREAM, ack: 599, epoch: 'epoch1' })
+    handler.open(second)
+    expect(second.frames()).toEqual([
+      { type: 'stream_attached', v: 1, stream: STREAM, epoch: 'epoch1', resumed: true, cack: 0, next: 600, last: 603 },
+      { seq: 600, type: 'delta', idx: 599 },
+      { seq: 601, type: 'delta', idx: 600 },
+      { seq: 602, type: 'delta', idx: 601 },
+      { seq: 603, type: 'delta', idx: 602 },
+    ])
+  })
 })
 
 describe('resume request parsing', () => {

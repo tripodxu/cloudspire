@@ -217,6 +217,18 @@ export const SDKControlMcpStatusResponseSchema = lazySchema(() =>
     ),
 )
 
+// Validate the operation-specific payload again in the on-demand CLI handler.
+export const SDKControlResearchContextRequestSchema = lazySchema(() =>
+  z.strictObject({
+    subtype: z.literal('research_context'),
+    version: z.literal(1),
+    sessionId: z.string().uuid(),
+    generation: z.string().uuid(),
+    operation: z.enum(['select', 'disable', 'turn', 'state', 'command', 'preview']),
+    payload: z.unknown(),
+  }),
+)
+
 export const SDKControlGetContextUsageRequestSchema = lazySchema(() =>
   z
     .object({
@@ -700,6 +712,7 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlSetPromptSuggestionsRequestSchema(),
     SDKControlSetFastModeRequestSchema(),
     SDKControlMcpStatusRequestSchema(),
+    SDKControlResearchContextRequestSchema(),
     SDKControlGetContextUsageRequestSchema(),
     SDKControlGetSessionUsageRequestSchema(),
     SDKHookCallbackRequestSchema(),

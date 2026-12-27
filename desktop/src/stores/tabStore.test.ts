@@ -4,7 +4,7 @@ import { ApiError } from '../api/client'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
 import { useSessionStore } from './sessionStore'
 import { useUIStore } from './uiStore'
-import { SETTINGS_TAB_ID, MARKET_TAB_ID, CONNECTORS_TAB_ID, useTabStore } from './tabStore'
+import { SETTINGS_TAB_ID, MARKET_TAB_ID, CONNECTORS_TAB_ID, PAPERS_TAB_ID, GITHUB_TAB_ID, hasPersistedTabsToRestore, useTabStore } from './tabStore'
 
 vi.mock('../api/sessions', () => ({
   sessionsApi: {
@@ -46,6 +46,37 @@ describe('tabStore', () => {
       expect(useTabStore.getState().activeTabId).toBe(origin)
     }
     useTabStore.setState({ tabs: [], activeTabId: null })
+  })
+
+  it('never persists or reopens a paper grant or a synthetic paper tab as a session', async () => {
+    const store = useTabStore.getState()
+    store.openTab(MARKET_TAB_ID, 'Market', 'market')
+    store.openTab(PAPERS_TAB_ID, 'Private selection', 'papers')
+    store.saveTabs()
+    const snapshot = JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)
+    expect(snapshot.activeTabId).toBe(MARKET_TAB_ID)
+    expect(snapshot.openTabs).toHaveLength(1)
+    expect(JSON.stringify(snapshot)).not.toContain('Private selection')
+    const oldTabs = [{ sessionId: PAPERS_TAB_ID, title: 'Legacy library' }, ...snapshot.openTabs]
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({ openTabs: oldTabs, activeTabId: PAPERS_TAB_ID }))
+    useTabStore.setState({ tabs: [], activeTabId: null })
+    await store.restoreTabs()
+    expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual([MARKET_TAB_ID])
+    expect(sessionsApi.getSummary).not.toHaveBeenCalledWith(PAPERS_TAB_ID)
+  })
+
+  it('ignores both research IDs in a legacy layout even if tagged as ordinary sessions', async () => {
+    const openTabs = [PAPERS_TAB_ID, GITHUB_TAB_ID].map(sessionId => ({ sessionId, title: 'private label', type: 'session' as const }))
+    localStorage.setItem('cloudspire-open-tabs', JSON.stringify({ openTabs, activeTabId: GITHUB_TAB_ID }))
+    expect(hasPersistedTabsToRestore()).toBe(false)
+    const store = useTabStore.getState()
+    await store.restoreTabs()
+    expect(useTabStore.getState().tabs).toEqual([])
+    expect(sessionsApi.getSummary).not.toHaveBeenCalledWith(GITHUB_TAB_ID)
+    expect(sessionsApi.getSummary).not.toHaveBeenCalledWith(PAPERS_TAB_ID)
+    for (const tab of openTabs) store.openTab(tab.sessionId, tab.title, tab.type)
+    store.saveTabs()
+    expect(JSON.parse(localStorage.getItem('cloudspire-open-tabs')!)).toEqual({ openTabs: [], activeTabId: null })
   })
 
   it('migrates an untyped connector tab identity and restores it without a server session', async () => {

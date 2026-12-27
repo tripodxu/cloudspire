@@ -1,23 +1,31 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { ChartNoAxesCombined, ChevronRight } from 'lucide-react'
+import { ApiError } from '@/api/client'
+import { connectionRequest, connectionTarget } from '@/api/connectionScope'
+import type { UsageObserver } from '@/components/chat/insights/ContextInsights'
+import { Button } from '@/components/ui/Button'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { isRemoteServerMode } from '@/lib/serverModeState'
 import {
   sessionsApi,
-  type SessionContextSnapshot,
   type SessionUsageSnapshot,
 } from '../../api/sessions'
 import { useTranslation } from '../../i18n'
 import type { ChatState } from '../../types/chat'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
-import { useDismissable } from '../../hooks/useDismissable'
+import { useDismissable, type DismissReason } from '../../hooks/useDismissable'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import { deriveSessionUsageMetrics, formatTtftMs } from '../../lib/sessionUsageMetrics'
-import { useContextUsageStore, type ContextUsageRevision } from '@/stores/contextUsageStore'
+import { pickUsedContextCategory, useContextUsageStore, type ContextUsageRevision } from '@/stores/contextUsageStore'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import {
   ContextUsageDetails,
   type ContextUsageDetailsStatus,
   type ContextUsageSessionStats,
 } from './ContextUsageDetails'
+
+const ContextInsights = lazy(() => import('@/components/chat/insights/ContextInsights'))
 
 type Props = {
   sessionId?: string
@@ -60,9 +68,9 @@ const FORCED_REFRESH_RETRY_MS = 5_000
 const POPOVER_WIDTH = 340
 const POPOVER_GAP = 8
 const VIEWPORT_MARGIN = 16
-// The collapsed panel is much shorter than the old always-expanded breakdown; the expanded
-// section scrolls inside the panel via overflow-y-auto instead of growing the cap back.
-const POPOVER_MAX_HEIGHT = 340
+// Room for the ordinary breakdown, the optional action and a wrapped summary.
+// The action stays in its own row when the available space is smaller.
+const POPOVER_MAX_HEIGHT = 420
 
 type PopoverPosition = {
   top?: number
@@ -90,32 +98,6 @@ function formatUpdatedAt(timestamp: number | null, t: ReturnType<typeof useTrans
   if (elapsedMs < 60_000) return t('contextIndicator.updatedNow')
   const minutes = Math.max(1, Math.floor(elapsedMs / 60_000))
   return t('contextIndicator.updatedMinutes', { count: minutes })
-}
-
-function pickUsedContextCategory(context: SessionContextSnapshot, totalTokens = context.totalTokens) {
-  const ignored = new Set(['free space', 'autocompact buffer'])
-  // No top-N cap: the segmented bar compresses any count into one strip, and the collapsible
-  // breakdown is the diagnostic view where the long tail (MCP tools, memory files) matters.
-  const categories = context.categories
-    .filter((category) => category.tokens > 0 && !category.isDeferred && !ignored.has(category.name.toLowerCase()))
-    .map((category) => ({ ...category }))
-  if (categories.length === 0) return categories
-  const fixed = categories.filter((category) => category.name !== 'Messages')
-  const fixedTotal = fixed.reduce((sum, category) => sum + category.tokens, 0)
-  if (fixedTotal > totalTokens) {
-    // A newer reading can be smaller than the earlier category estimates.
-    // Keep the breakdown bounded by the same total as the headline meter.
-    let remaining = totalTokens
-    fixed.forEach((category, index) => {
-      category.tokens = index === fixed.length - 1 ? remaining : Math.floor(category.tokens * totalTokens / fixedTotal)
-      remaining -= category.tokens
-    })
-    return fixed.filter((category) => category.tokens > 0).sort((a, b) => b.tokens - a.tokens)
-  }
-  const messages = categories.find((category) => category.name === 'Messages')
-  if (messages) messages.tokens = totalTokens - fixedTotal
-  else if (totalTokens > fixedTotal) categories.push({ name: 'Messages', tokens: totalTokens - fixedTotal, color: 'var(--color-brand)' })
-  return categories.filter((category) => category.tokens > 0).sort((a, b) => b.tokens - a.tokens)
 }
 
 function firstNonEmpty(...values: Array<string | undefined | null>) {
@@ -206,16 +188,33 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   // Narrow composer (Workbench / small window) and real H5 share the sheet
   // presentation so the breakdown is never clipped by chat-column overflow.
   const preferSheet = compact || isMobileBrowser
-  const contextEnabled = shouldFetchContext(sessionId, draft, messageCount, chatState)
-  const cached = useContextUsageStore((state) => sessionId ? state.bySession[sessionId] : undefined)
+  // A profile switch rotates the client before the old tabs unmount.
+  // Even a same-ID reading on the new server belongs to a different tab.
+  const binding = useMemo(() => ({ sessionId, target: connectionTarget() }), [sessionId])
+  const sameServer = binding.target.server === connectionTarget().server
+  const contextEnabled = sameServer && shouldFetchContext(sessionId, draft, messageCount, chatState)
+  const cached = useContextUsageStore(state => sameServer && sessionId ? state.bySession[sessionId] : undefined)
+  const generation = useContextUsageStore(state => state.connectionGeneration)
+  const [inspecting, setInspecting] = useState<string | null>(null)
+  const scope = JSON.stringify([generation, sessionId, runtimeSelectionKey])
+  const insightsOpen = contextEnabled && inspecting === scope && isDesktopRuntime() && !isRemoteServerMode()
   const context = contextEnabled ? cached?.context ?? null : null
   const contextSource = cached?.source ?? null
-  const loading = contextEnabled && (!cached || cached.inFlight !== null)
+  const hasReading = Boolean(cached)
+  const detached = !sameServer || (!hasReading && binding.target !== connectionTarget())
+  const loading = contextEnabled && Boolean(cached?.inFlight)
   const error = cached?.error ?? null
   const updatedAt = cached?.updatedAt ?? null
   const inspectionModel = cached?.model ?? null
   const [usage, setUsage] = useState<SessionUsageSnapshot | null>(null)
-  const usageSessionIdRef = useRef<string | undefined>(undefined)
+  const usageScopeRef = useRef<string | undefined>(undefined)
+  const usageAt = useRef(0)
+  const usageSettled = useRef(false)
+  const [observer, setObserver] = useState<UsageObserver | null>(null)
+  const [usageError, setUsageError] = useState<string | null>(null)
+  const watching = insightsOpen ? observer : null
+  const polling = !watching || chatState !== 'idle'
+
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsOpenRef = useRef(false)
   const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null)
@@ -229,17 +228,36 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   const closeDetails = useCallback(() => {
     detailsOpenRef.current = false
     setDetailsOpen(false)
-    if (sessionId) useContextUsageStore.getState().cancelDetails(sessionId)
-  }, [sessionId])
+    if (sessionId && binding.target.server === connectionTarget().server) {
+      useContextUsageStore.getState().cancelDetails(sessionId)
+    }
+  }, [binding, sessionId])
+
+  useLayoutEffect(() => {
+    if (hasReading) return
+    usageSettled.current = false
+    usageScopeRef.current = undefined
+    setUsage(null)
+    setUsageError(null)
+    // A denied inspection clears the shared entry and ends this popover's
+    // polling lifetime. An explicit re-open can try again after authorization.
+    if (contextEnabled && detailsOpenRef.current) closeDetails()
+  }, [hasReading, contextEnabled, closeDetails])
 
   const refresh = useCallback(async (mode: 'restore' | 'auto' | 'manual' | 'force' = 'manual', includeDetails = false): Promise<boolean> => {
-    if (!contextEnabledRef.current || !sessionId) return false
-    return useContextUsageStore.getState().refresh(sessionId, revisionRef.current, mode, isDocumentVisible(), includeDetails)
-  }, [sessionId])
+    const current = useContextUsageStore.getState()
+    if (!contextEnabledRef.current || !sessionId || current.connectionGeneration !== generation ||
+        binding.target.server !== connectionTarget().server) return false
+    if (mode !== 'manual' && !current.bySession[sessionId] &&
+        (mode !== 'restore' || binding.target !== connectionTarget())) return false
+    return current.refresh(sessionId, revisionRef.current, mode, isDocumentVisible(), includeDetails)
+  }, [binding, generation, sessionId])
 
   useEffect(() => () => {
-    if (sessionId) useContextUsageStore.getState().cancelDetails(sessionId)
-  }, [sessionId])
+    if (sessionId && binding.target.server === connectionTarget().server) {
+      useContextUsageStore.getState().cancelDetails(sessionId)
+    }
+  }, [binding, sessionId])
 
   const forceRefreshWithRetry = useCallback(() => {
     if (!contextEnabledRef.current) return () => {}
@@ -250,8 +268,10 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
       if (ok || cancelled) return
       retryTimer = setTimeout(() => {
         const current = sessionId ? useContextUsageStore.getState().bySession[sessionId] : undefined
+        // A cleared or denied session no longer owns this retry.
+        if (!current) return
         // The cheap active poll may already have recovered before this retry.
-        if (current?.snapshotRevision && current.snapshotRevision !== previousSnapshot && !current.error) return
+        if (current.snapshotRevision && current.snapshotRevision !== previousSnapshot && !current.error) return
         void refresh('force')
       }, FORCED_REFRESH_RETRY_MS)
     })
@@ -269,19 +289,23 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   }, [])
   // A normal streaming frame or history hydration must not cancel recovery
   // for the boundary being inspected. Identity changes and unmount still do.
-  useEffect(() => cancelBoundaryRetry, [cancelBoundaryRetry, contextEnabled, runtimeSelectionKey, sessionId])
+  useEffect(() => cancelBoundaryRetry, [cancelBoundaryRetry, contextEnabled, generation, runtimeSelectionKey, sessionId])
 
-  const previousRef = useRef<(ContextUsageRevision & { sessionId?: string; enabled: boolean }) | null>(null)
+  useLayoutEffect(() => {
+    setInspecting(null)
+  }, [scope, contextEnabled])
+
+  const previousRef = useRef<(ContextUsageRevision & { sessionId?: string; enabled: boolean; generation: number }) | null>(null)
   useEffect(() => {
     const previous = previousRef.current
-    previousRef.current = { sessionId, enabled: contextEnabled, ...revisionRef.current }
+    previousRef.current = { sessionId, generation, enabled: contextEnabled, ...revisionRef.current }
     if (!contextEnabled) {
-      if (sessionId) useContextUsageStore.getState().clearSession(sessionId)
+      if (sameServer && sessionId) useContextUsageStore.getState().clearSession(sessionId)
       return
     }
     // A tab switch restores that session's reading/request. Counters from two
     // different sessions must never be compared as compaction or turn events.
-    if (!previous || previous.sessionId !== sessionId || !previous.enabled) {
+    if (!previous || previous.generation !== generation || previous.sessionId !== sessionId || !previous.enabled) {
       void refresh('restore')
     } else if (previous.refreshNonce !== refreshNonce || (previous.chatState !== 'idle' && chatState === 'idle')) {
       // Turn completion, compaction and replacement-runtime readiness bypass
@@ -294,7 +318,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     } else if (previous.messageCount !== messageCount || previous.contentRevision !== contentRevision) {
       void refresh('auto')
     }
-  }, [cancelBoundaryRetry, chatState, contextEnabled, contentRevision, forceRefreshWithRetry, messageCount, refresh, refreshNonce, runtimeSelectionKey, sessionId])
+  }, [cancelBoundaryRetry, chatState, contextEnabled, contentRevision, forceRefreshWithRetry, generation, messageCount, refresh, refreshNonce, runtimeSelectionKey, sameServer, sessionId])
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -320,25 +344,45 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   // sits next to, and closing the panel takes the timer with it — nothing runs in the
   // background, and a hidden document skips its ticks rather than queueing them.
   useEffect(() => {
-    if (!detailsOpen || !sessionId) return
+    if (detached || (!detailsOpen && !watching) || !sessionId) return
     if (typeof sessionsApi.getSessionUsage !== 'function') return
-    let cancelled = false
     // The poll interval is shorter than the request deadline, so a slow server would otherwise
     // let ticks stack up behind the in-flight one. Skipping a tick loses nothing: the answer
     // that is still outstanding is the same answer the new tick would have asked for.
     let inFlight = false
-    const controller = new AbortController()
+    const controller = connectionRequest()
 
     const load = () => {
-      if (inFlight || !isDocumentVisible()) return
+      if (controller.signal.aborted || inFlight || !isDocumentVisible()) return
       inFlight = true
       void sessionsApi.getSessionUsage(sessionId, controller.signal)
         .then((inspection) => {
-          if (cancelled || !inspection.usage) return
-          usageSessionIdRef.current = sessionId
+          if (controller.signal.aborted) return
+          if (!inspection.usage) {
+            // A later snapshot may drop the totals after a CLI restart. Never
+            // present the previous process's counters as the new reading.
+            usageSettled.current = false
+            setUsage(null)
+            setUsageError(null)
+            return
+          }
+          usageScopeRef.current = scope
+          usageAt.current = Date.now()
+          usageSettled.current = !watching || !polling
+          setUsageError(null)
           setUsage(inspection.usage)
         })
-        .catch(() => {
+        .catch(error => {
+          if (controller.signal.aborted) return
+          if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+            usageSettled.current = false
+            setUsage(null)
+            useContextUsageStore.getState().clearSession(sessionId)
+            watching?.revoke()
+          } else if (watching) {
+            usageSettled.current = false
+            setUsageError(scope)
+          }
           // A failed poll (CLI busy, control timeout) leaves the last good numbers on screen.
           // The panel is a readout, not a task; a flickering error would be worse than a
           // value that is three seconds stale.
@@ -348,14 +392,16 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
         })
     }
 
-    load()
-    const timer = setInterval(load, USAGE_POLL_MS)
+    // Opening insights reuses the popover's current reading. Keep the same
+    // single poller during generation, and no timer for a settled window.
+    if (!watching || watching.manual || !usageSettled.current || usageScopeRef.current !== scope ||
+        Date.now() - usageAt.current >= USAGE_POLL_MS) load()
+    const timer = polling ? setInterval(load, USAGE_POLL_MS) : undefined
     return () => {
-      cancelled = true
       controller.abort()
       clearInterval(timer)
     }
-  }, [detailsOpen, sessionId])
+  }, [detached, detailsOpen, polling, scope, sessionId, watching])
 
   // If the presentation mode flips (Workbench drag, H5 resize), drop any open
   // shell so we don't leave a desktop popover stranded on a sheet layout.
@@ -365,8 +411,20 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
 
   const details = useMemo(() => {
     if (!context) return []
-    return pickUsedContextCategory(cached?.detailContext ?? context, context.totalTokens)
-  }, [cached?.detailContext, context])
+    const reading = cached?.detailContext ?? context
+    if (!insightsOpen) return pickUsedContextCategory(reading, context.totalTokens)
+    // The expanded composition already includes the live category bars.
+    // Restored sessions have only the ordinary estimate breakdown.
+    if (reading.summaryOnly || contextSource === 'live') return []
+    const labels = new Map([
+      ['Estimated context', t('contextIndicator.estimate')],
+      ['Input tokens', t('research.insights.input')],
+      ['Output tokens', t('research.insights.output')],
+      ['Cache read', t('research.insights.read')],
+      ['Cache write', t('research.insights.write')],
+    ])
+    return pickUsedContextCategory(reading, context.totalTokens).map(item => ({ ...item, name: labels.get(item.name) ?? item.name }))
+  }, [cached?.detailContext, context, contextSource, insightsOpen, t])
 
   const displayContext = context
   const hasPlaceholderContext = !displayContext && (
@@ -429,7 +487,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
 
   // Derived per render rather than memoized on `usage` alone: the session it belongs to lives in
   // a ref, so the guard has to run against the current sessionId every time.
-  const displayUsage = usageSessionIdRef.current === sessionId ? usage : null
+  const displayUsage = usageScopeRef.current === scope ? usage : null
   const sessionStats = useMemo<ContextUsageSessionStats | null>(() => {
     if (!displayUsage) return null
     const metrics = deriveSessionUsageMetrics(displayUsage)
@@ -465,14 +523,15 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
 
   const detailsBody = (
     <ContextUsageDetails
-      variant={preferSheet ? 'sheet' : 'popover'}
+      // Only MobileBottomSheet supplies its own model header.
+      variant={preferSheet && !insightsOpen ? 'sheet' : 'popover'}
       modelLabel={modelLabel}
       remainingLabel={remainingPercent}
       usedPercentLabel={percentPair?.used}
       usedTokens={usedTokens}
       maxTokens={maxTokens}
       categories={details}
-      sessionStats={sessionStats}
+      sessionStats={insightsOpen ? null : sessionStats}
       updatedAtLabel={displayContext ? formatUpdatedAt(updatedAt, t) : undefined}
       autoCompactLabel={displayContext?.autoCompactThreshold
         ? t('contextIndicator.autoCompactAt', { tokens: new Intl.NumberFormat().format(displayContext.autoCompactThreshold) })
@@ -483,7 +542,34 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     />
   )
 
-  const updatePopoverPosition = useCallback(() => {
+  const insightsEntry = detailsOpen && contextEnabled && isDesktopRuntime() && !isRemoteServerMode() ? (
+    <div className={preferSheet ? 'p-2' : 'shrink-0 border-t border-[var(--color-border)] p-2'}>
+      <Button
+        block
+        variant="ghost"
+        size="base"
+        aria-haspopup="dialog"
+        icon={<ChartNoAxesCombined size={15} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-brand)]" />}
+        onClick={() => {
+          closeDetails()
+          triggerRef.current?.focus({ preventScroll: true })
+          setInspecting(scope)
+        }}
+      >
+        <span className="flex-1 text-left">{t('research.insights.title')}</span>
+        <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
+      </Button>
+    </div>
+  ) : null
+
+  const focusDetails = useCallback((region: HTMLDivElement | null) => {
+    if (region && document.activeElement === triggerRef.current) {
+      region.focus({ preventScroll: true })
+    }
+  }, [])
+
+  const updatePopoverPosition = useCallback((event?: Event) => {
+    if (event?.target instanceof Node && popoverRef.current?.contains(event.target)) return
     const anchor = triggerRef.current
     if (!anchor) return
 
@@ -501,12 +587,17 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     const spaceAbove = rect.top - POPOVER_GAP - VIEWPORT_MARGIN
     const spaceBelow = viewportHeight - rect.bottom - POPOVER_GAP - VIEWPORT_MARGIN
     const placeAbove = spaceAbove >= 180 || spaceAbove >= spaceBelow
-    const availableHeight = Math.max(160, placeAbove ? spaceAbove : spaceBelow)
+    // If neither side can show even a short summary, keep both edges
+    // inside the viewport instead of forcing a minimum off screen.
+    const constrained = Math.max(spaceAbove, spaceBelow) < 160
+    const availableHeight = constrained
+      ? Math.max(0, viewportHeight - VIEWPORT_MARGIN * 2)
+      : placeAbove ? spaceAbove : spaceBelow
     const maxHeight = Math.min(POPOVER_MAX_HEIGHT, availableHeight)
 
     setPopoverPosition({
-      top: placeAbove ? undefined : rect.bottom + POPOVER_GAP,
-      bottom: placeAbove
+      top: constrained || placeAbove ? undefined : rect.bottom + POPOVER_GAP,
+      bottom: constrained ? VIEWPORT_MARGIN : placeAbove
         ? Math.max(VIEWPORT_MARGIN, viewportHeight - rect.top + POPOVER_GAP)
         : undefined,
       left,
@@ -533,32 +624,27 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     }
   }, [detailsOpen, preferSheet, updatePopoverPosition])
 
+  const dismissPopover = useCallback((reason: DismissReason) => {
+    closeDetails()
+    if (reason === 'escape') triggerRef.current?.focus({ preventScroll: true })
+  }, [closeDetails])
+
   useDismissable({
     open: detailsOpen && !preferSheet,
     refs: [popoverRef],
     triggerRef,
-    onDismiss: closeDetails,
+    onDismiss: dismissPopover,
     stopEscapePropagation: true,
   })
+  const openDetails = useCallback(() => {
+    if (binding.target.server !== connectionTarget().server) return
+    detailsOpenRef.current = true
+    setDetailsOpen(true)
+    void refresh('manual')
+    void refresh('manual', true)
+  }, [binding, refresh])
 
-  const handleTriggerClick = () => {
-    const open = !detailsOpenRef.current
-    detailsOpenRef.current = open
-    setDetailsOpen(open)
-    if (open) {
-      void refresh('manual')
-      void refresh('manual', true)
-    } else if (sessionId) useContextUsageStore.getState().cancelDetails(sessionId)
-  }
-
-  useImperativeHandle(handleRef, () => ({
-    open: () => {
-      detailsOpenRef.current = true
-      setDetailsOpen(true)
-      void refresh('manual')
-      void refresh('manual', true)
-    },
-  }), [refresh])
+  useImperativeHandle(handleRef, () => ({ open: openDetails }), [openDetails])
 
   return (
     <div className="relative pointer-events-auto">
@@ -567,11 +653,11 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
         type="button"
         // No reading yet (a draft, or a session before its first turn): a "--"
         // says nothing and costs a toolbar slot, so the ring appears with data.
-        hidden={hideTrigger || isPendingContext}
+        hidden={!sameServer || hideTrigger || isPendingContext}
         aria-label={ariaLabel}
         aria-expanded={detailsOpen}
         aria-haspopup="dialog"
-        onClick={handleTriggerClick}
+        onClick={() => detailsOpenRef.current ? closeDetails() : openDetails()}
         title={triggerTitle}
         data-testid="context-usage-indicator"
         // Desktop: a 28px toolbar control showing the ring and the percentage
@@ -597,13 +683,27 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
         </span>
       </button>
 
+      {insightsOpen && sessionId && (
+        <Suspense fallback={<LoadingState variant="inline" label={t('contextIndicator.loading')} />}>
+          <ContextInsights
+            sessionId={sessionId}
+            windowDetails={detailsBody}
+            usage={usageError === scope ? undefined : displayUsage ?? undefined}
+            usageError={usageError === scope}
+            observeUsage={setObserver}
+            revision={revisionRef.current}
+            onClose={() => setInspecting(null)}
+          />
+        </Suspense>
+      )}
+
       {!preferSheet && detailsOpen && popoverPosition && createPortal(
         <div
           ref={popoverRef}
           role="dialog"
           aria-label={t('contextIndicator.title')}
           data-testid="context-usage-popover"
-          className="dropdown-glass popover-motion scrollbar-autohide fixed z-[var(--z-popover)] overflow-y-auto rounded-[var(--radius-xl)] p-4 text-left"
+          className="dropdown-glass popover-motion fixed z-[var(--z-popover)] flex flex-col overflow-hidden rounded-[var(--radius-xl)] text-left"
           style={{
             top: popoverPosition.top,
             bottom: popoverPosition.bottom,
@@ -612,7 +712,16 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
             maxHeight: popoverPosition.maxHeight,
           }}
         >
-          {detailsBody}
+          <div
+            ref={focusDetails}
+            role="region"
+            aria-label={t('contextIndicator.title')}
+            tabIndex={0}
+            className="scrollbar-autohide min-h-0 overflow-y-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
+          >
+            {detailsBody}
+          </div>
+          {insightsEntry}
         </div>,
         document.body,
       )}
@@ -631,6 +740,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
             </div>
           )}
           contentClassName="p-4"
+          footer={insightsEntry}
         >
           {detailsBody}
         </MobileBottomSheet>

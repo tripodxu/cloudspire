@@ -15,6 +15,7 @@ import { useTeamStore } from './teamStore'
 import {
   CONNECTORS_TAB_ID,
   MARKET_TAB_ID,
+  isResearchTab,
   SCHEDULED_TAB_ID,
   SETTINGS_TAB_ID,
   SUBAGENT_TAB_PREFIX,
@@ -141,6 +142,7 @@ export function isSessionTabId(tabId: string | null) {
   return tabId !== SETTINGS_TAB_ID &&
     tabId !== SCHEDULED_TAB_ID &&
     tabId !== MARKET_TAB_ID &&
+    !isResearchTab({ sessionId: tabId }) &&
     tabId !== CONNECTORS_TAB_ID &&
     !tabId.startsWith(TERMINAL_TAB_PREFIX) &&
     !tabId.startsWith(WORKBENCH_TAB_PREFIX) &&
@@ -150,7 +152,7 @@ export function isSessionTabId(tabId: string | null) {
 }
 
 export function isSessionTab(tab: Tab | null | undefined) {
-  if (!tab) return false
+  if (!tab || isResearchTab(tab)) return false
   const tabType = (tab as Partial<Tab>).type
   if (tabType === 'session') return true
   if (tabType) return false
@@ -300,6 +302,7 @@ export async function reopenClosedSessionTab(): Promise<boolean> {
   for (;;) {
     const closed = useTabStore.getState().takeClosedSessionTab()
     if (!closed) return false
+    if (isResearchTab(closed)) continue
     const deletion = pendingEmptySessionDeletions.get(closed.sessionId)
     if (deletion && await deletion) continue
     if (useTabStore.getState().tabs.some((tab) => tab.sessionId === closed.sessionId)) continue

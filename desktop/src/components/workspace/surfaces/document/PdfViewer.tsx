@@ -68,6 +68,8 @@ export type PdfViewerProps = {
   sizes: readonly PageSize[]
   path: string
   absolutePath: string
+  /** Targets navigate once. Center coordinates are fractions of the rotated page. */
+  pageTarget?: { page: number; center?: { x: number; y: number }; overlay?: ReactNode }
   /** The reader's zoom as a scale factor, or `undefined` for fit to width. */
   zoom: number | undefined
   onZoomChange: (zoom: number | undefined) => void
@@ -93,6 +95,7 @@ export function PdfViewer({
   sizes,
   path,
   absolutePath,
+  pageTarget,
   zoom,
   onZoomChange,
   onAnnotate,
@@ -145,6 +148,7 @@ export function PdfViewer({
   const pendingRestore = useRef(initialView ? { top: initialView.scrollTop, left: initialView.scrollLeft } : null)
   // The point to hold still through the next change of zoom (the pointer, for a wheel zoom).
   const pendingAnchor = useRef<{ x: number; y: number } | null>(null)
+  const lastTarget = useRef<PdfViewerProps['pageTarget']>(undefined)
   const previousLayout = useRef<{ boxes: readonly PageBox[]; scale: number; contentWidth: number } | null>(null)
 
   useLayoutEffect(() => {
@@ -161,7 +165,21 @@ export function PdfViewer({
     }
 
     const previous = previousLayout.current
-    if (pendingRestore.current) {
+    const page = pageTarget && column.boxes[pageTarget.page - 1]
+    if (pageTarget && page && lastTarget.current !== pageTarget) {
+      const { center } = pageTarget
+      const top = scrollTopForPage(column.boxes, pageTarget.page - 1, PDF_PAGE_GAP)
+      node.scrollTop = center ? Math.max(top, page.top + page.height * center.y - node.clientHeight / 2) : top
+      node.scrollLeft = center
+        ? Math.max(0, (contentWidth - page.width) / 2 + page.width * center.x - node.clientWidth / 2)
+        : 0
+      pendingRestore.current = null
+    } else if (!pageTarget && lastTarget.current) {
+      // Opening the same bytes without a target starts at the first page.
+      node.scrollTop = 0
+      node.scrollLeft = 0
+      pendingRestore.current = null
+    } else if (pendingRestore.current) {
       node.scrollTop = pendingRestore.current.top
       node.scrollLeft = pendingRestore.current.left
       pendingRestore.current = null
@@ -182,10 +200,11 @@ export function PdfViewer({
         newContentWidth: contentWidth,
       })
     }
+    lastTarget.current = pageTarget
     pendingAnchor.current = null
     previousLayout.current = { boxes: column.boxes, scale, contentWidth }
     syncWindow()
-  }, [column, scale, contentWidth, viewport?.height, syncWindow])
+  }, [column, scale, contentWidth, viewport?.height, syncWindow, pageTarget])
 
   const zoomTo = useCallback((next: number | undefined, anchor?: { x: number; y: number }) => {
     const node = scrollRef.current
@@ -263,6 +282,7 @@ export function PdfViewer({
           style={{ top: box.top, left: (contentWidth - box.width) / 2, width: box.width, height: box.height }}
         >
           <PdfPage doc={doc} pageNumber={index + 1} total={sizes.length} scale={scale} drawScale={drawScale} />
+          {pageTarget?.page === index + 1 ? pageTarget.overlay : null}
         </div>,
       )
     }
@@ -326,14 +346,14 @@ export function PdfViewer({
       </div>
       {refreshError ? (
         <p role="status" className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[12px] text-[var(--color-text-tertiary)]">
-          {t('workspace.files.refreshFailed', { reason: refreshReason(refreshError, t) })}
+          {t('workspace.files.refreshFailed', { reason: pdfFailureMessage(refreshError, t) })}
         </p>
       ) : null}
     </div>
   )
 }
 
-function refreshReason(error: PdfError, t: ReturnType<typeof useTranslation>): string {
+export function pdfFailureMessage(error: PdfError, t: ReturnType<typeof useTranslation>): string {
   if (error.kind === 'password') return t('workspace.document.passwordProtected')
   if (error.kind === 'unavailable') return t('workspace.document.engineUnavailable')
   return t('workspace.document.parseFailed')

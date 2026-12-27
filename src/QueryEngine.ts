@@ -95,7 +95,7 @@ import { setCwd } from './utils/Shell.js'
 import { getCurrentWorktreeSession } from './utils/worktree.js'
 import {
   flushSessionStorage,
-  recordTranscript,
+  recordTranscript as writeTranscript,
 } from './utils/sessionStorage.js'
 import { asSystemPrompt } from './utils/systemPromptType.js'
 import { resolveThemeSetting } from './utils/systemTheme.js'
@@ -150,6 +150,7 @@ const snipProjection = feature('HISTORY_SNIP')
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 export type QueryEngineConfig = {
+  contextTurn?: import('./services/research/context/turn.js').ContextTurn
   cwd: string
   tools: Tools
   commands: Command[]
@@ -313,6 +314,10 @@ export class QueryEngine {
 
     this.discoveredSkillNames.clear()
     const persistSession = !isSessionPersistenceDisabled()
+    const turn = persistSession && this.config.contextTurn
+    const recordTranscript = turn
+      ? (rows: Message[]) => writeTranscript(rows, undefined, undefined, undefined, turn.transcriptScope)
+      : writeTranscript
     const startTime = Date.now()
 
     // A reset-only tool is not a usable desktop action. Stop before hooks,
@@ -944,7 +949,7 @@ export class QueryEngine {
       : 0
 
     try {
-      for await (const message of withFileHistoryCompletion(query({
+      for await (let message of withFileHistoryCompletion(query({
       messages,
       systemPrompt,
       userContext,
@@ -953,6 +958,7 @@ export class QueryEngine {
       toolUseContext: processUserInputContext,
       fallbackModel,
       querySource: 'sdk',
+      ...(this.config.contextTurn && persistSession && !isBareMode() && { contextTurn: this.config.contextTurn }),
       maxTurns,
       taskBudget,
     }), completeCheckpoint)) {
@@ -992,6 +998,9 @@ export class QueryEngine {
             if (tailIdx !== -1) {
               await recordTranscript(this.mutableMessages.slice(0, tailIdx + 1))
             }
+          }
+          if (this.config.contextTurn && !isBareMode()) {
+            message = await this.config.contextTurn.boundary(message, this.mutableMessages)
           }
         }
         messages.push(message)
@@ -1604,6 +1613,7 @@ export async function* ask({
   commands,
   prompt,
   promptUuid,
+  contextTurn,
   isMeta,
   isSynthetic,
   origin,
@@ -1639,6 +1649,7 @@ export async function* ask({
   commands: Command[]
   prompt: string | Array<ContentBlockParam>
   promptUuid?: string
+  contextTurn?: QueryEngineConfig['contextTurn']
   isMeta?: boolean
   isSynthetic?: boolean
   origin?: MessageOrigin
@@ -1672,6 +1683,7 @@ export async function* ask({
   requiredComputerUse?: QueryEngineConfig['requiredComputerUse']
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
+    ...(contextTurn && { contextTurn }),
     cwd,
     tools,
     commands,

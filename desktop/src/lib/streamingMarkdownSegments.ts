@@ -28,7 +28,10 @@ export type StreamingMarkdownSegmentOptions = {
   maxSegmentChars?: number
 }
 
-export const EMPTY_STREAMING_MARKDOWN_SEGMENTS: StreamingMarkdownSegments = { settled: [], live: '' }
+export const EMPTY_STREAMING_MARKDOWN_SEGMENTS: StreamingMarkdownSegments = {
+  settled: [],
+  live: '',
+}
 
 const DEFAULT_MIN_SEGMENT_CHARS = 2_000
 const DEFAULT_MAX_SEGMENT_CHARS = 6_000
@@ -39,32 +42,40 @@ function isTableDelimiter(line: string): boolean {
   return cells.length > 0 && cells.every((cell) => /^\s*:?-+:?\s*$/.test(cell))
 }
 
+// A definition may be nested in lists or quotes, contain escaped brackets,
+// or span multiple lines. Only rule out a clear mid-line occurrence such as
+// "{ [key]: value }". A destination may not have arrived in this delta yet.
+function mayDefineLink(line: string): boolean {
+  const end = line.indexOf(']:')
+  if (end === -1) return false
+  const start = line.indexOf('[')
+  return start === -1 || start > end || line[start - 1] === '\\' || /^[\s>*+().\d-]*$/.test(line.slice(0, start))
+}
+
+function matchingPrefixLength(content: string, settled: readonly string[]): number {
+  let offset = 0
+  for (const segment of settled) {
+    if (!content.startsWith(segment, offset)) return 0
+    offset += segment.length
+  }
+  return offset
+}
+
 /**
- * `previous` is the result for an earlier prefix of `content`: its settled
- * segments are kept as they are and only the text after them is scanned, so a
- * delta costs the pending text, not the block. A `previous` that `content` no
- * longer starts with (the block was replaced) is ignored.
+ * Validate every settled character without joining the entire prefix. Scan
+ * only the remaining lines for new blocks and document-wide references.
  */
 export function splitStreamingMarkdown(
   content: string,
   previous: StreamingMarkdownSegments = EMPTY_STREAMING_MARKDOWN_SEGMENTS,
   options: StreamingMarkdownSegmentOptions = {},
 ): StreamingMarkdownSegments {
-  // Reference definitions, including ones nested in quotes/lists, apply to
-  // earlier paragraphs. Conservatively keep any definition candidate whole
-  // so a later delta can resolve a link which has already been rendered.
-  if (content.includes(']:')) return { settled: [], live: content }
-
   const minSegmentChars = Math.max(1, options.minSegmentChars ?? DEFAULT_MIN_SEGMENT_CHARS)
   const maxSegmentChars = Math.max(minSegmentChars, options.maxSegmentChars ?? DEFAULT_MAX_SEGMENT_CHARS)
 
+  let segmentStart = matchingPrefixLength(content, previous.settled)
+  const prefix = segmentStart > 0 ? previous.settled : EMPTY_STREAMING_MARKDOWN_SEGMENTS.settled
   const settled: string[] = []
-  let segmentStart = 0
-  const kept = previous.settled.join('')
-  if (kept.length > 0 && content.startsWith(kept)) {
-    settled.push(...previous.settled)
-    segmentStart = kept.length
-  }
 
   let fence: string | null = null
   let table = false
@@ -79,6 +90,8 @@ export function splitStreamingMarkdown(
     // and nothing before it can be cut off until it has begun.
     const lineComplete = lineEnd !== -1
     const line = content.slice(position, lineComplete ? lineEnd : content.length)
+    // A late reference can change an earlier, already settled paragraph.
+    if (fence === null && mayDefineLink(line)) return { settled: [], live: content }
     const blank = line.trim().length === 0
     if (blank) table = false
 
@@ -126,5 +139,10 @@ export function splitStreamingMarkdown(
     position = next
   }
 
-  return { settled, live: content.slice(segmentStart) }
+  // Keep the validated prefix by reference until another segment settles.
+  const nextSettled = settled.length === 0 ? prefix : prefix.length ? [...prefix, ...settled] : settled
+  return {
+    settled: nextSettled,
+    live: content.slice(segmentStart),
+  }
 }

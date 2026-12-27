@@ -140,3 +140,66 @@ test('expiry during parallel hydration lets admitted readers finish and refresh 
   advance(snapshotTtl * 2)
   expect(history['snapshots'].size).toBe(0)
 })
+
+function previewRows(): ProjectHistoryRow[] {
+  const row = (id: string, project: number, day: number): ProjectHistoryRow => ({
+    id, title: id, transcriptPath: '/' + id + '.jsonl', projectPath: 'project-' + project,
+    logicalProjectRoot: '/project-' + project, workDir: '/project-' + project,
+    createdAt: '2026-01-01', modifiedAt: '2026-01-0' + day, messageCount: 1,
+  })
+  return [
+    ...Array.from({ length: 10 }, (_, index) => row('item-' + index, index, 4)),
+    row('archived', 0, 6), row('pinned', 0, 5), row('fallback', 0, 3), row('running', 0, 2),
+  ]
+}
+
+test('previews hydrate projects concurrently within the limit and keep pin, archive, fallback and ordering semantics', async () => {
+  const rows = previewRows().reverse()
+  const calls: string[] = []
+  let active = 0
+  let peak = 0
+  const history = new ProjectSessionHistory({
+    now: () => 0, scope: () => '/config', revision: () => 'catalog', mutation: () => 'stable',
+    archiveIds: () => new Set(['archived']), pinnedIds: () => new Set(['pinned']),
+    load: async () => rows,
+    hydrate: async row => {
+      active++
+      peak = Math.max(peak, active)
+      calls.push(row.id)
+      await Promise.resolve()
+      if (row.id === 'item-1') await Promise.resolve()
+      active--
+      if (row.id === 'item-0') return null
+      return { ...row, projectRoot: row.logicalProjectRoot, workDirExists: true, workspaceState: 'available' }
+    },
+  })
+  const options = { alwaysIncludeIds: new Set(['running', 'archived', 'pinned', 'item-1']) }
+  const [first, concurrent] = await Promise.all([history.listPreviews(1, options), history.listPreviews(1, options)])
+  expect(first).toEqual(concurrent)
+  expect(first.sessions.map(item => item.id)).toEqual([
+    'pinned', ...Array.from({ length: 9 }, (_, index) => 'item-' + (index + 1)), 'fallback', 'running',
+  ])
+  expect(first.projects.find(row => row.projectRoot === '/project-0')).toMatchObject({ total: 4, archivedTotal: 1 })
+  expect(calls).toHaveLength(13)
+  expect(calls).not.toContain('archived')
+  expect(new Set(calls).size).toBe(calls.length)
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThanOrEqual(8)
+})
+
+test('previews discard rows when config scope changes during hydration', async () => {
+  let scope = 'old'
+  let admittedAfterChange = 0
+  const history = new ProjectSessionHistory({
+    now: () => 0, scope: () => scope, revision: () => 'catalog', mutation: () => 'stable',
+    archiveIds: () => new Set(), load: async () => previewRows(),
+    hydrate: async row => {
+      if (scope === 'new') admittedAfterChange++
+      await Promise.resolve()
+      scope = 'new'
+      return { ...row, projectRoot: row.logicalProjectRoot, workDirExists: true, workspaceState: 'available' }
+    },
+  })
+  await expect(history.listPreviews(1)).rejects.toMatchObject({ statusCode: 409, code: 'PROJECT_HISTORY_CURSOR_EXPIRED' })
+  expect(admittedAfterChange).toBe(0)
+})

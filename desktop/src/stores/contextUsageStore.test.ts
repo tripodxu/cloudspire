@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { sessionsApi, type SessionInspectionResponse } from '@/api/sessions'
 import { useContextUsageStore, type ContextUsageRevision } from './contextUsageStore'
 
@@ -31,6 +32,51 @@ describe('context usage session cache', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it.each([false, true])('drops a cancelled panel reading even when the transport completes late (details %s)', async (details) => {
+    const controller = new AbortController()
+    let resolve!: (value: SessionInspectionResponse) => void
+    const request = vi.mocked(sessionsApi.getInspection)
+    request.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const read = () => useContextUsageStore.getState().refresh('session', revision, 'manual', true, details, controller.signal)
+    const pending = read()
+    controller.abort()
+    expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(await read()).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    await refresh(revision, 'manual', true, details)
+    resolve({ ...inspection, context: { ...inspection.context!, percentage: 99 } })
+    expect(await pending).toBe(false)
+    const entry = useContextUsageStore.getState().bySession.session!
+    expect(entry.context?.percentage).toBe(20)
+    expect(entry.detailContext?.percentage).toBe(details ? 20 : undefined)
+  })
+
+  it('invalidates both shared requests on explicit denial, without restoring the late header', async () => {
+    await refresh()
+    let finish!: (result: SessionInspectionResponse) => void
+    const get = vi.mocked(sessionsApi.getInspection)
+    get.mockImplementationOnce(() => new Promise(done => { finish = done }))
+      .mockRejectedValueOnce(new ApiError(403, {}))
+    const header = refresh(revision, 'force')
+    expect(await refresh(revision, 'manual')).toBe(false)
+    expect(get.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+    expect(useContextUsageStore.getState().bySession.session).toBeUndefined()
+    finish(inspection)
+    expect(await header).toBe(false)
+    expect(useContextUsageStore.getState().bySession.session).toBeUndefined()
+    expect(await refresh()).toBe(true)
+  })
+
+  it('leaves a shared meter request running when a panel closes', async () => {
+    const pending = refresh()
+    const controller = new AbortController()
+    const shared = useContextUsageStore.getState().refresh('session', revision, 'manual', true, false, controller.signal)
+    controller.abort()
+    expect(shared).toBe(pending)
+    expect(vi.mocked(sessionsApi.getInspection).mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    expect(await pending).toBe(true)
+  })
 
   it('restores an unchanged idle reading even after a long time away', async () => {
     vi.useFakeTimers()

@@ -1202,4 +1202,37 @@ describe('SearchService.searchSessions', () => {
     expect(results).toEqual([])
     expect(truncated).toBe(false)
   })
+
+  it('stops streaming unindexed transcripts once the highest matched line is read', async () => {
+    const entries: Record<string, unknown>[] = [
+      {
+        type: 'user',
+        uuid: 'line-1',
+        message: { role: 'user', content: 'earlyexitneedle on line 1' },
+      },
+      ...Array.from({ length: 400 }, (_, i) => ({
+        type: 'assistant',
+        uuid: `pad-${i}`,
+        message: { role: 'assistant', content: `padding-${i}-` + 'x'.repeat(2048) },
+      })),
+    ]
+    const filePath = await writeSessionFile('proj-a', 'early-exit-session', entries)
+    const totalSize = (await fs.stat(filePath)).size
+    const unindexed = new SearchService()
+    const extracted = await (unindexed as unknown as {
+      extractSessionMatches: (
+        file: string,
+        lines: Set<number>,
+        query: string,
+        opts: { caseSensitive: boolean; matchesPerSession: number },
+      ) => Promise<{ matches: unknown[]; matchCount: number; bytesRead: number }>
+    }).extractSessionMatches(filePath, new Set([1]), 'earlyexitneedle', {
+      caseSensitive: false,
+      matchesPerSession: 5,
+    })
+
+    expect(extracted.matchCount).toBe(1)
+    expect(extracted.matches).toHaveLength(1)
+    expect(extracted.bytesRead).toBeLessThan(totalSize / 4)
+  })
 })

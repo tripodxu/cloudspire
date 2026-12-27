@@ -79,6 +79,10 @@ export function Modal({
       if (!isTopmostModal(dialog)) return
 
       if (event.key === 'Escape') {
+        // A nested close can commit before another document listener runs.
+        // Consume this key once, including when it is held through the close.
+        if (event.defaultPrevented || event.repeat) return
+        event.preventDefault()
         onClose()
         return
       }

@@ -119,6 +119,19 @@ describe('desktopNotifications', () => {
     Reflect.deleteProperty(window, '__TAURI__')
   })
 
+  it('keeps temporary GitHub permissions and replies on screen without hiding ordinary notifications', async () => {
+    const sender = vi.fn(async () => true)
+    setNativeNotificationSenderForTests(sender)
+    const target = { type: 'session' as const, sessionId: 'side-github-private' }
+    for (const cooldownScope of ['permission-prompt', 'agent-completion'] as const) {
+      expect(await notifyDesktop({ title: 'Review', body: 'Private text', target, cooldownScope })).toBe(false)
+    }
+    expect(sender).not.toHaveBeenCalled()
+    expect(await notifyDesktop({ title: '3 events' })).toBe(true)
+    expect(await notifyDesktop({ title: 'Chat', target: { ...target, sessionId: 'side-other' } })).toBe(true)
+    expect(sender).toHaveBeenCalledTimes(2)
+  })
+
   it('sends through the desktop notification host when permission is already granted', async () => {
     notificationPluginMock.isPermissionGranted.mockResolvedValue(true)
 

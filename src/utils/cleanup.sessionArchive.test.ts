@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { cleanupOldFileHistoryBackups, cleanupOldSessionEnvDirs, cleanupOldSessionFiles } from './cleanup.js'
+import { cleanupOldFileHistoryBackups, cleanupOldSessionEnvDirs, cleanupOldSessionFiles, isSessionFileRetained } from './cleanup.js'
 import { readSessionArchives, withSessionArchiveLock, writeSessionArchive } from './sessionArchiveStore.js'
 import { getFsImplementation } from './fsOperations.js'
 
@@ -42,6 +42,15 @@ async function fixture(id: string) {
 }
 
 describe('archived session retention', () => {
+  it('uses the same archive protection for read-only checks before the next sweep', async () => {
+    await withSessionArchiveLock(configDir, async () => writeSessionArchive(configDir, archivedId, true))
+    expect(isSessionFileRetained(ordinaryId, new Date())).toBe(true)
+    expect(isSessionFileRetained(ordinaryId, oldDate)).toBe(false)
+    expect(isSessionFileRetained(archivedId, oldDate)).toBe(true)
+    await withSessionArchiveLock(configDir, async () => writeSessionArchive(configDir, archivedId, false))
+    expect(isSessionFileRetained(archivedId, oldDate)).toBe(false)
+  })
+
   it.each(['transcript', 'subagent', 'tool-result', 'file-history', 'session-env'] as const)('rechecks archive state after scanning a %s deletion candidate', async kind => {
     const files = await fixture(archivedId)
     for (const file of files) await utimes(file, new Date(), new Date())

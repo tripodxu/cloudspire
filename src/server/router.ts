@@ -119,6 +119,11 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
   const resource = segments[1]
 
   switch (resource) {
+    case 'research':
+      if (context.remoteBrowser || context.requestKind !== 'local-trusted' || !context.localRenderer) {
+        return Response.json({ error: 'FORBIDDEN', message: 'Local desktop required' }, { status: 403 })
+      }
+      return (await import('./api/research/selection.js')).handleResearchApi(req, url, segments, context)
     case 'session-collaboration': {
       const [{ handleSessionCollaborationUiApi }, { getSessionCollaborationService }] = await Promise.all([
         import('./api/sessionCollaboration.js'),

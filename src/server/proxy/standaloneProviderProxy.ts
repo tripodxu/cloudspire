@@ -1,5 +1,3 @@
-import { handleProxyRequest } from './handler.js'
-
 let standaloneProviderProxy: ReturnType<typeof Bun.serve> | null = null
 
 export function ensureStandaloneProviderProxy(): number {
@@ -16,6 +14,7 @@ export function ensureStandaloneProviderProxy(): number {
         return Response.json({ status: 'ok' })
       }
       if (url.pathname.startsWith('/proxy/')) {
+        const { handleProxyRequest } = await import('./handler.js')
         return handleProxyRequest(req, url)
       }
       return Response.json({ error: 'Not Found' }, { status: 404 })

@@ -52,6 +52,20 @@ describe('TokenHeatmap tooltip clamping', () => {
     useSettingsStore.setState({ locale: 'en' })
   })
 
+  it('marks unsampled cells only when requested, including keyboard labels and tooltips', () => {
+    const stats = makeStats()
+    const { rerender } = render(<TokenHeatmap stats={stats} locale="en" />)
+    const cells = screen.getAllByRole('gridcell')
+    const first = cells[0]!
+    expect(first).toHaveAccessibleName(/0 Tokens/)
+    rerender(<TokenHeatmap stats={stats} locale="en" missingLabel="Unavailable" />)
+    expect(first).toHaveAccessibleName(/Unavailable/)
+    expect(first.tabIndex).toBe(-1)
+    fireEvent.mouseEnter(first)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Unavailable')
+    expect(cells.at(-1)).toHaveAccessibleName(/42 sessions/)
+  })
+
   it('right-anchors and bounds the tooltip on rightmost weeks so wide content cannot overflow', () => {
     const clientWidthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
     try {

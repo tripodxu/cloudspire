@@ -169,6 +169,13 @@ function isSessionRetentionProtected(configDir: string, sessionId: string): bool
     || readPinnedSessionIds(configDir, { strict: true }).ids.has(sessionId)
 }
 
+// Readers can apply the same retention decision before the next sweep.
+// Filesystem ownership and conversation visibility are checked by the caller.
+export function isSessionFileRetained(sessionId: string, modified: Date) {
+  return modified >= getSessionRetentionCutoffDate() ||
+    isSessionRetentionProtected(getClaudeConfigHomeDir(), sessionId)
+}
+
 async function unlinkIfOld(
   filePath: string,
   cutoffDate: Date,

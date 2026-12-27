@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom'
+import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -150,6 +152,23 @@ describe('Modal', () => {
 
     expect(onClose).not.toHaveBeenCalled()
     expect(document.body.contains(dialog)).toBe(true)
+  })
+
+  it('keeps the report open when a nested source closes synchronously during Escape', () => {
+    const closeReport = vi.fn()
+    function Source() {
+      const [open, setOpen] = useState(true)
+      return <Modal open={open} title="Original" onClose={() => flushSync(() => setOpen(false))}>Quote</Modal>
+    }
+    render(<Modal open title="Report" onClose={closeReport}><Source /></Modal>)
+    const original = screen.getByRole('dialog', { name: 'Original' })
+    fireEvent.keyDown(within(original).getByRole('button'), { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Original' })).toBeNull()
+    expect(closeReport).not.toHaveBeenCalled()
+    fireEvent.keyDown(document, { key: 'Escape', repeat: true })
+    expect(closeReport).not.toHaveBeenCalled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(closeReport).toHaveBeenCalledTimes(1)
   })
 
   it('routes Escape and Tab focus trapping only to the topmost nested modal', async () => {

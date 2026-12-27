@@ -798,6 +798,8 @@ export type Options = {
   maxOutputTokensOverride?: number;
   fallbackModel?: string;
   onStreamingFallback?: () => void;
+  /** The caller authorized a single transport for this request's contents. */
+  disableNonStreamingFallback?: boolean;
   querySource: QuerySource;
   agents: AgentDefinition[];
   allowedAgentTypes?: string[];
@@ -3134,6 +3136,7 @@ async function* queryModel(
       // starts a tool, then the non-streaming retry produces the same tool_use
       // and runs it again. See inc-4258.
       const disableFallback =
+        options.disableNonStreamingFallback ||
         isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK) ||
         getFeatureValue_CACHED_MAY_BE_STALE(
           "tengu_disable_streaming_to_non_streaming_fallback",
@@ -3404,6 +3407,7 @@ async function* queryModel(
     // threw 404s during iteration (caught by inner catch with fallback), but now
     // with raw streams, 404s are thrown during creation (caught here).
     const is404StreamCreationError =
+      !options.disableNonStreamingFallback &&
       !didFallBackToNonStreaming &&
       !isOpenAIPolicyError(errorFromRetry) &&
       errorFromRetry instanceof CannotRetryError &&

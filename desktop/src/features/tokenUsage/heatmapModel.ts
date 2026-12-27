@@ -1,6 +1,7 @@
 import type { ActivityStatsResponse, DailyActivity } from '../../api/activityStats'
 import type { Locale } from '../../i18n'
 
+export type HeatmapData = Pick<ActivityStatsResponse, 'dailyActivity' | 'dailyModelTokens'>
 export type HeatmapMode = 'daily' | 'weekly' | 'cumulative'
 
 export type HeatmapDay = {
@@ -80,7 +81,7 @@ export function formatMonthName(date: Date, locale: Locale) {
 }
 
 /** Total tokens per local calendar day, across every model. */
-export function getDailyTokenMap(stats: ActivityStatsResponse | null) {
+export function getDailyTokenMap(stats: HeatmapData | null) {
   const map = new Map<string, number>()
   for (const day of stats?.dailyModelTokens ?? []) {
     const total = Object.values(day.tokensByModel).reduce((sum, tokens) => sum + tokens, 0)
@@ -117,7 +118,7 @@ function getBarLevel(value: number, maxValue: number) {
   return 1
 }
 
-export function buildHeatmapDays(stats: ActivityStatsResponse | null, mode: HeatmapMode): HeatmapDay[] {
+export function buildHeatmapDays(stats: HeatmapData | null, mode: HeatmapMode): HeatmapDay[] {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 

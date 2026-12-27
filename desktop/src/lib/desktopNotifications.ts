@@ -380,6 +380,9 @@ export async function installDesktopNotificationClickListener(
 }
 
 export async function notifyDesktop(options: DesktopNotificationOptions): Promise<boolean> {
+  // GitHub reviews can contain private evidence. Only the separately opted-in,
+  // count-only alert may leave the review UI, never a generic session preview.
+  if (options.target?.type === 'session' && options.target.sessionId.startsWith('side-github-')) return false
   if (!useSettingsStore.getState().desktopNotificationsEnabled) {
     return false
   }

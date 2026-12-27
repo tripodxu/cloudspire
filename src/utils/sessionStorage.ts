@@ -1270,6 +1270,7 @@ class Project {
     agentId?: string,
     startingParentUuid?: UUID | null,
     teamInfo?: { teamName?: string; agentName?: string },
+    readContextScope?: () => Promise<string | undefined>,
   ) {
     // Capture the policy before any async work: a later settings change must
     // not make the history submitted while disabled eligible for persistence.
@@ -1302,6 +1303,10 @@ class Project {
         // Not in a git repo or git command failed
         gitBranch = undefined
       }
+
+      // A branch label alone cannot distinguish detached commits. An optional
+      // trusted writer can bind this new batch without changing legacy records.
+      const contextScope = readContextScope ? await readContextScope().catch(() => 'unavailable') : undefined
 
       // Get slug if one exists for this session (used for plan files, etc.)
       const sessionId = getSessionId()
@@ -1348,6 +1353,7 @@ class Project {
           version: VERSION,
           gitBranch,
           slug,
+          ...(contextScope && { contextScope }),
         }
         await this.appendEntry(transcriptMessage)
         if (isChainParticipant(message) && !this.isMessageExcluded(message.uuid)) {
@@ -1707,6 +1713,7 @@ export async function recordTranscript(
   teamInfo?: TeamInfo,
   startingParentUuidHint?: UUID,
   allMessages?: readonly Message[],
+  readContextScope?: () => Promise<string | undefined>,
 ): Promise<UUID | null> {
   const project = getProject()
   const cleanedMessages = project.filterPersistableMessages(
@@ -1741,6 +1748,7 @@ export async function recordTranscript(
       undefined,
       startingParentUuid,
       teamInfo,
+      readContextScope,
     )
   }
   // Return the last ACTUALLY recorded chain-participant's UUID, OR the

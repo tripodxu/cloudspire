@@ -31,6 +31,16 @@ describe('Chat stream protocol boundaries', () => {
     expect(events.at(-1).type).toBe('message_stop')
   })
 
+  test('one large LF-only chunk and CR-only boundaries retain every delta in order', async () => {
+    const parts = Array.from({ length: 900 }, (_, i) => '行' + i)
+    const body = parts.map(content => chunk({ content })).join('') + chunk({}, 'stop')
+    for (const input of [body, body.replaceAll('\n', '\r')]) {
+      const events = await collect(input)
+      expect(events.filter(e => e.delta?.text).map(e => e.delta.text)).toEqual(parts)
+      expect(events.at(-1).type).toBe('message_stop')
+    }
+  })
+
   test('reasoning, text and tools in one delta are all preserved', async () => {
     const events = await collect(chunk({ reasoning_content: 'Think', content: 'Act', tool_calls: [tool()] }) + chunk({}, 'tool_calls'))
     expect(events.filter(e => e.type === 'content_block_start').map(e => e.content_block.type)).toEqual(['thinking', 'text', 'tool_use'])

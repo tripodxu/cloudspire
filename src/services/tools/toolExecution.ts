@@ -365,6 +365,9 @@ export async function* runToolUse(
   }
   // First try to find in the available tools (what the model sees)
   let tool = findToolByName(toolUseContext.options.tools, toolName)
+  if (!tool && !toolUseContext.agentId && toolUseContext.researchContextTool?.name === toolName) {
+    tool = toolUseContext.researchContextTool
+  }
 
   // If not found, check if it's a deprecated tool being called by alias
   // (e.g., old transcripts calling "KillShell" which is now an alias for "TaskStop")

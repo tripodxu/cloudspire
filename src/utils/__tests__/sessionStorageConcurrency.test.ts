@@ -58,6 +58,35 @@ describe('concurrent transcript recording', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  it('stamps only the newly persisted main batch when the active turn has a scope', async () => {
+    const plain = createUserMessage({ content: 'ordinary' })
+    const active = createAssistantMessage({ content: 'selected' })
+    const cancelled = createUserMessage({ content: 'cancelled' })
+    const missing = createAssistantMessage({ content: 'missing project' })
+    const after = createUserMessage({ content: 'back to ordinary' })
+    const scope = 'v1.' + 'd'.repeat(64)
+    let calls = 0
+    const read = async () => {
+      calls++
+      return scope
+    }
+    await recordTranscript([plain])
+    await recordTranscript([plain, active], undefined, undefined, undefined, read)
+    await recordTranscript([plain, active], undefined, undefined, undefined, read)
+    expect(calls).toBe(1)
+    await recordTranscript([plain, active, cancelled], undefined, undefined, undefined, async () => undefined)
+    await recordTranscript([plain, active, cancelled, missing], undefined, undefined, undefined, async () => {
+      throw Error('no longer available')
+    })
+    await recordTranscript([plain, active, cancelled, missing, after])
+    await flushSessionStorage()
+    const entries = (await readFile(getTranscriptPathForSession(sessionId), 'utf8')).split('\n')
+      .filter(Boolean).map(line => JSON.parse(line)).filter(item => item.uuid)
+    expect(entries.map(item => item.uuid)).toEqual([plain, active, cancelled, missing, after].map(item => item.uuid))
+    expect(entries.map(item => item.contextScope)).toEqual([undefined, scope, undefined, 'unavailable', undefined])
+    expect(active).not.toHaveProperty('contextScope')
+  })
+
   it('records each streamed block once when growing transcript writes overlap', async () => {
     const history: Message[] = [
       createUserMessage({ content: 'Read each file in sequence' }),

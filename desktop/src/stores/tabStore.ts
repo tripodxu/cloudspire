@@ -67,7 +67,7 @@ export function hasPersistedTabsToRestore(): boolean {
   if (!readTabBehavior().restoreOnLaunch) return false
   try {
     const saved = readScopedTabPersistence()
-    return Array.isArray(saved?.openTabs) && saved.openTabs.length > 0
+    return Array.isArray(saved?.openTabs) && saved.openTabs.some(tab => !isResearchTab(tab))
   } catch {
     return false
   }
@@ -81,13 +81,15 @@ export const SETTINGS_TAB_ID = '__settings__'
 export const SCHEDULED_TAB_ID = '__scheduled__'
 export const CONNECTORS_TAB_ID = '__connectors__'
 export const MARKET_TAB_ID = '__market__'
+export const PAPERS_TAB_ID = '__papers__'
+export const GITHUB_TAB_ID = '__github__'
 export const TERMINAL_TAB_PREFIX = '__terminal__'
 export const WORKBENCH_TAB_PREFIX = '__workbench__'
 export const SUBAGENT_TAB_PREFIX = '__subagent__'
 export const TEAM_TAB_PREFIX = '__team__'
 export const TEAM_MEMBER_TAB_PREFIX = 'team-member:'
 
-export type TabType = 'session' | 'settings' | 'scheduled' | 'connectors' | 'market' | 'terminal' | 'workbench' | 'subagent' | 'team' | 'team-member'
+export type TabType = 'session' | 'settings' | 'scheduled' | 'connectors' | 'market' | 'papers' | 'github' | 'terminal' | 'workbench' | 'subagent' | 'team' | 'team-member'
 type PersistentSpecialTabType = 'settings' | 'scheduled' | 'connectors' | 'market'
 
 // Retired tab shapes that older builds persisted. `persistenceMigrations`
@@ -215,8 +217,13 @@ function normalizeLegacyActiveTabId(activeTabId: string | null | undefined): str
   return activeTabId
 }
 
+export function isResearchTab(tab: { sessionId: string; type?: string }) {
+  return tab.type === 'papers' || tab.type === 'github' ||
+    tab.sessionId === PAPERS_TAB_ID || tab.sessionId === GITHUB_TAB_ID
+}
+
 function getPersistedSessionId(tab: PersistedTab): string | null {
-  if (getPersistentSpecialTabType(tab)) return null
+  if (getPersistentSpecialTabType(tab) || isResearchTab(tab)) return null
   if (
     tab.type === 'terminal' || tab.type === 'workbench' || tab.type === 'subagent' ||
     tab.type === 'team' || tab.type === 'team-member'
@@ -410,7 +417,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
     set({ tabs: newTabs, activeTabId: newActiveId })
     get().saveTabs()
     const closedTab = tabs[index]
-    if (closedTab?.type === 'session') {
+    if (closedTab?.type === 'session' && !isResearchTab(closedTab)) {
       get().rememberClosedSessionTab({ sessionId: closedTab.sessionId, title: closedTab.title })
     }
     if (closedTab?.type === 'terminal') {
@@ -491,6 +498,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
   saveTabs: () => {
     const { tabs, activeTabId } = get()
     const persistableTabs = tabs.filter((tab) => (
+      !isResearchTab(tab) &&
       tab.type !== 'terminal' &&
       tab.type !== 'workbench' &&
       tab.type !== 'subagent' &&
@@ -556,7 +564,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
         openTabs: Array.isArray(parsed.openTabs)
           ? parsed.openTabs.flatMap((tab) => {
               const normalized = normalizeLegacyPersistedTab(tab)
-              return normalized ? [normalized] : []
+              return normalized && !isResearchTab(normalized) ? [normalized] : []
             })
           : [],
         activeTabId: normalizeLegacyActiveTabId(parsed.activeTabId),

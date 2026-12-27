@@ -3,6 +3,8 @@ import type { Command } from '../../types/command.js'
 import { shouldAutoEnableClaudeInChrome } from 'src/utils/claudeInChrome/setup.js'
 import { getBundledSkills } from '../bundledSkills.js'
 import { isDesktopScheduleAvailable } from '../../tools/ScheduledTaskTool/gate.js'
+import { isPaperSession } from '../../tools/ResearchLibraryTool/gate.js'
+import { isGitHubIntelligenceAvailable, isGitHubSideChat } from '../../tools/GitHubIntelligenceTool/gate.js'
 
 /**
  * Initialize all bundled skills.
@@ -15,6 +17,14 @@ import { isDesktopScheduleAvailable } from '../../tools/ScheduledTaskTool/gate.j
  */
 export function initBundledSkills(): void {
   /* eslint-disable @typescript-eslint/no-require-imports */
+  if (isGitHubSideChat()) {
+    if (isGitHubIntelligenceAvailable()) require('../../tools/GitHubIntelligenceTool/skill.js').registerGitHubIntelligenceSkill()
+    return
+  }
+  if (isPaperSession()) {
+    require('../../tools/ResearchLibraryTool/skill.js').registerPaperLibrarySkill()
+    return
+  }
   require('./updateConfig.js').registerUpdateConfigSkill()
   require('./keybindings.js').registerKeybindingsSkill()
   require('./verify.js').registerVerifySkill()

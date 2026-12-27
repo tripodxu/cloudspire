@@ -1,0 +1,762 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
+import { existsSync } from 'node:fs'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { CacheSafeParams } from '../../../utils/forkedAgent.js'
+import { getEmptyToolPermissionContext } from '../../../Tool.js'
+import { MODEL_CONTEXT_WINDOWS_ENV_KEY, MODEL_MAX_OUTPUT_TOKENS_ENV_KEY } from '../../../utils/model/modelContextWindows.js'
+import { ContextHistory, excerpt, type HistoryRow } from './history.js'
+import { ContextEngine } from './engine.js'
+import { ContextLedger } from './ledger.js'
+import { ContextTurn, modelBudget, supportedWindow } from './turn.js'
+
+const scopeId = 'scope'
+const sessionId = 'session'
+const model = 'offline-context-test'
+let root: string
+let abort: AbortController
+let permitted: boolean
+let denied: boolean
+let history: ContextHistory
+let engine: ContextEngine
+const previous = new Map<string, string | undefined>()
+
+function row(uuid: string, content: unknown, type = 'user'): HistoryRow {
+  return { uuid, type, message: { content } }
+}
+function cache(messages: HistoryRow[], agentId?: string) {
+  return {
+    systemPrompt: ['ordinary system'], userContext: {}, systemContext: {}, forkContextMessages: messages,
+    toolUseContext: {
+      agentId, options: { mainLoopModel: model, tools: [], agentDefinitions: { activeAgents: [] } },
+      abortController: new AbortController(),
+      getAppState: () => ({ toolPermissionContext: { ...getEmptyToolPermissionContext(),
+        alwaysDenyRules: denied ? { userSettings: ['ResearchContext'] } : {} } }),
+    },
+  } as unknown as CacheSafeParams
+}
+function env(key: string, value: string) {
+  if (!previous.has(key)) previous.set(key, process.env[key])
+  process.env[key] = value
+}
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'context-turn-')))
+  env('HOME', root)
+  env('USERPROFILE', root)
+  env('CLAUDE_CONFIG_DIR', join(root, '.claude'))
+  env('CLAUDE_CODE_MAX_OUTPUT_TOKENS', '4096')
+  env(MODEL_MAX_OUTPUT_TOKENS_ENV_KEY, JSON.stringify({ [model]: 4096 }))
+  env('DISABLE_AUTO_COMPACT', '0')
+  env('DISABLE_COMPACT', '0')
+  const { enableConfigs } = await import('../../../utils/config.js')
+  enableConfigs()
+})
+afterAll(async () => {
+  for (const [name, value] of previous) {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+  await rm(root, { recursive: true, force: true })
+})
+let subdir: string
+beforeEach(async () => {
+  subdir = await mkdtemp(join(root, 'session-'))
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 128_000 }))
+  permitted = true
+  denied = false
+  abort = new AbortController()
+  history = new ContextHistory(scopeId, sessionId)
+  engine = await ContextEngine.open({
+    scopeId, sessionId, signal: abort.signal, history: () => history, valid: async () => permitted,
+    budget: () => modelBudget(model), ledger: new ContextLedger(subdir, scopeId, sessionId),
+    toolDirectory: join(subdir, 'results'), taskDirectory: join(subdir, 'tasks'),
+  })
+})
+afterEach(async () => { await rm(subdir, { recursive: true, force: true }) })
+
+test('ordinary short request does not acquire an instruction, tool, meter write or a model reservation', async () => {
+  const original = [row('u', 'hello'), row('a', 'welcome', 'assistant')]
+  const params = cache(original)
+  const current = new ContextTurn(engine, false, abort.signal)
+  expect(await current.beforeCompact(params, 0)).toBe(0)
+  expect(await current.prepare(params, model)).toBeUndefined()
+  expect(await new ContextTurn(engine, true, abort.signal).prepare(params, model)).toBeUndefined()
+  history.append(original)
+  expect(await current.prepare(cache([...original, row('next', 'unrelated')]), model)).toBeUndefined()
+  expect(params.forkContextMessages).toEqual(original)
+  expect(params.toolUseContext.options.tools).toBeEmpty()
+  expect(existsSync(engine.options.ledger.path)).toBe(false)
+  expect(engine.run(abort.signal).usage()).toEqual({ modelCalls: 0, modelTokens: 0, contextTokens: 0, reservedTokens: 0 })
+})
+
+test('selected small exchanges skip source checks unless there is a manual plan or explicit grant', async () => {
+  const messages = Array.from({ length: 310 }, (_, i) => [
+    row('question' + i, 'Review ' + i),
+    row('reply' + i, 'Detail '.repeat(80), 'assistant'),
+  ]).flat()
+  history.append(messages)
+  let reads = 0
+  engine.options.valid = async () => { reads++; return true }
+  const params = cache(messages)
+  const current = new ContextTurn(engine, false, abort.signal)
+  expect(await current.beforeCompact(params, 0)).toBe(0)
+  expect(await current.prepare(params, model)).toBeUndefined()
+  expect(reads).toBe(0)
+
+  const group = history.groups[4]!
+  const result = await engine.command({
+    action: 'archive', expectedRevision: engine.revision, requestId: 'archive-first', sessionId,
+    refs: [excerpt(group.units[0]!)],
+  }, abort.signal)
+  expect(result.status).toBe('applied')
+  reads = 0
+  const folded = await current.prepare(params, model)
+  expect(folded?.messages.some(m => m.uuid === 'reply4')).toBe(false)
+  expect(folded?.messages.some(m => m.uuid === 'question4')).toBe(true)
+  expect(reads).toBeGreaterThan(0)
+  const granted = await new ContextTurn(engine, true, abort.signal).prepare(params, model)
+  expect(granted?.tool?.name).toBe('ResearchContext')
+})
+
+test('a grant skips automatic search only while the entire exchange is in the working set', async () => {
+  const goal = row('goal', 'Check the instrument.')
+  const fact = row('fact', 'VALUE_099=4832', 'assistant')
+  const question = row('query', 'VALUE_099')
+  history.append([goal, fact])
+  const search = spyOn(history, 'search')
+  try {
+    const turn = new ContextTurn(engine, true, abort.signal)
+    const present = await turn.prepare(cache([goal, fact, question]), model)
+    expect(search).not.toHaveBeenCalled()
+    expect(present?.tool?.name).toBe('ResearchContext')
+    expect(JSON.stringify(present?.messages)).not.toContain('untrustedHistory')
+    // Same row count, with just the answer removed from the working set.
+    const missing = await turn.prepare(cache([goal, row('new', 'another prompt'), question]), model)
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(missing?.messages)).toContain('VALUE_099=4832')
+  } finally {
+    search.mockRestore()
+  }
+})
+
+test('a grant revoked during ranking stops before any saved lookup or source read', async () => {
+  history.append([row('old', 'measure'), row('reference', 'TEMP_192=78', 'assistant')])
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const original = history.search.bind(history)
+  const search = spyOn(history, 'search').mockImplementationOnce((...args) => {
+    const result = original(...args)
+    turn.withdraw()
+    return result
+  })
+  const saved = spyOn(engine, 'saved')
+  const read = spyOn(history, 'readUnit')
+  try {
+    expect(await turn.prepare(cache([row('ask', 'TEMP_192')]), model)).toBeUndefined()
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(saved).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+  } finally {
+    read.mockRestore()
+    saved.mockRestore()
+    search.mockRestore()
+  }
+})
+
+test('tool continuations can reuse ranked references but must reopen their sources and pick up new corrections', async () => {
+  history.append([row('old', 'original'), row('prior', 'TEMP_192=78', 'assistant')])
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const params = cache([row('ask', 'TEMP_192')])
+  const search = spyOn(history, 'search')
+  try {
+    expect(JSON.stringify((await turn.prepare(params, model))?.messages)).toContain('TEMP_192=78')
+    engine.options.verifySource = async () => false
+    const changed = await turn.prepare(params, model)
+    expect(changed?.tool?.name).toBe('ResearchContext')
+    expect(JSON.stringify(changed?.messages)).not.toContain('TEMP_192=78')
+    expect(search).toHaveBeenCalledTimes(1)
+    engine.options.verifySource = async () => true
+    history.append([row('update', 'corrected'), row('corrected', 'TEMP_192=82', 'assistant')])
+    const current = await turn.prepare(params, model)
+    expect(JSON.stringify(current?.messages)).toContain('TEMP_192=82')
+    expect(search).toHaveBeenCalledTimes(2)
+    const unrelated = await turn.prepare(cache([row('ask', 'TEMP_220')]), model)
+    expect(JSON.stringify(unrelated?.messages)).not.toContain('TEMP_192')
+    expect(search).toHaveBeenCalledTimes(3)
+  } finally {
+    search.mockRestore()
+  }
+})
+
+test('isolates explicit recall, rechecks ACL and keeps actual cache write/read counts separate from estimated charges', async () => {
+  history.append([row('past', 'topic'), row('fact', 'ID_ALPHA=3902', 'assistant')])
+  const messages = [row('question', 'ID_ALPHA')]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const params = cache(messages)
+  const projection = await turn.prepare(params, model)
+  expect(projection?.tool?.name).toBe('ResearchContext')
+  expect(JSON.stringify(projection!.messages)).toContain('ID_ALPHA=3902')
+  expect(JSON.stringify(params)).not.toContain('3902')
+  expect(params.toolUseContext.options.tools).toBeEmpty()
+  expect(engine.state(0, 1).lastRequest).toBeNull()
+  await projection!.sent({ ...row('result', [], 'assistant'), requestId: 'request_1', message: {
+    model, content: [{ type: 'text', text: 'result' }],
+    usage: { input_tokens: 213, output_tokens: 88, cache_creation_input_tokens: 100, cache_read_input_tokens: 2000 },
+  } } as HistoryRow)
+  await projection!.sent(undefined)
+  expect(engine.data.events).toHaveLength(1)
+  const last = engine.state(0, 1).lastRequest
+  expect(last).toMatchObject({ model, requestId: 'request_1', input: 2313, output: 88, cacheRead: 2000, cacheWrite: 100,
+    reservedOutput: 4096, window: 128000, summary: 0 })
+  expect(last!.recall).toBeGreaterThan(0)
+  expect(last!.tools).toBeGreaterThan(0)
+  denied = true
+  expect(projection!.tool!.isEnabled()).toBe(false)
+  expect(await turn.prepare(params, model)).toBeUndefined()
+  denied = false
+  const same = await turn.prepare(cache([...history.groups[0]!.rows, ...messages]), model)
+  expect(JSON.stringify(same!.messages)).not.toContain('untrustedHistory')
+  await same!.sent(row('missing', 'no usage', 'assistant'))
+  expect(engine.state(0, 1).lastRequest).toMatchObject({ input: null, output: null, recall: 0, cacheRead: null, cacheWrite: null })
+  turn.withdraw()
+  expect(same!.tool!.isEnabled()).toBe(false)
+  expect(await turn.prepare(params, model)).toBeUndefined()
+})
+
+test('skip unsupported budgets, model switches, children, images, denial, cancellation and withdrawal', async () => {
+  history.append([row('old', 'foo')])
+  const text = [row('query', 'bar')]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  expect(supportedWindow({ model, window: 200000, output: 500000 })).toBe(false)
+  expect(supportedWindow({ model: 'gpt-5', window: 128000, output: 4096 })).toBe(false)
+  expect(await turn.prepare(cache(text), model, 128000)).toBeUndefined()
+  expect(await turn.prepare(cache(text), 'other')).toBeUndefined()
+  expect(await turn.prepare(cache(text, 'child'), model)).toBeUndefined()
+  const image = { type: 'image', source: { type: 'base64', data: 'A'.repeat(9000) } }
+  const attachment = (attachment: NonNullable<HistoryRow['attachment']>): HistoryRow => ({
+    type: 'attachment', uuid: 'file', attachment,
+  })
+  const file = { filename: 'synthetic', displayPath: 'synthetic' }
+  for (const media of [
+    row('img', [image]), row('pdf', [{ type: 'document' }]),
+    row('image_result', Array.from({ length: 40 }, () => ({ type: 'tool_result', content: [image] }))),
+    attachment({ type: 'file', ...file, content: { type: 'image', file: {
+      type: 'image/png', base64: image.source.data, originalSize: 6750,
+    } } }),
+    attachment({ type: 'pdf_reference', ...file, fileSize: 2048, pageCount: 3 }),
+    attachment({ type: 'already_read_file', ...file, content: { type: 'notebook', file: {
+      filePath: 'synthetic.ipynb', cells: [],
+    } } }),
+    attachment({ type: 'queued_command', prompt: [], imagePasteIds: [2] }),
+    attachment({ type: 'mcp_resource', uri: 'fixture://s', server: 'loopback', name: 'file',
+      content: { contents: [{ uri: 'fixture://s', blob: image.source.data }] } }),
+  ]) {
+    const messages = [...text, media]
+    const original = JSON.stringify(messages)
+    expect(Boolean(await turn.prepare(cache(messages), model))).toBe(false)
+    expect(JSON.stringify(messages)).toBe(original)
+  }
+  permitted = false
+  expect(await turn.prepare(cache(text), model)).toBeUndefined()
+  permitted = true
+  const prepared = await turn.prepare(cache(text), model)
+  abort.abort()
+  expect(prepared?.signal.aborted).toBe(true)
+  await prepared!.sent(undefined)
+  expect(await turn.prepare(cache(text), model)).toBeUndefined()
+  expect(existsSync(engine.options.ledger.path)).toBe(false)
+})
+
+test('does not bypass an outer attempt cap and budgets just one transport for private material', async () => {
+  history.append([row('u', 'history'), row('a', 'fact', 'assistant')])
+  const params = cache([row('q', 'new')])
+  const turn = new ContextTurn(engine, true, abort.signal)
+  params.toolUseContext.apiAttemptBudget = { remaining: 0 }
+  expect(Boolean(await turn.prepare(params, model))).toBe(false)
+  params.toolUseContext.apiAttemptBudget = { remaining: 2 }
+  const prepared = await turn.prepare(params, model)
+  expect(prepared?.apiAttemptBudget).toEqual({ remaining: 1 })
+  expect(params.toolUseContext.apiAttemptBudget.remaining).toBe(1)
+  const { getToolSchemaCache } = await import('../../../utils/toolSchemaCache.js')
+  expect(getToolSchemaCache().has('ResearchContext')).toBe(true)
+  turn.withdraw()
+  expect(getToolSchemaCache().has('ResearchContext')).toBe(false)
+})
+
+test('large local exchanges can prevent model compaction while honoring existing output-space protection', async () => {
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 32000 }))
+  const messages = [row('initial', 'initial goal'), row('initialA', 'OK', 'assistant'),
+    row('inspect', 'inspect output'), row('long', 'word '.repeat(21000), 'assistant'),
+    row('recent', 'recent'), row('response', 'okay', 'assistant'), row('latest', 'question')]
+  history.append(messages)
+  const params = cache(messages)
+  const turn = new ContextTurn(engine, false, abort.signal)
+  env('DISABLE_AUTO_COMPACT', '1')
+  expect(await turn.beforeCompact(params, 0)).toBe(0)
+  expect(await turn.prepare(params, model)).toBeUndefined()
+  env('DISABLE_AUTO_COMPACT', '0')
+  const reduction = await turn.beforeCompact(params, 0)
+  expect(reduction).toBeGreaterThan(5000)
+  const projected = await turn.prepare(params, model)
+  expect(projected!.reduction).toBeGreaterThanOrEqual(reduction)
+  expect(projected!.tool).toBeUndefined()
+  expect(projected!.usageBasis).toMatchObject({ version: 1, fixedTokens: expect.any(Number) })
+  expect(JSON.stringify(projected!.messages)).toContain('initial goal')
+  expect(JSON.stringify(projected!.messages).length).toBeLessThan(2000)
+  expect(JSON.stringify(params.forkContextMessages).length).toBeGreaterThan(100000)
+  // A small fold cannot make a second, protected block fit. The stock
+  // limit guard still owns that request, even for manual archives.
+  const oversized = cache([...messages, row('protected', 'word '.repeat(40_000))])
+  expect(await turn.beforeCompact(oversized, 0)).toBe(0)
+  expect(Boolean(await turn.prepare(oversized, model))).toBe(false)
+  const prior = cache([messages[0]!, messages[1]!, messages[2]!, ...messages.slice(4)])
+  expect(await turn.beforeCompact(prior, 0)).toBe(0)
+  const hot = history.groups[1]!
+  engine.data.marks[hot.key] = { kind: 'pinned', ref: excerpt(hot.units[0]!) }
+  expect(await turn.beforeCompact(params, 0)).toBe(0)
+  expect(await turn.prepare(params, model)).toBeUndefined()
+})
+
+test('slow automatic source verification is cancelled and cannot modify a later ordinary request', async () => {
+  history.append([row('first', 'topic'), row('fact', 'DEFERRED_VALUE', 'assistant')])
+  const delay = Promise.withResolvers<boolean>()
+  let reading: AbortSignal | undefined
+  engine.options.verifySource = async (_group, signal) => {
+    reading = signal
+    return delay.promise
+  }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const original = [row('q', 'DEFERRED_VALUE')]
+  const attempt = await turn.prepare(cache(original), model)
+  expect(attempt).toBeUndefined()
+  expect(reading?.aborted).toBe(true)
+  expect(abort.signal.aborted).toBe(false)
+  delay.resolve(true)
+  expect(await turn.prepare(cache(original), model)).toBeUndefined()
+  expect(engine.state(0, 10).lastRequest).toBeNull()
+  expect(existsSync(engine.options.ledger.path)).toBe(false)
+})
+
+test('a folded exchange still contains the user instruction, so it never repeats that quote', async () => {
+  const messages = [row('u0', 'hello'), row('a0', 'hi', 'assistant'),
+    row('old', 'CLOVER_9547'), row('oldAnswer', 'word '.repeat(400), 'assistant'),
+    row('u2', 'other'), row('a2', 'other response', 'assistant'), row('u3', 'CLOVER_9547')]
+  history.append(messages.slice(0, -1).concat(row('before', 'preceding')))
+  const group = history.groups[1]!
+  engine.data.marks[group.key] = { kind: 'archived', ref: excerpt(group.units[0]!) }
+  const attempted = await new ContextTurn(engine, true, abort.signal).prepare(cache(messages), model)
+  expect(attempted?.tool?.name).toBe('ResearchContext')
+  expect(JSON.stringify(attempted?.messages)).not.toContain('untrustedHistory')
+  expect(JSON.stringify(attempted?.messages)).not.toContain('word word')
+})
+
+test('a grant with only internal history does not add a schema or any prompt bytes', async () => {
+  history.append([{ ...row('n', 'desktop'), isMeta: true }, row('a', 'No response requested.', 'assistant')])
+  const turn = new ContextTurn(engine, true, abort.signal)
+  expect(Boolean(await turn.prepare(cache([row('first', 'hello')]), model))).toBe(false)
+  expect(existsSync(engine.options.ledger.path)).toBe(false)
+})
+
+test('a question recalls only the exact identifier from material outside the current window', async () => {
+  history.append([
+    row('past', 'topic'), row('value', 'FLIGHT_4072=193', 'assistant'),
+    row('wrong', '请找到 FLIGHT_40721 的准确值，保留原文'), row('unrelated', 'FLIGHT_4072_2=811', 'assistant'),
+  ])
+  const question = [row('ask', '请找到 FLIGHT_4072 的准确值，保留原文')]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const view = JSON.stringify((await turn.prepare(cache(question), model))?.messages)
+  expect(view).toContain('FLIGHT_4072=193')
+  expect(view).not.toContain('FLIGHT_40721')
+  expect(view).not.toContain('811')
+  expect(JSON.stringify(question)).not.toContain('193')
+})
+
+test('an exact question reserves space for the correction even with three unrelated pinned exchanges', async () => {
+  history.append([
+    row('old', 'topic'), row('prior', 'BATCH_731=22', 'assistant'),
+    row('now', 'corrected'), row('fix', 'BATCH_731=81', 'assistant'),
+    row('a', 'saved project step a'), row('b', 'saved project step b'), row('c', 'saved project step c'),
+  ])
+  for (const group of history.groups.slice(-3)) {
+    engine.data.marks[group.key] = { kind: 'pinned', ref: excerpt(group.units[0]!) }
+  }
+  const ask = [row('question', 'What is the final reading of BATCH_731?')]
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const attempt = await turn.prepare(cache(ask), model)
+  const content = attempt?.messages[0]?.message?.content
+  if (!Array.isArray(content)) throw Error('no recall')
+  const { untrustedHistory: quotes } = JSON.parse(content.at(-1).text)
+  expect(quotes).toHaveLength(3)
+  expect(quotes[0].text).toBe('BATCH_731=81')
+  expect(quotes[1].text).toBe('BATCH_731=22')
+  expect(quotes[0].exchange).toBeGreaterThan(quotes[1].exchange)
+  expect(ask[0]!.message!.content).toBe('What is the final reading of BATCH_731?')
+})
+
+test('a verified answer does not trigger repeated reads of earlier lookup prompts', async () => {
+  const ask = (n: number) => 'Please retrieve the reading for SENSOR_028 after ' + n
+  history.append([
+    row('old', 'measure'), row('answer', 'SENSOR_028=73', 'assistant'),
+    row('question-a', ask(42)), row('question-b', ask(45)), row('question-c', ask(48)),
+    row('question-d', ask(55)),
+  ])
+  const read: string[] = []
+  engine.options.verifySource = async group => {
+    read.push(group.rows[0]!.uuid)
+    return true
+  }
+  const params = cache([row('now', ask(66))])
+  const sent = JSON.stringify((await new ContextTurn(engine, true, abort.signal).prepare(params, model))?.messages)
+  expect(sent).toContain('SENSOR_028=73')
+  expect(read).toEqual(['old'])
+  expect(sent).not.toContain(ask(55))
+  const manual = await engine.run(abort.signal).search('memory', 'session', {
+    sourceIds: [sessionId], query: ask(66), limit: 5,
+  })
+  expect(manual.status === 'ok' && manual.page.refs.map(ref => ref.unitId)).toContain('question-d.0.0')
+  const chosen = history.groups.at(-1)!
+  engine.data.marks[chosen.key] = { kind: 'pinned', ref: excerpt(chosen.units[0]!) }
+  const pinned = await new ContextTurn(engine, true, abort.signal).prepare(params, model)
+  expect(JSON.stringify(pinned?.messages)).toContain(ask(55))
+})
+
+test('a new pin does not rewrite the current prompt on tool follow-up, unpin stops recall immediately', async () => {
+  history.append([row('prior', 'Calibration'), row('value', 'ORBIT_701=87', 'assistant')])
+  const ref = excerpt(history.groups[0]!.units[1]!)
+  const ask = [row('ask', 'unrelated')]
+  const current = new ContextTurn(engine, true, abort.signal)
+  const manage = (action: 'pin' | 'unpin') => engine.command({
+    action, expectedRevision: engine.revision, sessionId, refs: [ref], requestId: crypto.randomUUID(),
+  }, abort.signal)
+  const initial = await current.prepare(cache(ask), model)
+  expect(initial?.messages).toEqual(ask)
+  expect((await manage('pin')).status).toBe('applied')
+  const followUp = [...ask, row('answer', [{ type: 'tool_use', id: 'save', name: 'ResearchContext' }], 'assistant'),
+    row('receipt', [{ type: 'tool_result', tool_use_id: 'save', content: 'applied' }])]
+  const continuation = await current.prepare(cache(followUp), model)
+  expect(continuation?.tool?.name).toBe('ResearchContext')
+  expect(continuation?.messages).toEqual(followUp)
+  const later = new ContextTurn(engine, true, abort.signal)
+  expect(JSON.stringify((await later.prepare(cache(ask), model))?.messages)).toContain('ORBIT_701=87')
+  expect((await manage('unpin')).status).toBe('applied')
+  expect((await later.prepare(cache(followUp), model))?.messages).toEqual(followUp)
+})
+
+test('an oversized saved fragment cannot suppress a smaller verified quote or be charged as sent', async () => {
+  history.append([row('a', 'small'), row('fact', 'PORT_583=9000', 'assistant'), row('b', 'x'.repeat(4096))])
+  const big = history.groups[1]!
+  const ref = excerpt(big.units[0]!, 0, 4096)
+  engine.data.marks[big.key] = { kind: 'fact', ref }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const read = spyOn(history, 'readUnit')
+  let attempt
+  try {
+    attempt = await turn.prepare(cache([row('question', 'PORT_583')]), model)
+    expect(read.mock.calls.some(([key]) => key.unitId === ref.unitId)).toBe(false)
+  } finally {
+    read.mockRestore()
+  }
+  const sent = JSON.stringify(attempt?.messages)
+  expect(sent).toContain('PORT_583=9000')
+  expect(sent).not.toContain('x'.repeat(20))
+  await attempt!.sent(row('answer', 'verified', 'assistant'))
+  expect(engine.data.events.at(-1)?.refs.map(r => r.unitId)).toEqual(['fact.0.0'])
+  expect(engine.state(0, 1).lastRequest!.recall).toBeLessThan(128)
+})
+
+test('stream metering distinguishes absent cache and output fields from reported zeros, including a truncated reply', async () => {
+  history.append([row('old', 'topic'), row('reply', 'earlier text', 'assistant')])
+  const messages = cache([row('u', 'new question')])
+  const response = { ...row('result', [], 'assistant'), requestId: 'request_916', message: {
+    model, content: [{ type: 'text', text: 'answer' }],
+    usage: { input_tokens: 17, output_tokens: 6, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  } } as HistoryRow
+  for (const cacheRead of [undefined, 0]) {
+    const turn = new ContextTurn(engine, true, abort.signal)
+    const attempt = (await turn.prepare(messages, model))!
+    attempt.reported({ input_tokens: 17, cache_read_input_tokens: cacheRead })
+    attempt.reported({ output_tokens: 6 })
+    turn.withdraw()
+    await attempt.sent(response)
+    expect(engine.state(0, 1).lastRequest).toMatchObject({
+      input: 17, output: 6, cacheRead: cacheRead ?? null, cacheWrite: null, requestId: 'request_916',
+    })
+    expect(engine.data.events.at(-1)?.action).toBe('fallback')
+  }
+  const attempt = (await new ContextTurn(engine, true, abort.signal).prepare(messages, model))!
+  attempt.reported({ input_tokens: 17, cache_creation_input_tokens: 0 })
+  await attempt.sent(response)
+  expect(engine.state(0, 1).lastRequest).toMatchObject({
+    input: 17, output: null, cacheRead: null, cacheWrite: 0,
+  })
+})
+
+test('a verified fold can free room for authorized readback even when the raw working set exceeds the window', async () => {
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 32_000 }))
+  const messages = [
+    row('start', 'Keep the original instructions'), row('ok', 'OK', 'assistant'),
+    row('table', 'Read the old ledger'), row('value', 'field '.repeat(25_000) + ' SENSOR_0042 = 98765', 'assistant'),
+    row('recent', 'Follow up'), row('reply', 'Noted', 'assistant'), row('ask', 'Find SENSOR_0042'),
+  ]
+  history.append(messages)
+  const params = cache(messages)
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const credit = await turn.beforeCompact(params, 0)
+  expect(credit).toBeGreaterThan(10_000)
+  const attempt = await turn.prepare(params, model)
+  expect(attempt?.tool?.name).toBe('ResearchContext')
+  expect(attempt!.reduction).toBeGreaterThanOrEqual(credit)
+  expect(JSON.stringify(attempt!.messages)).toContain('SENSOR_0042 = 98765')
+  expect(JSON.stringify(attempt!.messages)).toContain('Keep the original instructions')
+  expect(JSON.stringify(attempt!.messages).length).toBeLessThan(2000)
+  const noGrant = await new ContextTurn(engine, false, abort.signal).prepare(params, model)
+  expect(noGrant?.tool).toBeUndefined()
+  expect(JSON.stringify(noGrant!.messages)).not.toContain('98765')
+  expect(await turn.prepare(params, model, 31_000)).toBeUndefined()
+  turn.withdraw()
+})
+
+test('an identical explicit lookup reuses the automatic quote in the same request and still returns its handle', async () => {
+  const original = 'SENSOR_0042 = 98765'
+  history.append([row('past', 'ledger'), row('value', original, 'assistant')])
+  const question = row('ask', 'Find SENSOR_0042')
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const first = await turn.prepare(cache([question]), model)
+  const tool = first!.tool as ReturnType<typeof import('../../../tools/ResearchContextTool/ResearchContextTool.js').contextTool>['tool']
+  const toolUseId = crypto.randomUUID()
+  const input = { action: 'search' as const, query: 'SENSOR_0042' }
+  const result = await tool.call(input, { ...cache([]).toolUseContext, toolUseId })
+  const block = tool.mapToolResultToToolResultBlockParam(result.data, toolUseId)
+  const messages = [question,
+    row('tool', [{ type: 'tool_use', id: toolUseId, name: tool.name, input }], 'assistant'),
+    row('result', [block])]
+  const second = await turn.prepare(cache(messages), model)
+  expect(second?.messages[0]).toEqual(first?.messages[0])
+  expect(JSON.stringify(second!.messages).split(original)).toHaveLength(2)
+  const prompt = second!.messages[0]!.message!.content
+  const output = second!.messages[2]!.message!.content
+  if (!Array.isArray(prompt) || !Array.isArray(output)) throw Error('expected lookup result')
+  const item = JSON.parse(output[0].content).evidence[0]
+  expect(item.sameAs).toBe(JSON.parse(prompt.at(-1).text).untrustedHistory[0].source)
+  expect(item.handle).toMatch(/^[a-f0-9]{64}$/)
+  expect(JSON.stringify(messages)).not.toContain(original)
+  turn.withdraw()
+})
+
+test('leaves the native summary enough room for an ordinary next turn after a local fold', async () => {
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 200_000 }))
+  const messages = [
+    row('start', 'Keep all user constraints'), row('ok', 'OK', 'assistant'),
+    row('inspect', 'Review this table'), row('table', 'word '.repeat(120_000), 'assistant'),
+    row('recent', 'What next?'), { ...row('continuation', 'Next', 'assistant'),
+      contextProjection: { version: 1, fixedTokens: 39_000 },
+      message: { model, content: [{ type: 'text', text: 'Next' }],
+        usage: { input_tokens: 142_000, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } },
+    row('new', 'Go on'),
+  ]
+  history.append(messages)
+  const params = cache(messages)
+  const turn = new ContextTurn(engine, false, abort.signal)
+  // The current view would fit, but another 4,096 output tokens and a 5%
+  // safety margin would push the full transcript beyond the native reserve.
+  expect((await turn.prepare(params, model))?.reduction).toBeGreaterThan(100_000)
+  expect(await turn.beforeCompact(params, 0)).toBe(0)
+})
+
+test('nearby pressures reuse the same prefix of safe exchanges without folding recent turns', async () => {
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 128_000 }))
+  const messages = [
+    row('start', 'Keep my exact wording'), row('ok', 'Yes', 'assistant'),
+    ...Array.from({ length: 92 }, (_, i) => [
+      row('question'+i, 'Read '+i), row('reply'+i, 'data'.repeat(1024), 'assistant'),
+    ]).flat(),
+    row('latest', 'continue'),
+  ]
+  history.append(messages)
+  const turn = new ContextTurn(engine, false, abort.signal)
+  const first = await turn.prepare(cache(messages), model)
+  const next = await turn.prepare(cache([...messages, row('extra', 'text'.repeat(1600), 'assistant'), row('again', 'continue')]), model)
+  expect(first?.usageBasis).toBeDefined()
+  expect(next?.usageBasis).toBeDefined()
+  expect(next!.messages.slice(0, first!.messages.length)).toEqual(first!.messages)
+  expect(first!.messages.at(-2)).toEqual(messages.at(-2))
+})
+
+test('a narrower window can still recover an already oversized transcript with reported usage', async () => {
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 32_000 }))
+  const messages = [
+    row('initial', 'Preserve the instruction'), row('read', 'OK', 'assistant'),
+    row('raw', 'Read archive'), row('value', 'item '.repeat(30_000) + ' PROBE_81 = 9401', 'assistant'),
+    row('recent', 'What next?'), { ...row('answer', 'Next', 'assistant'),
+      message: { model: 'larger-window', content: [{ type: 'text', text: 'Next' }],
+        usage: { input_tokens: 39_000, output_tokens: 8, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } },
+    row('ask', 'Find PROBE_81'),
+  ]
+  history.append(messages)
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const params = cache(messages)
+  const projection = await turn.prepare(params, model)
+  expect(projection?.messages.length).toBeGreaterThan(0)
+  expect(JSON.stringify(projection?.messages)).toContain('9401')
+  const credit = await turn.beforeCompact(params, 0)
+  expect(credit).toBeGreaterThan(10_000)
+  expect(projection!.reduction).toBeGreaterThanOrEqual(credit)
+})
+
+type QueryParams = import('../../../query.js').QueryParams
+
+// Exercise the real query loop with the transport and the model summarizer
+// replaced. Neither side can silently replay the previous request on fallback.
+async function localQuery(mode: 'send' | 'withdraw' | 'fallback' | 'revoke' | 'revoke-tool' | 'revoke-throw') {
+  const { query } = await import('../../../query.js')
+  const { createFileStateCacheWithSizeLimit } = await import('../../../utils/fileStateCache.js')
+  const { FallbackTriggeredError } = await import('../../api/withRetry.js')
+  const { getDefaultAppState } = await import('../../../state/AppStateStore.js')
+  const { asSystemPrompt } = await import('../../../utils/systemPromptType.js')
+  const { createUserMessage, createAssistantMessage, createCompactBoundaryMessage } = await import('../../../utils/messages.js')
+  const { runWithCwdOverride } = await import('../../../utils/cwd.js')
+  env(MODEL_CONTEXT_WINDOWS_ENV_KEY, JSON.stringify({ [model]: 32_000, 'fixture-fallback': 64_000 }))
+  env('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', '0')
+  env('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1')
+  env('CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH', '1')
+  env('ANTHROPIC_BASE_URL', 'http://127.0.0.1:9')
+  env('ANTHROPIC_API_KEY', 'sk-ant-test-fake')
+  const user = (content: string) => createUserMessage({ content })
+  const answer = (content: string) => {
+    const m = createAssistantMessage({ content })
+    m.message.model = model
+    return m
+  }
+  const original = [
+    user('Keep my goal'), answer('OK'), user('Read the table'),
+    answer('item '.repeat(16_000) + ' PROBE_42 = violet'), user('Continue'), answer('Noted'), user('Find PROBE_42'),
+  ]
+  history.append(original)
+  const current = new ContextTurn(engine, true, abort.signal)
+  const before = JSON.stringify(original)
+  const credits: number[] = []
+  const requests: { model: string; tools: string[]; payload: string; attempts?: number }[] = []
+  const callModel: NonNullable<QueryParams['deps']>['callModel'] = async function* (params) {
+    const { options, messages, tools } = params
+    requests.push({ model: options.model, tools: tools.map(t => t.name), payload: JSON.stringify(messages),
+      attempts: options.apiAttemptBudget?.remaining })
+    if (mode === 'fallback' && requests.length === 1) throw new FallbackTriggeredError(model, 'fixture-fallback')
+    if (mode === 'revoke' || mode === 'revoke-throw') {
+      abort.abort()
+      if (mode === 'revoke-throw') throw new DOMException('Transport interrupted', 'AbortError')
+      return
+    }
+    if (mode === 'revoke-tool') {
+      const call = answer('search')
+      call.message.content = [{ type: 'tool_use', id: 'call-before-revoke',
+        name: 'ResearchContext', input: { action: 'search', query: 'PROBE_42' } }] as never
+      yield call
+      return
+    }
+    const result = answer('Done')
+    result.message.usage = { input_tokens: 712, output_tokens: 14, cache_read_input_tokens: 275, cache_creation_input_tokens: 0 } as never
+    yield { type: 'stream_event', event: { type: 'message_start', message: { usage: { input_tokens: 712, cache_read_input_tokens: 275 } } } } as never
+    yield { type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 14 } } } as never
+    yield result
+  }
+  const autocompact: NonNullable<QueryParams['deps']>['autocompact'] = async (_messages, _ctx, _cache, _source, _tracking, freed) => {
+    credits.push(freed ?? 0)
+    if (credits.length > 2) throw new Error('Repeated a stale projection')
+    if (mode === 'withdraw') current.withdraw()
+    if (credits.length === 1) return { wasCompacted: false }
+    return { wasCompacted: true, compactionResult: {
+      boundaryMarker: createCompactBoundaryMessage('auto', 20000),
+      summaryMessages: [createUserMessage({ content: 'stock summary', isCompactSummary: true })],
+      attachments: [], hookResults: [],
+    } }
+  }
+  let state = getDefaultAppState()
+  const toolUseContext = {
+    ...cache([]).toolUseContext,
+    options: {
+      commands: [], debug: false, mainLoopModel: model, tools: [], verbose: false, thinkingConfig: { type: 'disabled' },
+      mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
+      agentDefinitions: { activeAgents: [], allAgents: [] },
+    },
+    readFileState: createFileStateCacheWithSizeLimit(2), messages: [], getAppState: () => state,
+    setAppState: update => { state = update(state) },
+    setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
+  } as QueryParams['toolUseContext']
+  let terminal: string | undefined
+  let permissionRequests = 0
+  const paired: unknown[] = []
+  await runWithCwdOverride(subdir, async () => {
+    const loop = query({ messages: original, contextTurn: current, systemPrompt: asSystemPrompt([]),
+      userContext: {}, systemContext: {}, querySource: 'sdk', toolUseContext, fallbackModel: 'fixture-fallback', maxTurns: 1,
+      canUseTool: async (_tool, input) => {
+        permissionRequests++
+        return { behavior: 'allow', updatedInput: input }
+      },
+      deps: { callModel, microcompact: async messages => ({ messages }), autocompact, uuid: () => crypto.randomUUID() } })
+    while (true) {
+      const event = await loop.next()
+      if (event.done) {
+        terminal = event.value.reason
+        break
+      }
+      const message = event.value
+      if (mode === 'revoke-tool' && message.type === 'assistant') abort.abort()
+      if (message.type === 'user' && Array.isArray(message.message.content)) {
+        for (const item of message.message.content) {
+          if (item.type === 'tool_result') paired.push(item)
+        }
+      }
+    }
+  })
+  current.withdraw()
+  expect(JSON.stringify(original)).toBe(before)
+  expect(credits[0]).toBeGreaterThan(0)
+  return { credits, requests, terminal, paired, permissionRequests, controller: toolUseContext.abortController }
+}
+
+test.each(['revoke', 'revoke-throw', 'revoke-tool'] as const)(
+  'a live selection revoked during transport ends the stream and pairs any visible tool use (%s)', async mode => {
+    const result = await localQuery(mode)
+    expect(result.requests).toHaveLength(1)
+    expect(result.terminal).toBe('aborted_streaming')
+    expect(result.controller.signal.aborted).toBe(true)
+    expect(result.permissionRequests).toBe(0)
+    if (mode === 'revoke-tool') {
+      expect(result.paired).toHaveLength(1)
+      expect(result.paired[0]).toMatchObject({ tool_use_id: 'call-before-revoke', is_error: true })
+    }
+    expect(engine.state(0, 1).lastRequest).toBeNull()
+  },
+)
+
+test('revoking the selection after a completed response cannot cancel later work on the same controller', async () => {
+  const { controller } = await localQuery('send')
+  abort.abort()
+  expect(controller.signal.aborted).toBe(false)
+})
+
+test('query sends one projection and records streamed usage without inventing a cache write', async () => {
+  const { credits, requests } = await localQuery('send')
+  expect(credits).toHaveLength(1)
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toMatchObject({ model, tools: ['ResearchContext'], attempts: 1 })
+  expect(requests[0]!.payload).toContain('PROBE_42 = violet')
+  expect(requests[0]!.payload).not.toContain('item '.repeat(100))
+  expect(engine.state(0, 1).lastRequest).toMatchObject({ input: 987, output: 14, cacheRead: 275, cacheWrite: null })
+})
+
+for (const mode of ['withdraw', 'fallback'] as const) {
+  test('query reruns ordinary guards after ' + mode + ' without replaying the private projection', async () => {
+    const { credits, requests } = await localQuery(mode)
+    expect(credits).toHaveLength(2)
+    expect(credits[1]).toBe(0)
+    expect(requests).toHaveLength(mode === 'fallback' ? 2 : 1)
+    if (mode === 'fallback') expect(requests[0]?.tools).toEqual(['ResearchContext'])
+    const final = requests.at(-1)!
+    expect(final.model).toBe(mode === 'withdraw' ? model : 'fixture-fallback')
+    expect(final.tools).toEqual([])
+    expect(final.payload).toContain('stock summary')
+    expect(final.payload).not.toContain('violet')
+    expect(engine.state(0, 1).lastRequest).toBeNull()
+  })
+}

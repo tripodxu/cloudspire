@@ -23,6 +23,19 @@ describe('bounded upstream protocol diagnostics', () => {
     expect(JSON.stringify(summary).length).toBeLessThan(2000)
   })
 
+  test('counts Unicode code points at the frame cap and handles split CRLF', () => {
+    const observer = new ProtocolTraceObserver('openai_chat', {})
+    const prefix = 'data:{"choices":[{"finish_reason":"stop"}],"tail":"'
+    const suffix = '"}'
+    const left = PROTOCOL_TRACE_FRAME_CHARS - prefix.length - suffix.length
+    observer.push(encoder.encode(prefix + '🧪'.repeat(left) + suffix + '\r'))
+    observer.push(encoder.encode('\n\r\ndata:[DONE]\r\r'))
+    observer.finish('eof')
+    expect(observer.snapshot()).toMatchObject({
+      droppedFrames: 0, malformedFrames: 0, termination: { finishReason: 'stop', doneMarker: true },
+    })
+  })
+
   test('recovers after malformed and oversized frames without retaining their bodies', () => {
     const observer = new ProtocolTraceObserver('openai_responses', {})
     observer.push(encoder.encode(`data:${'x'.repeat(PROTOCOL_TRACE_FRAME_CHARS + 10)}\n\ndata:{oops}\n\nevent:response.incomplete\ndata:{"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":4,"output_tokens":8}}}\n\n`))

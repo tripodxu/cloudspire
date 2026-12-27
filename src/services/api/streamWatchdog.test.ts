@@ -163,4 +163,44 @@ describe('stream watchdog state', () => {
     expect(error.message).toContain('Tool input generation exceeded 120s')
     expect(error.message).toContain('last event: input_json_delta')
   })
+
+  test('a later server action cannot retroactively change an earlier timeout decision', () => {
+    const state = createStreamWatchdogState()
+    state.recordEvent({ type: 'message_start' })
+    const first = state.createTimeoutError('idle', 100)
+    const detached = state.snapshot()
+    detached.eventCount = 99
+    expect(state.snapshot().eventCount).toBe(1)
+    state.recordEvent({ type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use' } })
+    const second = state.createTimeoutError('idle', 100)
+    expect(first.streamSnapshot.eventCount).toBe(1)
+    expect(first.safeToRetryStream()).toBe(true)
+    expect(second.streamSnapshot.eventCount).toBe(2)
+    expect(second.safeToRetryStream()).toBe(false)
+  })
+
+  test('returns detached snapshots across in-place high-frequency event updates', () => {
+    const state = createStreamWatchdogState()
+    state.recordEvent({ type: 'message_start' })
+    state.recordEvent({
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text' },
+    })
+    const before = state.snapshot()
+    for (let i = 0; i < 5000; i += 1) {
+      state.recordEvent({
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'x' },
+      })
+    }
+    const after = state.snapshot()
+    expect(before.contentDeltaCount).toBe(0)
+    expect(before.phase).toBe('before_content')
+    expect(after.contentDeltaCount).toBe(5000)
+    expect(after.textDeltaCount).toBe(5000)
+    expect(after.eventCount).toBe(5002)
+    expect(after.phase).toBe('mid_stream')
+  })
 })

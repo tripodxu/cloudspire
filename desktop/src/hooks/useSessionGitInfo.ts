@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { connectionTarget } from '../api/connectionScope'
 import { sessionsApi, type SessionGitInfo } from '../api/sessions'
 
 const RETURN_REFRESH_THROTTLE_MS = 1_000
@@ -109,8 +110,10 @@ function subscribeToSessionGitInfo(sessionId: string, subscriber: GitInfoSubscri
 
 function requestSessionGitInfo(
   sessionId: string,
+  signal: AbortSignal,
   options?: { workDir?: string | null; force?: boolean },
 ): Promise<SessionGitInfo | null> {
+  if (signal.aborted) return Promise.resolve(null)
   const workDirKey = options?.workDir ?? ''
   const force = Boolean(options?.force)
   const existing = inFlightBySession.get(sessionId)
@@ -129,8 +132,12 @@ function requestSessionGitInfo(
   const generation = generationsBySession.get(sessionId) ?? 0
   inFlightCountBySession.set(sessionId, (inFlightCountBySession.get(sessionId) ?? 0) + 1)
   const promise = Promise.resolve()
-    .then(() => sessionsApi.getGitInfo(sessionId))
+    .then(() => {
+      signal.throwIfAborted()
+      return sessionsApi.getGitInfo(sessionId)
+    })
     .then((info) => {
+      signal.throwIfAborted()
       if ((generationsBySession.get(sessionId) ?? 0) === generation && info) {
         publishToSubscribers(sessionId, info)
       }
@@ -178,13 +185,17 @@ export function useSessionGitInfo({
   gitInfo: SessionGitInfo | null
   refreshGitInfo: () => Promise<SessionGitInfo | null>
 } {
+  // A profile changes before AppShell can unmount its old tabs. Hold this
+  // binding across renders, including focus and any delayed turn callback.
+  const binding = useMemo(() => ({ sessionId, signal: connectionTarget().signal }), [sessionId])
+  const { signal } = binding
   const [entry, setEntry] = useState<{
     sessionId: string
     info: SessionGitInfo
   } | null>(null)
 
   useEffect(() => {
-    if (!enabled || !sessionId) {
+    if (!enabled || !sessionId || signal.aborted) {
       setEntry(null)
       return
     }
@@ -201,13 +212,23 @@ export function useSessionGitInfo({
       ))
     })
 
-    void requestSessionGitInfo(sessionId, { workDir, force: false })
+    void requestSessionGitInfo(sessionId, signal, { workDir, force: false })
 
-    return () => {
+    const disconnect = () => {
+      if (cancelled) return
       cancelled = true
       unsubscribe()
+      setEntry(null)
     }
-  }, [enabled, sessionId, workDir])
+    signal.addEventListener('abort', disconnect, { once: true })
+    return () => {
+      signal.removeEventListener('abort', disconnect)
+      if (!cancelled) {
+        cancelled = true
+        unsubscribe()
+      }
+    }
+  }, [enabled, sessionId, workDir, signal])
 
   const turnRefreshBaselineRef = useRef<{
     targetKey: string
@@ -242,32 +263,32 @@ export function useSessionGitInfo({
     if (!changed || messageCount === 0) return
 
     const timeout = setTimeout(() => {
-      void requestSessionGitInfo(sessionId, { workDir, force: true })
+      void requestSessionGitInfo(sessionId, signal, { workDir, force: true })
     }, chatState === 'idle' ? 0 : 500)
 
     return () => {
       clearTimeout(timeout)
     }
-  }, [chatState, enabled, messageCount, secondaryRefreshKey, sessionId, workDir])
+  }, [chatState, enabled, messageCount, secondaryRefreshKey, sessionId, workDir, signal])
 
   const wasVisibleRef = useRef(visible)
   useEffect(() => {
     const cameBack = visible && !wasVisibleRef.current
     wasVisibleRef.current = visible
     if (!cameBack || !enabled || !sessionId) return
-    void requestSessionGitInfo(sessionId, { workDir, force: true })
-  }, [enabled, sessionId, visible, workDir])
+    void requestSessionGitInfo(sessionId, signal, { workDir, force: true })
+  }, [enabled, sessionId, visible, workDir, signal])
 
   useEffect(() => {
     if (!enabled || !visible || !sessionId) return
 
     const refreshOnReturn = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (signal.aborted || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
       const now = Date.now()
       const last = lastReturnRefreshAtBySession.get(sessionId)
       if (last !== undefined && now >= last && now - last < RETURN_REFRESH_THROTTLE_MS) return
       lastReturnRefreshAtBySession.set(sessionId, now)
-      void requestSessionGitInfo(sessionId, { workDir, force: true })
+      void requestSessionGitInfo(sessionId, signal, { workDir, force: true })
     }
 
     window.addEventListener('focus', refreshOnReturn)
@@ -276,13 +297,13 @@ export function useSessionGitInfo({
       window.removeEventListener('focus', refreshOnReturn)
       document.removeEventListener('visibilitychange', refreshOnReturn)
     }
-  }, [enabled, sessionId, visible, workDir])
+  }, [enabled, sessionId, visible, workDir, signal])
 
   const refreshGitInfo = useCallback(() => {
     if (!enabled || !sessionId) return Promise.resolve(null)
-    return requestSessionGitInfo(sessionId, { workDir, force: true })
-  }, [enabled, sessionId, workDir])
+    return requestSessionGitInfo(sessionId, signal, { workDir, force: true })
+  }, [enabled, sessionId, workDir, signal])
 
-  const gitInfo = enabled && sessionId && entry?.sessionId === sessionId ? entry.info : null
+  const gitInfo = enabled && !signal.aborted && sessionId && entry?.sessionId === sessionId ? entry.info : null
   return { gitInfo, refreshGitInfo }
 }

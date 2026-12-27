@@ -1,0 +1,459 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowLeft, BookOpen, Database, FilePlus2, FolderInput, GitCompareArrows, LibraryBig, MessageSquareText, Power, RefreshCw, X } from 'lucide-react'
+import { sessionsApi } from '@/api/sessions'
+import { ResearchHeader } from '@/components/research/ResearchHeader'
+import { researchSessionLabel } from '@/components/research/researchSession'
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { IconButton } from '@/components/ui/IconButton'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { useElementSize } from '@/hooks/useElementSize'
+import { useTranslation, type TranslationKey } from '@/i18n'
+import { useSessionStore } from '@/stores/sessionStore'
+import { useUIStore } from '@/stores/uiStore'
+import { CatalogPane, isLibraryEmpty } from '@/components/research/library/CatalogPane'
+import { PaperImport } from '@/components/research/library/PaperImport'
+import { PaperDetails } from '@/components/research/library/PaperDetails'
+import { LibraryTransfer } from '@/components/research/library/LibraryTransfer'
+import { ComparisonView } from '@/components/research/library/ComparisonView'
+import { OrganizePapers } from '@/components/research/library/OrganizePapers'
+import { OriginalView } from '@/components/research/library/OriginalView'
+import {
+  libraryError, type LibraryApi, type CatalogFilter, type Catalog, type Detail,
+  type Selection, type SourceSelection, type EvidenceRef,
+} from '@/components/research/library/libraryApi'
+
+type Props = {
+  api: LibraryApi
+  workDir: string
+  onDisable(): void
+  onChat(selection: Selection): void
+  onSelection?(selection: Selection): void
+}
+
+type Review = Pick<Selection, 'sessionId' | 'revision' | 'chatId' | 'picks'> & { api: LibraryApi; names: string[] }
+
+function matches(value: Selection, review: Review | Selection) {
+  return value.sessionId === review.sessionId && value.revision === review.revision &&
+    value.picks.length === review.picks.length && value.picks.every((pick, i) => {
+      const reviewed = review.picks[i]!
+      return pick.id === reviewed.id && pick.sourceId === reviewed.sourceId &&
+        pick.revision === reviewed.revision && pick.sourceRevision === reviewed.sourceRevision
+    })
+}
+
+export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection }: Props) {
+  const t = useTranslation()
+  const toast = useUIStore(s => s.addToast)
+  const [measure, size] = useElementSize<HTMLDivElement>()
+  const narrow = !!size && size.width < 760
+  const [state, setState] = useState<Selection>()
+  const [page, setPage] = useState<Catalog>()
+  const [filter, setFilter] = useState<CatalogFilter>({})
+  const [id, setId] = useState<string>()
+  const backButton = useRef<HTMLButtonElement>(null)
+  const returnButton = useRef<HTMLButtonElement | null>(null)
+  useLayoutEffect(() => {
+    if (!narrow) returnButton.current = null
+    else if (returnButton.current) {
+      if (id) backButton.current?.focus()
+      else {
+        returnButton.current.focus()
+        returnButton.current = null
+      }
+    }
+  }, [narrow, id])
+  const focusedId = useRef(id)
+  useLayoutEffect(() => { focusedId.current = id }, [id])
+  const [detail, setDetail] = useState<Detail>()
+  const [revision, setRevision] = useState(0)
+  const [error, setError] = useState<TranslationKey>()
+  const [loadFailed, setLoadFailed] = useState<TranslationKey>()
+  const [panel, setPanel] = useState<'import' | 'attach' | 'data' | 'chat' | 'comparison' | 'organize'>()
+  const [target, setTarget] = useState<Detail & { relinkSourceId?: string }>()
+  const [original, setOriginal] = useState<{ sourceId: string; revision?: string; ref?: EvidenceRef }>()
+  const [reviewed, setReviewed] = useState<Review>()
+  const sharing = state && reviewed?.api === api && reviewed.sessionId === state.sessionId &&
+    reviewed.revision === state.revision ? reviewed : undefined
+  const [changing, setChanging] = useState(false)
+  const [decide, setDecide] = useState<(approved: boolean) => void>()
+  const pendingChat = useRef<Awaited<ReturnType<typeof sessionsApi.create>>>()
+  const selectionEpoch = useRef(0)
+  const mounted = useRef(true)
+  const changingRef = useRef(false)
+  const picks = state?.picks ?? []
+  const activeRevision = state?.revision
+  const query = filter.fullText && filter.query?.trim()
+  const match = query && detail && page?.records.find(item => item.id === detail.id && item.revision === detail.revision)?.match
+  const originalAllowed = !!original?.revision && picks.some(p =>
+    p.sourceId === original.sourceId && p.sourceRevision === original.revision)
+
+  useEffect(() => {
+    if (state) onSelection?.(state)
+  }, [state, onSelection])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  function closeReview() {
+    setPanel(undefined)
+    setReviewed(undefined)
+  }
+
+  useEffect(() => {
+    api.signal.addEventListener('abort', closeReview, { once: true })
+    return () => api.signal.removeEventListener('abort', closeReview)
+  }, [api])
+
+  // A new receipt or leaving this workspace invalidates an open decision.
+  useEffect(() => () => decide?.(false), [decide, state])
+
+  const refresh = useCallback((focus?: string) => {
+    setPage(undefined)
+    if (focus) setId(focus)
+    setError(undefined)
+    setLoadFailed(undefined)
+    setRevision(r => r + 1)
+  }, [])
+
+  function afterEdit(changedId: string) {
+    if (focusedId.current === changedId) return refresh()
+    // Refresh the catalog and selection without resetting another paper's editor.
+    setFilter(current => ({ ...current }))
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const epoch = selectionEpoch.current
+    setPage(undefined)
+    setError(undefined)
+    void Promise.all([api.state(), api.post<Catalog>('catalog', filter, signal)]).then(([next, catalog]) => {
+      if (signal.aborted || api.signal.aborted) return
+      if (selectionEpoch.current === epoch) acknowledge(next)
+      if (!catalog.records.length && filter.offset && !catalog.incomplete) {
+        setFilter({ ...filter, offset: 0 })
+        return
+      }
+      setPage(catalog)
+    }).catch(cause => {
+      if (signal.aborted || api.signal.aborted) return
+      setError(libraryError(cause))
+      if (epoch !== selectionEpoch.current) return
+      acknowledge(undefined)
+      setDetail(undefined)
+      setOriginal(undefined)
+      setPanel(undefined)
+    })
+    return () => controller.abort()
+  }, [api, revision, filter])
+
+  useEffect(() => {
+    setDetail(undefined)
+    setLoadFailed(undefined)
+    if (!id || !activeRevision) return
+    const controller = new AbortController()
+    void api.get<Detail>(id, controller.signal).then(result => {
+      if (!controller.signal.aborted) setDetail(result)
+    }).catch(cause => {
+      if (!controller.signal.aborted) setLoadFailed(libraryError(cause))
+    })
+    return () => controller.abort()
+  }, [api, id, revision, activeRevision]) // A pick change alone should not reset a draft.
+
+  function acknowledge(selection: Selection | undefined) {
+    selectionEpoch.current++
+    setState(selection)
+  }
+
+  async function change(next: SourceSelection[]) {
+    if (changingRef.current || !state) return false
+    if (next.length > 64) {
+      toast({ type: 'error', message: t('research.library.selectionLimit') })
+      return false
+    }
+    changingRef.current = true
+    setChanging(true)
+    try {
+      if (state.chatId) {
+        const approved = await new Promise<boolean>(resolve => setDecide(() => resolve))
+        if (!mounted.current || api.signal.aborted) return false
+        setDecide(undefined)
+        if (!approved) return false
+      }
+      const selection = await api.choose(next)
+      if (!mounted.current || api.signal.aborted) return false
+      acknowledge(selection)
+      return true
+    } catch (cause) {
+      if (mounted.current) {
+        toast({ type: 'error', message: t(libraryError(cause)) })
+        refresh()
+      }
+      return false
+    } finally {
+      changingRef.current = false
+      if (mounted.current) setChanging(false)
+    }
+  }
+
+  async function reviewSelection(action: 'chat' | 'organize') {
+    if (!state || changingRef.current || !picks.length || api.signal.aborted) return
+    changingRef.current = true
+    setChanging(true)
+    try {
+      if (action === 'chat' && state.chatId) {
+        // Stopping or deleting the chat leaves its library open. Never reopen
+        // that tab from a cached pairing, or supersede a newer catalog receipt.
+        const epoch = selectionEpoch.current
+        const current = await api.state()
+        if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
+        acknowledge(current)
+        if (current.chatId === state.chatId && matches(current, state)) onChat(current)
+        else toast({ type: 'error', message: t('research.library.changed') })
+        return
+      }
+      // Fetch only the labels for this exact grant, including off-page items.
+      // Avoid presenting UUIDs as a substitute for reviewable document names.
+      const review = await api.post<{ sourceId: string; title?: string; file?: string }[]>('review', { expectedPicks: picks })
+      if (!mounted.current || api.signal.aborted) return
+      if (review.length !== picks.length || review.some((r, i) => r.sourceId !== picks[i]?.sourceId)) {
+        toast({ type: 'error', message: t('research.library.changed') })
+        refresh()
+        return
+      }
+      const names = review.map(({ title, file }, i) => {
+        const pick = picks[i]!
+        const revision = (pick.sourceRevision ?? pick.revision).slice(0, 10)
+        return [title, file || t('research.library.metadata'), revision].filter(Boolean).join(' · ')
+      })
+      setReviewed({ api, sessionId: state.sessionId, revision: state.revision, chatId: state.chatId, picks, names })
+      setPanel(action)
+    } catch (cause) {
+      if (!mounted.current || api.signal.aborted) return
+      toast({ type: 'error', message: t(libraryError(cause)) })
+      refresh()
+    } finally {
+      changingRef.current = false
+      if (mounted.current) setChanging(false)
+    }
+  }
+
+  async function chat() {
+    if (!state || !sharing || changingRef.current) return
+    changingRef.current = true
+    setChanging(true)
+    try {
+      if (state.chatId || !matches(state, sharing)) {
+        toast({ type: 'error', message: t('research.library.changed') })
+        return
+      }
+      // Creation must not activate the target before the server binds it.
+      // Check the grant again on explicit retries, including lost receipts.
+      const active = () => mounted.current && !api.signal.aborted
+      let selection = await api.state()
+      if (!active()) return
+      if (!matches(selection, sharing) || selection.chatId && selection.chatId !== pendingChat.current?.sessionId) {
+        acknowledge(selection)
+        toast({ type: 'error', message: t('research.library.changed') })
+        return
+      }
+
+      const target = pendingChat.current ?? await sessionsApi.create({ workDir, agentProfile: 'standard', permissionMode: 'default' }, { signal: api.signal, pinServer: true })
+      if (!active()) return
+      pendingChat.current = target
+      if (!selection.chatId) {
+        try {
+          selection = await api.chat(target.sessionId, sharing.picks)
+        } catch (cause) {
+          if (!active()) return
+          // The request might have committed. Never create another chat or
+          // discard a potentially live one based on a transport error.
+          selection = await api.state()
+          if (!active()) return
+          if (!selection.chatId) {
+            acknowledge(selection)
+            throw cause
+          }
+        }
+      }
+      if (!active()) return
+      acknowledge(selection)
+      if (selection.chatId !== target.sessionId || !matches(selection, sharing)) {
+        toast({ type: 'error', message: t('research.library.changed') })
+        return
+      }
+      pendingChat.current = undefined
+      const now = new Date().toISOString()
+      const directory = target.workDir ?? workDir
+      useSessionStore.getState().hydrateHistoricalSessions([{
+        id: target.sessionId, title: t('research.library.chat'), createdAt: now, modifiedAt: now, messageCount: 0,
+        workDir: directory, projectRoot: directory, workDirExists: true, projectPath: '',
+        agentProfile: 'standard', permissionMode: 'default',
+      }])
+      onChat(selection)
+    } catch (cause) {
+      if (mounted.current && !api.signal.aborted) toast({ type: 'error', message: t(libraryError(cause)) })
+    } finally {
+      changingRef.current = false
+      if (mounted.current) {
+        setChanging(false)
+        closeReview()
+      }
+    }
+  }
+
+  function organized({ total, changedIds }: { total: number; changedIds: string[] }) {
+    if (!sharing || api.signal.aborted) return
+    closeReview()
+    const changed = new Set(changedIds)
+    if (changed.size) {
+      // Stop offering the revoked chat and editions while the catalog reloads.
+      selectionEpoch.current++
+      setState(current => current && matches(current, sharing)
+        ? { ...current, chatId: undefined, picks: current.picks.filter(p => !changed.has(p.id)) }
+        : current)
+    }
+    toast({ type: 'success', message: t('research.library.organized', { changed: changed.size, count: total }) })
+    if (focusedId.current && changed.has(focusedId.current)) refresh()
+    else setFilter(previous => ({ ...previous }))
+  }
+
+  function showImport(attach?: Detail & { relinkSourceId?: string }) {
+    setTarget(attach)
+    setPanel(attach ? 'attach' : 'import')
+  }
+
+  const selectionReady = !!state && !changing
+  const empty = isLibraryEmpty({ catalog: page, filter, picks, currentId: id })
+  const hideCatalog = narrow && !!id
+  const showDetail = !!id || (!narrow && !!page?.records.length)
+  const importButton = (
+    <Button size={empty ? 'md' : 'base'} variant="primary" disabled={!selectionReady} onClick={() => showImport()}
+      icon={<FilePlus2 size={16} strokeWidth={1.75} aria-hidden="true" />}>{t('research.library.import')}</Button>
+  )
+  return (
+    <>
+      <ResearchHeader icon={LibraryBig} title={t('research.library.title')} scope={state ? researchSessionLabel(state.sessionId, workDir) : workDir}>
+        {!empty && <>
+          {importButton}
+          <IconButton size="md" label={t('research.library.data')} icon={<Database size={16} strokeWidth={1.75} />}
+            onClick={() => setPanel('data')} disabled={!selectionReady} />
+        </>}
+        <IconButton size="md" label={t('research.library.refresh')} icon={<RefreshCw size={16} strokeWidth={1.75} />} onClick={() => refresh()} />
+        <IconButton size="md" label={t('research.library.disable')} icon={<Power size={16} strokeWidth={1.75} />} hoverTone="danger" onClick={onDisable} />
+      </ResearchHeader>
+      {state && picks.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            <Badge tone="brand" tabularNums aria-live="polite">{t('research.library.selected', { count: picks.length })}</Badge>
+            <IconButton size="sm" icon={<X size={14} strokeWidth={1.75} />} label={t('research.library.clearSelection')}
+              onClick={() => void change([])} disabled={changing} />
+            {state.chatId && <span className="max-w-[36ch] text-xs leading-4 text-[var(--color-text-secondary)]">{t('research.library.linked')}</span>}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="secondary" disabled={changing} onClick={() => void reviewSelection('organize')}
+              icon={<FolderInput size={14} strokeWidth={1.75} />}>{t('research.library.organize')}</Button>
+            <Button size="sm" variant="secondary" disabled={changing} onClick={() => setPanel('comparison')}
+              icon={<GitCompareArrows size={14} strokeWidth={1.75} />}>{t('research.library.compare')}</Button>
+            <Button size="sm" variant="inverse" disabled={changing} onClick={() => void reviewSelection('chat')}
+              icon={<MessageSquareText size={14} strokeWidth={1.75} />}>
+              {t(state.chatId ? 'research.library.return' : 'research.library.chat')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {error ? (
+        <div className="flex flex-col items-start gap-2 p-3">
+          <ErrorState title={t(error)} onRetry={() => refresh()} retryLabel={t('common.retry')} />
+          {!!Object.keys(filter).length && (
+            <Button variant="secondary" size="sm" onClick={() => { setId(undefined); setFilter({}) }}>
+              {t('research.library.reset')}
+            </Button>
+          )}
+        </div>
+      ) : !state ? <LoadingState label={t('common.loading')} />
+        : empty ? (
+          <div className="scrollbar-autohide flex min-h-0 flex-1 overflow-auto">
+            <EmptyState className="m-auto w-full max-w-[480px]" variant="plain" size="lg" headingLevel={2}
+              icon={<LibraryBig size={22} strokeWidth={1.75} />} title={t('research.library.empty')} description={t('research.library.emptyHint')}>
+              <div className="mt-2 flex flex-wrap justify-center gap-2">
+                {importButton}
+                <Button variant="secondary" size="md" icon={<Database size={16} strokeWidth={1.75} aria-hidden="true" />}
+                  disabled={!selectionReady} onClick={() => setPanel('data')}>{t('research.library.data')}</Button>
+              </div>
+            </EmptyState>
+          </div>
+        ) : (
+          <div ref={measure} className="flex min-h-0 min-w-0 flex-1">
+            {/* Retain the catalog scroll position and keyboard target in the single-pane layout. */}
+            <div hidden={hideCatalog} className={hideCatalog ? 'hidden' : showDetail
+              ? 'flex min-h-0 w-[35%] min-w-[288px] max-w-[412px] flex-col border-r border-[var(--color-border)]'
+              : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
+              <CatalogPane filter={filter} catalog={page} picks={picks} currentId={id} busy={changing}
+                onFilter={value => { setId(undefined); setFilter(value) }}
+                onOpen={paperId => {
+                  if (narrow && document.activeElement instanceof HTMLButtonElement) returnButton.current = document.activeElement
+                  setId(paperId)
+                }}
+                onChange={change} onImport={() => showImport()} />
+            </div>
+            {showDetail && (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                {narrow && <Button ref={backButton} size="base" variant="ghost" className="mx-2 mt-2 self-start" onClick={() => setId(undefined)}
+                  icon={<ArrowLeft size={14} strokeWidth={1.75} />}>{t('research.library.back')}</Button>}
+                {!id ? (
+                  <EmptyState className="m-auto max-w-[380px]" variant="plain" headingLevel={2} icon={<BookOpen size={20} strokeWidth={1.75} />}
+                    title={t('research.library.chooseItem')} description={t('research.library.chooseHint')} />
+                ) : loadFailed ? <ErrorState title={t(loadFailed)} onRetry={() => refresh()} retryLabel={t('common.retry')} />
+                  : !detail || detail.id !== id ? <LoadingState label={t('common.loading')} />
+                  : (
+                    <PaperDetails key={detail.id} api={api} paper={detail} picks={picks} busy={changing} onChange={change}
+                      match={match && query ? { ...match, query } : undefined}
+                      onAttach={relinkSourceId => showImport(relinkSourceId ? { ...detail, relinkSourceId } : detail)}
+                      onUpdated={() => afterEdit(detail.id)} onNavigate={setId}
+                      onRemove={() => { setId(undefined); refresh() }}
+                      onOriginal={(sourceId, ref) => setOriginal({
+                        sourceId, ref, revision: ref?.revision ?? detail.attachments.find(a => a.sourceId === sourceId)?.revision,
+                      })} />
+                  )}
+              </div>
+            )}
+          </div>
+        )}
+      {(panel === 'import' || panel === 'attach') &&
+        <PaperImport api={api} target={target} onClose={() => setPanel(undefined)}
+          onImported={paperId => { setFilter({}); refresh(paperId ?? target?.id) }} />}
+      {panel === 'data' &&
+        <LibraryTransfer api={api} picks={picks} total={page?.total} onClose={() => setPanel(undefined)}
+          onInspect={entry => { setPanel(undefined); setId(entry) }} onUpdated={() => refresh()} />}
+      {panel === 'comparison' &&
+        <ComparisonView api={api} picks={picks} onClose={() => setPanel(undefined)} onOriginal={ref => setOriginal({ ref, sourceId: ref.sourceId, revision: ref.revision })} />}
+      <ConfirmDialog open={!!decide} onClose={() => decide?.(false)} onConfirm={() => decide?.(true)}
+        title={t('research.library.endSharingTitle')} body={t('research.library.endSharingBody')}
+        cancelLabel={t('common.cancel')} confirmLabel={t('research.library.endSharing')} />
+      {panel === 'organize' && sharing && state &&
+        <OrganizePapers api={api} picks={sharing.picks} names={sharing.names} linked={!!sharing.chatId}
+          current={matches(state, sharing) && state.chatId === sharing.chatId}
+          onClose={closeReview} onApplied={organized} />}
+      <ConfirmDialog open={panel === 'chat' && !!sharing} onClose={closeReview} onConfirm={chat}
+        title={t('research.library.chat')} body={(
+          <>
+            {t('research.library.chatConsent', { count: sharing?.picks.length ?? 0 })}
+            <span className="scrollbar-autohide mt-3 block max-h-48 overflow-auto">
+              {sharing?.picks.map((pick, index) => (
+                <span className="block break-words py-0.5 text-xs" key={pick.sourceId}>{sharing.names[index]}</span>
+              ))}
+            </span>
+          </>
+        )}
+        cancelLabel={t('common.cancel')} confirmLabel={t('research.library.newChat')} confirmVariant="primary" loading={changing} />
+      {original && <OriginalView api={api} authorized={originalAllowed} sourceId={original.sourceId} evidence={original.ref} onClose={() => setOriginal(undefined)} />}
+    </>
+  )
+}

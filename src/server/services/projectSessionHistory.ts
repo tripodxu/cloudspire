@@ -41,6 +41,14 @@ const SNAPSHOT_TTL_MS = 5 * 60_000
 const SNAPSHOT_LIMIT = 16
 const SNAPSHOT_ROW_BUDGET = 50_000
 const EMPTY_PINNED_IDS: ReadonlySet<string> = new Set()
+const HYDRATE_CONCURRENCY = 8
+
+function newestFirst<T extends { modifiedAt: string; id: string }>(rows: T[], breakTie?: (a: T, b: T) => number): T[] {
+  return rows
+    .map(row => ({ row, modifiedAtMs: Date.parse(row.modifiedAt) }))
+    .sort((a, b) => b.modifiedAtMs - a.modifiedAtMs || a.row.id.localeCompare(b.row.id) || breakTie?.(a.row, b.row) || 0)
+    .map(entry => entry.row)
+}
 
 /** In-memory order snapshots keep inserts and resumed sessions from shifting pages. */
 export class ProjectSessionHistory {
@@ -276,37 +284,57 @@ export class ProjectSessionHistory {
 
       const sessions: SessionListItem[] = []
       const attemptedIds = new Set<string>()
-      for (const project of grouped.values()) {
-        let hydrated = 0
-        for (const row of project.rows) {
-          attemptedIds.add(row.id)
-          const session = await this.source.hydrate(row, false)
-          if (session) {
-            sessions.push(session)
-            hydrated += 1
+      const hydrate = async (row: ProjectHistoryRow) => {
+        if (scope !== this.source.scope()) throw this.expired()
+        return this.source.hydrate(row, false)
+      }
+
+      // Independent projects can overlap, but each project's fallback rows
+      // still have to be tried in order until its quota is reached.
+      const projectList = [...grouped.values()]
+      for (let offset = 0; offset < projectList.length; offset += HYDRATE_CONCURRENCY) {
+        const batch = projectList.slice(offset, offset + HYDRATE_CONCURRENCY)
+        const batchResults = await Promise.all(batch.map(async (project) => {
+          const projectSessions: SessionListItem[] = []
+          for (const row of project.rows) {
+            attemptedIds.add(row.id)
+            const session = await hydrate(row)
+            if (session) {
+              projectSessions.push(session)
+              if (projectSessions.length >= limit) break
+            }
           }
-          if (hydrated >= limit) break
+          return projectSessions
+        }))
+        for (const projectSessions of batchResults) {
+          for (const session of projectSessions) sessions.push(session)
         }
       }
       // Always hydrate non-archived pinned sessions and live running/waiting
       // sessions even when they have aged past a project's preview window.
+      const extraRows: ProjectHistoryRow[] = []
       for (const row of [...pinnedRows, ...alwaysIncludeRows]) {
         if (attemptedIds.has(row.id)) continue
         attemptedIds.add(row.id)
-        const session = await this.source.hydrate(row, false)
-        if (session) sessions.push(session)
+        extraRows.push(row)
+      }
+      for (let offset = 0; offset < extraRows.length; offset += HYDRATE_CONCURRENCY) {
+        const batch = extraRows.slice(offset, offset + HYDRATE_CONCURRENCY)
+        const hydratedBatch = await Promise.all(batch.map(hydrate))
+        for (const session of hydratedBatch) {
+          if (session) sessions.push(session)
+        }
       }
       if (mutation !== this.source.mutation() || pinnedRevision !== (this.source.pinnedRevision?.() ?? '')) continue
       if (scope !== this.source.scope()) throw this.expired()
 
-      sessions.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt) || a.id.localeCompare(b.id))
       const projects = [...grouped.entries()].map(([projectRoot, project]) => ({
         projectRoot,
         total: project.total,
         ...(project.archivedTotal > 0 ? { archivedTotal: project.archivedTotal } : {}),
       }))
       return {
-        sessions,
+        sessions: newestFirst(sessions),
         projects,
         total: projects.reduce((sum, project) => sum + project.total, 0),
       }
@@ -328,7 +356,7 @@ export class ProjectSessionHistory {
         if (this.requests.get(key) === request) this.requests.delete(key)
       }
       if (key !== this.source.revision()) continue
-      rows.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt) || a.id.localeCompare(b.id) || a.transcriptPath.localeCompare(b.transcriptPath))
+      rows = newestFirst(rows, (a, b) => a.transcriptPath.localeCompare(b.transcriptPath))
       // A building index can commit its first row before its revision changes.
       // Let the next sidebar poll see it rather than caching an empty launch.
       this.catalog = rows.length ? { key, expiresAt: this.source.now() + 5000, rows } : null

@@ -140,27 +140,28 @@ export class ProtocolTraceObserver {
   }
 
   private pushText(text: string): void {
-    for (const character of text) {
-      if (this.afterCr) {
-        this.afterCr = false
-        if (character === '\n') continue
-      }
-      if (character === '\r' || character === '\n') {
-        this.consumeLine()
-        this.afterCr = character === '\r'
-      } else {
-        this.frameChars++
+    if (!text) return
+    let cursor = this.afterCr && text.startsWith('\n') ? 1 : 0
+    this.afterCr = text.endsWith('\r')
+    const breaks = /\r\n?|\n/g
+    breaks.lastIndex = cursor
+    while (cursor < text.length) {
+      const boundary = breaks.exec(text)
+      const segment = text.slice(cursor, boundary?.index ?? text.length)
+      if (segment) {
+        // Preserve the old for-of limit in code points, not UTF-16 units.
+        this.frameChars += /[\uD800-\uDBFF]/.test(segment) ? Array.from(segment).length : segment.length
         if (this.frameChars > PROTOCOL_TRACE_FRAME_CHARS) {
           this.oversized = true
-          // Keep just a nonempty-line marker until the next blank separator.
           this.line = 'x'
           this.data = ''
-        } else if (!this.oversized) {
-          this.line += character
         } else {
-          this.line = 'x'
+          this.line += segment
         }
       }
+      if (!boundary) break
+      this.consumeLine()
+      cursor = breaks.lastIndex
     }
   }
 

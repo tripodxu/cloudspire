@@ -272,3 +272,14 @@ test('different malformed arguments with identical truncated markers remain a sn
   const final = prefix + 'Y'
   await expect(collect(startTool + event('response.function_call_arguments.delta', { item_id: 'fc_1', delta }) + completed([{ ...tool, arguments: final }]))).rejects.toThrow('snapshot conflicts')
 })
+
+test('streams thousands of text deltas without quadratic flattening and reconciles final snapshot cleanly', async () => {
+  const parts = Array.from({ length: 1500 }, (_, i) => `tok${i} `)
+  const fullText = parts.join('')
+  const input =
+    parts.map(delta => event('response.output_text.delta', { output_index: 0, content_index: 0, delta })).join('') +
+    event('response.output_text.done', { output_index: 0, content_index: 0, text: fullText }) +
+    completed([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: fullText }] }])
+  const result = await openaiResponsesStreamToAnthropicResponse(stream(input), 'fixture')
+  expect(result.content).toEqual([{ type: 'text', text: fullText }])
+})

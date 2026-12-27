@@ -1411,6 +1411,7 @@ function runHeadlessStreaming(
     jsonSchema: Record<string, unknown> | undefined
     permissionPromptToolName: string | undefined
     hostPermissionPromptAvailable?: boolean
+    sdkUrl?: string
     allowedTools: string[] | undefined
     computerUse?: boolean
     thinkingConfig: ThinkingConfig | undefined
@@ -1723,6 +1724,7 @@ function runHeadlessStreaming(
   // include Assistant, User, Attachment, and Progress messages.
   // TODO: Clean up this code to avoid passing around a mutable array.
   const mutableMessages: Message[] = initialMessages
+  let researchContext: import('../services/research/context/control.js').ContextControl | undefined
   const sideQuestionControllers = new Map<string, AbortController>()
   const promptOptimizeControllers = new Map<string, AbortController>()
 
@@ -3007,6 +3009,8 @@ function runHeadlessStreaming(
           const requiredComputerUse = requiresComputerUse(cmd) && !isPendingSessionMessage(cmd.uuid)
             ? { unavailableMessage: computerUseUnavailableMessage(computerUseMcp.unavailableReason()) }
             : undefined
+          const contextTurn = researchContext && batch.length === 1 && userStartedTurn && cmd?.uuid && !isPendingSessionMessage(cmd.uuid)
+            ? researchContext.take(cmd.uuid, abortController.signal) : undefined
           askInFlight = true
           try {
           await runWithWorkload(cmd.workload ?? options.workload, async () => {
@@ -3017,6 +3021,7 @@ function runHeadlessStreaming(
               ),
               prompt: input,
               promptUuid: cmd.uuid,
+              ...(contextTurn && { contextTurn }),
               isMeta: cmd.isMeta,
               ...(cmd.isSynthetic ? { isSynthetic: true } : {}),
               // Same derivation as handlePromptSubmit: a task notification that
@@ -3125,6 +3130,7 @@ function runHeadlessStreaming(
             }
           }) // end runWithWorkload
           } finally {
+            contextTurn?.withdraw()
             askInFlight = false
             await persistPendingGoalClearedMessages()
           }
@@ -3847,6 +3853,46 @@ function runHeadlessStreaming(
           })
         } else if (message.request.subtype === 'get_session_usage') {
           sendControlResponseSuccess(message, getSessionUsageSnapshot())
+        } else if (message.request.subtype === 'research_context') {
+          try {
+            if (!researchContext && message.request.operation === 'select' && options.sdkUrl) {
+              const { resolveResearchSelection } = await import('../shared/research.js')
+              if (resolveResearchSelection(message.request.payload).memory !== 'billion-context') {
+                sendControlResponseError(message, 'Context unavailable')
+                continue
+              }
+              const { ContextControl } = await import('../services/research/context/control.js')
+              researchContext = new ContextControl({
+                sdkUrl: options.sdkUrl, messages: mutableMessages, model: getMainLoopModel,
+                allowed: () => !inputClosed && !options.agent && filterToolsByDenyRules(
+                  [{ name: 'ResearchContext' }], getAppState().toolPermissionContext,
+                ).length > 0,
+              })
+            }
+            if (researchContext) {
+              const control = researchContext
+              // Leave the SDK input reader free to receive revocation during I/O.
+              void control.handle(message.request).then(
+                response => {
+                  if (researchContext === control && control.inactive) researchContext = undefined
+                  // An individual missing citation leaves the session selected.
+                  // A stopped controller must invalidate the host selection too.
+                  if (control.inactive && response.status === 'unavailable') {
+                    sendControlResponseError(message, 'Context unavailable')
+                  } else {
+                    sendControlResponseSuccess(message, response)
+                  }
+                },
+                () => sendControlResponseError(message, 'Context unavailable'),
+              )
+            } else if (message.request.operation === 'disable') {
+              sendControlResponseSuccess(message, { status: 'disabled', version: 1, generation: message.request.generation })
+            } else {
+              sendControlResponseError(message, 'Context unavailable')
+            }
+          } catch {
+            sendControlResponseError(message, 'Context unavailable')
+          }
         } else if (message.request.subtype === 'get_context_usage') {
           try {
             const mainLoopModel = getMainLoopModel()
@@ -5260,6 +5306,7 @@ function runHeadlessStreaming(
       void run()
     }
     inputClosed = true
+    researchContext?.disable()
     cronScheduler?.stop()
     if (!running) {
       disposed = true

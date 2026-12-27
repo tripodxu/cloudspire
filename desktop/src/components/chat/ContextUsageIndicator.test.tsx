@@ -992,33 +992,36 @@ describe('ContextUsageIndicator touch target', () => {
   // `compact` is also true on the desktop composer, which narrows for the right
   // panel rather than for touch — so it cannot be the signal that grows this
   // trigger. On the phone shell it sits between two 44px buttons.
-  it('keeps the desktop trigger at the 28px toolbar height even when the composer is compact', () => {
+  it('keeps the desktop trigger at the 28px toolbar height even when the composer is compact', async () => {
     sessionsApiMock.getInspection.mockResolvedValue(baseInspection)
 
     render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} compact />)
+    await screen.findByText('21%')
 
     const trigger = screen.getByTestId('context-usage-indicator')
     expect(trigger).toHaveClass('h-7')
     expect(trigger).not.toHaveClass('h-11')
   })
 
-  it('grows the trigger to the 44px touch target on the browser H5 shell', () => {
+  it('grows the trigger to the 44px touch target on the browser H5 shell', async () => {
     sessionsApiMock.getInspection.mockResolvedValue(baseInspection)
     runtimeMocks.isMobileViewport = true
 
     render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} compact />)
+    await screen.findByText('21%')
 
     const trigger = screen.getByTestId('context-usage-indicator')
     expect(trigger).toHaveClass('h-11', 'w-11')
     expect(trigger).not.toHaveClass('h-7')
   })
 
-  it('leaves the desktop shell alone on a narrow Electron window', () => {
+  it('leaves the desktop shell alone on a narrow Electron window', async () => {
     sessionsApiMock.getInspection.mockResolvedValue(baseInspection)
     runtimeMocks.isMobileViewport = true
     runtimeMocks.isDesktopRuntime = true
 
     render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} compact />)
+    await screen.findByText('21%')
 
     expect(screen.getByTestId('context-usage-indicator')).toHaveClass('h-7')
   })
@@ -1049,6 +1052,7 @@ describe('ContextUsageIndicator presentation', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('opens a body-portalled popover on desktop click and closes on outside press', async () => {
@@ -1092,6 +1096,35 @@ describe('ContextUsageIndicator presentation', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('context-usage-popover')).not.toBeInTheDocument()
     })
+  })
+
+  it('keeps the insights entry outside scrolling details on a short desktop and returns focus on Escape', async () => {
+    runtimeMocks.isDesktopRuntime = true
+    vi.stubGlobal('innerHeight', 260)
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
+      new DOMRect(700, 120, 80, 32),
+    )
+    render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+    const trigger = screen.getByTestId('context-usage-indicator')
+    await waitFor(() => expect(trigger).toHaveTextContent('21%'))
+    trigger.focus()
+    fireEvent.click(trigger)
+    const panel = await screen.findByTestId('context-usage-popover')
+    expect(parseFloat(panel.style.maxHeight) + parseFloat(panel.style.bottom || panel.style.top))
+      .toBeLessThanOrEqual(260 - 16)
+    const scrollArea = within(panel).getByRole('region')
+    expect(scrollArea).toHaveFocus()
+    const action = within(panel).getByRole('button', { name: 'Context insights' })
+    expect(scrollArea).not.toContainElement(action)
+    const toggle = await within(scrollArea).findByTestId('context-breakdown-toggle')
+    fireEvent.click(toggle)
+    expect(scrollArea).toHaveTextContent('Messages')
+    fireEvent.scroll(scrollArea)
+    expect(action).toBeVisible()
+    action.focus()
+    fireEvent.keyDown(action, { key: 'Escape' })
+    expect(screen.queryByTestId('context-usage-popover')).toBeNull()
+    expect(trigger).toHaveFocus()
   })
 
   it('reveals the category breakdown only after expanding its toggle', async () => {

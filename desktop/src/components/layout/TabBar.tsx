@@ -39,7 +39,7 @@ import { TabAttentionJump } from './TabAttentionJump'
 import { WindowControls, showWindowControls } from './WindowControls'
 import { OpenProjectMenu } from './OpenProjectMenu'
 import { detectPlatform } from '../../lib/workspace/shortcuts'
-import { AppWindow, Bot, CalendarClock, ChevronLeft, ChevronRight, Network, PanelRight, Puzzle, Settings, SquareTerminal, X, type LucideIcon } from 'lucide-react'
+import { AppWindow, Bot, CalendarClock, ChevronLeft, ChevronRight, Github, LibraryBig, Network, PanelRight, Puzzle, Settings, SquareTerminal, X, type LucideIcon } from 'lucide-react'
 import { WorkspaceLayoutControls } from './WorkspaceLayoutControls'
 import { ActionDialog } from '@/components/ui/ActionDialog'
 import {
@@ -101,6 +101,8 @@ const TAB_TYPE_ICON: Partial<Record<TabType, LucideIcon>> = {
   settings: Settings,
   scheduled: CalendarClock,
   market: Puzzle,
+  papers: LibraryBig,
+  github: Github,
   connectors: Puzzle,
   terminal: SquareTerminal,
   workbench: PanelRight,
@@ -739,6 +741,8 @@ export function TabBar({ actions }: { actions?: React.ReactNode } = {}) {
         {tabs.map((tab, index) => {
           const displayTitle = tab.type === 'settings'
             ? t('settings.title')
+            : tab.type === 'papers' ? t('research.library.title')
+            : tab.type === 'github' ? t('research.github.title')
             : tab.type === 'market' || tab.type === 'connectors' ? t('sidebar.extensions') : (tab.title || t('tabs.untitled'))
           const projectMeta = isSessionTab(tab) ? sessionProjectMetaById.get(tab.sessionId) : undefined
           const projectSummary = projectMeta

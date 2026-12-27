@@ -40,6 +40,7 @@ import { DEEPSEEK_OAUTH_DUMMY_KEY } from '../deepseekAuth/client.js'
 import { buildDeepSeekFetch } from '../deepseekAuth/fetch.js'
 import { buildProviderMediaFetch } from './providerMedia/fetch.js'
 import { resolveOutboundSessionId } from './requestSessionIdentity.js'
+import { isGitHubSideChat } from '../../tools/GitHubIntelligenceTool/gate.js'
 import {
   getProviderRouteForModel,
   getRequestProviderRoute,
@@ -225,6 +226,10 @@ export async function getAnthropicClient({
   openAITurnState?: OpenAICodexTurnState
   agentId?: string
 }): Promise<Anthropic> {
+  if (isGitHubSideChat()) {
+    const { buildGitHubDispatch } = await import('../../tools/GitHubIntelligenceTool/dispatch.js')
+    fetchOverride = buildGitHubDispatch(fetchOverride ?? globalThis.fetch)
+  }
   const containerId = process.env.CLAUDE_CODE_CONTAINER_ID
   const remoteSessionId = process.env.CLAUDE_CODE_REMOTE_SESSION_ID
   const clientApp = process.env.CLAUDE_AGENT_SDK_CLIENT_APP

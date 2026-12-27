@@ -139,26 +139,6 @@ function startOfLocalDay(timestamp: number): number {
 }
 
 /**
- * 自然日之差，不是「距今多少个 24 小时」。晚上 23:50 跑完的任务，第二天
- * 00:10 打开必须落在「昨天」——按 24 小时算会把它留在「今天」。
- *
- * 两个本地零点之差在夏令时切换日是 23 或 25 小时，`round` 把它归回整数天。
- */
-function calendarDaysAgo(timestamp: number, now: number): number {
-  return Math.round((startOfLocalDay(now) - startOfLocalDay(timestamp)) / DAY_MS)
-}
-
-function resolveTimeGroupId(timestamp: number, now: number): SidebarTaskGroupId {
-  const daysAgo = calendarDaysAgo(timestamp, now)
-  // 未来时间戳（时钟漂移 / 机器时区不一致）归到今天，而不是掉进「更早」。
-  if (daysAgo <= 0) return 'today'
-  if (daysAgo === 1) return 'yesterday'
-  if (daysAgo <= 7) return 'last7Days'
-  if (daysAgo <= 30) return 'last30Days'
-  return 'earlier'
-}
-
-/**
  * 把会话切成任务视图的分段。置顶会话只出现在顶部的 `pinned` 段（保持置顶顺序），
  * 其余正在跑的会话只出现在 `running` 段，不再按时间重复一次。空段不产出，调用方可以直接 map。
  */
@@ -173,27 +153,39 @@ export function buildSidebarTaskGroups(
     if (!pinnedOrder.has(id)) pinnedOrder.set(id, pinnedOrder.size)
   }
 
+  type TimedSession = { session: SessionListItem; modifiedAtMs: number }
   const pinned: SessionListItem[] = []
-  const running: SessionListItem[] = []
-  const buckets = new Map<SidebarTaskGroupId, SessionListItem[]>()
+  const running: TimedSession[] = []
+  const buckets = new Map<SidebarTaskGroupId, TimedSession[]>()
+  const nowDayStart = startOfLocalDay(now)
 
   for (const session of sessions) {
     if (pinnedOrder.has(session.id)) {
       pinned.push(session)
       continue
     }
+    const modifiedAtMs = getSessionModifiedTime(session)
     if (runningSessionIds.has(session.id)) {
-      running.push(session)
+      running.push({ session, modifiedAtMs })
       continue
     }
-    const groupId = resolveTimeGroupId(getSessionModifiedTime(session), now)
+    // 按本地自然日分组。夏令时切换会让相邻零点相差 23 或 25 小时。
+    const daysAgo = Math.round((nowDayStart - startOfLocalDay(modifiedAtMs)) / DAY_MS)
+    const groupId: SidebarTaskGroupId =
+      daysAgo <= 0 ? 'today'
+        : daysAgo === 1 ? 'yesterday'
+          : daysAgo <= 7 ? 'last7Days'
+            : daysAgo <= 30 ? 'last30Days'
+              : 'earlier'
     const items = buckets.get(groupId)
-    if (items) items.push(session)
-    else buckets.set(groupId, [session])
+    if (items) items.push({ session, modifiedAtMs })
+    else buckets.set(groupId, [{ session, modifiedAtMs }])
   }
 
-  const newestFirst = (a: SessionListItem, b: SessionListItem) =>
-    getSessionModifiedTime(b) - getSessionModifiedTime(a)
+  const sortBucket = (entries: TimedSession[]): SessionListItem[] => {
+    entries.sort((a, b) => b.modifiedAtMs - a.modifiedAtMs)
+    return entries.map((entry) => entry.session)
+  }
 
   const groups: SidebarTaskGroup[] = []
   if (pinned.length > 0) {
@@ -203,12 +195,12 @@ export function buildSidebarTaskGroups(
     })
   }
   if (running.length > 0) {
-    groups.push({ id: 'running', sessions: [...running].sort(newestFirst) })
+    groups.push({ id: 'running', sessions: sortBucket(running) })
   }
   for (const groupId of TIME_GROUP_ORDER) {
     const items = buckets.get(groupId)
     if (items && items.length > 0) {
-      groups.push({ id: groupId, sessions: [...items].sort(newestFirst) })
+      groups.push({ id: groupId, sessions: sortBucket(items) })
     }
   }
   return groups

@@ -1339,22 +1339,35 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   updateSessionMessageCount: (id, messageCount) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) =>
-        session.id === id ? { ...session, messageCount } : session,
-      ),
-      ...(messageCount > 0 && s.locallyCreatedEmptySessionIds.has(id)
-        ? { locallyCreatedEmptySessionIds: removeIdsFromSet(s.locallyCreatedEmptySessionIds, [id]) }
-        : {}),
-    }))
+    set((s) => {
+      const target = s.sessions.find((session) => session.id === id)
+      const needsClearEmpty = messageCount > 0 && s.locallyCreatedEmptySessionIds.has(id)
+      if ((!target || target.messageCount === messageCount) && !needsClearEmpty) return s
+      return {
+        ...(target && target.messageCount !== messageCount
+          ? {
+              sessions: s.sessions.map((session) =>
+                session.id === id ? { ...session, messageCount } : session,
+              ),
+            }
+          : {}),
+        ...(needsClearEmpty
+          ? { locallyCreatedEmptySessionIds: removeIdsFromSet(s.locallyCreatedEmptySessionIds, [id]) }
+          : {}),
+      }
+    })
   },
 
   updateSessionPermissionMode: (id, mode) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) =>
-        session.id === id ? { ...session, permissionMode: mode } : session,
-      ),
-    }))
+    set((s) => {
+      const target = s.sessions.find((session) => session.id === id)
+      if (!target || target.permissionMode === mode) return s
+      return {
+        sessions: s.sessions.map((session) =>
+          session.id === id ? { ...session, permissionMode: mode } : session,
+        ),
+      }
+    })
   },
 
   updateSessionWorkDir: (id, workDir) => {
@@ -1567,23 +1580,66 @@ export function reconcileSessionSnapshots(
   })
 }
 
+const sessionsByIdIndexCache = new WeakMap<readonly SessionListItem[], Map<string, SessionListItem>>()
+
+/** O(1) lookup by session id cached per `sessions` array identity. */
+export function getSessionById(
+  sessions: readonly SessionListItem[],
+  id: string | null | undefined,
+): SessionListItem | undefined {
+  if (!id || sessions.length === 0) return undefined
+  let index = sessionsByIdIndexCache.get(sessions)
+  if (!index) {
+    index = new Map<string, SessionListItem>()
+    // Preserve Array.find's first-match semantics during reconciliation.
+    for (let i = sessions.length - 1; i >= 0; i -= 1) {
+      const item = sessions[i]!
+      index.set(item.id, item)
+    }
+    sessionsByIdIndexCache.set(sessions, index)
+  }
+  return index.get(id)
+}
+
+function shallowEqualSessionListItem(a: SessionListItem, b: SessionListItem): boolean {
+  if (a === b) return true
+  const keysA = Object.keys(a) as Array<keyof SessionListItem>
+  const keysB = Object.keys(b) as Array<keyof SessionListItem>
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i]!
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false
+  }
+  return true
+}
+
 function mergeSessionList(
   incoming: SessionListItem[],
   currentForTitle: SessionListItem[],
 ): SessionListItem[] {
   const currentById = new Map(currentForTitle.map((session) => [session.id, session]))
-  const byId = new Map<string, SessionListItem>()
+  const byId = new Map<string, { session: SessionListItem; modifiedAtMs: number }>()
 
   for (const item of incoming) {
     const current = currentById.get(item.id)
-    const candidate = applyPendingSessionWorkDir(applyPendingSessionTitle(preserveLocalTitle(current, item)))
+    const normalized = applyPendingSessionWorkDir(applyPendingSessionTitle(preserveLocalTitle(current, item)))
+    const candidate = current && shallowEqualSessionListItem(current, normalized) ? current : normalized
+    const modifiedAtMs = sessionModifiedTime(candidate)
     const existing = byId.get(candidate.id)
-    if (!existing || sessionModifiedTime(candidate) > sessionModifiedTime(existing)) {
-      byId.set(candidate.id, candidate)
+    if (!existing || modifiedAtMs > existing.modifiedAtMs) {
+      byId.set(candidate.id, { session: candidate, modifiedAtMs })
     }
   }
 
-  return [...byId.values()].sort((a, b) => sessionModifiedTime(b) - sessionModifiedTime(a))
+  const sortedEntries = [...byId.values()].sort((a, b) => b.modifiedAtMs - a.modifiedAtMs)
+  const merged = sortedEntries.map((entry) => entry.session)
+  if (
+    merged.length === currentForTitle.length &&
+    merged.every((session, index) => session === currentForTitle[index])
+  ) {
+    return currentForTitle
+  }
+  return merged
 }
 
 function applyPendingSessionWorkDir(session: SessionListItem): SessionListItem {

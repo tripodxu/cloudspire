@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Ellipsis, Filter, Folder, RefreshCw, Settings, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { BookOpenCheck, Check, Ellipsis, Files, Filter, Folder, LibraryBig, NotebookPen, Power, RefreshCw, Settings, SlidersHorizontal, Trash2, X } from 'lucide-react'
 
 import { AgentProfileChip } from '@/components/chat/AgentProfileChip'
+import { ResearchHeader, ResearchStart } from '@/components/research/ResearchHeader'
+import { useTranslation } from '@/i18n'
+import { SessionMemoryOptions } from '@/components/research/context/SessionMemoryDialog'
+import { ContextReceipt } from '@/components/research/context/ContextManager'
+import type { MemoryMode } from '@/api/researchContext'
+import { ScopeForm } from '@/pages/research/brainstorm/ScopeForm'
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
+import { PaperPdf } from '@/components/research/library/PaperPdf'
 import { ActivityGroup } from '@/components/chat/ActivityGroup'
+import { Metrics } from '@/components/chat/insights/Metrics'
 import { ThinkingBlock } from '@/components/chat/ThinkingBlock'
 import type { ActivityStep } from '@/components/chat/activityGroupModel'
 import type { UIMessage } from '@/types/chat'
@@ -441,7 +449,10 @@ function SessionSurfacePreview({ kind }: { kind: 'main' | 'agent' }) {
 }
 
 export function ComponentGallery() {
+  const t = useTranslation()
+  const [previewLibrary, setPreviewLibrary] = useState(false)
   const [agentProfile, setAgentProfile] = useState<AgentProfile>('standard')
+  const [brainstormCount, setBrainstormCount] = useState<number>()
   const agentProfileSheet = useRef<AgentProfileControlHandle>(null)
   const [planFixture, setPlanFixture] = useState<ReturnType<typeof installTeamPlanGalleryFixture> | null>(null)
   useEffect(() => {
@@ -451,6 +462,7 @@ export function ComponentGallery() {
   }, [])
   const [theme, setTheme] = useState<(typeof THEMES)[number]>('white')
   const [agentTeamsSnapshots] = useState(createAgentTeamsGallerySnapshots)
+  const [memoryMode, setMemoryMode] = useState<MemoryMode>('standard')
   const [modalOpen, setModalOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -459,6 +471,7 @@ export function ComponentGallery() {
   const [switched, setSwitched] = useState(true)
   const [model, setModel] = useState('sonnet')
   const [transport, setTransport] = useState('stdio')
+  const [paper, setPaper] = useState<File>()
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -518,6 +531,19 @@ export function ComponentGallery() {
         </div>
       </header>
 
+      <Section title="Session memory" note="Presentation only. Changing this selection makes no API requests.">
+        <div className="max-w-[432px] text-[13px] leading-5 text-[var(--color-text-secondary)]">
+          <SessionMemoryOptions value={memoryMode} disabled={false} onChange={setMemoryMode} />
+          {memoryMode === 'billion-context' && (
+            <ContextReceipt last={{
+              requestId: 'gallery', model: 'Local demo', window: 32768, reservedOutput: 4096,
+              tools: 0, recall: 0, summary: 62, deltaTokens: -300,
+              input: 1200, output: 500, cacheRead: null, cacheWrite: null,
+            }} />
+          )}
+        </div>
+      </Section>
+
       <Section title="Agent mode" note="The removable chip of a lean draft, the locked chip of a lean conversation, and the sheet the phone's + sheet opens. The desktop picks the mode in a row of the + menu. Experimental core coding tools only.">
         <div className="flex flex-wrap items-center gap-2">
           <AgentProfileChip onRemove={() => setAgentProfile('standard')} />
@@ -525,6 +551,30 @@ export function ComponentGallery() {
           <Button variant="secondary" size="sm" onClick={() => agentProfileSheet.current?.open()}>Open phone sheet</Button>
           <AgentProfileControl ref={agentProfileSheet} value={agentProfile} onChange={setAgentProfile} />
         </div>
+      </Section>
+
+      <Section title="Research workspace" note="Preview the session controls locally. No library is opened.">
+        {previewLibrary ? (
+          <ResearchHeader icon={LibraryBig} title={t('research.library.title')} scope="~/Research">
+            <IconButton label={t('research.library.disable')} icon={<Power size={16} strokeWidth={1.75} />}
+              onClick={() => setPreviewLibrary(false)} />
+          </ResearchHeader>
+        ) : (
+          <ResearchStart icon={LibraryBig} title={t('research.library.title')} status={t('research.library.closed')}
+            intro={t('research.library.intro')} note={t('research.library.scope')}
+            features={[[Files, t('research.library.useImport')], [BookOpenCheck, t('research.library.useRead')],
+              [NotebookPen, t('research.library.useNotes')]]}>
+            <Button className="self-start" onClick={() => setPreviewLibrary(true)}>{t('research.library.enable')}</Button>
+          </ResearchStart>
+        )}
+      </Section>
+
+      <Section title="Research Brainstorm" note="Local setup only. This preview does not save material or start a workflow.">
+        <ScopeForm selection={{
+          version: 1, sessionId: 'gallery', revision: 'preview', recent: [], available: ['brainstorm'],
+          selection: { version: 1, memory: 'standard', insights: false, papers: false, github: false, brainstorm: true },
+        }} busy={false} onSubmit={input => setBrainstormCount(input.materials.length)} />
+        {brainstormCount !== undefined && <output>Preview · {brainstormCount} materials selected</output>}
       </Section>
 
       <Section title="Team plan review" note="In-memory providers and plan API only. No credentials, model calls or real team launches.">
@@ -709,6 +759,12 @@ export function ComponentGallery() {
         </div>
       </Section>
 
+      <Section title="Context insights" note="Missing readings and a measured zero under each theme.">
+        <div className="@container max-w-lg">
+          <Metrics usage={{ input: null, output: 0, read: null, write: null, cost: null }} />
+        </div>
+      </Section>
+
       <Section title="States">
         <div className="grid grid-cols-3 gap-4">
           <EmptyState title="No sessions yet" description="Start one from the sidebar." action={{ label: 'New session', onClick: () => {} }} />
@@ -836,6 +892,15 @@ export function ComponentGallery() {
             <ZoomableImage src={ZOOM_SAMPLE} alt="Sample grid on the lightbox" labels={ZOOM_LABELS} surface="media" />
           </div>
         </div>
+      </Section>
+
+      <Section title="Research library · PaperPdf" note="Choose a local PDF to check the workspace viewer in both themes. No import or storage.">
+        <Input label="Preview a PDF" type="file" accept="application/pdf" onChange={event => setPaper(event.currentTarget.files?.[0])} />
+        {paper && (
+          <div data-testid="gallery-paper" className="flex h-[460px] min-h-0 flex-col overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)]">
+            <PaperPdf name={paper.name} blob={paper} />
+          </div>
+        )}
       </Section>
 
       <Section title="BrandSeal" note="The cloudspire mark, a vector rebuild of the app icon. It sheds parts as it shrinks — sparkles only at xl, cursor drops at sm — so check each size against its neighbours.">

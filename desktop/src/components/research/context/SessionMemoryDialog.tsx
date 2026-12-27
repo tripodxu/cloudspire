@@ -1,0 +1,355 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronRight, Clock3, MessageSquare, Shield, ShieldCheck } from 'lucide-react'
+import { ApiError, getAuthToken, getBaseUrl } from '@/api/client'
+import { connectionSignal } from '@/api/connectionScope'
+import { ContextManager } from '@/components/research/context/ContextManager'
+import type { MemoryMode, SessionMemory } from '@/api/researchContext'
+import { Button } from '@/components/ui/Button'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { Modal } from '@/components/ui/Modal'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { useTranslation } from '@/i18n'
+import { isDesktopRuntime, isLoopbackHostname } from '@/lib/desktopRuntime'
+import { isPublicAccessRuntime } from '@/lib/publicAccessRuntime'
+import { isTouchH5Document } from '@/lib/touchH5'
+import { useChatStore, type PerSessionState } from '@/stores/chatStore'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { useSessionStore } from '@/stores/sessionStore'
+import type { SessionListItem } from '@/types/session'
+
+function localDesktop() {
+  if (isPublicAccessRuntime() || isTouchH5Document()) return false
+  try {
+    const server = new URL(getBaseUrl())
+    if (!isLoopbackHostname(server.hostname)) return false
+    if (isDesktopRuntime()) return Boolean(getAuthToken())
+    // The development renderer can share an authenticated local proxy.
+    return import.meta.env.DEV && window.location.origin === server.origin
+  } catch {
+    return false
+  }
+}
+
+function supportsMemory(session?: SessionListItem | null) {
+  return !!session && !session.archived && session.agentProfile !== 'lean' &&
+    session.runtimeProviderId !== 'antigravity-acp'
+}
+
+// Opening a menu or browsing project memories does not read the research API.
+// Forget the target on a session or server switch, even if the IDs later match.
+export function useSessionMemoryDialog() {
+  const generation = useServerConnectionStore(s =>
+    s.activeMode === 'local' && !s.switching ? s.switchGeneration : null,
+  )
+  const [target, setTarget] = useState<{
+    id: string
+    activeId: string | null
+    generation: number
+    server: string
+    scope: AbortSignal
+  } | null>(null)
+  const session = useSessionStore(s => target && target.activeId === s.activeSessionId
+    ? s.sessions.find(item => item.id === target.id && !item.archived)
+    : null)
+  const visible = generation !== null && localDesktop()
+  const valid = visible && target && session && supportsMemory(session) &&
+    target.generation === generation && !target.scope.aborted && target.server === getBaseUrl()
+  useEffect(() => {
+    if (!target) return
+    const clear = () => setTarget(current => current === target ? null : current)
+    if (!valid || target.scope.aborted) {
+      clear()
+      return
+    }
+    target.scope.addEventListener('abort', clear, { once: true })
+    return () => target.scope.removeEventListener('abort', clear)
+  }, [target, valid])
+
+  return {
+    visible,
+    supportsMemory,
+    open(id: string) {
+      if (!visible || generation === null) return
+      setTarget({ id, activeId: useSessionStore.getState().activeSessionId, generation, server: getBaseUrl(), scope: connectionSignal() })
+    },
+    dialog: valid ? (
+      <SessionMemoryDialog
+        key={target.id}
+        sessionId={target.id}
+        title={session.title}
+        server={target.server}
+        onClose={() => setTarget(null)}
+      />
+    ) : null,
+  }
+}
+
+export function SessionMemoryOptions({ value, disabled, onChange, descriptionId }: {
+  descriptionId?: string
+  value: MemoryMode
+  disabled: boolean
+  onChange: (mode: MemoryMode) => void
+}) {
+  const t = useTranslation()
+  return (
+    <div className="space-y-3">
+      <SegmentedControl<MemoryMode>
+        label={t('research.context.mode')}
+        value={value}
+        onChange={onChange}
+        layout="fill"
+        items={[
+          { value: 'standard', label: t('research.context.standard'), disabled },
+          { value: 'billion-context', label: t('research.context.enhanced'), disabled },
+        ]}
+      />
+      {value === 'standard' ? (
+        <p id={descriptionId}>{t('research.context.default')}</p>
+      ) : (
+        <div id={descriptionId} className="space-y-2">
+          <p className="text-[var(--color-text-primary)]">{t('research.context.scope')}</p>
+          <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
+            {t('research.context.cost')}
+          </p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+type Action = 'read' | 'authorize' | MemoryMode
+
+function hasPendingMessages(chat?: PerSessionState) {
+  return Boolean(chat && (
+    chat.chatState !== 'idle' || chat.cliRunState === 'running' || chat.isPreparingTurn ||
+    chat.awaitingStopIdle || chat.awaitingReconnectSync || chat.queuedUserMessages?.length
+  ))
+}
+
+function SessionMemoryDialog({ sessionId, title, server, onClose }: {
+  sessionId: string
+  title: string
+  server: string
+  onClose: () => void
+}) {
+  const t = useTranslation()
+  const errorId = useId()
+  const consentId = useId()
+  const descriptionId = useId()
+  const panelId = useId()
+  const pendingMessages = useChatStore(s => hasPendingMessages(s.sessions[sessionId]))
+  const [history, setHistory] = useState<'closed' | 'loading' | 'ready'>('closed')
+  const expanded = history !== 'closed'
+  const [state, setState] = useState<SessionMemory | null>(null)
+  const [draft, setDraft] = useState<MemoryMode>('standard')
+  const [busy, setBusy] = useState<Action | null>('read')
+  const [error, setError] = useState<'conflict' | 'unavailable' | 'interrupted' | null>(null)
+  const request = useRef<{ controller: AbortController; action: Action; closeAfterSuccess: boolean } | null>(null)
+
+  function dismiss() {
+    // Dismissing before the host receives Standard could leave a grant live.
+    // Wait for its receipt and keep an error visible if revocation fails.
+    if (request.current?.action === 'standard') request.current.closeAfterSuccess = true
+    else onClose()
+  }
+
+  function invalidate(reason: 'interrupted' | 'unavailable') {
+    setHistory('closed')
+    setState(null)
+    setError(reason)
+  }
+
+  async function submit(action: Action) {
+    if (request.current) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    const pending = { controller, action, closeAfterSuccess: false }
+    request.current = pending
+    setHistory('closed')
+    setError(null)
+    setBusy(action)
+    try {
+      const { researchContextApi } = await import('@/api/researchContext')
+      if (signal.aborted) return
+      if (server !== getBaseUrl()) throw new Error('Server changed')
+      // A queued message may have arrived while the request module loaded.
+      if (action === 'authorize' && hasPendingMessages(useChatStore.getState().sessions[sessionId])) return
+      const next = action === 'read'
+        ? await researchContextApi.read(sessionId, signal)
+        : action === 'authorize'
+          ? await researchContextApi.authorize(state!, signal)
+          : await researchContextApi.select(state!, action, signal)
+      if (signal.aborted) return
+      if (server !== getBaseUrl()) throw new Error('Server changed')
+      if (pending.closeAfterSuccess) return onClose()
+      setState(next)
+      setDraft(next.memory)
+    } catch (reason) {
+      if (signal.aborted) return
+      setState(null)
+      setError(reason instanceof ApiError && reason.status === 409 ? 'conflict' : 'unavailable')
+    } finally {
+      if (!signal.aborted) {
+        request.current = null
+        setBusy(null)
+      }
+    }
+  }
+
+  useEffect(() => {
+    void submit('read')
+    return () => {
+      request.current?.controller.abort()
+      request.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!state?.authorizedUntil) return
+    const timer = window.setTimeout(() => {
+      setState(current => current === state ? { ...state, authorized: false, authorizedUntil: null } : current)
+    }, state.authorizedUntil - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [state])
+
+  const enabled = state?.memory === 'billion-context'
+  const unavailable = state && !state.available
+  const refresh = error || unavailable || state?.pending
+  const StatusIcon = state?.pending || (pendingMessages && !state?.authorized)
+    ? Clock3 : state?.authorized ? ShieldCheck : Shield
+  return (
+    <Modal
+      open
+      onClose={dismiss}
+      title={t('research.context.mode')}
+      width={540}
+      typography="interface"
+      footer={(
+        <div className="flex w-full flex-wrap justify-end gap-2 border-t border-[var(--color-border)] pt-4">
+          <Button variant="ghost" size="base" onClick={dismiss}>{t('common.close')}</Button>
+          {refresh ? (
+            <Button
+              variant="secondary"
+              size="base"
+              onClick={() => void submit('read')}
+              aria-describedby={error || unavailable ? errorId : undefined}
+              loading={busy === 'read'}
+              disabled={!!busy}
+            >
+              {t('common.retry')}
+            </Button>
+          ) : state && !enabled && draft === 'billion-context' ? (
+            <Button
+              size="base"
+              aria-describedby={descriptionId}
+              onClick={() => void submit('billion-context')}
+              loading={busy === 'billion-context'}
+            >
+              {t('research.context.enable')}
+            </Button>
+          ) : enabled && busy !== 'standard' && !state.authorized ? (
+            <Button
+              size="base"
+              variant={expanded ? 'secondary' : 'primary'}
+              aria-describedby={consentId}
+              disabled={!!busy || history === 'loading' || pendingMessages}
+              onClick={() => void submit('authorize')}
+              loading={busy === 'authorize'}
+            >
+              {t('research.context.authorize')}
+            </Button>
+          ) : null}
+        </div>
+      )}
+    >
+      <div className="space-y-4 text-[13px] leading-5 text-[var(--color-text-secondary)]">
+        <div className="flex min-w-0 items-center gap-2">
+          <MessageSquare size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+          <p className="min-w-0 truncate font-medium text-[var(--color-text-primary)]" title={title || sessionId}>
+            {title || t('tabs.untitled')}
+          </p>
+          <span className="ml-auto shrink-0 font-mono text-xs text-[var(--color-text-tertiary)]" title={sessionId}>
+            {sessionId.slice(0, 8)}
+          </span>
+        </div>
+        {busy === 'read' && <LoadingState label={t('research.context.loading')} size="sm" />}
+        {error === 'interrupted' ? (
+          <p id={errorId} role="status">{t('research.context.interrupted')}</p>
+        ) : (error || unavailable) && (
+          <div id={errorId}>
+            <ErrorState
+              size="sm"
+              title={t(error === 'conflict' ? 'research.context.conflict' : 'research.context.unavailable')}
+            />
+          </div>
+        )}
+        {state && (!unavailable || enabled) && (
+          <SessionMemoryOptions
+            value={draft}
+            descriptionId={descriptionId}
+            disabled={!!busy}
+            onChange={mode => {
+              if (mode === 'standard' && enabled) void submit(mode)
+              else setDraft(mode)
+            }}
+          />
+        )}
+        {enabled && !unavailable && busy !== 'standard' && (
+          <div
+            id={consentId}
+            role="status"
+            className="flex items-start gap-2.5 border-t border-[var(--color-border)] pt-4 text-[var(--color-text-primary)]"
+          >
+            <StatusIcon size={16} strokeWidth={1.75} aria-hidden="true"
+              className={state.authorized
+                ? 'mt-0.5 shrink-0 text-[var(--color-success)]'
+                : 'mt-0.5 shrink-0 text-[var(--color-text-secondary)]'}
+            />
+            <p>
+              {state.pending
+                ? t('research.context.pending')
+                : state.authorized
+                  ? t('research.context.authorized')
+                  : t(pendingMessages ? 'research.context.waitForIdle' : 'research.context.consent')}
+            </p>
+          </div>
+        )}
+        {enabled && !unavailable && busy !== 'standard' && !state.pending && (
+          <>
+            <Button
+              block
+              size="base"
+              variant="ghost"
+              aria-expanded={expanded}
+              aria-controls={expanded ? panelId : undefined}
+              disabled={!!busy}
+              icon={<ChevronRight size={14} strokeWidth={1.75} aria-hidden="true"
+                className={expanded ? 'rotate-90 text-[var(--color-brand)]' : undefined} />}
+              onClick={() => {
+                if (history === 'loading') invalidate('interrupted')
+                else setHistory(expanded ? 'closed' : 'loading')
+              }}
+            >
+              <span className="flex-1 text-left">{t('research.context.manageHistory')}</span>
+            </Button>
+            {expanded && (
+              <div id={panelId}>
+                <ContextManager
+                  sessionId={sessionId}
+                  server={server}
+                  onRequestChange={status => {
+                    if (request.current) return
+                    if (status === 'unavailable') invalidate(status)
+                    else setHistory(status)
+                  }}
+                />
+              </div>
+            )}
+          </>
+        )}
+        {busy === 'standard' && <LoadingState variant="inline" label={t('research.context.disabling')} size="sm" />}
+      </div>
+    </Modal>
+  )
+}

@@ -1,5 +1,6 @@
+import { researchLifecycle } from './research/lifecycle.js'
 import { DesktopUiPreferencesService, readPinnedSessionIds } from './desktopUiPreferencesService.js'
-import { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_PROVIDER_ID } from './antigravityAcp.js'
+import { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_PROVIDER_ID } from './antigravityConstants.js'
 import {
   readAntigravityTranscriptUsageSummary,
   repairTruncatedAntigravityJsonString,
@@ -4792,6 +4793,7 @@ export class SessionService {
       // write. Cleanup cannot remove the file checked under the same lock.
       if (archived) assertIdle()
       writeSessionArchive(scope, sessionId, archived)
+      if (archived) researchLifecycle.revoke?.(sessionId)
       this.invalidateSessionListCache()
     })
   }
@@ -6105,6 +6107,7 @@ export class SessionService {
         throw ApiError.notFound(`Session not found: ${sessionId}`)
       }
 
+      researchLifecycle.revoke?.(sessionId)
       for (const match of matches) {
         try {
           await fs.unlink(match.filePath)
@@ -6353,6 +6356,7 @@ export class SessionService {
     await this.withSessionMetadataMutation(sessionId, async () => {
       const matches = await this.findSessionFiles(sessionId)
       if (matches.length === 0) return
+      researchLifecycle.revoke?.(sessionId)
       for (const match of matches) {
         try {
           await fs.unlink(match.filePath)
@@ -6374,6 +6378,7 @@ export class SessionService {
     preservedCustomTitle?: string | null,
   ): Promise<void> {
     if (isSideChatId(sessionId)) throw ApiError.conflict('Open a new side chat to clear temporary history')
+    researchLifecycle.revoke?.(sessionId)
     this.antigravityAppendTargets.delete(this.memorySessionKey(sessionId))
     const persist = this.shouldPersistSession()
     const nextEpoch = (this.taskNotificationMutationEpochs.get(sessionId) ?? 0) + 1

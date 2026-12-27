@@ -7,6 +7,7 @@ const ANTIGRAVITY_PROVIDER_ID = 'antigravity-acp'
 export type ApiRequestContext = {
   remoteBrowser?: boolean
   requestKind?: H5RequestKind
+  localRenderer?: boolean
   remoteDeviceId?: string
   remoteDeviceExpiresAt?: number
   serverPort?: number

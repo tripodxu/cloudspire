@@ -623,17 +623,30 @@ export class SearchService {
         if (!this.isPathInside(root, session.ownerTranscriptPath)) return null
         const ownerSnapshot = await fs.stat(session.ownerTranscriptPath)
         if (!ownerSnapshot.isFile()) return null
-        const matches: SearchContentMatch[] = []
-        for (const match of session.matches) {
+
+        // Read each source with one canonical handle. Preserve the ranking
+        // across interleaved owner and subagent hits, including repeated lines.
+        const matchesBySource = new Map<string, {
+          fingerprint: SourceFingerprint
+          items: Array<{ index: number; match: SearchContentMatch }>
+        }>()
+        for (const [index, match] of session.matches.entries()) {
           throwIfAborted(options.signal)
           if (!this.isPathInside(root, match.sourcePath)) return null
-          const fingerprint = deserializeSourceFingerprint(match.sourceFingerprint)
-          if (!fingerprint || !this.searchMatchFitsFingerprint(match, fingerprint)) return null
-
           const normalizedSource = path.resolve(match.sourcePath)
-          const verifiedFingerprint = verifiedSources.get(normalizedSource)
-          if (verifiedFingerprint && verifiedFingerprint !== match.sourceFingerprint) return null
-          if (!verifiedFingerprint) {
+          const group = matchesBySource.get(normalizedSource)
+          const previous = group?.items[0]?.match.sourceFingerprint ?? verifiedSources.get(normalizedSource)
+          if (previous !== undefined && previous !== match.sourceFingerprint) return null
+          const fingerprint = group?.fingerprint ?? deserializeSourceFingerprint(match.sourceFingerprint)
+          if (!fingerprint || !this.searchMatchFitsFingerprint(match, fingerprint)) return null
+          if (group) group.items.push({ index, match })
+          else matchesBySource.set(normalizedSource, { fingerprint, items: [{ index, match }] })
+        }
+
+        const verifiedMatches = new Array<SearchContentMatch>(session.matches.length)
+        for (const [normalizedSource, { items, fingerprint }] of matchesBySource) {
+          throwIfAborted(options.signal)
+          if (!verifiedSources.has(normalizedSource)) {
             const io = { filesOpened: 0, bytesRead: 0, statCalls: 0 }
             const change = await verifySourceFingerprint({
               path: normalizedSource,
@@ -646,39 +659,57 @@ export class SearchService {
             }
             throwIfAborted(options.signal)
             if (change.kind !== 'unchanged') return null
-            verifiedSources.set(normalizedSource, match.sourceFingerprint)
+            verifiedSources.set(normalizedSource, items[0]!.match.sourceFingerprint)
           }
 
-          const locatorKey = `${normalizedSource}\0${match.byteStart}\0${match.byteLength}`
-          let entry = canonicalLines.get(locatorKey)
-          if (!entry) {
-            entry = await this.readCanonicalIndexedEntry(
-              normalizedSource,
-              match.byteStart,
-              match.byteLength,
-              fingerprint,
-              options,
-            )
-            if (!entry) return null
-            canonicalLines.set(locatorKey, entry)
-          }
+          let sharedHandle: fs.FileHandle | undefined
+          try {
+            for (const { index, match } of items) {
+              throwIfAborted(options.signal)
+              const locatorKey = `${normalizedSource}\0${match.byteStart}\0${match.byteLength}`
+              let entry: RawSearchEntry | null | undefined = canonicalLines.get(locatorKey)
+              if (!entry) {
+                if (!sharedHandle) {
+                  sharedHandle = await fs.open(normalizedSource, 'r')
+                  if (options.metrics) options.metrics.filesOpened += 1
+                  const before = await sharedHandle.stat()
+                  if (!snapshotMatchesSearchFingerprint(before, fingerprint)) return null
+                }
+                entry = await this.readCanonicalIndexedEntry(sharedHandle, match, options)
+                if (!entry) return null
+                canonicalLines.set(locatorKey, entry)
+              }
 
-          const segments = extractSearchableSegments(entry)
-          const segment = segments[match.segmentIndex]
-          const messageId = typeof entry.uuid === 'string' ? entry.uuid : null
-          const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : null
-          const haystack = options.caseSensitive ? segment?.text : segment?.text.toLowerCase()
-          if (
-            !segment ||
-            segment.role !== match.role ||
-            segment.text !== match.body ||
-            messageId !== match.messageId ||
-            timestamp !== match.timestamp ||
-            !haystack?.includes(needle)
-          ) return null
-          matches.push({ ...match, body: segment.text })
+              const segments = extractSearchableSegments(entry)
+              const segment = segments[match.segmentIndex]
+              const messageId = typeof entry.uuid === 'string' ? entry.uuid : null
+              const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : null
+              const haystack = options.caseSensitive ? segment?.text : segment?.text.toLowerCase()
+              if (
+                !segment ||
+                segment.role !== match.role ||
+                segment.text !== match.body ||
+                messageId !== match.messageId ||
+                timestamp !== match.timestamp ||
+                !haystack?.includes(needle)
+              ) return null
+              verifiedMatches[index] = { ...match, body: segment.text }
+            }
+            if (sharedHandle) {
+              const after = await sharedHandle.stat()
+              const current = await fs.stat(normalizedSource)
+              throwIfAborted(options.signal)
+              if (
+                !snapshotMatchesSearchFingerprint(after, fingerprint) ||
+                !snapshotMatchesSearchFingerprint(current, fingerprint)
+              ) return null
+            }
+          } finally {
+            await sharedHandle?.close()
+          }
         }
-        sessions.push({ ...session, matches })
+
+        sessions.push({ ...session, matches: verifiedMatches })
       }
       return { ...indexedContent, sessions }
     } catch (error) {
@@ -720,45 +751,29 @@ export class SearchService {
   }
 
   private async readCanonicalIndexedEntry(
-    sourcePath: string,
-    byteStart: number,
-    byteLength: number,
-    fingerprint: SourceFingerprint,
+    handle: fs.FileHandle,
+    { byteStart, byteLength }: SearchContentMatch,
     options: {
       metrics?: SessionSearchIoMetrics
       signal?: AbortSignal
     },
   ): Promise<RawSearchEntry | null> {
     throwIfAborted(options.signal)
-    const handle = await fs.open(sourcePath, 'r')
-    if (options.metrics) options.metrics.filesOpened += 1
-    try {
-      const before = await handle.stat()
-      if (!snapshotMatchesSearchFingerprint(before, fingerprint)) return null
-      const bytes = Buffer.allocUnsafe(byteLength)
-      let offset = 0
-      while (offset < byteLength) {
-        throwIfAborted(options.signal)
-        const read = await handle.read(bytes, offset, byteLength - offset, byteStart + offset)
-        if (options.metrics) options.metrics.bytesRead += read.bytesRead
-        if (read.bytesRead === 0) return null
-        offset += read.bytesRead
-      }
-      const after = await handle.stat()
-      const current = await fs.stat(sourcePath)
-      if (
-        !snapshotMatchesSearchFingerprint(after, fingerprint) ||
-        !snapshotMatchesSearchFingerprint(current, fingerprint)
-      ) return null
-      if (bytes.at(-1) !== 10) return null
-      let contentEnd = bytes.length - 1
-      if (contentEnd > 0 && bytes[contentEnd - 1] === 13) contentEnd -= 1
-      const parsed = JSON.parse(bytes.subarray(0, contentEnd).toString('utf8')) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-      return parsed as RawSearchEntry
-    } finally {
-      await handle.close()
+    const bytes = Buffer.allocUnsafe(byteLength)
+    let offset = 0
+    while (offset < byteLength) {
+      const read = await handle.read(bytes, offset, byteLength - offset, byteStart + offset)
+      if (options.metrics) options.metrics.bytesRead += read.bytesRead
+      throwIfAborted(options.signal)
+      if (read.bytesRead === 0) return null
+      offset += read.bytesRead
     }
+    if (bytes.at(-1) !== 10) return null
+    let contentEnd = bytes.length - 1
+    if (contentEnd > 0 && bytes[contentEnd - 1] === 13) contentEnd -= 1
+    const parsed = JSON.parse(bytes.subarray(0, contentEnd).toString('utf8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return parsed as RawSearchEntry
   }
 
   private async sessionResultsFromContentIndex(
@@ -1058,6 +1073,13 @@ export class SearchService {
     },
   ): Promise<{ matches: SessionMatch[]; matchCount: number; bytesRead: number }> {
     throwIfAborted(opts.signal)
+    if (lineNumbers.size === 0) {
+      return { matches: [], matchCount: 0, bytesRead: 0 }
+    }
+    let maxLineNumber = 0
+    for (const targetLine of lineNumbers) {
+      if (targetLine > maxLineNumber) maxLineNumber = targetLine
+    }
     // A broad query can hit every row. Count segments as they arrive and
     // retain only the requested snippets, even on the unindexed path.
     const matcher = this.createSessionMatcher(query, opts)
@@ -1074,16 +1096,18 @@ export class SearchService {
       for await (const line of lines) {
         throwIfAborted(opts.signal)
         lineNumber += 1
-        if (!lineNumbers.has(lineNumber) || !line) continue
+        if (!lineNumbers.has(lineNumber)) continue
         let entry: RawSearchEntry
         try {
           entry = JSON.parse(line) as RawSearchEntry
         } catch {
+          if (lineNumber >= maxLineNumber) break
           continue // half-written / malformed line
         }
         matching = true
         matcher.add(entry, lineNumber)
         matching = false
+        if (lineNumber >= maxLineNumber) break
       }
     } catch (error) {
       throwIfAborted(opts.signal)

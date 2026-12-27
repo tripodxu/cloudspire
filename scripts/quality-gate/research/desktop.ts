@@ -1,0 +1,238 @@
+#!/usr/bin/env bun
+
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+const help = `Research desktop verification (from the integration root)
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --help
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --self-test
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --preview
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
+No arguments only shows this text. --self-test parses fixture code without starting a server.
+--preview opens no browser. Use the printed localhost URL and Ctrl+C to clean up.
+--full uses installed agent-browser and a local Chromium browser, no downloads.
+The integrated run clicks the ordinary Write permission and traces two local sources.
+Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
+No Windows build, real provider, GitHub credential, desktop notification or external link.
+Original focused commands (separate isolated runs, never started by this launcher):
+  bun --no-env-file run scripts/quality-gate/desktop-smoke/deterministic-cli.ts --research-context-only
+  bun --no-env-file run scripts/quality-gate/desktop-smoke/paper-library.ts
+  bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
+  bun --no-env-file run check:desktop-ui-smoke`
+
+type Mode = 'help' | 'self-test' | 'preview' | 'both' | 'permission' | 'sources' | 'appearance'
+function parse(args: string[]): Mode {
+  if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
+  if (args.length === 1 && args[0] === '--self-test') return 'self-test'
+  if (args.length === 1 && args[0] === '--preview') return 'preview'
+  if (args.length === 1 && args[0] === '--full') return 'both'
+  const scenario = args[2]
+  if (args.length === 3 && args[0] === '--full' && args[1] === '--only' &&
+      (scenario === 'permission' || scenario === 'sources' || scenario === 'appearance')) return scenario
+  throw Error('Unknown arguments. Use --help. Automated scenarios require --full.')
+}
+
+const root = resolve(import.meta.dir, '../../..')
+const desktop = join(root, 'desktop')
+
+async function selfTest() {
+  assert.equal(parse([]), 'help')
+  assert.equal(parse(['--preview']), 'preview')
+  assert.equal(parse(['--full']), 'both')
+  for (const mode of ['permission', 'sources', 'appearance']) {
+    assert.equal(parse(['--full', '--only', mode]), mode)
+    assert.throws(() => parse(['--only', mode]))
+  }
+  assert.throws(() => parse(['--full', 'appearance']))
+  assert.throws(() => parse(['--full', '--only', 'unknown']))
+  assert.throws(() => parse(['--preview', '--full']))
+  const { shell, viteSource, appearanceCases, viewports, appearanceSetup } = await import('./desktopShell')
+  const page = shell(readFileSync(join(desktop, 'index.html'), 'utf8'), 'fixture-session', 'http://127.0.0.1:1', 'fixture-only')
+  const script = page.split('<script type="module">').at(-1)?.split('</script>')[0]
+  assert.ok(script && script.includes('fixture-session') && script.includes('fixture-only') && script.includes('await import'))
+  const { formatDesktopVersion } = await import('../../../desktop/src/lib/formatDesktopVersion')
+  const { version } = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8')) as { version: string }
+  assert.match(version, /^\d+\.\d+\.\d+(?:[-+].+)?$/)
+  assert.ok(script.includes(`async getVersion() { return ${JSON.stringify(version)} }`),
+    'The preview host must report the raw desktop/package.json version')
+  assert.equal(formatDesktopVersion('1.0.1'), '1.01')
+  assert.equal(formatDesktopVersion('1.0.10'), '1.0.10')
+  const js = new Bun.Transpiler({ loader: 'js' })
+  js.transformSync(script)
+  js.transformSync(viteSource)
+  const cases = await appearanceCases()
+  assert.equal(cases.length, 10)
+  assert.equal(new Set(cases.flatMap(c => viewports.map(({ width }) => [c.locale, c.theme, width].join('/')))).size, 20)
+  for (const test of cases) {
+    js.transformSync(appearanceSetup(test))
+    assert.equal(new Set([test.labels.papers, test.labels.tracking, test.labels.brainstorm]).size, 3)
+    for (const label of Object.values(test.labels)) assert.ok(label && !label.startsWith('research.'))
+  }
+  const ts = new Bun.Transpiler({ loader: 'ts' })
+  for (const name of ['desktopTransport.ts', 'desktopScenario.ts']) {
+    ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
+  }
+  console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
+}
+
+export function installedBrowser() {
+  const preferred = process.env.AGENT_BROWSER_EXECUTABLE_PATH
+  return [
+    preferred,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    Bun.which('chromium'), Bun.which('google-chrome'), Bun.which('chromium-browser'),
+  ].find((file): file is string => !!file && existsSync(file))
+}
+
+async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
+  assert.equal(resolve(process.cwd()), root, 'Launch from the integration root')
+  const { createOfflineTestEnvironment } = await import('../../pr/test-environment')
+  const { applyUserStateGuard, createQualityGateSandbox, realUserConfigDir } = await import('../sandbox')
+  const { getPort, pipeToFile, resolveAgentBrowserExecutable, stopDesktopSmokeProcess, waitForHttp } =
+    await import('../desktop-smoke/execute')
+  const { buildDesktopUiSmokePrompt, seedDesktopUiSmokeProvider } = await import('../desktop-smoke/deterministic')
+  const { fixtureRuntime, head, release } = await import('../../../src/server/services/research/github/github.fixture')
+  const { createSyntheticPdf } = await import('../../../src/server/services/research/library/pdfFixture')
+  const { paper, releaseBody, shell, viteSource } = await import('./desktopShell')
+  assert.ok(existsSync(join(desktop, 'node_modules/vite/package.json')), 'Local desktop dependencies are missing')
+  const executable = mode === 'preview' ? undefined : installedBrowser()
+  if (mode !== 'preview' && (!executable || !resolveAgentBrowserExecutable())) {
+    throw Error('Missing local browser or agent-browser. --preview needs neither.')
+  }
+
+  const id = crypto.randomUUID()
+  const out = join(root, 'artifacts/desktop-ui-smoke/research-07', id)
+  mkdirSync(out, { recursive: true })
+  const sandbox = createQualityGateSandbox({
+    label: 'research-ui', seedProviders: false, source: createOfflineTestEnvironment({}),
+    sourceConfigDir: process.env.CLOUDSPIRE_TEST_HOME ? realUserConfigDir() : join(out, 'guard'),
+    envOverrides: {
+      CLAUDE_CLI_PATH: join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1',
+      DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1',
+      BUN_CONFIG_AUTO_INSTALL: 'disable', NO_PROXY: 'localhost,127.0.0.1,::1',
+      HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+    },
+  })
+  const children: { child: Bun.Subprocess; log: string; name: string }[] = []
+  const { state, runtime } = fixtureRuntime()
+  state.releases = [Object.assign(release(1), { body: releaseBody, target_commitish: head })]
+  const github = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (request.method !== 'GET' || request.headers.has('authorization')) return new Response(null, { status: 403 })
+      return runtime.send('https://api.github.com' + url.pathname + url.search,
+        { method: 'GET', headers: request.headers, redirect: 'manual' })
+    },
+  })
+  const launch = (name: string, command: string[], cwd: string, env: Record<string, string>) => {
+    const log = join(out, name + '.log')
+    const child = Bun.spawn(command, { cwd, env, stdout: 'pipe', stderr: 'pipe' })
+    children.push({ child, name, log })
+    void pipeToFile(child.stdout, log)
+    void pipeToFile(child.stderr, log)
+    return child
+  }
+  const stop = Promise.withResolvers<void>()
+  const interrupt = () => stop.resolve()
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  const started = Date.now()
+  let failure: unknown
+  try {
+    seedDesktopUiSmokeProvider(sandbox.configDir)
+    const project = join(sandbox.home, 'project')
+    const pdf = join(project, 'alpha.pdf')
+    mkdirSync(project)
+    writeFileSync(pdf, createSyntheticPdf([['Introduction', 'Source comparison.'], ['Methods', paper]],
+      { title: 'Evidence fixture', author: 'Synthetic' }))
+    const serverPort = await getPort()
+    let uiPort = await getPort()
+    while (uiPort === serverPort) uiPort = await getPort()
+    const base = 'http://127.0.0.1:' + serverPort
+    const origin = 'http://127.0.0.1:' + uiPort
+    const page = '/research-' + id + '.html'
+    const token = 'fixture-' + crypto.randomUUID()
+    const server = launch('server', [process.execPath, '--no-env-file', '--preload',
+      join(import.meta.dir, 'desktopTransport.ts'), 'src/server/index.ts', '--host', '127.0.0.1', '--port', String(serverPort)], root, {
+      ...sandbox.env, SERVER_PORT: String(serverPort), CLOUDSPIRE_LOCAL_ACCESS_TOKEN: token,
+      CLOUDSPIRE_TRUSTED_RENDERER_ORIGIN: origin, CLOUDSPIRE_SMOKE_GITHUB: 'http://127.0.0.1:' + github.port,
+    })
+    const exited = (child: Bun.Subprocess, name: string) => child.exited.then(code => {
+      throw Error(name + ' exited early (' + code + '). See ' + out)
+    })
+    await Promise.race([waitForHttp(base + '/health', 25_000), exited(server, 'server')])
+    const session = await fetch(base + '/api/sessions', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workDir: project, permissionMode: 'default', agentProfile: 'standard' }),
+    })
+    assert.ok(session.ok, 'Session creation failed with ' + session.status)
+    const { sessionId } = await session.json() as { sessionId: string }
+    assert.match(sessionId, /^[a-f0-9-]{36}$/i)
+    const entry = join(sandbox.home, 'fixture.html')
+    writeFileSync(entry, shell(readFileSync(join(desktop, 'index.html'), 'utf8'), sessionId, base, token))
+    const vite = launch('vite', ['node', '--input-type=module', '-e', viteSource], desktop, {
+      ...sandbox.env, VITE_DESKTOP_SERVER_URL: base, SMOKE_HTML: entry, SMOKE_CACHE: join(sandbox.home, 'vite-cache'),
+      SMOKE_PAGE: page, SMOKE_PORT: String(uiPort),
+    })
+    const url = origin + page
+    const failureWatch = Promise.race([exited(server, 'server'), exited(vite, 'vite')])
+    await Promise.race([waitForHttp(url, 25_000), failureWatch])
+    console.log('[research-ui] artifacts ' + out)
+    if (mode === 'preview') {
+      console.log('[research-ui] Preview ' + url)
+      console.log('[research-ui] Synthetic PDF ' + pdf)
+      console.log('[research-ui] Mock Write prompt ' + buildDesktopUiSmokePrompt(project).prompt)
+      console.log('[research-ui] Press Ctrl+C to stop and delete the isolated profile.')
+      const control = watch(out, (_, name) => {
+        if (name === 'stop-preview') stop.resolve()
+      })
+      try { await Promise.race([stop.promise, failureWatch]) }
+      finally { control.close() }
+    } else {
+      const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), '--full', mode], root, {
+        ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
+        SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
+      })
+      const code = await Promise.race([driver.exited, failureWatch, stop.promise.then(() => -1)])
+      assert.equal(code, 0, 'UI driver failed. See ' + out)
+      if (mode === 'sources' || mode === 'both') {
+        assert.ok(state.requests.some(r => r.path.includes('/releases')), 'Missing loopback release')
+      } else {
+        assert.equal(state.requests.length, 0, 'Unexpected GitHub request without an enabled public source')
+      }
+    }
+  } catch (error) {
+    failure = error
+  } finally {
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    for (const { child, name, log } of children.reverse()) {
+      if (child.exitCode === null) await stopDesktopSmokeProcess(child, name, log)
+    }
+    github.stop(true)
+    try {
+      const status = failure ? 'failed' : mode === 'preview' ? 'preview-ended' : 'passed'
+      const result = applyUserStateGuard({
+        mode, status, error: failure ? String(failure) : undefined, ms: Date.now() - started, githubRequests: state.requests,
+      }, sandbox, out)
+      writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n')
+      if (result.status === 'failed') throw Error(result.error + ' (artifacts ' + out + ')')
+      console.log('[research-ui] ' + result.status + ' (' + result.ms + 'ms)')
+    } finally { sandbox.cleanup() }
+  }
+}
+
+if (import.meta.main) {
+  const mode = parse(process.argv.slice(2))
+  if (mode === 'help') console.log(help)
+  else if (mode === 'self-test') await selfTest()
+  else await run(mode)
+}

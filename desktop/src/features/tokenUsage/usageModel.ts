@@ -43,6 +43,9 @@ export type RankedModel = {
   unpriced: boolean
 }
 
+type DailyTokens = Pick<ActivityStatsResponse, 'dailyModelTokens'>
+export type ChartModel = Pick<RankedModel, 'id' | 'label' | 'series'>
+
 export function getModelTokenTotal(usage: ModelUsage | undefined) {
   if (!usage) return 0
   return (
@@ -98,7 +101,7 @@ export function formatModelName(model: string) {
 }
 
 /** The first day each model has usage, from the daily series. Models never seen sort last. */
-function firstSeenByModel(stats: ActivityStatsResponse | null) {
+function firstSeenByModel(stats: DailyTokens | null) {
   const first = new Map<string, string>()
   for (const day of stats?.dailyModelTokens ?? []) {
     for (const [id, tokens] of Object.entries(day.tokensByModel)) {
@@ -119,6 +122,24 @@ function firstSeenByModel(stats: ActivityStatsResponse | null) {
  * who is among the biggest four changes. Everything past the fourth folds into one gray "other"
  * row rather than reusing a hue two models would then share.
  */
+export function topModelSeries<T extends { id: string; total: number }>(stats: DailyTokens | null, candidates: T[]) {
+  const rows = candidates
+    .filter((row) => row.total > 0)
+    .sort((a, b) => b.total - a.total || a.id.localeCompare(b.id))
+
+  const colored = rows.length <= COLORED_MODEL_SLOTS ? rows : rows.slice(0, COLORED_MODEL_SLOTS)
+  const firstSeen = firstSeenByModel(stats)
+  const slotById = new Map(
+    [...colored]
+      .sort((a, b) => (firstSeen.get(a.id) ?? '9999').localeCompare(firstSeen.get(b.id) ?? '9999') || a.id.localeCompare(b.id))
+      .map((row, index) => [row.id, index + 1] as const),
+  )
+  const ranked = colored.map((row) => ({ ...row, series: slotById.get(row.id)! }))
+
+  const tail = rows.slice(colored.length)
+  return { ranked, tail }
+}
+
 export function rankModels(stats: ActivityStatsResponse | null, otherLabel: string): RankedModel[] {
   const unpriced = new Set(stats?.unpricedModels ?? [])
   const rows = Object.entries(stats?.modelUsage ?? {})
@@ -131,19 +152,7 @@ export function rankModels(stats: ActivityStatsResponse | null, otherLabel: stri
       costUSD: usage.costUSD ?? 0,
       unpriced: unpriced.has(id),
     }))
-    .filter((row) => row.total > 0)
-    .sort((a, b) => b.total - a.total || a.id.localeCompare(b.id))
-
-  const colored = rows.length <= COLORED_MODEL_SLOTS ? rows : rows.slice(0, COLORED_MODEL_SLOTS)
-  const firstSeen = firstSeenByModel(stats)
-  const slotById = new Map(
-    [...colored]
-      .sort((a, b) => (firstSeen.get(a.id) ?? '9999').localeCompare(firstSeen.get(b.id) ?? '9999') || a.id.localeCompare(b.id))
-      .map((row, index) => [row.id, index + 1] as const),
-  )
-  const ranked: RankedModel[] = colored.map((row) => ({ ...row, series: slotById.get(row.id)! }))
-
-  const tail = rows.slice(colored.length)
+  const { ranked, tail } = topModelSeries(stats, rows)
   if (tail.length > 0) {
     ranked.push({
       id: OTHER_MODELS_ID,
@@ -178,8 +187,8 @@ export type DailyModelSeries = {
 
 /** The trailing `dayCount` days ending `today`, zero-filled, split by ranked model. */
 export function buildDailyModelSeries(
-  stats: ActivityStatsResponse | null,
-  models: RankedModel[],
+  stats: DailyTokens | null,
+  models: ChartModel[],
   dayCount: number,
   today: Date,
 ): DailyModelSeries[] {
@@ -235,7 +244,7 @@ export const NAMED_OTHER_MODELS = 3
  * by one, since one gray can't say which they were; past `NAMED_OTHER_MODELS` the smallest are
  * summed into a last row so the list stays short.
  */
-export function dayModelShares(day: DailyModelSeries, models: RankedModel[]): DayModelShare[] {
+export function dayModelShares(day: DailyModelSeries, models: ChartModel[]): DayModelShare[] {
   if (day.total <= 0) return []
   const rows: DayModelShare[] = []
   let folded: DayModelShare | null = null
@@ -286,7 +295,7 @@ export type DaySummary = {
 export function summarizeDay(
   days: DailyModelSeries[],
   index: number,
-  models: RankedModel[],
+  models: ChartModel[],
   activity: ReadonlyMap<string, DayActivity>,
 ): DaySummary | null {
   const day = days[index]
@@ -347,7 +356,7 @@ export type ColumnGeometry = {
  */
 export function buildColumnGeometry(
   days: DailyModelSeries[],
-  models: RankedModel[],
+  models: ChartModel[],
   width: number,
   height: number,
 ): ColumnGeometry {

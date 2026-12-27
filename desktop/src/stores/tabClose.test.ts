@@ -17,7 +17,7 @@ import { ApiError } from '../api/client'
 import { createDefaultSessionState, useChatStore } from './chatStore'
 import { useSessionStore } from './sessionStore'
 import { closeTabsWithPolicy, getRunningSessionIds, reopenClosedSessionTab } from './tabClose'
-import { useTabStore } from './tabStore'
+import { GITHUB_TAB_ID, PAPERS_TAB_ID, useTabStore } from './tabStore'
 import { useTeamPlanStore } from './teamPlanStore'
 import { memberSessionId, teamIdentityKey, useTeamStore } from './teamStore'
 import { useUIStore } from './uiStore'
@@ -96,6 +96,20 @@ describe('reopening a closed chat tab', () => {
 
     expect(useTabStore.getState().tabs).toEqual([])
     expect(useTabStore.getState().closedSessionTabs).toEqual([{ sessionId: 'a', title: 'A' }])
+  })
+
+  it('never treats either transient research tab as a closed chat', async () => {
+    const tabs = useTabStore.getState()
+    tabs.openTab(PAPERS_TAB_ID, 'Papers', 'papers')
+    tabs.openTab(GITHUB_TAB_ID, 'GitHub', 'github')
+    closeTabsWithPolicy(useTabStore.getState().tabs, [], false)
+    expect(useTabStore.getState().tabs).toEqual([])
+    expect(useTabStore.getState().closedSessionTabs).toEqual([])
+    useTabStore.setState({ closedSessionTabs: [PAPERS_TAB_ID, GITHUB_TAB_ID].map(sessionId => ({ sessionId, title: '' })) })
+    await expect(reopenClosedSessionTab()).resolves.toBe(false)
+    expect(sessionsApiMock.getSummary).not.toHaveBeenCalled()
+    expect(sessionsApiMock.delete).not.toHaveBeenCalled()
+    expect(connectToSession).not.toHaveBeenCalled()
   })
 
   it('does nothing when no chat tab was closed', async () => {

@@ -44,6 +44,15 @@ describe('TokenStreamChart day detail', () => {
     useSettingsStore.setState({ locale: 'en' })
   })
 
+  it('keeps zero-filled activity and unsampled slots distinct', () => {
+    const { rerender } = renderChart()
+    expect(dayButton(OCT_15)).toHaveAccessibleName(/0 Tokens/)
+    rerender(<TokenStreamChart days={days} models={models} activity={activity} locale="en" missingLabel="Unavailable" />)
+    expect(dayButton(OCT_15)).toHaveAccessibleName(/Unavailable/)
+    expect(dayButton(OCT_15)).toHaveAttribute('aria-disabled', 'true')
+    expect(dayButton(OCT_14)).toHaveAccessibleName(/4M Tokens/)
+  })
+
   it('previews the day under the pointer with its total and what each model spent, before anything is clicked', () => {
     renderChart()
     expect(screen.queryByTestId('stream-day-preview')).not.toBeInTheDocument()
@@ -185,6 +194,18 @@ describe('TokenStreamChart day detail', () => {
 
     fireEvent.click(idle)
     expect(screen.queryByTestId('stream-day-card')).not.toBeInTheDocument()
+  })
+
+  it('consumes Escape only while the day card is open inside a dialog', () => {
+    const onKeyDown = vi.fn()
+    render(<div role="dialog" onKeyDown={onKeyDown}><TokenStreamChart days={days} models={models} activity={activity} locale="en" /></div>)
+    const day = dayButton(OCT_14)
+    fireEvent.click(day)
+    fireEvent.keyDown(day, { key: 'Escape' })
+    expect(onKeyDown).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('stream-day-card')).not.toBeInTheDocument()
+    fireEvent.keyDown(day, { key: 'Escape' })
+    expect(onKeyDown).toHaveBeenCalledTimes(1)
   })
 
   it('closes with Esc or the close button and hands focus back to the day', () => {

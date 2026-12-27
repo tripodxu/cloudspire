@@ -35,7 +35,7 @@ vi.mock('../lib/recentProjectsCache', () => ({
   invalidateRecentProjectsCache: invalidateRecentProjectsCacheMock,
 }))
 
-import { useSessionStore } from './sessionStore'
+import { getSessionById, useSessionStore } from './sessionStore'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
 import { useSettingsStore } from './settingsStore'
 import { useTabStore } from './tabStore'
@@ -126,6 +126,33 @@ describe('sessionStore', () => {
     useSettingsStore.setState({ permissionMode: 'default' })
     useTabStore.setState({ tabs: [], activeTabId: null })
     useSessionRuntimeStore.setState({ selections: {} })
+  })
+
+  it('reuses unchanged rows, updates same-title background sessions and indexes the new snapshot', async () => {
+    const a = makeSession('a', '2026-10-03T00:00:00Z', 'Same')
+    const b = makeSession('b', '2026-10-02T00:00:00Z', 'Same')
+    listMock.mockResolvedValue({ sessions: [a, b], total: 2 })
+    const { fetchSessions, updateSessionMessageCount, updateSessionPermissionMode } = useSessionStore.getState()
+    await fetchSessions()
+    const initial = useSessionStore.getState().sessions
+    expect(getSessionById(initial, 'b')?.workDir).toBe('/workspace/project')
+    listMock.mockResolvedValue({ sessions: [{ ...b }, { ...a }], total: 2 })
+    await fetchSessions()
+    expect(useSessionStore.getState().sessions).toBe(initial)
+
+    listMock.mockResolvedValue({ sessions: [a, { ...b, workDir: '/workspace/changed' }], total: 2 })
+    await fetchSessions()
+    const updated = useSessionStore.getState().sessions
+    expect(updated[0]).toBe(initial[0])
+    expect(getSessionById(updated, 'b')?.workDir).toBe('/workspace/changed')
+    expect(getSessionById(initial, 'b')?.workDir).toBe('/workspace/project')
+    updateSessionPermissionMode('b', 'default')
+    const changed = useSessionStore.getState()
+    updateSessionPermissionMode('b', 'default')
+    updateSessionMessageCount('b', 1)
+    expect(useSessionStore.getState()).toBe(changed)
+    updateSessionMessageCount('b', 2)
+    expect(getSessionById(useSessionStore.getState().sessions, 'b')?.messageCount).toBe(2)
   })
 
   it('archives a loaded session without releasing its open tab or runtime selection, and rejects a stale list', async () => {

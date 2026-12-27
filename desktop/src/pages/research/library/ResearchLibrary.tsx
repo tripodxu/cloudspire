@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRight, BookOpenCheck, Files, LibraryBig, NotebookPen } from 'lucide-react'
+import { ResearchStart } from '@/components/research/ResearchHeader'
+import { researchSessionLabel } from '@/components/research/researchSession'
+import { isSideChatSession } from '@/lib/sideChatSessions'
+import { DirectoryPicker } from '@/components/composite/DirectoryPicker'
+import { Button } from '@/components/ui/Button'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { SelectField } from '@/components/ui/SelectField'
+import { getDesktopHost } from '@/lib/desktopHost'
+import { getBaseUrl } from '@/api/client'
+import { connectionSignal } from '@/api/connectionScope'
+import { sessionsApi } from '@/api/sessions'
+import { useSessionStore } from '@/stores/sessionStore'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { useTabStore } from '@/stores/tabStore'
+import { useTranslation, type TranslationKey } from '@/i18n'
+import {
+  closeLibrary, libraryApi, libraryError, localLibraryAvailable, openLibrary, requestId, watchLibrary, type LibraryGrant,
+} from '@/components/research/library/libraryApi'
+import { LibraryWorkspace } from '@/pages/research/library/LibraryWorkspace'
+
+type Open = { state: LibraryGrant; base: string; workDir: string; controller: AbortController; closeId: ReturnType<typeof requestId> }
+
+export default function ResearchLibrary({ active, sessionId, withGitHub }: {
+  active: boolean; sessionId: string | null; withGitHub?: boolean
+}) {
+  const t = useTranslation()
+  const sessions = useSessionStore(s => s.sessions)
+  const local = useServerConnectionStore(s => s.activeMode === 'local' && !s.switching) && getDesktopHost().isDesktop
+  const choices = useMemo(() => sessions.filter(s => s.workDir && s.workDirExists !== false &&
+    !s.archived && !isSideChatSession(s.id)), [sessions])
+  const [chosen, setChosen] = useState<string | undefined>()
+  const [directory, setDirectory] = useState('')
+  const created = useRef<{ id: string; workDir: string; base: string }>()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<TranslationKey>()
+  const [opened, setOpened] = useState<Open>()
+  const [unconfirmed, setUnconfirmed] = useState<Open>()
+  const current = useRef<Open>()
+  const closing = useRef<Open>()
+  const opening = useRef<AbortController>()
+  const pendingClose = useRef<Open>()
+  const selected = choices.find(s => s.id === (chosen ?? sessionId)) ?? (chosen === undefined ? choices[0] : undefined)
+
+  function chooseProject(id: string, path = '') {
+    created.current = undefined
+    setChosen(id)
+    setDirectory(path)
+  }
+
+  const close = useCallback(async () => {
+    opening.current?.abort()
+    opening.current = undefined
+    const value = current.current ?? closing.current
+    if (value && pendingClose.current === value && !value.state.owner.aborted && value.base === getBaseUrl()) return
+    current.current = undefined
+    setOpened(undefined)
+    setPending(false)
+    if (!value) return
+    value.controller.abort()
+    // A restarted local server can have another port. The old receipt cannot
+    // confirm closure there, even when the user retries or leaves this page.
+    if (value.state.owner.aborted || value.base !== getBaseUrl()) {
+      closing.current = undefined
+      setUnconfirmed(undefined)
+      setError('research.library.serverChanged')
+      return
+    }
+    closing.current = value
+    pendingClose.current = value
+    setUnconfirmed(value)
+    setError(undefined)
+    setPending(true)
+    try {
+      await closeLibrary(value.state, value.base, value.closeId)
+      if (closing.current === value) {
+        closing.current = undefined
+        setUnconfirmed(undefined)
+        setPending(false)
+        return true
+      }
+    } catch {
+      if (closing.current === value) {
+        setError('research.library.closeFailed')
+        setPending(false)
+      }
+    } finally {
+      if (pendingClose.current === value) pendingClose.current = undefined
+    }
+  }, [])
+
+  const bound = opened ?? unconfirmed
+  const serverChanged = !!bound && (bound.state.owner.aborted || bound.base !== getBaseUrl())
+  useEffect(() => {
+    if (serverChanged) void close()
+  }, [serverChanged, close])
+
+  // Keep the existing grant for a paired chat or for the same session's
+  // GitHub tab. Switching there never enables either source on its own.
+  useEffect(() => {
+    const state = current.current?.state
+    const paired = sessionId && (sessionId === state?.chatId || withGitHub && sessionId === state?.sessionId)
+    if (!local || !active && !paired) {
+      created.current = undefined
+      setChosen(undefined)
+      setDirectory('')
+      if (current.current || opening.current) void close()
+    }
+  }, [active, local, sessionId, withGitHub, close])
+  useEffect(() => {
+    const leave = () => { void close() }
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [close])
+
+  async function enable() {
+    if (opening.current || closing.current || current.current || !local) return
+    const controller = new AbortController()
+    opening.current = controller
+    const scope = connectionSignal()
+    scope.addEventListener('abort', () => {
+      if (opening.current === controller || current.current?.controller === controller) void close()
+    }, { once: true, signal: controller.signal })
+    setPending(true)
+    setError(undefined)
+    try {
+      const workDir = selected?.workDir || directory
+      if (!workDir) return
+      const base = getBaseUrl()
+      if (!localLibraryAvailable(base)) {
+        setError('research.library.unauthorized')
+        return
+      }
+      // Creating a library owner must not change the active chat. Retain its
+      // receipt for retries even if the sidebar has not loaded the new row yet.
+      const cached = created.current
+      const owner = selected?.id ?? (cached?.workDir === workDir && cached.base === base
+        ? cached.id
+        : (await sessionsApi.create({ workDir, agentProfile: 'standard', permissionMode: 'default' }, { signal: controller.signal, pinServer: true })).sessionId)
+      if (controller.signal.aborted || getBaseUrl() !== base) return
+      if (!selected) created.current = { id: owner, workDir, base }
+      setChosen(owner)
+      const value = { ...await openLibrary(owner, controller.signal), workDir, controller, closeId: requestId() }
+      if (controller.signal.aborted) {
+        if (!scope.aborted && getBaseUrl() === value.base) await closeLibrary(value.state, value.base, value.closeId)
+        return
+      }
+      current.current = value
+      const disconnected = () => {
+        if (controller.signal.aborted || current.current?.controller !== controller) return
+        void close().then(closed => {
+          if (closed && !current.current && !opening.current) setError('research.library.changed')
+        })
+      }
+      const watch = await watchLibrary(value.state, value.base, controller.signal)
+      if (controller.signal.aborted || current.current !== value) return
+      void watch.closed.then(disconnected, disconnected)
+      setOpened(value)
+    } catch (cause) {
+      if (!controller.signal.aborted && current.current?.controller === controller) {
+        if (await close()) setError(libraryError(cause))
+      } else if (!controller.signal.aborted) setError(libraryError(cause))
+    } finally {
+      if (current.current?.controller !== controller) controller.abort()
+      if (opening.current === controller) {
+        opening.current = undefined
+        setPending(false)
+      }
+    }
+  }
+
+  const api = useMemo(() => opened && libraryApi(opened.state.sessionId, opened.state.revision,
+    opened.base, opened.controller.signal), [opened])
+
+  if (!active || !local) return null
+  return (
+    <section aria-label={t('research.library.title')} className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]">
+      {serverChanged || error === 'research.library.serverChanged' ? (
+        <div className="m-auto flex max-w-[480px] flex-col gap-4 px-6">
+          <ErrorState title={t('research.library.serverChanged')} size="sm" />
+          <Button onClick={() => {
+            chooseProject('')
+            setError(undefined)
+          }}>{t('research.library.chooseAgain')}</Button>
+        </div>
+      ) : opened && api ? (
+        <LibraryWorkspace
+          api={api}
+          workDir={opened.workDir}
+          onDisable={() => void close()}
+          onSelection={selection => {
+            if (!opened.controller.signal.aborted && current.current?.controller === opened.controller) {
+              current.current = { ...opened, state: { ...opened.state, picks: selection.picks, chatId: selection.chatId } }
+            }
+          }}
+          onChat={selection => {
+            if (opened.controller.signal.aborted || !selection.chatId || !current.current) return
+            current.current = { ...opened, state: { ...opened.state, picks: selection.picks, chatId: selection.chatId } }
+            useTabStore.getState().openTab(selection.chatId, t('research.library.chat'), 'session')
+          }}
+        />
+      ) : unconfirmed ? (
+        <div className="m-auto flex max-w-[480px] flex-col gap-4 px-6">
+          {error && <ErrorState title={t(error)} size="sm" />}
+          <Button onClick={() => void close()} loading={pending}>{t('research.library.disable')}</Button>
+        </div>
+      ) : (
+        <ResearchStart icon={LibraryBig} title={t('research.library.title')} status={t('research.library.closed')}
+          intro={t('research.library.intro')} note={t('research.library.scope')}
+          features={[
+            [Files, t('research.library.useImport')],
+            [BookOpenCheck, t('research.library.useRead')],
+            [NotebookPen, t('research.library.useNotes')],
+          ]}>
+          {choices.length > 0 && (
+            <SelectField
+              label={t('research.library.project')} value={selected?.id ?? ''} onChange={id => chooseProject(id)}
+              disabled={pending} size="md" title={selected?.workDir || undefined}
+              hint={selected?.workDir && <span className="block truncate" dir="auto">{selected.workDir}</span>}
+              options={[...choices.map(s => ({ value: s.id, label: researchSessionLabel(s.id, s.title, s.workDir) })),
+                { value: '', label: t('research.library.anotherProject') }]}
+            />
+          )}
+          {!selected && (
+            <fieldset disabled={pending} className="min-w-0">
+              <DirectoryPicker value={directory} onChange={path => chooseProject('', path)} placeholder={t('research.library.project')} />
+              <p className="mt-2 text-xs text-[var(--color-text-secondary)]">{t('research.library.newSession')}</p>
+            </fieldset>
+          )}
+          {error && <ErrorState title={t(error)} size="sm" />}
+          <Button className="self-start" variant="primary" loading={pending}
+            disabled={!selected && !directory} onClick={() => void enable()}
+            icon={<ArrowRight size={15} strokeWidth={1.75} aria-hidden="true" />} iconPosition="end">
+            {t('research.library.enable')}
+          </Button>
+        </ResearchStart>
+      )}
+    </section>
+  )
+}

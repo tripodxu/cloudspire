@@ -72,32 +72,26 @@ function isContentDelta(delta: Record<string, unknown>): boolean {
   }
 }
 
-function countContentDelta(
+function countContentDeltaInPlace(
   snapshot: StreamWatchdogSnapshot,
   deltaType: string | undefined,
-): StreamWatchdogSnapshot {
+): void {
   switch (deltaType) {
     case 'text_delta':
     case 'connector_text_delta':
-      return {
-        ...snapshot,
-        contentDeltaCount: snapshot.contentDeltaCount + 1,
-        textDeltaCount: snapshot.textDeltaCount + 1,
-      }
+      snapshot.contentDeltaCount += 1
+      snapshot.textDeltaCount += 1
+      return
     case 'thinking_delta':
-      return {
-        ...snapshot,
-        contentDeltaCount: snapshot.contentDeltaCount + 1,
-        thinkingDeltaCount: snapshot.thinkingDeltaCount + 1,
-      }
+      snapshot.contentDeltaCount += 1
+      snapshot.thinkingDeltaCount += 1
+      return
     case 'input_json_delta':
-      return {
-        ...snapshot,
-        contentDeltaCount: snapshot.contentDeltaCount + 1,
-        toolInputDeltaCount: snapshot.toolInputDeltaCount + 1,
-      }
+      snapshot.contentDeltaCount += 1
+      snapshot.toolInputDeltaCount += 1
+      return
     default:
-      return snapshot
+      return
   }
 }
 
@@ -204,24 +198,19 @@ class StreamWatchdogState {
   private readonly blockTypesByIndex = new Map<number, string>()
 
   recordEvent(event: unknown): boolean {
-    const beforeContentDeltaCount = this.snapshotValue.contentDeltaCount
+    const snap = this.snapshotValue
+    const beforeContentDeltaCount = snap.contentDeltaCount
     const rawEvent = asObject(event) as StreamEventLike | null
     const type = readString(rawEvent?.type)
     if (!type) {
       return false
     }
 
-    this.snapshotValue = {
-      ...this.snapshotValue,
-      eventCount: this.snapshotValue.eventCount + 1,
-      lastEventType: type,
-    }
+    snap.eventCount += 1
+    snap.lastEventType = type
 
     if (type === 'message_stop') {
-      this.snapshotValue = {
-        ...this.snapshotValue,
-        messageStopReceived: true,
-      }
+      snap.messageStopReceived = true
     }
 
     if (type === 'content_block_start') {
@@ -229,17 +218,13 @@ class StreamWatchdogState {
       const blockType = readString(block?.type)
       const index = readIndex(rawEvent?.index)
       if (blockType) {
-        this.snapshotValue = {
-          ...this.snapshotValue,
-          lastBlockType: blockType,
-          toolUseStarted:
-            this.snapshotValue.toolUseStarted ||
-            blockType === 'tool_use' ||
-            blockType === 'server_tool_use',
-          localToolUseStarted:
-            this.snapshotValue.localToolUseStarted || blockType === 'tool_use',
-          serverToolUseStarted:
-            this.snapshotValue.serverToolUseStarted || blockType === 'server_tool_use',
+        snap.lastBlockType = blockType
+        if (blockType === 'tool_use') {
+          snap.toolUseStarted = true
+          snap.localToolUseStarted = true
+        } else if (blockType === 'server_tool_use') {
+          snap.toolUseStarted = true
+          snap.serverToolUseStarted = true
         }
         if (index !== undefined) {
           this.blockTypesByIndex.set(index, blockType)
@@ -253,11 +238,8 @@ class StreamWatchdogState {
         ? undefined
         : this.blockTypesByIndex.get(index)
       if (blockType === 'tool_use') {
-        this.snapshotValue = {
-          ...this.snapshotValue,
-          localToolUseCompleted: true,
-          lastBlockType: blockType,
-        }
+        snap.localToolUseCompleted = true
+        snap.lastBlockType = blockType
       }
       if (index !== undefined) {
         this.blockTypesByIndex.delete(index)
@@ -271,27 +253,20 @@ class StreamWatchdogState {
       const blockType = index === undefined
         ? undefined
         : this.blockTypesByIndex.get(index)
-      this.snapshotValue = {
-        ...this.snapshotValue,
-        ...(deltaType ? { lastDeltaType: deltaType } : {}),
-        ...(blockType ? { lastBlockType: blockType } : {}),
+      if (deltaType) {
+        snap.lastDeltaType = deltaType
+      }
+      if (blockType) {
+        snap.lastBlockType = blockType
       }
       if (delta && isContentDelta(delta)) {
-        this.snapshotValue = countContentDelta(this.snapshotValue, deltaType)
+        countContentDeltaInPlace(snap, deltaType)
       }
     }
 
-    this.snapshotValue = {
-      ...this.snapshotValue,
-      phase: this.snapshotValue.contentDeltaCount > 0
-        ? 'mid_stream'
-        : 'before_content',
-    }
+    snap.phase = snap.contentDeltaCount > 0 ? 'mid_stream' : 'before_content'
 
-    return (
-      beforeContentDeltaCount === 0 &&
-      this.snapshotValue.contentDeltaCount > 0
-    )
+    return beforeContentDeltaCount === 0 && snap.contentDeltaCount > 0
   }
 
   hasContentDelta(): boolean {

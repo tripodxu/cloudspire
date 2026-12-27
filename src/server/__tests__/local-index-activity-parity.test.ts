@@ -6,7 +6,7 @@ import {
   createActivityIndex,
   writeActivityProjection,
 } from '../services/localIndex/activityIndex.js'
-import { openLocalIndexDatabase } from '../services/localIndex/database.js'
+import { openLocalIndexDatabase, type LocalIndexBinding } from '../services/localIndex/database.js'
 import { createLocalIndexCoordinator } from '../services/localIndex/coordinator.js'
 import { aggregateActivityStatsForMode } from '../api/activityStats.js'
 import type { LocalIndexGateway } from '../services/localIndex/sessionIndex.js'
@@ -1322,6 +1322,97 @@ describe('local index activity parity', () => {
       })
     } finally {
       await coordinator.stop()
+      if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    }
+  })
+
+  it('merges matched, mismatched-repriced, and unkeyed usage records in one CTE scan while keeping explainAggregatePlan intact', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cloudspire-activity-merged-cte-'))
+    tempDirs.push(root)
+    const previousConfig = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = root
+    const now = new Date()
+    const today = now.toISOString().slice(0, 10)
+    const projectDir = join(root, 'projects', 'test-project')
+    await mkdir(projectDir, { recursive: true })
+
+    const makeKeyed = (
+      uuid: string,
+      msgId: string,
+      reqId: string,
+      usage: Record<string, unknown>,
+      isSidechain = false,
+    ) => ({
+      type: 'assistant',
+      uuid,
+      requestId: reqId,
+      timestamp: `${today}T09:00:00.000Z`,
+      isSidechain,
+      message: {
+        id: msgId,
+        role: 'assistant',
+        model: 'claude-sonnet-4-6',
+        usage,
+        content: [],
+      },
+    })
+
+    const parentEntries = [
+      user('m-u1', `${today}T08:59:00.000Z`),
+      // Matched keyed reply (identical across transcripts -> uses precomputed cost_usd)
+      makeKeyed('m-a1', 'msg_same', 'req_same', { input_tokens: 1_000, output_tokens: 200 }),
+      // Mismatched keyed reply crossing >200K prompt tier when merged with subagent copy -> triggers repricing
+      makeKeyed('m-a2', 'msg_tiered', 'req_tiered', { input_tokens: 120_000, output_tokens: 50, cache_read_input_tokens: 100_000 }),
+      // Unkeyed reply (no message.id/requestId -> is_keyed = 0)
+      assistant('m-unkeyed', `${today}T09:05:00.000Z`, { input_tokens: 30, output_tokens: 40 }),
+    ]
+    const compactEntries = [
+      user('c-u1', `${today}T08:59:00.000Z`, true),
+      makeKeyed('c-a1', 'msg_same', 'req_same', { input_tokens: 1_000, output_tokens: 200 }, true),
+      makeKeyed('c-a2', 'msg_tiered', 'req_tiered', { input_tokens: 120_000, output_tokens: 400, cache_read_input_tokens: 100_000, speed: 'fast' }, true),
+    ]
+
+    const parentPath = join(projectDir, 'merged-cte.jsonl')
+    const compactPath = join(projectDir, 'merged-cte', 'subagents', 'agent-acompact-cte.jsonl')
+    await mkdir(join(compactPath, '..'), { recursive: true })
+    await writeFile(parentPath, chunks(parentEntries).map(c => c.text).join(''))
+    await writeFile(compactPath, chunks(compactEntries).map(c => c.text).join(''))
+    await utimes(parentPath, now, now)
+    await utimes(compactPath, now, now)
+
+    const { database } = await withIndex()
+    let usageStatements = 0
+    const index = createActivityIndex({
+      ...database,
+      read: query => database.read(operation => query({
+        ...operation,
+        all<T>(sql: string, ...values: LocalIndexBinding[]) {
+          if (sql.includes('activity_usage_records')) usageStatements++
+          return operation.all<T>(sql, ...values)
+        },
+      })),
+    })
+    try {
+      writeSource(database, parentPath, 'merged-cte', project(parentEntries), false, now.getTime())
+      writeSource(database, compactPath, 'merged-cte', project(compactEntries, true), true, now.getTime())
+
+      for (const range of ['7d', '30d', 'all'] as const) {
+        const canonical = await aggregateClaudeCodeStatsForRange(range, { now })
+        usageStatements = 0
+        const indexed = index.aggregateActivity(range, now)
+        expect(indexed).toEqual(canonical)
+        expect(usageStatements).toBe(1)
+        expect(indexed.modelUsage['claude-sonnet-4-6']?.costUSD).toBeCloseTo(
+          canonical.modelUsage['claude-sonnet-4-6']!.costUSD,
+          10,
+        )
+        const plan = index.explainAggregatePlan(range, now)
+        expect(plan.length).toBeGreaterThan(0)
+        expect(plan.some(line => line.includes('activity_daily'))).toBe(true)
+      }
+    } finally {
+      database.close()
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = previousConfig
     }

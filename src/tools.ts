@@ -7,6 +7,8 @@ import { browserUseTools } from './tools/BrowserUseTool/index.js'
 import { ScheduledTaskTool } from './tools/ScheduledTaskTool/ScheduledTaskTool.js'
 import { ThemeDiyTool } from './tools/ThemeDiyTool/ThemeDiyTool.js'
 import { isDesktopScheduleAvailable } from './tools/ScheduledTaskTool/gate.js'
+import { isGitHubIntelligenceAvailable, isGitHubSideChat } from './tools/GitHubIntelligenceTool/gate.js'
+import { isPaperSession } from './tools/ResearchLibraryTool/gate.js'
 import { AgentTool } from './tools/AgentTool/AgentTool.js'
 import { SkillTool } from './tools/SkillTool/SkillTool.js'
 import { BashTool } from './tools/BashTool/BashTool.js'
@@ -207,6 +209,14 @@ export function getToolsForDefaultPreset(): string[] {
  * NOTE: This MUST stay in sync with https://console.statsig.com/4aF3Ewatb6xPVpCwxb5nA3/dynamic_configs/claude_code_global_system_caching, in order to cache the system prompt across users.
  */
 export function getAllBaseTools(): Tools {
+  // The legacy alias fallback also reads this registry. Isolate the entire
+  // temporary review, even when its credentials have just been withdrawn.
+  if (isGitHubSideChat()) {
+    return isGitHubIntelligenceAvailable()
+      ? [require('./tools/GitHubIntelligenceTool/GitHubIntelligenceTool.js').GitHubIntelligenceTool]
+      : []
+  }
+  if (isPaperSession()) return [require('./tools/ResearchLibraryTool/ResearchLibraryTool.js').ResearchLibraryTool]
   const powerShellTool = getPowerShellTool()
   return [
     AgentTool,
@@ -292,6 +302,8 @@ export function filterToolsByDenyRules<
 }
 
 export const getTools = (permissionContext: ToolPermissionContext): Tools => {
+  // A dedicated review cannot fall back to legacy aliases, shell or MCP.
+  if (isGitHubSideChat() || isPaperSession()) return filterToolsByDenyRules(getAllBaseTools(), permissionContext)
   // Simple mode: only Bash, Read, and Edit tools
   if (isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)) {
     // --bare + REPL mode: REPL wraps Bash/Read/Edit/etc inside the VM, so
@@ -375,6 +387,7 @@ export function assembleToolPool(
   mcpTools: Tools,
 ): Tools {
   const builtInTools = getTools(permissionContext)
+  if (isGitHubSideChat() || isPaperSession()) return builtInTools
 
   // Filter out MCP tools that are in the deny list or disabled per-tool in connector settings
   const allowedMcpTools = filterMcpToolsByDisabledConnectors(
@@ -415,5 +428,6 @@ export function getMergedTools(
   mcpTools: Tools,
 ): Tools {
   const builtInTools = getTools(permissionContext)
+  if (isGitHubSideChat() || isPaperSession()) return builtInTools
   return filterAgentProfileTools([...builtInTools, ...mcpTools])
 }

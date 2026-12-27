@@ -80,10 +80,13 @@ vi.mock('../components/trajectory/TrajectoryView', () => ({
   ),
 }))
 
+const composerRender = vi.hoisted(() => vi.fn())
+
 vi.mock('../components/chat/ChatInput', () => ({
-  ChatInput: ({ compact, variant, sessionId, visible }: { compact?: boolean; variant?: string; sessionId?: string; visible?: boolean }) => (
-    <div data-testid="chat-input" data-compact={compact ? 'true' : 'false'} data-variant={variant} data-session-id={sessionId} data-visible={visible ? 'true' : 'false'} />
-  ),
+  ChatInput: ({ compact, variant, sessionId, visible }: { compact?: boolean; variant?: string; sessionId?: string; visible?: boolean }) => {
+    composerRender(sessionId)
+    return <div data-testid="chat-input" data-compact={compact ? 'true' : 'false'} data-variant={variant} data-session-id={sessionId} data-visible={visible ? 'true' : 'false'} />
+  },
 }))
 
 vi.mock('../api/teams', () => ({
@@ -382,6 +385,38 @@ describe('ActiveSession trajectory view', () => {
     useChatStore.setState({ sessions: { [id]: { ...createDefaultSessionState(), connectionState: 'connected', historyStatus: 'ready', historyHydrated: true, messages: [{ id: 'm', type: 'assistant_text', content: 'main', timestamp: 1 }] } } })
   }
 
+  it('skips composer renders for new deltas and clock ticks but updates on empty and active session transitions', async () => {
+    const id = 'streaming'
+    seedSession(id)
+    useSessionStore.setState(state => ({ sessions: [{ ...state.sessions[0]!, messageCount: 0 }] }))
+    useChatStore.setState(state => ({ sessions: { [id]: { ...state.sessions[id]!, messages: [] } } }))
+    const view = render(<ActiveSession sessionId={id} />)
+    await act(async () => {})
+    expect(screen.getByTestId('empty-session-hero')).toBeInTheDocument()
+    const change = (streamingText: string) => act(() => {
+      useChatStore.setState(state => ({ sessions: { ...state.sessions,
+        [id]: { ...state.sessions[id]!, streamingText, streamingResponseChars: streamingText.length, elapsedSeconds: streamingText.length },
+      } }))
+    })
+    change('A')
+    expect(screen.queryByTestId('empty-session-hero')).not.toBeInTheDocument()
+    composerRender.mockClear()
+    change('AB')
+    change('ABC')
+    act(() => useChatStore.setState(state => ({
+      sessions: { ...state.sessions, background: { ...createDefaultSessionState(), streamingText: 'unrelated' } },
+    })))
+    expect(composerRender).not.toHaveBeenCalled()
+    change('')
+    expect(screen.getByTestId('empty-session-hero')).toBeInTheDocument()
+    await act(async () => {
+      seedSession('other')
+      view.rerender(<ActiveSession sessionId="other" />)
+    })
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('data-session-id', 'other')
+    expect(screen.queryByTestId('empty-session-hero')).not.toBeInTheDocument()
+  })
+
   it('remembers an absent workbench when returning to an ordinary session and rediscovers on reconnect', async () => {
     useTeamStore.getState().clearTeam()
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ plan: null })))
@@ -595,8 +630,12 @@ describe('ActiveSession task polling', () => {
     const tabId = useWorkspaceStore.getState().openTarget(id, { kind: 'side-chat', sideChatId: 'side-mobile' })!
     render(<ActiveSession sessionId={id} />)
     expect(screen.getByTestId('workbench-panel')).toHaveAttribute('data-workspace-layout', 'full')
+    const composer = screen.getByTestId('chat-input')
+    expect(composer).toHaveAttribute('data-visible', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Hide Workspace' }))
     expect(screen.queryByTestId('workbench-panel')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).toBe(composer)
+    expect(composer).toHaveAttribute('data-visible', 'true')
     expect(useWorkspaceStore.getState().getTab(id, tabId)).not.toBeNull()
     expect(screen.getByTestId('active-session-chat-column')).not.toHaveClass('hidden')
   })

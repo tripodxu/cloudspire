@@ -83,10 +83,50 @@ describe('splitStreamingMarkdown', () => {
     expect(result).toEqual(splitStreamingMarkdown(replaced))
   })
 
+  it('only reuses an equal-length settled prefix if its text still matches', () => {
+    const first = splitStreamingMarkdown('A'.repeat(2048) + '\n\nfirst')
+    const replacement = 'B'.repeat(2048) + '\n\nsecond'
+    const second = splitStreamingMarkdown(replacement, first)
+    expect(second.settled.join('') + second.live).toBe(replacement)
+    expect(splitStreamingMarkdown(replacement + ' delta', second).settled).toBe(second.settled)
+  })
+
+  it('invalidates settled text when only the middle of an equal-length segment changes', () => {
+    const first = paragraphs(8)
+    const replacement = first.replace('Paragraph 4:', 'Paragraph X:')
+    const updated = splitStreamingMarkdown(replacement, splitStreamingMarkdown(first))
+    expect(updated).toEqual(splitStreamingMarkdown(replacement))
+    expect(updated.settled.join('') + updated.live).toBe(replacement)
+  })
+
+  it.each(['[docs]:\n  /new', '> 1. > [docs]: /new', '[doc\\]s]: /new', '[split\nlabel]: /new'])(
+    'keeps the whole document live when a later reference appears: %s', definition => {
+      const text = 'See [docs]\n\n' + paragraphs(5)
+      const previous = splitStreamingMarkdown(text)
+      expect(previous.settled.length).toBeGreaterThan(0)
+      const next = text + '\n\n' + definition
+      expect(splitStreamingMarkdown(next, previous)).toEqual({ settled: [], live: next })
+    },
+  )
+
   it('does not close a fence with a matching marker followed by an info string', () => {
     const code = '```md\n' + paragraph(1) + '\n```ts\n\nkeep this code\n```\n'
     const result = splitStreamingMarkdown(code + '\nStill streaming', undefined, { minSegmentChars: 100 })
     expect(result.settled).toEqual([code + '\n'])
     expect(result.live).toBe('Still streaming')
+  })
+
+  it('continues settling across TypeScript computed keys and fenced []: patterns while keeping real link reference definitions whole', () => {
+    const codeWithComputedKey = '```ts\nconst map = { [key]: value }\n[ref]: https://inside-fence.example\n```\n'
+    const proseWithBracketColon = `${paragraph(1)} inline { [key]: value } continues.\n\n${codeWithComputedKey}\n${paragraph(2)}\n\n${paragraph(3)}\n\ntail`
+    const settledResult = splitStreamingMarkdown(proseWithBracketColon, undefined, { minSegmentChars: 100 })
+    expect(settledResult.settled.length).toBeGreaterThan(0)
+    expect(settledResult.settled.join('') + settledResult.live).toBe(proseWithBracketColon)
+
+    const withRealRefDef = `${paragraph(1)}\n\n${paragraph(2)}\n\n[docs]: https://example.com/docs\n\nSee [docs]`
+    expect(splitStreamingMarkdown(withRealRefDef, undefined, { minSegmentChars: 100 })).toEqual({
+      settled: [],
+      live: withRealRefDef,
+    })
   })
 })

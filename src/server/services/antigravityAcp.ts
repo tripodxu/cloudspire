@@ -12,9 +12,9 @@ import {
   loadNetworkSettings,
 } from './networkSettings.js'
 import { antigravityBrainDir, isSafeAntigravityId } from './antigravityTranscriptAdapter.js'
+import { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_PROVIDER_ID } from './antigravityConstants.js'
 
-export const ANTIGRAVITY_PROVIDER_ID = 'antigravity-acp'
-export const ANTIGRAVITY_DEFAULT_MODEL = 'agent-default'
+export { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_PROVIDER_ID }
 export const ANTIGRAVITY_CLIENT_INFO = { name: 'cloudspire', version: '0.8.0' } as const
 export const ANTIGRAVITY_CLI_MANIFEST_BASE_URL =
   'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -6,6 +7,7 @@ import { SearchService } from '../services/searchService.js'
 import type { SearchContentQueryResult } from '../services/localIndex/searchContentIndex.js'
 import {
   captureSourceFingerprint,
+  deserializeSourceFingerprint,
   serializeSourceFingerprint,
 } from '../services/localIndex/sourceFingerprint.js'
 import { sessionService } from '../services/sessionService.js'
@@ -384,4 +386,103 @@ describe('SearchService SQLite content path', () => {
       sessionService.getSessionTitleAndMeta = originalGetMeta
     }
   })
+})
+
+async function interleavedMatches() {
+  const indexed = indexedResult()
+  const session = indexed.sessions[0]!
+  const owner = session.ownerTranscriptPath
+  const child = join(scope, 'projects', '-repo', 'owner-session', 'subagents', 'agent-worker.jsonl')
+  const template = session.matches[0]!
+  const line = (id: string) => JSON.stringify({
+    type: 'user', uuid: id, message: { role: 'user', content: 'needle ' + id },
+  }) + '\r\n'
+  await mkdir(join(child, '..'), { recursive: true })
+  await writeFile(owner, line('first') + line('second'))
+  await writeFile(child, line('child'))
+  const ownerFields = await verificationFields(owner)
+  const childFields = await verificationFields(child)
+  const hit = (messageId: string, lineNumber: number, byteStart: number, sourcePath = owner) => ({
+    ...template, ...(sourcePath === child ? childFields : ownerFields),
+    byteStart, byteLength: Buffer.byteLength(line(messageId)), sourcePath,
+    lineNumber, messageId, timestamp: null, body: 'needle ' + messageId,
+  })
+  session.matches = [
+    hit('second', 2, Buffer.byteLength(line('first'))), hit('child', 1, 0, child), hit('first', 1, 0),
+  ]
+  session.matchCount = session.matches.length
+  let fallbacks = 0
+  const service = new SearchService({
+    searchIndexedContent: () => indexed, getMetadataForPaths: async () => null,
+    resolveRipgrepCommand: () => {
+      fallbacks++
+      return { rgPath: '', rgArgs: [] }
+    },
+  })
+  return { service, session, fallbacks: () => fallbacks }
+}
+
+test('verifies interleaved hits with one canonical reader per source and retains their original ranking', async () => {
+  const { service, fallbacks } = await interleavedMatches()
+  const metrics = { candidateFiles: 0, filesOpened: 0, bytesRead: 0, fallbackFiles: 0 }
+  const result = await service.searchSessions('needle', { metrics, matchesPerSession: 3 })
+  expect(fallbacks()).toBe(0)
+  expect(result.results[0]?.matches.map(item => item.messageId)).toEqual(['second', 'child', 'first'])
+  // Each file needs a fingerprint read and one shared canonical JSONL handle.
+  expect(metrics.filesOpened).toBe(4)
+})
+
+test('mixed fingerprints for hits in one source invalidate the whole indexed ranking', async () => {
+  const { service, session, fallbacks } = await interleavedMatches()
+  const last = session.matches.at(-1)!
+  const source = deserializeSourceFingerprint(last.sourceFingerprint)!
+  last.sourceFingerprint = serializeSourceFingerprint({ ...source, firstWindowHash: 'f'.repeat(64) })
+  // The second fingerprint is well-formed and all locator metadata still agrees.
+  expect(deserializeSourceFingerprint(last.sourceFingerprint)).not.toBeNull()
+  session.matchCount = 110
+  const result = await service.searchSessions('needle', { matchesPerSession: 3 })
+  expect(fallbacks()).toBeGreaterThan(0)
+  expect(result.results.some(item => item.matchCount === 110)).toBe(false)
+  expect(result.results.flatMap(item => item.matches.map(match => match.messageId))).toContain('first')
+})
+
+function onFirstCanonicalRead(action: () => void) {
+  let observed = 0
+  let triggered = false
+  return {
+    candidateFiles: 0, filesOpened: 0, fallbackFiles: 0,
+    get bytesRead() { return observed },
+    set bytesRead(value: number) {
+      observed = value
+      if (this.filesOpened === 2 && !triggered) {
+        triggered = true
+        action()
+      }
+    },
+  }
+}
+
+test('a same-size rewrite after the first grouped read discards the indexed results', async () => {
+  const { service, session, fallbacks } = await interleavedMatches()
+  const owner = session.ownerTranscriptPath
+  const metrics = onFirstCanonicalRead(() => {
+    // Only the row already read changes. The remaining row in this file still
+    // matches its locator, so correctness requires the final snapshot check.
+    writeFileSync(owner, readFileSync(owner, 'utf8').replaceAll('second', 'latest'))
+    utimesSync(owner, 1_700_000_000, 1_700_000_000)
+  })
+  const result = await service.searchSessions('needle', { metrics })
+  expect(fallbacks()).toBeGreaterThan(0)
+  const ids = result.results.flatMap(item => item.matches.map(match => match.messageId))
+  expect(ids).not.toContain('second')
+  expect(ids).toContain('latest')
+})
+
+test('cancellation during a shared canonical read stops before another source or a fallback', async () => {
+  const { service, fallbacks } = await interleavedMatches()
+  const control = new AbortController()
+  const metrics = onFirstCanonicalRead(() => control.abort())
+  await expect(service.searchSessions('needle', { metrics, signal: control.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(metrics.filesOpened).toBe(2)
+  expect(fallbacks()).toBe(0)
 })

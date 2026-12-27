@@ -1,0 +1,348 @@
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Download } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { researchIdSchema } from '../../../../../src/shared/research'
+import { researchSessionLabel } from '@/components/research/researchSession'
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { Progress } from '@/components/ui/Progress'
+import { SelectField } from '@/components/ui/SelectField'
+import { Switch } from '@/components/ui/Switch'
+import { useTranslation, type TranslationKey } from '@/i18n'
+import { downloadTextFile } from '@/lib/sessionMarkdown'
+import { isSideChatSession } from '@/lib/sideChatSessions'
+import { getSessionWorkspaceState } from '@/lib/sessionWorkspace'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { useSessionStore } from '@/stores/sessionStore'
+import { useSettingsStore } from '@/stores/settingsStore'
+import {
+  BrainstormClient, messageFor, type Original, type RunInput, type RunView, type SelectionView,
+} from '@/pages/research/brainstorm/client'
+import { ScopeForm } from '@/pages/research/brainstorm/ScopeForm'
+import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
+import { formatRecord, type Quote } from '@/pages/research/brainstorm/record'
+
+const PaperOriginal = lazy(() => import('./PaperOriginal'))
+const tones = { running: 'info', stopped: 'warning', failed: 'danger', revoked: 'danger', completed: 'success' } as const
+const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
+type Permission = { online: boolean; model?: RunInput['model'] }
+
+function Status({ view, children }: { view: RunView; children: ReactNode }) {
+  const t = useTranslation()
+  const { status, usage, budget } = view
+  const stage = t(`research.brainstorm.stage.${view.stage}`)
+  return (
+    <section className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2" role="status">
+          <Badge tone={tones[status]}>{t(`research.brainstorm.status.${status}`)}</Badge>
+          <h3 className="text-sm font-semibold">{stage}</h3>
+        </div>
+        {children}
+      </div>
+      {status === 'running' && <Progress label={stage} indeterminate tone="info" />}
+      <p className={muted + ' tabular-nums'}>{t('research.brainstorm.usage', {
+        calls: usage.modelCalls, total: budget.calls, tokens: usage.modelTokens, limit: budget.tokens,
+        reserved: usage.reservedTokens, checks: usage.networkRequests,
+      })}</p>
+      {view.reasons.map(reason => (
+        <p key={reason} role={status === 'failed' ? 'alert' : 'status'} className="text-[13px] leading-5">
+          {t(`research.brainstorm.reason.${reason}`)}
+        </p>
+      ))}
+      {view.coverage.some(row => row.gaps.length) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {view.coverage.flatMap(row => row.gaps.map(gap => (
+            <Badge key={row.kind + '/' + gap} tone="warning" wrap>
+              {t(`research.brainstorm.kind.${row.kind}`)} · <span>{t(`research.brainstorm.gap.${gap}`)}</span>
+            </Badge>
+          )))}
+        </div>
+      )}
+      <details className="min-w-0 space-y-1.5">
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.brainstorm.coverage')}
+        </summary>
+        <p className={muted + ' tabular-nums'}>{t('research.brainstorm.meter', {
+          input: usage.inputTokens, output: usage.outputTokens, context: usage.contextTokens,
+          missing: usage.unreported, replayed: usage.replayed,
+        })}</p>
+        {view.coverage.map(row => (
+          <div key={row.kind} className="flex flex-wrap items-center gap-x-2">
+            <span className="text-xs font-medium">{t(`research.brainstorm.kind.${row.kind}`)}</span>
+            <span className={muted}>{t('research.brainstorm.covered', { pages: row.pages, count: row.verified })}</span>
+          </div>
+        ))}
+        <p className={muted + ' break-all font-mono'}>{view.runId}</p>
+      </details>
+    </section>
+  )
+}
+
+function Workspace({ selection: initial, client }: { selection: SelectionView; client: BrainstormClient }) {
+  const [selection, setSelection] = useState(initial)
+  const t = useTranslation()
+  const language = useSettingsStore(state => state.locale)
+  const [view, setView] = useState<RunView>()
+  const [recent, setRecent] = useState(selection.recent)
+  const [error, setError] = useState<TranslationKey>()
+  const [busy, setBusy] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
+  const permissions = useRef(new Map<string, Permission>())
+  const permission = view && permissions.current.get(view.runId)
+  const inFlight = useRef(false)
+
+  // A source notice may arrive after receive() schedules a render but before it commits.
+  const currentRun = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => client.onSourceLoss(({ kind, sourceId, runs }) => {
+    if (kind === 'paper') setSelection(old => ({ ...old, papers: undefined }))
+    if (kind === 'github') setSelection(old => ({
+      ...old, github: sourceId && old.github
+        ? { ...old.github, subscriptions: old.github.subscriptions.filter(sub => sub.id !== sourceId) }
+        : undefined,
+    }))
+    for (const id of runs) permissions.current.delete(id)
+    setRecent(list => list.filter(item => !runs.includes(item.runId)))
+    if (currentRun.current && runs.includes(currentRun.current)) {
+      currentRun.current = undefined
+      setSource(undefined)
+      setView(undefined)
+      setConfirm(false)
+      setRestoring(false)
+      setError('research.brainstorm.changed')
+    }
+  }), [client])
+
+  function receive(next: RunView) {
+    if (!client.current(next.runId)) return
+    const { runId, stage, status, restoreRequired } = next
+    currentRun.current = runId
+    setRecent(list => [{ runId, stage, status, restoreRequired }, ...list.filter(item => item.runId !== runId)].slice(0, 32))
+    setView(next)
+    setRestoring(false)
+  }
+
+  function fail(err: unknown) {
+    if (client.closed) return
+    setSource(undefined)
+    setView(current => current && { ...current, report: undefined })
+    setError(messageFor(err))
+  }
+
+  async function act(action: () => Promise<void | RunView>) {
+    if (inFlight.current || client.closed) return
+    inFlight.current = true
+    setBusy(true)
+    setError(undefined)
+    try {
+      const next = await action()
+      if (next) receive(next)
+    } catch (err) { fail(err) }
+    finally {
+      inFlight.current = false
+      if (!client.closed) setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (view?.status !== 'running' || busy || error) return
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void client.get(view.runId).then(
+        result => { if (!cancelled && !inFlight.current) receive(result) },
+        err => { if (!cancelled && !inFlight.current) fail(err) },
+      )
+    }, 600)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [client, view, busy, error])
+
+  function submit(input: RunInput) {
+    void act(async () => {
+      const approval = { online: input.chosen.online, model: input.model }
+      const result = restoring && view
+        ? await client.resume(view.runId, { ...approval, requestId: input.requestId, confirm: true, restore: input })
+        : await client.create(input)
+      if (client.current(result.runId)) permissions.current.set(result.runId, approval)
+      return result
+    })
+  }
+
+  function verify(quote: Quote) {
+    if (!view) return
+    void act(async () => {
+      const original = await client.verify(view.runId, quote)
+      if (client.current(view.runId)) setSource({ original, access: client.access(view.runId) })
+    })
+  }
+
+  function reset() {
+    currentRun.current = undefined
+    setView(undefined)
+    setError(undefined)
+    setRestoring(false)
+    setSource(undefined)
+  }
+
+  return (
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {error && <ErrorState title={t(error)} size="sm" retryLabel={t('common.retry')}
+        onRetry={view && !restoring ? () => void act(() => client.get(view.runId)) : undefined} />}
+      {!view && recent.length > 0 && (
+        <SelectField value="" label={t('research.brainstorm.recent')} disabled={busy} size="md"
+          onChange={id => { if (id) void act(() => client.get(id)) }}
+          options={[{ value: '', label: t('research.brainstorm.new') }, ...recent.map(item => ({
+            value: item.runId,
+            label: [t(`research.brainstorm.status.${item.status}`), t(`research.brainstorm.stage.${item.stage}`), item.runId].join(' · '),
+          }))]} />
+      )}
+      {view && (
+        <Status key={'status/' + view.runId} view={view}>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {view.status === 'running' ? (
+              <Button variant="danger-outline" size="base" loading={busy}
+                onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
+            ) : <>
+              <Button variant="secondary" size="base" disabled={busy} onClick={reset}>{t('research.brainstorm.new')}</Button>
+              {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
+                <Button size="base" disabled={busy} onClick={() => {
+                  if (view.restoreRequired || !permission) setRestoring(true)
+                  else setConfirm(true)
+                }}>{t('research.brainstorm.resume')}</Button>
+              )}
+              {view.report && view.status === 'completed' && (
+                <Button variant="secondary" size="base" disabled={busy}
+                  icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
+                  onClick={() => void act(async () => {
+                    const fresh = await client.get(view.runId)
+                    if (!client.current(view.runId) || !fresh.report || fresh.revision !== view.revision) throw new Error('Report changed')
+                    downloadTextFile(formatRecord(fresh, t), 'brainstorm-' + fresh.runId + '.md')
+                    return fresh
+                  })}>{t('research.brainstorm.export')}</Button>
+              )}
+            </>}
+          </div>
+        </Status>
+      )}
+      {view?.status === 'completed' && !error && (
+        <p className={muted}>{t(view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
+      )}
+      {(!view || restoring) && <ScopeForm busy={busy} selection={selection} restore={view?.budget} onSubmit={submit} />}
+      {view && confirm && permission && (
+        <ConfirmDialog open title={t('research.brainstorm.resume')} confirmLabel={t('research.brainstorm.authorizeResume')}
+          cancelLabel={t('common.cancel')} confirmVariant="primary" onClose={() => setConfirm(false)}
+          body={<div className="space-y-2 text-sm leading-5">
+            <p>{t('research.brainstorm.resumeHint')}</p>
+            {permission.online && <p>{t('research.brainstorm.online')}</p>}
+            {permission.model && <p>{t('research.brainstorm.model', { model: selection.model?.label ?? permission.model.id })} · {
+              permission.model.kinds.map(kind => t(`research.brainstorm.kind.${kind}`)).join(' · ')
+            }</p>}
+            {permission.model?.allowPrivate && <p>{t('research.brainstorm.allowPrivate')}</p>}
+          </div>}
+          onConfirm={() => {
+            setConfirm(false)
+            void act(() => client.resume(view.runId, { ...permission, requestId: crypto.randomUUID(), confirm: true }))
+          }} />
+      )}
+      {view?.report && !restoring && <ReportView key={view.runId} report={view.report} busy={busy} papers={selection.papers}
+        onVerify={verify} onReview={change => void act(() => client.review(view.runId, {
+          ...change, requestId: crypto.randomUUID(), expectedRevision: view.revision,
+        }))} />}
+      {selection.guide?.[language] && (
+        <details className="space-y-2 border-t border-[var(--color-border)] pt-2">
+          <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+            {t('research.brainstorm.guide')}
+          </summary>
+          <p className={muted + ' whitespace-pre-wrap'}>{selection.guide[language]}</p>
+        </details>
+      )}
+      {source && view && (source.original.ref.kind === 'paper' && selection.papers
+        ? <Suspense fallback={<LoadingState label={t('common.loading')} size="sm" />}>
+            <PaperOriginal sessionId={selection.sessionId} revision={selection.papers.revision} access={source.access}
+              evidence={source.original.ref} onClose={() => setSource(undefined)} />
+          </Suspense>
+        : <OriginalDialog original={source.original} onClose={() => setSource(undefined)} busy={busy}
+            onOpen={() => void act(() => client.openGitHub(view.runId, source.original))} />)}
+    </div>
+  )
+}
+
+function Session({ sessionId }: { sessionId: string }) {
+  const t = useTranslation()
+  const client = useRef<BrainstormClient | undefined>(undefined)
+  const [selection, setSelection] = useState<SelectionView>()
+  const [error, setError] = useState<TranslationKey>()
+  const [loading, setLoading] = useState(false)
+
+  useLayoutEffect(() => () => {
+    client.current?.close()
+    client.current = undefined
+  }, [])
+
+  async function change(enabled: boolean) {
+    client.current?.close()
+    client.current = undefined
+    setError(undefined)
+    setSelection(undefined)
+    setLoading(enabled)
+    if (!enabled) return
+    const connection = new BrainstormClient(sessionId, () => {
+      if (client.current !== connection) return
+      setError('research.brainstorm.expired')
+      setSelection(undefined)
+      setLoading(false)
+    })
+    client.current = connection
+    try {
+      const state = await connection.enable()
+      if (!connection.closed) setSelection(state)
+    } catch (err) {
+      if (connection.closed) return
+      connection.close()
+      setError(messageFor(err))
+    } finally {
+      if (client.current === connection) setLoading(false)
+    }
+  }
+
+  return <>
+    <div className="min-w-0">
+      <Switch checked={loading || !!selection} onChange={enabled => void change(enabled)}
+        label={t('research.brainstorm.enable')} description={t('research.brainstorm.enableHint')} />
+    </div>
+    {error && <div className="col-span-full"><ErrorState title={t(error)} size="sm" /></div>}
+    {loading && <div className="col-span-full"><LoadingState label={t('research.brainstorm.connecting')} size="sm" /></div>}
+    {selection && client.current && (
+      <div className="col-span-full min-w-0 border-t border-[var(--color-border)] pt-4">
+        <Workspace selection={selection} client={client.current} />
+      </div>
+    )}
+  </>
+}
+
+export default function Brainstorm({ initialSessionId }: { initialSessionId: string | null }) {
+  const t = useTranslation()
+  const sessions = useSessionStore(state => state.sessions)
+  const [requested, setRequested] = useState(initialSessionId)
+  const changing = useServerConnectionStore(state => state.switching || state.activeMode !== 'local')
+  const eligible = sessions.filter(item => !item.archived && getSessionWorkspaceState(item) === 'available' &&
+    !isSideChatSession(item.id) && researchIdSchema.safeParse(item.id).success)
+  const target = eligible.find(item => item.id === requested) ?? eligible[0]
+  if (changing) return <ErrorState title={t('research.brainstorm.expired')} />
+  if (!target) return <EmptyState title={t('research.brainstorm.noSessions')} variant="plain" />
+  return (
+    <div className="@container min-w-0 text-[var(--color-text-primary)]">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-x-7 gap-y-4 @[660px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <SelectField label={t('research.brainstorm.session')} size="md" value={target.id} onChange={setRequested}
+          title={target.workDir || undefined} containerClassName="min-w-0" hint={t('research.workspace.sourceHint')}
+          options={eligible.map(item => ({ value: item.id, label: researchSessionLabel(item.id, item.title || t('tabs.untitled'), item.workDir) }))} />
+        <Session key={JSON.stringify([target.id, target.projectPath, target.runtimeProviderId, target.runtimeModelId])} sessionId={target.id} />
+      </div>
+    </div>
+  )
+}

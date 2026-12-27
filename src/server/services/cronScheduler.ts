@@ -24,7 +24,8 @@ import { isBlankFileContent } from './blankFileContent.js'
 import { CronService, type CronTask } from './cronService.js'
 import { getScheduledSessionTaskExecutor } from './scheduledTaskExecution.js'
 import { powerActivityClock } from './powerActivityClock.js'
-import { nextScheduledTime } from './scheduledTaskSchedule.js'
+import { nextScheduledTime, validateTaskSchedule, type TaskSchedule } from './scheduledTaskSchedule.js'
+import { dateTimeInZone } from '../../shared/taskSchedule.js'
 import { claimScheduledTaskReceipt, finishScheduledTaskReceipt, readScheduledTaskReceipts, pruneScheduledTaskReceipts, isReceiptOwnerAlive, scheduledTaskReceiptsDir, type ScheduledTaskReceipt } from './scheduledTaskReceipts.js'
 import { SessionService } from './sessionService.js'
 import { sendTaskNotification } from './notificationService.js'
@@ -586,8 +587,23 @@ async function acquireTaskPreparation(): Promise<() => void> {
   return release
 }
 
+// The host supplies a live callback and revocable grant outside the persisted CronTask schema.
+type GitHubSync = {
+  taskId: string
+  schedule: Extract<TaskSchedule, { kind: 'cron' }>
+  signal: AbortSignal
+  execute: (signal: AbortSignal, scheduledAt: number) => Promise<void>
+}
+
 export class CronScheduler {
   private intervalId: Timer | null = null
+  private savedTasksStarted = false
+  private githubSyncs = new Map<string, GitHubSync & {
+    nextAt: number | null
+    lastMinute: string
+    stop(): void
+  }>()
+  private githubRuns = new Map<string, Promise<void>>()
   private sessionTasks = new Map<string, AbortController>()
   private sessionTaskPromises = new Set<Promise<TaskRun | undefined>>()
   private standaloneTaskPromises = new Map<string, Promise<TaskRun>>()
@@ -612,17 +628,88 @@ export class CronScheduler {
     return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`
   }
 
+  private updateClock(): void {
+    if (this.savedTasksStarted || this.githubSyncs.size) {
+      this.intervalId ??= setInterval(() => this.tick(), 60_000)
+    } else if (this.intervalId) {
+      clearInterval(this.intervalId)
+      this.intervalId = null
+    }
+  }
+
+  private stopClock(): void {
+    this.savedTasksStarted = false
+    for (const job of this.githubSyncs.values()) job.stop()
+    this.updateClock()
+  }
+
+  /** Only the authorized GitHub host registers work. A restart cannot restore its grant. */
+  registerGitHubSync({ taskId, schedule, signal, execute }: GitHubSync): () => void {
+    migrationMaintenance.assertAvailable()
+    signal.throwIfAborted()
+    validateTaskSchedule(schedule)
+    if (schedule.kind !== 'cron') throw ApiError.badRequest('Expected recurring schedule')
+    const nextAt = nextScheduledTime(schedule, Date.now())
+    if (nextAt === null) throw ApiError.badRequest('Schedule has no occurrence')
+
+    const previous = this.githubSyncs.get(taskId)
+    const controller = new AbortController()
+    const stop = () => {
+      signal.removeEventListener('abort', stop)
+      if (this.githubSyncs.get(taskId)?.stop === stop) {
+        this.githubSyncs.delete(taskId)
+        this.updateClock()
+      }
+      controller.abort()
+    }
+    this.githubSyncs.set(taskId, {
+      taskId, schedule: { ...schedule }, signal: controller.signal, execute, nextAt, lastMinute: '', stop,
+    })
+    signal.addEventListener('abort', stop, { once: true })
+    this.updateClock()
+    previous?.stop()
+    return stop
+  }
+
+  private tickGitHubSyncs(now: number): void {
+    for (const job of this.githubSyncs.values()) {
+      const { taskId, schedule, nextAt } = job
+      if (nextAt === null || nextAt > now) continue
+      // Coalesce missed ticks and skip the repeated wall time when DST ends.
+      job.nextAt = nextScheduledTime(schedule, now)
+      const minute = dateTimeInZone(new Date(nextAt).toISOString(), schedule.timeZone)
+      if (minute <= job.lastMinute || this.githubRuns.has(taskId)) continue
+      job.lastMinute = minute
+
+      const timeout = new AbortController()
+      const signal = AbortSignal.any([job.signal, timeout.signal])
+      const timer = setTimeout(() => timeout.abort(), resolveCronTaskTimeoutMs())
+      powerActivityClock.changed()
+      const run = Promise.resolve().then(() => {
+        if (!signal.aborted && !migrationMaintenance.isActive) return job.execute(signal, nextAt)
+      }).catch(() => {
+        // Sync receipts belong to the owner. Keep remote and account details out of diagnostics.
+        if (!signal.aborted) console.error('[CronScheduler] GitHub sync failed')
+      }).finally(() => {
+        clearTimeout(timer)
+        this.githubRuns.delete(taskId)
+        powerActivityClock.changed()
+      })
+      this.githubRuns.set(taskId, migrationMaintenance.track(run))
+    }
+  }
+
   /** Start the scheduler (called on server boot). */
   start(): void {
-    if (migrationMaintenance.isActive) return
-    if (this.intervalId) return // already running
+    if (migrationMaintenance.isActive || this.savedTasksStarted) return
+    this.savedTasksStarted = true
     console.log('[CronScheduler] Starting — checking every 60 s')
     // Clean up stale "running" entries left by previously crashed processes
     migrationMaintenance.track(this.cleanupStaleRuns()).catch((err) =>
       console.error('[CronScheduler] Error cleaning up stale runs:', err),
     )
     migrationMaintenance.track(this.recoverSessionTaskReceipts()).catch(error => console.error('[CronScheduler] Cannot recover scheduled receipts:', error))
-    this.intervalId = setInterval(() => this.tick(), 60_000)
+    this.updateClock()
     // Immediate first check
     this.tick()
   }
@@ -633,10 +720,7 @@ export class CronScheduler {
     const wasRunning = this.intervalId !== null || this.hasActiveWork()
     if (!wasRunning) return
 
-    if (this.intervalId) {
-      clearInterval(this.intervalId)
-      this.intervalId = null
-    }
+    this.stopClock()
     for (const controller of this.sessionTasks.values()) controller.abort(new Error('Scheduler stopped'))
     for (const [taskId, entry] of this.runningTasks) {
       try {
@@ -654,6 +738,10 @@ export class CronScheduler {
     if (migrationMaintenance.isActive) return
     const generation = this.stopGeneration
     try {
+      if (this.githubSyncs.size) {
+        this.tickGitHubSyncs(now.getTime())
+        if (!this.savedTasksStarted) return
+      }
       const tasks = await this.cronService.listTasks()
       const currentKey = CronScheduler.minuteKey(now)
 
@@ -729,7 +817,7 @@ export class CronScheduler {
 
   /** Includes admission, session creation and durable completion bookkeeping. */
   hasActiveWork(): boolean {
-    return this.sessionTasks.size > 0 || this.sessionTaskPromises.size > 0
+    return this.githubRuns.size > 0 || this.sessionTasks.size > 0 || this.sessionTaskPromises.size > 0
       || this.runningTasks.size > 0 || this.standaloneTaskPromises.size > 0
   }
 
@@ -739,15 +827,14 @@ export class CronScheduler {
 
   async stopAndWait(): Promise<void> {
     this.stopGeneration++
+    this.stopClock()
     for (const controller of this.sessionTasks.values()) controller.abort(new Error('Data migration is in progress'))
-    await Promise.allSettled([...this.sessionTaskPromises])
+    await Promise.allSettled([...this.sessionTaskPromises, ...this.githubRuns.values()])
     const entries = [...this.runningTasks.values()]
     for (const entry of entries) {
       if (!entry.resultReceived) entry.migrationInterrupted = true
     }
     const processes = entries.map(entry => entry.proc)
-    if (this.intervalId) clearInterval(this.intervalId)
-    this.intervalId = null
     for (const proc of processes) {
       try {
         proc.stdin.write(JSON.stringify({ type: 'control_request', request_id: crypto.randomUUID(), request: { subtype: 'end_session', reason: 'data_migration' } }) + '\n')

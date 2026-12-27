@@ -4,7 +4,8 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { SearchField } from '@/components/ui/SearchField'
-import { SettingsPageHeader } from '@/components/settings/SettingsSection'
+import { SettingsGroup, SettingsPageHeader, SettingsRow } from '@/components/settings/SettingsSection'
+import { useSessionMemoryDialog } from '@/components/research/context/SessionMemoryDialog'
 import { MarkdownRenderer } from '../components/markdown/MarkdownRenderer'
 import { useTranslation } from '../i18n'
 import { formatBytes } from '../lib/formatBytes'
@@ -50,6 +51,7 @@ export function MemorySettings() {
     () => sessions.find((session) => session.id === activeSessionId),
     [activeSessionId, sessions],
   )
+  const memoryDialog = useSessionMemoryDialog()
   const activeCwd = activeSession?.workDir || activeSession?.projectPath || undefined
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
   const isDirty = Boolean(selectedFile && draftContent !== selectedFile.content)
@@ -241,6 +243,27 @@ export function MemorySettings() {
           </Button>
         )}
       />
+
+      {memoryDialog.visible && (
+        <SettingsGroup className="mt-6">
+          <SettingsRow
+            title={t('research.context.mode')}
+            description={activeSession && memoryDialog.supportsMemory(activeSession)
+              ? <span className="block truncate">{t('research.context.session', { title: activeSession.title || t('tabs.untitled') })}</span>
+              : t(activeSession && !activeSession.archived ? 'research.context.unsupported' : 'research.context.empty')}
+          >
+            <Button
+              variant="secondary"
+              size="base"
+              disabled={!memoryDialog.supportsMemory(activeSession)}
+              onClick={() => activeSession && memoryDialog.open(activeSession.id)}
+            >
+              {t('research.context.manage')}
+            </Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+      {memoryDialog.dialog}
 
       {error && (
         <div className="mt-6 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-xs leading-[1.5] text-[var(--color-on-error-container)]">

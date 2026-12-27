@@ -199,6 +199,8 @@ vi.mock('../../i18n', () => ({
       'tabs.closeTab': 'Close {title}',
       'tabs.untitled': 'Untitled',
       'settings.title': 'Localized Settings',
+      'research.library.title': 'Localized library',
+      'research.github.title': 'Localized GitHub',
       'openProject.openProject': 'Open project',
       'openProject.openIn': 'Open in {target}',
       'openProject.openFailed': 'Could not open project',
@@ -1103,6 +1105,22 @@ describe('TabBar', () => {
 
     expect(screen.getByText('Localized Settings')).toBeInTheDocument()
     expect(screen.queryByText('设置')).not.toBeInTheDocument()
+  })
+
+  it('labels transient research tabs in the current locale without using cached session titles', async () => {
+    const { TabBar } = await import('./TabBar')
+    const { GITHUB_TAB_ID, PAPERS_TAB_ID, useTabStore } = await import('../../stores/tabStore')
+    useTabStore.setState({
+      tabs: [
+        { sessionId: PAPERS_TAB_ID, title: 'old paper', type: 'papers', status: 'idle' },
+        { sessionId: GITHUB_TAB_ID, title: 'old repository', type: 'github', status: 'idle' },
+      ],
+      activeTabId: GITHUB_TAB_ID,
+    })
+    await act(async () => { render(<TabBar />) })
+    expect(screen.getByText('Localized library')).toBeInTheDocument()
+    expect(screen.getByText('Localized GitHub')).toBeInTheDocument()
+    expect(screen.queryByText(/old paper|old repository/)).not.toBeInTheDocument()
   })
 
   it('gives the settings tab the same chip width as every other tab', async () => {

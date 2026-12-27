@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { MemorySettings } from '../pages/MemorySettings'
+import { researchContextApi } from '@/api/researchContext'
+import { getBaseUrl, setBaseUrl } from '@/api/client'
 import { useMemoryStore } from '../stores/memoryStore'
 import { useSessionStore } from '../stores/sessionStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -129,6 +131,31 @@ describe('MemorySettings', () => {
         bytes: 28,
       },
     })
+  })
+
+  it('keeps session memory separate from file browsing and requires an active session', async () => {
+    const server = getBaseUrl()
+    setBaseUrl(window.location.origin)
+    const read = vi.spyOn(researchContextApi, 'read').mockResolvedValue({
+      sessionId: 'session-1', revision: 'r1', memoryRevision: 'm1', memory: 'standard', available: true, pending: false, authorized: false, authorizedUntil: null,
+    })
+    try {
+      useSessionStore.setState({ activeSessionId: null })
+      render(<MemorySettings />)
+      expect(await screen.findByTestId('markdown-preview')).toBeInTheDocument()
+      const manage = screen.getByRole('button', { name: 'Manage session memory' })
+      expect(manage).toBeDisabled()
+      act(() => useSessionStore.setState({ activeSessionId: 'session-1' }))
+      expect(manage).toBeEnabled()
+      expect(read).not.toHaveBeenCalled()
+      fireEvent.click(manage)
+      expect(await screen.findByRole('radio', { name: 'Standard', checked: true })).toBeInTheDocument()
+      expect(read).toHaveBeenCalledWith('session-1', expect.any(AbortSignal))
+      expect(memoryApiMock.saveFile).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+      act(() => setBaseUrl(server))
+    }
   })
 
   it('opens memory files in preview mode, edits on demand, and returns to preview after save', async () => {

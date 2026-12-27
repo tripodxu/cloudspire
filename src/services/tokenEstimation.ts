@@ -395,6 +395,22 @@ export function roughTokenCountEstimationForMessages(
   return totalTokens
 }
 
+// Cache only a single immutable string. Mutable arrays and tool inputs
+// must still be visited on each estimate. An object may later be reused for
+// plaintext even if its prior contents were an encoded reasoning envelope.
+const stringEstimates = new WeakMap<object, { text: string; redacted: boolean; tokens: number }>()
+
+function estimateString(owner: object, text: string, redacted = false): number {
+  const cached = stringEstimates.get(owner)
+  if (cached && cached.text === text && cached.redacted === redacted) return cached.tokens
+  const envelope = redacted ? parseOpenAIReasoningEnvelope(text) : null
+  const tokens = roughContextTokenCountEstimation(
+    envelope ? envelope.summary.map(entry => entry.text).join('\n') : text,
+  )
+  if (typeof text === 'string') stringEstimates.set(owner, { text, redacted, tokens })
+  return tokens
+}
+
 export function roughTokenCountEstimationForMessage(message: {
   type: string
   message?: { content?: unknown }
@@ -404,9 +420,12 @@ export function roughTokenCountEstimationForMessage(message: {
     (message.type === 'assistant' || message.type === 'user') &&
     message.message?.content
   ) {
+    const content = message.message.content
+    if (typeof content === 'string') {
+      return estimateString(message, content)
+    }
     return roughTokenCountEstimationForContent(
-      message.message?.content as
-        | string
+      content as
         | Array<Anthropic.ContentBlock>
         | Array<Anthropic.ContentBlockParam>
         | undefined,
@@ -452,7 +471,7 @@ function roughTokenCountEstimationForBlock(
     return roughContextTokenCountEstimation(block)
   }
   if (block.type === 'text') {
-    return roughContextTokenCountEstimation(block.text)
+    return estimateString(block, block.text)
   }
   if (block.type === 'image' || block.type === 'document') {
     // https://platform.claude.com/docs/en/build-with-claude/vision#calculate-image-costs
@@ -468,6 +487,9 @@ function roughTokenCountEstimationForBlock(
     return 2000
   }
   if (block.type === 'tool_result') {
+    if (typeof block.content === 'string') {
+      return estimateString(block, block.content)
+    }
     return roughTokenCountEstimationForContent(block.content)
   }
   if (block.type === 'tool_use') {
@@ -480,16 +502,10 @@ function roughTokenCountEstimationForBlock(
       : roughContextTokenCountEstimation(name + input)
   }
   if (block.type === 'thinking') {
-    return roughContextTokenCountEstimation(block.thinking)
+    return estimateString(block, block.thinking)
   }
   if (block.type === 'redacted_thinking') {
-    const openAIReasoning = parseOpenAIReasoningEnvelope(block.data)
-    if (openAIReasoning) {
-      return roughContextTokenCountEstimation(
-        openAIReasoning.summary.map(entry => entry.text).join('\n'),
-      )
-    }
-    return roughContextTokenCountEstimation(block.data)
+    return estimateString(block, block.data, true)
   }
   // server_tool_use, web_search_tool_result, mcp_tool_use, etc. —
   // text-like payloads (tool inputs, search results, no base64).

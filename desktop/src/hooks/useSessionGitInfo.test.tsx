@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getBaseUrl, setAuthToken, setBaseUrl } from '../api/client'
 import type { SessionGitInfo } from '../api/sessions'
 
 const apiMocks = vi.hoisted(() => {
@@ -203,6 +204,34 @@ describe('useSessionGitInfo', () => {
       expect(result.current.gitInfo?.branch).toBe('dev_xxxx')
     })
     expect(apiMocks.getGitInfo).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['server', 'credential'])('never reuses a retained chat on visibilitychange after a %s switch', async change => {
+    const base = getBaseUrl()
+    apiMocks.getGitInfo.mockResolvedValue({ branch: 'old' })
+    const retained = renderHook(() => useSessionGitInfo({ sessionId: 's1', workDir: '/same' }))
+    try {
+      await waitFor(() => expect(retained.result.current.gitInfo?.branch).toBe('old'))
+      apiMocks.getGitInfo.mockClear()
+      await act(async () => {
+        if (change === 'server') setBaseUrl('http://127.0.0.1:34799')
+        else setAuthToken('other-connection')
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+        await retained.result.current.refreshGitInfo()
+      })
+      expect(apiMocks.getGitInfo).not.toHaveBeenCalled()
+      expect(retained.result.current.gitInfo).toBeNull()
+
+      apiMocks.getGitInfo.mockResolvedValue({ branch: 'new' })
+      const current = renderHook(() => useSessionGitInfo({ sessionId: 's1', workDir: '/same' }))
+      await waitFor(() => expect(current.result.current.gitInfo?.branch).toBe('new'))
+      expect(retained.result.current.gitInfo).toBeNull()
+    } finally {
+      cleanup()
+      setAuthToken(null)
+      setBaseUrl(base)
+    }
   })
 
   it('drops an in-flight response when sessionsApi.invalidateGitInfo is called externally', async () => {

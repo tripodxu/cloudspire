@@ -121,7 +121,7 @@ function SessionStatGrid({
   density: 'compact' | 'comfortable'
   showTtftDetail?: boolean
 }) {
-  const labelClass = 'truncate text-xs text-[var(--color-text-tertiary)]'
+  const labelClass = 'truncate text-xs text-[var(--color-text-secondary)]'
   const valueClass = density === 'compact'
     ? 'mt-0.5 font-mono text-[13px] tabular-nums text-[var(--color-text-primary)]'
     : 'mt-0.5 font-mono text-sm tabular-nums text-[var(--color-text-primary)]'
@@ -171,6 +171,24 @@ function SessionStatGrid({
   )
 }
 
+export function ContextCategoryBar({ category, maxTokens, density = 'compact' }: {
+  category: ContextCategory
+  maxTokens: number
+  density?: 'compact' | 'comfortable'
+}) {
+  const percent = maxTokens > 0 && category.tokens > 0
+    ? Math.max(0.5, Math.min(100, (category.tokens / maxTokens) * 100))
+    : 0
+  return (
+    <span aria-hidden="true" className={`mt-1.5 block overflow-hidden rounded-full bg-[var(--color-surface-container)] ${density === 'compact' ? 'h-[3px]' : 'h-1.5'}`}>
+      <span
+        className="block h-full rounded-full bg-[var(--color-brand)]"
+        style={{ width: `${percent}%`, backgroundColor: category.color }}
+      />
+    </span>
+  )
+}
+
 function CategoryBars({
   categories,
   maxTokens,
@@ -185,9 +203,6 @@ function CategoryBars({
   return (
     <div className={density === 'compact' ? 'mt-2 flex flex-col gap-2.5' : 'mt-3 space-y-3'}>
       {categories.map((category) => {
-        const percent = maxTokens > 0
-          ? Math.max(0.5, Math.min(100, (category.tokens / maxTokens) * 100))
-          : 0
         return (
           <div key={category.name}>
             <div className={`flex items-baseline justify-between gap-3 ${density === 'compact' ? '' : 'text-xs'}`}>
@@ -198,12 +213,7 @@ function CategoryBars({
                 {formatNumber(category.tokens)}
               </span>
             </div>
-            <div className={`mt-1.5 overflow-hidden rounded-full bg-[var(--color-surface-container)] ${density === 'compact' ? 'h-[3px]' : 'h-1.5'}`}>
-              <div
-                className="h-full rounded-full"
-                style={{ width: `${percent}%`, backgroundColor: category.color || 'var(--color-brand)' }}
-              />
-            </div>
+            <ContextCategoryBar category={category} maxTokens={maxTokens} density={density} />
           </div>
         )
       })}
@@ -238,7 +248,7 @@ function ReadyBody({
   return (
     <>
       <div className="mt-3 flex items-baseline justify-between gap-3">
-        <div className="text-xs text-[var(--color-text-tertiary)]">{labels.remaining}</div>
+        <div className="text-xs text-[var(--color-text-secondary)]">{labels.remaining}</div>
         {/* The one large number on the panel: 26 semibold with tabular figures,
             in the body face — mono never pairs with semibold. */}
         <div
@@ -255,7 +265,7 @@ function ReadyBody({
 
       {/* This timestamp describes the window composition, so it sits with the used/window figures
           rather than next to the live session totals. */}
-      <div className="mt-2 text-xs tabular-nums text-[var(--color-text-tertiary)]" data-testid="context-usage-summary">
+      <div className="mt-2 text-xs leading-5 tabular-nums text-[var(--color-text-secondary)]" data-testid="context-usage-summary">
         {labels.used} {formatNumber(usedTokens)}
         {maxTokens > 0 && usedPercentLabel && ` (${usedPercentLabel})`}
         {' · '}
@@ -376,11 +386,11 @@ export function ContextUsageDetails({
     <div data-testid="context-usage-details" data-variant="popover">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-[var(--color-text-tertiary)]">
+          <div className="text-[13px] font-semibold text-[var(--color-text-primary)]">
             {labels.title}
           </div>
           {/* Model ids are identifiers, so mono — at the regular weight. */}
-          <div className="mt-0.5 truncate font-mono text-[13px] text-[var(--color-text-primary)]">
+          <div className="mt-0.5 truncate font-mono text-xs text-[var(--color-text-secondary)]">
             {modelLabel}
           </div>
         </div>

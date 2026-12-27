@@ -1,4 +1,6 @@
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { useTranslation } from '@/i18n'
 import { useUIStore } from '@/stores/uiStore'
 import { useTabStore } from '../../stores/tabStore'
 import { EmptySession } from '../../pages/EmptySession'
@@ -14,6 +16,8 @@ const ActiveSession = lazy(loadActiveSessionModule)
 const ScheduledTasks = lazy(() =>
   import('../../pages/ScheduledTasks').then((mod) => ({ default: mod.ScheduledTasks })),
 )
+const ResearchLibrary = lazy(() => import('@/pages/research/library/ResearchLibrary'))
+const GitHubIntelligence = lazy(() => import('@/pages/research/github/GitHubIntelligence'))
 const ExtensionMarket = lazy(() =>
   import('@/pages/ExtensionMarket').then((mod) => ({ default: mod.ExtensionMarket })),
 )
@@ -41,6 +45,11 @@ type ContentRouterProps = {
    * the phone shows its session list with the new-task composer under it.
    */
   homePage?: ReactNode
+}
+
+function ResearchLoading({ module }: { module: 'library' | 'github' }) {
+  const t = useTranslation()
+  return <LoadingState label={t(`research.${module}.title`) + ' · ' + t('common.loading')} />
 }
 
 export function ContentRouter({ homePage }: ContentRouterProps = {}) {
@@ -131,7 +140,7 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
     page = teamTab?.teamLeadSessionId
       ? <AgentTeamsWorkbenchTab tabId={activeTabId} leadSessionId={teamTab.teamLeadSessionId} />
       : <EmptySession />
-  } else if (activeTabType !== 'terminal' && activeTabType !== 'session') {
+  } else if (activeTabType !== 'papers' && activeTabType !== 'github' && activeTabType !== 'terminal' && activeTabType !== 'session') {
     page = <EmptySession />
   }
 
@@ -176,6 +185,20 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
             {page}
           </Suspense>
         </div>
+      )}
+      {tabs.some(tab => tab.type === 'papers') && (
+        <Suspense fallback={activeTabType === 'papers' ? <ResearchLoading module="library" /> : null}>
+          <ResearchLibrary
+            active={activeTabType === 'papers'}
+            withGitHub={activeTabType === 'github'}
+            sessionId={activeTabType === 'papers' || activeTabType === 'github' ? retainedSessionId : activeSessionId}
+          />
+        </Suspense>
+      )}
+      {tabs.some(tab => tab.type === 'github') && (
+        <Suspense fallback={activeTabType === 'github' ? <ResearchLoading module="github" /> : null}>
+          <GitHubIntelligence active={activeTabType === 'github'} sessionId={retainedSessionId} />
+        </Suspense>
       )}
       {terminalTabs.map((tab) => {
         const active = tab.sessionId === activeTabId

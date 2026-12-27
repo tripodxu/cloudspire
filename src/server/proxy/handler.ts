@@ -102,6 +102,10 @@ function formatUpstreamErrorMessage(status: number, text: string): string {
 type ProxyFetchOptions = ReturnType<typeof getProxyFetchOptions>
 // `decompress` is a Bun fetch option absent from the DOM RequestInit type.
 type UpstreamRequestInit = RequestInit & ProxyFetchOptions & { decompress?: boolean }
+type ProxyDispatch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+// Keep an optional per-send guard attached through protocol conversion, media
+// recovery and retries. It belongs to this request, never to provider settings.
+type ProxyTransport = { settings: NetworkSettings; dispatch: ProxyDispatch | undefined }
 type ProxyTraceContext = {
   sessionId: string
   querySource?: string
@@ -167,11 +171,12 @@ type UpstreamFetchLease = {
 async function fetchUpstreamWithTimeout(
   url: string,
   init: Omit<UpstreamRequestInit, 'signal'>,
-  timeoutMs: number,
+  transport: ProxyTransport,
   isStream: boolean,
   onRequest?: (body: string, headers: Headers) => void,
   downstreamSignal?: AbortSignal,
 ): Promise<UpstreamFetchLease> {
+  const timeoutMs = transport.settings.aiRequestTimeoutMs
   // Convert media only after the protocol transform and final authentication.
   // Observe inference sends (including recovery), never multipart uploads, so
   // completion traces describe the actual upstream request.
@@ -180,7 +185,7 @@ async function fetchUpstreamWithTimeout(
     if (requestUrl === url && typeof requestInit?.body === 'string') {
       onRequest?.(requestInit.body, new Headers(requestInit.headers))
     }
-    return fetch(input, requestInit)
+    return (transport.dispatch ?? fetch)(input, requestInit)
   }) as typeof fetch)
   if (!isStream) {
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
@@ -372,7 +377,7 @@ export function withStreamIdleTimeout(
   })
 }
 
-export async function handleProxyRequest(req: Request, url: URL): Promise<Response> {
+export async function handleProxyRequest(req: Request, url: URL, dispatch?: ProxyDispatch): Promise<Response> {
   const providerMatch = url.pathname.match(/^\/proxy\/providers\/([^/]+)\/v1\/messages$/)
   const providerId = providerMatch ? decodeURIComponent(providerMatch[1]!) : undefined
   const isActiveProxyPath = url.pathname === '/proxy/v1/messages'
@@ -427,8 +432,8 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
 
   const isStream = body.stream === true
   const baseUrl = config.baseUrl.replace(/\/+$/, '')
-  const networkSettings = resolveProviderNetworkSettings(await loadNetworkSettings(), config.proxy)
-  const traceContext = buildProxyTraceContext(req, config, body)
+  const transport = { settings: resolveProviderNetworkSettings(await loadNetworkSettings(), config.proxy), dispatch }
+  const traceContext = dispatch ? null : buildProxyTraceContext(req, config, body)
   const inboundSessionId = req.headers.get('x-claude-code-session-id')
   const promptCacheKey = resolvePromptCacheKey(body, inboundSessionId)
   const requestOptions: RequestCompatibilityOptions = {
@@ -476,7 +481,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         resolvedApiFormat: apiFormat,
         supportsNestedToolResultMedia: config.supportsNestedToolResultMedia,
       })
-      return await handleAnthropicCompatible(body, upstreamBaseUrl, config.apiKey, config.authStrategy, req.headers, isStream, networkSettings, traceContext, upstreamHeaders, hoistNestedMedia, req.signal)
+      return await handleAnthropicCompatible(body, upstreamBaseUrl, config.apiKey, config.authStrategy, req.headers, isStream, transport, traceContext, upstreamHeaders, hoistNestedMedia, req.signal)
     }
     if (apiFormat === 'google_vertex') {
       if (isVertexAnthropicTarget(upstreamBaseUrl, body.model)) {
@@ -487,7 +492,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
           config.authStrategy,
           req.headers,
           isStream,
-          networkSettings,
+          transport,
           traceContext,
           requestOptions,
           upstreamHeaders,
@@ -501,7 +506,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         config.apiKey,
         config.authStrategy === 'api_key',
         isStream,
-        networkSettings,
+        transport,
         traceContext,
         requestOptions,
         upstreamHeaders,
@@ -517,7 +522,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         config.apiKey,
         config.authStrategy === 'api_key',
         isStream,
-        networkSettings,
+        transport,
         traceContext,
         requestOptions,
         upstreamHeaders,
@@ -533,7 +538,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         config.apiKey,
         config.authStrategy === 'api_key',
         isStream,
-        networkSettings,
+        transport,
         traceContext,
         requestOptions,
         upstreamHeaders,
@@ -548,7 +553,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
         config.apiKey,
         config.authStrategy === 'api_key',
         isStream,
-        networkSettings,
+        transport,
         traceContext,
         requestOptions,
         upstreamHeaders,
@@ -564,7 +569,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
       config.apiKey,
       config.authStrategy === 'api_key',
       isStream,
-      networkSettings,
+      transport,
       traceContext,
       promptCacheKey,
       requestOptions,
@@ -587,7 +592,7 @@ export async function handleProxyRequest(req: Request, url: URL): Promise<Respon
     if (req.signal.aborted) {
       return new Response(null, { status: CLIENT_CLOSED_REQUEST_STATUS })
     }
-    console.error('[Proxy] Upstream request failed:', err)
+    if (!dispatch) console.error('[Proxy] Upstream request failed:', err)
     const policyError = getOpenAIPolicyError(err)
     return Response.json(
       {
@@ -776,12 +781,13 @@ async function handleAnthropicCompatible(
   authStrategy: ProviderAuthStrategy,
   incomingHeaders: Headers,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   upstreamHeaders: Record<string, string> = {},
   hoistNestedMedia = true,
   downstreamSignal?: AbortSignal,
 ): Promise<Response> {
+  const networkSettings = transport.settings
   // The media hoist is a compatibility rewrite for endpoints that drop media
   // nested in tool_result. A native Messages endpoint accepts it unchanged, so it
   // only runs when the provider actually asked for it.
@@ -870,7 +876,7 @@ async function handleAnthropicCompatible(
       // when forwarding the response unchanged.
       decompress: false,
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, (sentBody, sentHeaders) => {
+    }, transport, isStream, (sentBody, sentHeaders) => {
       // Recovery can restore inline media after a file reference fails.
       transformed = sentBody === serialized ? initialRequest : JSON.parse(sentBody)
       const beta = sentHeaders.get('anthropic-beta')
@@ -882,7 +888,7 @@ async function handleAnthropicCompatible(
     if (downstreamSignal?.aborted) {
       return new Response(null, { status: CLIENT_CLOSED_REQUEST_STATUS })
     }
-    console.error('[Proxy] Upstream anthropic request failed:', err)
+    if (!transport.dispatch) console.error('[Proxy] Upstream anthropic request failed:', err)
     return Response.json(
       {
         type: 'error',
@@ -1035,7 +1041,7 @@ async function handleOpenaiChat(
   apiKey: string,
   isSavedApiKey: boolean,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   requestOptions: RequestCompatibilityOptions = {},
   upstreamHeaders: Record<string, string> = {},
@@ -1044,6 +1050,7 @@ async function handleOpenaiChat(
   downstreamSignal?: AbortSignal,
   options?: { forceAzure?: boolean; authStrategy?: ProviderAuthStrategy },
 ): Promise<Response> {
+  const networkSettings = transport.settings
   const forceAzure = options?.forceAzure === true
   const protocol = forceAzure ? 'azure_openai' : 'openai_chat'
   const knownDeepSeekHost = shouldUseDeepSeekReasoningCompat(baseUrl)
@@ -1103,7 +1110,7 @@ async function handleOpenaiChat(
       headers: upstreamRequestHeaders,
       body: serialized,
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, sentBody => {
+    }, transport, isStream, sentBody => {
       transformed = sentBody === serialized ? initialRequest : JSON.parse(sentBody)
     }, downstreamSignal)
   } catch (err) {
@@ -1149,12 +1156,12 @@ async function handleOpenaiChat(
         })
       }
       const resent = await handleOpenaiChat(
-        body, baseUrl, apiKey, isSavedApiKey, isStream, networkSettings, traceContext, requestOptions, upstreamHeaders, 'text_only',
+        body, baseUrl, apiKey, isSavedApiKey, isStream, transport, traceContext, requestOptions, upstreamHeaders, 'text_only',
         unsupportedReasoningFields, downstreamSignal, options,
       )
       if (resent.ok) {
         rememberOpenAIChatTextOnlyModel(url, body.model)
-        void diagnosticsService.recordEvent({
+        if (!transport.dispatch) void diagnosticsService.recordEvent({
           type: 'openai_chat_image_input_disabled',
           severity: 'info',
           summary: `Upstream rejected image input for ${body.model}; images are omitted for this model for 30 minutes`,
@@ -1184,12 +1191,12 @@ async function handleOpenaiChat(
         })
       }
       const resent = await handleOpenaiChat(
-        body, baseUrl, apiKey, isSavedApiKey, isStream, networkSettings, traceContext, requestOptions, upstreamHeaders,
+        body, baseUrl, apiKey, isSavedApiKey, isStream, transport, traceContext, requestOptions, upstreamHeaders,
         imageContentMode, new Set([...unsupportedReasoningFields, rejectedField]), downstreamSignal, options,
       )
       if (resent.ok) {
         rememberOpenAIChatUnsupportedReasoningField(url, body.model, rejectedField)
-        void diagnosticsService.recordEvent({
+        if (!transport.dispatch) void diagnosticsService.recordEvent({
           type: 'openai_chat_reasoning_field_disabled',
           severity: 'info',
           summary: `Upstream rejected ${rejectedField} for ${body.model}; it is omitted for this model for 30 minutes`,
@@ -1356,7 +1363,7 @@ async function handleOpenaiResponses(
   apiKey: string,
   isSavedApiKey: boolean,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   promptCacheKey?: string,
   requestOptions: RequestCompatibilityOptions = {},
@@ -1364,6 +1371,7 @@ async function handleOpenaiResponses(
   downstreamSignal?: AbortSignal,
   authStrategy?: ProviderAuthStrategy,
 ): Promise<Response> {
+  const networkSettings = transport.settings
   let transformed = anthropicToOpenaiResponses(body, { ...requestOptions, cacheKey: promptCacheKey })
   if (traceContext) {
     traceContext.protocolTrace = new ProtocolTraceObserver('openai_responses', transformed,
@@ -1403,7 +1411,7 @@ async function handleOpenaiResponses(
       headers: upstreamRequestHeaders,
       body: serialized,
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, sentBody => {
+    }, transport, isStream, sentBody => {
       transformed = sentBody === serialized ? initialRequest : JSON.parse(sentBody)
     }, downstreamSignal)
   } catch (err) {
@@ -1585,7 +1593,7 @@ async function handleGemini(
   apiKey: string,
   isSavedApiKey: boolean,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   requestOptions: RequestCompatibilityOptions = {},
   upstreamHeaders: Record<string, string> = {},
@@ -1593,6 +1601,7 @@ async function handleGemini(
   downstreamSignal?: AbortSignal,
   options?: { isVertex?: boolean; authStrategy?: ProviderAuthStrategy },
 ): Promise<Response> {
+  const networkSettings = transport.settings
   const isVertex = options?.isVertex === true || isVertexEndpointUrl(baseUrl)
   const protocol = options?.isVertex ? 'google_vertex' : 'gemini'
   const transformed = anthropicToGemini(body, {
@@ -1628,7 +1637,7 @@ async function handleGemini(
     headers: upstreamRequestHeaders,
     body: JSON.stringify(request),
     ...proxyOptions,
-  }, networkSettings.aiRequestTimeoutMs, isStream, undefined, downstreamSignal)
+  }, transport, isStream, undefined, downstreamSignal)
   const startedAtMs = Date.now()
   const startedAt = new Date(startedAtMs).toISOString()
   const traceCallId = traceContext
@@ -1822,13 +1831,14 @@ async function handleVertexAnthropic(
   authStrategy: ProviderAuthStrategy,
   incomingHeaders: Headers,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   requestOptions: RequestCompatibilityOptions = {},
   upstreamHeaders: Record<string, string> = {},
   supportsNestedToolResultMedia = true,
   downstreamSignal?: AbortSignal,
 ): Promise<Response> {
+  const networkSettings = transport.settings
   const prepared = supportsNestedToolResultMedia === false
     ? hoistToolResultMediaForCompatibility(body)
     : body
@@ -1918,7 +1928,7 @@ async function handleVertexAnthropic(
       body: JSON.stringify(transformed),
       decompress: false,
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, undefined, downstreamSignal)
+    }, transport, isStream, undefined, downstreamSignal)
   } catch (err) {
     recordTraceError(err)
     throw err
@@ -2048,13 +2058,14 @@ async function handleBedrockConverse(
   apiKey: string,
   isSavedApiKey: boolean,
   isStream: boolean,
-  networkSettings: NetworkSettings,
+  transport: ProxyTransport,
   traceContext: ProxyTraceContext | null,
   requestOptions: RequestCompatibilityOptions = {},
   upstreamHeaders: Record<string, string> = {},
   supportsNestedToolResultMedia = true,
   downstreamSignal?: AbortSignal,
 ): Promise<Response> {
+  const networkSettings = transport.settings
   const transformed = anthropicToBedrockConverse(body, {
     ...requestOptions,
     supportsNestedToolResultMedia,
@@ -2114,7 +2125,7 @@ async function handleBedrockConverse(
       headers: upstreamRequestHeaders,
       body: serialized,
       ...proxyOptions,
-    }, networkSettings.aiRequestTimeoutMs, isStream, undefined, downstreamSignal)
+    }, transport, isStream, undefined, downstreamSignal)
   } catch (err) {
     trace({ error: err })
     if (traceContext) markTraceErrorRecorded(err)

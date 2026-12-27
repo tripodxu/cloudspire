@@ -1,10 +1,16 @@
 import { sanitizeRetryDiagnosticText } from '../../services/api/errorUtils.js'
 import { markConversationServiceImported } from '../runtimeLoadState.js'
+import { researchLifecycle } from './research/lifecycle.js'
+import { bindPaperLaunch, paperLaunch } from './research/library/sdk.js'
 
 markConversationServiceImported()
 import { closeSideChatsForParent, getSideChat, isSideChatId, SIDE_CHAT_BOUNDARY, THEME_DIY_PARENT_SENTINEL } from './sideChatRegistry.js'
 import { migrationMaintenance, waitForMigrationExit } from '../migrationMaintenance.js'
 import { powerActivityClock } from './powerActivityClock.js'
+import {
+  cancelGitHubApproval, closeGitHubAgent, dispatchGitHubTurn, endGitHubTurn, gitHubAgentArgs,
+  gitHubAgentAvailable, hasGitHubApproval, isGitHubAgent, isolateGitHubChild, validateGitHubLaunch, validGitHubPermissionRequest,
+} from './research/github/agent.js'
 import { SDKPromptSuggestionActivityMessageSchema } from '../../entrypoints/sdk/coreSchemas.js'
 /**
  * ConversationService — CLI subprocess manager
@@ -405,6 +411,7 @@ type SessionProcess = {
   seenSdkMessageUuids: Set<string>
   sdkMessages: any[]
   sdkMessageBytes?: number
+  sdkMessageEntryBytes?: number[]
   initMessage: any | null
   usesOfficialOAuth: boolean
   officialOAuthToken: string | null
@@ -530,6 +537,11 @@ export type ConversationServiceProcessDeps = {
 }
 
 export class ConversationService {
+  // Registered only after an explicit choice by a trusted local user.
+  contextTurns?: Map<string, {
+    claim: import('./research/context/host.js').ClaimContextTurn
+    revoke(): void
+  }>
   private nextInstanceId = 1
   private sessionStopPromises = new Map<string, Promise<void>>()
   private sessions = new Map<string, SessionProcess>()
@@ -845,7 +857,7 @@ export class ConversationService {
       ...additionalDirectories.flatMap(directory => ['--add-dir', directory]),
       '--replay-user-messages',
       ...this.getRuntimeArgs(options),
-      ...this.getPermissionArgs(options?.permissionMode, dangerousMode),
+      ...(isGitHubAgent(sessionId) ? gitHubAgentArgs : this.getPermissionArgs(options?.permissionMode, dangerousMode)),
     ])
   }
 
@@ -863,9 +875,14 @@ export class ConversationService {
       )
     }
     if (this.sessions.has(sessionId)) return
+    const papers = paperLaunch(sessionId)
     const side = getSideChat(sessionId)
     if (isSideChatId(sessionId) && (!side || side.closed || side.started)) {
       throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
+    }
+    if (isGitHubAgent(sessionId)) validateGitHubLaunch(sessionId, workDir, options)
+    if (options?.teamWorker && isGitHubAgent(options.teamWorker.parentSessionId)) {
+      throw new ConversationStartupError('Team workers are unavailable in GitHub reviews', 'CLI_START_FAILED')
     }
     // Both snapshots are independent. A worker must inherit permissions and
     // directories from the same parent revision, even during a concurrent edit.
@@ -879,6 +896,11 @@ export class ConversationService {
     }
     const launchInfo = options?.teamWorker ? null : launchSnapshot
     const isAntigravity = options?.providerId === ANTIGRAVITY_PROVIDER_ID
+    if (papers !== paperLaunch(sessionId) || papers && (
+      isAntigravity || side || options?.teamWorker || !launchInfo || launchInfo.agentProfile === 'lean'
+    )) {
+      throw new ConversationStartupError('Paper chat is unavailable for this runtime.', 'CLI_SESSION_CONFLICT')
+    }
     const additionalDirectories = launchSnapshot?.additionalDirectories ?? []
     const isUnstartedStandaloneSideChat = Boolean(side && !side.started && !side.resumePath)
     if (isAntigravity && (!launchInfo || (side && !isUnstartedStandaloneSideChat && side.launchInfo.runtimeProviderId !== ANTIGRAVITY_PROVIDER_ID) || options?.teamWorker || launchInfo.agentProfile === 'lean')) {
@@ -1091,6 +1113,7 @@ export class ConversationService {
       networkRuntimeMetadata,
       providerCapture,
     )
+    if (papers) delete childEnv.CLAUDE_CODE_RESUME_INTERRUPTED_TURN
     if (options?.teamWorker) {
       delete childEnv.CLAUDE_CODE_SUBAGENT_MODEL
       delete childEnv.CLAUDE_CODE_EFFORT_LEVEL
@@ -1107,6 +1130,10 @@ export class ConversationService {
       delete childEnv.CLAUDE_CODE_DIAGNOSTICS_FILE
       childEnv.CLOUDSPIRE_PROMPT_SNAPSHOT = '0'
     }
+    if (isGitHubAgent(sessionId)) {
+      validateGitHubLaunch(sessionId, cliCwd, options)
+      isolateGitHubChild(sessionId, childEnv)
+    }
     if (side?.closed) throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
     // A delete can land during any await above (transcript reset, workspace,
     // network settings, child env); spawning now would start a CLI for a
@@ -1121,6 +1148,9 @@ export class ConversationService {
 
     let proc: ReturnType<typeof Bun.spawn>
     migrationMaintenance.assertAvailable()
+    if (papers !== paperLaunch(sessionId) || papers && !bindPaperLaunch(args, sessionId, launchWorkDir)) {
+      throw new ConversationStartupError('Paper selection changed during startup.', 'CLI_SESSION_CONFLICT')
+    }
     // Another start registered a CLI for this session while this one was
     // awaiting. Overwriting the entry would leave that process running with
     // no owner, so retire it the way a runtime restart does (approved team
@@ -1233,6 +1263,7 @@ export class ConversationService {
       ),
     ])
     if (startupGraceTimer) clearTimeout(startupGraceTimer)
+    if (papers !== paperLaunch(sessionId)) return
 
     const currentSession = this.sessions.get(sessionId)
     if (currentSession && currentSession !== session) {
@@ -1246,6 +1277,7 @@ export class ConversationService {
     const startupExitCode = earlyExitCode ?? session.startupExitCode
     if (startupExitCode !== null) {
       await this.waitForProcessOutputDrain(session)
+      if (papers !== paperLaunch(sessionId)) return
       const startupError = this.buildStartupError(sessionId, startupExitCode)
       this.clearSessionAutoAnswerWaits(session)
       this.sessions.delete(sessionId)
@@ -2013,6 +2045,9 @@ export class ConversationService {
     options?: SendMessageOptions,
   ): Promise<boolean> {
     if (migrationMaintenance.isActive) return false
+    if (isGitHubAgent(sessionId) && (
+      options?.synthetic || attachments?.length || !options?.messageUuid
+    )) return false
     const userContent = await this.buildUserContent(content, sessionId, attachments)
     let session = this.sessions.get(sessionId)
     if (session?.antigravity) {
@@ -2042,6 +2077,9 @@ export class ConversationService {
     // one of those awaits is pending, so check ownership at the last possible
     // point before writing the user message to the SDK socket.
     if (migrationMaintenance.isActive || (options?.canSend && !options.canSend())) return false
+    if (isGitHubAgent(sessionId) && (!await dispatchGitHubTurn(sessionId, options?.messageUuid) ||
+      !gitHubAgentAvailable(sessionId) || !session || this.sessions.get(sessionId) !== session ||
+      (options?.canSend && !options.canSend()))) return false
     const sent = this.sendSdkMessage(sessionId, {
       type: 'user',
       ...(options?.messageUuid ? { uuid: options.messageUuid } : {}),
@@ -2185,6 +2223,8 @@ export class ConversationService {
     automaticQuestionAnswer = false,
     contentBlocks?: UserContentBlock[],
   ): boolean {
+    if (isGitHubAgent(sessionId) && allowed && (rule || permissionUpdates || automaticQuestionAnswer || contentBlocks ||
+      !hasGitHubApproval(sessionId, requestId, updatedInput))) return false
     const child = [...this.sessions.entries()].find(([, entry]) => entry.teamWorker?.parentSessionId === sessionId && entry.pendingPermissionRequests.has(requestId))
     if (child) return this.respondToPermission(child[0], requestId, allowed, rule, updatedInput, denyMessage, permissionUpdates, automaticQuestionAnswer, contentBlocks)
     const session = this.sessions.get(sessionId)
@@ -2249,6 +2289,7 @@ export class ConversationService {
   }
 
   async setPermissionMode(sessionId: string, mode: string, timeoutMs = 10_000): Promise<boolean> {
+    if (isGitHubAgent(sessionId)) return false
     if (mode === 'plan' && (await sessionService.getSessionLaunchInfo(sessionId))?.agentProfile === 'lean') throw new Error('Plan mode is unavailable in lean sessions. Choose another permission mode.')
     const activeSession = this.sessions.get(sessionId)
     if (!activeSession) return false
@@ -2672,6 +2713,9 @@ export class ConversationService {
     canSend?: () => boolean,
     beforeSend?: () => Promise<boolean>,
   ): Promise<Record<string, unknown>> {
+    if (isGitHubAgent(sessionId) && !['get_context_usage', 'get_session_usage', 'interrupt'].includes(String(request.subtype))) {
+      throw new Error('GitHub review does not accept runtime overrides or delegated input')
+    }
     if (signal?.aborted) {
       return Promise.reject(controlRequestAbortReason(signal))
     }
@@ -2968,7 +3012,8 @@ export class ConversationService {
     token: string | null | undefined,
   ): boolean {
     const session = this.sessions.get(sessionId)
-    return Boolean(session && !session.controlRevoked && token && token === session.sdkToken)
+    return Boolean(session && !session.controlRevoked && token && token === session.sdkToken &&
+      (!isGitHubAgent(sessionId) || gitHubAgentAvailable(sessionId)))
   }
 
   attachSdkConnection(
@@ -2978,6 +3023,7 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (!session || session.controlRevoked || session.antigravity) return false
 
+    if (session.sdkSocket && session.sdkSocket !== socket) this.contextTurns?.get(sessionId)?.revoke()
     session.sdkSocket = socket
     session.sdkConnectedAt = Date.now()
     session.resolveSdkAttached?.()
@@ -2998,6 +3044,7 @@ export class ConversationService {
   ): void {
     const session = this.sessions.get(sessionId)
     if (session?.sdkSocket !== socket) return
+    this.contextTurns?.get(sessionId)?.revoke()
     session.sdkSocket = null
     const disconnectInfo = {
       at: Date.now(),
@@ -3106,6 +3153,18 @@ export class ConversationService {
       try {
         const msg = JSON.parse(line)
         if (this.isReplayedSdkMessage(session, msg)) continue
+        if (isGitHubAgent(sessionId)) {
+          if (msg?.type === 'result') endGitHubTurn(sessionId)
+          if (msg?.type === 'control_cancel_request') cancelGitHubApproval(sessionId, msg.request_id)
+          if (msg?.type === 'control_request' && msg.request?.subtype === 'can_use_tool') {
+            if (!validGitHubPermissionRequest(sessionId, msg.request)) {
+              this.respondToPermission(sessionId, msg.request_id, false)
+              continue
+            }
+            msg.request.supports_allow_always = false
+            delete msg.request.permission_suggestions
+          }
+        }
         if (msg?.type === 'system' && msg.subtype === 'prompt_suggestion_activity') {
           const activity = SDKPromptSuggestionActivityMessageSchema().safeParse(msg)
           if (activity.success) {
@@ -3132,8 +3191,8 @@ export class ConversationService {
           this.respondToPermission(sessionId, msg.request_id, false)
           continue
         }
-        this.retainSdkMessage(session, msg, Buffer.byteLength(line, 'utf-8'))
-        const sdkError = this.extractSdkErrorEvent(msg)
+        if (!isGitHubAgent(sessionId)) this.retainSdkMessage(session, msg, Buffer.byteLength(line, 'utf-8'))
+        const sdkError = isGitHubAgent(sessionId) ? null : this.extractSdkErrorEvent(msg)
         if (sdkError) {
           void diagnosticsService.recordEvent({
             type: sdkError.type,
@@ -3290,27 +3349,29 @@ export class ConversationService {
     message: any,
     rawBytes: number,
   ): void {
-    const retainedMessage = rawBytes <= MAX_CAPTURED_SDK_MESSAGE_BYTES
-      ? message
-      : this.compactSdkMessageForRetention(message, rawBytes)
-    const retainedBytes = this.capturedSdkMessageBytes(retainedMessage)
-    let totalBytes = session.sdkMessageBytes
-      ?? session.sdkMessages.reduce(
-        (total, existing) => total + this.capturedSdkMessageBytes(existing),
-        0,
-      )
-
-    session.sdkMessages.push(retainedMessage)
-    totalBytes += retainedBytes
-    while (
-      session.sdkMessages.length > MAX_CAPTURED_SDK_MESSAGES
-      || totalBytes > MAX_CAPTURED_SDK_TOTAL_BYTES
-    ) {
-      const removed = session.sdkMessages.shift()
-      if (removed === undefined) break
-      totalBytes -= this.capturedSdkMessageBytes(removed)
+    // The SDK already gave us a complete UTF-8 JSON line. Count that wire
+    // size once. Only the bounded replacement for an oversized frame is new.
+    const compact = rawBytes > MAX_CAPTURED_SDK_MESSAGE_BYTES
+    const retained = compact ? this.compactSdkMessageForRetention(message, rawBytes) : message
+    const bytes = compact ? this.capturedSdkMessageBytes(retained) : rawBytes
+    let sizes = session.sdkMessageEntryBytes
+    if (!sizes || sizes.length !== session.sdkMessages.length) {
+      sizes = session.sdkMessages.map(value => this.capturedSdkMessageBytes(value))
+      session.sdkMessageEntryBytes = sizes
+      session.sdkMessageBytes = sizes.reduce((sum, n) => sum + n, 0)
     }
-    session.sdkMessageBytes = Math.max(0, totalBytes)
+    session.sdkMessages.push(retained)
+    sizes.push(bytes)
+    let total = (session.sdkMessageBytes ?? 0) + bytes
+    let remove = 0
+    while (remove < sizes.length && (
+      sizes.length - remove > MAX_CAPTURED_SDK_MESSAGES || total > MAX_CAPTURED_SDK_TOTAL_BYTES
+    )) total -= sizes[remove++]!
+    if (remove) {
+      sizes.splice(0, remove)
+      session.sdkMessages.splice(0, remove)
+    }
+    session.sdkMessageBytes = total
   }
 
   private capturedSdkMessageBytes(message: any): number {
@@ -3680,8 +3741,11 @@ export class ConversationService {
   }
 
   markSessionDeleted(sessionId: string): void {
+    researchLifecycle.revoke?.(sessionId)
     for (const childId of closeSideChatsForParent(sessionId)) {
-      if (this.sessions.get(childId)?.antigravity) {
+      if (isGitHubAgent(childId)) {
+        void closeGitHubAgent(childId).catch(() => {})
+      } else if (this.sessions.get(childId)?.antigravity) {
         void this.stopSessionAndWait(childId)
       } else {
         this.stopSession(childId)
@@ -3750,6 +3814,8 @@ export class ConversationService {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        // Drain private review output without retaining or logging excerpts.
+        if (isGitHubAgent(sessionId)) continue
 
         const text = decoder.decode(value, { stream: true })
         if (!text.trim()) continue
@@ -3800,6 +3866,8 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (!session || session.controlRevoked || session.antigravity) return false
 
+    if (isGitHubAgent(sessionId) && payload.type === 'control_request' &&
+      !['get_context_usage', 'get_session_usage', 'interrupt'].includes(String((payload.request as { subtype?: string })?.subtype))) return false
     const line = JSON.stringify(payload) + '\n'
     if (session.sdkSocket) {
       session.sdkSocket.send(line)

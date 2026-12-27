@@ -39,6 +39,21 @@ describe('api diagnostics reporting', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('keeps an opted-in research request with its owner, away from retries and shared diagnostics', async () => {
+    const getServerUrl = vi.fn().mockResolvedValue('http://127.0.0.1:49232')
+    window.desktopHost = { ...browserHost, isDesktop: true, runtime: { ...browserHost.runtime, getServerUrl } }
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(Response.json({ message: 'private' }, { status: 403 }))
+
+    const path = '/api/research/brainstorm/runs/sample'
+    await expect(api.get(path, { pinServer: true })).rejects.toThrow('offline')
+    await expect(api.post(path, {}, { pinServer: true, keepalive: true })).rejects.toBeInstanceOf(ApiError)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1]![1]).toMatchObject({ redirect: 'error', cache: 'no-store', keepalive: true })
+    expect(getServerUrl).not.toHaveBeenCalled()
+  })
+
   it('recovers a desktop GET after the sidecar restarts on a new port', async () => {
     const firstUrl = 'http://127.0.0.1:49231'
     const recoveredUrl = 'http://127.0.0.1:49232'
@@ -72,6 +87,58 @@ describe('api diagnostics reporting', () => {
       `${firstUrl}/api/sessions/session-1/messages`,
       `${recoveredUrl}/api/sessions/session-1/messages`,
     ])
+  })
+
+  it('does not send an inspection across a profile switch while the old sidecar is recovering', async () => {
+    let resume!: (url: string) => void
+    const getServerUrl = vi.fn(() => new Promise<string>(resolve => { resume = resolve }))
+    window.desktopHost = {
+      ...browserHost, kind: 'electron', isDesktop: true,
+      runtime: { ...browserHost.runtime, getServerUrl },
+    }
+    setBaseUrl('http://127.0.0.1:49231')
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    const result = api.get('/api/sessions/session-1/inspection?usageOnly=1').catch(error => error)
+    await vi.waitFor(() => expect(getServerUrl).toHaveBeenCalledOnce())
+    const selected = 'http://127.0.0.1:49233'
+    setBaseUrl(selected)
+    resume('http://127.0.0.1:49232')
+    expect(await result).toBeInstanceOf(TypeError)
+    expect(getApiUrl('/api/status')).toBe(selected + '/api/status')
+    // A late failure must not even send the old path in a diagnostic event.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/inspection?')
+  })
+
+  it('independently recovers a new target without waiting for the old lookup', async () => {
+    let release!: (url: string) => void
+    const recovered = 'http://127.0.0.1:46214'
+    const getServerUrl = vi.fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+      .mockResolvedValue(recovered)
+    window.desktopHost = {
+      ...browserHost, kind: 'electron', isDesktop: true,
+      runtime: { ...browserHost.runtime, getServerUrl },
+    }
+    setBaseUrl('http://127.0.0.1:46211')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input).endsWith('/api/diagnostics/events')) return new Response(null, { status: 204 })
+      if (String(input) === recovered + '/api/status') return Response.json({ ready: true })
+      throw new TypeError('Failed to fetch')
+    })
+    const stale = api.get('/api/sessions/old/inspection').catch(error => error)
+    await vi.waitFor(() => expect(getServerUrl).toHaveBeenCalledOnce())
+    setBaseUrl('http://127.0.0.1:46213')
+    const fresh = api.get('/api/status').catch(error => error)
+    try {
+      await vi.waitFor(() => expect(getServerUrl).toHaveBeenCalledTimes(2))
+      expect(await fresh).toEqual({ ready: true })
+    } finally {
+      release('http://127.0.0.1:46212')
+      await Promise.all([stale, fresh])
+    }
+    expect(await stale).toBeInstanceOf(TypeError)
+    expect(getApiUrl('/api/status')).toBe(recovered + '/api/status')
   })
 
   it('times out a GET while desktop server recovery is still pending', async () => {

@@ -1,0 +1,447 @@
+import { describe, expect, test } from 'bun:test'
+import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import {
+  resolveResearchSelection,
+  type ResearchSource, type ResearchUnit,
+} from '../../../../shared/research.js'
+import {
+  materialFingerprint, sourceFingerprint, withSources,
+  type SourceContext, type SourceGrant, type SourcePorts, type SourceReaders,
+} from './sources.js'
+
+const selected = (papers = true, github = true, brainstorm = true) =>
+  resolveResearchSelection({ version: 1, papers, github, brainstorm })
+
+function fixture(ids = ['same'], privateIds: string[] = []) {
+  const cancel = new AbortController()
+  const paperControl = new AbortController()
+  const githubControl = new AbortController()
+  const lifetime = new AbortController()
+  const identity = { sessionId: 'parent', projectKey: 'project-A', principal: 'local-profile' }
+  const attachment = { id: 'edition', revision: 'book1', sourceId: 'same', sourceRevision: 'parser1' }
+  const paper: SourceGrant & { kind: 'paper' } = {
+    ...identity, kind: 'paper', scopeId: 'library', revision: 'P', signal: paperControl.signal,
+    expectedPicks: [attachment],
+  }
+  const github: SourceGrant & { kind: 'github' } = {
+    ...identity, kind: 'github', scopeId: 'repository', revision: 'G', epoch: 'epoch', account: 'userA',
+    signal: githubControl.signal, subscriptions: ids.map(sourceId => ({
+      sourceId, generation: 7, visibility: privateIds.includes(sourceId) ? 'private' : 'public',
+    })),
+  }
+  const calls = { borrow: [] as string[][], picks: 0, searches: 0, reads: 0, attempts: 0, requests: 0 }
+  const context: SourceContext = {
+    ...identity, selection: selected(), signal: cancel.signal, current: () => true,
+    chosen: {
+      papers: { revision: 'P', expectedPicks: [{ ...attachment }] },
+      github: { revision: 'G', epoch: 'epoch', sourceIds: [...ids] }, online: false,
+    },
+    onRevalidation: () => { calls.attempts++ },
+  }
+  const unit = (kind: 'paper' | 'github', unitId = 'unit-1', sourceId = 'same'): ResearchUnit => ({
+    scopeId: kind === 'paper' ? 'library' : 'repository', kind, sourceId, unitId,
+    revision: kind === 'paper' ? 'parser1' : 'sha-1',
+    text: (kind === 'paper' ? '论文' : '代码') + '🧪 ABI fixture ' + unitId,
+  })
+  const ref = (...args: Parameters<typeof unit>) => createEvidenceRef(unit(...args), 2, 8)
+  const state = {
+    failOnRequest: 0, paperScope: 'library', githubScope: 'repository',
+    overrideIds: undefined as string[] | undefined,
+    authorize: () => true,
+    delay: undefined as Promise<void> | undefined,
+    search: undefined as ResearchSource['search'],
+  }
+  function view() {
+    if (++calls.requests === state.failOnRequest) throw new Error('Private owner request failed')
+  }
+  const ports: SourcePorts = {
+    grant: kind => state.authorize() ? kind === 'paper' ? paper : github : undefined,
+    paperHost: {
+      async withSource(input, use) {
+        calls.picks++
+        expect(input).toMatchObject({ sessionId: identity.sessionId, revision: paper.revision, expectedPicks: paper.expectedPicks })
+        const sourceIds = input.expectedPicks.filter(pick => pick.sourceRevision).map(pick => pick.sourceId)
+        return use({
+          scopeId: state.paperScope, sourceIds, source: {
+            kind: 'paper',
+            async search(input, signal) {
+              calls.searches++
+              if (state.search) return state.search(input, signal)
+              return { refs: [ref('paper')], incomplete: false }
+            },
+            async readUnit(key) {
+              calls.reads++
+              if (state.delay) await state.delay
+              return unit('paper', key.unitId, key.sourceId)
+            },
+          },
+        })
+      },
+    },
+    githubHost: {
+      async withSource(input, sourceIds, signal, use) {
+        expect(input).toEqual({ sessionId: identity.sessionId, revision: github.revision, epoch: github.epoch })
+        expect(signal.aborted).toBeFalse()
+        calls.borrow.push([...sourceIds])
+        const verify = () => { if (sourceIds.some(id => privateIds.includes(id))) view() }
+        verify()
+        try {
+          return await use({
+            scopeId: state.githubScope, sourceIds: state.overrideIds ?? sourceIds, source: {
+              kind: 'github',
+              async search(input) {
+                calls.searches++
+                verify()
+                return { refs: [ref('github', 'unit-1', input.sourceIds[0])], incomplete: false }
+              },
+              async readUnit(key) {
+                calls.reads++
+                verify()
+                if (state.delay) await state.delay
+                return unit('github', key.unitId, key.sourceId)
+              },
+            },
+          }, lifetime.signal)
+        } finally {
+          lifetime.abort()
+        }
+      },
+    },
+  }
+  const use = <T>(fn: (readers: SourceReaders) => Promise<T>) => withSources(ports, context, fn)
+  return { ports, context, use, paper, github, githubControl, paperControl, cancel, lifetime, state, calls, unit, ref }
+}
+
+describe('borrow only the explicitly selected, currently owned sources', () => {
+  test('optional owners are not touched when absent or not selected, and cannot turn themselves on', async () => {
+    const f = fixture([])
+    f.context.chosen.papers = undefined
+    f.context.selection = selected(false, false)
+    f.ports.grant = () => { throw Error('unexpected grant lookup') }
+    await f.use(async readers => {
+      for (const kind of ['paper', 'github'] as const) {
+        expect((await readers.search(kind, ['topic'])).coverage.gaps).toEqual(['unavailable'])
+      }
+    })
+    expect(f.calls.picks + f.calls.borrow.length).toBe(0)
+
+    f.context.chosen.github!.sourceIds = ['same']
+    await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+    delete f.ports.githubHost
+    await f.use(async readers => expect((await readers.search('github', ['query'])).coverage.gaps).toEqual(['unavailable']))
+    f.context.selection = selected(true, true, false)
+    await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+  })
+
+  test.each([0, 1, 64, 65])('GitHub with %i selected subscriptions', async count => {
+    const ids = Array.from({ length: count }, (_, i) => 'project.' + i)
+    const f = fixture(ids)
+    f.context.chosen.papers = undefined
+    f.context.selection = selected(false, true)
+    const result = f.use(readers => readers.search('github', ['topic']))
+    if (count > 64) await expect(result).rejects.toThrow('64')
+    else expect((await result).coverage.verified).toBe(count ? 1 : 0)
+    expect(f.calls.borrow).toEqual(count === 0 || count > 64 ? [] : [ids])
+    expect(f.calls.picks).toBe(0)
+  })
+
+  test('each pick and the order bind the edition, attachment, parser and metadata-only material', async () => {
+    const f = fixture([])
+    f.context.selection = selected(true, false)
+    const metadata = { id: 'citation', revision: 'v1', sourceId: 'citation' }
+    const paper = f.paper.expectedPicks[0]!
+    f.paper.expectedPicks = [paper, metadata]
+    for (const picks of [
+      [metadata, paper], [paper], [{ ...paper, revision: 'stale' }, metadata],
+      [{ ...paper, sourceRevision: 'parser2' }, metadata], [{ ...paper, sourceId: 'other' }, metadata],
+    ]) {
+      f.context.chosen.papers!.expectedPicks = picks
+      await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+    }
+    expect(f.calls.picks).toBe(0)
+    f.context.chosen.papers!.expectedPicks = [paper, metadata]
+    await f.use(async readers => {
+      expect((await readers.search('paper', ['topic'])).coverage).toMatchObject({ verified: 1, gaps: ['metadata'] })
+      expect(await readers.original(f.ref('paper', 'para', 'citation'))).toBeNull()
+    })
+    f.paper.expectedPicks = f.context.chosen.papers!.expectedPicks = [metadata]
+    await f.use(async readers => {
+      expect((await readers.search('paper', ['topic'])).coverage).toEqual({ kind: 'paper', pages: 0, verified: 0, gaps: ['metadata'] })
+    })
+    expect(f.calls.reads).toBe(1)
+    expect(f.calls.searches).toBe(1)
+  })
+
+  test('identity and module revisions are required before *either* borrow, even for a shared scope', async () => {
+    for (const patch of [
+      { projectKey: 'project-B' }, { principal: 'other' }, { sessionId: 'other' }, { revision: 'P' },
+      { epoch: 'old' }, { account: '' }, { subscriptions: [] },
+    ]) {
+      const f = fixture(['same'], ['same'])
+      f.context.chosen.online = true
+      Object.assign(f.github, patch, { scopeId: f.paper.scopeId })
+      await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+      expect(f.calls.picks + f.calls.requests).toBe(0)
+    }
+    const f = fixture()
+    f.state.authorize = () => false
+    await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+    expect(f.calls.picks).toBe(0)
+  })
+
+  test('a host cannot return a foreign namespace, a broader set, or the same IDs reordered', async () => {
+    for (const patch of [
+      { paperScope: 'foreign' }, { githubScope: 'foreign' }, { overrideIds: ['same', 'other', 'extra'] },
+      { overrideIds: ['other', 'same'] },
+    ]) {
+      const f = fixture(['same', 'other'])
+      Object.assign(f.state, patch)
+      await expect(f.use(async () => 'never')).rejects.toThrow('authorization')
+      expect(f.calls.reads + f.calls.searches).toBe(0)
+    }
+  })
+
+  test('a mutable array returned by the owner cannot broaden the already checked selection', async () => {
+    const f = fixture()
+    const ids = f.state.overrideIds = ['same']
+    await f.use(async readers => {
+      ids[0] = 'unselected'
+      expect(await readers.original(f.ref('github', 'unit-1', 'unselected'))).toBeNull()
+      const { hits } = await readers.search('github', ['topic'])
+      expect(hits.map(hit => hit.ref.sourceId)).toEqual(['same'])
+    })
+  })
+
+  test('owner errors at the grant, opening or closing boundary never disclose private details', async () => {
+    const fail = () => { throw new Error('private repository name and path') }
+    for (const stage of ['grant', 'open', 'close']) {
+      const f = fixture()
+      const host = f.ports.githubHost!
+      const borrow = host.withSource
+      if (stage === 'grant') f.ports.grant = fail
+      else host.withSource = async (...args) => {
+        if (stage === 'close') await borrow(...args)
+        return fail()
+      }
+      await expect(f.use(async () => 'discarded')).rejects.toThrow('Source authorization changed')
+    }
+    await expect(fixture().use(async () => { throw Error('workflow interrupted') })).rejects.toThrow('workflow interrupted')
+  })
+
+  test('two scopes, one opaque ID and distinct upstream revisions retain their exact UTF-16 coordinates', async () => {
+    const f = fixture()
+    const saved = await f.use(async readers => {
+      for (const kind of ['github', 'paper'] as const) {
+        for (let n = 0; n < 100; n++) {
+          const ref = f.ref(kind, 'unit-' + n)
+          const expected = f.unit(kind, ref.unitId).text
+          expect(await readers.resolve(ref)).toEqual({ status: 'verified', ref, quote: expected.slice(ref.start, ref.end) })
+          expect(await readers.original(ref)).toBe(expected)
+        }
+        const ref = f.ref(kind)
+        for (const forged of [
+          { ...ref, scopeId: 'foreign' }, { ...ref, sourceId: 'foreign' }, { ...ref, digest: '0'.repeat(64) },
+          { ...ref, revision: 'older' }, { ...ref, start: 3 }, { ...ref, kind: 'artifact' as const },
+        ]) expect(await readers.original(forged)).toBeNull()
+      }
+      return readers
+    })
+    const reads = f.calls.reads
+    expect(saved.signal.aborted).toBeTrue()
+    expect(await saved.resolve(f.ref('paper'))).toEqual({ status: 'cancelled' })
+    expect(await saved.original(f.ref('github'))).toBeNull()
+    await expect(saved.search('paper', ['topic'])).rejects.toThrow()
+    expect(f.calls.reads).toBe(reads)
+  })
+
+  test('re-borrow fingerprints include grant, generation, epoch, visibility and account, not presentation labels', () => {
+    const f = fixture()
+    const digest = () => sourceFingerprint(f.ports, f.context)
+    const initial = digest()
+    f.github.subscriptions[0]!.label = 'presentation only'
+    expect(digest()).toBe(initial)
+    const snapshots = [initial]
+    f.github.subscriptions[0]!.generation++
+    snapshots.push(digest())
+    f.github.subscriptions[0]!.visibility = 'private'
+    snapshots.push(digest())
+    f.github.epoch = f.context.chosen.github!.epoch = 'next-epoch'
+    snapshots.push(digest())
+    f.github.account = 'userB'
+    snapshots.push(digest())
+    f.paper.grantId = 'rotated'
+    snapshots.push(digest())
+    expect(new Set(snapshots).size).toBe(snapshots.length)
+    expect(f.calls.picks + f.calls.borrow.length + f.calls.requests).toBe(0)
+  })
+
+  test('restart compares the same material under a fresh grant without treating old permissions as valid', () => {
+    const f = fixture()
+    const stable = () => materialFingerprint(f.ports, f.context)
+    const original = stable()
+    const active = sourceFingerprint(f.ports, f.context)
+    f.github.epoch = f.context.chosen.github!.epoch = 'new-epoch'
+    f.github.revision = f.context.chosen.github!.revision = 'new-github'
+    f.paper.revision = f.context.chosen.papers!.revision = 'new-papers'
+    f.paper.grantId = 'rotated'
+    expect(stable()).toBe(original)
+    expect(sourceFingerprint(f.ports, f.context)).not.toBe(active)
+    const next = [original]
+    f.github.subscriptions[0]!.generation++
+    next.push(stable())
+    f.github.account = 'new-account'
+    next.push(stable())
+    f.github.subscriptions[0]!.visibility = 'private'
+    next.push(stable())
+    f.paper.scopeId = 'new-library'
+    next.push(stable())
+    f.paper.expectedPicks[0]!.revision = f.context.chosen.papers!.expectedPicks[0]!.revision = 'new-edition'
+    next.push(stable())
+    f.paper.expectedPicks[0]!.sourceRevision = f.context.chosen.papers!.expectedPicks[0]!.sourceRevision = 'new-parser'
+    next.push(stable())
+    expect(new Set(next).size).toBe(next.length)
+  })
+})
+
+describe('private access and lifetime', () => {
+  test('the reader closes at callback completion, even while an owner finishes checking its lease', async () => {
+    const f = fixture([])
+    const released = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const borrow = f.ports.paperHost!.withSource
+    f.ports.paperHost!.withSource = async (input, use) => {
+      const result = await borrow(input, use)
+      released.resolve()
+      await finish.promise
+      return result
+    }
+    let held!: SourceReaders
+    const job = f.use(async readers => { held = readers })
+    await released.promise
+    try {
+      expect(held.signal.aborted).toBeTrue()
+      expect(await held.original(f.ref('paper'))).toBeNull()
+      expect(f.calls.reads).toBe(0)
+    } finally {
+      finish.resolve()
+      await job
+    }
+  })
+
+  test('local-only means zero private views, including the first borrow; public and paper still work', async () => {
+    for (const ids of [['same'], ['same', 'public']]) {
+      const f = fixture(ids, ['same'])
+      await f.use(async readers => {
+        const { coverage } = await readers.search('github', ['topic'])
+        expect(coverage.gaps).toEqual(['offline'])
+        expect(coverage.verified).toBe(ids.length - 1)
+        expect(readers.privateIds).toEqual(['same'])
+        expect(await readers.resolve(f.ref('github'))).toEqual({ status: 'unavailable' })
+        expect(await readers.original(f.ref('github'))).toBeNull()
+        expect((await readers.search('paper', ['topic'])).coverage.verified).toBe(1)
+        expect(readers.networkRequests()).toBe(0)
+      })
+      expect(f.calls.borrow).toEqual(ids.length === 1 ? [] : [['public']])
+      expect(f.calls.requests + f.calls.attempts).toBe(0)
+    }
+  })
+
+  test('online read permission marks private inputs and counts each real host operation separately', async () => {
+    const f = fixture(['same'], ['same'])
+    f.context.chosen.online = true
+    await f.use(async readers => {
+      expect(readers.privateIds).toEqual(['same'])
+      const { hits } = await readers.search('github', ['topic'])
+      expect(hits).toHaveLength(1)
+      expect(readers.networkRequests()).toBe(3)
+      expect(await readers.original(hits[0]!.ref)).toBe(f.unit('github').text)
+      expect((await readers.resolve(hits[0]!.ref)).status).toBe('verified')
+      expect(readers.networkRequests()).toBe(5)
+    })
+    expect(f.calls.attempts).toBe(5)
+    expect(f.calls.requests).toBe(5)
+  })
+
+  test.each([1, 2, 3, 4])('a private verification failure at operation %i cannot release cached content', async attempt => {
+    const f = fixture(['same'], ['same'])
+    f.context.chosen.online = true
+    f.state.failOnRequest = attempt
+    let sent = false
+    const action = f.use(async readers => {
+      const { hits } = await readers.search('github', ['topic'])
+      if (hits[0] && (await readers.resolve(hits[0].ref)).status === 'verified') sent = true
+      return hits
+    })
+    await expect(action).rejects.toThrow()
+    expect(sent).toBeFalse()
+    expect(f.calls.attempts).toBe(attempt)
+    expect(f.calls.requests).toBe(attempt)
+  })
+
+  test('a change after search but before sending invalidates the whole selection', async () => {
+    for (const invalidate of [
+      (f: ReturnType<typeof fixture>) => { f.github.account = 'changed' },
+      (f: ReturnType<typeof fixture>) => { f.github.subscriptions[0]!.generation++ },
+      (f: ReturnType<typeof fixture>) => { f.state.authorize = () => false },
+      (f: ReturnType<typeof fixture>) => { f.context.current = () => false },
+      (f: ReturnType<typeof fixture>) => { f.paperControl.abort() },
+      (f: ReturnType<typeof fixture>) => { f.githubControl.abort() },
+      (f: ReturnType<typeof fixture>) => { f.lifetime.abort() },
+    ]) {
+      const f = fixture(['same'], ['same'])
+      f.context.chosen.online = true
+      let sent = false
+      await expect(f.use(async readers => {
+        const { hits } = await readers.search('github', ['topic'])
+        invalidate(f)
+        if ((await readers.resolve(hits[0]!.ref)).status === 'verified') sent = true
+      })).rejects.toThrow()
+      expect(sent).toBeFalse()
+      expect(f.calls.requests).toBe(3)
+    }
+  })
+
+  test('a late read cannot outlive the GitHub borrow, external cancellation or the paper grant', async () => {
+    for (const signal of ['cancel', 'lifetime', 'paperControl'] as const) {
+      const f = fixture()
+      const delayed = Promise.withResolvers<void>()
+      f.state.delay = delayed.promise
+      let escaped = false
+      await expect(f.use(async readers => {
+        const pending = readers.original(f.ref('paper'))
+        expect(f.calls.reads).toBe(1)
+        f[signal].abort()
+        delayed.resolve()
+        escaped = !!(await pending)
+      })).rejects.toThrow()
+      expect(escaped).toBeFalse()
+    }
+  })
+})
+
+test('pagination follows empty pages and bounds repeated cursors, scans and exact duplicates', async () => {
+  const f = fixture([])
+  await f.use(async readers => {
+    const ref = f.ref('paper')
+    f.state.search = async ({ cursor }) => cursor
+      ? { refs: [ref, ref], incomplete: false }
+      : { refs: [], incomplete: true, nextCursor: 'more' }
+    const result = await readers.search('paper', ['a', ' a ', 'b'])
+    expect(result.coverage).toEqual({ kind: 'paper', pages: 4, verified: 1, gaps: ['incomplete'] })
+    expect(f.calls.reads).toBe(1)
+    f.state.search = async () => ({ refs: [], incomplete: false })
+    expect((await readers.search('paper', ['none'])).coverage.gaps).toEqual(['no-match'])
+    f.state.search = async () => ({ refs: [{ ...ref, digest: '0'.repeat(64) }], incomplete: false })
+    expect((await readers.search('paper', ['corrupt'])).coverage.gaps).toEqual(['stale'])
+    f.state.search = async () => ({ refs: [], incomplete: false, nextCursor: 'repeat' })
+    expect((await readers.search('paper', ['loop'])).coverage).toMatchObject({ gaps: ['incomplete'], pages: 2 })
+    let index = 0
+    f.state.search = async () => ({ refs: [], incomplete: false, nextCursor: String(++index) })
+    expect((await readers.search('paper', ['empty'])).coverage).toMatchObject({ gaps: ['limit'], pages: 12 })
+    f.state.search = async ({ limit }) => ({
+      refs: Array.from({ length: limit }, () => f.ref('paper', 'part-' + (++index))),
+      incomplete: false, nextCursor: String(index),
+    })
+    expect((await readers.search('paper', ['many'])).coverage).toMatchObject({ gaps: ['limit'], pages: 3, verified: 24 })
+  })
+})

@@ -309,6 +309,7 @@ export function tokenCountWithEstimation(messages: readonly Message[]): number {
       // Walk back past any earlier sibling records split from the same API
       // response (same message.id) so interleaved tool_results between them
       // are included in the estimation slice.
+      const basis = message.contextProjection
       const responseId = getAssistantMessageId(message)
       let messagesAfterUsage: readonly Message[] = messages.slice(i + 1)
       if (responseId) {
@@ -340,11 +341,16 @@ export function tokenCountWithEstimation(messages: readonly Message[]): number {
               : [message],
           )
         : 0
-      return (
-        getTokenCountFromUsage(usage) +
-        unreportedOutputEstimate +
+      const observed = getTokenCountFromUsage(usage) + unreportedOutputEstimate +
         roughTokenCountEstimationForMessages(messagesAfterUsage)
-      )
+      // Only locally folded requests have this hint. After restore, resume or
+      // opt-out the original messages can be much larger than the last send.
+      // Legacy transcripts have no hint. Never adjust the actual usage report.
+      if (basis?.version === 1 && Number.isSafeInteger(basis.fixedTokens) && basis.fixedTokens >= 0) {
+        const prefix = Math.min(basis.fixedTokens, getTokenCountFromUsage(usage))
+        return Math.max(observed, prefix + roughTokenCountEstimationForMessages(messages))
+      }
+      return observed
     }
     i--
   }

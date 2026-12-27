@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { sessionsApi, type SessionContextSnapshot } from '@/api/sessions'
 import type { ChatState } from '@/types/chat'
+import { ApiError } from '@/api/client'
+import { connectionSignal } from '@/api/connectionScope'
 
 export type ContextUsageRevision = {
   runtimeSelectionKey: string
@@ -31,10 +33,11 @@ type ContextUsageEntry = {
 }
 
 type ContextUsageStore = {
+  connectionGeneration: number
   bySession: Record<string, ContextUsageEntry | undefined>
   clearSession: (sessionId: string) => void
   cancelDetails: (sessionId: string) => void
-  refresh: (sessionId: string, revision: ContextUsageRevision, mode: RefreshMode, visible: boolean, includeDetails?: boolean) => Promise<boolean>
+  refresh: (sessionId: string, revision: ContextUsageRevision, mode: RefreshMode, visible: boolean, includeDetails?: boolean, signal?: AbortSignal) => Promise<boolean>
 }
 
 const AUTO_REFRESH_MIN_INTERVAL_MS = 1_000
@@ -43,6 +46,32 @@ const ACTIVE_REFRESH_MS = 3_000
 // require the longer control deadline and transcript fallback.
 const SUMMARY_REQUEST_TIMEOUT_MS = 6_000
 const CONTEXT_REQUEST_TIMEOUT_MS = 30_000
+
+export function pickUsedContextCategory(context: SessionContextSnapshot, totalTokens = context.totalTokens) {
+  const ignored = new Set(['free space', 'autocompact buffer', 'compact buffer'])
+  // No top-N cap: the segmented bar compresses any count into one strip, and the collapsible
+  // breakdown is the diagnostic view where the long tail (MCP tools, memory files) matters.
+  const categories = context.categories
+    .filter((category) => category.tokens > 0 && !category.isDeferred && !ignored.has(category.name.toLowerCase()))
+    .map((category) => ({ ...category }))
+  if (categories.length === 0) return categories
+  const fixed = categories.filter((category) => category.name !== 'Messages')
+  const fixedTotal = fixed.reduce((sum, category) => sum + category.tokens, 0)
+  if (fixedTotal > totalTokens) {
+    // A newer reading can be smaller than the earlier category estimates.
+    // Keep the breakdown bounded by the same total as the headline meter.
+    let remaining = totalTokens
+    fixed.forEach((category, index) => {
+      category.tokens = index === fixed.length - 1 ? remaining : Math.floor(category.tokens * totalTokens / fixedTotal)
+      remaining -= category.tokens
+    })
+    return fixed.filter((category) => category.tokens > 0).sort((a, b) => b.tokens - a.tokens)
+  }
+  const messages = categories.find((category) => category.name === 'Messages')
+  if (messages) messages.tokens = totalTokens - fixedTotal
+  else if (totalTokens > fixedTotal) categories.push({ name: 'Messages', tokens: totalTokens - fixedTotal, color: 'var(--color-brand)' })
+  return categories.filter((category) => category.tokens > 0).sort((a, b) => b.tokens - a.tokens)
+}
 
 function sameRuntime(a: ContextUsageRevision, b: ContextUsageRevision) {
   return a.runtimeSelectionKey === b.runtimeSelectionKey && a.refreshNonce === b.refreshNonce
@@ -60,7 +89,18 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
     set((state) => ({ bySession: { ...state.bySession, [sessionId]: entry } }))
   }
 
+  function resetConnection() {
+    for (const entry of Object.values(get().bySession)) {
+      entry?.abortController?.abort()
+      entry?.detailsAbortController?.abort()
+    }
+    set(state => ({ bySession: {}, connectionGeneration: state.connectionGeneration + 1 }))
+    connectionSignal().addEventListener('abort', resetConnection, { once: true })
+  }
+  connectionSignal().addEventListener('abort', resetConnection, { once: true })
+
   return {
+    connectionGeneration: 0,
     bySession: {},
     clearSession: (sessionId) => {
       if (!get().bySession[sessionId]) return
@@ -78,7 +118,8 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
       entry.detailsAbortController?.abort()
       update(sessionId, { ...entry, detailsInFlight: null, detailsAbortController: null })
     },
-    refresh: (sessionId, revision, mode, visible, includeDetails = mode === 'manual') => {
+    refresh: (sessionId, revision, mode, visible, includeDetails = mode === 'manual', signal) => {
+      if (signal?.aborted) return Promise.resolve(false)
       const summaryOnly = !includeDetails
       let entry = get().bySession[sessionId]
       if (!entry) {
@@ -147,6 +188,21 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
       const requestSequence = entry.requestSequence + 1
       const isCurrent = (current: ContextUsageEntry | undefined) =>
         current !== undefined && (includeDetails ? current.detailsInFlight : current.inFlight) === request
+      // Only a request this caller started belongs to its lifetime. A
+      // pre-existing meter request returned above survives panel dismissal.
+      const release = () => {
+        const current = get().bySession[sessionId]
+        if (current && isCurrent(current)) update(sessionId, {
+          ...current,
+          ...(includeDetails
+            ? { detailsInFlight: null, detailsAbortController: null }
+            : { inFlight: null, abortController: null }),
+        })
+      }
+      const cancel = () => {
+        controller.abort()
+        release()
+      }
       const request = sessionsApi.getInspection(sessionId, {
         includeContext: true,
         contextOnly: true,
@@ -186,18 +242,19 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
       }).catch((error) => {
         const current = get().bySession[sessionId]
         if (!isCurrent(current) || !current) return false
+        // A denied inspection invalidates the whole reading, including
+        // any other summary/detail request sharing this session.
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          get().clearSession(sessionId)
+          return false
+        }
         if (!includeDetails && requestSequence > current.appliedHeaderSequence) {
           update(sessionId, { ...current, error: error instanceof Error ? error.message : String(error) })
         }
         return false
       }).finally(() => {
-        const current = get().bySession[sessionId]
-        if (isCurrent(current) && current) update(sessionId, {
-          ...current,
-          ...(includeDetails
-            ? { detailsInFlight: null, detailsAbortController: null }
-            : { inFlight: null, abortController: null }),
-        })
+        signal?.removeEventListener('abort', cancel)
+        release()
       })
       update(sessionId, {
         ...entry,
@@ -208,6 +265,8 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
           : { inFlight: request, abortController: controller, error: null }),
         lastAutoRefreshAt: !includeDetails && (mode === 'auto' || mode === 'restore') ? Date.now() : entry.lastAutoRefreshAt,
       })
+      if (signal?.aborted) cancel()
+      else signal?.addEventListener('abort', cancel, { once: true })
       return request
     },
   }

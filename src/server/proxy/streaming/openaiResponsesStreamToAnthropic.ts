@@ -33,7 +33,7 @@ type StreamState = {
   toolIndexByItemId: Map<string, number>
   toolIndexByOutputIndex: Map<number, number>
   tools: Map<number, { id: string; name: string; arguments: string }>
-  textByIndex: Map<number, string>
+  textChunksByIndex: Map<number, string[]>
   openIndices: Set<number>
   reasoningDone: Set<number>
   model: string
@@ -71,7 +71,7 @@ export function openaiResponsesStreamToAnthropic(
     toolIndexByItemId: new Map(),
     toolIndexByOutputIndex: new Map(),
     tools: new Map(),
-    textByIndex: new Map(),
+    textChunksByIndex: new Map(),
     openIndices: new Set(),
     reasoningDone: new Set(),
     model,
@@ -151,12 +151,16 @@ export function openaiResponsesStreamToAnthropic(
             if (done) break
 
             buffer += decoder.decode(value, { stream: true })
-            let newline = buffer.indexOf('\n')
+            let cursor = 0
+            let newline = buffer.indexOf('\n', cursor)
             while (newline !== -1) {
-              terminal = processLine(buffer.slice(0, newline))
-              buffer = buffer.slice(newline + 1)
+              terminal = processLine(buffer.slice(cursor, newline))
+              cursor = newline + 1
               if (terminal) break
-              newline = buffer.indexOf('\n')
+              newline = buffer.indexOf('\n', cursor)
+            }
+            if (cursor > 0) {
+              buffer = cursor >= buffer.length ? '' : buffer.slice(cursor)
             }
           }
 
@@ -362,7 +366,14 @@ function processEvent(
       if (!delta) break
       const index = ensureTextBlock(data, state, controller, encoder)
       if (!state.openIndices.has(index)) throw new Error('OpenAI Responses text delta arrived after block completion')
-      reconcileText(index, (state.textByIndex.get(index) ?? '') + delta, state, controller, encoder)
+      // O(1) append path: keep streamed deltas in a chunk list and materialize
+      // only if a full snapshot event (`done`/`completed`) reconciles them.
+      state.textChunksByIndex.get(index)!.push(delta)
+      controller.enqueue(encoder.encode(formatSse('content_block_delta', {
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'text_delta', text: delta },
+      })))
       break
     }
 
@@ -538,7 +549,7 @@ function ensureTextBlock(data: Record<string, unknown>, state: StreamState, cont
   if (!state.messageStarted) emitMessageStart(state, controller, encoder, state.model)
   const index = state.nextContentIndex++
   state.indexByKey.set(key, index)
-  state.textByIndex.set(index, '')
+  state.textChunksByIndex.set(index, [])
   state.openIndices.add(index)
   controller.enqueue(encoder.encode(formatSse('content_block_start', {
     type: 'content_block_start', index, content_block: { type: 'text', text: '' },
@@ -547,10 +558,12 @@ function ensureTextBlock(data: Record<string, unknown>, state: StreamState, cont
 }
 
 function reconcileText(index: number, text: string, state: StreamState, controller: ReadableStreamDefaultController, encoder: TextEncoder): void {
-  const previous = state.textByIndex.get(index) ?? ''
+  const chunks = state.textChunksByIndex.get(index)!
+  const previous = chunks.join('')
+  if (chunks.length > 1) state.textChunksByIndex.set(index, [previous])
   if (text === previous) return
   if (!text.startsWith(previous) || !state.openIndices.has(index)) throw new Error('OpenAI Responses text snapshot conflicts with streamed content')
-  state.textByIndex.set(index, text)
+  state.textChunksByIndex.set(index, [text])
   controller.enqueue(encoder.encode(formatSse('content_block_delta', {
     type: 'content_block_delta', index, delta: { type: 'text_delta', text: text.slice(previous.length) },
   })))

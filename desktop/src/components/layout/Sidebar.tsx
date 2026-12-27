@@ -1,6 +1,6 @@
-import { forwardRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { forwardRef, lazy, Suspense, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, Bell, CalendarClock, Check, ChevronRight, Clock, Copy, Download, Ellipsis, Folder, FolderOpen, FolderPlus, ListChecks, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings, Smartphone, SquarePen, Trash2, X } from 'lucide-react'
+import { Archive, Bell, BookOpen, CalendarClock, Check, ChevronRight, Clock, Copy, Download, Ellipsis, FlaskConical, Folder, FolderOpen, FolderPlus, Github, LibraryBig, ListChecks, Microscope, Pencil, Pin, PinOff, Plus, Puzzle, RefreshCw, RotateCcw, Search, Settings, Smartphone, SquarePen, Trash2, X } from 'lucide-react'
 import { releaseWorkspaceSession } from '../../lib/workspace/releaseSession'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useUIStore, type SidebarPosition } from '../../stores/uiStore'
@@ -11,6 +11,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
+import { LoadingState } from '@/components/ui/LoadingState'
+import { Modal } from '@/components/ui/Modal'
 import { ScrollArea } from '@/components/ui/ScrollArea'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
@@ -40,6 +42,7 @@ import { SIDEBAR_PROJECT_SESSION_PREVIEW_LIMIT } from '../../lib/sessionListPagi
 import { ProjectSessionList, notifyProjectHistoryAtSidebarBottom } from '@/components/layout/ProjectSessionList'
 import { ArchivedSessionsPanel } from '@/components/layout/ArchivedSessionsPanel'
 import { SidebarMenuItem } from '@/components/layout/SidebarMenuItem'
+import { useSessionMemoryDialog } from '@/components/research/context/SessionMemoryDialog'
 import { ApiError } from '@/api/client'
 import {
   buildSidebarTaskGroups,
@@ -53,7 +56,7 @@ import {
   projectTitle,
 } from './sidebarTaskGroups'
 import type { SessionListItem } from '../../types/session'
-import { useTabStore, SETTINGS_TAB_ID, SCHEDULED_TAB_ID, MARKET_TAB_ID, CONNECTORS_TAB_ID } from '../../stores/tabStore'
+import { useTabStore, SETTINGS_TAB_ID, SCHEDULED_TAB_ID, MARKET_TAB_ID, PAPERS_TAB_ID, GITHUB_TAB_ID, CONNECTORS_TAB_ID } from '../../stores/tabStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useOpenTargetStore } from '../../stores/openTargetStore'
@@ -100,6 +103,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { SERVER_CONNECTION_UI_ENABLED } from '@/lib/serverModeState'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 
+const Brainstorm = lazy(() => import('@/pages/research/brainstorm/Brainstorm'))
 const desktopHost = getDesktopHost()
 const isDesktopRuntime = desktopHost.isDesktop
 const MOD_KEY = detectPlatform() === 'mac' ? '⌘' : 'Ctrl+'
@@ -194,6 +198,16 @@ export function Sidebar({
   const tabs = useTabStore((s) => s.tabs)
   const activeSettingsTab = useUIStore((s) => s.activeSettingsTab)
   const isRemoteMode = useServerConnectionStore((s) => s.activeMode === 'remote')
+  const [researchExpanded, setResearchExpanded] = useState(false)
+  const [brainstormOpen, setBrainstormOpen] = useState(false)
+  const researchLocal = useServerConnectionStore(s => s.activeMode === 'local' && !s.switching)
+  const showResearch = getDesktopHost().isDesktop && researchLocal
+  useEffect(() => {
+    if (!showResearch) {
+      setBrainstormOpen(false)
+      setResearchExpanded(false)
+    }
+  }, [showResearch])
   const showPhoneConnection = getDesktopHost().isDesktop
   const showServerEnvironmentSwitcher = SERVER_CONNECTION_UI_ENABLED && showPhoneConnection
   const phoneConnectionActive = showPhoneConnection && activeTabId === SETTINGS_TAB_ID && activeSettingsTab === 'h5Access'
@@ -222,6 +236,7 @@ export function Sidebar({
     s.platform ?? s.targets.find((target) => target.kind === 'file_manager')?.platform ?? null
   ))
   const ensureOpenTargets = useOpenTargetStore((s) => s.ensureTargets)
+  const memoryDialog = useSessionMemoryDialog()
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number; anchorTop?: number } | null>(null)
   // Archived sessions replace the project list in place, for one project or all.
   const [archiveView, setArchiveView] = useState<{ projectRoot?: string } | null>(null)
@@ -1716,6 +1731,49 @@ export function Sidebar({
             {t('settings.tab.h5Access')}
           </NavItem>
         )}
+        {showResearch && !collapsed && (
+          <NavItem active={!researchExpanded && (activeTabId === PAPERS_TAB_ID || activeTabId === GITHUB_TAB_ID || brainstormOpen)}
+            expanded={researchExpanded} collapsed={false} label={t('research.workspace.title')}
+            onClick={() => setResearchExpanded(open => !open)}
+            icon={<Microscope size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}>
+            {t('research.workspace.title')}
+          </NavItem>
+        )}
+        {showResearch && (collapsed || researchExpanded) && (
+          <div role="group" aria-label={t('research.workspace.title')}
+            className={collapsed ? 'flex flex-col items-center gap-1.5' : 'ml-4 flex min-w-0 flex-col gap-0.5 border-l border-[var(--color-border)] pl-1'}>
+            <NavItem
+              active={activeTabId === PAPERS_TAB_ID}
+              collapsed={collapsed}
+              label={t('research.library.title')}
+              tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+              onClick={() => useTabStore.getState().openTab(PAPERS_TAB_ID, t('research.library.title'), 'papers')}
+              icon={<LibraryBig size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+            >
+              {t('research.library.title')}
+            </NavItem>
+            <NavItem
+              active={activeTabId === GITHUB_TAB_ID}
+              collapsed={collapsed}
+              label={t('research.github.title')}
+              tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+              onClick={() => useTabStore.getState().openTab(GITHUB_TAB_ID, t('research.github.title'), 'github')}
+              icon={<Github size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+            >
+              {t('research.github.title')}
+            </NavItem>
+            <NavItem
+              active={brainstormOpen}
+              collapsed={collapsed}
+              label={t('research.brainstorm.title')}
+              tooltipPlacement={isRightSidebar ? 'bottom-end' : 'bottom-start'}
+              onClick={() => setBrainstormOpen(true)}
+              icon={<FlaskConical size={iconSize} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+            >
+              {t('research.brainstorm.title')}
+            </NavItem>
+          </div>
+        )}
         <NavItem
           active={activeTabId === MARKET_TAB_ID || activeTabId === CONNECTORS_TAB_ID}
           collapsed={collapsed}
@@ -2596,6 +2654,7 @@ export function Sidebar({
         )
       })()}
 
+      {memoryDialog.dialog}
       {contextMenu && createPortal(
         <div
           ref={sessionContextMenuRef}
@@ -2620,6 +2679,17 @@ export function Sidebar({
           >
             {t('common.rename')}
           </SidebarMenuItem>
+          {memoryDialog.visible && memoryDialog.supportsMemory(sessionsById.get(contextMenu.id)) && (
+            <SidebarMenuItem
+              icon={<BookOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+              onClick={() => {
+                setContextMenu(null)
+                memoryDialog.open(contextMenu.id)
+              }}
+            >
+              {t('research.context.mode')}
+            </SidebarMenuItem>
+          )}
           <SidebarMenuItem
             icon={<Copy size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
             onClick={() => handleMarkdown(contextMenu.id, 'copy')}
@@ -2843,6 +2913,13 @@ export function Sidebar({
         loading={isBatchDeleting}
       />
 
+      {showResearch && brainstormOpen && (
+        <Modal open width={940} title={t('research.brainstorm.title')} typography="interface" onClose={() => setBrainstormOpen(false)}>
+          <Suspense fallback={<LoadingState label={t('common.loading')} />}>
+            <Brainstorm initialSessionId={activeSessionTabId ?? useSessionStore.getState().activeSessionId} />
+          </Suspense>
+        </Modal>
+      )}
       <GlobalSearchModal
         open={activeModal === 'globalSearch'}
         onClose={closeModal}
@@ -3303,6 +3380,7 @@ function positionProjectMenu(clientX: number, clientY: number): React.CSSPropert
 }
 
 function NavItem({
+  expanded,
   active,
   collapsed,
   label,
@@ -3313,6 +3391,7 @@ function NavItem({
   shortcut,
   children,
 }: {
+  expanded?: boolean
   active: boolean
   collapsed: boolean
   label: string
@@ -3329,7 +3408,8 @@ function NavItem({
       type="button"
       onClick={onClick}
       aria-label={label}
-      aria-current={active ? 'page' : undefined}
+      aria-expanded={expanded}
+      aria-current={active && expanded === undefined ? 'page' : undefined}
       className={`
         group/nav flex items-center text-[13px] transition-[background-color,color,box-shadow] duration-150
         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--color-surface-sidebar)]
@@ -3346,6 +3426,10 @@ function NavItem({
       <span className={`sidebar-copy min-w-0 flex-1 text-left ${collapsed ? 'sidebar-copy--hidden' : 'sidebar-copy--visible'}`}>
         {children}
       </span>
+      {expanded !== undefined && (
+        <ChevronRight size={14} strokeWidth={ICON_STROKE} aria-hidden="true"
+          className={`shrink-0 text-[var(--color-text-tertiary)] motion-safe:transition-transform ${expanded ? 'rotate-90' : ''}`} />
+      )}
       {shortcut && !collapsed ? (
         <span className="opacity-0 transition-opacity group-hover/nav:opacity-100 group-focus-visible/nav:opacity-100 group-focus-within/nav:opacity-100">
           <Kbd size="xs" appearance="subtle">{shortcut}</Kbd>

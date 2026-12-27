@@ -1,0 +1,169 @@
+import { expect, test } from 'bun:test'
+import { isDeepStrictEqual } from 'node:util'
+import { evidenceLinkSchema, resolveResearchSelection } from '../../../../shared/research.js'
+import { createArtifacts } from './artifacts.js'
+import { answer, legacy, meter, questions, type Sample } from './comparison.fixture.js'
+import { runInput, type RunInput } from './contracts.js'
+import { executeBrainstorm } from './workflow.js'
+
+type Row = Awaited<ReturnType<typeof legacy>>
+type Mode = 'legacy' | RunInput['strategy']
+const scopeId = 'fixture-scope'
+const selection = resolveResearchSelection({ version: 1, brainstorm: true })
+
+async function modern(sample: Sample, strategy: RunInput['strategy']): Promise<Row> {
+  const { budget, materials, question, hits } = sample
+  const { trace, record } = meter(sample)
+  const sent: string[] = []
+  const input = runInput.parse({
+    requestId: sample.id, language: 'en', chosen: { online: false }, question, materials, strategy, budget,
+    model: budget.calls ? { id: 'fixture', kinds: ['artifact'], allowPrivate: false } : undefined,
+  })
+  const signal = new AbortController().signal
+  const start = performance.now()
+  const result = await executeBrainstorm({
+    runId: 'wf_' + strategy + '-' + sample.id, input, selection, signal, scopeId, current: () => true,
+    model: {
+      id: 'fixture', label: 'Offline fixture',
+      async prepare(request) {
+        const { system, content, maxOutputTokens } = request
+        const body = JSON.stringify({ system, content, max_tokens: maxOutputTokens })
+        return {
+          body, outputLimit: maxOutputTokens,
+          async send(abort) {
+            abort.throwIfAborted()
+            sent.push(request.stage)
+            const text = answer(sample, request)
+            return { text, usage: record(body, text) }
+          },
+        }
+      },
+    },
+  })
+  const duration = performance.now() - start
+  expect(result.status).toBe('completed')
+  if (!result.report) throw new Error('Missing report for ' + sample.id)
+  const { evidence, works, conflicts, candidates } = result.report
+  const followup = strategy === 'dispute' && sample.disputed
+  const stages = followup ? ['propose', 'challenge', 'dispute'] : ['propose', 'challenge']
+  const expected = hits.length && budget.tokens >= 24_000 ? stages.slice(0, budget.calls) : []
+  expect(sent).toEqual(expected)
+  expect(result.usage).toMatchObject({
+    modelCalls: trace.calls, inputTokens: trace.inputTokens, outputTokens: trace.outputTokens,
+    modelTokens: trace.inputTokens + trace.outputTokens, reservedTokens: 0, networkRequests: 0,
+  })
+  expect(result.usage.modelTokens).toBeLessThanOrEqual(budget.tokens)
+  expect(result.usage.contextTokens).toBeLessThanOrEqual(budget.tokens)
+  expect(trace.pastLimit).toBe(0)
+
+  // Validate every reference against the originally selected units, independent
+  // of grouping, candidate order or the model's provisional citation numbers.
+  const originals = createArtifacts(scopeId, materials, selection, signal)
+  const source = new Map<string, Sample['hits'][number]>()
+  for (const item of evidence) {
+    const original = hits.find(h => h.title === item.title && h.text === item.quote && h.upstream === item.upstream)
+    if (!original) throw new Error('Unselected evidence in ' + sample.id)
+    expect(await originals.resolve(item.ref)).toMatchObject({ status: 'verified', quote: original.text })
+    source.set(item.ref.digest, original)
+  }
+  expect(evidence).toHaveLength(hits.length)
+  expect(source.size).toBe(hits.length)
+  const links = [...works, ...conflicts, ...candidates].flatMap(row => row.links)
+  const forged = links.filter(link =>
+    !evidenceLinkSchema.safeParse(link).success || !evidence.some(q => isDeepStrictEqual(q.ref, link.ref))
+  ).length
+  expect(forged).toBe(0)
+  const cited = works.filter(work => work.links.length &&
+    work.links.every(link => link.claimId === work.id && source.get(link.ref.digest)?.text === work.text))
+  expect(cited).toHaveLength(works.length)
+  expect(works).toHaveLength(new Set(hits.map(h => h.text)).size)
+  if (sample.scenario === 'version') {
+    expect(works.flatMap(work => work.versions).sort()).toEqual(['v1.0', 'v2.0'])
+  }
+  const titles = works.flatMap(work => work.links.map(link => source.get(link.ref.digest)!.title))
+  expect([...titles].sort()).toEqual(hits.map(h => h.title).sort())
+  const counter = conflicts.flatMap(group => group.links)
+    .filter(link => link.relation === 'contradicts' && source.get(link.ref.digest)?.negative)
+  expect(counter).toHaveLength(hits.filter(h => h.negative).length)
+  expect(candidates).toHaveLength(sent.length ? 1 : 0)
+  for (const candidate of candidates) {
+    expect(candidate.original).toContain(sample.effect)
+    expect(candidate.disputed).toBe(sample.disputed)
+    expect(candidate.decision).toBe('open')
+    expect(candidate.plan.falsification).not.toBe(candidate.plan.success)
+    expect(candidate.plan.variable).toBe(sample.method)
+    expect(candidate.plan.measurement).toContain(sample.metric)
+    expect(candidate.critiques).toHaveLength(sent.length - 1)
+    expect(candidate.links.map(link => source.get(link.ref.digest)!.title).sort()).toEqual([...titles].sort())
+    expect(candidate.links.filter(link => link.relation === 'contradicts')).toHaveLength(counter.length)
+  }
+  return {
+    ...trace, duration, titles, forged, facts: works.length, cited: cited.length, counter: counter.length,
+    readBytes: evidence.reduce((n, item) => n + Buffer.byteLength(item.quote), 0),
+    tiedAsSupport: candidates.filter(c => sample.disputed && !c.disputed).length,
+    plans: candidates.length, followups: sent.filter(stage => stage === 'dispute').length,
+  }
+}
+
+function summarize(rows: Row[], coldMs?: number) {
+  const first = rows.slice(0, questions.length)
+  const sum = (f: (row: Row) => number) => first.reduce((n, row) => n + f(row), 0)
+  const times = rows.map(row => row.duration).sort((a, b) => a - b)
+  const quantile = (p: number) => Number(times[Math.ceil(p * times.length) - 1]!.toFixed(3))
+  const recalls = questions.flatMap(({ hits }, index) => {
+    if (!hits.length) return []
+    const retained = hits.filter(h => first[index]!.titles.slice(0, 4).includes(h.title))
+    return [new Set(retained.map(h => h.upstream)).size / new Set(hits.map(h => h.upstream)).size]
+  })
+  return {
+    questions: first.length, independentRecallAt4: recalls.reduce((a, b) => a + b, 0) / recalls.length,
+    answerable: recalls.length, anchors: sum(r => r.titles.length),
+    duplicateRefs: sum(r => r.titles.length - new Set(r.titles).size),
+    emptyFalseHits: first.filter((r, i) => !questions[i]!.hits.length && (r.facts || r.plans)).length,
+    cited: sum(r => r.cited), facts: sum(r => r.facts), fabricated: sum(r => r.forged),
+    counter: sum(r => r.counter), tiedAsSupport: sum(r => r.tiedAsSupport),
+    goldCounter: questions.flatMap(q => q.hits).filter(h => h.negative).length,
+    plans: sum(r => r.plans), followups: sum(r => r.followups), readBytes: sum(r => r.readBytes),
+    calls: sum(r => r.calls), pastLimit: sum(r => r.pastLimit),
+    input: sum(r => r.inputTokens), output: sum(r => r.outputTokens),
+    timing: { n: times.length, coldMs, p50ms: quantile(0.5), p95ms: quantile(0.95), maxMs: quantile(1) },
+    sampledRssMiB: Math.max(...rows.map(r => r.maxRSS)) / 2 ** 20,
+  }
+}
+
+test('30 fixed questions through the bundled deep-research and both Brainstorm VM policies', async () => {
+  expect(new Set(questions.map(q => q.question)).size).toBe(30)
+  const profile = process.env.B06_PROFILE === '1'
+  const cpu = process.cpuUsage()
+  const modes: Mode[] = ['legacy', 'batch', 'dispute']
+  const rows: Record<Mode, Row[]> = { legacy: [], batch: [], dispute: [] }
+  const cold: Partial<Record<Mode, number>> = {}
+  // Optional timing run: one cold, ten warm-up and two measured passes. Rotate
+  // order per question. Coverage and cost are always for the first 30 only.
+  for (let i = profile ? -11 : 0; i < questions.length * (profile ? 2 : 1); i++) {
+    const sample = questions[(i < 0 ? -(i + 1) * 3 : i) % questions.length]!
+    for (const mode of modes) {
+      const row = mode === 'legacy' ? await legacy(sample) : await modern(sample, mode)
+      if (i === -11) cold[mode] = row.duration
+      if (i >= 0) rows[mode].push(row)
+    }
+    modes.push(modes.shift()!)
+  }
+  // Characterize the old behavior without modifying the public script.
+  const mirror = questions.findIndex(q => q.scenario === 'mirror')
+  expect(rows.legacy[mirror]!.titles).toEqual([questions[mirror]!.hits[0]!.title])
+  expect(rows.legacy[questions.findIndex(q => q.scenario === 'tie')]!.tiedAsSupport).toBeGreaterThan(0)
+  const zero = rows.legacy[questions.findIndex(q => !q.budget.tokens)]!
+  expect(zero.calls).toBeGreaterThan(0)
+  expect(zero.pastLimit).toBe(zero.calls)
+  for (const mode of modes) {
+    const metrics = summarize(rows[mode], cold[mode])
+    if (profile) console.log(mode, JSON.stringify(metrics))
+    if (mode === 'legacy') continue
+    expect(metrics).toMatchObject({
+      independentRecallAt4: 1, anchors: 100, duplicateRefs: 0, emptyFalseHits: 0, fabricated: 0,
+      tiedAsSupport: 0, counter: metrics.goldCounter, cited: metrics.facts, pastLimit: 0,
+    })
+  }
+  if (profile) console.log('shared process', { peakRssKiB: process.resourceUsage().maxRSS, cpuUs: process.cpuUsage(cpu) })
+})

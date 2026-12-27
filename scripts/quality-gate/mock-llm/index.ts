@@ -29,10 +29,13 @@ import { runComputerUseRefreshScenario } from './computerUseRefresh'
 import { runBrowserUseRefreshScenario } from './browserUseRefresh'
 import { runComputerUseAgentDesktopScenario } from './computerUseAgentDesktop'
 import { runConnectorProxyScenario } from './connectorProxy'
+import { runResearchContextScenario } from './researchContext'
 import { runContextUsageScenario } from './contextUsage'
 import { runOutputTokensRecoveryScenario } from './outputTokensRecovery'
 import { runBackgroundNotificationScenario } from './backgroundNotifications'
 import { runPlanModeModelSwitchScenario } from './planModeModelSwitch'
+import { runPaperLibraryScenario } from './paperLibrary'
+import { runGitHubScenario } from './github'
 import { createMockOnlyRunners, describeRequests, MOCK_AGENT_SCENARIOS } from './scenarios'
 
 const MOCK_MODEL = 'mock-model'
@@ -47,10 +50,13 @@ const AGENT_DESKTOP_SCENARIO = 'mock-computer-use-agent-desktop'
 const CONNECTOR_PROXY_SCENARIO = 'mock-connector-proxy'
 const TEAM_REVIEW_SCENARIO = 'mock-team-review'
 const TEAM_RUNTIME_SCENARIO = 'mock-team-runtime-controls'
+const RESEARCH_CONTEXT_SCENARIO = 'mock-research-context'
 const CONTEXT_SUMMARY_SCENARIO = 'mock-context-summary'
 const OUTPUT_TOKENS_SCENARIO = 'mock-output-tokens-recovery'
 const BACKGROUND_NOTIFICATIONS_SCENARIO = 'mock-background-notifications'
 const PLAN_MODE_MODEL_SWITCH_SCENARIO = 'mock-plan-mode-model-switch'
+const PAPER_LIBRARY_SCENARIO = 'mock-paper-library'
+const GITHUB_SCENARIO = 'mock-github-review'
 
 function listArg(argv: string[], name: string) {
   const index = argv.indexOf(name)
@@ -62,9 +68,12 @@ function listArg(argv: string[], name: string) {
 async function main() {
   const argv = process.argv.slice(2)
   if (argv.includes('--list')) {
+    console.log(`  ${PAPER_LIBRARY_SCENARIO.padEnd(32)} Dedicated paper chat, selected page and note approval through the desktop SDK`)
+    console.log(`  ${GITHUB_SCENARIO.padEnd(32)} GitHub review with isolated CLI, offline release evidence and one-time approvals`)
     console.log(`  ${BACKGROUND_NOTIFICATIONS_SCENARIO.padEnd(32)} Settled background agents receive one internal-update instruction while preserving transcript and SDK facts`)
     console.log(`  ${PLAN_MODE_MODEL_SWITCH_SCENARIO.padEnd(32)} ExitPlanMode switches models in-process on Keep planning and across providers on Approve`)
     console.log(`  ${OUTPUT_TOKENS_SCENARIO.padEnd(32)} Bounded output escalation, clean replay and continuation preserve native and explicit budgets`)
+    console.log(`  ${RESEARCH_CONTEXT_SCENARIO.padEnd(32)} Opt-in memory, reversible compaction, scoped history tool and immediate exit`)
     console.log(`  ${CONTEXT_SUMMARY_SCENARIO.padEnd(32)} Resumed Qwen/DeepSeek context summary, full details and fast repeat controls without model requests`)
     console.log(`  ${CONNECTOR_PROXY_SCENARIO.padEnd(32)} Proxied connector save, persisted plugin reload and real old/new CLI tool calls`)
     console.log(`  ${LEAN_SCENARIO.padEnd(32)} Lean CLI tools, recovery, project instructions and request comparison`)
@@ -94,17 +103,32 @@ async function main() {
   const runConnectorProxy = only.length === 0 || only.includes(CONNECTOR_PROXY_SCENARIO)
   const runTeamReview = only.length === 0 || only.includes(TEAM_REVIEW_SCENARIO)
   const runTeamRuntime = only.length === 0 || only.includes(TEAM_RUNTIME_SCENARIO)
+  const runResearchContext = only.length === 0 || only.includes(RESEARCH_CONTEXT_SCENARIO)
   const runContextSummary = only.length === 0 || only.includes(CONTEXT_SUMMARY_SCENARIO)
   const runOutputTokens = only.length === 0 || only.includes(OUTPUT_TOKENS_SCENARIO)
   const runBackgroundNotifications = only.length === 0 || only.includes(BACKGROUND_NOTIFICATIONS_SCENARIO)
   const runPlanModeModelSwitch = only.length === 0 || only.includes(PLAN_MODE_MODEL_SWITCH_SCENARIO)
-  if (scenarios.length === 0 && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runBackgroundNotifications && !runPlanModeModelSwitch) {
+  const runPaperLibrary = only.length === 0 || only.includes(PAPER_LIBRARY_SCENARIO)
+  const runGitHub = only.length === 0 || only.includes(GITHUB_SCENARIO)
+  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runBackgroundNotifications && !runPlanModeModelSwitch) {
     throw new Error(`--only ${only.join(',')} matches no scenario. Use --list.`)
   }
 
   const rootDir = resolve(import.meta.dir, '../../..')
   const artifactDir = join(rootDir, 'artifacts', 'agent-e2e')
   mkdirSync(artifactDir, { recursive: true })
+  if (runResearchContext) {
+    await runResearchContextScenario(rootDir, join(artifactDir, 'research-context'))
+    console.log(`[agent-e2e] PASS ${RESEARCH_CONTEXT_SCENARIO}`)
+  }
+  if (runPaperLibrary) {
+    await runPaperLibraryScenario(rootDir, join(artifactDir, 'paper-library'))
+    console.log(`[agent-e2e] PASS ${PAPER_LIBRARY_SCENARIO}`)
+  }
+  if (runGitHub) {
+    await runGitHubScenario(rootDir, join(artifactDir, 'github-review'))
+    console.log(`[agent-e2e] PASS ${GITHUB_SCENARIO}`)
+  }
   if (runPlanModeModelSwitch) {
     await runPlanModeModelSwitchScenario(rootDir, join(artifactDir, 'plan-mode-model-switch'))
     console.log(`[agent-e2e] PASS ${PLAN_MODE_MODEL_SWITCH_SCENARIO}`)

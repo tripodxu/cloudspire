@@ -148,12 +148,7 @@ import {
   LOCAL_COMMAND_STDOUT_TAG,
 } from '../constants/xml.js'
 import { DiagnosticTrackingService } from '../services/diagnosticTracking.js'
-import {
-  findToolByName,
-  type Tool,
-  type Tools,
-  toolMatchesName,
-} from '../Tool.js'
+import { findToolByName, type Tool, type Tools } from '../Tool.js'
 import {
   FileReadTool,
   type Output as FileReadToolOutput,
@@ -2148,6 +2143,28 @@ export function normalizeMessagesForAPI(
   // Build set of available tool names for filtering unavailable tool references
   const availableToolNames = new Set(tools.map(t => t.name))
 
+  // A single call is cheaper to look up directly. For replay, index names
+  // and aliases together in tool order so an earlier alias can still win
+  // over a later primary name. Keep the index local to this request.
+  let firstCall = true
+  let historyTools: Map<string, Tool> | undefined
+  function lookupHistoryTool(name: string): Tool | undefined {
+    if (firstCall) {
+      firstCall = false
+      return findToolByName(tools, name)
+    }
+    if (!historyTools) {
+      historyTools = new Map()
+      for (const tool of tools) {
+        if (!historyTools.has(tool.name)) historyTools.set(tool.name, tool)
+        for (const alias of tool.aliases ?? []) {
+          if (!historyTools.has(alias)) historyTools.set(alias, tool)
+        }
+      }
+    }
+    return historyTools.get(name)
+  }
+
   // First, reorder attachments to bubble up until they hit a tool result or assistant message
   // Then strip virtual messages — they're display-only (e.g. REPL inner tool
   // calls) and must never reach the API.
@@ -2430,7 +2447,7 @@ export function normalizeMessagesForAPI(
               ...message.message,
               content: message.message.content.map(block => {
                 if (block.type === 'tool_use') {
-                  const tool = tools.find(t => toolMatchesName(t, block.name))
+                  const tool = lookupHistoryTool(block.name)
                   const normalizedInput = tool && !isUnparsedToolInput(block.input)
                     ? normalizeToolInputForAPI(
                         tool,

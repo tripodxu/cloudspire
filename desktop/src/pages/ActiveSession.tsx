@@ -6,6 +6,7 @@ import { openSessionSource } from '@/lib/sessionNavigation'
 import { AgentTeamsPlanCard } from '@/components/agentTeams/AgentTeamsPlanCard'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { ArrowLeft, Folder, GitBranch, GitFork, History, Target, MessageCircleQuestion, TriangleAlert } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { openSideChat } from '@/lib/workspace/openSideChat'
@@ -19,7 +20,7 @@ import {
   useTabStore,
   type TabType,
 } from '../stores/tabStore'
-import { useSessionStore } from '../stores/sessionStore'
+import { getSessionById, useSessionStore } from '../stores/sessionStore'
 import { useSessionRuntimeStore } from '../stores/sessionRuntimeStore'
 import { useUIStore } from '../stores/uiStore'
 import { useChatStore } from '../stores/chatStore'
@@ -403,10 +404,29 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const activeTabId = sessionId ?? selectedTabId
   const activeTabType = useTabStore((s) => s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.type ?? null)
   const activeTabTitle = useTabStore((s) => s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.title)
-  const session = useSessionStore((s) => activeTabId ? s.sessions.find((item) => item.id === activeTabId) : undefined)
+  const session = useSessionStore((s) => getSessionById(s.sessions, activeTabId))
   const connectToSession = useChatStore((s) => s.connectToSession)
   const stopBackgroundTask = useChatStore((s) => s.stopBackgroundTask)
-  const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
+  // The transcript and streaming indicator subscribe to deltas themselves.
+  // This page only needs the transition between empty and populated text.
+  const sessionState = useChatStore(useShallow((state) => {
+    const current = activeTabId ? state.sessions[activeTabId] : undefined
+    if (!current) return undefined
+    return {
+      chatState: current.chatState,
+      tokenUsage: current.tokenUsage,
+      backgroundAgentTasks: current.backgroundAgentTasks,
+      stoppingBackgroundTaskIds: current.stoppingBackgroundTaskIds,
+      messages: current.messages,
+      slashCommandCount: current.slashCommands.length,
+      hasStreamingText: Boolean(current.streamingText),
+      isPreparingTurn: current.isPreparingTurn,
+      agentTaskNotifications: current.agentTaskNotifications,
+      activeGoal: current.activeGoal,
+      historyStatus: current.historyStatus,
+      historyError: current.historyError,
+    }
+  }))
   const fetchSessionTasks = useCLITaskStore((s) => s.fetchSessionTasks)
   const trackedTaskSessionId = useCLITaskStore((s) => s.sessionId)
   const cliTasks = useCLITaskStore((s) => s.tasks)
@@ -438,7 +458,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     sessionState?.messages.length ?? 0,
     session?.messageCount ?? 0,
   )
-  const sessionSlashCommandCount = sessionState?.slashCommands.length ?? 0
+  const sessionSlashCommandCount = sessionState?.slashCommandCount ?? 0
   const agentTeamsSnapshots = useTeamStore((s) => activeTabId
     ? s.workbenchesBySession[activeTabId]?.snapshots
     : undefined)
@@ -572,7 +592,6 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
   const t = useTranslation()
   const messages = sessionState?.messages ?? EMPTY_MESSAGES
-  const streamingText = sessionState?.streamingText ?? ''
   const isPreparingTurn = Boolean(sessionState?.isPreparingTurn)
   const backgroundTasks = useMemo(
     () => Object.values(sessionState?.backgroundAgentTasks ?? {}),
@@ -594,7 +613,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const activeGoal = sessionState?.activeGoal ?? null
   const isEmpty =
     messages.length === 0 &&
-    !streamingText &&
+    !sessionState?.hasStreamingText &&
     !isPreparingTurn &&
     (session?.messageCount ?? 0) === 0
   const compactEmptyHero = isEmpty && showTerminalPanel
@@ -1234,7 +1253,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
           <div className={showTrajectory ? 'hidden' : 'contents'} data-testid="session-composer-slot">
             <ChatInput
               sessionId={activeTabId ?? undefined}
-              visible={active && !showTrajectory}
+              visible={active && !showTrajectory && !isWorkspaceFull}
               variant={isEmpty && !showRightPanel ? 'hero' : 'default'}
               compact={showRightPanel}
             />

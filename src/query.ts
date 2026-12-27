@@ -197,6 +197,7 @@ function isWithheldMaxOutputTokens(
 }
 
 export type QueryParams = {
+  contextTurn?: import('./services/research/context/turn.js').ContextTurn
   messages: Message[]
   systemPrompt: SystemPrompt
   userContext: { [k: string]: string }
@@ -340,7 +341,7 @@ async function* queryLoop(
   )
 
   // eslint-disable-next-line no-constant-condition
-  while (true) {
+  querySteps: while (true) {
     // Destructure state at the top of each iteration. toolUseContext alone
     // is reassigned within an iteration (queryTracking, messages updates);
     // the rest are read-only between continue sites.
@@ -486,6 +487,11 @@ async function* queryLoop(
       appendSystemContext(systemPrompt, systemContext),
     )
 
+    const contextTurn = querySource === 'sdk' && !toolUseContext.agentId ? params.contextTurn : undefined
+    let localReduction = contextTurn ? await contextTurn.beforeCompact({
+      systemPrompt, systemContext, userContext, toolUseContext, forkContextMessages: messagesForQuery,
+    }, snipTokensFreed, maxOutputTokensOverride) : 0
+    snipTokensFreed += localReduction
     queryCheckpoint('query_autocompact_start')
     const {
       compactionResult,
@@ -509,6 +515,7 @@ async function* queryLoop(
     queryCheckpoint('query_autocompact_end')
 
     if (compactionResult) {
+      localReduction = 0
       const {
         preCompactTokenCount,
         postCompactTokenCount,
@@ -612,6 +619,7 @@ async function* queryLoop(
 
     queryCheckpoint('query_setup_start')
     const useStreamingToolExecution = config.gates.streamingToolExecution
+    let executionContext = toolUseContext
     let streamingToolExecutor = useStreamingToolExecution
       ? new StreamingToolExecutor(
           toolUseContext.options.tools,
@@ -709,6 +717,8 @@ async function* queryLoop(
     }
 
     let attemptWithFallback = true
+    let usedLocalCredit = false
+    let contextRevoked = false
 
     // Desktop-only prompt snapshot of the user context prepended below
     // (CLAUDE.md, currentDate, ...). Fire-and-forget; deduped per scope.
@@ -718,15 +728,36 @@ async function* queryLoop(
     try {
       while (attemptWithFallback) {
         attemptWithFallback = false
+        let stopWatching: (() => void) | undefined
         try {
           let streamingFallbackOccured = false
           queryCheckpoint('query_api_streaming_start')
-          for await (const message of deps.callModel({
-            messages: prependUserContext(messagesForQuery, userContext),
+          const projection = contextTurn && await contextTurn.prepare({
+            systemPrompt, systemContext, userContext, toolUseContext, forkContextMessages: messagesForQuery,
+          }, currentModel, maxOutputTokensOverride)
+          // Revocation, a model change or a stale plan invalidates the credit.
+          // Re-run the original guards once, without dispatching an oversized request.
+          if (localReduction && (!projection || projection.reduction < localReduction)) {
+            contextTurn?.withdraw()
+            streamingToolExecutor?.discard()
+            continue querySteps
+          }
+          usedLocalCredit = localReduction > 0
+          localReduction = 0
+          const modelTools = projection?.tool ? [...toolUseContext.options.tools, projection.tool] : toolUseContext.options.tools
+          executionContext = projection?.tool ? { ...toolUseContext, researchContextTool: projection.tool } : toolUseContext
+          if (projection?.tool && streamingToolExecutor) {
+            streamingToolExecutor.discard()
+            streamingToolExecutor = new StreamingToolExecutor(modelTools, canUseTool, executionContext)
+          }
+          stopWatching = projection?.watchRevocation(() => { contextRevoked = true })
+          if (contextRevoked) break
+          for await (const event of deps.callModel({
+            messages: prependUserContext(projection?.messages ?? messagesForQuery, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
-            tools: toolUseContext.options.tools,
-            signal: toolUseContext.abortController.signal,
+            tools: modelTools,
+            signal: projection?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {
                 const appState = toolUseContext.getAppState()
@@ -762,7 +793,8 @@ async function* queryLoop(
                 toolUseContext.options.effortValueOverridesEnv,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
-              apiAttemptBudget: toolUseContext.apiAttemptBudget,
+              ...(projection && { disableNonStreamingFallback: true }),
+              apiAttemptBudget: projection?.apiAttemptBudget ?? toolUseContext.apiAttemptBudget,
               agentId: toolUseContext.agentId,
               addNotification: toolUseContext.addNotification,
               ...(params.taskBudget && {
@@ -775,6 +807,16 @@ async function* queryLoop(
               }),
             },
           })) {
+            if (contextRevoked) break
+            if (projection && event.type === 'stream_event') {
+              const part = event.event
+              if (part.type === 'message_start') projection.reported(part.message?.usage)
+              if (part.type === 'message_delta') projection.reported(part.usage)
+            }
+            // The provider counted the folded request. Keep its usage intact,
+            // with a local hint so a later restore can size the original view.
+            const message = projection?.usageBasis && event.type === 'assistant' && !event.isApiErrorMessage
+              ? { ...event, contextProjection: projection.usageBasis } : event
             // We won't use the tool_calls from the first attempt
             // We could.. but then we'd have to merge assistant messages
             // with different ids and double up on full the tool_results
@@ -802,11 +844,7 @@ async function* queryLoop(
               // from being yielded after the fallback response arrives.
               if (streamingToolExecutor) {
                 streamingToolExecutor.discard()
-                streamingToolExecutor = new StreamingToolExecutor(
-                  toolUseContext.options.tools,
-                  canUseTool,
-                  toolUseContext,
-                )
+                streamingToolExecutor = new StreamingToolExecutor(modelTools, canUseTool, executionContext)
               }
             }
             // Backfill tool_use inputs on a cloned message before yield so
@@ -912,7 +950,9 @@ async function* queryLoop(
 
               if (
                 streamingToolExecutor &&
-                !toolUseContext.abortController.signal.aborted
+                // A tool_use may already be visible when the user revokes.
+                // The aborted executor supplies its matching error result.
+                (contextRevoked || !toolUseContext.abortController.signal.aborted)
               ) {
                 for (const toolBlock of msgToolUseBlocks) {
                   streamingToolExecutor.addTool(toolBlock, message)
@@ -938,6 +978,14 @@ async function* queryLoop(
             }
           }
           queryCheckpoint('query_api_streaming_end')
+          if (projection) {
+            const response = assistantMessages.at(-1)
+            if (response?.isApiErrorMessage || streamingFallbackOccured) contextTurn?.withdraw()
+            // Output truncation can append a synthetic error after the actual
+            // billed response. Keep the real usage even if the grant is spent.
+            await projection.sent(response?.isApiErrorMessage
+              ? assistantMessages.findLast(item => !item.isApiErrorMessage) : response)
+          }
 
           // Yield deferred microcompact boundary message using actual API-reported
           // token deletion count instead of client-side estimates.
@@ -967,6 +1015,8 @@ async function* queryLoop(
             }
           }
         } catch (innerError) {
+          contextTurn?.withdraw()
+          if (contextRevoked) break
           if (innerError instanceof FallbackTriggeredError && fallbackModel) {
             // Fallback was triggered - switch model and retry
             currentModel = fallbackModel
@@ -1024,9 +1074,18 @@ async function* queryLoop(
               'warning',
             )
 
+            if (usedLocalCredit) {
+              // The previous model's output reserve and local projection no
+              // longer apply. Let the stock guards evaluate this model first.
+              streamingToolExecutor?.discard()
+              state = { ...state, toolUseContext, messages: messagesForQuery }
+              continue querySteps
+            }
             continue
           }
           throw innerError
+        } finally {
+          stopWatching?.()
         }
       }
     } catch (error) {
@@ -1075,7 +1134,7 @@ async function* queryLoop(
     }
 
     // Execute post-sampling hooks after model response is complete
-    if (assistantMessages.length > 0) {
+    if (!contextRevoked && assistantMessages.length > 0) {
       void executePostSamplingHooks(
         [...messagesForQuery, ...assistantMessages],
         systemPrompt,
@@ -1538,7 +1597,7 @@ async function* queryLoop(
 
     const toolUpdates = streamingToolExecutor
       ? streamingToolExecutor.getRemainingResults()
-      : runTools(toolUseBlocks, assistantMessages, canUseTool, toolUseContext)
+      : runTools(toolUseBlocks, assistantMessages, canUseTool, executionContext)
 
     for await (const update of toolUpdates) {
       if (update.message) {
@@ -1561,6 +1620,7 @@ async function* queryLoop(
       if (update.newContext) {
         updatedToolUseContext = {
           ...update.newContext,
+          ...(executionContext !== toolUseContext && { researchContextTool: undefined }),
           queryTracking,
         }
       }

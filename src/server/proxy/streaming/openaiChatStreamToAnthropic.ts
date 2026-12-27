@@ -125,7 +125,7 @@ export function openaiChatStreamToAnthropic(
           ended = true
           return
         }
-        let chunk: OpenAIChatStreamChunk
+        let chunk: OpenAIChatStreamChunk & { error?: { code?: string } }
         try {
           chunk = JSON.parse(data)
         } catch {
@@ -164,15 +164,23 @@ export function openaiChatStreamToAnthropic(
         if (field === 'event') eventName = value
       }
       const consumeBuffer = (eof = false) => {
+        // Searching independently for LF and CR rescans the remaining buffer
+        // on every line when the upstream uses just one kind of separator.
+        const breaks = /[\r\n]/g
+        let cursor = 0
         while (!ended) {
-          const newline = buffer.search(/[\r\n]/)
-          if (newline < 0) break
+          breaks.lastIndex = cursor
+          const newline = breaks.exec(buffer)?.index
+          if (newline === undefined) break
           // A trailing CR may be the first half of CRLF in the next byte chunk.
-          if (!eof && buffer[newline] === '\r' && newline === buffer.length - 1) break
-          const width = buffer[newline] === '\r' && buffer[newline + 1] === '\n' ? 2 : 1
-          const line = buffer.slice(0, newline)
-          buffer = buffer.slice(newline + width)
+          if (!eof && buffer.charCodeAt(newline) === 13 && newline === buffer.length - 1) break
+          const width = buffer.charCodeAt(newline) === 13 && buffer.charCodeAt(newline + 1) === 10 ? 2 : 1
+          const line = buffer.slice(cursor, newline)
+          cursor = newline + width
           consumeLine(line)
+        }
+        if (cursor > 0) {
+          buffer = cursor >= buffer.length ? '' : buffer.slice(cursor)
         }
         if (eof && !ended) {
           if (buffer) consumeLine(buffer)

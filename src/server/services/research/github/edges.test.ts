@@ -1,0 +1,249 @@
+import { expect, test } from 'bun:test'
+import { commit, example, identity, release, repo, syncFixture } from './github.fixture.js'
+import { agentEvents, type View } from './operations.js'
+import { createGitHubSource } from './source.js'
+import { counters, GitHubConnection } from './transport.js'
+
+function link(url: URL, page: number, rel: string) {
+  url.searchParams.set('page', String(page))
+  return `<${url}>; rel="${rel}"`
+}
+
+test('a verified divergence retains all compare pages and still marks prior history uncertain', async () => {
+  const { state, store, sync, id } = syncFixture({ ...example, kind: 'branch', detail: 'main' })
+  await sync()
+  const prior = store.get(id)
+  state.time += 1_000
+  state.head = 'd'.repeat(40)
+  const rows = Array.from({ length: 103 }, (_, n) => ({ ...commit, sha: n.toString(16).padStart(40, '0') }))
+  state.override = url => {
+    if (!url.pathname.includes('/compare/')) return
+    const first = url.searchParams.get('page') === '1'
+    return Response.json({ status: 'diverged', total_commits: rows.length, commits: first ? rows.slice(0, 100) : rows.slice(100),
+      ...(first ? { files: [] } : {}),
+    }, { headers: first ? { link: link(url, 2, 'next') } : {} })
+  }
+  expect((await sync()).gaps).toContain('orphan')
+  expect(store.get(id).lastSuccess).toBe(prior.lastSuccess)
+  expect(store.events(id, { limit: 200, kind: 'commit' }).some(e => e.sha === rows[102]!.sha)).toBeTrue()
+  state.time += 1_000
+  expect((await sync()).inserted).toBe(0)
+  store.close()
+})
+
+test('identical pinned file bytes replayed without validators cannot produce another observation', async () => {
+  const { state, store, sync } = syncFixture({ ...example, kind: 'file', detail: 'src/api.ts' })
+  state.override = url => {
+    if (url.pathname.includes('/contents/')) return Response.json({
+      path: 'src/api.ts', type: 'file', size: 3, content: 'YWJj', encoding: 'base64',
+    })
+  }
+  expect((await sync()).complete).toBeTrue()
+  state.time += 10_000
+  expect((await sync()).inserted).toBe(0)
+  store.close()
+})
+
+test('a complete listing can lose more than 100 entries; non-citable rows do not hide later search hits', async () => {
+  const { id, state, store, sync, control } = syncFixture()
+  const rows = Array.from({ length: 108 }, (_, i) => ({ ...release(i), name: 'needle', body: 'needle' }))
+  state.override = url => {
+    if (!url.pathname.endsWith('/releases')) return
+    return url.searchParams.get('page') === '1' ? Response.json(rows.slice(0, 100), { headers: { link: link(url, 2, 'next') } })
+      : Response.json(rows.slice(100))
+  }
+  await sync()
+  state.override = undefined
+  state.releases = []
+  state.time += 1_000
+  expect((await sync()).gaps).toContain('unlisted')
+  expect(store.events(id, { limit: 400 }).filter(e => e.labels.includes('unlisted'))).toHaveLength(108)
+  const source = createGitHubSource({ scopeId: identity.scopeId, grantId: 'grant', canRead: () => true, reader: store, selected: [store.get(id)] })
+  const page = await source.search({ query: 'needle', sourceIds: [id], limit: 2 }, control.signal)
+  expect(page.refs).toHaveLength(2)
+  expect(page.nextCursor).toBeTruthy()
+  store.close()
+})
+
+test('agent search quotes the match rather than an unrelated prefix', async () => {
+  const { id, state, store, sync, control } = syncFixture()
+  state.releases[0]!.body = 'long '.repeat(240) + 'target match'
+  await sync()
+  const view: View = {
+    store, grantId: 'fixture', selected: [store.get(id)], now: state.time, signal: control.signal,
+    guard: () => {}, selection: { version: 1, github: true },
+  }
+  const result = await agentEvents(view, { action: 'search', query: 'target match' })
+  expect(result.events[0]!.quote).toContain('target match')
+  expect(result.events[0]!.ref.start).toBeGreaterThan(0)
+  store.close()
+})
+
+test('the first-page poll deadline persists while a later page awaits consistency validation', async () => {
+  const { state, store, sync, id } = syncFixture()
+  state.override = (url, headers) => {
+    if (!url.pathname.endsWith('/releases')) return
+    if (url.searchParams.get('page') === '2') return Response.json([release(2)])
+    const meta = { etag: '"poll"', link: link(url, 2, 'next'), 'x-poll-interval': '65' }
+    return headers.has('if-none-match') ? new Response(null, { status: 304, headers: meta })
+      : Response.json([release(1)], { headers: meta })
+  }
+  const nextAt = state.time + 65_000
+  expect(await sync()).toMatchObject({ complete: false, gaps: ['rate'], nextAt })
+  const count = state.requests.length
+  expect(await sync()).toMatchObject({ requests: 0, complete: false, nextAt })
+  expect(state.requests.length).toBe(count)
+  expect(store.get(id).lastSuccess).toBeNull()
+  state.time = nextAt
+  expect(await sync()).toMatchObject({ complete: true })
+  expect(store.events(id, { kind: 'release', limit: 20 })).toHaveLength(2)
+  // Revalidating page 1 at the end of the sweep renewed its own interval.
+  const afterSweep = state.requests.length
+  expect(await sync()).toMatchObject({ complete: false, nextAt: nextAt + 65_000, gaps: ['rate'] })
+  expect(state.requests.slice(afterSweep).some(r => r.path.includes('/releases'))).toBeFalse()
+  store.close()
+})
+
+test('a release returning to earlier text without updated_at is one new observation, never a new publication', async () => {
+  const { state, store, sync, id } = syncFixture()
+  await sync()
+  const first = store.latest(id, 'release:RL_1')!
+  for (const body of ['B', release(1).body, 'B', release(1).body]) {
+    state.time += 60_000
+    state.releases[0]!.body = body
+    expect(await sync()).toMatchObject({ inserted: 1, complete: true })
+    const latest = store.latest(id, 'release:RL_1')!
+    expect(latest.text).toBe(body)
+    expect(latest.at).toBe(first.at)
+    expect(latest.id).not.toBe(first.id)
+    state.time += 60_000
+    state.override = url => url.pathname.endsWith('/releases') ? Response.json(state.releases) : undefined
+    expect(await sync()).toMatchObject({ inserted: 0, complete: true })
+    state.override = undefined
+  }
+  expect(store.events(id, { kind: 'release', limit: 10 })).toHaveLength(5)
+  expect(store.event(id, first.id)).toEqual(first)
+  store.close()
+})
+
+test('a replacement public repository cannot supply later pages to an interrupted original', async () => {
+  const { state, store, sync, id } = syncFixture()
+  expect((await sync(1)).gaps).toEqual(['budget'])
+  state.repository.node_id = 'R_REPLACEMENT'
+  state.releases = [release(9)]
+  expect(await sync()).toMatchObject({ complete: false, requests: 1, gaps: ['revoked'] })
+  expect(state.requests.at(-1)?.path).toBe('/repos/lab/example')
+  expect(store.get(id)).toMatchObject({ frozen: true, lastSuccess: null })
+  expect(store.db.query("SELECT id FROM events WHERE entity LIKE 'release:%'").all()).toHaveLength(0)
+  store.close()
+})
+
+test('a changed overlap after a failed page cannot complete the old sweep or silently retain missing items', async () => {
+  const { state, store, sync, id } = syncFixture()
+  let first = true
+  state.override = url => {
+    if (!url.pathname.endsWith('/releases')) return
+    if (url.searchParams.get('page') === '2') return first ? new Response(null, { status: 503 }) : Response.json([release(3)])
+    return Response.json([release(first ? 1 : 2)], { headers: { link: link(url, 2, 'next') } })
+  }
+  expect((await sync()).gaps).toContain('network')
+  first = false
+  expect(await sync()).toMatchObject({ complete: false, gaps: ['drift'] })
+  expect(store.get(id).lastSuccess).toBeNull()
+  expect((await sync()).complete).toBeTrue()
+  expect(store.events(id, { kind: 'release', limit: 20 }).filter(e => !e.labels.includes('unlisted'))).toHaveLength(3)
+  store.close()
+})
+
+test('reconnecting from a different project cannot bypass a shared account or anonymous retry deadline', async () => {
+  const { state, store, connection, runtime, control } = syncFixture()
+  const signal = control.signal
+  state.override = () => new Response(null, { status: 429, headers: { 'retry-after': '60' } })
+  await expect(connection.reader(signal, counters(), 1).get('/repos/lab/example')).rejects.toThrow()
+  const other = new GitHubConnection('github.com', runtime)
+  await expect(other.reader(signal, counters(), 1).get('/repos/lab/other')).rejects.toThrow()
+  expect(state.requests).toHaveLength(1)
+  state.private = true
+  state.override = undefined
+  await other.bindPrivate(signal)
+  expect(state.requests).toHaveLength(2)
+  state.override = () => new Response(null, { status: 429, headers: { 'retry-after': '60' } })
+  await expect(other.reader(signal, counters(), 1).verify('Lab/Other')).rejects.toThrow()
+  const reload = new GitHubConnection('github.com', runtime)
+  await expect(reload.bindPrivate(signal)).rejects.toThrow()
+  expect(state.requests).toHaveLength(3)
+  state.time += 60_000
+  state.override = undefined
+  const retry = new GitHubConnection('github.com', runtime)
+  await retry.bindPrivate(signal)
+  expect(state.requests).toHaveLength(4)
+  store.close()
+})
+
+test('a 403 reporting secondary rate limiting without headers backs off without freezing the repository', async () => {
+  const { state, store, sync, id } = syncFixture()
+  state.override = () => Response.json({ message: 'You have exceeded a secondary rate limit.' }, { status: 403 })
+  expect(await sync()).toMatchObject({ nextAt: state.time + 60_000, gaps: ['rate'] })
+  expect(store.get(id).frozen).toBeFalse()
+  expect((await sync()).requests).toBe(0)
+  state.time += 60_000
+  expect(await sync()).toMatchObject({ nextAt: state.time + 120_000, gaps: ['rate'] })
+  state.time += 120_000
+  state.override = undefined
+  expect((await sync()).complete).toBeTrue()
+  store.close()
+})
+
+test('successful overlap probes cannot reset repeated secondary limits on page two', async () => {
+  const { state, store, sync } = syncFixture()
+  state.override = url => {
+    if (!url.pathname.endsWith('/releases')) return
+    if (url.searchParams.get('page') === '2') return new Response(null, { status: 429 })
+    return Response.json([release(1)], { headers: { link: link(url, 2, 'next') } })
+  }
+  expect(await sync()).toMatchObject({ nextAt: state.time + 60_000, gaps: ['rate'] })
+  state.time += 60_000
+  expect(await sync()).toMatchObject({ nextAt: state.time + 120_000, gaps: ['rate'] })
+  state.time += 120_000
+  state.override = undefined
+  expect((await sync()).gaps).toContain('drift')
+  expect((await sync()).complete).toBeTrue()
+  expect(store.quota()).toEqual({ failures: 0, untilMs: 0 })
+  state.override = () => new Response(null, { status: 403 })
+  expect(await sync()).toMatchObject({ nextAt: 0, gaps: ['revoked'] })
+  store.close()
+})
+
+test('a short nonterminal search or comparison page cannot stand in for 100 items', async () => {
+  const topic = syncFixture({ kind: 'topic', value: 'retrieval' })
+  topic.state.override = url => Response.json({ items: [repo], total_count: 101, incomplete_results: false },
+    { headers: { link: link(url, 2, 'next') } })
+  expect((await topic.sync()).gaps).toContain('partial')
+  expect(topic.store.get(topic.id).lastSuccess).toBeNull()
+  topic.store.close()
+
+  const { state, store, id, sync } = syncFixture({ ...example, kind: 'branch', detail: 'main' })
+  await sync()
+  const base = store.get(id).head
+  state.head = 'b'.repeat(40)
+  state.override = url => url.pathname.includes('/compare/')
+    ? Response.json({ status: 'ahead', total_commits: 101, commits: [commit], files: [] },
+      { headers: { link: link(url, 2, 'next') } })
+    : undefined
+  expect((await sync()).gaps).toContain('partial')
+  expect(store.get(id).head).toEqual(base)
+  store.close()
+})
+
+test('next is a valid repo name and a 304 can advertise a new page', async () => {
+  const { state, runtime, control, store } = syncFixture()
+  const reader = new GitHubConnection('github.com', runtime).reader(control.signal, counters(), 3)
+  const path = '/repos/lab/next/releases?page=2'
+  state.override = url => Response.json([], { headers: { etag: '"v1"', link: link(url, 1, 'prev') } })
+  const page = await reader.get(path)
+  expect(page.validator.next).toBeFalse()
+  state.override = url => new Response(null, { status: 304, headers: { link: link(url, 3, 'next') } })
+  const next = await reader.get(path, page.validator)
+  expect(next.validator.next).toBeTrue()
+  store.close()
+})

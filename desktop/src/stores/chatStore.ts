@@ -6772,21 +6772,24 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       case 'content_delta':
         if (get().sessions[sessionId]?.awaitingStopIdle) break
         let receivedLiveDelta = false
-        if (msg.text !== undefined) {
-          if (!get().sessions[sessionId]) break
+        if (msg.text) {
+          const current = get().sessions[sessionId]
+          if (!current) break
           receivedLiveDelta = true
           appendPendingDelta(sessionId, msg.text)
+          // Only the active block's opening text bypasses the delay. Keep any
+          // earlier background batch in order when the user switches tabs.
           if (!flushTimerBySession.has(sessionId)) {
-            const timer = setTimeout(() => {
-              const text = pendingDeltaBySession.get(sessionId) ?? ''
-              pendingDeltaBySession.delete(sessionId)
-              flushTimerBySession.delete(sessionId)
+            const flush = () => {
+              const text = consumePendingDelta(sessionId)
+              if (!text) return
               update((s) => ({
                 streamingText: s.streamingText + text,
                 streamingResponseChars: s.streamingResponseChars + text.length,
               }))
-            }, 50)
-            flushTimerBySession.set(sessionId, timer)
+            }
+            if (!current.streamingText && sessionId === useTabStore.getState().activeTabId) flush()
+            else flushTimerBySession.set(sessionId, setTimeout(flush, 50))
           }
         }
         if (msg.toolInput !== undefined) {
@@ -7858,6 +7861,16 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           ) {
             scheduleCollaborationHistoryRefresh(affectedId)
           }
+        }
+        if (msg.subtype === 'paper_library_revoked') {
+          // A pending discovery from the paired CLI must not restore the
+          // retired skill. Keep user, project and plugin commands intact.
+          advanceSlashCommandGeneration(sessionId)
+          update(session => ({
+            slashCommands: session.slashCommands.filter(command =>
+              command.name !== 'paper-library' || command.source !== undefined || command.kind === 'agent'),
+          }))
+          break
         }
         if (msg.subtype === 'slash_commands' && Array.isArray(msg.data)) {
           const slashGeneration = advanceSlashCommandGeneration(sessionId)

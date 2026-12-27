@@ -14,7 +14,7 @@ import {
   summarizeDay,
   type DailyModelSeries,
   type DayActivity,
-  type RankedModel,
+  type ChartModel,
 } from './usageModel'
 
 const WIDTH = 928
@@ -26,7 +26,10 @@ const BESIDE_GAP = 14
 
 type Props = {
   days: DailyModelSeries[]
-  models: RankedModel[]
+  models: ChartModel[]
+  /** A sampled source cannot establish zero usage for an empty slot. */
+  missingLabel?: string
+  ariaLabel?: string
   /** Sessions, messages and tool calls per date, for the day card. */
   activity: ReadonlyMap<string, DayActivity>
   locale: Locale
@@ -34,12 +37,12 @@ type Props = {
 }
 
 /**
- * The last 90 days, one column per day, stacked by model on a zero baseline. Height is the value,
+ * The selected dates, one column per day, stacked by model on a zero baseline. Height is the value,
  * read against the grid lines and the labelled peak; color is the model. Pointing at a day previews
  * its total and what each model spent; clicking pins a card with that day's detail, and clicking it
  * again (or Esc) puts it away.
  */
-export function TokenStreamChart({ days, models, activity, locale, className }: Props) {
+export function TokenStreamChart({ days, models, activity, locale, className, missingLabel, ariaLabel }: Props) {
   const t = useTranslation()
   const geometry = useMemo(() => buildColumnGeometry(days, models, WIDTH, HEIGHT), [days, models])
   const frameRef = useRef<HTMLDivElement | null>(null)
@@ -118,7 +121,10 @@ export function TokenStreamChart({ days, models, activity, locale, className }: 
     setSelectedDate((current) => (current === day.date ? null : day.date))
   }
   const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && summary) closeCard()
+    if (event.key === 'Escape' && summary) {
+      if (event.currentTarget instanceof Element && event.currentTarget.closest('[role="dialog"]')) event.stopPropagation()
+      closeCard()
+    }
   }
 
   // Beside the day, on whichever side has room, and never off the chart.
@@ -158,7 +164,7 @@ export function TokenStreamChart({ days, models, activity, locale, className }: 
         <svg
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           role="img"
-          aria-label={t('settings.activity.streamLabel')}
+          aria-label={ariaLabel ?? t('settings.activity.streamLabel')}
           className="block h-auto w-full overflow-visible"
         >
           {showHover ? (
@@ -235,7 +241,9 @@ export function TokenStreamChart({ days, models, activity, locale, className }: 
                   else dayButtons.current.delete(day.date)
                 }}
                 type="button"
-                aria-label={`${formatDateLabel(day.date, locale)} · ${formatTokenAmount(day.total, locale).text} ${t('settings.activity.tokens')} (${formatTokenAmountExact(day.total)})`}
+                aria-label={!active && missingLabel
+                  ? `${formatDateLabel(day.date, locale)} · ${missingLabel}`
+                  : `${formatDateLabel(day.date, locale)} · ${formatTokenAmount(day.total, locale).text} ${t('settings.activity.tokens')} (${formatTokenAmountExact(day.total)})`}
                 aria-pressed={active ? summary?.date === day.date : undefined}
                 aria-disabled={active ? undefined : true}
                 tabIndex={active ? 0 : -1}

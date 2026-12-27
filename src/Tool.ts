@@ -162,6 +162,8 @@ export type SDKStatusDetail = {
 }
 
 export type ToolUseContext = {
+  /** One main SDK attempt only. Never added to the inherited tool pool. */
+  researchContextTool?: Tool
   options: {
     commands: Command[]
     debug: boolean

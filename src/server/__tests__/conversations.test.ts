@@ -1054,6 +1054,28 @@ describe('ConversationService', () => {
       .toBeLessThanOrEqual(MAX_CAPTURED_SDK_MESSAGE_BYTES)
   })
 
+  it('reuses raw frame sizes and evicts whole SDK entries within both diagnostic limits', () => {
+    const svc = new ConversationService()
+    const session = { sdkMessages: [] as { seq: number }[], sdkMessageBytes: 0 }
+    const frames = Array.from({ length: 100 }, (_, seq) => ({
+      type: 'stream_event', seq, output: '好'.repeat(seq < 50 ? 1 : 12_000),
+    }))
+    const sizes = frames.map(frame => Buffer.byteLength(JSON.stringify(frame)))
+    const serialize = spyOn(JSON, 'stringify')
+    try {
+      for (const frame of frames) {
+        ;(svc as any).retainSdkMessage(session, frame, sizes[frame.seq])
+        if (frame.seq === 49) expect(session.sdkMessages).toHaveLength(40)
+      }
+      expect(serialize).not.toHaveBeenCalled()
+    } finally { serialize.mockRestore() }
+    const kept = session.sdkMessages
+    expect(kept).toEqual(frames.slice(-kept.length))
+    expect(kept).toHaveLength(14)
+    expect(session.sdkMessageBytes).toBe(kept.reduce((total, item) => total + sizes[item.seq]!, 0))
+    expect(session.sdkMessageBytes).toBeLessThanOrEqual(MAX_CAPTURED_SDK_TOTAL_BYTES)
+  })
+
   it('should cap the total byte size of recent SDK diagnostics', () => {
     const svc = new ConversationService()
     let callbackCount = 0

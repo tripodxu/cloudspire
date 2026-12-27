@@ -100,7 +100,8 @@ function screenshotTurn() {
   ] })]
 }
 
-async function run(model: string, queued: Array<() => Response>, messages: Message[] = screenshotTurn()) {
+async function run(model: string, queued: Array<() => Response>, messages: Message[] = screenshotTurn(),
+  apiAttemptBudget?: { remaining: number }, disableNonStreamingFallback?: boolean) {
   responses = [...queued]
   requests = []
   // biome-ignore lint/suspicious/noExplicitAny: collects heterogeneous stream messages
@@ -110,6 +111,7 @@ async function run(model: string, queued: Array<() => Response>, messages: Messa
     systemPrompt: asSystemPrompt([]), thinkingConfig: { type: 'disabled' }, tools: [],
     signal: new AbortController().signal,
     options: { model, querySource: 'insights', agents: [], isNonInteractiveSession: true,
+      apiAttemptBudget, disableNonStreamingFallback,
       hasAppendSystemPrompt: false, mcpTools: [], enablePromptCaching: false,
       getToolPermissionContext: async () => getEmptyToolPermissionContext() },
   })) {
@@ -126,6 +128,20 @@ async function run(model: string, queued: Array<() => Response>, messages: Messa
     })),
   }
 }
+
+test('only a request that forbids non-streaming replay suppresses the ordinary 404 fallback', async () => {
+  const input = [createUserMessage({ content: 'synthetic context' })]
+  const ordinary = await run('ordinary', [rejected(404, 'stream unavailable'), answered], input, { remaining: 2 })
+  expect(ordinary.bodies).toHaveLength(2)
+  expect(ordinary.errors).toBeEmpty()
+  const budget = { remaining: 2 }
+  const reply = await run('protected', [rejected(404, 'stream unavailable'), answered], input, budget, true)
+  expect(reply.bodies).toHaveLength(1)
+  expect(budget.remaining).toBe(1)
+  expect(reply.errors).toHaveLength(1)
+  const none = await run('exhausted', [answered], input, { remaining: 0 }, true)
+  expect(none.bodies).toHaveLength(0)
+})
 
 test('an explicit image refusal is re-sent without images, then remembered for the model', async () => {
   const first = await run('text-only-model', [rejected(400, IMAGE_REFUSAL), answered])

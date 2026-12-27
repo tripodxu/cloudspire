@@ -110,6 +110,23 @@ describe('tokenCountWithEstimation', () => {
     expect(tokenCountWithEstimation(messages)).toBeGreaterThanOrEqual(241_000)
   })
 
+  test('restoring a locally folded exchange after restart does not reuse its smaller physical window', () => {
+    const observed = { input_tokens: 400, output_tokens: 50, cache_creation_input_tokens: 100, cache_read_input_tokens: 250 }
+    const head = { type: 'user', message: { content: 'x'.repeat(120_000) } }
+    const response = assistant('local answer', observed)
+    const legacy = [head, response]
+    expect(tokenCountWithEstimation(legacy)).toBe(800)
+    for (const contextProjection of [null, true, { version: 2, fixedTokens: 10 }, { version: 1, fixedTokens: -1 }]) {
+      expect(tokenCountWithEstimation([head, { ...response, contextProjection }])).toBe(800)
+    }
+    const restored = JSON.parse(JSON.stringify([head, { ...response, contextProjection: { version: 1, fixedTokens: 301 } }]))
+    const estimate = tokenCountWithEstimation([head])
+    expect(tokenCountWithEstimation(restored)).toBeGreaterThanOrEqual(estimate + 301)
+    // Cost, cache and last-response reports remain provider truth.
+    expect(getCurrentUsage(restored)).toEqual(observed)
+    expect(tokenCountWithEstimation([...restored, response])).toBe(800)
+  })
+
   test('falls back to full estimation when only placeholder usage exists', () => {
     const messages = [
       { type: 'user', message: { content: 'x'.repeat(400_000) } },

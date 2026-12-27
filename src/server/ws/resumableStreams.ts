@@ -70,21 +70,41 @@ type Frame = string | ReplayBlock
 const COMPACT_THRESHOLD = 512 * 1024
 const COMPACT_UNITS = 128 * 1024
 
+function frameCount(stream: Stream): number {
+  return stream.frames.length - stream.head
+}
+
+function compactHeadIfNeeded(stream: Stream): void {
+  if (stream.head >= 256 && stream.head * 2 >= stream.frames.length) {
+    stream.frames = stream.frames.slice(stream.head)
+    stream.compactFrom = Math.max(0, stream.compactFrom - stream.head)
+    stream.head = 0
+  }
+}
+
 function dropFrame(stream: Stream) {
-  const seq = stream.seq - stream.frames.length + 1
-  const frame = stream.frames.shift()!
+  const count = frameCount(stream)
+  if (count <= 0) return
+  const seq = stream.seq - count + 1
+  const frame = stream.frames[stream.head]!
+  // Clear reference so GC can reclaim dropped strings/blocks immediately.
+  stream.frames[stream.head] = ''
+  stream.head += 1
+  if (stream.compactFrom < stream.head) stream.compactFrom = stream.head
   if (typeof frame === 'string') stream.units -= frame.length
   else {
     const i = seq - frame.firstSeq
     stream.units -= frame.offsets[i + 1]! - frame.offsets[i]!
   }
+  compactHeadIfNeeded(stream)
 }
 
 function* replayText(stream: Stream) {
   let raw = ''
   let previous: ReplayBlock | undefined
-  let seq = stream.seq - stream.frames.length
-  for (const frame of stream.frames) {
+  let seq = stream.seq - frameCount(stream)
+  for (let idx = stream.head; idx < stream.frames.length; idx++) {
+    const frame = stream.frames[idx]!
     seq++
     if (typeof frame === 'string') {
       yield frame
@@ -134,6 +154,7 @@ export function parseResumeRequest(params: URLSearchParams): ResumeRequest | und
 
 class Stream {
   frames: Frame[] = []
+  head = 0
   units = 0
   compactFrom = 0
   nextCompactAt = COMPACT_THRESHOLD
@@ -174,6 +195,7 @@ function compactDetached(stream: Stream) {
     stream.compactPending = false
     if (stream.ended || stream.physical || stream.units < stream.nextCompactAt) return
     const frames = stream.frames
+    if (stream.compactFrom < stream.head) stream.compactFrom = stream.head
     while (stream.compactFrom < frames.length && typeof frames[stream.compactFrom] !== 'string') {
       stream.compactFrom++
     }
@@ -245,6 +267,7 @@ export function createResumableSocketHandler<T extends SessionSocketHandler>(inn
     if (stream.expiry) clearTimer(stream.expiry)
     streams.delete(stream.key)
     stream.frames = []
+    stream.head = 0
     stream.units = 0
     const physical = stream.physical
     stream.physical = undefined
@@ -268,7 +291,7 @@ export function createResumableSocketHandler<T extends SessionSocketHandler>(inn
       : text.startsWith('{') ? `{"seq":${stream.seq},${text.slice(1)}` : text
     stream.frames.push(numbered)
     stream.units += numbered.length
-    while (stream.frames.length > 1 && (stream.frames.length > limits.frames || stream.units > limits.bytes)) {
+    while (frameCount(stream) > 1 && (frameCount(stream) > limits.frames || stream.units > limits.bytes)) {
       dropFrame(stream)
       // A detached client can no longer resume without a gap; stop holding the session for it.
       if (!stream.physical) {
@@ -295,16 +318,18 @@ export function createResumableSocketHandler<T extends SessionSocketHandler>(inn
   const trim = (stream: Stream, ack: number) => {
     if (ack >= stream.seq) {
       stream.frames.length = 0
+      stream.head = 0
+      stream.compactFrom = 0
       stream.units = 0
       return
     }
-    while (stream.frames.length > stream.seq - ack) dropFrame(stream)
+    while (frameCount(stream) > stream.seq - ack) dropFrame(stream)
   }
 
   const detach = (stream: Stream, now = Date.now()) => {
     stream.physical = undefined
     stream.detachedAt = now
-    stream.compactFrom = 0
+    stream.compactFrom = stream.head
     stream.nextCompactAt = COMPACT_THRESHOLD
     compactDetached(stream)
     stream.expiry = setTimer(() => end(stream, 1001, 'Resume window expired'), windowMs)
@@ -362,7 +387,7 @@ export function createResumableSocketHandler<T extends SessionSocketHandler>(inn
       }
       const reason = request.epoch !== epoch ? 'epoch'
         : !existing ? 'expired'
-        : request.ack > existing.seq || request.ack < existing.seq - existing.frames.length ? 'gap'
+        : request.ack > existing.seq || request.ack < existing.seq - frameCount(existing) ? 'gap'
         : undefined
       if (reason || !existing) {
         // Refuse on this socket instead of opening a new session connection on
@@ -468,9 +493,10 @@ export function createResumableSocketHandler<T extends SessionSocketHandler>(inn
     get replayBufferUsage() {
       const usage = { frames: 0, packedFrames: 0, packedBytes: 0, utf8Bytes: 0 }
       for (const stream of streams.values()) {
-        usage.frames += stream.frames.length
+        usage.frames += frameCount(stream)
         let previous: ReplayBlock | undefined
-        for (const frame of stream.frames) {
+        for (let idx = stream.head; idx < stream.frames.length; idx++) {
+          const frame = stream.frames[idx]!
           if (typeof frame !== 'string') {
             usage.packedFrames++
             if (frame !== previous) usage.packedBytes += frame.packed.byteLength

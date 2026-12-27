@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
+import { closeGitHubAgents, gitHubAgentAvailable, handleGitHubProxy, isGitHubAgent } from './services/research/github/agent.js'
+import { researchLifecycle } from './services/research/lifecycle.js'
 import { handleApiRequest } from './router.js'
 import type { WebSocketData } from './ws/handler.js'
 import { createResumableSocketHandler, parseResumeRequest, type SessionSocketHandler } from './ws/resumableStreams.js'
@@ -23,7 +25,7 @@ import { setServerPort } from './services/serverPort.js'
 import { lookupWorkspaceMediaGrant } from './services/workspaceMediaGrant.js'
 import { localIndexCoordinator } from './services/localIndex/coordinator.js'
 import { searchContentCoordinator } from './services/localIndex/searchContentCoordinator.js'
-import { OPENAI_CODEX_REDIRECT_PATH } from '../services/openaiAuth/client.js'
+import { OPENAI_CODEX_REDIRECT_PATH } from '../services/openaiAuth/constants.js'
 import { enableConfigs } from '../utils/config.js'
 import { diagnosticsService } from './services/diagnosticsService.js'
 import { apiPerformanceMonitor } from './services/apiPerformanceMonitor.js'
@@ -41,6 +43,7 @@ import {
 } from './runtimeLoadState.js'
 import {
   classifyH5Request,
+  isLoopbackHost,
   resolveTrustedRendererOrigin,
   isH5AccessControlPath,
   isLocalCredentialOnlyPath,
@@ -829,6 +832,35 @@ export function startServer(port = PORT, host = HOST) {
           }
           return resp
         }
+        const githubCaller = isGitHubAgent(req.headers.get('x-session-id') ?? '')
+        const githubProxy = githubCaller && url.pathname.startsWith('/proxy/providers/')
+        if (githubProxy || url.pathname === '/api/research/github/tool' || url.pathname === '/api/research/github/admit') {
+          if (serverMode !== 'local' || !isLoopbackHost(server.requestIP(req)?.address ?? '') || !isLoopbackHost(url.hostname)) {
+            return new Response('Forbidden', { status: 403 })
+          }
+          if (!gitHubAgentAvailable(req.headers.get('x-session-id') ?? '')) {
+            return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+          }
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
+          if (!caller || !gitHubAgentAvailable(caller)) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+          if (migrationMaintenance.isActive) return migrationUnavailableResponse()
+          if (githubProxy) return handleGitHubProxy(req, caller)
+          if (url.pathname === '/api/research/github/admit') {
+            return (await import('./services/research/github/model.js')).handleModelAdmission(req, caller)
+          }
+          return (await import('./api/research/github.js')).handleGitHubToolApi(req, caller)
+        }
+        if (githubCaller) return new Response('Forbidden', { status: 403 })
+        if (url.pathname === '/api/research/papers/tool') {
+          if (serverMode !== 'local' || !isLoopbackHost(server.requestIP(req)?.address ?? '') || !isLoopbackHost(url.hostname)) {
+            return new Response('Forbidden', { status: 403 })
+          }
+          const runtime = await ensureSessionRuntimeLoaded()
+          const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
+          if (!caller) return Response.json({ error: 'Invalid session credential' }, { status: 401 })
+          return migrationMaintenance.track((await import('./api/research/papers.js')).handlePaperToolApi(req, caller))
+        }
         if (url.pathname === '/api/scheduled-task-tools') {
           const runtime = await ensureSessionRuntimeLoaded()
           const caller = authenticateCollaborationCaller(req, (id, token) => runtime.conversationService.authorizeSdkConnection(id, token))
@@ -922,6 +954,10 @@ export function startServer(port = PORT, host = HOST) {
           ? url.pathname.split('/').pop() || ''
           : ''
         const sdkToken = url.searchParams.get('token')
+        if (isGitHubAgent(sdkSessionId) && (serverMode !== 'local' || origin ||
+          !isLoopbackHost(clientAddress ?? '') || !isLoopbackHost(url.hostname))) {
+          return new Response('Forbidden', { status: 403 })
+        }
         const localAccessAuthorized =
           isLocalAccessAuthorized(req, localTokenOverride) ||
           petAccessAuthorized ||
@@ -1112,6 +1148,12 @@ export function startServer(port = PORT, host = HOST) {
             return new Response('Invalid session ID', { status: 400 })
           }
           const wsRequestKind = classifyH5Request(req, url, h5RequestContext)
+          const github = isGitHubAgent(sessionId)
+          if (github && (serverMode !== 'local' || wsRequestKind !== 'local-trusted' ||
+            !isLoopbackHost(clientAddress ?? '') || !isLoopbackHost(url.hostname) ||
+            !isLocalAccessAuthorized(req, localTokenOverride) || !gitHubAgentAvailable(sessionId))) {
+            return new Response('Forbidden', { status: 403 })
+          }
           await ensureSessionRuntimeLoaded()
           const upgraded = server.upgrade(req, {
             data: {
@@ -1119,6 +1161,8 @@ export function startServer(port = PORT, host = HOST) {
               connectedAt: Date.now(),
               channel: 'client',
               clientKind: petAccessAuthorized ? 'pet' : 'full',
+              localRenderer: wsRequestKind === 'local-trusted' && !petAccessAuthorized && !usageWidgetAccessAuthorized &&
+                localAccessAuthorized && serverMode === 'local' && isLoopbackHost(clientAddress ?? ''),
               remoteClient: wsRequestKind === 'remote-desktop' || wsRequestKind === 'h5-browser',
               powerActivityLeaseAuthorized: !petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride),
               sdkToken: null,
@@ -1130,7 +1174,7 @@ export function startServer(port = PORT, host = HOST) {
                 !petAccessAuthorized &&
                 url.searchParams.get('livePreview') === '1' &&
                 (wsRequestKind === 'local-trusted' || wsRequestKind === 'remote-desktop'),
-              ...(petAccessAuthorized ? {} : { resume: parseResumeRequest(url.searchParams) }),
+              ...(petAccessAuthorized || github ? {} : { resume: parseResumeRequest(url.searchParams) }),
               ...(wsAdminTokenId ? { adminTokenId: wsAdminTokenId } : {}),
             } as TrackedWebSocketData,
           })
@@ -1274,11 +1318,19 @@ export function startServer(port = PORT, host = HOST) {
 
           try {
             const requestKind = classifyH5Request(req, url, h5RequestContext)
+            if (/^\/api\/(?:sessions|conversations)\/(?:[^/]+\/side-chats\/)?side-github-/.test(url.pathname) &&
+              (serverMode !== 'local' || requestKind !== 'local-trusted' || !isLocalAccessAuthorized(req) ||
+                !isLoopbackHost(clientAddress ?? '') || !isLoopbackHost(url.hostname))) {
+              return new Response('Forbidden', { status: 403 })
+            }
             const response = await settleResponseOnRequestAbort(
               req,
               handleApiRequest(req, url, {
                 remoteBrowser: requestKind === 'h5-browser',
                 requestKind,
+                localRenderer: requestKind === 'local-trusted' && !petAccessAuthorized && !usageWidgetAccessAuthorized &&
+                  localAccessAuthorized && serverMode === 'local' && isLoopbackHost(clientAddress ?? '') &&
+                  req.headers.get('sec-fetch-mode') === 'cors',
                 serverPort,
               }),
             )
@@ -1512,6 +1564,8 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
       ? null
       : (isWsHandlerImported() ? await import('./ws/handler.js') : null)
     wsMod?.revokeSessionAdmissionsForMigration()
+    researchLifecycle.close?.()
+    await closeGitHubAgents()
     const inventory = await migrationRuntimePreview()
     if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
@@ -1562,6 +1616,8 @@ export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
   markServerStopped()
+  researchLifecycle.close?.()
+  await closeGitHubAgents()
   cancelDesktopCliLauncher()
   clearIdleMemoryTrimTimers()
   if (teamWatcherPollTimer) {

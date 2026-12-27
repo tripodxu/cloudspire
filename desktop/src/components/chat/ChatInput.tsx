@@ -2588,7 +2588,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               className="flex min-w-0 flex-1 items-center justify-end gap-1"
             >
               {!isMobileComposer ? permissionSelector : null}
-              {!swift && activeTabId && (!isMemberSession || memberCliSessionId) && (
+              {visible && !swift && activeTabId && (!isMemberSession || memberCliSessionId) && (
                 <ContextUsageIndicator
                   ref={contextUsageRef}
                   // A member page has no "+" sheet to open the breakdown from.

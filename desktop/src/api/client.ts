@@ -1,4 +1,5 @@
 import { getDesktopHost } from '../lib/desktopHost'
+import { connectionTarget, rotateConnectionScope } from './connectionScope'
 import { createDiagnosticRateLimiter } from '../lib/diagnosticRateLimit'
 import { isPublicAccessRuntime } from '../lib/publicAccessRuntime'
 
@@ -13,7 +14,7 @@ const DEFAULT_BASE_URL = ENV_BASE_URL || 'http://127.0.0.1:3456'
 
 let baseUrl = DEFAULT_BASE_URL
 let authToken: string | null = null
-let desktopServerRecovery: Promise<string> | null = null
+let desktopServerRecovery: { target: ReturnType<typeof connectionTarget>; promise: Promise<void> } | null = null
 const DIAGNOSTICS_PATH = '/api/diagnostics/events'
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const DIAGNOSTICS_REQUEST_TIMEOUT_MS = 5_000
@@ -45,7 +46,14 @@ function getErrorMessage(status: number, body: unknown) {
 }
 
 export function setBaseUrl(url: string) {
-  baseUrl = url.replace(/\/$/, '')
+  replaceBaseUrl(url, false)
+}
+
+function replaceBaseUrl(url: string, sameTarget: boolean) {
+  const next = url.replace(/\/$/, '')
+  if (next === baseUrl) return
+  baseUrl = next
+  rotateConnectionScope(sameTarget ? 'recovery' : 'server')
 }
 
 export function getBaseUrl() {
@@ -63,7 +71,10 @@ export function getApiUrl(pathOrUrl: string) {
 
 export function setAuthToken(token: string | null) {
   const trimmed = token?.trim() ?? ''
-  authToken = trimmed.length > 0 ? trimmed : null
+  const next = trimmed.length > 0 ? trimmed : null
+  if (next === authToken) return
+  authToken = next
+  rotateConnectionScope('credential')
 }
 
 export function getAuthToken() {
@@ -135,6 +146,9 @@ export class ApiResponseParseError extends Error {
 }
 
 export type ApiRequestOptions = {
+  /** Keep local grant requests on the selected server and out of shared diagnostics. */
+  pinServer?: boolean
+  keepalive?: boolean
   timeout?: number
   signal?: AbortSignal
 }
@@ -161,6 +175,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
   const abortFromCaller = () => controller.abort(options?.signal?.reason)
   if (options?.signal?.aborted) abortFromCaller()
   else options?.signal?.addEventListener('abort', abortFromCaller, { once: true })
+  const target = connectionTarget()
   try {
     const fetchOnce = async () => {
       timing.attempts += 1
@@ -171,6 +186,8 @@ async function request<T>(method: string, path: string, body?: unknown, options?
           headers,
           body: body !== undefined ? JSON.stringify(body) : undefined,
           signal: controller.signal,
+          ...(options?.pinServer ? { redirect: 'error', cache: 'no-store' } : {}),
+          ...(options?.keepalive ? { keepalive: true } : {}),
         })
       } finally {
         timing.fetchMs += monotonicNow() - fetchStartedAt
@@ -182,6 +199,8 @@ async function request<T>(method: string, path: string, body?: unknown, options?
     } catch (error) {
       if (
         method !== 'GET' ||
+        connectionTarget() !== target ||
+        options?.pinServer ||
         timedOut ||
         options?.signal?.aborted ||
         !(error instanceof TypeError)
@@ -194,7 +213,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
       // slow handler from a slow Electron-host recovery.
       const recovered = await waitForRecoveryOrAbort(recoverDesktopServerUrl(), controller.signal)
       timing.recoveryMs += monotonicNow() - recoveryStartedAt
-      if (!recovered) throw error
+      if (!recovered || target !== connectionTarget() || controller.signal.aborted) throw error
       timing.recovered = true
       res = await fetchOnce()
     }
@@ -219,7 +238,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
     }
 
     if (res.status === 204) {
-      reportSlowApiRequest(method, path, res, timing)
+      if (!options?.pinServer && target === connectionTarget()) reportSlowApiRequest(method, path, res, timing)
       return undefined as T
     }
     const responseReadStartedAt = monotonicNow()
@@ -230,12 +249,12 @@ async function request<T>(method: string, path: string, body?: unknown, options?
       timing.responseReadMs += monotonicNow() - responseReadStartedAt
     }
     timing.responseChars = parsed.readChars
-    reportSlowApiRequest(method, path, res, timing)
+    if (!options?.pinServer && target === connectionTarget()) reportSlowApiRequest(method, path, res, timing)
     return parsed.value
   } catch (err) {
     if (timedOut) {
       const timeoutError = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`)
-      reportApiFailure(method, path, timeoutError, timing, timeoutMs)
+      if (!options?.pinServer && target === connectionTarget()) reportApiFailure(method, path, timeoutError, timing, timeoutMs)
       throw timeoutError
     }
     if (options?.signal?.aborted) {
@@ -243,7 +262,7 @@ async function request<T>(method: string, path: string, body?: unknown, options?
         ? options.signal.reason
         : new DOMException('The operation was aborted', 'AbortError')
     }
-    reportApiFailure(method, path, err, timing, timeoutMs)
+    if (!options?.pinServer && target === connectionTarget()) reportApiFailure(method, path, err, timing, timeoutMs)
     throw err
   } finally {
     clearTimeout(timeout)
@@ -376,19 +395,20 @@ async function recoverDesktopServerUrl(): Promise<boolean> {
   const host = getDesktopHost()
   if (!host.isDesktop) return false
 
-  if (!desktopServerRecovery) {
-    const recovery = host.runtime.getServerUrl().then((serverUrl) => {
-      setBaseUrl(serverUrl)
-      return serverUrl
+  const target = connectionTarget()
+  if (desktopServerRecovery?.target !== target) {
+    const promise = host.runtime.getServerUrl().then((serverUrl) => {
+      // A late sidecar lookup must not overwrite a newly selected profile
+      // or block that profile's own recovery.
+      if (target === connectionTarget()) replaceBaseUrl(serverUrl, true)
+    }).finally(() => {
+      if (desktopServerRecovery?.promise === promise) desktopServerRecovery = null
     })
-    const trackedRecovery = recovery.finally(() => {
-      if (desktopServerRecovery === trackedRecovery) desktopServerRecovery = null
-    })
-    desktopServerRecovery = trackedRecovery
+    desktopServerRecovery = { target, promise }
   }
 
-  await desktopServerRecovery
-  return true
+  await desktopServerRecovery.promise
+  return target === connectionTarget()
 }
 
 function reportApiFailure(
@@ -515,6 +535,7 @@ export async function apiGetBlob(path: string, options?: ApiRequestOptions & { c
       headers: buildHeaders(),
       signal: controller.signal,
       ...(options?.cache ? { cache: options.cache } : {}),
+      ...(options?.pinServer ? { redirect: 'error', cache: 'no-store' } : {}),
     })
     if (!res.ok) {
       throw new ApiError(res.status, await res.text().catch(() => ''))
@@ -530,6 +551,6 @@ export const api = {
   get: <T>(path: string, options?: ApiRequestOptions) => request<T>('GET', path, undefined, options),
   post: <T>(path: string, body?: unknown, options?: ApiRequestOptions) => request<T>('POST', path, body, options),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
-  patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
-  delete: <T>(path: string) => request<T>('DELETE', path),
+  patch: <T>(path: string, body?: unknown, options?: ApiRequestOptions) => request<T>('PATCH', path, body, options),
+  delete: <T>(path: string, body?: unknown, options?: ApiRequestOptions) => request<T>('DELETE', path, body, options),
 }

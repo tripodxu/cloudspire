@@ -1,10 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { useTaskStore } from './taskStore'
+import { getAttachedTasksForSession, useTaskStore } from './taskStore'
 import { tasksApi } from '@/api/tasks'
 import type { CronTask } from '@/types/task'
 
 const task: CronTask = { id: 'task', name: 'Check', prompt: 'Check', cron: '0 9 * * *', enabled: true, createdAt: 1 }
 afterEach(() => { vi.restoreAllMocks(); useTaskStore.setState(useTaskStore.getInitialState(), true) })
+
+it('keeps same-name schedules isolated when reassigned, paused or completed', () => {
+  const attached = (id: string, targetSessionId: string): CronTask => ({
+    ...task, id, execution: { kind: 'session', targetSessionId },
+  })
+  const first = attached('one', 'a')
+  const paused = { ...attached('two', 'a'), enabled: false }
+  const tasks = [first, paused, attached('three', 'b'), task]
+  const before = getAttachedTasksForSession(tasks, 'a')
+  expect(before).toEqual([first, paused])
+  expect(getAttachedTasksForSession(tasks, 'a')).toBe(before)
+  const updated = [attached('one', 'b'), { ...paused, scheduleState: 'completed' as const }]
+  expect(getAttachedTasksForSession(updated, 'a')).toHaveLength(0)
+  expect(getAttachedTasksForSession(updated, 'b')).toEqual([updated[0]])
+  expect(getAttachedTasksForSession(tasks, 'a')).toEqual(before)
+})
 
 it('does not resurrect a deleted task from a request started before deletion', async () => {
   let resolve!: (value: { tasks: CronTask[] }) => void

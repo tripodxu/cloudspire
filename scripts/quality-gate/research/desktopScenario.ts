@@ -1,0 +1,411 @@
+// Private child of desktop.ts. UI actions use the renderer. The observer below
+// only reads the local session after an action, never changing its selection.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import {
+  agentBrowserCommand, buildDesktopSmokeBrowserEnv, cleanupAgentBrowserSession, cleanupBrowserProfileProcesses,
+  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR, getPort, pipeToFile, runLoggedCommand,
+  stopDesktopSmokeProcess, waitForHttp,
+} from '../desktop-smoke/execute'
+import {
+  buildDesktopUiSmokePrompt, DESKTOP_UI_SMOKE_ALLOW_SELECTOR, DESKTOP_UI_SMOKE_ATTENTION_PROBE,
+  DESKTOP_UI_SMOKE_ATTENTION_TAB,
+} from '../desktop-smoke/deterministic'
+import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
+
+const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
+  SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
+const root = resolve(import.meta.dir, '../../..')
+const mode = process.argv[3]
+assert.ok(import.meta.main && process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))
+assert.ok(home && home === process.env.HOME && project === join(home, 'project') && pdf === join(project, 'alpha.pdf'))
+assert.ok(out && dirname(out) === join(root, 'artifacts/desktop-ui-smoke/research-07'))
+assert.ok(executable && existsSync(executable) && id && /^[a-f0-9-]{36}$/i.test(id))
+assert.ok(token && token.startsWith('fixture-'))
+assert.ok(url && /^http:\/\/127\.0\.0\.1:\d+\/research-[a-f0-9-]{36}\.html$/i.test(url))
+assert.ok(base && /^http:\/\/127\.0\.0\.1:\d+$/.test(base))
+
+const profile = join(home, 'browser-profile')
+const session = 'research-' + crypto.randomUUID().slice(0, 8)
+const log = join(out, 'browser.log')
+const env = {
+  ...buildDesktopSmokeBrowserEnv(session, profile),
+  AGENT_BROWSER_SOCKET_DIR: join(home, '.agent-browser'),
+  AGENT_BROWSER_CONFIG: join(home, 'browser-config.json'),
+  AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1,localhost',
+  AGENT_BROWSER_DEFAULT_TIMEOUT: '16000',
+}
+mkdirSync(env.AGENT_BROWSER_SOCKET_DIR)
+mkdirSync(profile)
+writeFileSync(env.AGENT_BROWSER_CONFIG, '{}')
+const port = await getPort()
+const step = (...args: string[]) => runLoggedCommand(agentBrowserCommand(['--cdp', String(port), ...args]), {
+  cwd: root, env, logPath: log, timeoutMs: 20_000, maxLogChars: 2400,
+})
+const shot = (name: string) => step('screenshot', join(out, name + '.png'))
+const wait = (condition: string) => step('wait', '--fn', condition)
+const quote = (value: string) => JSON.stringify(value)
+const one = (selector: string) => 'document.querySelector(' + quote(selector) + ')'
+const all = (selector: string) => '[...document.querySelectorAll(' + quote(selector) + ')]'
+const contains = (selector: string, text: string) => one(selector) + '?.innerText.includes(' + quote(text) + ')'
+const nav = '[data-testid="sidebar-primary-nav"]'
+const dialog = '[role="dialog"]'
+const named = (scope: string, label: string) => scope + '[aria-label=' + quote(label) + ']'
+const brainstorm = dialog + '[aria-label="Research Brainstorm"]'
+const library = dialog + '[aria-label="Original PDF"]'
+const git = dialog + '[aria-label="Verify source"]'
+
+// Match the existing paper-library smoke's visible button approach. Resolve
+// again after waiting for React, never retry a mutation on a transport error.
+function button(label: string, scope = 'body') {
+  return all(scope + ' button') + '.find(b=>b.getClientRects().length && ' +
+    '(b.innerText.trim()===' + quote(label) + ' || b.getAttribute("aria-label")===' + quote(label) + '))'
+}
+
+async function activate(find: string, key?: 'Enter' | 'Space') {
+  await wait('!!(' + find + ')?.getClientRects().length && !(' + find + ').matches(":disabled")')
+  if (key) {
+    await step('eval', '(() => { const el = (' + find + '); el.focus(); if(document.activeElement!==el) throw Error("No focus") })()')
+    await step('press', key)
+  } else {
+    await step('eval', '(' + find + ').click()')
+  }
+}
+function click(label: string, scope = 'body') {
+  return activate(button(label, scope))
+}
+async function researchNav(label = 'Research', keyboard = false) {
+  const group = named(nav + ' [role="group"]', label)
+  const toggle = named(nav + ' button[aria-expanded]', label)
+  // An icon-only sidebar exposes the group directly. Never toggle a different section.
+  await wait('!!' + one(group) + ' || !!' + one(toggle))
+  const closed = one(toggle + '[aria-expanded="false"]')
+  if (keyboard) {
+    const probe = await step('eval', '!!' + closed)
+    if (/\btrue\b/.test(probe.stdout)) await activate(closed, 'Enter')
+  } else {
+    await step('eval', closed + '?.click()')
+  }
+  await wait('!!' + one(group) + '?.getClientRects().length')
+  return group
+}
+async function closeModal(scope: string) {
+  await click('Close dialog', scope)
+  await wait('!' + one(scope))
+}
+
+type Name = 'papers' | 'github' | 'brainstorm'
+type Status = Record<Name, boolean>
+type State = {
+  sessionId: string; version: number; revision: string; available: Name[]
+  moduleRevisions: Record<Name | 'memory' | 'insights', string>
+  selection: Status & { memory: string; insights: boolean }
+  picks: { sourceRevision?: string }[]
+  access?: { mode: string; preferences: { notify: string; auto: string } }
+}
+const checks: object[] = []
+let previous: State | undefined
+async function observe(stage: string, expected: Status, pickCount = Number(expected.papers), accessMode = 'public') {
+  const deadline = Date.now() + 5000
+  const names = Object.keys(expected) as Name[]
+  for (;;) {
+    const response = await fetch(base + '/api/research/selection/' + id, {
+      headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
+      redirect: 'error', signal: AbortSignal.timeout(3000),
+    })
+    assert.equal(response.status, 200, stage + ' selection read')
+    const state = await response.json() as State
+    const { selection, moduleRevisions, picks, access } = state
+    assert.equal(state.sessionId, id)
+    assert.equal(state.version, 1)
+    assert.equal(selection.memory, 'standard')
+    assert.equal(selection.insights, false)
+    assert.ok(state.revision && moduleRevisions.memory && moduleRevisions.insights)
+    if (Date.now() < deadline && (names.some(name => selection[name] !== expected[name]) ||
+      picks.length !== pickCount)) {
+      await Bun.sleep(120)
+      continue
+    }
+    checks.push({ stage, selection, revision: state.revision, moduleRevisions, picks: picks.length, mode: access?.mode })
+    writeFileSync(join(out!, 'selection-checks.json'), JSON.stringify(checks, null, 2) + '\n')
+    for (const name of names) {
+      assert.ok(state.available.includes(name) && moduleRevisions[name], stage + ' ' + name)
+      assert.equal(selection[name], expected[name], stage + ' ' + name)
+      const samePicks = name !== 'papers' || previous?.picks.length === pickCount
+      if (previous && samePicks && previous.selection[name] === expected[name] && expected[name]) {
+        assert.equal(moduleRevisions[name], previous.moduleRevisions[name], stage + ' preserved ' + name)
+      }
+    }
+    if (previous && names.some(name => previous!.selection[name] !== expected[name])) {
+      assert.notEqual(previous.revision, state.revision, stage + ' global revision changed')
+    }
+    assert.equal(picks.length, pickCount)
+    if (pickCount) assert.ok(picks[0]?.sourceRevision)
+    if (expected.github) {
+      assert.ok(access && access.mode === accessMode)
+      assert.equal(access.preferences.notify, 'off')
+      assert.equal(access.preferences.auto, 'off')
+    }
+    previous = state
+    return
+  }
+}
+
+async function permission() {
+  const { target, prompt } = buildDesktopUiSmokePrompt(project!)
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, prompt)
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await step('wait', DESKTOP_UI_SMOKE_ALLOW_SELECTOR)
+  await wait(DESKTOP_UI_SMOKE_ATTENTION_PROBE)
+  await shot('permission-before')
+  assert.ok(!existsSync(target), 'Write ran before confirmation')
+  await step('click', DESKTOP_UI_SMOKE_ALLOW_SELECTOR)
+  await wait('!' + one(DESKTOP_UI_SMOKE_ATTENTION_TAB))
+  // The outgoing mock prompt already contains its reply. Seeing it in body is not a receipt.
+  const expected = 'written-through-the-desktop-ui'
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline && (!existsSync(target) || readFileSync(target, 'utf8') !== expected)) await Bun.sleep(100)
+  assert.ok(existsSync(target), 'No file after accepting Write')
+  assert.equal(readFileSync(target, 'utf8'), expected)
+  await step('wait', 'button[aria-label="Run"]')
+  await wait('!' + one(DESKTOP_UI_SMOKE_ALLOW_SELECTOR) + ' && !!' + one('[data-tool-use-id]') +
+    ' && ' + contains('body', 'ui-smoke-output.txt'))
+  await shot('permission-after')
+}
+
+const evidence = named(brainstorm + ' [role="tabpanel"]', 'Evidence')
+const evidenceCount = all(evidence + ' article') + '.length===2'
+
+async function dismissOriginal(scope: string) {
+  // Escape belongs to the topmost dialog. Closing a source must keep its report and grants alive.
+  await step('press', 'Escape')
+  await wait('!' + one(scope) + ' && ' + evidenceCount + ' && !!' + one(evidence) + '?.getClientRects().length')
+}
+
+async function verifySource(kind: string) {
+  const entry = all(evidence + ' article') +
+    '.find(a=>a.innerText.includes(' + quote(kind) + ') && a.querySelector("blockquote")?.innerText.includes("Alpha"))'
+  await activate(entry + '?.querySelector("details:not([open]) > summary")')
+  await wait('!!(' + entry + ')?.querySelector("details[open] > :not(summary)")?.textContent.trim()')
+  await activate(entry + '?.querySelector(\'button[aria-label^="Verify source"]\')')
+}
+
+async function sources() {
+  const off = { papers: false, github: false, brainstorm: false }
+  const picked = { ...off, papers: true }
+  const tracked = { ...picked, github: true }
+  const group = await researchNav()
+  const papers = named('section', 'Research library')
+  await click('Research library', group)
+  await wait('!!(' + button('Enable for this session', papers) + ')')
+  await observe('default', off)
+  await click('Enable for this session', papers)
+  await wait(contains(papers + ' h2', 'Your library is empty'))
+  await observe('empty library', picked, 0)
+  await click('Import', papers)
+  const importer = named(dialog, 'Import')
+  await step('upload', importer + ' input[type="file"]', pdf!)
+  await click('Import', importer)
+  await wait(contains(importer, 'Evidence fixture'))
+  await click('Close', importer)
+  await wait('!' + one(importer))
+  await click('Select and read', papers)
+  await wait(contains(papers, paper))
+  await observe('picked', picked)
+  await shot('paper-selected')
+
+  await click('GitHub tracking', group)
+  const tracker = 'section[aria-label="GitHub tracking"]'
+  await click('Enable for this session', tracker)
+  await wait(contains(tracker + ' h2', 'Your watchlist is empty'))
+  const access = named(dialog, 'Access')
+  await click('Local only', tracker)
+  await step('select', access + ' select', 'public')
+  await click('Apply', access)
+  await wait('!' + one(access) + ' && !!(' + button('Public repositories', tracker) + ')')
+  const add = named(dialog, 'Add subscription')
+  await click('Add subscription', tracker)
+  await step('select', add + ' select', 'release')
+  await step('fill', add + ' input[placeholder="owner/repository"]', 'lab/example')
+  await click('Follow', add)
+  await wait('!' + one(add))
+  await click('Refresh all', tracker)
+  // The first Release sync also stores the repository and its tag. Ignore order, bytes and elapsed time.
+  const events = all(tracker + ' ol > li')
+  await wait(contains(tracker, 'Batch · 3 new · 3 requests · 0 unchanged') +
+    ' && (rows => rows.length===3 && ["Tag","Repository","Release"].every(kind=>' +
+    'rows.some(row=>[...row.querySelectorAll("span")].some(s=>s.innerText.trim()===kind)' +
+    ' && (kind!=="Release" || row.querySelector("h3")?.innerText.trim()==="v1.1.0 · Edition 1"))))(' + events + ')')
+  await observe('tracked', tracked)
+  await shot('github-release')
+
+  await click('Research Brainstorm', group)
+  await activate(one(brainstorm + ' input[role="switch"]:not(:checked)'))
+  await step('fill', brainstorm + ' textarea[required]', 'Alpha')
+  const materials = named(brainstorm + ' section', 'Selected materials')
+  const paperBox = all(materials + ' label') +
+    '.find(l=>l.innerText.includes("Paper library"))?.querySelector(\'input[type="checkbox"]\')'
+  const repositoryBox = all(materials + ' legend') +
+    '.find(l=>l.innerText.includes("GitHub subscriptions"))?.parentElement.querySelector(\'input[type="checkbox"]\')'
+  await wait('(' + paperBox + ')?.checked===false && (' + repositoryBox + ')?.checked===false')
+  await activate(paperBox)
+  await activate(repositoryBox)
+  await wait('(' + paperBox + ')?.checked && (' + repositoryBox + ')?.checked')
+  // Expand only the source disclosures. Model grants and other checkboxes remain untouched.
+  await activate(one(materials + ' details:not([open]) > summary'))
+  await activate(one(materials + ' details:not([open]) > summary'))
+  await wait(contains(materials + ' details[open] ol', previous!.picks[0]!.sourceRevision!) +
+    ' && !!' + one(materials + ' fieldset details[open] p') + '?.innerText.trim()')
+  await wait(all(brainstorm + ' input[type="number"]') + '.slice(0,2).map(e=>e.value).join(",")==="0,0"')
+  await shot('source-revisions')
+  await click('Confirm and compare', brainstorm)
+  await click('Conflicts and gaps · 1', brainstorm)
+  const conflict = brainstorm + ' [role="tabpanel"][aria-label="Conflicts and gaps"] article'
+  await wait(contains(conflict, 'Support [') + ' && ' + contains(conflict, 'Counterevidence [') +
+    ' && ' + contains(brainstorm, 'Calls 0/0 · Tokens 0/0'))
+  await shot('conflicts')
+  await click('Evidence · 2', brainstorm)
+  await wait(evidenceCount)
+  await observe('compared', { ...tracked, brainstorm: true })
+  await shot('evidence')
+
+  await verifySource('Paper excerpt')
+  await wait(contains(library + ' blockquote', paper) + ' && ' + contains(library, 'Text verified · page 2, paragraph 2') +
+    ' && ' + one(library + ' input[aria-label="Page number"]') + '?.value==="2" && !!' +
+    one(library + ' canvas') + ' && !!' + one(library + ' svg[viewBox][preserveAspectRatio="none"] rect'))
+  await shot('original-pdf')
+  await dismissOriginal(library)
+  await verifySource('Code or event observation')
+  await wait(contains(git + ' mark', releaseBody.split('.')[0]!) + ' && ' + contains(git, 'Open on GitHub') +
+    ' && ' + contains(git, 'a'.repeat(40)) + ' && ' + one(git) + '?.innerText.toLowerCase().includes("lab/example")')
+  await shot('original-github')
+  await dismissOriginal(git)
+  await observe('originals closed', { ...tracked, brainstorm: true })
+  await closeModal(brainstorm)
+  await observe('brainstorm closed', tracked)
+  await click('Turn off', tracker)
+  await observe('tracking off', picked)
+  await click('Research library', group)
+  await click('Turn off the library and end sharing', papers)
+  await observe('library off', off)
+  await step('reload')
+  await step('wait', DESKTOP_SMOKE_COMPOSER_SELECTOR)
+  await wait('(saved => saved?.activeTabId===' + quote(id!) + ' && saved.openTabs?.length===1 && ' +
+    'saved.openTabs[0].sessionId===saved.activeTabId && saved.openTabs[0].type==="session")' +
+    '(JSON.parse(localStorage.getItem("cloudspire-open-tabs"))) && ' +
+    all('[data-testid="tab-bar"] [data-attention]') + '.length===1')
+  await observe('reloaded', off)
+  await shot('reloaded')
+}
+
+const enter = (label: string, scope: string) => activate(button(label, scope), 'Enter')
+
+async function dismissWithKeyboard(scope: string, trigger: string) {
+  await wait('!!' + one(scope) + '?.contains(document.activeElement)')
+  await step('press', 'Tab')
+  await wait('!!' + one(scope) + '?.contains(document.activeElement) && document.activeElement!==(' + one(scope) + ')' +
+    ' && !document.activeElement.matches(\'button[aria-label="Close dialog"],input[role="switch"]\')')
+  await step('press', 'Escape')
+  await wait('!' + one(scope) + ' && document.activeElement===(' + trigger + ')')
+}
+
+// Run only in a new, disposable profile. Keyboard actions below use Chromium key events.
+// Root bounds and visible controls are checked independently of the screenshots.
+async function appearance() {
+  const records: object[] = []
+  const off = { papers: false, github: false, brainstorm: false }
+  for (const test of await appearanceCases()) {
+    const { locale, lang, theme, labels: t } = test
+    await step('eval', appearanceSetup(test))
+    await step('reload')
+    await wait('document.documentElement.lang===' + quote(lang) +
+      ' && document.documentElement.dataset.theme===' + quote(theme) + ' && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR))
+    const group = await researchNav(t.group, true)
+    for (const { width, height } of viewports) {
+      const prefix = [locale, theme, width].join('-')
+      const papers = named('section', t.papers)
+      const tracker = named('section', t.tracking)
+      const study = named(dialog, t.brainstorm)
+      await step('set', 'viewport', String(width), String(height))
+      await wait('innerWidth===' + width + ' && innerHeight===' + height)
+      await observe(prefix + ' default', off)
+
+      await enter(t.papers, group)
+      await enter(t.enablePapers, papers)
+      await wait(contains(papers + ' h2', t.empty))
+      await observe(prefix + ' empty library', { ...off, papers: true }, 0)
+      await capture(test, width, papers, 'library', [t.import, t.data, t.disablePapers])
+      await enter(t.data, papers)
+      await dismissWithKeyboard(named(dialog, t.data), button(t.data, papers))
+      await enter(t.disablePapers, papers)
+      await observe(prefix + ' library closed', off)
+
+      await enter(t.tracking, group)
+      await enter(t.enableTracking, tracker)
+      await wait(contains(tracker + ' h2', t.nothing))
+      await observe(prefix + ' local watchlist', { ...off, github: true }, 0, 'offline')
+      await capture(test, width, tracker, 'github', [t.add, t.local, t.disableTracking])
+      await enter(t.add, tracker)
+      await dismissWithKeyboard(named(dialog, t.add), button(t.add, tracker))
+      await enter(t.disableTracking, tracker)
+      await observe(prefix + ' tracking closed', off)
+
+      await enter(t.brainstorm, group)
+      await activate(one(study + ' input[role="switch"]:not(:checked)'), 'Space')
+      await wait(contains(study, t.question) + ' && !!' + one(study + ' textarea[required]'))
+      await observe(prefix + ' brainstorm', { ...off, brainstorm: true })
+      await capture(test, width, study, 'brainstorm', [t.compare])
+      await dismissWithKeyboard(study, button(t.brainstorm, group))
+      await observe(prefix + ' brainstorm closed', off)
+      records.push({ locale, lang, theme, width, height, prefix })
+      writeFileSync(join(out!, 'appearance-checks.json'), JSON.stringify(records, null, 2) + '\n')
+    }
+  }
+  assert.equal(records.length, 20)
+}
+
+async function capture(test: Appearance, width: number, scope: string, name: string, controls: string[]) {
+  const elements = [one(scope), ...controls.map(label => button(label, scope))]
+  await wait('[' + elements.join(',') + '].every(el=>{if(!el || !el.clientWidth || !el.clientHeight) return false;' +
+    'const rect=el.getBoundingClientRect();return rect.left>=-1 && rect.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+2})' +
+    ' && !/research\\.(workspace|library|github|brainstorm)\\./.test(' + one(scope) + '.innerText)' +
+    ' && document.documentElement.lang===' + quote(test.lang) + ' && document.documentElement.dataset.theme===' + quote(test.theme))
+  await shot([test.locale, test.theme, width, name].join('-'))
+}
+
+const browser = Bun.spawn([
+  executable, '--headless=new', '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1',
+  '--remote-debugging-port=' + port, '--disable-extensions', '--disable-sync', '--disable-background-networking',
+  '--disable-notifications', '--no-first-run', '--no-default-browser-check', '--proxy-server=http://127.0.0.1:1',
+  '--proxy-bypass-list=localhost;127.0.0.1', 'about:blank',
+], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+void pipeToFile(browser.stdout, log)
+void pipeToFile(browser.stderr, log)
+let opened = false
+try {
+  await waitForHttp('http://127.0.0.1:' + port + '/json/version', 15_000)
+  assert.ok(existsSync(join(profile, 'Default')), 'Expected a temporary browser profile')
+  await step('open', url)
+  opened = true
+  await step('set', 'viewport', '1440', '1040')
+  await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
+    ' && ' + contains('body', 'project'))
+  if (mode === 'appearance') await appearance()
+  else {
+    if (mode === 'permission' || mode === 'both') await permission()
+    if (mode === 'sources' || mode === 'both') await sources()
+  }
+} catch (error) {
+  if (opened) {
+    await shot('failure').catch(() => {})
+    await step('get', 'text', 'body').catch(() => {})
+  }
+  throw error
+} finally {
+  if (opened) await step('close').catch(() => {})
+  await cleanupAgentBrowserSession(session, log)
+  if (browser.exitCode === null) await stopDesktopSmokeProcess(browser, 'browser', log)
+  cleanupBrowserProfileProcesses(profile, log)
+}

@@ -2,6 +2,11 @@ import { getMobileActivityTiming, mobileActivityClock } from './mobileActivityCl
 import { markWsHandlerImported } from '../runtimeLoadState.js'
 import { getSideChat, isSideChatId, THEME_DIY_PARENT_SENTINEL, type SideChat } from '../services/sideChatRegistry.js'
 
+import {
+  approveGitHubRequest, beginGitHubTurn, cancelGitHubApproval, endGitHubTurn, gitHubAgentAvailable, isGitHubAgent,
+  validGitHubText,
+} from '../services/research/github/agent.js'
+
 markWsHandlerImported()
 
 function isThemeDiySideChat(side: SideChat | undefined): side is SideChat {
@@ -17,6 +22,8 @@ import { migrationMaintenance } from '../migrationMaintenance.js'
  */
 
 import type { ServerWebSocket } from 'bun'
+import { researchLifecycle } from '../services/research/lifecycle.js'
+import { isPaperSession, paperLaunch } from '../services/research/library/sdk.js'
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { sessionMessageUuid } from '../../utils/sessionMessageInbox.js'
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
@@ -272,6 +279,7 @@ type RuntimeOverride = {
 const strictCollaborationRuntimeSessions = new Set<string>()
 
 type ActiveUserTurnState = {
+  prepareContext?: (uuid: string, current: () => boolean) => Promise<void>
   powerCompletionRecorded?: boolean
   admissionPending?: boolean
   messageSent: boolean
@@ -1034,6 +1042,7 @@ export type WebSocketData = {
   /** True when the WebSocket client connected remotely (remote Desktop or remote H5 browser). */
   remoteClient?: boolean
   clientKind?: 'full' | 'pet'
+  localRenderer?: boolean
   /** Only a machine-token authenticated local socket may take over an IM lease. */
   powerActivityLeaseAuthorized?: boolean
   sdkToken: string | null
@@ -1099,6 +1108,17 @@ export const handleWebSocket = {
 
       conversationService.attachSdkConnection(sessionId, ws)
       console.log(`[WS] SDK connected for session: ${sessionId}`)
+      return
+    }
+
+    if (ws.data.remoteClient && isPaperSession(sessionId)) {
+      ws.close(1008, 'Local paper selection')
+      return
+    }
+
+    if (isGitHubAgent(sessionId) && (!ws.data.powerActivityLeaseAuthorized || ws.data.remoteClient ||
+      ws.data.clientKind !== 'full' || !gitHubAgentAvailable(sessionId))) {
+      ws.close(1008, 'Local GitHub review required')
       return
     }
 
@@ -1199,9 +1219,23 @@ export const handleWebSocket = {
         typeof rawMessage === 'string' ? rawMessage : rawMessage.toString()
       ) as ClientMessage
 
+      // Only a local renderer may claim a grant, before an admission can be
+      // queued, cancelled or diverted into a slash command.
+      const prepareContext = message.type === 'user_message' && ws.data.localRenderer
+        ? conversationService.contextTurns?.get(ws.data.sessionId)?.claim(message.content)
+        : undefined
+
       if (migrationMaintenance.isActive && message.type !== 'ping' && message.type !== 'sync_state') {
         if (message.type === 'user_message') releaseAcceptedPowerLease(ws, message.powerActivityLeaseId)
         sendError(ws, 'Data migration is in progress', 'MIGRATION_IN_PROGRESS')
+        return
+      }
+
+      if (isGitHubAgent(ws.data.sessionId) && (
+        !activeSessions.get(ws.data.sessionId)?.has(ws) || !gitHubAgentAvailable(ws.data.sessionId) ||
+        !['ping', 'sync_state', 'prewarm_session', 'user_message', 'stop_generation', 'permission_response'].includes(message.type)
+      )) {
+        sendError(ws, 'Unavailable in a GitHub review', 'GITHUB_REVIEW_DENIED')
         return
       }
 
@@ -1217,6 +1251,7 @@ export const handleWebSocket = {
       switch (message.type) {
         case 'user_message': {
           const activeTurn: ActiveUserTurnState = { messageSent: false }
+          if (prepareContext) activeTurn.prepareContext = prepareContext
           const powerLeaseId = message.powerActivityLeaseId
           const clear = getDesktopSlashCommand(message.content)
           // Clear is a cancellation control and must bypass a stalled admission.
@@ -1347,6 +1382,12 @@ export const handleWebSocket = {
       return
     }
 
+    // Stream-bound readers have their own transport. A chat socket may be
+    // replaced when the user enters the library or a dedicated review.
+    if (ws.data.localRenderer) researchLifecycle.disconnect?.(sessionId)
+    if (isGitHubAgent(sessionId) && activeUserTurns.has(sessionId)) {
+      handleStopGeneration(ws, { reapBackgroundTasks: true })
+    }
     // No clients left. A foreground turn or background task that is still
     // running must finish (issue #764) — never kill it just because a renderer
     // closed. Defer cleanup until all active work completes, then apply the
@@ -1407,7 +1448,21 @@ async function handleUserMessage(
   const persistTitleSource = sessionService.shouldPersistSession()
   const { sessionId } = ws.data
   cancelPendingDisconnectCleanup(sessionId)
+  if ((delivery || ws.data.remoteClient) && isPaperSession(sessionId)) {
+    sendError(ws, 'The selected library is only available to the local reader.', 'PAPER_SESSION_PRIVATE')
+    return
+  }
   const collaboration = delivery && !delivery.scheduledTask
+  const github = isGitHubAgent(sessionId)
+  if (github && (delivery || !activeSessions.get(sessionId)?.has(ws) || !gitHubAgentAvailable(sessionId) ||
+    activeUserTurns.has(sessionId) || !validGitHubText(message.content) ||
+    (message.attachments !== undefined && (!Array.isArray(message.attachments) || message.attachments.length)) ||
+    (message.sessionReferences !== undefined && (!Array.isArray(message.sessionReferences) || message.sessionReferences.length))
+  )) {
+    sendError(ws, 'A GitHub review requires local text input', 'GITHUB_REVIEW_DENIED')
+    if (!activeUserTurns.has(sessionId)) sendMessage(ws, { type: 'status', state: 'idle' })
+    return
+  }
 
   const desktopSlashCommand = delivery ? null : getDesktopSlashCommand(message.content)
   if (desktopSlashCommand?.commandName === 'clear' && desktopSlashCommand.args.trim()) {
@@ -1576,7 +1631,7 @@ async function handleUserMessage(
       }
       sessionTitleState.set(sessionId, titleState)
     }
-    const titleInput = delivery?.scheduledTask ? '' : getTitleInputForUserMessage(message.content, desktopSlashCommand)
+    const titleInput = github || delivery?.scheduledTask ? '' : getTitleInputForUserMessage(message.content, desktopSlashCommand)
     titleTurnNumber = null
     if (titleInput) {
       titleState.persistTitleSource &&= persistTitleSource
@@ -1599,6 +1654,11 @@ async function handleUserMessage(
 
     // 启动 CLI 子进程（如果还没有）
     try {
+      if (github) {
+        await getCollaborationRuntime(sessionId)
+        if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+        beginGitHubTurn(sessionId, activeTurn.expectedReplayUuid)
+      }
       await ensureCliSessionStarted(ws, sessionId, 'user_message')
     } catch (err) {
       if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
@@ -1675,6 +1735,12 @@ async function handleUserMessage(
     refreshDisconnectedTurnCleanupWatcher(sessionId)
 
     await waitForTeamRuntimeLeadReady(sessionId)
+    const prepare = activeTurn.prepareContext
+    if (prepare && !desktopSlashCommand) {
+      await prepare(activeTurn.expectedReplayUuid, () =>
+        activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled)
+      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+    }
     activeTurn.sendStarted = true
     const sent = delivery
       ? await (async () => {
@@ -1747,6 +1813,7 @@ async function handleUserMessage(
     }
   } finally {
     if (!activeTurn.messageSent) {
+      if (github) endGitHubTurn(sessionId, activeTurn.expectedReplayUuid)
       detachActiveTurnOutput()
       detachTitleOutput()
       clearPendingTitleTurn()
@@ -1868,8 +1935,8 @@ function sessionTurnConnection(
   }
 }
 
-export function stopSessionTurn(sessionId: string): void {
-  handleStopGeneration(sessionTurnConnection(sessionId, { serverHost: '127.0.0.1', serverPort: 0 }))
+export function stopSessionTurn(sessionId: string, options?: { paperRevoked?: true }): void {
+  handleStopGeneration(sessionTurnConnection(sessionId, { serverHost: '127.0.0.1', serverPort: 0 }), options)
 }
 
 /** User-issued HTTP stop: mirrors WebSocket `stop_generation` including background task reaping. */
@@ -1912,6 +1979,10 @@ export function stopScheduledTaskTurn(sessionId: string, messageId: string): voi
 /** Read the applied process snapshot; never substitute the global provider for a stale explicit choice. */
 export async function getCollaborationRuntime(sessionId: string): Promise<SessionRuntimeSelection> {
   strictCollaborationRuntimeSessions.add(sessionId)
+  return getSessionRuntimeSnapshot(sessionId)
+}
+
+export async function getSessionRuntimeSnapshot(sessionId: string): Promise<SessionRuntimeSelection> {
   const live = conversationService.getSessionRuntimeSelection(sessionId)
   if (live) return resolveSessionRuntime({}, live)
   const selected = runtimeOverrides.get(sessionId)
@@ -1966,6 +2037,7 @@ export async function runSessionRewind<T>(
       result = await rewind(async () => {
         // The service calls this only after validating the selected target. An
         // invalid rewind must not stop the user's current work.
+        researchLifecycle.revoke?.(sessionId)
         if (turnToCancel) {
           turnToCancel.cancelled = true
           releaseUserTurnWithoutResult(sessionId, turnToCancel)
@@ -2679,6 +2751,7 @@ function finalizePermissionResponse(
         message.denyMessage,
         message.permissionUpdates,
       )
+  if (!resolved && isGitHubAgent(sessionId)) cancelGitHubApproval(sessionId, message.requestId)
   if (resolved) {
     emitSessionTurnEvent({ type: 'output', sessionId, message: { type: 'control_response', request_id: message.requestId } })
     sendToSession(sessionId, {
@@ -2719,6 +2792,18 @@ function handlePermissionResponse(
   const { sessionId } = ws.data
   if (typeof message.allowed !== 'boolean') {
     sendError(ws, 'Permission decision must be a boolean.', 'PERMISSION_RESPONSE_INVALID')
+    return
+  }
+  if (isGitHubAgent(sessionId)) {
+    const pending = conversationService.getPendingPermissionRequests(sessionId).find(p => p.requestId === message.requestId)
+    if (!pending || message.rule !== undefined || message.updatedInput !== undefined ||
+      message.permissionUpdates !== undefined || message.runtimeOverride !== undefined ||
+      message.attachments !== undefined || (message.denyMessage && !validGitHubText(message.denyMessage)) ||
+      (message.allowed && !approveGitHubRequest(sessionId, pending))) {
+      sendError(ws, 'Only the pending GitHub request can be approved once', 'PERMISSION_RESPONSE_INVALID')
+      return
+    }
+    finalizePermissionResponse(ws, { ...message, updatedInput: pending.input })
     return
   }
   if (
@@ -3533,12 +3618,19 @@ async function handleSetRuntimeConfig(
   })
 }
 
+function checkPaperStartup(sessionId: string, expected: ReturnType<typeof paperLaunch>) {
+  if (expected !== paperLaunch(sessionId)) {
+    throw new ConversationStartupError('Paper selection changed during startup.', 'CLI_SESSION_CONFLICT')
+  }
+}
+
 async function restartSessionWithPermissionMode(
   ws: SessionConnection,
   sessionId: string,
   mode: PermissionMode,
 ): Promise<void> {
   try {
+    const papers = paperLaunch(sessionId)
     const workDir = conversationService.getSessionWorkDir(sessionId)
     markActiveAgentsStopping(sessionId)
     runtimeExitStoppedSessions.add(sessionId)
@@ -3560,6 +3652,7 @@ async function restartSessionWithPermissionMode(
       permissionMode: mode,
     }
     const sdkUrl = buildSdkWebSocketUrl(ws, sessionId)
+    checkPaperStartup(sessionId, papers)
     await conversationService.startSession(sessionId, workDir, sdkUrl, runtimeSettings)
     if (!agentStopRequestedSessions.has(sessionId)) {
       runtimeExitStoppedSessions.delete(sessionId)
@@ -3700,6 +3793,7 @@ async function restartSessionWithRuntimeConfig(
   sessionId: string,
 ): Promise<boolean> {
   try {
+    const papers = paperLaunch(sessionId)
     const workDir = await resolveRuntimeRestartWorkDir(sessionId)
     const requested = runtimeOverrides.get(sessionId)
     // 工作目录解析期间，AGY 仍可能开始一段独立的后台回复。
@@ -3725,6 +3819,7 @@ async function restartSessionWithRuntimeConfig(
       ...(deferredMode ? { permissionMode: deferredMode } : {}),
     }
     const sdkUrl = buildSdkWebSocketUrl(ws, sessionId)
+    checkPaperStartup(sessionId, papers)
     await conversationService.startSession(sessionId, workDir, sdkUrl, runtimeSettings)
     runtimeExitStoppedSessions.delete(sessionId)
     runtimeExitFailedSessions.delete(sessionId)
@@ -3771,9 +3866,15 @@ async function restartSessionWithRuntimeConfig(
 
 function handleStopGeneration(
   ws: SessionConnection,
-  options: { reapBackgroundTasks?: boolean } = {},
+  options: { reapBackgroundTasks?: boolean; paperRevoked?: true } = {},
 ) {
   const { sessionId } = ws.data
+  // The owner can revoke first, or the user can stop the paired turn first.
+  // Capture the outstanding approval cards before either signal clears them.
+  const paperApprovals = options.paperRevoked || isPaperSession(sessionId)
+    ? conversationService.getPendingPermissionRequests(sessionId)
+    : undefined
+  if (isGitHubAgent(sessionId)) endGitHubTurn(sessionId)
   cancelQueuedUserAdmissions(sessionId)
   emitSessionTurnEvent({ type: 'stopped', sessionId })
   const stoppedTurn = activeUserTurns.get(sessionId)
@@ -3870,7 +3971,25 @@ function handleStopGeneration(
     conversationService.sendInterrupt(sessionId)
   }
 
-  if (
+  if (paperApprovals) {
+    // A revoked CLI cannot deliver a final result. Release both the turn
+    // and its interrupted-result boundary before a later ordinary resume.
+    for (const { requestId } of paperApprovals) {
+      sendToSession(sessionId, { type: 'permission_resolved', permissionType: 'tool', requestId, allowed: false })
+    }
+    clearPrewarmState(sessionId)
+    const commands = sessionSlashCommands.get(sessionId)
+    if (commands?.some(command => command.name === 'paper-library')) {
+      sessionSlashCommands.set(sessionId, commands.filter(command => command.name !== 'paper-library'))
+      // A normal slash_commands notification re-fetches the entire list.
+      sendToSession(sessionId, { type: 'system_notification', subtype: 'paper_library_revoked' })
+    }
+    pendingInterruptedTurnResults.delete(sessionId)
+    conversationService.stopSession(sessionId, { keepTeamWorkers: true })
+    endReplacedCliRun(sessionId)
+    if (stoppedTurn) releaseUserTurnWithoutResult(sessionId, stoppedTurn)
+    clearSettledAutonomousStopState(sessionId)
+  } else if (
     (stoppedTurn || stoppedForegroundRunEpoch !== null || agentTasks.length > 0 || backgroundTaskIds.length > 0) &&
     conversationService.hasSession(sessionId) &&
     conversationService.getSessionRuntimeSelection(sessionId)?.providerId !== ANTIGRAVITY_PROVIDER_ID
@@ -5273,6 +5392,7 @@ async function ensureCliSessionStarted(
   sessionId: string,
   reason: 'user_message' | 'prewarm_session',
 ): Promise<void> {
+  const papers = paperLaunch(sessionId)
   // Wait before registering startup; a transition may itself await an existing
   // startup. Registering a startup that waits on that transition would deadlock.
   while (runtimeTransitionPromises.has(sessionId) || sessionStartupPromises.has(sessionId)) {
@@ -5345,6 +5465,7 @@ async function ensureCliSessionStarted(
     await sendRepositoryStartupStatus(ws, sessionId, reason)
     console.log(`[WS] Starting CLI for ${sessionId} due to ${reason}`)
     try {
+      checkPaperStartup(sessionId, papers)
       await conversationService.startSession(sessionId, workDir, sdkUrl, startupSettings)
     } catch (error) {
       throw needsAccountRestart ? wrapAntigravityAccountResumeError(error, previousAntigravityAccount) : error
@@ -5387,6 +5508,7 @@ export async function ensureCliSessionStartedForControl(
   sessionId: string,
   requestUrl: URL,
 ): Promise<void> {
+  const papers = paperLaunch(sessionId)
   cancelPendingDisconnectCleanup(sessionId)
   while (runtimeTransitionPromises.has(sessionId)) {
     await runtimeTransitionPromises.get(sessionId)
@@ -5442,6 +5564,7 @@ export async function ensureCliSessionStartedForControl(
 
     console.log(`[WS] Starting CLI for ${sessionId} due to agent_message`)
     try {
+      checkPaperStartup(sessionId, papers)
       await conversationService.startSession(
         sessionId,
         workDir,
@@ -6298,6 +6421,11 @@ function hasPendingOrActiveUserTurn(sessionId: string): boolean {
   return activeUserTurns.has(sessionId)
 }
 
+// An already received message must never consume a grant made afterwards.
+export function canAuthorizeNextUserTurn(sessionId: string): boolean {
+  return !userAdmissionQueues.has(sessionId) && !hasLiveUserTurnForClient(sessionId)
+}
+
 function hasLiveUserTurnForClient(sessionId: string): boolean {
   const activeTurn = activeUserTurns.get(sessionId)
   if (activeTurn && !activeTurn.cancelled) return true
@@ -6717,6 +6845,7 @@ function addActiveClient(
     activeSessions.set(sessionId, clients)
   }
   clients.add(ws)
+  if (ws.data.remoteClient) researchLifecycle.revoke?.(sessionId)
   syncPromptSuggestionClient(sessionId)
 }
 

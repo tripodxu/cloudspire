@@ -237,7 +237,7 @@ async function fileToComposerAttachment(file: File): Promise<ComposerAttachment 
   }
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+export function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result as string)
