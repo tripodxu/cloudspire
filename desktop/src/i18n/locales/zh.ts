@@ -722,6 +722,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.submit': '在本机复算',
   'research.brainstorm.trialDraft.open': '核对本机复算草稿',
   'research.brainstorm.trialDraft.review': '参数待核对',
+  'research.brainstorm.trialDraft.changes': '原假设 {original} · 本次复算 {current}',
   'research.brainstorm.trialDraft.rain': '24 小时累计降水量 ≥ {threshold} mm',
   'research.brainstorm.trialDraft.paired': 'MAE 降低量 ≥ {threshold} {unit}',
   'research.brainstorm.trialDraft.pairs': '{count} 对 · 间隔 {hours} 小时',

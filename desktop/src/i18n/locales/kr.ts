@@ -722,6 +722,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.submit': '이 기기에서 계산',
   'research.brainstorm.trialDraft.open': '로컬 계산 초안 검토',
   'research.brainstorm.trialDraft.review': '확인할 매개변수',
+  'research.brainstorm.trialDraft.changes': '원래 가설 {original} · 이번 계산 {current}',
   'research.brainstorm.trialDraft.rain': '24시간 누적 강수량 ≥ {threshold} mm',
   'research.brainstorm.trialDraft.paired': 'MAE 감소량 ≥ {threshold} {unit}',
   'research.brainstorm.trialDraft.pairs': '{count}쌍 · {hours}시간 간격',

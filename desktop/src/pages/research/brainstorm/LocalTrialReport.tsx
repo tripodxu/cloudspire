@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { BookOpen } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -5,6 +6,7 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { useTranslation } from '@/i18n'
 import type { Report } from './client'
 import { readTrial, type Quote } from './record'
+import { TrialChanges, type TrialDelta } from './TrialChanges'
 
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const tones = { met: 'success', 'not-met': 'neutral', insufficient: 'warning' } as const
@@ -19,8 +21,10 @@ function metric(value: number, threshold = 0) {
   return rounded === threshold || rounded === 0 ? value : rounded
 }
 
-export function LocalTrialReport({ report, busy, onVerify }: {
+export function LocalTrialReport({ report, busy, onVerify, actions, changes }: {
   report: Report; busy: boolean; onVerify: (source: Quote) => void
+  actions?: ReactNode
+  changes?: TrialDelta
 }) {
   const t = useTranslation()
   const trial = readTrial(report)
@@ -35,11 +39,15 @@ export function LocalTrialReport({ report, busy, onVerify }: {
   const value = rain?.totalMm ?? paired?.reduction
 
   return (
-    <section className="@container min-w-0 space-y-3 border-t border-[var(--color-border)] pt-4 text-[13px] leading-5 tabular-nums [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold">{t(`research.brainstorm.trialResult.method.${spec.method}`)}</h3>
-        <Badge tone={tones[status]} size="sm" wrap>{t(`research.brainstorm.trialResult.status.${status}`)}</Badge>
+    <section className="@container min-w-0 space-y-3 text-[13px] leading-5 tabular-nums [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2" role="status">
+          <h3 className="text-base font-semibold">{t(`research.brainstorm.trialResult.method.${spec.method}`)}</h3>
+          <Badge tone={tones[status]} size="sm" wrap>{t(`research.brainstorm.trialResult.status.${status}`)}</Badge>
+        </div>
+        {actions}
       </div>
+      {changes && <TrialChanges changes={changes} stage="result" />}
       <dl className="flex min-w-0 flex-wrap gap-x-6 gap-y-2">
         {value !== undefined && <div>
           <dt className={muted}>{t(`research.brainstorm.trialResult.metric.${spec.method}`)}</dt>
@@ -96,7 +104,8 @@ export function LocalTrialReport({ report, busy, onVerify }: {
         </ul>
       </div>}
       <p className={muted}>{t(`research.brainstorm.trialResult.rule.${spec.method}`)}</p>
-      <div className="flex flex-wrap items-start justify-between gap-2 border-t border-[var(--color-border)] pt-3">
+      {actions && <p className={muted}>{t('research.brainstorm.trialResult.saveHint')}</p>}
+      <div className="flex flex-wrap items-start justify-between gap-2 border-t border-[var(--color-border)] pt-2">
         <details className="min-w-0 flex-1 basis-48">
           <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1.5 font-medium focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
             {t('research.brainstorm.trialResult.digest')}

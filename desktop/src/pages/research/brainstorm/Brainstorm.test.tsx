@@ -181,6 +181,19 @@ it.each([
   expect(downloadTextFile).not.toHaveBeenCalled()
 })
 
+it('puts the local verdict before usage while keeping the zero counts and export reminder visible', async () => {
+  await localFixture()
+  const verdict = screen.getByText('Threshold met')
+  const usage = screen.getByText('Calls 0/0 · Tokens 0/0 · Reserved 0 · Online checks 0')
+  const hint = screen.getByText(/Export before closing/)
+  expect(usage).toBeVisible()
+  expect(hint).toBeVisible()
+  expect(verdict.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(verdict.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'New study' })).toBeEnabled()
+  expect(screen.queryByText(/Original hypothesis/)).toBeNull()
+})
+
 it('opens a full local sample only after digest verification and exports the refreshed numerical record', async () => {
   const { fetch, button, text } = await localFixture()
   expect(screen.queryByText(/end_time,amount_mm/)).toBeNull()
@@ -250,7 +263,7 @@ const proposal: RunView = {
 
 async function studyWithDraft(
   submit: (input: RunInput) => Response | Promise<Response>,
-  current: RunView = proposal, enabled = true,
+  current: RunView = proposal, enabled = true, getTrial?: () => RunView,
 ) {
   const sends: RunInput[] = []
   const server = mockServer((path, init) => {
@@ -259,6 +272,7 @@ async function studyWithDraft(
       sends.push(input)
       return sends.length === 1 ? Response.json(current) : submit(input)
     }
+    if (getTrial && path === runs + '/trial') return Response.json(getTrial())
     throw new Error('An editor must not verify, resume, or re-read the source run')
   }, {
     ...selection, ...(enabled && { localTrialVersion: 1 }), model: { id: 'm1', label: 'Original provider' },
@@ -332,6 +346,81 @@ it('opens a parameter-only trial draft, returns to the same candidate without fe
   fireEvent.click(screen.getByRole('button', { name: 'New study' }))
   const options = within(screen.getByLabelText('Recent runs in this session')).getAllByRole('option')
   expect(options.map(row => row.getAttribute('value'))).toEqual(['', 'trial', 'job'])
+})
+
+it.each([[35, 30, 'Threshold met'], [30, 35, 'Below threshold']] as const)(
+  'shows changed draft conditions from %i to %i beside the actual verdict and keeps them out of exports', async (from, to, verdict) => {
+    const trialDraft = { version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: from } as const
+    const initial = { ...view, report: { ...report, candidates: [{ ...report.candidates[0]!, trialDraft }] } }
+    const sample = ['end_time,amount_mm', ...Array.from({ length: 24 }, (_, i) =>
+      new Date(Date.UTC(2024, 6, 1, i + 1)).toISOString().slice(0, 16) + 'Z,1.25')].join('\n')
+    let result: RunView
+    const { notify } = await studyWithDraft(input => {
+      const ref = createEvidenceRef({
+        kind: 'artifact', scopeId: 'scope', sourceId: 'rain', revision: 'r1', unitId: 'text', text: sample,
+      }, 0, sample.length)
+      result = {
+        ...view, runId: 'trial', workflowRunId: 'trial', budget: input.budget, usage: local.usage,
+        report: {
+          ...local.report, evidence: [{ ref, title: '', upstream: '', quote: '' }],
+          localTrial: evaluateLocalTrial(input.materials[0]!.localTrial!, sample),
+        },
+      }
+      return Response.json(from === 35 ? { ...result, status: 'running', report: undefined } : result, { status: 202 })
+    }, initial, true, () => result)
+    const dialog = openDraft()
+    const changed = 'Original hypothesis ≥ ' + from + ' mm · This run ≥ ' + to + ' mm'
+    expect(dialog.queryByText(/Original hypothesis/)).toBeNull()
+    fireEvent.change(dialog.getByLabelText(/Threshold \(mm\)/), { target: { value: String(to) } })
+    expect(dialog.getByText(changed)).toBeVisible()
+    fireEvent.change(dialog.getByLabelText(/Sample data/), { target: { value: sample } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Calculate locally' }))
+    expect(await screen.findByText(verdict, {}, { timeout: 2000 })).toBeVisible()
+    expect(screen.getByText(changed)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Export result' }))
+    await waitFor(() => expect(downloadTextFile).toHaveBeenCalledTimes(1))
+    const [body] = vi.mocked(downloadTextFile).mock.calls[0]!
+    expect(body).toContain('"threshold": ' + to)
+    expect(body).not.toContain('"threshold": ' + from)
+    expect(body).not.toContain('Original hypothesis')
+    expect(screen.getByText(changed)).toBeVisible()
+    if (from === 35) {
+      await act(async () => { notify({ type: 'source-revoked', kind: 'run', runs: ['job'] }) })
+      expect(screen.queryByText(changed)).toBeNull()
+      expect(screen.getByText(verdict)).toBeVisible()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'New study' }))
+    fireEvent.change(screen.getByLabelText('Recent runs in this session'), { target: { value: 'trial' } })
+    expect(await screen.findByText(verdict)).toBeVisible()
+    expect(screen.queryByText(changed)).toBeNull()
+  },
+)
+
+it('compares draft UTC instants and paired settings, forgetting changes when the user restores them', async () => {
+  const { fetch } = await studyWithDraft(() => Response.error())
+  const before = fetch.mock.calls.length
+  const dialog = openDraft()
+  const date = dialog.getByLabelText(/Window end/)
+  const step = dialog.getByLabelText('Interval (hours)')
+  const sample = dialog.getByLabelText(/Sample data/)
+  expect(step.compareDocumentPosition(sample) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.change(date, { target: { value: '2024-07-02T00:00Z' } })
+  expect(dialog.queryByText(/Original hypothesis/)).toBeNull()
+  fireEvent.change(date, { target: { value: '2024-07-02T06:00Z' } })
+  expect(dialog.getByText(/Original hypothesis.*00:00 UTC.*This run.*06:00 UTC/)).toBeVisible()
+  fireEvent.change(step, { target: { value: '6' } })
+  expect(dialog.getByText(/Original hypothesis.*3 h interval.*This run.*6 h interval/)).toBeVisible()
+  fireEvent.change(step, { target: { value: '3' } })
+  fireEvent.change(date, { target: { value: pairedDraft.endTime } })
+  expect(dialog.queryByText(/Original hypothesis/)).toBeNull()
+  fireEvent.change(dialog.getByLabelText('Unit'), { target: { value: 'degC' } })
+  expect(dialog.getByText('Original hypothesis ≥ 0.5 K · This run ≥ 0.5 °C')).toBeVisible()
+  fireEvent.change(dialog.getByLabelText('Method'), { target: { value: 'rain-24h' } })
+  expect(dialog.queryByText(/Original hypothesis/)).toBeNull()
+  fireEvent.change(dialog.getByLabelText(/Window end/), { target: { value: pairedDraft.endTime } })
+  fireEvent.change(dialog.getByLabelText(/Threshold \(mm\)/), { target: { value: '30' } })
+  expect(dialog.getByText(/Original hypothesis MAE reduction ≥ 0.5 K.*This run 24-hour rainfall ≥ 30 mm/)).toBeVisible()
+  expect(fetch).toHaveBeenCalledTimes(before)
 })
 
 it('opens a kept rainfall draft and discards the unsent sample on a session change', async () => {

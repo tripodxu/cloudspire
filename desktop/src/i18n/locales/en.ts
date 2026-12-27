@@ -720,6 +720,7 @@ export const en = {
   'research.brainstorm.trialInput.submit': 'Calculate locally',
   'research.brainstorm.trialDraft.open': 'Review local draft',
   'research.brainstorm.trialDraft.review': 'Parameters to check',
+  'research.brainstorm.trialDraft.changes': 'Original hypothesis {original} · This run {current}',
   'research.brainstorm.trialDraft.rain': '24-hour rainfall ≥ {threshold} mm',
   'research.brainstorm.trialDraft.paired': 'MAE reduction ≥ {threshold} {unit}',
   'research.brainstorm.trialDraft.pairs': '{count} pairs · {hours} h interval',

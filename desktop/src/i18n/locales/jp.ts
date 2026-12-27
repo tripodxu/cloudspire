@@ -722,6 +722,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.brainstorm.trialInput.submit': 'この端末で計算',
   'research.brainstorm.trialDraft.open': 'ローカル計算の下書きを確認',
   'research.brainstorm.trialDraft.review': '要確認のパラメーター',
+  'research.brainstorm.trialDraft.changes': '元の仮説 {original} · 今回の計算 {current}',
   'research.brainstorm.trialDraft.rain': '24 時間降水量 ≥ {threshold} mm',
   'research.brainstorm.trialDraft.paired': 'MAE の減少量 ≥ {threshold} {unit}',
   'research.brainstorm.trialDraft.pairs': '{count} 組 · {hours} 時間間隔',

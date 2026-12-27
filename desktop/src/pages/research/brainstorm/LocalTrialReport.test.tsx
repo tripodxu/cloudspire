@@ -7,6 +7,7 @@ import type { Report } from './client'
 import { formatRecord } from './record'
 import { report, view } from './report.fixture'
 import { ReportView } from './ReportView'
+import { trialDelta } from './TrialChanges'
 
 type Trial = NonNullable<Report['localTrial']>
 const sourceDigest = 'a2'.repeat(32)
@@ -101,6 +102,14 @@ it('does not fall through to the ordinary report or export if the local result i
   expect(() => markdown({ ...incomplete, rain: { totalMm: 30 } })).toThrow()
 })
 
+it('refuses to display or export a claimed pass that contradicts the two MAEs', () => {
+  const inconsistent: Trial = { ...pairs, status: 'met', paired: { ...pairs.paired!, reduction: 2 } }
+  render(<ReportView report={study(inconsistent)} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
+  expect(screen.queryByText('Threshold met')).toBeNull()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(() => markdown(inconsistent)).toThrow()
+})
+
 it('will only verify or export a local trial with one local artifact', () => {
   const external = { ...evidence, ref: { ...evidence.ref, kind: 'github' as const } }
   for (const anchors of [[external], [evidence, external], []]) {
@@ -116,9 +125,9 @@ it('does not suppress a zero total or round a fractional reduction up to its thr
   const zero: Trial = { ...rain, status: 'not-met', rain: { totalMm: 0 } }
   const { rerender } = render(<ReportView report={study(zero)} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
   expect(screen.getByText('0 mm')).toBeVisible()
-  const close = { ...pairs, paired: { ...pairs.paired!, candidateMae: 1.0000001, reduction: 0.9999999 } }
+  const close = { ...pairs, paired: { ...pairs.paired!, candidateMae: 1.00025, reduction: 0.99975 } }
   rerender(<ReportView report={study(close)} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
-  expect(screen.getByText('0.9999999 K')).toBeVisible()
+  expect(screen.getByText('0.99975 K')).toBeVisible()
   expect(screen.getByText('Below threshold')).toBeVisible()
 })
 
@@ -129,8 +138,14 @@ it.each(['en', 'zh', 'zh-TW', 'jp', 'kr'] as const)('localizes the result, issue
   ]
   const allIssues = { ...incomplete, issues: codes.map(code => ({ code, line: 2, count: 1 })) }
   for (const trial of [rain, pairs, allIssues]) {
-    const { container, unmount } = render(<ReportView report={study(trial)} busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
+    const changes = trial === rain ? trialDelta({ ...rain.spec, threshold: 35 }, rain.spec) : undefined
+    const { container, unmount } = render(<ReportView report={study(trial)} trialChanges={changes}
+      busy={false} onReview={vi.fn()} onVerify={vi.fn()} />)
     expect(container.textContent + markdown(trial)).not.toMatch(/research\.brainstorm\.|\{[a-zA-Z]+\}/)
+    if (trial === rain) {
+      expect(screen.getByText(/≥ 35 mm.*≥ 30 mm/)).toBeVisible()
+      if (locale !== 'en') expect(container).not.toHaveTextContent('Original hypothesis')
+    }
     if (trial === allIssues) {
       expect(screen.getAllByRole('listitem')).toHaveLength(codes.length)
       if (locale !== 'en') {

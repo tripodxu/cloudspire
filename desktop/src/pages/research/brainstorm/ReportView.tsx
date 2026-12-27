@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { BookOpen, PencilLine } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -12,6 +12,7 @@ import { useTranslation } from '@/i18n'
 import type { Candidate, LocalTrial, Original, Report, ReviewInput, SelectionView } from '@/pages/research/brainstorm/client'
 import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
 import { LocalTrialReport } from '@/pages/research/brainstorm/LocalTrialReport'
+import type { TrialDelta } from './TrialChanges'
 import {
   decisions, facts, fields, locator, rankings, sourceKind, steps, type Links, type Quote,
 } from '@/pages/research/brainstorm/record'
@@ -23,6 +24,8 @@ type Props = {
   onReview: (change: Pick<ReviewInput, 'candidateId' | 'decision' | 'statement'>) => void
   onVerify: (item: Quote) => void
   onDraft?: (spec: LocalTrial) => void
+  trialActions?: ReactNode
+  trialChanges?: TrialDelta
 }
 
 const focus = 'cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
@@ -136,7 +139,8 @@ export function OriginalDialog({ original, onClose, busy, onOpen }: {
 
 export function ReportView(props: Props) {
   if (props.report.localTrial !== undefined) {
-    return <LocalTrialReport report={props.report} busy={props.busy} onVerify={props.onVerify} />
+    return <LocalTrialReport report={props.report} busy={props.busy} onVerify={props.onVerify}
+      actions={props.trialActions} changes={props.trialChanges} />
   }
   return <ResearchReport {...props} />
 }

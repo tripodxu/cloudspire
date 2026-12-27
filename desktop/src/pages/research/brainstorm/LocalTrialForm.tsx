@@ -9,6 +9,7 @@ import { useTranslation } from '@/i18n'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
 import { localTrialSchema } from '../../../../../src/shared/researchLocalTrial'
+import { TrialChanges, trialDelta } from './TrialChanges'
 
 export const localTrialBudget = { calls: 0, tokens: 0, concurrency: 1, seconds: 30 } as const
 
@@ -127,6 +128,7 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
     threshold: /^(?:\d+|\d*\.\d{1,3})$/.test(threshold) ? Number(threshold) : NaN,
     ...(!rain && { unit, stepHours: Number(stepHours), count: /^\d+$/.test(count) ? Number(count) : NaN }),
   })
+  const changes = initial && spec.success && trialDelta(initial, spec.data)
   const invalid = (key: string) => spec.error?.issues.some(issue => issue.path[0] === key)
   const question = spec.success && (rain
     ? t('research.brainstorm.trialInput.rainQuestion', { threshold: spec.data.threshold })
@@ -141,16 +143,42 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
   }
 
   return (
-    <div className="min-w-0 space-y-3" onPaste={event => {
+    <div className="@container min-w-0 space-y-3" onPaste={event => {
       event.stopPropagation()
       if (event.clipboardData.files.length) event.preventDefault()
     }} onDrop={event => { event.preventDefault(); event.stopPropagation() }}>
       <p className={muted}>{t(initial ? 'research.brainstorm.trialDraft.hint' : 'research.brainstorm.trialInput.privacy')}</p>
-      <div className="grid min-w-0 items-start gap-4 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)]">
-        <div className="min-w-0 space-y-3">
-          <SelectField label={t('research.brainstorm.trialInput.method')} value={method}
-            options={methods} size="md" onChange={next => { cancelRead(); setMethod(next) }}
-            hint={rain ? t('research.brainstorm.trialInput.rainHint') : t('research.brainstorm.trialInput.pairedHint')} />
+      <div className="grid min-w-0 items-start gap-3 @[700px]:grid-cols-[minmax(0,1fr)_minmax(286px,0.72fr)] @[700px]:grid-rows-[auto_1fr]">
+        <SelectField label={t('research.brainstorm.trialInput.method')} value={method}
+          options={methods} size="md" onChange={next => { cancelRead(); setMethod(next) }}
+          hint={rain ? t('research.brainstorm.trialInput.rainHint') : t('research.brainstorm.trialInput.pairedHint')} />
+        <Card surface="low" padding="sm" className="@container min-w-0 @[700px]:col-start-2 @[700px]:row-span-2 @[700px]:row-start-1">
+          <div className="grid min-w-0 gap-x-3 gap-y-2 @[520px]:grid-cols-2">
+            <Input label={t('research.brainstorm.trialInput.end')} size="md" value={endTime}
+              containerClassName={rain ? undefined : '@[520px]:col-span-2'}
+              placeholder={exampleEnd} autoComplete="off" required spellCheck={false}
+              onChange={event => edit({ endTime: event.target.value })}
+              hint={t('research.brainstorm.trialInput.timeHint')}
+              error={endTime && invalid('endTime') ? t('research.brainstorm.trialInput.timeHint') : undefined} />
+            {!rain && <div className="grid min-w-0 gap-3 @[240px]:grid-cols-2">
+              <Input label={t('research.brainstorm.trialInput.count')} size="md" value={count}
+                inputMode="numeric" autoComplete="off" required placeholder="2–48"
+                onChange={event => edit({ count: event.target.value })}
+                error={count && invalid('count') ? t('research.brainstorm.trialInput.invalidCount') : undefined} />
+              <SelectField label={t('research.brainstorm.trialInput.step')} size="md" options={intervals}
+                value={stepHours} onChange={stepHours => edit({ stepHours })} />
+            </div>}
+            <div className={rain ? undefined : 'grid min-w-0 gap-3 @[240px]:grid-cols-2'}>
+              {!rain && <SelectField label={t('research.brainstorm.trialInput.unit')} size="md" options={units}
+                value={unit} onChange={unit => edit({ unit })} />}
+              <Input label={t('research.brainstorm.trialInput.threshold', { unit: rain ? 'mm' : unit })}
+                size="md" value={threshold} inputMode="decimal" autoComplete="off" required
+                onChange={event => edit({ threshold: event.target.value })}
+                error={threshold && invalid('threshold') ? t('research.brainstorm.trialInput.invalidThreshold') : undefined} />
+            </div>
+          </div>
+        </Card>
+        <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <input type="file" ref={picker} hidden tabIndex={-1} accept=".csv,.tsv,.txt"
               aria-label={t('research.brainstorm.trialInput.importFile')}
@@ -170,37 +198,16 @@ export function LocalTrialForm({ language, busy, restoring, initial, onSubmit, o
             {fileState === 'reading' && <p className={muted} role="status">{t('research.brainstorm.trialInput.reading')}</p>}
             {draft.imported && validText && <p className={muted} role="status">{t('research.brainstorm.trialInput.imported')}</p>}
           </div>
-          <TextArea label={t('research.brainstorm.trialInput.data')} value={text} mono rows={8} required
+          <TextArea label={t('research.brainstorm.trialInput.data')} value={text} mono rows={5} required
+            className="@[700px]:min-h-[13rem]"
             spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
             placeholder={header} onChange={event => edit({ text: event.target.value, imported: false })}
             hint={format} error={fileError ?? (text && !validText ? format + ' · ' + header : undefined)} />
         </div>
-        <Card surface="low" padding="md" className="@container min-w-0 space-y-3">
-          <Input label={t('research.brainstorm.trialInput.end')} size="md" value={endTime}
-            placeholder={exampleEnd} autoComplete="off" required spellCheck={false}
-            onChange={event => edit({ endTime: event.target.value })}
-            hint={t('research.brainstorm.trialInput.timeHint')}
-            error={endTime && invalid('endTime') ? t('research.brainstorm.trialInput.timeHint') : undefined} />
-          {!rain && <div className="grid min-w-0 gap-3 @[240px]:grid-cols-2">
-            <Input label={t('research.brainstorm.trialInput.count')} size="md" value={count}
-              inputMode="numeric" autoComplete="off" required placeholder="2–48"
-              onChange={event => edit({ count: event.target.value })}
-              error={count && invalid('count') ? t('research.brainstorm.trialInput.invalidCount') : undefined} />
-            <SelectField label={t('research.brainstorm.trialInput.step')} size="md" options={intervals}
-              value={stepHours} onChange={stepHours => edit({ stepHours })} />
-          </div>}
-          <div className={rain ? undefined : 'grid min-w-0 gap-3 @[240px]:grid-cols-2'}>
-            {!rain && <SelectField label={t('research.brainstorm.trialInput.unit')} size="md" options={units}
-              value={unit} onChange={unit => edit({ unit })} />}
-            <Input label={t('research.brainstorm.trialInput.threshold', { unit: rain ? 'mm' : unit })}
-              size="md" value={threshold} inputMode="decimal" autoComplete="off" required
-              onChange={event => edit({ threshold: event.target.value })}
-              error={threshold && invalid('threshold') ? t('research.brainstorm.trialInput.invalidThreshold') : undefined} />
-          </div>
-        </Card>
       </div>
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--color-border)] pt-3">
-        {question && <p className="mr-auto text-sm font-medium">{question}</p>}
+        {changes ? <div className="mr-auto min-w-0"><TrialChanges changes={changes} stage="draft" /></div>
+          : question && <p className="mr-auto text-sm font-medium">{question}</p>}
         {onCancel && <Button variant="secondary" onClick={onCancel} disabled={busy}>{t('common.cancel')}</Button>}
         <Button onClick={submit} loading={busy} disabled={!!fileState || !validText || !spec.success} className="max-w-full">
           {restoring ? t('research.brainstorm.authorizeResume') : t('research.brainstorm.trialInput.submit')}

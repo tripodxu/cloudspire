@@ -26,30 +26,32 @@ import {
 import { ScopeForm, TrialDraftDialog } from '@/pages/research/brainstorm/ScopeForm'
 import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
 import { formatRecord, readTrial, type Quote } from '@/pages/research/brainstorm/record'
+import { trialDelta, type TrialDelta } from './TrialChanges'
 
 const PaperOriginal = lazy(() => import('./PaperOriginal'))
 const tones = { running: 'info', stopped: 'warning', failed: 'danger', revoked: 'danger', completed: 'success' } as const
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 type Permission = { online: boolean; model?: RunInput['model'] }
 
-function Status({ view, children }: { view: RunView; children: ReactNode }) {
+function Status({ view, children, compact = false }: { view: RunView; children?: ReactNode; compact?: boolean }) {
   const t = useTranslation()
   const { status, usage, budget } = view
   const stage = t(`research.brainstorm.stage.${view.stage}`)
+  const counters = t('research.brainstorm.usage', {
+    calls: usage.modelCalls, total: budget.calls, tokens: usage.modelTokens, limit: budget.tokens,
+    reserved: usage.reservedTokens, checks: usage.networkRequests,
+  })
   return (
     <section className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {!compact && <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2" role="status">
           <Badge tone={tones[status]}>{t(`research.brainstorm.status.${status}`)}</Badge>
           <h3 className="text-sm font-semibold">{stage}</h3>
         </div>
         {children}
-      </div>
+      </div>}
       {status === 'running' && <Progress label={stage} indeterminate tone="info" />}
-      <p className={muted + ' tabular-nums'}>{t('research.brainstorm.usage', {
-        calls: usage.modelCalls, total: budget.calls, tokens: usage.modelTokens, limit: budget.tokens,
-        reserved: usage.reservedTokens, checks: usage.networkRequests,
-      })}</p>
+      {!compact && <p className={muted + ' tabular-nums'}>{counters}</p>}
       {view.reasons.map(reason => (
         <p key={reason} role={status === 'failed' ? 'alert' : 'status'} className="text-[13px] leading-5">
           {t(`research.brainstorm.reason.${reason}`)}
@@ -67,7 +69,9 @@ function Status({ view, children }: { view: RunView; children: ReactNode }) {
       <details className="min-w-0 space-y-1.5">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t('research.brainstorm.coverage')}
+          {compact && <span className={muted + ' ms-3 font-normal tabular-nums'}>{counters}</span>}
         </summary>
+        {compact && <p className={muted}>{stage} · {t(`research.brainstorm.status.${status}`)}</p>}
         <p className={muted + ' tabular-nums'}>{t('research.brainstorm.meter', {
           input: usage.inputTokens, output: usage.outputTokens, context: usage.contextTokens,
           missing: usage.unreported, replayed: usage.replayed,
@@ -95,6 +99,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   const [restoring, setRestoring] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [draft, setDraft] = useState<{ from: RunView; spec: LocalTrial; error?: TranslationKey }>()
+  const [comparison, setComparison] = useState<{ originRunId: string; runId: string; changes: TrialDelta }>()
   const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
   const permissions = useRef(new Map<string, Permission>())
   const permission = view && permissions.current.get(view.runId)
@@ -113,6 +118,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
         : undefined,
     }))
     for (const id of runs) permissions.current.delete(id)
+    setComparison(old => old && (runs.includes(old.originRunId) || runs.includes(old.runId)) ? undefined : old)
     setRecent(list => list.filter(item => !runs.includes(item.runId)))
     if (currentRun.current && runs.includes(currentRun.current)) {
       currentRun.current = undefined
@@ -129,6 +135,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     if (!client.current(next.runId)) return
     const { runId, stage, status, restoreRequired } = next
     currentRun.current = runId
+    setComparison(old => old?.runId === runId ? old : undefined)
     setDraft(undefined)
     setRecent(list => [{ runId, stage, status, restoreRequired }, ...list.filter(item => item.runId !== runId)].slice(0, 32))
     setView(next)
@@ -189,6 +196,9 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
       if (currentRun.current !== view.runId || !client.current(view.runId) || !client.current(result.runId)) return
       if (recent.some(item => item.runId === result.runId)) throw new Error('Expected a new run')
       permissions.current.set(result.runId, { online: false })
+      const submitted = input.materials[0]?.localTrial
+      const changes = submitted && trialDelta(draft.spec, submitted)
+      if (changes) setComparison({ originRunId: view.runId, runId: result.runId, changes })
       return result
     }, err => setDraft(current => current === draft ? { ...draft, error: messageFor(err) } : current))
   }
@@ -203,12 +213,52 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
 
   function reset() {
     currentRun.current = undefined
+    setComparison(undefined)
     setDraft(undefined)
     setView(undefined)
     setError(undefined)
     setRestoring(false)
     setSource(undefined)
   }
+
+  const showTrial = view?.status === 'completed' && !!view.report && localTrial && !!readTrial(view.report)
+  const actions = view && (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {view.status === 'running' ? (
+        <Button variant="danger-outline" size="base" loading={busy}
+          onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
+      ) : <>
+        <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>
+        {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
+          <Button size="base" disabled={busy} onClick={() => {
+            if (view.restoreRequired || !permission) setRestoring(true)
+            else setConfirm(true)
+          }}>{t('research.brainstorm.resume')}</Button>
+        )}
+        {view.report && view.status === 'completed' && (!localTrial || showTrial) && (
+          <Button variant="secondary" size="base" disabled={busy || !!draft}
+            icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
+            onClick={() => void act(async () => {
+              const fresh = await client.get(view.runId)
+              if (!client.current(view.runId) || !fresh.report || fresh.status !== 'completed' ||
+                  fresh.revision !== view.revision || localTrial !== (fresh.report.localTrial !== undefined)) {
+                throw new Error('Report changed')
+              }
+              if (localTrial) {
+                const shown = readTrial(view.report!)
+                const checked = readTrial(fresh.report)
+                if (!shown || !checked || JSON.stringify(shown) !== JSON.stringify(checked) ||
+                    view.report!.evidence[0]!.ref.digest !== fresh.report.evidence[0]!.ref.digest) {
+                  throw new Error('Sample changed')
+                }
+              }
+              downloadTextFile(formatRecord(fresh, t), localTrial ? 'local-trial.md' : 'brainstorm-' + fresh.runId + '.md')
+              return fresh
+            })}>{t(localTrial ? 'research.brainstorm.trialResult.export' : 'research.brainstorm.export')}</Button>
+        )}
+      </>}
+    </div>
+  )
 
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
@@ -222,48 +272,9 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
             label: [t(`research.brainstorm.status.${item.status}`), t(`research.brainstorm.stage.${item.stage}`), item.runId].join(' · '),
           }))]} />
       )}
-      {view && (
-        <Status key={'status/' + view.runId} view={view}>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {view.status === 'running' ? (
-              <Button variant="danger-outline" size="base" loading={busy}
-                onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
-            ) : <>
-              <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>
-              {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
-                <Button size="base" disabled={busy} onClick={() => {
-                  if (view.restoreRequired || !permission) setRestoring(true)
-                  else setConfirm(true)
-                }}>{t('research.brainstorm.resume')}</Button>
-              )}
-              {view.report && view.status === 'completed' && (
-                <Button variant="secondary" size="base" disabled={busy || !!draft}
-                  icon={<Download size={15} strokeWidth={1.75} aria-hidden="true" />}
-                  onClick={() => void act(async () => {
-                    const fresh = await client.get(view.runId)
-                    if (!client.current(view.runId) || !fresh.report || fresh.status !== 'completed' ||
-                        fresh.revision !== view.revision || localTrial !== (fresh.report.localTrial !== undefined)) {
-                      throw new Error('Report changed')
-                    }
-                    if (localTrial) {
-                      const shown = readTrial(view.report!)
-                      const checked = readTrial(fresh.report)
-                      if (!shown || !checked || JSON.stringify(shown) !== JSON.stringify(checked) ||
-                          view.report!.evidence[0]!.ref.digest !== fresh.report.evidence[0]!.ref.digest) {
-                        throw new Error('Sample changed')
-                      }
-                    }
-                    downloadTextFile(formatRecord(fresh, t), localTrial ? 'local-trial.md' : 'brainstorm-' + fresh.runId + '.md')
-                    return fresh
-                  })}>{t(localTrial ? 'research.brainstorm.trialResult.export' : 'research.brainstorm.export')}</Button>
-              )}
-            </>}
-          </div>
-        </Status>
-      )}
-      {view?.status === 'completed' && !error && (
-        <p className={muted}>{t(localTrial ? 'research.brainstorm.trialResult.saveHint'
-          : view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
+      {view && !showTrial && <Status key={'status/' + view.runId} view={view}>{actions}</Status>}
+      {view?.status === 'completed' && !error && !localTrial && (
+        <p className={muted}>{t(view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
       )}
       {(!view || restoring) && <ScopeForm busy={busy} selection={selection} restore={view?.budget} onSubmit={submit} />}
       {view && confirm && permission && (
@@ -283,6 +294,8 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
           }} />
       )}
       {view?.report && !restoring && <ReportView key={view.runId} report={view.report} busy={busy || !!draft} papers={selection.papers}
+        trialActions={showTrial ? actions : undefined}
+        trialChanges={showTrial && comparison?.runId === view.runId ? comparison.changes : undefined}
         onDraft={canDraft ? spec => {
           if (!busy && !inFlight.current && !draft && !source && currentRun.current === view.runId && client.current(view.runId)) {
             setDraft({ from: view, spec })
@@ -291,6 +304,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
         onVerify={verify} onReview={change => void act(() => client.review(view.runId, {
           ...change, requestId: crypto.randomUUID(), expectedRevision: view.revision,
         }))} />}
+      {view && showTrial && <Status key={'usage/' + view.runId} view={view} compact />}
       {draft && draft.from === view && canDraft && <TrialDraftDialog spec={draft.spec} busy={busy}
         error={draft.error && t(draft.error)} onSubmit={submitDraft}
         onCancel={() => { if (!inFlight.current) setDraft(undefined) }} />}
