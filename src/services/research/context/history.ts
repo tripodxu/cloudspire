@@ -157,7 +157,7 @@ export type Exchange = {
 const lookup = /[?？]\s*$|^\s*(?:(?:please\s+)?(?:check|find|retrieve|search|show|recall|look up|what|where|which)\b|(?:请|請)?(?:查找|查詢|查询|核对|核對|搜索|搜尋|检索|檢索))|(?:教えて|調べて|確認して|찾아줘|알려줘|확인해)\s*[。.]?$/iu
 const decision = /(?:\b(?:goal|must|never|constraint|decision|decided|failed|failure|next step|completed|todo|blocked|do not)\b|目标|务必|必须|不得|禁止|约束|决定|决策|失败|已完成|下一步|待办|阻塞|目標|必須|制約|決定|決策|失敗|完了|次の手順|必ず|목표|제약|결정|실패|완료|다음 단계|금지|반드시)/i
 
-function exchange(rows: HistoryRow[], scopeId: string, sessionId: string, position: number): Exchange {
+function exchange(rows: HistoryRow[], scopeId: string, sessionId: string, position: number, assistantText: WeakSet<ResearchUnit>): Exchange {
   const signatures = rows.map(rowIdentity)
   const key = fingerprint([scopeId, sessionId, signatures])
   const pairs = new Map<string, Pair>()
@@ -221,7 +221,9 @@ function exchange(rows: HistoryRow[], scopeId: string, sessionId: string, positi
         const chunk = pageText(text.slice(offset), MAX_RESEARCH_UNIT_CHARS)
         const unitId = row.uuid + '.' + i + '.' + offset
         if (chunk.trim() && researchIdSchema.safeParse(unitId).success) {
-          units.push({ scopeId, kind: 'session', sourceId: sessionId, revision: key, unitId, text: chunk })
+          const unit: ResearchUnit = { scopeId, kind: 'session', sourceId: sessionId, revision: key, unitId, text: chunk }
+          if (row.type === 'assistant') assistantText.add(unit)
+          units.push(unit)
         } else if (text.length > MAX_RESEARCH_UNIT_CHARS || chunk.trim()) incomplete = true
         offset += chunk.length
       }
@@ -321,6 +323,7 @@ export class ContextHistory {
   readonly groups: Exchange[] = []
   private readonly byKey = new Map<string, Exchange>()
   private readonly units = new Map<string, { unit: ResearchUnit; order: number }>()
+  private readonly assistantText = new WeakSet<ResearchUnit>()
   private readonly tools = new Map<string, Exchange | null>()
   private ambiguous: Set<string> | undefined = new Set()
   private ambiguityKey?: string
@@ -382,7 +385,7 @@ export class ContextHistory {
       this.preserved.clear()
       this.viewKey = undefined
     }
-    const group = exchange(rows, this.scopeId, this.sessionId, this.groups.length)
+    const group = exchange(rows, this.scopeId, this.sessionId, this.groups.length, this.assistantText)
     this.chain.push(fingerprint([this.chain.at(-1), group.key]))
     this.groups.push(group)
     this.incomplete ||= group.incomplete
@@ -514,8 +517,12 @@ export class ContextHistory {
       parsed.set(row, changes)
       return changes
     }
-    const later = (key: string, after: number, ref: EvidenceRef) => {
-      let latest: { position: number; change: Amendment; row: HistoryRow } | undefined
+    type Change = { position: number; change: Amendment; row: HistoryRow }
+    const reviewed = new Map<string, { after: number; latest?: Change }>()
+    const latestChange = (key: string, after: number) => {
+      const prior = reviewed.get(key)
+      if (prior && (prior.latest || prior.after <= after)) return prior.latest
+      let latest: Change | undefined
       // Hyphenated words without digits are split by terms(). A partial
       // posting may miss the key. Single-letter variables have no posting
       // at all, so check the same bounded number of recent exchanges.
@@ -527,6 +534,7 @@ export class ContextHistory {
           const item = bucket[i]!
           const group = 'revision' in item ? this.group(item.revision)! : item
           if (group.position < after || latest && group.position <= latest.position) break
+          if (prior && group.position >= prior.after) continue
           if (--visits < 0) return null
           const row = group.rows[0]!
           if (row.type !== 'user' || 'unitId' in item && !item.unitId.startsWith(row.uuid + '.')) continue
@@ -539,7 +547,13 @@ export class ContextHistory {
           }
         }
       }
-      if (!latest) return
+      reviewed.set(key, { after, latest })
+      return latest
+    }
+    const later = (key: string, after: number, ref: EvidenceRef) => {
+      const latest = latestChange(key, after)
+      if (!latest) return latest
+      if (latest.position < after) return
       const { change, row } = latest
       if (change.withdrawn) return null
       const unit = this.units.get(row.uuid + '.' + change.block + '.0')?.unit
@@ -548,18 +562,38 @@ export class ContextHistory {
           ref.start === change.start && ref.end === change.end) return
       return createEvidenceRef(unit, change.start, change.end)
     }
+    let requested: Set<string> | undefined
     return (ref: EvidenceRef, quote: string) => {
-      let replacement: EvidenceRef | undefined
-      let keys = 0
+      const keys: string[] = []
       for (const key of assignmentKeys(quote)) {
-        if (++keys > 8 || prompt && inspect(prompt, true)?.has(key) !== false) return null
-        const owner = this.owner(ref)
-        if (!owner) return null
-        const update = later(key, owner.position, ref)
-        if (update === null || update && replacement && replacement.digest !== update.digest) return null
-        if (update) replacement = update
+        if (keys.length === 8 || prompt && inspect(prompt, true)?.has(key) !== false) return null
+        keys.push(key)
       }
-      return replacement ?? ref
+      if (!keys.length) return ref
+      const owner = this.owner(ref)
+      if (!owner) return null
+      // An assistant restating a value cannot reset the user's decision.
+      // Original user readings and raw tool output retain their own date.
+      const unit = ref.kind === 'session' && this.units.get(ref.unitId)?.unit
+      const after = unit && this.assistantText.has(unit) ? 0 : owner.position
+      let replacement: EvidenceRef | null | undefined
+      let direct: EvidenceRef | undefined
+      for (const key of keys) {
+        const update = later(key, after, ref)
+        if (update === undefined) continue
+        // A list with one current declaration per key is itself valid. If a
+        // sibling was withdrawn, only the requested, still-current span can
+        // stand on its own. Duplicate keys must use the last declaration.
+        if (keys.length > 1 && unit && update && update.unitId === ref.unitId &&
+            update.start >= ref.start && update.end <= ref.end && keys.indexOf(key) === keys.lastIndexOf(key)) {
+          if (prompt) requested ??= lookupKeys(terms(promptText([prompt]) ?? ''))
+          if (requested?.has(key)) direct ??= update
+          continue
+        }
+        if (replacement === undefined) replacement = update
+        else if (replacement?.digest !== update?.digest) replacement = null
+      }
+      return replacement === undefined ? ref : direct ?? replacement
     }
   }
 

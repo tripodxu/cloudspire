@@ -607,6 +607,71 @@ test('a human withdrawal blocks old and new pins including direct ranked matches
   expect(lookup).toContain('LIMIT_123=49')
 })
 
+test('a later assistant echo cannot displace a user correction or revive a withdrawn value after compaction', async () => {
+  const past = [row('prior', 'LIMIT_12=25'), row('fix', '更正 LIMIT_12=45 mm。'),
+    row('summary-request', 'Summarize the run'), row('echo', 'LIMIT_12=25', 'assistant')]
+  const visible = [{ ...row('boundary', '', 'system'), subtype: 'compact_boundary' },
+    { ...row('summary', 'Continue the experiment'), isCompactSummary: true }, row('ask', 'What is LIMIT_12?')]
+  history.append([...past, ...visible])
+  history.bindWorkingSet(visible, new Map(visible.map((m, i) => [m.uuid, i])))
+  const prior = history.groups[0]!
+  engine.data.marks[prior.key] = { kind: 'decision', ref: excerpt(prior.units[0]!) }
+  expect(await recalled(visible)).toEqual(['更正 LIMIT_12=45 mm。'])
+  history.append([row('remove', '撤回 LIMIT_12。'), row('more', 'Summarize again'),
+    row('echo2', 'LIMIT_12=25', 'assistant')])
+  const result = await recalled([row('ask2', 'What is LIMIT_12?')])
+  expect(result.join(' ')).not.toContain('LIMIT_12=')
+  const raw = history.search({ query: 'LIMIT_12=25', sourceIds: [sessionId], limit: 5 })
+  expect(raw.refs.map(ref => ref.unitId)).toContain('echo2.0.0')
+})
+
+test('explicit corrections and withdrawals cover each listed key without reviving a withdrawn sibling', async () => {
+  history.append([row('a', 'LIMIT_12=25'), row('b', 'STEP_06=3'), row('neighbor', 'LIMIT_123=49')])
+  for (const group of history.groups) engine.data.marks[group.key] = { kind: 'decision', ref: excerpt(group.units[0]!) }
+  const fix = row('fix', '更正 LIMIT_12=45 mm，STEP_06=6。')
+  const both = row('remove-both', '撤销 LIMIT_12、STEP_06。')
+  expect(await recalled([both])).toEqual(['LIMIT_123=49'])
+  history.append([fix])
+  const ask = [row('ask', 'continue')]
+  const updated = await recalled(ask)
+  expect(updated.join(' ')).toContain('LIMIT_12=45 mm')
+  expect(updated.join(' ')).toContain('STEP_06=6')
+  expect(updated.join(' ')).not.toContain('LIMIT_12=25')
+  expect(updated.join(' ')).not.toContain('STEP_06=3')
+  history.append([row('remove-one', '撤销 STEP_06。')])
+  const retained = (await recalled(ask)).join(' ')
+  expect(retained).toContain('LIMIT_12=45 mm')
+  expect(retained).not.toContain('STEP_06')
+  history.append([both])
+  expect(await recalled(ask)).toEqual(['LIMIT_123=49'])
+})
+
+test('a multi-key correction can answer a direct lookup without an older pin', async () => {
+  const changed = '更正 LIMIT_12=45 mm，STEP_06=6。'
+  history.append([row('fix', changed)])
+  expect(await recalled([row('both', 'Check LIMIT_12 and STEP_06')])).toEqual([changed])
+  history.append([row('withdraw', '撤回 LIMIT_12。')])
+  expect(await recalled([row('one', 'Check STEP_06')])).toEqual(['STEP_06=6。'])
+  history.append([row('repeat', '更正 RAIN_12=48 mm，RAIN_12=55 mm。')])
+  expect(await recalled([row('latest', 'Check RAIN_12')])).toEqual(['RAIN_12=55 mm。'])
+})
+
+test('conditions after a directive are not unconditional withdrawals or corrections', async () => {
+  history.append([row('a', 'LIMIT_12=25')])
+  const first = history.groups[0]!
+  engine.data.marks[first.key] = { kind: 'constraint', ref: excerpt(first.units[0]!) }
+  for (const [i, text] of [
+    '撤回 LIMIT_12，如果质控失败。', 'Withdraw LIMIT_12, if quality control fails.',
+    '更正 LIMIT_12=45 mm，假设质控失败。', 'Correction: LIMIT_12=45 if needed.',
+  ].entries()) {
+    const conditional = row('condition' + i, text)
+    // Earlier conditional questions can still match a direct key lookup.
+    expect(await recalled([conditional])).toContain('LIMIT_12=25')
+    history.append([conditional])
+    expect(await recalled([row('next', 'continue')])).toEqual(['LIMIT_12=25'])
+  }
+})
+
 test('quoted or hypothetical edits, nonhuman rows and ordinary measurements cannot revoke saved decisions', async () => {
   history.append([row('prior', 'LIMIT_12=25')])
   const first = history.groups[0]!

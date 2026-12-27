@@ -121,6 +121,36 @@ describe('authorized exchange index', () => {
     expect(rewind.reviewAmendments()(ref, first.text)).toBe(ref)
   })
 
+  test('a correction list supplies separate exact spans and cannot turn surrounding prose into a decision', () => {
+    const history = new ContextHistory('project', 'conversation')
+    history.append([input('a', 'RAIN_01=20'), input('b', 'STEP_02=3'), input('c', 'T=273'),
+      input('change', '🌐 New run. Correction: RAIN_01=45.5 mm,  STEP_02=6 h; T=275 K.'),
+      input('example', '更正 RAIN_01=77，以上仅供讨论。'),
+      input('conditional', 'Revoke T, unless approved.'), input('note', 'STEP_02=9 h')])
+    const review = history.reviewAmendments()
+    const expected = ['Correction: RAIN_01=45.5 mm', 'STEP_02=6 h;', 'T=275 K.']
+    for (const [i, text] of expected.entries()) {
+      const source = history.groups[i]!.units[0]!
+      const updated = review(excerpt(source), source.text)!
+      const unit = history.readUnit(updated)!
+      expect(unit.unitId).toBe('change.0.0')
+      expect(unit.text.slice(updated.start, updated.end)).toBe(text)
+    }
+  })
+
+  test('checking repeated assistant echoes reuses a decision without rewriting a later raw measurement', () => {
+    const history = new ContextHistory('project', 'conversation')
+    history.append([input('fix', 'Correction: RAIN_01=45'), input('measure', 'Read the gauge'),
+      reply('request', [tool('gauge', 'gauge')]), input('output', [result('gauge', 'RAIN_01=26')]),
+      ...Array.from({ length: 36 }, (_, i) => reply('echo' + i, 'RAIN_01=25'))])
+    const review = history.reviewAmendments()
+    const [reading, ...echoes] = history.groups[1]!.units.slice(1)
+    const ref = excerpt(reading!)
+    expect(review(ref, reading!.text)).toBe(ref)
+    for (const echo of echoes) expect(review(excerpt(echo), echo.text)?.unitId).toBe('fix.0.0')
+    expect(review(ref, reading!.text)).toBe(ref)
+  })
+
   test('hot append, completed fragmented turns and full replay yield identical references', () => {
     const { rows, history } = fixture()
     const hot = new ContextHistory('project', 'conversation')
