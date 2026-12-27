@@ -301,6 +301,9 @@ class ShellCommandImpl implements ShellCommand {
 
   #resolveExitCode(code: number): void {
     if (this.#exitCodeResolver) {
+      // A stop may arrive synchronously in another exit listener, before
+      // #handleExit or the task registry can publish the final result.
+      if (this.#status !== 'killed') this.#status = 'completed'
       this.#exitCodeResolver(code)
       this.#exitCodeResolver = null
     }
@@ -383,11 +386,7 @@ class ShellCommandImpl implements ShellCommand {
 
   async #handleExit(code: number): Promise<void> {
     this.#cleanupListeners()
-    // Publish the child exit immediately: shutdown cancels hooks whose
-    // status still says backgrounded. Freeze their preview before waiting.
-    if (this.#status === 'running' || this.#status === 'backgrounded') {
-      this.#status = 'completed'
-    }
+    // Freeze the preview before waiting for any pending output to flush.
     const spill = this.#status === 'completed' && this.taskOutput.isOverflowed
       ? this.taskOutput.flushOnExit(this.#abortSignal, getCleanupTimeoutMs())
       : undefined

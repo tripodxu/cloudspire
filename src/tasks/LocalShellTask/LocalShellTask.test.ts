@@ -1,16 +1,70 @@
 import { expect, spyOn, test } from 'bun:test'
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import type { Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { getDefaultAppState } from '../../state/AppStateStore.js'
+import type { TaskContext } from '../../Task.js'
 import { asAgentId } from '../../types/ids.js'
 import * as files from '../../utils/fsOperations.js'
 import * as queue from '../../utils/messageQueueManager.js'
-import type { ExecResult } from '../../utils/ShellCommand.js'
+import { drainSdkEvents } from '../../utils/sdkEventQueue.js'
+import { type ExecResult, wrapSpawn } from '../../utils/ShellCommand.js'
 import { TaskOutput } from '../../utils/task/TaskOutput.js'
 import { parseTaskNotificationXml } from '../../utils/taskNotificationPolicy.js'
+import { stopTask } from '../stopTask.js'
+import { killTask } from './killShellTasks.js'
 import { spawnShellTask } from './LocalShellTask.js'
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test.each([
+  { code: 7, stopAtExit: true },
+  { code: 7, stopAtExit: false },
+  { code: 0, stopAtExit: false },
+])('a late stop cannot replace a child result %j', async ({ code, stopAtExit }) => {
+  let state = getDefaultAppState()
+  const context: TaskContext = {
+    abortController: new AbortController(), getAppState: () => state,
+    setAppState(update) { state = update(state) },
+  }
+  const taskId = 'b' + crypto.randomUUID()
+  const child = new EventEmitter() as ChildProcess
+  const output = new TaskOutput(taskId, null, true)
+  const pending = Promise.withResolvers<void>()
+  const flush = spyOn(output, 'flush').mockReturnValue(pending.promise)
+  const stdout = spyOn(output, 'getStdout').mockResolvedValue('')
+  const enqueue = spyOn(queue, 'enqueuePendingNotification').mockImplementation(() => {})
+  const shellCommand = wrapSpawn(child, context.abortController.signal, 5000, output)
+  try {
+    await spawnShellTask({ command: 'fixture', description: 'Trial', toolUseId: 'tool-1', shellCommand }, context)
+    child.emit('exit', code, null)
+    if (stopAtExit) await expect(stopTask(taskId, context)).rejects.toMatchObject({ code: 'not_running' })
+    expect((await shellCommand.result).code).toBe(code)
+    expect(shellCommand.status).toBe('completed')
+    expect(state.tasks[taskId]?.status).toBe('running')
+    if (!stopAtExit) {
+      if (code) await expect(stopTask(taskId, context)).rejects.toMatchObject({ code: 'not_running' })
+      else await killTask(taskId, context.setAppState)
+    }
+    expect(drainSdkEvents().some(event => event.subtype === 'task_notification' && event.task_id === taskId)).toBe(false)
+    pending.resolve()
+    await settle()
+    const status = code ? 'failed' : 'completed'
+    expect(state.tasks[taskId]).toMatchObject({ status, result: { code, interrupted: false }, shellCommand: null })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    const notice = parseTaskNotificationXml(String(enqueue.mock.calls[0]![0].value))
+    expect(notice).toMatchObject({ taskId, toolUseId: 'tool-1', status })
+    expect(notice.summary).toContain('exit code ' + code)
+  } finally {
+    pending.resolve()
+    await settle()
+    drainSdkEvents()
+    enqueue.mockRestore()
+    stdout.mockRestore()
+    flush.mockRestore()
+  }
+})
 
 test('a stalled prompt is one private progress update, followed by the real terminal status', async () => {
   let state = getDefaultAppState()

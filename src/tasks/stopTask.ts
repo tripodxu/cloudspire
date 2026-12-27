@@ -53,6 +53,11 @@ export async function stopTask(
       'not_running',
     )
   }
+  // During output finalization the registry still says running. Do not
+  // acknowledge a stop or suppress the pending success/failure notification.
+  if (isLocalShellTask(task) && task.shellCommand?.status === 'completed') {
+    throw new StopTaskError(`Task ${taskId} has already exited. Its result is pending.`, 'not_running')
+  }
 
   const taskImpl = getTaskByType(task.type)
   if (!taskImpl) {

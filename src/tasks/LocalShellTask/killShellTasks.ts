@@ -7,10 +7,9 @@ import type { AgentId } from '../../types/ids.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { logError } from '../../utils/log.js'
 import { dequeueAllMatching } from '../../utils/messageQueueManager.js'
-import type { ShellCommand } from '../../utils/ShellCommand.js'
 import { evictTaskOutput } from '../../utils/task/diskOutput.js'
 import { updateTaskState } from '../../utils/task/framework.js'
-import { isLocalShellTask } from './guards.js'
+import { isLocalShellTask, type LocalShellTaskState } from './guards.js'
 
 type SetAppStateFn = (updater: (prev: AppState) => AppState) => void
 
@@ -22,20 +21,17 @@ export function killTask(taskId: string, setAppState: SetAppStateFn): Promise<vo
     return existingKill
   }
 
-  let shellCommandToKill: ShellCommand | null = null
-  let unregisterCleanup: (() => void) | undefined
-  let cleanupTimeoutId: ReturnType<typeof setTimeout> | undefined
-  let killed = false
+  const selected: { task?: LocalShellTaskState } = {}
 
   updateTaskState(taskId, setAppState, task => {
     if (task.status !== 'running' || !isLocalShellTask(task)) {
       return task
     }
+    // The child can exit before its output is flushed. The result handler
+    // still owns the exit code, cleanup and one terminal notification.
+    if (task.shellCommand?.status === 'completed') return task
 
-    killed = true
-    shellCommandToKill = task.shellCommand
-    unregisterCleanup = task.unregisterCleanup
-    cleanupTimeoutId = task.cleanupTimeoutId
+    selected.task = task
 
     return {
       ...task,
@@ -48,9 +44,8 @@ export function killTask(taskId: string, setAppState: SetAppStateFn): Promise<vo
     }
   })
 
-  if (!killed) {
-    return Promise.resolve()
-  }
+  if (!selected.task) return Promise.resolve()
+  const { shellCommand: shellCommandToKill, unregisterCleanup, cleanupTimeoutId } = selected.task
 
   if (cleanupTimeoutId) {
     clearTimeout(cleanupTimeoutId)
