@@ -73,6 +73,49 @@ test('recognizes the same time window and rain rate in equivalent notation', () 
   expect(conflicts.map(group => group.links.map(link => link.ref.sourceId))).toEqual([['study-0', 'study-1']])
 })
 
+for (const [first, swapped, same] of [
+  [
+    'ERA5 预报时效 24 小时，6 小时累计降水 RMSE 下降了 1 mm。',
+    'ERA5 预报时效 6 小时，24 小时累计降水 RMSE 增加了 1 mm。',
+    'ERA5 6 小时累计降水，预报时效 24 小时，RMSE 增加了 1 mm。',
+  ],
+  [
+    'ERA5 rainfall RMSE decreased for a 6-hour accumulation at 24-hour lead time.',
+    'ERA5 rainfall RMSE increased for a 24-hour accumulation at 6-hour lead time.',
+    'At a lead time of 24h, ERA5 rainfall RMSE increased for a 6-hour accumulation.',
+  ],
+] as const) {
+  test('binds lead time and accumulation to their own durations in ' + first, () => {
+    const report = compare(first, swapped)
+    expect(report.works.map(work => work.text)).toEqual([first, swapped])
+    expect(report.works.map(work => work.links[0]!.ref)).toEqual(report.evidence.map(row => row.ref))
+    expect(report.conflicts).toEqual([])
+    expect(report.gaps.join(' ')).toContain('口径')
+    const matched = compare(first, same)
+    expect(matched.conflicts).toHaveLength(1)
+    expect(matched.gaps.join(' ')).not.toContain('口径')
+  })
+}
+
+test('does not assume a shared duration establishes the same lead and accumulation', () => {
+  for (const condition of ['预报时效 24 小时', '预报时效 24 小时，24 小时累计']) {
+    const report = compare('ERA5 ' + condition + '降水 RMSE 下降。', 'ERA5 24 小时累计降水 RMSE 增加。')
+    expect(report.conflicts).toEqual([])
+    expect(report.gaps.join(' ')).toContain('口径')
+  }
+})
+
+test('equivalent lead time and accumulation abbreviations preserve real opposition', () => {
+  expect(compare(
+    'ERA5 6 小时累计降水，预报时效 24 小时，RMSE 下降。',
+    'ERA5 时效 24h，累计 6h 降水 RMSE 增加。',
+  ).conflicts).toHaveLength(1)
+  expect(compare(
+    'ERA5 rainfall RMSE decreased for a 6-hour accumulation at 24-hour lead time.',
+    'At a 24-h forecast lead time, ERA5 rainfall RMSE increased for a 6-h accumulation.',
+  ).conflicts).toHaveLength(1)
+})
+
 for (const [difference, text] of [
   ['rate versus amount', 'IMERG V07 24 小时降水 RMSE 提高了 2 mm/h。'],
   ['different duration', 'IMERG V07 6 小时降水 RMSE 提高了 2 mm。'],

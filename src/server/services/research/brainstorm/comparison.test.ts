@@ -132,6 +132,45 @@ function summarize(rows: Row[], coldMs?: number) {
   }
 }
 
+test('swapped lead time and accumulation do not become an uncited rebuttal in the final report', async () => {
+  const materials = [
+    { title: 'A', text: 'ERA5 预报时效 24 小时，6 小时累计降水 RMSE 下降了 1 mm。' },
+    { title: 'B', text: 'ERA5 预报时效 6 小时，24 小时累计降水 RMSE 增加了 1 mm。' },
+  ]
+  const input = runInput.parse({
+    requestId: 'windows', language: 'zh', chosen: { online: false }, question: 'ERA5 降水 RMSE', materials,
+    strategy: 'batch', budget: { calls: 1, tokens: 24_000, concurrency: 1, seconds: 10 },
+    model: { id: 'fixture', kinds: ['artifact'], allowPrivate: false },
+  })
+  const signal = new AbortController().signal
+  const result = await executeBrainstorm({
+    runId: 'wf_windows', input, selection, signal, scopeId, current: () => true,
+    model: {
+      id: 'fixture', label: 'Offline fixture',
+      async prepare(request) {
+        const text = JSON.stringify({ candidates: [{
+          statement: 'Check rainfall error', difference: '1 mm', assumption: 'Fixed lead', prediction: 'Lower RMSE',
+          counterexample: 'Higher error', uncertainty: 'Sample size',
+          plan: { baseline: 'Control', variable: 'Rainfall', data: 'ERA5', measurement: 'RMSE',
+            success: 'RMSE < 1 mm', falsification: 'RMSE >= 1 mm', resources: '1 core', stop: 'Missing data' },
+          citations: [{ id: 'E1', relation: 'supports' }],
+        }] })
+        return { body: request.content, outputLimit: request.maxOutputTokens, async send() { return { text } } }
+      },
+    },
+  })
+  expect(result.usage).toMatchObject({ modelCalls: 1, networkRequests: 0 })
+  const report = result.report!
+  const originals = createArtifacts(scopeId, materials, selection, signal)
+  expect(report.evidence).toHaveLength(2)
+  for (const item of report.evidence) {
+    expect(await originals.resolve(item.ref)).toMatchObject({ status: 'verified', quote: item.quote })
+  }
+  expect(report.candidates[0]!.links.map(link => link.relation)).toEqual(['supports'])
+  expect(report.candidates[0]!.disputed).toBe(false)
+  expect(report.gaps.join(' ')).toContain('口径')
+})
+
 test('the zero-allowance fixture still exposes the historical tie when run as a funded control', async () => {
   const sample = questions.find(q => !q.budget.tokens)!
   const control = await publicWorkflow({ ...sample, budget: { ...sample.budget, calls: 12, tokens: 24_000 } })

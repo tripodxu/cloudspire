@@ -35,7 +35,8 @@ const incomparable: Record<Language, string> = {
 type Field = 'methods' | 'conditions' | 'metrics' | 'datasets' | 'versions' | 'limits'
 const product = /\b(?:ERA5(?:[-‑ ]Land|T)?|(?:GPM\s+)?IMERG|IBTrACS|MERRA-2|CHIRPS|CMIP[56])\b/giu
 const observable = /\b(?:temperature|rainfall|precipitation|wind\s+speed|humidity)\b|气温|氣溫|温度|风速|風速|降水|降雨|湿度|濕度/giu
-const scale = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min|hPa)\b|小时|小時|時間|시간|分钟|分鐘|天)/giu
+const duration = /\d+(?:\.\d+)?\s*(?:-?(?:hours?|hrs?|h|days?|minutes?|min)\b|小时|小時|時間|시간|分钟|分鐘|天)/u
+const pressure = /\d+(?:\.\d+)?\s*-?hPa\b/u
 const quantity = /[+\-−]?\d+(?:[.,]\d+)?/u
 const unit = /(?:mm(?:\s*(?:\/\s*h(?:rs?)?|h[−-]1))?\b|m\s*(?:\/\s*s|s[−-]1)\b|°\s*C\b|℃|毫米(?:\/小时)?|米\/秒)/u
 const eventLevel = /(?:threshold|cutoff|阈值|閾值|しきい値|임계값)\s*(?:of|at|为|為|[=:：])?\s*(?:[<>]=?|[≤≥])?|[<>]=?|[≤≥]/u
@@ -43,7 +44,7 @@ const threshold = new RegExp('(?:' + eventLevel.source + ')\\s*' + quantity.sour
   '|' + quantity.source + '\\s*' + unit.source + '\\s*(?:threshold|cutoff|阈值|閾值|しきい値|임계값)', 'iu')
 const spatial = /\d+(?:\.\d+)?\s*(?:-?km\b|千米|公里|キロ|킬로미터)|\d+\s*[×x]\s*\d+(?=\s*(?:grid|pixels?|cells?|邻域|鄰域|格点|格點|近傍|격자))/iu
 const clock = /(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:UTC|GMT)(?:[+−-]\d{1,2}(?::?\d{2})?)?/iu
-const measurementCondition = new RegExp([threshold, clock, spatial, scale].map(r => r.source).join('|'), 'giu')
+const measurementCondition = new RegExp([threshold, clock, spatial, duration, pressure].map(r => r.source).join('|'), 'giu')
 const metric = /\b(?:RMSE|MAE|MSE|FSS|CRPS|Brier(?:\s+score)?|Rx1day|bias)\b|(?:气温|氣溫|温度|風速|风速|降水|降雨)?(?:偏差|均方根误差|均方根誤差|平均绝对误差)/giu
 const reading = new RegExp(
   '(?:' + metric.source + ')(?:\\s*(?:is|was|of|为|為|是|[=:：])?\\s*' + quantity.source + '(?:\\s*' + unit.source + ')?)?' +
@@ -102,16 +103,32 @@ function compatible(a: Set<string>, b: Set<string>) {
 // Compare like measurements only. Keep releases in scope for scientific results,
 // while still flagging software regressions across different repository versions.
 const measuredUnit = new RegExp(quantity.source + '\\s*(' + unit.source + ')', 'giu')
+function labeledDuration(label: RegExp) {
+  const role = '(?:' + label.source + ')'
+  const value = '(' + duration.source + ')'
+  return new RegExp(role + '\\s*(?:of|over|is|为|為|[=:：])?\\s*' + value + '|' + value + '\\s*' + role, 'giu')
+}
+const timeRoles = {
+  lead: labeledDuration(/(?:预报|預報)?(?:时效|時效)|提前期|\b(?:forecast )?lead(?:[ -]?time)?\b/u),
+  accumulation: labeledDuration(/累[计計积積](?:时窗|時窗|时长|時長)?|\b(?:accumulated|accumulation(?: window)?)\b/u),
+}
+function scopeLabel(value: string) {
+  return normalized(value).replace(/\s+/gu, '')
+    .replaceAll('≥', '>=').replaceAll('≤', '<=').replaceAll('×', 'x')
+    .replace(/^(\d+(?:\.\d+)?)-?(?:hours?|hrs?|h|小时|小時|時間|시간)$/u, '$1h')
+    .replace(/^mm(?:h[−-]1|\/hrs?)$/u, 'mm/h')
+}
 function measurementScope(work: Work) {
   const metrics = work.text.match(metric) ?? []
   const variables = work.text.match(observable) ?? []
   const units = Array.from(work.text.matchAll(measuredUnit), m => m[1]!)
   if (!metrics.length && !variables.length && !units.length && !work.text.match(product)) return ''
   const keys = [...metrics, ...variables, ...units, ...work.datasets, ...work.conditions]
-  const labels = keys.map(value => normalized(value).replace(/\s+/gu, '')
-    .replaceAll('≥', '>=').replaceAll('≤', '<=').replaceAll('×', 'x')
-    .replace(/^(\d+(?:\.\d+)?)-?(?:hours?|hrs?|小时|小時|時間|시간)$/u, '$1h')
-    .replace(/^mm(?:h[−-]1|\/hrs?)$/u, 'mm/h'))
+  const labels = keys.map(scopeLabel)
+  // Keep explicit roles before sorting. The same durations can belong to opposite windows.
+  for (const [role, pattern] of Object.entries(timeRoles)) {
+    for (const match of work.text.matchAll(pattern)) labels.push(role + ':' + scopeLabel(match[1] ?? match[2]!))
+  }
   return JSON.stringify([...new Set([...labels, ...extract('versions', work.text)])].sort())
 }
 
