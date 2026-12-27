@@ -228,6 +228,49 @@ test('verification never relies on a cut-off passage that could hide a negation'
   expect(result.report).toContain('too long')
 })
 
+test('explicit factual substitutions stay unverified even if both scripted reviewers would agree', async () => {
+  const rows = [
+    ['24 h accumulated precipitation was 90 mm.', '24 h accumulated precipitation was 9 mm.'],
+    ['ERA5 RMSE decreased by 2 mm.', 'ERA5 RMSE increased by 2 mm.'],
+    ['Storm-center pressure fell from 985 to 960 hPa.', 'Storm-center pressure rose from 960 to 985 hPa.'],
+    ['FSS for rainfall ≥ 20 mm was 0.52.', 'FSS for rainfall > 20 mm was 0.52.'],
+    ['站点降水量为 24 mm。', '站点降雨强度为 24 mm/h。'],
+    ['850 hPa 温度偏差为 +2 °C。', '850 hPa 温度偏差为 −2 °C。'],
+    ['The cyclone made landfall on 2024-07-20 UTC.', 'The cyclone made landfall on 2024-07-21 UTC.'],
+    ['For 24 h forecast lead and 6 h accumulation, FSS was 0.61.',
+      'For 6 h forecast lead and 24 h accumulation, FSS was 0.61.'],
+    ['Annual rainfall changed significantly.', 'Annual rainfall did not change significantly.'],
+    ['检验期的偏差下降了 2 K。', '检验期的偏差上升了 2 K。'],
+  ].map(([text, quote]) => ({ ...claim(text!), quote: quote! }))
+  const result = await run(rows, rows.map(() => [supports, supports]))
+  expect(result.supported).toEqual([])
+  expect(result.prompts).toHaveLength(3)
+  expect(result.unverified).toMatchObject(rows.map(row => ({ ...row, status: 'unverifiable', votes: [] })))
+  expect(result.report).toContain('9 mm.')
+  expect(result.report).not.toContain('## Findings')
+})
+
+test('equivalent notation and ambiguous rewrites still require both reviewers, as does a later good reading', async () => {
+  const rows = [
+    ['Pressure decreased by 5 hPa.', 'A pressure drop of 5.0 hPa was recorded.'],
+    ['24 小时累计降水不少于 30 毫米。', '24 h accumulated rainfall was >= 30 mm.'],
+    ['The amount of rainfall was 30 mm.', 'The recorded precipitation total was 0.03 m.'],
+    ['FSS for rainfall ≥ 20 mm was 0.52.', 'FSS for rainfall >= 20.0 mm was 0.520.'],
+    ['Observed 2024-07-02T00:00Z.', 'Observed 2024-07-02T08:00+08:00.'],
+    ['Temperature anomaly +2 °C.', 'Temperature anomaly 2.0 °C.'],
+    ['Mean bias was about 1.5 K.', 'Mean bias was about 1.46 K.'],
+    ['Rainfall intensity was 24 mm/h.', 'Rainfall intensity was 24 mm/h.'],
+    ['24 h accumulated precipitation was 90 mm.', '24 h accumulated precipitation was 90 mm.'],
+  ].map(([text, quote]) => ({ ...claim(text!), quote: quote! }))
+  const bad = { ...rows.at(-1)!, quote: '24 h accumulated precipitation was 9 mm.' }
+  const result = await run([bad, ...rows], rows.map(() => [supports, supports]))
+  expect(result.supported).toMatchObject(rows)
+  expect(result.unverified).toEqual([])
+  expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(2 * rows.length)
+  expect(result.prompts.join(' ')).not.toContain(bad.quote)
+  expect(result.report).not.toContain(bad.quote)
+})
+
 test('a tie and a rejected claim stay out of synthesis, with both sides preserved in the delivered report', async () => {
   const rows = [claim('Rainfall increased.'), claim('Wind strengthened.'), claim('FSS doubled.')]
   const result = await run(rows, [[supports, supports], [supports, contradicts], [contradicts, contradicts]])

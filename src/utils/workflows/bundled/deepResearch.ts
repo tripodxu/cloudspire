@@ -104,6 +104,44 @@ function hasPassage(quote) {
   return typeof quote === 'string' && !!quote.replace(/\\[(?:Partial (?:source|extraction)\\. [^\\]\\r\\n]*|Content truncated due to length\\.\\.\\.)\\]/gi, '').trim()
 }
 
+// Reject direct substitutions in otherwise identical wording. Comparing
+// ordered facts keeps a lead time distinct from an accumulation. Leave
+// conversions, approximations and other interpretations to both reviewers.
+function passageConflict(claim, quote) {
+  if (claim === quote || claim.length > 1024) return false
+  const pair = claim + ' ' + quote
+  if (/\\d{1,2}:\\d{2}|UTC\\s*[+-]|\\b(?:about|roughly|approximately|around)\\b|≈|约/i.test(pair)) return false
+
+  // A single quoted rate without an integration window is not an amount.
+  function rainKind(text) {
+    if ((text.match(/\\d+(?:\\.\\d+)?/g) || []).length !== 1) return
+    if (/(?:降雨量|降水量|rainfall amount).*?\\d\\s*mm(?![\\w/])/i.test(text)) return 'amount'
+    if (/(?:降雨强度|降水强度|rainfall intensity).*?\\d\\s*mm\\/h\\b/i.test(text)) return 'rate'
+  }
+  const kind = rainKind(claim)
+  const otherKind = kind && rainKind(quote)
+  if (otherKind && kind !== otherKind) return true
+
+  function frame(text) {
+    const facts = []
+    function slot(key, value) {
+      facts.push(value)
+      return '\\u001f' + key + '\\u001f'
+    }
+    const words = text.trim().replace(/\\s+/g, ' ').replace(/−/g, '-')
+      .replace(/>=/g, '≥').replace(/<=/g, '≤')
+      .replace(/[<>≥≤](?=\\s*[+-]?\\d)/g, op => slot('relation', op))
+      .replace(/[+-]?\\d+(?:\\.\\d+)?/g, n => slot('number', Number(n)))
+      .replace(/\\b(?:increased|decreased|rose|fell)\\b|上升|下降|增加|减少/g,
+        word => slot('direction', /^(?:increased|rose|上升|增加)$/.test(word)))
+      .replace(/\\b(?:changed|did not change)\\b/g, word => slot('change', word))
+    return { words, facts }
+  }
+  const a = frame(claim)
+  const b = frame(quote)
+  return a.words === b.words && a.facts.length === b.facts.length && a.facts.some((v, i) => v !== b.facts[i])
+}
+
 phase('Survey')
 const plan = await agent(
   'Break this research question into 4 distinct search angles that would surface DIFFERENT sources, ' +
@@ -172,6 +210,12 @@ for (const batch of perAngle.flat().filter(Boolean)) {
       })
       continue
     }
+    if (passageConflict(text, row.quote)) {
+      if (!readings.has(text)) missing.set(text, {
+        url: batch.url, quote: row.quote, reason: 'Claim differs from the reader excerpt. Check quantities and direction.',
+      })
+      continue
+    }
     const claim = { claim: row.claim, url: batch.url, quote: row.quote }
     const earlier = readings.get(text)
     if (earlier) {
@@ -190,8 +234,8 @@ for (const batch of perAngle.flat().filter(Boolean)) {
     claims.push(claim)
   }
 }
-for (const [claim, { url, reason }] of missing) {
-  unverified.push({ claim, url, quote: '', status: 'unverifiable', reason, votes: [] })
+for (const [claim, { url, quote = '', reason }] of missing) {
+  unverified.push({ claim, url, quote, status: 'unverifiable', reason, votes: [] })
 }
 log(claims.length + ' distinct claims to verify')
 if (!claims.length && !unverified.length) {
@@ -256,7 +300,7 @@ const [summary] = supported.length && !exhausted() ? await parallel([() => agent
 function section(heading, items) {
   if (!items.length) return ''
   const notes = items.map(item => '    ' + [item.status, item.claim, item.url, item.reason,
-    item.quote && readings.get(item.claim.trim())?.size === 1 && 'Reader excerpt (page text not verified) — ' + excerpt(item.quote, 192)]
+    item.quote && !(readings.get(item.claim.trim())?.size > 1) && 'Reader excerpt (page text not verified) — ' + excerpt(item.quote, 192)]
     .filter(Boolean).join(' — ').replace(/[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+/g, ' '))
   return '## ' + heading + '\\n\\n' + notes.join('\\n')
 }
