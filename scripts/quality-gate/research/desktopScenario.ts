@@ -244,6 +244,46 @@ async function openTrialDraft(study: string) {
   return draft
 }
 
+// Start with a missing hour. A correction must reopen the exact draft
+// only on request. Cancelling it must leave the no-score record intact.
+async function correctRainSample(study: string, sample: string) {
+  const { en } = await import('../../../desktop/src/i18n/locales/en')
+  const missing = sample.replace('2024-07-01T12:00Z,1\n', '')
+  assert.notEqual(missing, sample)
+  // On Windows, filling a nonempty controlled textarea can append the
+  // replacement. Clear through the UI, then assert the exact submitted text.
+  async function replaceSample(selector: string, text: string) {
+    await step('eval', '(() => { const el = ' + one(selector) + '; el.focus(); el.select() })()')
+    await step('press', 'Backspace')
+    await wait(one(selector) + '?.value===""')
+    await step('fill', selector, text)
+    await wait(one(selector) + '?.value===' + quote(text))
+  }
+  const label = en['research.brainstorm.trialResult.revise']
+  const editor = named(dialog, label)
+  const row = editor + ' textarea'
+  const noScore = contains(study, en['research.brainstorm.trialResult.status.insufficient']) +
+    ' && ' + contains(study, en['research.brainstorm.trialResult.issue.coverage']) +
+    ' && ' + contains(study, '23 / 24')
+  await replaceSample(study + ' textarea', missing)
+  await click(en['research.brainstorm.trialInput.submit'], study)
+  await wait(noScore + ' && !' + one(study + ' textarea'))
+  await shot('trial-missing')
+  for (const cancel of [true, false]) {
+    await activate(button(label, study), 'Enter')
+    await wait(one(row) + '?.value===' + quote(missing))
+    await replaceSample(row, sample)
+    if (cancel) {
+      await step('press', 'Escape')
+      await wait('!' + one(editor) + ' && ' + noScore)
+    } else {
+      await shot('trial-correction')
+      await click(en['research.brainstorm.trialInput.submit'], editor)
+      await wait('!' + one(editor))
+    }
+  }
+}
+
 async function trial() {
   const { trialFixture, injectPairedFile, pairedFileName } = await import('./desktopTrial')
   const fixture = trialFixture(pairedTrial)
@@ -305,7 +345,8 @@ async function trial() {
   if (pairedTrial) await wait(visibleTrialRow(study + ' input[inputmode="decimal"]'))
   await shot(prefix + '-input')
 
-  await click(t['research.brainstorm.trialInput.submit'], form)
+  if (pairedTrial || draftTrial) await click(t['research.brainstorm.trialInput.submit'], form)
+  else await correctRainSample(study, sample)
   const verified = button(t['research.brainstorm.trialResult.verify'], study)
   await wait('!!(' + verified + ') && ' + contains(study, status) +
     ' && ' + contains(study, t['research.brainstorm.usage'].replace(/\{\w+\}/g, '0')) +

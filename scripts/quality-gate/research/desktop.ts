@@ -15,7 +15,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
 No arguments only shows this text. --self-test parses fixture code without starting a server.
 --preview opens no browser. Use the printed localhost URL and Ctrl+C to clean up.
---trial runs just the synthetic 24-hour rainfall, verification and in-memory export check.
+--trial checks one synthetic 24-hour rainfall, missing-row correction, verification and in-memory export.
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
