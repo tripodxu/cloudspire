@@ -1,0 +1,143 @@
+"""Offline fixtures only. Run with python3 -I -B -m unittest discover -s scripts/quality-gate/research."""
+
+import hashlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from replay_local_trial import main
+
+
+END = "2024-07-02T00:00Z"
+RAIN = "\n".join(["end_time,amount_mm"] + [
+    f"2024-07-01T{i:02d}:00Z,1" for i in range(1, 24)
+] + [END + ",7"])
+PAIR = """issue_time,valid_time,unit,obs,baseline,candidate
+2024-06-30T18:00Z,2024-07-01T06:00Z,K,280,282,281
+2024-07-01T00:00Z,2024-07-01T12:00Z,K,281,283,282
+2024-07-01T06:00Z,2024-07-01T18:00Z,K,282,284,283
+2024-07-01T12:00Z,2024-07-02T00:00Z,K,283,285,284"""
+TOTAL = dict(spec=dict(version=1, method="rain-24h", endTime=END, threshold=30),
+             status="met", validRows=24, expectedRows=24, outsideRows=0, issues=[], rain=dict(totalMm=30))
+SCORES = dict(spec=dict(version=1, method="paired-mae", endTime=END, threshold=1, count=4, stepHours=6, unit="K"),
+              status="met", validRows=4, expectedRows=4, outsideRows=0, issues=[],
+              paired=dict(leadHours=12, baselineMae=2, candidateMae=1, reduction=1, baselineRmse=2, candidateRmse=1))
+
+
+def record(sample, result):
+    payload = dict(sourceDigest=hashlib.sha256(sample.encode()).hexdigest(), **result)
+    return "# Private title\n\n```json\n" + json.dumps(payload, indent=2) + "\n```\n"
+
+
+class ReplayTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.sample = Path(folder.name, "private-sample.tsv")
+        self.report = Path(folder.name, "local-trial.md")
+
+    def invoke(self, expected):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            status = main([str(self.sample), str(self.report)])
+        self.assertEqual((status, out.getvalue(), err.getvalue()),
+                         (0, "verified\n", "") if expected else (1, "", "rejected\n"))
+
+    def check(self, sample, report, expected=False):
+        self.sample.write_bytes(sample.encode())
+        self.report.write_bytes((record(sample, report) if isinstance(report, dict) else report).encode())
+        self.invoke(expected)
+
+    def test_desktop_samples_and_exact_window(self):
+        self.check(RAIN, TOTAL, True)
+        self.check(PAIR, SCORES, True)
+        text = "\ufeff" + RAIN.replace(",", "\t").replace("\n", "\r\n")
+        text += "\r\n2024-07-01T00:00Z\t500\r\n2024-07-02T01:00Z\t200\r\n"
+        self.check(text, dict(TOTAL, outsideRows=2), True)
+        self.check(text.replace("\r\n", "\n"), record(text, dict(TOTAL, outsideRows=2)))
+        self.check(text[1:], record(text, dict(TOTAL, outsideRows=2)))
+
+    def test_signed_errors_and_inclusive_decimal_threshold(self):
+        sample = PAIR.replace("K,", "degC,").replace("280,282,281", "-2,-5,-1")
+        spec = dict(SCORES["spec"], unit="degC", threshold=1.25, endTime="2024-07-02T05:30+05:30")
+        metrics = dict(SCORES["paired"], baselineMae=2.25, baselineRmse=2.29128784747792, reduction=1.25)
+        self.check(sample, dict(SCORES, spec=spec, paired=metrics), True)
+        self.check(sample, dict(SCORES, spec=dict(spec, threshold=1.251), paired=metrics, status="not-met"), True)
+        self.check(sample, dict(SCORES, spec=dict(spec, threshold=1.251), paired=metrics))
+
+    def test_exact_rain_sum_and_worsening_candidate_with_repeating_decimal(self):
+        sample = "\n".join(line.rsplit(",", 1)[0] + ",1.001" if i else line
+                           for i, line in enumerate(RAIN.splitlines()))
+        self.check(sample, dict(TOTAL, spec=dict(TOTAL["spec"], threshold=24.024), rain=dict(totalMm=24.024)), True)
+        header, _, *rows = PAIR.splitlines()
+        samples = [row.rsplit(",", 3)[0] + ",0,0.001,0.002" for row in rows]
+        samples[-1] = samples[-1][:-1] + "3"
+        metrics = dict(leadHours=12, baselineMae=0.001, candidateMae=0.0023333333333333335,
+                       reduction=-0.0013333333333333333, baselineRmse=0.001, candidateRmse=0.0023804761428476168)
+        result = dict(SCORES, spec=dict(SCORES["spec"], count=3), validRows=3, expectedRows=3,
+                      paired=metrics, status="not-met")
+        self.check("\n".join([header, *reversed(samples)]), result, True)
+
+    def test_rejects_each_corrupted_measurement_or_invalid_plan(self):
+        for key in SCORES["paired"]:
+            with self.subTest(key=key):
+                metrics = dict(SCORES["paired"])
+                metrics[key] += 1
+                self.check(PAIR, dict(SCORES, paired=metrics))
+        for patch in (dict(version=2), dict(version=True), dict(unit="C"), dict(stepHours=2), dict(count=1),
+                      dict(count=49), dict(threshold=0), dict(threshold=0.0001), dict(method="run"),
+                      dict(endTime="2024-07-02T00:00"), dict(endTime="2024-07-02T00:30Z"), dict(command="run")):
+            self.check(PAIR, dict(SCORES, spec=dict(SCORES["spec"], **patch)))
+        for patch in (dict(status="insufficient"), dict(status="not-met"), dict(validRows=23),
+                      dict(expectedRows=25), dict(outsideRows=False), dict(outsideRows=1), dict(issues=[{}]),
+                      dict(rain={"totalMm": 31}), dict(rain={}), dict(paired={}), dict(extra="Private title")):
+            self.check(RAIN, dict(TOTAL, **patch))
+
+    def test_rejects_malformed_rows_even_when_digest_is_correct(self):
+        for value in ("", "NA", "1e0", "0.0001", "-1", "1,1", '"1"', "100001", "=private", "\x1c1", "\x851"):
+            self.check(RAIN.replace(",1\n", "," + value + "\n", 1), TOTAL)
+        self.check(RAIN.replace(",1\n", ",\ufeff1\n", 1), TOTAL, True)
+        for sample in (RAIN.replace("amount_mm", "rate_mm_h"), RAIN.rsplit("\n", 1)[0],
+                       RAIN + "\n2024-07-02T08:00+08:00,7", RAIN + "\n2024-07-02T00:30+01:00,1",
+                       RAIN.replace(END, "2023-02-29T00:00Z"), RAIN.replace(END, "2024-07-02T00:00+15:00"),
+                       RAIN.replace(END, "2024-07-02T00:00:00.0001Z"), RAIN + "\n\n"):
+            self.check(sample, TOTAL)
+        for sample in (PAIR.replace(",K,", ",degC,", 1), PAIR.replace("280", "-1"),
+                       PAIR.replace("06-30T18", "06-30T17"), PAIR.replace("06-30T18:00", "06-30T17:30")):
+            self.check(sample, SCORES)
+
+    def test_document_boundaries_and_nonregular_inputs(self):
+        md = record(RAIN, TOTAL)
+        for altered in (md + md, md + "```json\n{}\n```", md.replace("json", "text"),
+                        md.replace('"version": 1', '"version": 1, "version": 1'),
+                        md.replace('"totalMm": 30', '"totalMm": NaN'), "x" * 17000 + md):
+            self.check(RAIN, altered)
+        # Padding inside a cell leaves an otherwise valid input at both limits.
+        for size in (4096, 4097, 13000):
+            padded = RAIN.replace(",1\n", "," + " " * (size - len(RAIN)) + "1\n", 1)
+            self.check(padded, TOTAL, size == 4096)
+        original_digest = hashlib.sha256(RAIN.encode()).hexdigest()
+        self.report.write_bytes(md.replace(original_digest, hashlib.sha256(b"\xff").hexdigest()).encode())
+        self.sample.write_bytes(b"\xff")
+        self.invoke(False)
+        self.sample.unlink()
+        self.invoke(False)
+        if os.name == "posix":
+            original = self.sample.with_name("original.csv")
+            original.write_bytes(RAIN.encode())
+            self.report.write_bytes(md.encode())
+            self.sample.symlink_to(original)
+            self.invoke(False)
+            self.sample.unlink()
+            os.mkfifo(self.sample)
+            self.invoke(False)
+        self.sample = self.sample.parent
+        self.invoke(False)
+
+
+if __name__ == "__main__":
+    unittest.main()
