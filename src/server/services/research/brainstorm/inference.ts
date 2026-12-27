@@ -132,13 +132,27 @@ function statementKey(statement: string) {
     .replace(/\bresponse time\b|延迟|时延/giu, 'latency')
 }
 
+function sameTrial(candidate: Candidate, proposed: z.infer<typeof proposal>) {
+  // Titles can be identical while predictors, populations or rejection thresholds differ.
+  return statementKey(candidate.original) === statementKey(proposed.statement) &&
+    candidate.prediction === proposed.prediction && candidate.assumption === proposed.assumption &&
+    candidate.difference === proposed.difference && candidate.counterexample === proposed.counterexample &&
+    candidate.uncertainty === proposed.uncertainty &&
+    (Object.keys(proposed.plan) as (keyof Candidate['plan'])[]).every(key => candidate.plan[key] === proposed.plan[key])
+}
+
 function attachCounterevidence(candidate: Candidate, report: Report) {
   const digests = new Set(candidate.links.map(link => link.ref.digest))
+  const supporting = new Set(candidate.links.filter(link => link.relation === 'supports').map(link => link.ref.digest))
   for (const conflict of report.conflicts) {
     if (!conflict.links.some(link => digests.has(link.ref.digest))) continue
     candidate.disputed = true
-    const additions = conflict.links.filter(link => link.relation === 'contradicts')
-      .map(link => ({ ...link, claimId: candidate.id }))
+    // Conflict labels are relative to the passage in that conflict. The candidate may
+    // posit the reverse. A background citation alone cannot determine its direction.
+    const sides = new Set(conflict.links.filter(link => supporting.has(link.ref.digest)).map(link => link.relation))
+    if (sides.size !== 1 || sides.has('background')) continue
+    const additions = conflict.links.filter(link => link.relation !== 'background' && !sides.has(link.relation))
+      .map(link => ({ ...link, claimId: candidate.id, relation: 'contradicts' as const }))
     candidate.links = uniqueLinks([...candidate.links, ...additions])
   }
   if (candidate.links.some(link => link.relation === 'contradicts')) candidate.disputed = true
@@ -159,8 +173,7 @@ export function applyResponse(
       const parsed = proposal.safeParse(value)
       if (!parsed.success) continue
       const { statement, citations, ...details } = parsed.data
-      const key = statementKey(statement)
-      const existing = report.candidates.find(c => statementKey(c.original) === key)
+      const existing = report.candidates.find(c => sameTrial(c, parsed.data))
       const id = existing?.id ?? 'hypothesis.' + (report.candidates.length + 1)
       const bound = links(lookup, citations, id)
       if (!bound.length || details.plan.success === details.plan.falsification) continue

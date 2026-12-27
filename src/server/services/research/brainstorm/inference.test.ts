@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { compareWork } from './analysis.js'
 import type { Kind, Quote, RunInput } from './contracts.js'
-import { allowedQuotes, applyResponse, packet } from './inference.js'
+import { allowedQuotes, applyResponse, finishReport, packet } from './inference.js'
 
 const input: RunInput = {
   requestId: 'study', language: 'zh', strategy: 'dispute', question: '比较多个独立来源的降水与气温偏差',
@@ -16,10 +16,8 @@ function quote(text: string, sourceId: string, kind: Kind = 'artifact', upstream
 }
 
 const sources = [quote('First observation', 'a'), quote('Independent observation', 'b')]
-function propose(statements: string[]) {
-  const report = compareWork(input, [], sources, [])
-  const data = packet('propose', input, sources, [])
-  const candidates = statements.map((statement, i) => ({
+function draft(statement: string, i: number) {
+  return {
     statement, difference: 'Two independent stations', assumption: 'Same window', prediction: 'Smaller bias',
     counterexample: 'Unchanged errors', uncertainty: 'Small sample',
     plan: {
@@ -27,9 +25,18 @@ function propose(statements: string[]) {
       success: 'MAE < 1', falsification: 'MAE >= 1', resources: '1 core', stop: 'Missing coverage',
     },
     citations: [{ id: 'E' + (i + 1), relation: 'supports' }],
-  }))
+  }
+}
+
+function proposals(candidates: ReturnType<typeof draft>[], rows = sources) {
+  const report = compareWork(input, [], rows, [])
+  const data = packet('propose', input, rows, [])
   expect(applyResponse(JSON.stringify({ candidates }), data, report, input)).toBe(true)
   return report
+}
+
+function propose(statements: string[]) {
+  return proposals(statements.map(draft))
 }
 
 for (const [left, right] of [
@@ -54,6 +61,49 @@ test('formatting and conservative synonyms can still pool independent sources', 
   const { candidates } = propose(['A reduces latency by 5%.', 'A   lowers response time by 5%'])
   expect(candidates).toHaveLength(1)
   expect(candidates[0]!.links.map(l => l.ref.sourceId)).toEqual(['a', 'b'])
+})
+
+test('the same headline can describe opposing predictions and different control designs', () => {
+  for (const change of [
+    { prediction: 'Larger bias' }, { assumption: 'Unequal windows' },
+    { plan: { baseline: 'A different control' } }, { plan: { data: 'Next season' } },
+    { plan: { success: 'MAE < 0.1' } }, { plan: { measurement: 'Daily average MAE' } },
+  ]) {
+    const first = draft('Test the station correction', 0)
+    const next = draft(first.statement, 1)
+    const second = { ...next, ...change, plan: { ...next.plan, ...change.plan } }
+    const report = proposals([first, second])
+    expect(report.candidates.map(c => c.links.map(l => l.ref.sourceId))).toEqual([['a'], ['b']])
+    expect(report.candidates[1]!.prediction).toBe(second.prediction)
+    expect(report.candidates[1]!.plan).toEqual(second.plan)
+  }
+})
+
+test('a candidate can support either side of a dispute without contradicting its own source', () => {
+  const rows = [
+    quote('ERA5 24 小时降水 RMSE 下降了 1 mm。', 'down'),
+    quote('ERA5 24 小时降水 RMSE 提高了 2 mm。', 'up'),
+  ]
+  const report = proposals([draft('Bias lowers RMSE', 0), draft('Bias raises RMSE', 1)], rows)
+  expect(report.conflicts).toHaveLength(1)
+  finishReport(report, input.language)
+  for (const candidate of report.candidates) {
+    const linked = candidate.links.map(link => [link.ref.sourceId, link.relation])
+    const lower = candidate.original.includes('lowers')
+    expect(linked).toEqual([[lower ? 'down' : 'up', 'supports'], [lower ? 'up' : 'down', 'contradicts']])
+    expect(candidate.disputed).toBe(true)
+    expect(candidate.links.every(link => link.claimId === candidate.id)).toBe(true)
+  }
+})
+
+test('background alone cannot imply opposition to the proposed explanation', () => {
+  const rows = [quote('A reduces latency', 'fast'), quote('A does not reduce latency', 'unknown')]
+  const idea = draft('Consider an alternative explanation', 0)
+  idea.citations[0]!.relation = 'background'
+  const report = proposals([idea], rows)
+  expect(report.conflicts).toHaveLength(1)
+  finishReport(report, input.language)
+  expect(report.candidates[0]!.links.map(link => link.relation)).toEqual(['background'])
 })
 
 test('a dispute is bound to the subset actually sent, even if the report changes later', () => {
