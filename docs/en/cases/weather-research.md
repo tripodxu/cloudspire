@@ -95,7 +95,11 @@ Local trial: MAE reduction ≥ 1 K; 4 pairs every 6 h; end 2024-07-02T00:00Z
 
 Keep both model calls and tokens at zero. Select **Confirm and compare** and check that the citation leads back to the passage. If the button is disabled, check the question, source title and original text.
 
-To generate hypotheses, first confirm that the model may receive the question and excerpts. Under **Budget and permissions**, select **Local material** and set positive limits for both calls and tokens. Online checks of private sources and sharing with the model require separate permissions.
+**Optional hypothesis generation** uses a model. First check that the selected model may receive the question, excerpts and related inferences. Keep the budget at zero if the material must stay within your environment.
+
+1. If you are still viewing the previous results, choose **New study → Compare sources** and re-enter the question, source title and original text.
+2. Under **Budget and permissions**, set **Max model calls** and **Total token limit** to positive integers, then choose a **Review strategy**. If you cannot edit the limits, check that a metered model is available for this session.
+3. Select **Local material**, check both limits on the button, then click **Start**. Changing the budget or review strategy clears the selection. Online checks of private sources and sharing with the model require separate permissions.
 
 If a candidate plan matches the declared settings, select **Review local draft**. Only parameters carry over. Add your own sample and explicitly start the calculation. If you edit the threshold, the report distinguishes the original hypothesis from this run. If no draft appears, use the local calculation form directly. When reviewing gaps, conflicting results or counterevidence, check that the citations refer to the same variable, forecast lead and region.
 
