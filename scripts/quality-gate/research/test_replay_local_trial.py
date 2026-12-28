@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -77,6 +78,99 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual((code, out.getvalue(), err.getvalue()),
                          (1, "", message) if issue else (0, message, ""))
         self.assertEqual(snapshot(), before)
+
+    def figure(self, path, success=True):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stderr(err), redirect_stdout(out):
+            code = main(["--figure", str(self.sample), str(self.report), str(path)])
+        self.assertEqual((code, out.getvalue(), err.getvalue()),
+                         (0, "plotted\n", "") if success else (1, "", "rejected\n"))
+        if not success:
+            return
+        drawing = ET.parse(path).getroot()
+        self.assertEqual(drawing.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertEqual(drawing.get("role"), "img")
+        for key in drawing.get("aria-labelledby").split():
+            self.assertTrue(drawing.find(f".//*[@id='{key}']").text)
+        content = path.read_text(encoding="utf-8")
+        for literal in ("<script", "href=", "foreignObject", "Private title", self.sample.name,
+                        self.report.name, "end_time,amount_mm", "issue_time,valid_time"):
+            self.assertNotIn(literal, content)
+        for source in (self.sample, self.report):
+            self.assertIn(hashlib.sha256(source.read_bytes()).hexdigest(), content)
+        return drawing
+
+    def test_figure_sorts_utc_increments_and_skips_valid_outside_rows(self):
+        header, *rows = RAIN.splitlines()
+        # Excluded left edge is intentionally larger than the 24-hour total.
+        sample = "\ufeff" + "\r\n".join([header, *reversed(rows), "2024-07-01T00:00Z,90000"])
+        self.check(sample, dict(TOTAL, outsideRows=1), True)
+        path = self.sample.with_suffix(".svg")
+        plot = self.figure(path)
+        points = plot.findall(".//*[@id='cumulative']/{*}circle")
+        self.assertEqual(len(points), 24)
+        for i, point in enumerate(points):
+            self.assertIn(f"{i + 1 if i < 23 else 30} mm", point.find("{*}title").text)
+        self.assertIn("2024-07-01T01:00Z", points[0].find("{*}title").text)
+        self.assertIn("2024-07-02T00:00Z", points[-1].find("{*}title").text)
+        line = plot.find(".//*[@id='threshold']")
+        self.assertAlmostEqual(float(points[-1].get("cy")), float(line.get("y1")), places=2)
+        self.assertLess(float(points[0].get("cx")), float(points[-1].get("cx")))
+        self.assertGreater(float(points[0].get("cy")), float(points[-1].get("cy")))
+        other = path.with_name("same.svg")
+        self.figure(other)
+        self.assertEqual(other.read_bytes(), path.read_bytes())
+
+    def test_figure_plots_absolute_errors_on_one_scale_and_keeps_a_missed_cutoff(self):
+        sample = PAIR.replace("283,285,284", "283,281,280.25")
+        plan = dict(SCORES["spec"], endTime="2024-07-02T08:00+08:00")
+        self.calculate(sample, plan, True)
+        path = self.sample.with_suffix(".svg")
+        plot = self.figure(path)
+        text = " ".join(plot.itertext())
+        for expected in ("not-met", "0.5625 K", "1.4375", "1.625", "12 h", "2024-07-02T00:00Z"):
+            self.assertIn(expected, text)
+        self.assertIsNone(plot.find(".//*[@id='threshold']"))  # reduction is not an error limit
+        baseline = plot.findall(".//*[@id='baseline']/{*}rect")
+        candidate = plot.findall(".//*[@id='candidate']/{*}rect")
+        self.assertEqual((len(baseline), len(candidate)), (4, 4))
+        scale = float(baseline[0].get("height")) / 2
+        for block, value in zip(baseline + candidate, [2] * 4 + [1, 1, 1, 2.75]):
+            self.assertAlmostEqual(float(block.get("height")), scale * value, delta=0.05)
+            self.assertAlmostEqual(float(block.get("y")) + float(block.get("height")),
+                                   float(baseline[0].get("y")) + 2 * scale, delta=0.05)
+
+    def test_figure_rejects_missing_or_altered_evidence_and_never_replaces_an_output(self):
+        path = self.sample.with_suffix(".svg")
+        self.check(RAIN, TOTAL, True)
+        self.figure(self.sample.with_suffix(".html"), False)
+        self.assertFalse(self.sample.with_suffix(".html").exists())
+        for sample, report in [
+            (RAIN + "\n", record(RAIN, TOTAL)),
+            (RAIN, dict(TOTAL, rain=dict(totalMm=31))),
+            (RAIN, dict(TOTAL, status="not-met")),
+            (RAIN, dict(TOTAL, validRows=23)),
+            (RAIN.rsplit("\n", 1)[0], TOTAL),
+        ]:
+            self.check(sample, report)
+            self.figure(path, False)
+            self.assertFalse(path.exists())
+        self.check(RAIN, TOTAL, True)
+        path.write_bytes(b"existing")
+        self.figure(path, False)
+        self.assertEqual(path.read_bytes(), b"existing")
+
+    def test_figure_handles_zero_errors_and_dimensionless_pairs(self):
+        sample = "\n".join([PAIR.splitlines()[0]] + [
+            f"2024-07-01T0{i}:00Z,2024-07-01T0{i}:00Z,1,0,0,0" for i in (1, 2)
+        ])
+        plan = dict(SCORES["spec"], unit="1", count=2, stepHours=1,
+                    endTime="2024-07-01T02:00Z", threshold=0.001)
+        self.calculate(sample, plan, True)
+        plot = self.figure(self.sample.with_suffix(".svg"))
+        self.assertIn("unitless", " ".join(plot.itertext()))
+        for group in ("baseline", "candidate"):
+            self.assertEqual([float(el.get("height")) for el in plot.findall(f".//*[@id='{group}']/{{*}}rect")], [0, 0])
 
     def test_diagnose_accepts_both_methods_without_scores_or_writes(self):
         for sample, plan in [(RAIN, TOTAL["spec"]), (PAIR, SCORES["spec"])]:
