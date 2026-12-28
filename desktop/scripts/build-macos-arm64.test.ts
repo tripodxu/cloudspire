@@ -1,12 +1,12 @@
 // @vitest-environment node
 
 import { spawnSync } from 'node:child_process'
-import { copyFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
-import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment'
+import { copyFixtureScript, macosFixtureShell, shellPath } from './macos-script-fixture'
 
 async function exists(pathname: string): Promise<boolean> {
   return stat(pathname).then(() => true, () => false)
@@ -45,10 +45,16 @@ async function runBuildFixture(options: {
       mkdir(mobileDir, { recursive: true }),
       mkdir(fakeBinDir, { recursive: true }),
     ])
-    await copyFile(
+    await copyFixtureScript(
       path.resolve(import.meta.dirname, 'build-macos-arm64.sh'),
       buildScript,
     )
+    let nativeBuildScript = path.resolve(import.meta.dirname, '../../native/cu-helper/build.sh')
+    if (process.platform === 'win32') {
+      const nativeCopy = path.join(fixtureRoot, 'native-build.sh')
+      await copyFixtureScript(nativeBuildScript, nativeCopy)
+      nativeBuildScript = nativeCopy
+    }
     await chmod(buildScript, 0o755)
     await writeFile(path.join(scriptsDir, 'clean-dmg-builder-cache.sh'), 'exit 0\n')
 
@@ -113,12 +119,9 @@ fi
       await writeExecutable(path.join(fakeBinDir, command), '#!/bin/bash\nexit 0\n')
     }
 
-    // Read shell fakes through Bash so fresh temporary executables are not
-    // launched directly, while preserving their child-process exit behavior.
-    const shellEnvironment = path.join(fixtureRoot, 'fake-command-env.sh')
-    await writeFile(shellEnvironment, ['uname', 'bun', 'node', 'codesign', 'hdiutil', 'security', 'cp']
-      .map(command => `${command}() { /bin/bash "\${TEST_FAKE_BIN_DIR}/${command}" "$@"; }`)
-      .join('\n'), 'utf8')
+    const { bash, env } = await macosFixtureShell(fixtureRoot, fakeBinDir, [
+      'uname', 'bun', 'node', 'codesign', 'hdiutil', 'security', 'cp',
+    ])
 
     const installedBefore = await Promise.all([
       exists(path.join(fixtureRoot, 'node_modules')),
@@ -127,28 +130,26 @@ fi
       exists(path.join(mobileDir, 'node_modules')),
     ])
 
-    const result = spawnSync('/bin/bash', [buildScript], {
+    const result = spawnSync(bash, [shellPath(buildScript)], {
       cwd: desktopDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10_000,
-      env: createSandboxedTestEnvironment(fixtureRoot, {
-        PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-        BASH_ENV: shellEnvironment,
+      env: {
+        ...env,
         CI: options.ci ?? '',
         GITHUB_ACTIONS: options.githubActions ?? '',
-        TEST_FAKE_BIN_DIR: fakeBinDir,
         MAC_TARGETS: options.macTargets ?? 'zip',
         SIGN_BUILD: options.signBuild ?? '',
         CLOUDSPIRE_SIGN_IDENTITY: options.signIdentity ?? '',
         CLOUDSPIRE_LOCAL_UNSIGNED_BUILD: options.localUnsignedBuild ?? '',
         CSC_NAME: '',
-        TEST_REPO_ROOT: fixtureRoot,
-        TEST_NATIVE_BUILD_SCRIPT: path.resolve(import.meta.dirname, '../../native/cu-helper/build.sh'),
+        TEST_REPO_ROOT: shellPath(fixtureRoot),
+        TEST_NATIVE_BUILD_SCRIPT: shellPath(nativeBuildScript),
         TEST_COPY_OUTPUT: options.copyOutput ? '1' : '',
         TEST_FAIL_COPY_OF: options.failCopyOf ?? '',
         TEST_FAIL_SMOKE: options.failSmoke ? '1' : '',
-      }),
+      },
     })
 
     const installedAfter = await Promise.all([

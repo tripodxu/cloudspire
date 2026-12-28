@@ -1,11 +1,12 @@
 // @vitest-environment node
 
 import { spawnSync } from 'node:child_process'
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { copyFixtureScript, macosFixtureShell, shellPath } from './macos-script-fixture'
 
 const fixtures: string[] = []
 
@@ -29,14 +30,17 @@ async function pickDmg(machine: string, dmgNames: string[]): Promise<string | un
   const fakeBin = path.join(root, 'fake-bin')
   await Promise.all([mkdir(downloads), mkdir(fakeBin)])
   const script = path.join(downloads, 'install-macos-unsigned.sh')
-  await copyFile(path.resolve(import.meta.dirname, 'install-macos-unsigned.sh'), script)
+  await copyFixtureScript(path.resolve(import.meta.dirname, 'install-macos-unsigned.sh'), script)
   await Promise.all(dmgNames.map(name => writeFile(path.join(downloads, name), '')))
   await writeExecutable(path.join(fakeBin, 'uname'), `#!/bin/sh\necho ${machine}\n`)
   await writeExecutable(path.join(fakeBin, 'xattr'), '#!/bin/sh\nexit 0\n')
   await writeExecutable(path.join(fakeBin, 'hdiutil'), '#!/bin/sh\nexit 1\n')
 
-  const result = spawnSync('bash', [script], {
-    env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: root },
+  const { bash, env } = process.platform === 'win32'
+    ? await macosFixtureShell(root, fakeBin, ['uname', 'xattr', 'hdiutil'])
+    : { bash: 'bash', env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: root } }
+  const result = spawnSync(bash, [shellPath(script)], {
+    env,
     encoding: 'utf8',
   })
   expect(result.status).not.toBe(0)
