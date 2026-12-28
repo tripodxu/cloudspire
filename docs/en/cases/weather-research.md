@@ -50,7 +50,7 @@ Select **Verify input** to check the header, times, units and last column. Use *
 
 ## Run where the data lives {#offline}
 
-Fill in the paired settings above, then select **Export parameters**. You can save `local-trial-plan.json` even with an empty sample field. Place the plan and the [companion Python script](https://github.com/tripodxu/cloudspire/blob/26bbdfff89e540bf14b84cb3eb53f7f53d77eb0a/scripts/quality-gate/research/replay_local_trial.py) in the approved computing environment. Run these commands there using Python 3.9 or later. They need only the standard library. This example uses the synthetic file above and a new output file named `run-01.md`.
+Fill in the paired settings above, then select **Export parameters**. You can save `local-trial-plan.json` even with an empty sample field. Place the plan and the [companion Python script](https://github.com/tripodxu/cloudspire/blob/6dc692b0a526564cd4df280d2dc36599158a3cbe/scripts/quality-gate/research/replay_local_trial.py) in the approved computing environment. Run these commands there using Python 3.9 or later. They need only the standard library. This example uses the synthetic file above and a new output file named `run-01.md`.
 
 ```bash
 python3 -I -B replay_local_trial.py --diagnose local-trial-plan.json pairs.csv
@@ -61,6 +61,8 @@ python3 -I -B replay_local_trial.py pairs.csv run-01.md
 The first command checks only the inputs. It prints `{"status":"ready"}` on success. On rejection, it gives the first issue code and a line number when available, counting the header as line 1. For example, `unit` indicates inconsistent units, `lead` a forecast lead problem and `coverage` an incomplete window. Fix the issue and rerun the check. The second command writes the result. The third independently recalculates from the original bytes and checks the single JSON block in the record. All three run in the current environment without submitting a cluster job.
 
 `verified` means that the result agrees with the record. The example's decision remains `not-met`. To check a desktop export, use `local-trial.md` in the third command and the exact file imported on the desktop. A change to line endings, byte order mark (BOM) or delimiter changes the digest. The script does not verify prose, authorship or scientific validity.
+
+To compare absolute errors at each valid time, run `python3 -I -B replay_local_trial.py --figure pairs.csv run-01.md pairs.svg` in the same directory. The script recomputes and verifies the record before creating a new SVG. It never overwrites a file. The last pair shows error rising from 2 K to 2.75 K despite the lower mean error. With a rainfall sample and its matching record, the plot shows cumulative rainfall and the threshold. Keep the figure in the data environment because it includes time-specific derived values and SHA-256 digests of both input files.
 
 ## Check the evidence before expanding the study
 

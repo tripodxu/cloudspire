@@ -50,7 +50,7 @@ issue_time,valid_time,unit,obs,baseline,candidate
 
 ## 在数据所在环境复算 {#offline}
 
-在配对表单中填好上面的条件，选择**导出参数**。即使样本框为空，也可以保存 `local-trial-plan.json`。将参数文件和[配套 Python 脚本](https://github.com/tripodxu/cloudspire/blob/26bbdfff89e540bf14b84cb3eb53f7f53d77eb0a/scripts/quality-gate/research/replay_local_trial.py)放在允许计算的环境中。用 Python 3.9 或更新版本在该目录运行，不需要安装第三方库。示例用上面的合成文件，`run-01.md` 须为新文件。
+在配对表单中填好上面的条件，选择**导出参数**。即使样本框为空，也可以保存 `local-trial-plan.json`。将参数文件和[配套 Python 脚本](https://github.com/tripodxu/cloudspire/blob/6dc692b0a526564cd4df280d2dc36599158a3cbe/scripts/quality-gate/research/replay_local_trial.py)放在允许计算的环境中。用 Python 3.9 或更新版本在该目录运行，不需要安装第三方库。示例用上面的合成文件，`run-01.md` 须为新文件。
 
 ```bash
 python3 -I -B replay_local_trial.py --diagnose local-trial-plan.json pairs.csv
@@ -61,6 +61,8 @@ python3 -I -B replay_local_trial.py pairs.csv run-01.md
 第一条只检查输入，成功时显示 `{"status":"ready"}`。失败时只给首个错误类型和能确定的行号，表头为第 1 行。例如 `unit` 表示单位不一致，`lead` 表示时效不合要求，`coverage` 表示未覆盖整个窗口。修正后再运行。第二条写入结果，第三条从原始字节重新计算，并核对记录里唯一的 JSON 块。它们在当前环境运行，不提交集群作业。
 
 `verified` 表示数值和记录吻合。示例的判定仍为 `not-met`。也可以将第三条的文件名换成桌面导出的 `local-trial.md`，使用当时导入的同一份文件。换行、文件开头的字节顺序标记（BOM）或分隔符改变都会改变指纹。脚本不核验 Markdown 说明文字、文件作者或科学假设。
+
+要查看各时次的绝对误差，可在同一目录执行 `python3 -I -B replay_local_trial.py --figure pairs.csv run-01.md pairs.svg`。脚本会先复算，核验通过后才创建新图，已有文件不会被覆盖。图中最后一对的误差从 2 K 增至 2.75 K，说明平均误差下降并不意味着每个时次都有改善。使用降水样本和对应记录时，图中显示逐小时累计量和门槛。图中包含逐时派生值、样本和记录的 SHA-256 指纹，请将图留在原数据环境中。
 
 ## 先查证据，再考虑扩大实验
 
