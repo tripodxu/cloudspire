@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import * as fs from 'fs/promises'
 import * as os from 'os'
 import * as path from 'path'
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { OPENAI_CODEX_API_ENDPOINT } from '../../services/openaiAuth/client.js'
 import { ProviderService } from '../services/providerService.js'
 import {
@@ -680,7 +681,7 @@ describe('titleService protocol routing', () => {
     // Windows keeps the trace index locked until the SQLite handles close.
     clearTraceCaptureStateForTests()
     restoreEnv('CLAUDE_CONFIG_DIR', originalConfigDir)
-    await fs.rm(tmpDir, { recursive: true, force: true })
+    await removeSandboxDirectory(tmpDir)
   })
 
   test('uses the endpoint and client headers the provider actually requires', async () => {

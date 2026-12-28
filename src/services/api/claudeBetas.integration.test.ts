@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { resolveDefaultRuntimeSelection } from '../../../desktop/src/lib/runtimeSelection.js'
 import { buildProviderManagedEnv } from '../../server/services/providerRuntimeEnv.js'
 import type { SavedProvider } from '../../server/types/provider.js'
@@ -110,7 +111,7 @@ async function runRelay(options: {
     clearTimeout(timer)
     child.kill()
     server.stop(true)
-    await rm(sandbox, { recursive: true, force: true })
+    await removeSandboxDirectory(sandbox)
   }
 }
 

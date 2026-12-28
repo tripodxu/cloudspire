@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import {
   ANTIGRAVITY_BYPASS_EXIT_REQUIRES_RESTART,
   ANTIGRAVITY_CLIENT_INFO,
@@ -1242,7 +1243,7 @@ describe('Antigravity ACP server core & integration', () => {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    await rm(sandboxDir, { recursive: true, force: true })
+    await removeSandboxDirectory(sandboxDir)
   })
 
   test('mode mapping helpers and subagent prefix parser cover all valid and invalid cases', () => {
@@ -3484,8 +3485,9 @@ describe('Antigravity ACP server core & integration', () => {
       }
       const send = (msg: ClientMessage) => ws!.send(JSON.stringify(msg))
 
-      // 1. Mid-turn WS steering: send slow turn, then steer with "怎么样了"
-      send({ type: 'user_message', content: 'Deploy release [slow-turn]' })
+      // Keep the first prompt active until the steering RPC supersedes it.
+      // A 250 ms auto-completion races persistence of the second message.
+      send({ type: 'user_message', content: 'Deploy release [hold-until-cancel]' })
       await waitUntil(() =>
         conversationService.isAntigravityResponding(sessionId) &&
         received.some(m => m.type === 'content_delta' && m.text.includes('Working...')),
@@ -3510,7 +3512,7 @@ describe('Antigravity ACP server core & integration', () => {
       const promptTexts = wire
         .filter(w => w.method === 'session/prompt')
         .map(w => ((w.params?.prompt as Array<{ text?: string }> | undefined)?.[0]?.text ?? ''))
-      expect(promptTexts).toEqual(['Deploy release [slow-turn]', '怎么样了'])
+      expect(promptTexts).toEqual(['Deploy release [hold-until-cancel]', '怎么样了'])
 
       const detailRes = await fetch(`${baseUrl}/api/sessions/${sessionId}`)
       expect(detailRes.status).toBe(200)
@@ -3523,7 +3525,7 @@ describe('Antigravity ACP server core & integration', () => {
         return `${entry.type}:${text}`
       })
       expect(transcriptSummary).toEqual([
-        'user:Deploy release [slow-turn]',
+        'user:Deploy release [hold-until-cancel]',
         'assistant:Working...',
         'user:怎么样了',
         'assistant:Steered:怎么样了',

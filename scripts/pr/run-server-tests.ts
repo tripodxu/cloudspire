@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { loadQuarantineManifest, quarantinedPathSet } from '../quality-gate/quarantine'
+import { removeSandboxDirectory } from '../quality-gate/sandbox'
 import { rootBunTestFilter } from './bun-test-filter'
 import { classifyFailedFiles, formatFlakeReport } from './server-test-flakes'
 import { runServerTestFiles } from './server-test-scheduling'
@@ -125,7 +126,7 @@ async function runTestFile(file: string): Promise<TestFileResult> {
       evidenceComplete,
     }
   } finally {
-    rmSync(sandboxHome, { recursive: true, force: true })
+    await removeSandboxDirectory(sandboxHome)
   }
 }
 
