@@ -9,6 +9,7 @@ import { readTrial, type Quote } from './record'
 import { TrialChanges, type TrialDelta } from './TrialChanges'
 
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
+const detailValue = 'text-[15px] font-medium leading-7'
 const tones = { met: 'success', 'not-met': 'neutral', insufficient: 'warning' } as const
 
 function utc(ms: number) {
@@ -34,6 +35,7 @@ export function LocalTrialReport({ report, busy, onVerify, actions, changes }: {
   const { spec, status, paired, rain, validRows, expectedRows, outsideRows, issues } = trial
   const end = Date.parse(spec.endTime)
   const hours = spec.method === 'rain-24h' ? 24 : (spec.count - 1) * spec.stepHours
+  const interval = `${spec.method === 'rain-24h' ? '(' : '['}${utc(end - hours * 3_600_000)}, ${utc(end)}]`
   const unit = spec.method === 'rain-24h' ? 'mm' : spec.unit === 'degC' ? '°C'
     : spec.unit === '1' ? t('research.brainstorm.trialResult.unitless') : spec.unit
   const value = rain?.totalMm ?? paired?.reduction
@@ -42,7 +44,7 @@ export function LocalTrialReport({ report, busy, onVerify, actions, changes }: {
     <section className="@container min-w-0 space-y-3 text-[13px] leading-5 tabular-nums [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2" role="status">
-          <h3 className="text-base font-semibold">{t(`research.brainstorm.trialResult.method.${spec.method}`)}</h3>
+          <h3 className="text-[15px] font-semibold">{t(`research.brainstorm.trialResult.method.${spec.method}`)}</h3>
           <Badge tone={tones[status]} size="sm" wrap>{t(`research.brainstorm.trialResult.status.${status}`)}</Badge>
         </div>
         {actions}
@@ -51,23 +53,25 @@ export function LocalTrialReport({ report, busy, onVerify, actions, changes }: {
       <dl className="flex min-w-0 flex-wrap gap-x-6 gap-y-2">
         {value !== undefined && <div>
           <dt className={muted}>{t(`research.brainstorm.trialResult.metric.${spec.method}`)}</dt>
-          <dd className="text-xl font-semibold leading-7">{metric(value, spec.threshold)} {unit}</dd>
+          <dd className="text-lg leading-7">
+            <strong className="font-semibold">{metric(value, spec.threshold)} {unit}</strong>
+          </dd>
         </div>}
         <div>
           <dt className={muted}>{t('research.brainstorm.trialResult.threshold')}</dt>
-          <dd className="text-base font-medium leading-7">≥ {spec.threshold} {unit}</dd>
+          <dd className={detailValue}>≥ {spec.threshold} {unit}</dd>
         </div>
         <div>
           <dt className={muted}>{t('research.brainstorm.trialResult.valid')}</dt>
-          <dd className="text-base font-medium leading-7">{validRows} / {expectedRows}</dd>
+          <dd className={detailValue}>{validRows} / {expectedRows}</dd>
         </div>
         {paired && <div>
           <dt className={muted}>{t('research.brainstorm.trialResult.lead')}</dt>
-          <dd className="text-base font-medium leading-7">{paired.leadHours} h</dd>
+          <dd className={detailValue}>{paired.leadHours} h</dd>
         </div>}
       </dl>
       <div className={muted}>
-        <p>UTC {spec.method === 'rain-24h' ? '(' : '['}{utc(end - hours * 3_600_000)}, {utc(end)}]</p>
+        <p>{t('research.brainstorm.trialResult.window', { interval })}</p>
         <p>{t('research.brainstorm.trialResult.step', { hours: spec.method === 'rain-24h' ? 1 : spec.stepHours })}
           {' · '}{t('research.brainstorm.trialResult.outside', { count: outsideRows })}</p>
       </div>

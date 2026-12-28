@@ -745,6 +745,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.brainstorm.trialResult.threshold': '判定门槛',
   'research.brainstorm.trialResult.valid': '有效 / 应有时次',
   'research.brainstorm.trialResult.lead': '预报时效',
+  'research.brainstorm.trialResult.window': 'UTC 时间窗 {interval}',
   'research.brainstorm.trialResult.step': '步长 {hours} 小时',
   'research.brainstorm.trialResult.outside': '窗外 {count} 行',
   'research.brainstorm.trialResult.unitless': '（无量纲）',

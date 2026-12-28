@@ -743,6 +743,7 @@ export const en = {
   'research.brainstorm.trialResult.threshold': 'Threshold',
   'research.brainstorm.trialResult.valid': 'Valid / expected',
   'research.brainstorm.trialResult.lead': 'Forecast lead',
+  'research.brainstorm.trialResult.window': 'UTC window {interval}',
   'research.brainstorm.trialResult.step': 'Step {hours} h',
   'research.brainstorm.trialResult.outside': 'Outside window: {count}',
   'research.brainstorm.trialResult.unitless': '(unitless)',

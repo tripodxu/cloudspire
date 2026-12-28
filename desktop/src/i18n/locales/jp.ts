@@ -745,6 +745,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.brainstorm.trialResult.threshold': '判定しきい値',
   'research.brainstorm.trialResult.valid': '有効数 / 予定数',
   'research.brainstorm.trialResult.lead': '予報リードタイム',
+  'research.brainstorm.trialResult.window': '対象期間（UTC） {interval}',
   'research.brainstorm.trialResult.step': '間隔 {hours} 時間',
   'research.brainstorm.trialResult.outside': '期間外 {count} 行',
   'research.brainstorm.trialResult.unitless': '（無次元）',

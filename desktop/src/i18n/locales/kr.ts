@@ -745,6 +745,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.brainstorm.trialResult.threshold': '판정 기준',
   'research.brainstorm.trialResult.valid': '유효 시점 / 예상 시점',
   'research.brainstorm.trialResult.lead': '예보 선행 시간',
+  'research.brainstorm.trialResult.window': '시간 구간(UTC) {interval}',
   'research.brainstorm.trialResult.step': '간격 {hours}시간',
   'research.brainstorm.trialResult.outside': '구간 밖 {count}행',
   'research.brainstorm.trialResult.unitless': '(무차원)',
