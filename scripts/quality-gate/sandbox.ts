@@ -1,8 +1,8 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSandboxedTestEnvironment } from '../pr/test-environment'
+import { createSandboxedTestEnvironment, detachBrowserCacheJunction } from '../pr/test-environment'
 
 /**
  * Quality-gate sandboxing for lanes that boot the real product server.
@@ -269,18 +269,6 @@ export async function removeSandboxDirectory(directory: string): Promise<void> {
       await Bun.sleep(delay)
     }
   }
-}
-
-// Edge can leave a protected compatibility junction in its temporary Windows
-// profile. Bun's recursive rm then returns EPERM even after the browser exits.
-// Never walk through a linked parent or recursively remove the link target.
-function detachBrowserCacheJunction(home: string) {
-  let parent = home
-  for (const part of ['AppData', 'Local', 'Microsoft', 'Windows', 'INetCache', 'Content.IE5']) {
-    if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return
-    parent = join(parent, part)
-  }
-  if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(parent)
 }
 
 export function removeSandboxDirectorySync(directory: string): void {

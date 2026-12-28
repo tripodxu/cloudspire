@@ -4,6 +4,7 @@ import * as fsPromises from 'node:fs/promises'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { removeTestSandbox } from '../pr/test-environment'
 import {
   applyUserStateGuard,
   buildSandboxLaneEnv,
@@ -206,7 +207,10 @@ describe('user state guard', () => {
   })
 })
 
-describe('sandbox lifecycle', () => {
+describe.each([
+  { label: 'quality gate', cleanup: removeSandboxDirectorySync },
+  { label: 'native checks', cleanup: (home: string) => removeTestSandbox(home, 'native-desktop-checks') },
+])('$label sandbox cleanup', ({ cleanup }) => {
   test.if(process.platform === 'win32')('retries Edge cache cleanup without following directory junctions', () => {
     const home = scratch('browser-cache')
     const outside = scratch('other-cache')
@@ -223,7 +227,7 @@ describe('sandbox lifecycle', () => {
       nativeRemove(dir, options)
     })
     try {
-      removeSandboxDirectorySync(home)
+      cleanup(home)
       expect(existsSync(home)).toBe(false)
       expect(readFileSync(marker, 'utf8')).toBe('keep')
     } finally {
@@ -243,14 +247,16 @@ describe('sandbox lifecycle', () => {
       throw Object.assign(new Error('temporary lock'), { code: 'EPERM' })
     })
     try {
-      removeSandboxDirectorySync(home)
+      cleanup(home)
       expect(existsSync(home)).toBe(false)
       expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
     } finally {
       remove.mockRestore()
     }
   })
+})
 
+describe('sandbox lifecycle', () => {
   test('async cleanup retries a transient Windows lock and deletes the directory', async () => {
     const dir = scratch('temporary-lock')
     const busy = Object.assign(new Error('locked'), { code: 'EBUSY' })

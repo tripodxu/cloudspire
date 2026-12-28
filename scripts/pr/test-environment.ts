@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 const SAFE_INHERITED_ENV_NAMES = new Set([
@@ -84,6 +84,18 @@ export function createSandboxedTestEnvironment(
   }, source)
 }
 
+// Native Windows tests and Edge can both create a protected compatibility
+// junction in the temporary profile. Never traverse a linked parent or
+// recursively remove the link target.
+export function detachBrowserCacheJunction(home: string) {
+  let parent = home
+  for (const part of ['AppData', 'Local', 'Microsoft', 'Windows', 'INetCache', 'Content.IE5']) {
+    if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return
+    parent = join(parent, part)
+  }
+  if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(parent)
+}
+
 function openDirectoryTree(directory: string) {
   const stat = lstatSync(directory)
   if (!stat.isDirectory()) return
@@ -101,13 +113,15 @@ function openDirectoryTree(directory: string) {
  * warning. The sandbox lives under the OS temp dir, so nothing user-owned leaks.
  */
 export function removeTestSandbox(directory: string, label: string, warn: (message: string) => void = console.warn) {
+  let checkCacheJunction = false
   try {
     rmSync(directory, { recursive: true, force: true })
     return
-  } catch {
-    // Retry below with the tree made writable.
+  } catch (error) {
+    checkCacheJunction = process.platform === 'win32' && (error as NodeJS.ErrnoException)?.code === 'EPERM'
   }
   try {
+    if (checkCacheJunction) detachBrowserCacheJunction(directory)
     openDirectoryTree(directory)
     rmSync(directory, { recursive: true, force: true })
   } catch (error) {
