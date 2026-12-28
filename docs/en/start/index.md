@@ -38,7 +38,7 @@ If you'd rather stay in the terminal, the CLI is still there: see [Command line]
 
 ## Three commitments
 
-**Local first.** Sessions, settings, memory, and skills live on your machine (under `~/.claude` by default). No accounts, no cloud sync, no uploading your code. The only outbound traffic goes to the model service you configured yourself.
+**Local first.** Sessions, settings, memory and skills are stored locally under `~/.claude` by default. Model requests, update checks, online tools and remote connections can contact external services. Read [Privacy and network access](./privacy.md) before working with private material.
 
 **Your choice of model.** Nothing is locked to one vendor. Sign in with a Claude, ChatGPT, or Grok account; use a built-in preset for DeepSeek, Kimi, or Zhipu GLM; or point it at a local model running in LM Studio or Ollama and pay nothing at all.
 
@@ -46,7 +46,7 @@ If you'd rather stay in the terminal, the CLI is still there: see [Command line]
 
 ## Start here
 
-Work through these in order; about twenty minutes gets you to a working first session.
+To try the app without a model key, [install the desktop app](./install.md) and use the synthetic data in [Weather research](../cases/weather-research.md). To chat with the agent, follow these steps.
 
 1. [Download and install](./install.md) — installers for all three platforms, and what to do when the OS blocks them.
 2. [Connect a model](./models.md) — official accounts, third-party APIs, or local models. Pick one.

@@ -26,4 +26,4 @@ You do not need to memorize every setting first. Pick a task you want to finish 
 2. **Ask for evidence.** Request the files inspected, commands actually run, test results, and a change list.
 3. **Verify it yourself.** Review the diff in the workspace. For code changes, check `git status`, `git diff`, and the relevant tests on disk. A model's “done” message is not the final check.
 
-Need to install or connect a model? Start with [your first session](../start/first-session.md). If you cannot find a control, use the [desktop feature map](../desktop/index.md).
+For [forecast checks](./weather-research.md), [install the desktop app](../start/install.md) and use the synthetic data without connecting a model. For tasks that involve chatting with the agent, [run your first session](../start/first-session.md). Find controls in the [desktop feature map](../desktop/index.md).

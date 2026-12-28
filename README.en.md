@@ -69,10 +69,12 @@ cloudspire is a **desktop Claude Code workspace** for macOS, Windows, and Linux:
 
 ## Install
 
-1. Download the macOS / Windows / Linux desktop installer from [Releases](https://github.com/tripodxu/cloudspire/releases).
-2. On first launch, configure your model provider, API key, and default model in Settings.
-3. Public macOS releases require signing and notarization. Draft or unsigned temporary builds may still need one-time manual approval. Unsigned Windows installers may show SmartScreen; click "More info" -> "Run anyway". See the [desktop installation guide](docs/en/start/install.md).
+1. Download the desktop installer for your system and processor from [Releases](https://github.com/tripodxu/cloudspire/releases). On Windows x64, pick the file ending in `Windows-x64-Setup.exe`. No separate Bun installation is required.
+2. Follow the [installation guide](docs/en/start/install.md). If your system blocks the installer, check its source and version first.
+3. Try the [weather research walkthrough](docs/en/cases/weather-research.md) with four synthetic forecast pairs and no API key. To chat with the agent or generate hypotheses, [connect a model](docs/en/start/models.md).
 4. Mobile (optional; the app interface is currently Chinese only): on Android, download `cloudspire-mobile-*.apk` from Releases; on iPhone, install TestFlight and open the [public link](https://testflight.apple.com/join/Nd49JrWZ). The mobile app needs desktop v0.7.6 or later. Pair it by scanning the QR code under **Phone connection** in the desktop app: connect directly on the same Wi-Fi, or through Cloudflare when you are away. See [Mobile app and remote connection](docs/en/desktop/remote.md).
+
+For source builds, see the [contributor guide](docs/en/internals/contributing.md). Use **Bun 1.5.0** on Windows.
 
 Release trust and privacy: [Code signing policy](docs/en/start/code-signing.md) · [Privacy and network access](docs/en/start/privacy.md)
 

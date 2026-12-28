@@ -7,13 +7,13 @@ order: 1
 
 # Download and install
 
-Install and go. You don't need Node.js, Python, or Claude Code — the CLI engine and the ripgrep binary used for file search are both bundled inside the installer.
+The desktop installer includes the runtime, the CLI engine and ripgrep for file search. You can use the desktop app without installing Bun, Node.js, Python or Claude Code separately.
 
-The product is now called **cloudspire**. Existing packages, installed apps, and system processes may still use the legacy name `cloudspire`; filenames and commands below match those published packages.
+For development or packaging from source on Windows, use **Bun 1.5.0** and follow the [contributor guide](../internals/contributing.md).
 
 ## Pick the right package
 
-Everything lives on [GitHub Releases](https://github.com/tripodxu/cloudspire/releases/latest). Choose by operating system and CPU architecture:
+Find published installers on [GitHub Releases](https://github.com/tripodxu/cloudspire/releases/latest). Match the operating system and processor to the files available for that release.
 
 | Your system | Download |
 |---|---|
@@ -61,13 +61,15 @@ Only do this for packages you have confirmed came from this repository's Release
 
 ## Windows
 
-1. Fully quit any running copy of the old version, including the system tray icon.
-2. Double-click the `.exe`.
-3. **Don't** right-click and choose "Run as administrator" — the installer is per-user, and running it elevated puts your data directory in the wrong place.
+1. Check the source and architecture of the installer. For example, a local x64 build displayed as `1.01` uses the filename `cloudspire-1.0.1-Windows-x64-Setup.exe`. The filename and update metadata use the three-part version.
+2. Quit the previous version completely, including its tray icon. Double-click the `.exe` as the current user. Avoid running the installer as administrator.
+3. Check the version under **Settings → About**. If an upgrade reports that the app is still running, wait for background services, terminals and messaging adapters to exit and retry. Keep the old installation directory intact.
 
-Unsigned packages trigger a SmartScreen warning. Once you've confirmed the file came from this repository's Releases, click "More info" → "Run anyway".
+SmartScreen may flag an unsigned build. If a local build includes `SHA256SUMS.txt`, open PowerShell in the installer directory and compare the digest below with the entry for that filename. Stop if the source is unknown or the digest differs.
 
-When upgrading in place, the installer inspects user data in the old install directory. If it reports that the program is still running, quit the main window and the tray icon, give the background sidecar, terminal, and IM adapter processes a few seconds to exit, then run the installer again. Don't delete the old install directory by hand first.
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\cloudspire-1.0.1-Windows-x64-Setup.exe'
+```
 
 ## Linux
 
@@ -96,17 +98,16 @@ On ARM64 machines, use the corresponding `Linux-arm64` file.
 
 ## Running from source
 
-If you want to modify the code, debug the engine, or just use the CLI in a terminal:
+To use the CLI in a terminal, install Git and [Bun](https://bun.sh/docs/installation), then run the following commands.
 
-```bash
+```sh
 git clone https://github.com/tripodxu/cloudspire.git
 cd cloudspire
-bun install
-cp .env.example .env
-./bin/cloudspire
+bun install --frozen-lockfile
+bun run cloudspire
 ```
 
-Requires [Bun](https://bun.sh) and Git. This runs the CLI only; for building the desktop app and configuring the local server, see [Command line](../cli/index.md).
+See [Command line](../cli/index.md) for CLI options and [Contributing](../internals/contributing.md) for desktop development and Windows x64 packaging.
 
 ## Updating
 
@@ -128,6 +129,7 @@ See the [Code signing policy](./code-signing.md) for the Windows signing scope, 
 
 ## Next
 
-Go to [Connect a model](./models.md). Until a model is connected, the app opens but can't send a single message.
+- **Try a local calculation.** Check 24-hour rainfall and forecast errors in the [weather research example](../cases/weather-research.md) without a model or API key.
+- **Start a conversation.** [Connect a model](./models.md), then [run your first session](./first-session.md).
 
 If it won't install or won't open, see [Won't install, won't open, won't connect](./troubleshooting.md).

@@ -7,13 +7,13 @@ order: 1
 
 # 下载与安装
 
-装完就能用，不需要另外安装 Node.js、Python 或 Claude Code——CLI 内核和文件搜索用的 ripgrep 都已经打进安装包里了。
+桌面安装包已包含运行时、CLI 内核和文件搜索工具 ripgrep。使用桌面应用无需另装 Bun、Node.js、Python 或 Claude Code。
 
-产品名称统一为 **cloudspire**。现有安装包、已安装的应用和系统进程可能仍显示旧名称 `cloudspire`；下面的文件名和命令按实际发布包保留。
+如果要在 Windows 上从源码开发或打包，请使用 **Bun 1.5.0**，按[贡献指南](../internals/contributing.md)准备环境。
 
 ## 挑对安装包
 
-所有安装包都在 [GitHub Releases](https://github.com/tripodxu/cloudspire/releases/latest)，按系统和 CPU 架构选一个：
+已发布的安装包见 [GitHub Releases](https://github.com/tripodxu/cloudspire/releases/latest)。根据系统和 CPU 架构查找文件，以该版本实际提供的下载项为准。
 
 | 你的系统 | 下载 |
 |---|---|
@@ -61,13 +61,15 @@ xattr -dr com.apple.quarantine "/Applications/cloudspire.app"
 
 ## Windows
 
-1. 先把正在运行的旧版本完全退出，包括系统托盘里的图标。
-2. 双击 `.exe` 安装。
-3. **不要**右键选「以管理员身份运行」——安装器是给当前用户装的，用管理员身份反而会让数据目录对不上。
+1. 核对安装包来源和架构。比如，界面显示 `1.01` 的本地 x64 构建使用文件名 `cloudspire-1.0.1-Windows-x64-Setup.exe`。文件名和更新元数据使用三段式版本号。
+2. 完全退出旧版本，包括系统托盘里的图标。双击 `.exe`，按当前用户安装，避免用管理员身份启动。
+3. 打开「设置 → 关于」核对版本。如果升级时提示仍有程序在运行，等后台服务、终端和消息适配器退出后再试，保留原安装目录。
 
-未签名的安装包会触发 SmartScreen 蓝屏提示。确认文件确实来自本仓库 Release 后，点「更多信息」→「仍要运行」。
+未签名的构建可能触发 SmartScreen。若拿到本地包和对应的 `SHA256SUMS.txt`，在文件所在目录用 PowerShell 计算摘要，与清单中同名文件的值核对。来源不明或摘要不一致时，先停止安装。
 
-覆盖升级时安装器会检查旧安装目录里的用户数据。如果它提示「程序仍在运行」，退出主窗口和托盘图标，等几秒让后台的 sidecar、终端和 IM adapter 退干净，再重新运行安装器。别先手动删掉旧安装目录。
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\cloudspire-1.0.1-Windows-x64-Setup.exe'
+```
 
 ## Linux
 
@@ -96,17 +98,16 @@ ARM64 机器换成对应的 `Linux-arm64` 文件。
 
 ## 从源码跑
 
-想改代码、调试内核，或者只想在终端里用 CLI，可以从源码起：
+如果只想在终端使用 CLI，准备 Git 和 [Bun](https://bun.sh/docs/installation)，在终端执行以下命令。
 
-```bash
+```sh
 git clone https://github.com/tripodxu/cloudspire.git
 cd cloudspire
-bun install
-cp .env.example .env
-./bin/cloudspire
+bun install --frozen-lockfile
+bun run cloudspire
 ```
 
-需要 [Bun](https://bun.sh) 和 Git。这条路只跑 CLI，桌面端的构建方式和本地服务参数见 [命令行](../cli/index.md)。
+更多参数见[命令行](../cli/index.md)。桌面开发和 Windows x64 打包步骤见[贡献指南](../internals/contributing.md)。
 
 ## 升级
 
@@ -128,6 +129,7 @@ Windows 安装包的签名范围、人工审批、责任角色和验证方法见
 
 ## 装完之后
 
-去 [连接模型服务](./models.md)。没接模型之前，应用能打开，但发不出任何一条消息。
+- **先试本机复算**。用[气象研究示例](../cases/weather-research.md)核对 24 小时降水量和预报误差，无需模型或 API Key。
+- **开始对话**。先[连接模型服务](./models.md)，再[跑通第一条会话](./first-session.md)。
 
 装不上或者打不开，看 [装不上 / 打不开 / 连不上](./troubleshooting.md)。

@@ -26,4 +26,4 @@ order: 0
 2. **让它给出证据。** 要求列出读到的文件、实际运行的命令、测试结果和改动清单。
 3. **自己验收。** 打开工作区看 Diff；涉及代码时再核对磁盘上的 `git status`、`git diff` 和相关测试。模型说“完成”不等于交付完成。
 
-还没有安装或连接模型？先完成[跑通第一条会话](../start/first-session.md)。界面按钮找不到时查[桌面端功能地图](../desktop/index.md)。
+试做[气象研究复算](./weather-research.md)，只需[安装桌面端](../start/install.md)即可使用合成数据。需要与 Agent 对话的案例，请先[跑通第一条会话](../start/first-session.md)。界面入口见[桌面端功能地图](../desktop/index.md)。

@@ -11,10 +11,12 @@ A candidate forecast has lower mean absolute error (MAE). Did it improve by at l
 
 ## Choose where the data stays
 
-In the desktop app, select a session, expand **Research** in the sidebar and open **Research Brainstorm**. Select **Enable for this session**, then **Local calculation**. Paper, GitHub, memory and insight features can all stay off. Save the results you need before closing the window or switching sessions, which clears the temporary preview.
+1. In the **local desktop app**, select an active project session. On a fresh installation, choose **New project** next to **Projects**, select **Use existing folder**, pick an empty local practice directory in **Source folder**, then select **Create project**. There is no need to send a message.
+2. Expand **Research** in the sidebar and open **Research Brainstorm**. Under **Research session**, select **Enable for this session**, then **Local calculation**. Paper, GitHub, memory and insight features can stay off.
+3. Start with the synthetic samples below. Export any results you want to keep before closing the window or changing sessions, which clears the temporary preview.
 
 - **Samples you may process on this device** can be typed or imported. The local service calculates the result without calling a model, the paper library or GitHub.
-- **Samples restricted to Linux or an HPC cluster** stay there. Fill in only parameters you can share, select **Export parameters**, and skip to [Run where the data lives](#offline). Keep samples, internal paths and private site names out of chat and model questions.
+- **Samples restricted to Linux or an HPC cluster** can go straight to [Run where the data lives](#offline) without opening the desktop app. Share only approved settings. Keep samples, internal paths, site names, reports and figures within that environment.
 
 ## Check the time window with rainfall
 
@@ -26,7 +28,7 @@ In the desktop app, select a session, expand **Research** in the sidebar and ope
 
 Start a **New study**, return to **Local calculation**, choose **Paired MAE** and load the synthetic sample. Keep 4 pairs, a 6-hour interval, unit `K`, a threshold of `1` and an end time of `2024-07-02T00:00Z`. With these defaults the baseline MAE is 2 K and the candidate MAE is 1 K. The improvement just meets the threshold.
 
-Change the last candidate prediction from `284` to `285.75`. If you already ran the calculation, choose **Revise sample** first. Alternatively, save the complete example below as a UTF-8 file named `pairs.csv` and select **Import file**. The first two columns hold the forecast issue time and valid time. Each forecast has a 12-hour lead. Successive valid times are 6 hours apart.
+Change the last candidate prediction from `284` to `285.75`. If you already ran the calculation, choose **Revise sample** first. Alternatively, save the complete example below as a UTF-8 file named `pairs.csv` and select **Import file**. The first two columns hold the issue time and valid time in UTC. Each forecast has a 12-hour lead. Successive valid times are 6 hours apart.
 
 ```csv
 issue_time,valid_time,unit,obs,baseline,candidate
@@ -50,7 +52,21 @@ Select **Verify input** to check the header, times, units and last column. Use *
 
 ## Run where the data lives {#offline}
 
-Fill in the paired settings above, then select **Export parameters**. You can save `local-trial-plan.json` even with an empty sample field. Place the plan and the [companion Python script](https://github.com/tripodxu/cloudspire/blob/6dc692b0a526564cd4df280d2dc36599158a3cbe/scripts/quality-gate/research/replay_local_trial.py) in the approved computing environment. Run these commands there using Python 3.9 or later. They need only the standard library. This example uses the synthetic file above and a new output file named `run-01.md`.
+Fill in the paired settings above, then select **Export parameters**. You can save `local-trial-plan.json` even with an empty sample field. To work without the desktop app, save the following as a file with that name.
+
+```json
+{
+  "version": 1,
+  "method": "paired-mae",
+  "endTime": "2024-07-02T00:00Z",
+  "threshold": 1,
+  "count": 4,
+  "stepHours": 6,
+  "unit": "K"
+}
+```
+
+Place the plan and the [companion Python script](https://github.com/tripodxu/cloudspire/blob/6dc692b0a526564cd4df280d2dc36599158a3cbe/scripts/quality-gate/research/replay_local_trial.py) in the approved computing environment. Run these commands there using Python 3.9 or later. They need only the standard library. This example uses the synthetic file above and a new output file named `run-01.md`.
 
 ```bash
 python3 -I -B replay_local_trial.py --diagnose local-trial-plan.json pairs.csv
@@ -66,14 +82,20 @@ To compare absolute errors at each valid time, run `python3 -I -B replay_local_t
 
 ## Check the evidence before expanding the study
 
-In the same panel, **Compare sources** lets you organize permitted paper excerpts, repository versions and pasted passages. With zero model budget you can compare sources and inspect originals. To generate hypotheses, first confirm the question and selected passages can be shared with the chosen model, then set call and token limits. Online rechecks of private sources and sharing with the model require separate permissions.
+In the same panel choose **New study → Compare sources**. To try the synthetic example, fill in one local source and a research question.
 
-Try this public example. Keep the last line on its own.
+- Enter `12-hour paired temperature trial v1` in **Source 1 · Title and version**.
+- In **Source 1 · Original text**, enter “Both forecasts are evaluated at the same four valid times with a 12-hour lead. Baseline MAE was 2 K and candidate MAE was 1.4375 K. For the last pair, absolute error rose from 2 K to 2.75 K.”
+- Paste the following into **Research question**, keeping the last line separate.
 
 ```text
 For a set of 12-hour temperature forecasts, how can I rule out apparent gains caused by different stations or missing periods? Give a minimal control, a counterexample and a stopping rule.
 Local trial: MAE reduction ≥ 1 K; 4 pairs every 6 h; end 2024-07-02T00:00Z
 ```
+
+Keep both model calls and tokens at zero. Select **Confirm and compare** and check that the citation leads back to the passage. If the button is disabled, check the question, source title and original text.
+
+To generate hypotheses, first confirm that the model may receive the question and excerpts. Under **Budget and permissions**, select **Local material** and set positive limits for both calls and tokens. Online checks of private sources and sharing with the model require separate permissions.
 
 If a candidate plan matches the declared settings, select **Review local draft**. Only parameters carry over. Add your own sample and explicitly start the calculation. If you edit the threshold, the report distinguishes the original hypothesis from this run. If no draft appears, use the local calculation form directly. When reviewing gaps, conflicting results or counterevidence, check that the citations refer to the same variable, forecast lead and region.
 

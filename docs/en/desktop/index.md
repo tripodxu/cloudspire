@@ -25,6 +25,20 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 - [Workspace](./workspace.md) — the right-hand panel: changed files, diff review, line comments, isolated worktrees, built-in browser.
 - [Settings reference](./settings.md) — all 16 tabs, one paragraph each: themes, languages, proxy, terminal, MCP, token usage.
 
+## Research in a local session
+
+Open a project session in the local desktop app. Expand **Research** in the sidebar to find the first three features below. Each control applies to the selected session. By default, memory is **Standard** and the other four features are off.
+
+| Goal | Where to start | What to check |
+| --- | --- | --- |
+| Organize papers | Research → Research library | Papers and notes belong to the project. Looking up metadata online and sharing a selection in chat are separate actions. |
+| Track a repository | Research → GitHub tracking | A watchlist stays in the project. Choose when to refresh, get alerts or share evidence with a model. Reading private sources requires online verification. |
+| Test a hypothesis | Research → Research Brainstorm | Paste material into **Compare sources** with a zero model budget, or try **Local calculation**. Export results before switching sessions or closing the window. |
+| Inspect context use | Context usage ring in the composer → Context insights | After a conversation, inspect the local request timeline. The dashboard can include other recent sessions. Basic usage stays visible when insights are off. |
+| Recall earlier work | Right-click a supported local CLI session → Session memory | **Billion Context** keeps a local archive. Authorize history tools separately for the next message if the model may read earlier content. |
+
+Try [the weather research walkthrough](../cases/weather-research.md) with synthetic data and no model. To compare papers and repository activity together, enable both sources in the same session. For restricted samples, follow [the Linux and HPC instructions](../cases/weather-research.md#offline) where the data already lives.
+
 ## Getting more work out of it
 
 - [Subagents](./agents.md) — when to delegate, which agents ship built in, how to write your own.
