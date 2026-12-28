@@ -207,6 +207,50 @@ describe('user state guard', () => {
 })
 
 describe('sandbox lifecycle', () => {
+  test.if(process.platform === 'win32')('retries Edge cache cleanup without following directory junctions', () => {
+    const home = scratch('browser-cache')
+    const outside = scratch('other-cache')
+    const marker = join(outside, 'marker')
+    writeFileSync(marker, 'keep')
+    const cache = join(home, 'AppData', 'Local', 'Microsoft', 'Windows', 'INetCache')
+    mkdirSync(cache, { recursive: true })
+    const link = join(cache, 'Content.IE5')
+    fs.symlinkSync(outside, link, 'junction')
+    const denied = Object.assign(new Error('cache junction'), { code: 'EPERM' })
+    const nativeRemove = fs.rmSync
+    const remove = spyOn(fs, 'rmSync').mockImplementation((dir, options) => {
+      if (fs.lstatSync(link, { throwIfNoEntry: false })) throw denied
+      nativeRemove(dir, options)
+    })
+    try {
+      removeSandboxDirectorySync(home)
+      expect(existsSync(home)).toBe(false)
+      expect(readFileSync(marker, 'utf8')).toBe('keep')
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
+  test.if(process.platform === 'win32')('leaves browser cache links beneath an external parent untouched', () => {
+    const home = scratch('browser-parent')
+    const outside = scratch('other-parent')
+    const cache = join(outside, 'Local', 'Microsoft', 'Windows', 'INetCache')
+    mkdirSync(cache, { recursive: true })
+    const link = join(cache, 'Content.IE5')
+    fs.symlinkSync(scratch('cache-target'), link, 'junction')
+    fs.symlinkSync(outside, join(home, 'AppData'), 'junction')
+    const remove = spyOn(fs, 'rmSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('temporary lock'), { code: 'EPERM' })
+    })
+    try {
+      removeSandboxDirectorySync(home)
+      expect(existsSync(home)).toBe(false)
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
   test('async cleanup retries a transient Windows lock and deletes the directory', async () => {
     const dir = scratch('temporary-lock')
     const busy = Object.assign(new Error('locked'), { code: 'EBUSY' })
