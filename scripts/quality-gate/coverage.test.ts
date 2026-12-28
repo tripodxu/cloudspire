@@ -604,12 +604,19 @@ describe('coverage subprocess output', () => {
           // Two isolated files hit different functions in one source. Its
           // denominator stays three, and the uncalled function stays uncovered.
           expect(summary.functions).toEqual({ total: 3, covered: 2, pct: 66.67 })
-          expect(summary.lines).toEqual({ total: 6, covered: 5, pct: 83.33 })
           const sharedRecord = lcov.split('end_of_record')
             .find(record => /^SF:.*src[\\/]shared\.ts$/m.test(record))
           expect(sharedRecord).toMatch(/^DA:3,[1-9]\d*$/m)
           expect(sharedRecord).toMatch(/^DA:6,[1-9]\d*$/m)
           expect(sharedRecord).toMatch(/^DA:8,0$/m)
+          // Bun 1.5 records the uncalled return separately. Bun 1.4 only
+          // reports the declaration. Neither may count the return as hit.
+          if (sharedRecord?.match(/^DA:9,/m)) {
+            expect(sharedRecord).toMatch(/^DA:9,0$/m)
+            expect(summary.lines).toEqual({ total: 7, covered: 5, pct: 71.43 })
+          } else {
+            expect(summary.lines).toEqual({ total: 6, covered: 5, pct: 83.33 })
+          }
         } else {
           expect(summary.lines.pct).toBe(100)
           expect(summary.functions).toEqual({ total: 1, covered: 1, pct: 100 })
