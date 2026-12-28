@@ -6,6 +6,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import * as os from 'os'
+import { removeSandboxDirectory } from '../../../scripts/quality-gate/sandbox.js'
 import { ProviderService } from '../services/providerService.js'
 import { readActiveProviderManagedEnv } from '../services/providerRuntimeEnv.js'
 import { handleProvidersApi } from '../api/providers.js'
@@ -45,10 +46,13 @@ async function setup() {
 
 async function teardown() {
   await drainTraceCaptureForTests()
-  clearTraceCaptureStateForTests()
   // Diagnostics resolve their path when the queued write runs; flush them
   // while CLAUDE_CONFIG_DIR still points at the temp dir.
   await diagnosticsService.drainForMigration()
+  // The proxy awaits recordCall before it queues the completion event.
+  // Drain that second append before closing the index so it cannot reopen.
+  await drainTraceCaptureForTests()
+  clearTraceCaptureStateForTests()
   if (originalConfigDir !== undefined) {
     process.env.CLAUDE_CONFIG_DIR = originalConfigDir
   } else {
@@ -59,18 +63,8 @@ async function teardown() {
   } else {
     delete process.env.HOME
   }
-  // The background trace projection may still hold a handle briefly (first
-  // index builds are slower); retry the removal instead of failing the test
-  // on Windows.
-  for (let attempt = 0; attempt < 60; attempt++) {
-    try {
-      await fs.rm(tmpDir, { recursive: true, force: true })
-      return
-    } catch {
-      await new Promise(resolve => setTimeout(resolve, 25))
-    }
-  }
-  await fs.rm(tmpDir, { recursive: true, force: true })
+  // Windows can briefly keep the directory locked after the trace index closes.
+  await removeSandboxDirectory(tmpDir)
 }
 
 /** Create a mock Request */
