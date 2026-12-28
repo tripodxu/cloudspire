@@ -3,6 +3,7 @@ import * as path from 'node:path'
 import * as os from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 import type { TaskRun } from './cronScheduler.js'
+import { replaceScheduledTaskFile } from './scheduledTaskFiles.js'
 
 export type ScheduledTaskReceipt = {
   version: 1
@@ -39,7 +40,7 @@ export async function finishScheduledTaskReceipt(receipt: ScheduledTaskReceipt, 
   const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
   try {
     await fs.writeFile(temporary, JSON.stringify({ ...receipt, state: 'finished', run, historyWritten }), { mode: 0o600 })
-    await fs.rename(temporary, target)
+    await replaceScheduledTaskFile(temporary, target)
   } finally { await fs.unlink(temporary).catch(() => {}) }
 }
 export async function readScheduledTaskReceipts(directory = scheduledTaskReceiptsDir()): Promise<ScheduledTaskReceipt[]> {

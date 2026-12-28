@@ -23,6 +23,7 @@ import * as crypto from 'crypto'
 import { isBlankFileContent } from './blankFileContent.js'
 import { CronService, type CronTask } from './cronService.js'
 import { getScheduledSessionTaskExecutor } from './scheduledTaskExecution.js'
+import { replaceScheduledTaskFile } from './scheduledTaskFiles.js'
 import { powerActivityClock } from './powerActivityClock.js'
 import { nextScheduledTime, validateTaskSchedule, type TaskSchedule } from './scheduledTaskSchedule.js'
 import { dateTimeInZone } from '../../shared/taskSchedule.js'
@@ -333,18 +334,7 @@ async function writeRunsFile(
   const serialized = JSON.stringify(data, null, 2) + '\n'
   try {
     await fs.writeFile(tmpFile, serialized, 'utf-8')
-    // An overlapping reader can briefly block replacement on Windows.
-    // Retry only the atomic rename, keeping the canonical log intact.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.rename(tmpFile, filePath)
-        break
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EPERM' && code !== 'EBUSY')) throw error
-        await Bun.sleep(10 * 2 ** attempt)
-      }
-    }
+    await replaceScheduledTaskFile(tmpFile, filePath)
   } catch (err) {
     await fs.unlink(tmpFile).catch(() => {})
     throw err
