@@ -11,34 +11,80 @@ order: 14
 
 ## 环境准备
 
-项目根目录使用 Bun：
+使用桌面安装包可以直接跳过本节。开发者先安装 Git 和 [Bun](https://bun.sh/docs/installation)。Windows 本地开发、测试和打包使用 **Bun 1.5.0**。在官方 Windows 安装步骤中用 `-Version 1.5.0` 指定版本。复现 CI 时以仓库根目录 `package.json` 的 `packageManager` 为准。
 
-```bash
-bun install
+在仓库根目录运行以下命令。只开发 CLI 时，第一条就够了。要跑完整桌面验证或构建安装包，请一并安装桌面、适配器和移动端依赖，安装包会包含手机网页。
+
+```sh
+bun install --frozen-lockfile
+bun install --cwd desktop --frozen-lockfile
+bun install --cwd adapters --frozen-lockfile
+bun install --cwd mobile --frozen-lockfile
 ```
 
-如果改动涉及 `desktop/`，也安装桌面端依赖：
+### 在 Windows x64 上构建和验证
 
-```bash
-cd desktop
-bun install
+准备 Node.js 22 和 npm、Git for Windows、jq、Rust stable（MSVC）以及 Visual Studio 2022 Build Tools 的「使用 C++ 的桌面开发」工作负载和 Windows SDK。请在同一个 PowerShell 窗口核对路径。如果 `bash` 指向 WSL，先让当前终端使用 Git for Windows 的 `bin` 目录。
+
+```powershell
+Get-Command git, bun, bunx, bash, jq, node, npm, cargo | Select-Object Name, Source
+if ((bun --version) -ne '1.5.0') { throw 'Use Bun 1.5.0 on Windows' }
+cargo +stable fetch --locked --manifest-path native/agent-desktop/Cargo.toml --target x86_64-pc-windows-msvc
+bun run --cwd desktop prepare:ripgrep --target-triple x86_64-pc-windows-msvc
+if (-not (Get-Command rg -ErrorAction SilentlyContinue)) {
+  $env:Path = "$(Resolve-Path .\desktop\src-tauri\binaries);$env:Path"
+}
+rg --version
+bun run --cwd desktop prepare:cloudflared
 ```
 
-首次运行桌面开发版或 `check:native` 前，在 `desktop/` 运行一次 `bun run prepare:cloudflared`。它下载固定版本的官方连接程序、校验 SHA-256，并放入被 Git 忽略的本机缓存；普通用户的安装包已包含该程序。原生检查只验证和使用已有缓存，不会下载；跨平台构建可传 `--target-triple` 选择目标平台。
+CLI 测试需要从 PATH 找到 ripgrep。若本机没有安装，上面的命令会将打包用的副本加入当前 PowerShell 窗口的搜索路径。
 
-下载会显示进度，单次最多 10 分钟，连续 60 秒没有进展会中止，临时网络错误最多尝试 3 次。构建命令使用终端的 `HTTPS_PROXY` / `https_proxy`，不会读取桌面应用内的代理设置；需要代理时，在同一终端设置，例如：
+原生助手使用本机 Cargo 缓存离线构建。预先准备的 Bun 可执行文件如通过 `CLOUDSPIRE_SIDECAR_BUN_PATH` 指定，也要匹配 `bun-windows-x64-baseline` 和 1.5.0。正常联网构建无需设置它。
+
+以下命令都从仓库根目录运行，按目标选一条。
+
+| 目标 | PowerShell 命令 |
+| --- | --- |
+| 启动 Electron 开发版 | `bun run --cwd desktop electron:dev` |
+| 查看本次改动需要哪些检查 | `bun run check:impact` |
+| 执行全部选中的检查并生成报告 | `bun run verify` |
+| 生成 Windows x64 安装包 | `bun run --cwd desktop build:windows-x64` |
+
+安装依赖后，若启动开发版时提示找不到 Electron，请检查 `desktop/node_modules/electron/dist/electron.exe`。缺少此文件时，从仓库根目录运行 `node desktop/node_modules/electron/install.js` 下载，再重试启动。
+
+验证报告在 `artifacts/quality-runs/<timestamp>/report.md`。遇到符号链接权限错误或仅支持 POSIX 的用例，请保留 Windows 失败记录，在 Linux 或 WSL 的原生文件系统上用同一提交和比较基线复验。分别记录两个环境的结果。
+
+构建脚本会清理旧输出。需要留存的包请先复制到别处。新安装包位于 `desktop/build-artifacts/windows-x64/cloudspire-<版本>-Windows-x64-Setup.exe`。脚本默认做静态检查，不会安装或发布。
+
+### 准备桌面连接程序
+
+运行过上面的 Windows 准备命令就可以跳过这一步。其他平台首次启动桌面开发版或运行 `check:native` 前，在仓库根目录执行 `bun run --cwd desktop prepare:cloudflared`。该命令下载固定版本的官方连接程序，校验 SHA-256 后放入 Git 忽略的本机缓存。桌面安装包已包含连接程序。原生检查只使用已有缓存。跨平台构建可传 `--target-triple` 选择目标平台。
+
+下载会显示进度，每次最多 10 分钟，连续 60 秒无进展会中止。遇到临时网络错误时最多尝试 3 次。构建读取当前终端的 `HTTPS_PROXY` 或 `https_proxy`。在 Bash 中使用代理时，请将下面的地址换成自己的 HTTP 代理地址。
 
 ```bash
-HTTPS_PROXY=http://127.0.0.1:7890 bun run prepare:cloudflared
+HTTPS_PROXY=http://127.0.0.1:7890 bun run --cwd desktop prepare:cloudflared
 ```
 
-请将示例地址改为自己的 HTTP 代理地址。如果当前网络无法下载，可以从报错中的官方地址下载对应版本和平台的文件，再用 `CLOUDSPIRE_CLOUDFLARED_ARCHIVE=/绝对路径/下载文件 bun run prepare:cloudflared` 导入。离线导入仍会校验固定的 SHA-256，不接受其他版本或未校验的可执行文件。
+在 Windows 上，从仓库根目录打开一个新 PowerShell 窗口，将示例地址换成自己的代理地址。
 
-如果改动涉及 `adapters/`，或者要运行 `check:adapters` / `check:native`，安装 adapter 依赖：
+```powershell
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+bun run --cwd desktop prepare:cloudflared
+```
+
+离线导入时，请从报错中的官方地址下载对应版本和平台的文件，将 `CLOUDSPIRE_CLOUDFLARED_ARCHIVE` 设为文件的绝对路径。脚本仍会校验固定的 SHA-256。以下示例适用于 Windows x64，请在单独的 PowerShell 窗口运行，完成后关闭该窗口即可清除临时设置。
+
+```powershell
+$env:CLOUDSPIRE_CLOUDFLARED_ARCHIVE = 'C:\Downloads\cloudflared-windows-amd64.exe'
+bun run --cwd desktop prepare:cloudflared
+```
+
+使用 Bash 时，可只为本次命令设置路径。
 
 ```bash
-cd adapters
-bun install
+CLOUDSPIRE_CLOUDFLARED_ARCHIVE=/absolute/path/to/asset bun run --cwd desktop prepare:cloudflared
 ```
 
 不要提交本地运行产物，例如 `artifacts/quality-runs/`、`node_modules/`、`desktop/node_modules/`。
@@ -50,9 +96,9 @@ bun install
 | 本地迭代 | 手动 | 最窄的相关测试；`bun run check:impact` 选中的命令 | 秒级反馈 |
 | PR（必过） | `pull_request`，以及合入 `main` 后的 `push` | impact 选中的确定性 lane，含 `check:agent-flow`、`check:agent-e2e`；覆盖率只报告不阻塞 | 无模型、无 provider、无 secret、fork 可跑 |
 | 全量 | 每天定时（北京时间 03:00）+ 维护者手动触发 | 全部确定性 lane（不做路径选择）+ 模块图健康度 + `check:desktop-ui-smoke` | 仍然无模型、无 secret |
-| Release | 维护者手动 `bun run quality:release`（**不是** `release-desktop.yml`） | PR + 全量层全部内容 + native/打包 smoke + 维护者授权的真实 provider baseline | 真实模型只在此层，且需显式授权 |
+| Release | 维护者按 [Release 门禁](#release-门禁)指定已授权的提供方 | PR、全量检查、原生与安装包冒烟检查、真实提供方基线 | 仅此层使用真实模型，需显式授权 |
 
-注意：`release-desktop.yml` 按设计**不跑任何质量门禁**——打 tag 不应被 `bun run verify` 阻塞，`scripts/pr/release-workflow.test.ts` 有守卫测试锁定这一点。因此发版前的质量证据来自「合并进来的那些 PR」+ 维护者手动跑的全量层 + `quality:release`。全量层每天跑一次（2026-10 维护者决定），频率写死在 `pr-quality-workflow.test.ts` 里，改频率需要维护者决定。
+`release-desktop.yml` 会检查编译后的 sidecar 和各平台安装包，不运行 `bun run verify`。发版前还要查看已合并 PR 的门禁记录，以及维护者执行的全量检查和 Release 门禁。`scripts/pr/release-workflow.test.ts` 和 `pr-quality-workflow.test.ts` 分别检查发版流程和每日调度。
 
 分层原则：**PR 只跑改动能影响到的范围**，因此它天然无法覆盖"没有 PR 碰过的检查"和"只有全套一起跑才暴露的问题"——这两个盲区交给每天的全量层；**真实模型/额度只出现在 Release 与维护者手动 smoke**，任何贡献者在没有 provider 的情况下都必须能跑通 PR 层的全部门禁。
 
@@ -310,13 +356,13 @@ bun run quality:gate --mode baseline --allow-live
 
 ## Release 门禁
 
-发版前使用 release 模式：
+以下命令会调用真实模型。维护者取得授权后，将 `<selector>` 替换为提供方标识再运行。
 
 ```bash
 bun run quality:gate --mode release --allow-live --provider-model <selector>:main
 ```
 
-release 模式会组合 PR checks、baseline catalog、live baseline、native checks，并用当前平台 canonical release artifact 跑 `package-smoke --package-kind release`。发版报告同样写入 `artifacts/quality-runs/<timestamp>/`。`release-desktop.yml` 只负责构建与发布，不运行 `bun run verify`；发版前质量证据来自 PR 门禁及维护者显式运行的全量检查和 release gate。
+release 模式会组合 PR checks、baseline catalog、live baseline、native checks，并用当前平台 canonical release artifact 跑 `package-smoke --package-kind release`。发版报告同样写入 `artifacts/quality-runs/<timestamp>/`。
 
 release 模式下 live lane 不允许静默跳过。缺少 provider、真实模型额度或外部账号时，门禁会失败，并要求在发版记录里明确 blocker。
 

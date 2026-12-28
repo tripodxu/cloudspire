@@ -11,34 +11,80 @@ This guide explains how to install, develop, test, and run the local quality gat
 
 ## Setup
 
-Install root dependencies with Bun:
+People using the desktop installer can skip this section. For source builds, install Git and [Bun](https://bun.sh/docs/installation). Use **Bun 1.5.0** for local development, tests and packaging on Windows. Pass `-Version 1.5.0` to the official Windows installer for Bun. To reproduce CI, use the `packageManager` version in the root `package.json`.
 
-```bash
-bun install
+Run these commands from the repository root. The first command is enough for CLI work. For full desktop verification or packaging, install the desktop, adapter and mobile dependencies too. The desktop build includes the mobile web app.
+
+```sh
+bun install --frozen-lockfile
+bun install --cwd desktop --frozen-lockfile
+bun install --cwd adapters --frozen-lockfile
+bun install --cwd mobile --frozen-lockfile
 ```
 
-If your change touches `desktop/`, also install desktop dependencies:
+### Build and verify on Windows x64
 
-```bash
-cd desktop
-bun install
+Install Node.js 22 with npm, Git for Windows, jq, stable Rust for MSVC, and the Desktop development with C++ workload and Windows SDK from Visual Studio 2022 Build Tools. Check the paths in the same PowerShell window. If `bash` resolves to WSL, put the Git for Windows `bin` directory first on this terminal’s PATH.
+
+```powershell
+Get-Command git, bun, bunx, bash, jq, node, npm, cargo | Select-Object Name, Source
+if ((bun --version) -ne '1.5.0') { throw 'Use Bun 1.5.0 on Windows' }
+cargo +stable fetch --locked --manifest-path native/agent-desktop/Cargo.toml --target x86_64-pc-windows-msvc
+bun run --cwd desktop prepare:ripgrep --target-triple x86_64-pc-windows-msvc
+if (-not (Get-Command rg -ErrorAction SilentlyContinue)) {
+  $env:Path = "$(Resolve-Path .\desktop\src-tauri\binaries);$env:Path"
+}
+rg --version
+bun run --cwd desktop prepare:cloudflared
 ```
 
-Before your first desktop development run or `check:native`, run `bun run prepare:cloudflared` from `desktop/`. It downloads the pinned official connector, verifies SHA-256, and stages it in the Git-ignored local cache; distributed apps already include it. Native checks only validate and use that cache and do not download it. Cross-platform builds can select a target with `--target-triple`.
+The CLI tests need ripgrep on the PATH. The commands above make the bundled copy available in this PowerShell session if needed.
 
-Downloads show progress, allow up to 10 minutes per attempt, stop after 60 seconds without progress, and make at most 3 attempts for transient network failures. Build commands use the terminal's `HTTPS_PROXY` / `https_proxy`, not the desktop app's proxy settings. Set your HTTP proxy in the same terminal if needed, for example:
+The native helper builds offline from the local Cargo cache. If you set `CLOUDSPIRE_SIDECAR_BUN_PATH` for an offline build, use the matching `bun-windows-x64-baseline` executable for 1.5.0. Leave it unset for a normal online build.
+
+Choose a command for the task at hand. Run it from the repository root.
+
+| Task | PowerShell command |
+| --- | --- |
+| Start Electron in development mode | `bun run --cwd desktop electron:dev` |
+| List checks for the current changes | `bun run check:impact` |
+| Run all selected checks and write a report | `bun run verify` |
+| Build the Windows x64 installer | `bun run --cwd desktop build:windows-x64` |
+
+If Electron reports a missing executable after installing dependencies, check `desktop/node_modules/electron/dist/electron.exe`. If it is absent, run `node desktop/node_modules/electron/install.js` from the repository root and retry the development command.
+
+Read `artifacts/quality-runs/<timestamp>/report.md` for the results. If symlink permissions or POSIX-only cases block Windows, retain that report and repeat verification on a native Linux or WSL filesystem with the same commit and comparison base. Report both outcomes separately.
+
+Copy any packages you want to keep before the build clears previous output. The NSIS installer is written to `desktop/build-artifacts/windows-x64/cloudspire-<version>-Windows-x64-Setup.exe`. By default the build checks package contents without installing or publishing the app.
+
+### Prepare the desktop connector
+
+Skip this step if you already ran the Windows setup above. On other platforms, run `bun run --cwd desktop prepare:cloudflared` from the repository root before your first desktop development run or `check:native`. The command downloads the pinned official connector, verifies its SHA-256 digest and stages it in a local cache ignored by Git. Distributed apps include the connector. Native checks use only the existing cache. Use `--target-triple` to select a different build target.
+
+Each download attempt has a 10-minute limit and stops after 60 seconds without progress. Temporary network failures allow up to three attempts. Build commands read `HTTPS_PROXY` or `https_proxy` from the terminal. Replace the example address with your proxy in Bash.
 
 ```bash
-HTTPS_PROXY=http://127.0.0.1:7890 bun run prepare:cloudflared
+HTTPS_PROXY=http://127.0.0.1:7890 bun run --cwd desktop prepare:cloudflared
 ```
 
-Replace the example with your proxy address. If this network cannot download the file, download the matching version and platform asset from the official URL in the error, then import it with `CLOUDSPIRE_CLOUDFLARED_ARCHIVE=/absolute/path/to/asset bun run prepare:cloudflared`. Offline imports still require the pinned SHA-256; other versions and unverified executables are rejected.
+On Windows, use your proxy address in a new PowerShell window at the repository root.
 
-If your change touches `adapters/`, or if you run `check:adapters` / `check:native`, install adapter dependencies:
+```powershell
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+bun run --cwd desktop prepare:cloudflared
+```
+
+For an offline import, get the matching official asset from the URL in the error message and set `CLOUDSPIRE_CLOUDFLARED_ARCHIVE` to its absolute path. The script checks the pinned SHA-256 digest. Run the following example in a separate PowerShell window for Windows x64. Close it afterwards to discard the temporary setting.
+
+```powershell
+$env:CLOUDSPIRE_CLOUDFLARED_ARCHIVE = 'C:\Downloads\cloudflared-windows-amd64.exe'
+bun run --cwd desktop prepare:cloudflared
+```
+
+In Bash, set the path for this command only.
 
 ```bash
-cd adapters
-bun install
+CLOUDSPIRE_CLOUDFLARED_ARCHIVE=/absolute/path/to/asset bun run --cwd desktop prepare:cloudflared
 ```
 
 Do not commit local artifacts such as `artifacts/quality-runs/`, `node_modules/`, or `desktop/node_modules/`.
@@ -50,9 +96,9 @@ Do not commit local artifacts such as `artifacts/quality-runs/`, `node_modules/`
 | Local | manual | The narrowest relevant tests, then whatever `bun run check:impact` selects | seconds |
 | PR (required) | `pull_request`, and `push` to `main` after a merge | The deterministic lanes the impact report selects, including `check:agent-flow` and `check:agent-e2e`; coverage is reported, not blocking | no model, no provider, no secret, runs on an untrusted fork |
 | Full sweep | Daily (19:00 UTC) plus maintainer-triggered | Every deterministic lane with no path selection, plus module-graph health and `check:desktop-ui-smoke` | still no model, no secret |
-| Release | maintainer-run `bun run quality:release` (**not** `release-desktop.yml`) | Everything above, plus native/packaging smoke and maintainer-authorized live provider baselines | live models only here, only with explicit authorization |
+| Release | Maintainer runs the [release gate](#release-gate) with an approved provider | PR and full checks, native and package smoke tests, live provider baselines | Live models require explicit authorization |
 
-Note: `release-desktop.yml` deliberately runs no quality gate — tagging must not be blocked by `bun run verify`, and `scripts/pr/release-workflow.test.ts` guards that decision. Release-time evidence therefore comes from the PRs that were merged, plus whatever full sweeps the maintainer ran, plus the manual `quality:release`. The full sweep runs once a day (maintainer decision, 2026-10); the frequency is pinned in `pr-quality-workflow.test.ts`, so changing it is a maintainer decision too.
+The `release-desktop.yml` workflow checks the compiled sidecar and platform packages. It does not run `bun run verify`. Before publishing, review the merged PR checks and the full and release checks run by maintainers. Tests in `scripts/pr/release-workflow.test.ts` and `pr-quality-workflow.test.ts` cover the workflow and daily schedule.
 
 The split follows from what each tier can prove. A per-PR gate only ever covers what the diff reaches, so it is structurally blind to checks no recent PR selected and to failures that only appear when the whole suite runs together — the daily full sweep closes both. Live model quota is spent only at release time, so every contributor can pass the required gate with no provider at all.
 
@@ -310,7 +356,7 @@ External PRs from forks do not receive repository secrets, and contributors are 
 
 ## Release Gate
 
-Before a release, run release mode:
+This command calls live models. After obtaining authorization, replace `<selector>` with the provider identifier and run it before a release.
 
 ```bash
 bun run quality:gate --mode release --allow-live --provider-model <selector>:main

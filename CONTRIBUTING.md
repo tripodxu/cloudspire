@@ -2,6 +2,8 @@
 
 提交 PR 前请先确认改动影响面，再运行对应的确定性检查。外部贡献者不需要提供真实模型账号或额度。
 
+Windows 本地开发、验证和打包使用 **Bun 1.5.0**。请先按[环境准备](docs/internals/contributing.md#环境准备)核对版本、依赖、Git Bash 和原生工具。复现 CI 时以根目录 `package.json` 中的 `packageManager` 为准。
+
 ## 1. 按影响面运行本地检查
 
 ```bash
@@ -47,7 +49,7 @@ artifacts/quality-runs/<timestamp>/logs/<lane>.log
 - 优先使用 `bun run check:desktop-ui-smoke` 的隔离 mock runtime 验证真实桌面 UI
 - 需要手动启动服务和桌面端时，复用 `scripts/quality-gate/sandbox.ts` 的临时配置和测试环境，避免服务读写真实 `~/.claude`；临时浏览器操作使用 `ego-browser` skill
 - 验证改动涉及的交互流程：页面渲染、按钮/表单行为、弹窗、快捷键、多窗口等
-- 必要时打本地 macOS 包 `desktop/scripts/build-macos-arm64.sh` 做完整验证
+- 从仓库根目录构建本地安装包，Windows x64 用 `bun run --cwd desktop build:windows-x64`，macOS Apple 芯片用 `bun run --cwd desktop build:macos-arm64`。请单独记录静态包检查、启动和安装测试的结果，见[桌面构建说明](desktop/README.md)
 
 ## 3. PR 必须附上影响范围和测试说明
 
