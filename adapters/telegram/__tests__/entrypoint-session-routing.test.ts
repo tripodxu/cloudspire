@@ -186,11 +186,22 @@ describe('Telegram entrypoint session routing', () => {
     const sessionId = `permission-${chatId}`
     sessionPaths.set(sessionId, project)
     store.set(String(chatId), sessionId, project)
-    const registrations = spyOn(WsBridge.prototype, 'onServerMessage')
+    const register = WsBridge.prototype.onServerMessage
+    let snapshotApplied = false
     let handle!: (message: ServerMessage) => Promise<void>
+    const registrations = spyOn(WsBridge.prototype, 'onServerMessage').mockImplementation(function (this: WsBridge, id, handler) {
+      if (id !== String(chatId)) return register.call(this, id, handler)
+      handle = async message => handler(message)
+      register.call(this, id, async message => {
+        await handle(message)
+        if (message.type === 'permission_requests_snapshot') snapshotApplied = true
+      })
+    })
     try {
       await text(chatId, 'Permission fixture')
-      handle = registrations.mock.calls.find(([id]) => id === String(chatId))![1] as typeof handle
+      // Direct concurrent deliveries bypass the bridge queue. Let its initial
+      // empty snapshot finish first so it cannot clear the injected request.
+      await eventually(() => expect(snapshotApplied).toBe(true))
     } finally {
       registrations.mockRestore()
     }
