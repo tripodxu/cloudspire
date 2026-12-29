@@ -1,8 +1,9 @@
+import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { RunInput, SelectionView } from '@/pages/research/brainstorm/client'
 import { resolveResearchSelection } from '../../../../../src/shared/research'
 import { clearResearch, confirmFollow, setResearchEnabled, startResearch, useResearchChannel } from './channel'
-import type { ResearchRequest } from './intent'
+import { planResearch, type ResearchRequest } from './intent'
 import { ResearchSession } from './run'
 
 const pick = { id: 'selected', revision: 'record', sourceId: 'pdf', sourceRevision: 'file' }
@@ -53,6 +54,7 @@ const active = () => useResearchChannel.getState().active
 const done = () => vi.waitFor(() => expect(active()?.busy).toBe(false))
 
 beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto)
   events.length = 0
   selection = {
     version: 1, sessionId: 'chat', revision: 'grant', available: [], recent: [],
@@ -82,6 +84,7 @@ afterEach(async () => {
   if (active()) clearResearch(active()!.sessionId)
   await worker?.close()
   vi.resetAllMocks()
+  vi.unstubAllGlobals()
 })
 
 test('a folder and a repository are resolved before selection, then a question reuses only the selected versions', async () => {
@@ -164,6 +167,96 @@ test('clearing a running session cannot resurrect an old answer or forward it to
   await worker?.close()
   expect(active()).toEqual({ sessionId: 'next', enabled: true })
   expect(startResearch('next', turn({ reuse: true }))).toBe(false)
+})
+
+test('a general table is summarized before any model or server connection, with no rows in the visible state', async () => {
+  const samples = ['D:\\data\\private.csv']
+  read.mockResolvedValueOnce({ name: 'private.csv', data: btoa('time,obs,sim\nsecret-a,10,11\nsecret-b,NA,12\nsecret-c,9,12') })
+  startResearch('chat', turn({ papers: [], samples, question: 'Compare obs and sim, RMSE' }))
+  await done()
+  expect(active()?.progress).toMatchObject({ stage: 'ready', runs: [], tables: [{
+    name: 'private.csv', rows: 3, pair: { reference: 'obs', estimate: 'sim',
+      statistics: { valid: 2, missing: 1, paired: { mae: 2, rmse: Math.sqrt(5) } } },
+  }] })
+  expect(JSON.stringify(active()?.progress)).not.toMatch(/secret-|D:\\\\data/)
+  expect(events).toEqual([])
+  expect(active()?.worker?.client).toBeUndefined()
+  clearResearch('chat')
+  expect(active()).toBeUndefined()
+})
+
+const tablePath = 'D:\\one\\private.csv'
+const privateRows = 'time,obs,sim\nsecret-a,10,12\nsecret-b,-999,2\nsecret-c,0,3'
+
+async function localTurn(text: string, session = 'chat') {
+  const prior = active()
+  const tables = prior?.sessionId === session ? prior.progress?.tables : undefined
+  const route = planResearch({
+    text, workDir: 'D:\\one', enabled: false, reuse: false, attachments: [],
+    pendingTable: tables ? prior?.turn?.request.samples : undefined,
+    pendingColumns: tables?.map(t => t.columns.map(c => c.name)),
+  })
+  if (route?.type !== 'local' || !route.localOnly) throw Error('local table question reached ordinary chat')
+  expect(startResearch(session, { request: route, language: 'zh', target })).toBe(true)
+  await done()
+  expect(events).toEqual([])
+  expect(JSON.stringify(active())).not.toContain('secret-')
+  return active()?.progress?.tables?.[0]
+}
+
+test('a local follow-up keeps explicit missing codes, replaces them and clears them on request', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
+  expect((await localTurn(tablePath + '\n缺测码为 -999，盘点字段'))?.missingValues).toEqual([-999])
+  expect((await localTurn('sim - obs'))?.pair?.statistics).toMatchObject({ valid: 2, paired: { biasCompareMinusColumn: 2.5 } })
+  expect((await localTurn('缺测码改为 0'))?.missingValues).toEqual([0])
+  expect((await localTurn('obs,sim'))?.pair?.statistics).toMatchObject({ valid: 2, paired: { biasCompareMinusColumn: 501.5 } })
+  expect((await localTurn('取消缺测码'))?.missingValues).toBeUndefined()
+  expect((await localTurn('obs sim'))?.pair?.statistics.valid).toBe(3)
+  expect(read).toHaveBeenCalledTimes(6)
+})
+
+test('a changed file cannot use cached rules, even if the row count and headers match', async () => {
+  read.mockResolvedValueOnce({ name: 'private.csv', data: btoa(privateRows) })
+    .mockResolvedValue({ name: 'private.csv', data: btoa(privateRows.replace('secret-a', 'secret-d')) })
+  await localTurn(tablePath + '\n-999 表示缺测')
+  expect(await localTurn('sim minus obs')).toBeUndefined()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect((await localTurn(tablePath + '\n比较 obs 和 sim'))?.pair?.statistics.valid).toBe(3)
+})
+
+test('a new selection or tab never inherits codes by filename or identical content', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
+  await localTurn(tablePath + '\n-999 表示缺测')
+  expect((await localTurn('D:\\two\\private.csv\n比较 obs 和 sim'))?.pair?.statistics.valid).toBe(3)
+  await localTurn(tablePath + '\n-999 表示缺测')
+  expect((await localTurn(tablePath + '\n比较 obs 和 sim', 'other'))?.pair?.statistics.valid).toBe(3)
+})
+
+test('ordinary comparisons mentioning measurement limits and unspecific local recalculation stay on the table', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
+  expect((await localTurn(tablePath + '\n本机复算'))?.rows).toBe(3)
+  expect((await localTurn('比较 obs 和 sim 的 RMSE 是否低于 1 mm'))?.issue).toBe('unsupported')
+  expect((await localTurn('低于 1mm'))?.issue).toBe('unsupported')
+  expect((await localTurn('复算 obs sim'))?.pair?.statistics.valid).toBe(3)
+  expect((await localTurn('本机复算'))?.rows).toBe(3)
+})
+
+test('a trial cannot silently bypass an active table missing code', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
+  await localTurn(tablePath + '\n缺测值为 -999')
+  expect(await localTurn('按 250 mm 比较')).toMatchObject({ issue: 'unsupported', missingValues: [-999] })
+  expect((await localTurn('obs sim'))?.pair?.statistics.valid).toBe(2)
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('a malformed local table cannot fall through to the provider or return part of a mixed selection', async () => {
+  read.mockResolvedValueOnce({ name: 'a.csv', data: btoa('a,b\n1,2') })
+    .mockResolvedValueOnce({ name: 'b.tsv', data: btoa('x\ty\n1') })
+  startResearch('chat', turn({ papers: [], samples: ['D:\\a.csv', 'D:\\b.tsv'], question: '盘点字段' }))
+  await done()
+  expect(active()?.progress?.error).toBe('research.assistant.tableFormat')
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(events).toEqual([])
 })
 
 test('two samples keep their own results while a local job is pending, even with an active model', async () => {

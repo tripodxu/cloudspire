@@ -51,6 +51,37 @@ afterEach(() => {
   release.mockClear()
 })
 
+it('shows the subtraction direction, sample support and limitations locally before opening a model workspace', async () => {
+  const { inspectLocalTable } = await import('./localTable')
+  ready({ tables: [
+    { name: 'a.csv', ...inspectLocalTable('time,obs,sim\nprivate1,10,11\nprivate2,,9\nprivate3,9,12', 'Compare obs and sim') },
+    { name: 'b.csv', ...inspectLocalTable('x,y,z\n1,2,3', 'Compare columns') },
+  ] })
+  show('Compare obs and sim\nD:\\a.csv\nD:\\b.csv', false)
+  expect(await screen.findByRole('heading', { name: 'a.csv' })).toBeVisible()
+  expect(screen.getByText(/2 of 3/)).toHaveTextContent('sim − obs')
+  expect(screen.getByText('RMSE')).toBeVisible()
+  expect(screen.getByText(/name the two columns/i)).toBeVisible()
+  expect(screen.getByText(/units and alignment/i)).toBeVisible()
+  expect(screen.queryByText(/private1/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('heading', { name: 'a.csv' })).toBeNull()
+})
+
+it('shows applied missing-value codes and withholds a full-table mean when a requested filter was not applied', async () => {
+  ready({ tables: [
+    { name: 'shared.csv', rows: 2, columns: [], missingValues: [-999] },
+    { name: 'selection.csv', rows: 2, issue: 'unsupported', columns: [
+      { name: 'wind', numeric: true, valid: 2, missing: 0, mean: 995, min: 1, max: 1989 },
+    ] },
+  ] })
+  show('Analyze D:\\shared.csv\nD:\\selection.csv')
+  expect(await screen.findByText(/treated as missing include -999/)).toBeVisible()
+  expect(screen.getByText(/requested filter/)).toBeVisible()
+  expect(screen.getByText('wind')).toBeVisible()
+  expect(screen.queryByText(/995/)).toBeNull()
+})
+
 it('requires confirmation before following a repository and reports partial public coverage', async () => {
   ready({ loaded: { titles: [], readable: 0, repositories: ['pydata/xarray'], inserted: 3, incomplete: true } })
   show('https://github.com/pydata/xarray')

@@ -1,5 +1,7 @@
 import { ensureLocaleLoaded, translate, type TranslationKey } from '@/i18n/catalog'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { inspectLocalTable, type LocalTableSummary } from './localTable'
+import { rainBoundary } from './intent'
 import { localTrialBudget } from '@/pages/research/brainstorm/localTrialBudget'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
@@ -29,10 +31,7 @@ function rainThreshold(question: string) {
   const amount = amounts[0]!
   const before = question.slice(0, amount.index).trim()
   const after = question.slice(amount.index! + amount[0].length).trim()
-  const operator = /(?:≥|>=|按|以|达到|達到|至少|不少于|不低于|大于等于|at least)$/iu
-  const label = /(?:阈值|閾值|门槛|門檻|界线|界線|threshold|cutoff|下限|しきい値|임계값)\s*(?:设为|为|為|是|of|is|[:：=])?$/iu
-  const suffix = /^(?:为界|為界|(?:作为|作為|的)?(?:门槛|門檻|阈值|閾值)|以上|이상|threshold|or more)/iu
-  if (!operator.test(before) && !label.test(before) && !suffix.test(after)) throw needs()
+  if (!rainBoundary(before, after)) throw needs()
   const threshold = Number(amount[1])
   if (threshold <= 0) throw needs()
   return threshold
@@ -81,24 +80,62 @@ function uniqueEndTime(text: string) {
   return times.get(ends[0]!)!
 }
 
-async function readTable(path: string, signal: AbortSignal) {
+// Owned by a single open table session. Never retain original rows, the
+// question, or a provider-bound input. Re-read the bytes for every turn.
+export type TableMemory = Map<string, { digest: string; missingValues?: number[] }>
+
+async function readTable(path: string, signal: AbortSignal, memory?: TableMemory) {
   const file = await getDesktopHost().files.readResearchFile(path).catch(() => null)
   signal.throwIfAborted()
   if (!file?.data || !/\.[ct]sv$/i.test(file.name)) throw failed()
   if (file.data.length > MAX_EVIDENCE_CHARS * 4) throw limit()
   let text: string
+  let digest = ''
   try {
     const bytes = Uint8Array.from(atob(file.data), ch => ch.charCodeAt(0))
     // The local digest covers the original BOM and CRLF bytes.
+    if (memory) {
+      const hash = await crypto.subtle.digest('SHA-256', bytes)
+      digest = btoa(String.fromCharCode(...new Uint8Array(hash)))
+    }
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch { throw failed() }
-  if (text.length > MAX_EVIDENCE_CHARS) throw limit()
+  signal.throwIfAborted()
+  if (memory?.size && memory.get(path)?.digest !== digest) throw new AssistantTrialError('research.brainstorm.changed')
   if (!text.includes('\n') || /["\0]/.test(text)) throw failed()
   const header = text.split(/\r?\n/, 1)[0]!.replace(/^\uFEFF/, '')
   const matches = (expected: string) => header === expected || header === expected.replaceAll(',', '\t')
   const method = matches(rainHeader) ? 'rain-24h' : matches(pairedHeader) ? 'paired-mae' : undefined
-  if (!method) throw failed()
-  return { name: file.name, text, method }
+  if (/[\\/\0]/.test(file.name)) throw failed()
+  return { name: file.name, text, method, digest }
+}
+
+function validatePaths(paths: string[], signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!paths.length || paths.some(path => !/\.[ct]sv$/i.test(path))) throw new AssistantTrialError('research.assistant.pathError')
+  if (paths.length > 4) throw new AssistantTrialError('research.assistant.limit')
+}
+
+export type LocalTable = LocalTableSummary & { name: string }
+
+export async function summarizeTables(paths: string[], question: string, signal: AbortSignal, memory?: TableMemory) {
+  validatePaths(paths, signal)
+  const tables: LocalTable[] = []
+  const next: TableMemory = new Map()
+  for (const path of paths) {
+    signal.throwIfAborted()
+    const { name, text, digest } = await readTable(path, signal, memory)
+    try {
+      const summary = inspectLocalTable(text, question, memory?.get(path)?.missingValues)
+      tables.push({ name, ...summary })
+      next.set(path, { digest, missingValues: summary.missingValues?.slice() })
+    } catch {
+      throw new AssistantTrialError('research.assistant.tableFormat')
+    }
+  }
+  // Publish only after every selected file passed identity and format checks.
+  if (memory) for (const [path, rule] of next) memory.set(path, rule)
+  return tables
 }
 
 function trialQuestion(spec: LocalTrial, language: RunInput['language']) {
@@ -110,17 +147,19 @@ function trialQuestion(spec: LocalTrial, language: RunInput['language']) {
 }
 
 export async function prepareAssistantTrials(
-  paths: string[], question: string, language: RunInput['language'], signal: AbortSignal,
+  paths: string[], question: string, language: RunInput['language'], signal: AbortSignal, memory?: TableMemory,
 ): Promise<RunInput[]> {
-  signal.throwIfAborted()
-  if (!paths.length || paths.some(path => !/\.[ct]sv$/i.test(path))) throw new AssistantTrialError('research.assistant.pathError')
-  if (paths.length > 4) throw new AssistantTrialError('research.assistant.limit')
+  validatePaths(paths, signal)
   const params = trialParameters(question)
   const runs: RunInput[] = []
   await ensureLocaleLoaded(language)
   for (const path of paths) {
     signal.throwIfAborted()
-    const { name, text, method } = await readTable(path, signal)
+    const { name, text, method } = await readTable(path, signal, memory)
+    // Only trial evidence crosses into the research service. A local
+    // inventory stays inside the renderer under the host's 12 KiB limit.
+    if (text.length > MAX_EVIDENCE_CHARS) throw limit()
+    if (!method) throw failed()
     if (method !== params.method) throw needs()
     const endTime = params.endTime ?? uniqueEndTime(text)
     const spec = localTrialSchema.safeParse({ ...params, endTime })

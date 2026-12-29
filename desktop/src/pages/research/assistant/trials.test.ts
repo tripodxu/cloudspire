@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { browserHost } from '@/lib/desktopHost/browserHost'
 import { localTrialFor, runInput } from '../../../../../src/server/services/research/brainstorm/contracts'
 import { evaluateLocalTrial } from '../../../../../src/server/services/research/brainstorm/localTrial'
-import { AssistantTrialError, prepareAssistantTrials } from './trials'
+import { AssistantTrialError, prepareAssistantTrials, summarizeTables } from './trials'
 
 const original = window.desktopHost
 const first = 'D:\\气象 样本\\A.csv'
@@ -120,6 +120,18 @@ describe('offline research trials from a single submission', () => {
     }
     read.mockRejectedValueOnce(new Error(first))
     await expect(prepare('按 10 mm 比较')).rejects.toMatchObject({ message: expect.not.stringContaining(first) })
+  })
+
+  it('uses the local file byte limit for an inventory and the smaller evidence limit when creating trials', async () => {
+    const signal = new AbortController().signal
+    const rows = 'a,b\n' + '12,34\n'.repeat(1_000)
+    read.mockResolvedValueOnce(data(rows))
+    const [table] = await summarizeTables([first], 'Compare a and b', signal)
+    expect(table).toMatchObject({ rows: 1_000, pair: { statistics: { valid: 1_000 } } })
+    read.mockResolvedValueOnce(data(rain().padEnd(4_097)))
+    await expect(prepare('按 25 mm 比较')).rejects.toMatchObject({ key: 'research.brainstorm.trialInput.fileLimit' })
+    read.mockResolvedValueOnce(data(rows.repeat(3)))
+    await expect(summarizeTables([first], '', signal)).rejects.toBeInstanceOf(AssistantTrialError)
   })
 
   it('reads sequentially and stops before the next path when cancelled', async () => {

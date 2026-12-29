@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planResearch, type ComposerSource } from './intent'
+import { planResearch, requestsTrial, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -202,6 +202,47 @@ describe('one composer for research', () => {
     expect(route('变化可能来自哪里？', true, [], true)).toMatchObject({ type: 'local', reuse: true })
     expect(route('调研东亚极端降水')).toEqual({ type: 'agent' })
   })
+  it('keeps table summaries and corrections on device independently of innovation mode', () => {
+    const samples = ['D:\\climate\\data.csv']
+    for (const enabled of [true, false]) {
+      for (const q of ['', '帮我盘点字段和缺测', '计算风速均值和范围', 'Compare the columns and calculate RMSE']) {
+        expect(route(samples[0] + '\n' + q, enabled)).toMatchObject({ type: 'local', samples, localOnly: true, innovate: enabled })
+      }
+      const follow = (text: string) => planResearch({
+        text, workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: samples,
+      })
+      expect(follow('以 obs 为参考，计算 sim 的 RMSE')).toMatchObject({ type: 'local', samples, localOnly: true })
+      expect(follow('D:\\other.tsv\n盘点缺测')).toMatchObject({ samples: ['D:\\other.tsv'] })
+      expect(follow('解释一下海陆风')).toEqual(enabled ? { type: 'agent' } : undefined)
+    }
+    expect(route('修改 D:\\climate\\data.csv 的列名', false)).toBeUndefined()
+  })
+
+  it('protects explicit non-disclosure even with the switch off and only a file attachment', () => {
+    const path = 'D:\\private\\eval.csv'
+    for (const text of ['请勿外发，帮我做一个数据概览', '请离线分析', '请分析', '不要外传，统计一下', 'Analyze offline', 'Do not share, count missing values']) {
+      for (const enabled of [false, true]) {
+        expect(route(text + ' ' + path, enabled)).toMatchObject({ type: 'local', localOnly: true, samples: [path] })
+        expect(route(text, enabled, [{ path }])).toMatchObject({ type: 'local', localOnly: true, samples: [path] })
+      }
+    }
+    expect(route('请勿外发，不要读取 ' + path, false)).toMatchObject({ type: 'error' })
+    expect(route('请勿外发，检查表格', false, [{ name: 'private.csv', data: 'payload' }])).toMatchObject({ type: 'error' })
+  })
+
+  it('reuses a local table for named columns without hijacking unrelated coding or comparison requests', () => {
+    const samples = ['D:\\table.tsv']
+    const follow = (text: string) => planResearch({
+      text, workDir: cwd, enabled: false, reuse: false, attachments: [], pendingTable: samples, pendingColumns: [['sim', 'obs']],
+    })
+    for (const text of ['obs sim', 'obs、sim', 'sim, obs', 'sim − obs', 'sim minus obs', 'sim 减 obs', '比较 obs 和 sim', '对比这两列', '请查看缺测数量']) {
+      expect(follow(text)).toMatchObject({ type: 'local', samples, localOnly: true })
+    }
+    for (const text of ['请重构数据处理函数', '帮我编辑数据字典', '对比 React 和 Vue', '调试 compare()，不要读文件', '这篇论文的研究数据是什么']) {
+      expect(follow(text)).toBeUndefined()
+    }
+  })
+
   it('accepts a missing threshold or end time without asking for the same files again', () => {
     const samples = ['D:\\obs.csv']
     const correct = (text: string, question = '本机复算') => planResearch({
@@ -216,6 +257,22 @@ describe('one composer for research', () => {
     expect(correct('本机复算 按 80 mm 比较\nD:\\new.csv')).toMatchObject({ samples: ['D:\\new.csv'] })
     expect(correct('D:\\paper.pdf')).toMatchObject({ papers: [{ path: 'D:\\paper.pdf' }], samples: [] })
     expect(correct('介绍一下云图')).toBeUndefined()
+  })
+  it('distinguishes the two explicit local trial protocols from descriptive comparisons', () => {
+    for (const question of [
+      '本机复算', '复算 obs sim', '本机复算，比较 obs 和 sim 的 MAE 是否低于 1mm',
+      '只分析雨量低于 1 毫米的行', 'Compare RMSE to a threshold of 1 mm',
+      'Compare sim against obs; MAE >= 1 mm', '对比这两列的偏差是否达到 1 mm',
+    ]) {
+      expect(requestsTrial(question), question).toBe(false)
+      expect(route('D:\\data.csv\n' + question, false)).toMatchObject({ type: 'local', localOnly: true })
+    }
+    for (const question of [
+      '按 250 mm 比较', '本机复算：24 小时累计降水量 ≥ 17.25 mm', '是否达到 25 毫米？',
+      '30 mm 作为门槛', 'threshold 3 mm', '6-hour rainfall >= 3 mm',
+      'MAE 降低量 ≥ 1 mm；2 对，每 6 小时；截至 2024-07-02T08:00+08:00',
+      'Local trial: MAE reduction >= 1 K; 2 pairs every 6 h; end 2024-07-02T08:00+08:00',
+    ]) expect(requestsTrial(question), question).toBe(true)
   })
   it('uses pasted excerpts verbatim without promoting a question to evidence', () => {
     expect(route('[Article 1]\nA finding.\n\n[Article 2]\nA contrary finding.\n\n[研究问题]\n差异在哪里？')).toMatchObject({

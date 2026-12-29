@@ -48,8 +48,10 @@ export function startResearch(sessionId: string, turn: Turn) {
   const { active } = useResearchChannel.getState()
   if (active?.sessionId === sessionId && active.busy) return false
   const { request } = turn
-  const previous = request.reuse && active?.sessionId === sessionId ? active.worker : undefined
+  const previous = (request.reuse || request.tableFollowUp) && active?.sessionId === sessionId ? active.worker : undefined
   if (request.reuse && !previous?.reusable) return false
+  if (request.tableFollowUp && (!previous || previous.closed || !request.localOnly ||
+      !request.samples.length || !active?.progress?.tables?.length)) return false
   if (!previous && active) clearResearch(active.sessionId)
   useResearchChannel.setState({ active: {
     sessionId, enabled: request.innovate, turn, worker: previous, busy: !request.confirmFollow,

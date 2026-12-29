@@ -5,6 +5,65 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
 import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
 import { clearResearch, confirmFollow, useResearchChannel } from './channel'
+import type { LocalTable } from './trials'
+
+function numberLabel(value?: number | null) {
+  return value == null ? '—' : String(Number(value.toPrecision(6)))
+}
+
+function TableResult({ table }: { table: LocalTable }) {
+  const t = useTranslation()
+  const { pair, columns, rows, issue } = table
+  const stats = pair?.statistics
+  const metrics = stats?.paired && [
+    [t('research.assistant.tableBias'), stats.paired.biasCompareMinusColumn],
+    ['MAE', stats.paired.mae], ['RMSE', stats.paired.rmse],
+    [t('research.assistant.tableCorrelation'), stats.diagnostics.estimate.pearson],
+  ] as const
+  return (
+    <div className="min-w-0 space-y-2 text-[13px] leading-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h3 dir="auto" className="text-sm font-semibold">{table.name}</h3>
+        <span className="text-xs text-[var(--color-text-secondary)]">
+          {t('research.assistant.tableShape', { rows, columns: columns.length })}
+        </span>
+      </div>
+      {!!table.missingValues?.length &&
+        <p>{t('research.assistant.tableFill', { values: table.missingValues.join(', ') })}</p>}
+      {pair && stats && metrics && <>
+        <p><bdi>{pair.estimate}</bdi> − <bdi>{pair.reference}</bdi> · {t('research.assistant.tablePairs', { valid: stats.valid, rows })}</p>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 @[26rem]:grid-cols-4">
+          {metrics.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-xs text-[var(--color-text-secondary)]">{label}</dt>
+              <dd className="font-medium tabular-nums">{numberLabel(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      </>}
+      {issue && <p>{t(issue === 'ambiguous' ? 'research.assistant.tableAmbiguous'
+        : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
+      <details open={!pair && columns.length <= 8}>
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.assistant.tableColumns')}
+        </summary>
+        <dl className="mt-1 max-h-64 space-y-2 overflow-y-auto">
+          {columns.map(column => (
+            <div key={column.name} className="flex flex-wrap justify-between gap-x-3">
+              <dt dir="auto" className="font-medium">{column.name}</dt>
+              <dd className="tabular-nums text-[var(--color-text-secondary)]">
+                {t('research.assistant.tableCounts', { valid: column.valid, missing: column.missing })}
+                {column.numeric && issue !== 'unsupported' && ' · ' + t('research.assistant.tableRange', {
+                  mean: numberLabel(column.mean), min: numberLabel(column.min), max: numberLabel(column.max),
+                })}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </div>
+  )
+}
 
 export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
@@ -17,7 +76,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const waiting = request?.confirmFollow
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
-  const title = request?.samples.length ? t('research.brainstorm.trialInput.trial')
+  const title = progress?.tables ? t('research.assistant.tableTitle')
+    : request?.samples.length ? t('research.brainstorm.trialInput.trial')
     : request?.innovate ? t('research.brainstorm.title')
       : request?.repositories.length ? t('research.github.title') : t('research.library.title')
   return (
@@ -62,6 +122,10 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
+      {!busy && !!progress?.tables?.length && <>
+        {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
+        <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>
+      </>}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">
           {run.label && <h3 className="text-sm font-semibold">{run.label}</h3>}

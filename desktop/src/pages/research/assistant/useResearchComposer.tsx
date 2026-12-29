@@ -68,13 +68,15 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   }, [sessionId, available, scope, visible])
 
   const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
+  const pendingTable = slot?.progress?.tables?.length ? slot.turn?.request.samples : undefined
   function plan(text: string, attachments: ComposerSource[]) {
     if (!available || !visible) return
-    return planResearch({ text, attachments, workDir, enabled, reuse: !!slot?.worker?.reusable, pendingTrial })
+    const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
+    return planResearch({ text, attachments, workDir, enabled, reuse: !!slot?.worker?.reusable, pendingTrial, pendingTable, pendingColumns })
   }
 
   function protectDraft(text: string) {
-    return available && (!!pendingTrial || hasResearchSource(text) && (enabled || !!plan(text, [])))
+    return available && (!!pendingTrial || !!pendingTable || hasResearchSource(text) && (enabled || !!plan(text, [])))
   }
 
   function submit(id: string, request: ResearchRequest) {
@@ -106,7 +108,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       <span>{target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
     </div>
   )
-  const placeholder = pendingTrial ? t('research.assistant.trialFollowup') :
+  const placeholder = pendingTable ? t('research.assistant.tableFollowup')
+    : pendingTrial ? t('research.assistant.trialFollowup') :
     enabled ? t(slot?.worker?.reusable ? 'research.assistant.followup' : 'research.assistant.placeholder') : undefined
   return { busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder, plan, protectDraft, submit }
 }

@@ -482,6 +482,19 @@ describe('EmptySession', () => {
       expect(getComposerText()).toBe('')
     })
 
+    it('summarizes a table in a fresh local session without provider credentials or history', async () => {
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: false, source: 'none' })
+      const path = 'D:\\private\\station.tsv'
+      await submitResearch('Summarize ' + path, false)
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', localOnly: true, innovate: false, samples: [path],
+      })
+      expect(useUIStore.getState().pendingSettingsTab).toBeNull()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('imports a local paper in a fresh session without model credentials or a settings redirect', async () => {
       mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: false, source: 'none' })
       const path = 'D:\\气象 论文\\rainfall.pdf'

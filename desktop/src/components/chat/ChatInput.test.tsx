@@ -522,6 +522,26 @@ describe('ChatInput file mentions', () => {
       expect(useResearchChannel.getState().active).toBeUndefined()
     })
 
+    it('keeps a local table and its comparison follow-up out of the chat transport and history', async () => {
+      const path = 'D:\\private\\measurements.csv'
+      render(<ChatInput compact />)
+      setComposerText('Summarize ' + path)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({ localOnly: true, samples: [path] })
+      act(() => useResearchChannel.setState(({ active }) => ({
+        active: active && { ...active, busy: false, progress: { stage: 'ready', runs: [], tables: [
+          { name: 'measurements.csv', rows: 1, columns: [] },
+        ] } },
+      })))
+      setComposerText('Compare sim against obs, MAE')
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(2))
+      expect(mocks.researchRun.mock.calls[1]?.[0]).toMatchObject({ localOnly: true, samples: [path], question: 'Compare sim against obs, MAE' })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('imports a local paper from the ordinary composer without enabling brainstorming or sending chat', async () => {
       const path = 'D:\\气象 论文\\rainfall.pdf'
       render(<ChatInput compact />)

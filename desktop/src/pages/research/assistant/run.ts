@@ -5,8 +5,8 @@ import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
-import { AssistantTrialError, prepareAssistantTrials } from './trials'
-import type { ResearchRequest } from './intent'
+import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
+import { requestsTrial, type ResearchRequest } from './intent'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
 
 type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
@@ -27,6 +27,7 @@ export type Progress = {
   stage: 'reading' | 'github' | 'starting' | 'working' | 'ready'
   loaded?: Loaded
   runs: BoundRun[]
+  tables?: LocalTable[]
   error?: TranslationKey
   model?: string
 }
@@ -71,6 +72,7 @@ function waitForProgress(signal: AbortSignal) {
 /** A single live source selection, owned by one local project tab. No transcripts or settings. */
 export class ResearchSession {
   private readonly controller = new AbortController()
+  private readonly tables: TableMemory = new Map()
   private release?: Promise<void>
   private papers?: Papers
   private github?: GitHub
@@ -93,6 +95,7 @@ export class ResearchSession {
   close() {
     if (!this.release) {
       this.controller.abort()
+      this.tables.clear()
       this.release = this.dispose()
     }
     return this.release
@@ -128,6 +131,20 @@ export class ResearchSession {
       report({ stage, loaded: this.loaded, runs: [...runs], model })
     }
     signal.throwIfAborted()
+    if (request.tableFollowUp) {
+      if (!this.tables.size || this.tables.size !== request.samples.length ||
+          request.samples.some(path => !this.tables.has(path))) changed()
+    } else this.tables.clear()
+    const trial = request.samples.length && requestsTrial(request.question)
+    // The trial protocol cannot represent a numeric missing code. Keep the
+    // local rule visible until it is cleared, never score an unfiltered trial.
+    if (request.samples.length && (!trial || [...this.tables.values()].some(row => row.missingValues?.length))) {
+      update('reading')
+      const tables = await summarizeTables(request.samples, trial ? '' : request.question, signal, this.tables)
+      signal.throwIfAborted()
+      if (trial) for (const table of tables) table.issue = 'unsupported'
+      return report({ stage: 'ready', runs, tables })
+    }
     if (request.reuse && !this.reusable) changed()
     if (!request.reuse) {
       update('reading')
@@ -153,7 +170,7 @@ export class ResearchSession {
     this.localOnly ||= request.localOnly
     if (!request.innovate && !request.samples.length) return update('ready')
     const trials = request.samples.length
-      ? await prepareAssistantTrials(request.samples, request.question, language, signal)
+      ? await prepareAssistantTrials(request.samples, request.question, language, signal, request.tableFollowUp ? this.tables : undefined)
       : undefined
     // Publish the import receipt even when a scan has no text or a repository
     // has no events. Neither case should start a model request.

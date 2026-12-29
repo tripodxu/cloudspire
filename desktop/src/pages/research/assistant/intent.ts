@@ -12,6 +12,8 @@ export type ResearchRequest = {
   folders: string[]
   repositories: string[]
   samples: string[]
+  /** A short question bound to the existing, in-memory table selection. */
+  tableFollowUp?: true
   materials: RunInput['materials']
   sync: boolean
   confirmFollow: boolean
@@ -30,11 +32,62 @@ const trialAction = /复算|重算|本[机機地](?:试算|試算|计算|計算)
 const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
 const repositoryCommand = /^(?:请|請|帮我|幫我|追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|同步|更新|拉取|并|並|和|仓库|倉庫|追跡|フォロー|同期|구독|팔로우|동기화|\b(?:github|please|follow|subscribe|track|watch|sync|fetch|and|repository|repo)\b|[\s:：，,。；;.])+$/iu
 const localDirectives = [
+  /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
+  /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
   /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:上[传傳]|[联連][网網]|[调調]用(?:大|外部)?模型)/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
   /\b(?:local[ -]only|offline[ -]only|(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api)))\b/giu,
 ]
+const tableQuestion = /分析|盘点|盤點|概览|概覽|字段|欄位|列名|缺[测測失]|[统統][计計]|[数數][值據据]|比[较較]|[对對]比|均[值方]|平均|[误誤]差|偏差|差值|相[关關]|[范範][围圍]|欠損|相関|比較|비교|결측|평균|오차|\b(?:columns?|fields?|assess|summari[sz]e|analy[sz]e|overview|missing|statistics?|mean|range|compar\w*|bias|mae|rmse|correlat\w*)\b/iu
+
+const tableMetric = /缺[测測失]|均[值方]|平均|[误誤]差|偏差|[两兩这這哪各几幾]列|这[张份个]表|這[張份個]表|[栏欄]位|行[数數]|列名|[该該此]表|欠損|결측|평균|오차|\b(?:columns?|rows?|missing|mean|bias|mae|rmse|pearson|this table|the table)\b/iu
+const editFile = /修改|重命名|[编編][辑輯]|翻[译譯]|翻訳|번역|\b(?:translate|modify|edit|rename|refactor)\b/iu
+const measuredAmount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)/iu
+const normalized = (value: string) => value.normalize('NFKC').trim().toLowerCase()
+
+export function isColumnPair(text: string, names: string[]) {
+  const fields = normalized(text).split(/\s+(?:minus|[-−]|[减減]去?)\s+|[\s,、]+/u)
+  if (fields.length !== 2 || fields[0] === fields[1]) return false
+  const known = new Set(names.map(normalized))
+  return fields.every(field => known.has(field))
+}
+
+function tableContinuation(text: string, columns: string[][] = []) {
+  if (ordinaryTask.test(text) || editFile.test(text)) return false
+  if (measuredAmount.test(text) && /[<>≤≥]|[大小高低][于於]|\b(?:below|above|less than|greater than)\b/iu.test(text)) return true
+  if (/^(?:[请請]|please\s+)?(?:(?:本[机機地])?(?:[复復]算|重算|[试試]算)|local trial|再計算|재계산)[。.!]?$/iu.test(text) ||
+      /^(?:排除|剔除|去掉|忽略|exclude|omit|ignore)\s*[+−-]?\d/iu.test(text)) return true
+  const fields = text.replace(/^(?:[请請])?(?:本[机機地])?(?:[复復]算|重算)\s*[:：]?\s*/u, '')
+  if (columns.some(names => isColumnPair(fields, names)) || tableMetric.test(text)) return true
+  if (!tableQuestion.test(text)) return false
+  const words = new Set(normalized(text).split(/[^\p{L}\p{N}._-]+/u))
+  return columns.some(names => names.some(name => words.has(normalized(name))))
+}
+
+// Preserve explicit threshold trials, including incomplete declarations.
+// Ordinary descriptions and paired error metrics need no decision threshold.
+export function requestsTrial(question: string) {
+  if (!question || question.length > 1024) return false
+  if (/MAE\s*(?:降低量|改善幅|감소량|reduction)|\d+[-\s]*(?:小时|小時|時間|시간|h(?:ours?)?)\s*(?:累计|累積|積算|누적|降雨|降水|rainfall)/iu.test(question)) return true
+  if (/[误誤]差|偏差|差值|相关系数|相關係數|\b(?:bias|mae|mse|rmse|correlation|errors?)\b/iu.test(question)) return false
+  if (/[阈閾]值|[门門]檻|门槛|しきい値|임계값|\b(?:threshold|cutoff)\b/iu.test(question)) return true
+  if (!measuredAmount.test(question)) return false
+  const amounts = question.matchAll(/\d+(?:\.\d+)?\s*(?:mm\b|毫米|ミリメートル|밀리미터)/giu)
+  return Array.from(amounts).some(m => {
+    const before = question.slice(0, m.index).trim()
+    const after = question.slice(m.index! + m[0].length).trim()
+    return (!before && !after) || rainBoundary(before, after)
+  })
+}
+
+export function rainBoundary(before: string, after: string) {
+  const operator = /(?:≥|>=|按|以|达到|達到|至少|不少于|不低于|大于等于|at least)$/iu
+  const label = /(?:阈值|閾值|门槛|門檻|界线|界線|threshold|cutoff|下限|しきい値|임계값)\s*(?:设为|为|為|是|of|is|[:：=])?$/iu
+  const suffix = /^(?:为界|為界|(?:作为|作為|的)?(?:门槛|門檻|阈值|閾值)|以上|이상|threshold|or more)/iu
+  return operator.test(before) || label.test(before) || suffix.test(after)
+}
+
 const absolute = /^(?:[a-z]:[\\/]|\/(?!\/))/i
 const pathMarker = /(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:[~.][\\/]|\.{2}[\\/]|\/(?!\/))|\\\\|file:\/\//i
 const endsInFile = /\.(?:pdf|csv|tsv)$/i
@@ -98,27 +151,34 @@ function pastedEvidence(text: string) {
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, pendingTrial }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, pendingTrial, pendingTable, pendingColumns }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
   pendingTrial?: Pick<ResearchRequest, 'samples' | 'question'>
+  pendingTable?: string[]
+  pendingColumns?: string[][]
 }): ResearchRoute | undefined {
   const text = raw.trim()
   if (!text && !attachments.length) return
-  // Only a missing trial condition keeps the previous file selection. Treat
-  // new locations as a fresh turn, never append them to the previous sample.
-  if (pendingTrial?.samples.length && !attachments.length && !fileMention.test(text) &&
+  // Only an explicit table question or trial correction can reuse the local
+  // selection. Never append a new location to an old list of files.
+  const samples = pendingTrial?.samples ?? pendingTable
+  if (samples?.length && !attachments.length && !fileMention.test(text) &&
       !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text) &&
-      !negative.test(text) && !command.test(text) && text.length <= 1024) {
+      text.length <= 1024 && !negative.test(withoutLocalDirectives(text)) && !command.test(text)) {
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
-    const prior = pendingTrial.question
-    if (amount.test(text) || date.test(text)) {
-      const keep = !/MAE/i.test(text) && (amount.test(prior) && !amount.test(text) ||
-        date.test(prior) && !date.test(text) && !amount.test(prior))
+    const prior = pendingTrial?.question ?? ''
+    if ((pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
+        (!ordinaryTask.test(text) && requestsTrial(text))) {
+      const keep = requestsTrial(text) || date.test(text)
+        ? !/MAE/i.test(text) && (amount.test(prior) && !amount.test(text) ||
+          date.test(prior) && !date.test(text) && !amount.test(prior))
+        : false
       const question = keep ? prior + '\n' + text : text
       if (question.length > 1024) return problem('research.brainstorm.invalid')
       return {
-        type: 'local', innovate: enabled, localOnly: true, samples: pendingTrial.samples, question,
+        type: 'local', innovate: enabled, localOnly: true, samples, question,
+        ...(pendingTable && !pendingTrial && { tableFollowUp: true as const }),
         papers: [], folders: [], repositories: [], materials: [], sync: false, confirmFollow: false, reuse: false,
       }
     }
@@ -242,8 +302,12 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasSamples = request.samples.length > 0
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
-  const wantsTrial = hasSamples && trialAction.test(prompt)
-  if (!enabled && !wantsTrial && (ordinaryTask.test(request.question) ||
+  if (hasSamples) request.localOnly = true
+  if (hasSamples && request.question.length > 1024) return problem('research.brainstorm.invalid')
+  const wantsTable = hasSamples && !editFile.test(request.question) &&
+    (trialAction.test(prompt) || !request.question || localOnly || tableQuestion.test(request.question) ||
+      measuredAmount.test(request.question) || requestsTrial(request.question))
+  if (!enabled && !wantsTable && (ordinaryTask.test(request.question) ||
       (!wantsLibrary && !(hasGitHub && (!request.question || wantsFollow))))) return protectedTurn ? problem() : undefined
   if (invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, '')) ||
       (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
