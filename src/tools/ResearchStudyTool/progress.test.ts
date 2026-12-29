@@ -307,6 +307,39 @@ test('a multi-test program advances only after verified readback, with time for 
   expect(note(rows, 7, connector)).not.toContain('another test')
 })
 
+test('a first long file reserves separate draft, commit, read and review turns only for a capable writer', () => {
+  const program = [user, ...pair('p', 'ResearchStudy', {
+    action: 'plan', purpose: 'analysis', deliverable: 'program',
+    objectives: [{ id: 'a', question: 'Run a comparison', test: 'Paired test', alternative: 'Selection' }],
+  }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] }))] as Message[]
+  const schema = { name: {}, text: {}, stage: { const: true }, after: {}, commit: {} }
+  const capable = (properties: object) => [
+    ...tools, { name: 'mcp__store__read' }, { name: 'mcp__store__write', inputJSONSchema: { type: 'object', properties } },
+  ]
+  const writer = capable(schema)
+  const first = note(program, 6, writer)
+  expect(first).toContain('one short first part')
+  expect(first).not.toMatch(/one short write now|mcp__store|Paired test/)
+  for (const skip of [note(program, 5, writer), note(program, 8, connector), note(program, 6, writer, true),
+    note(program, 6, capable({ name: {}, text: {}, stage: {} })), note(active, 6, writer),
+    note(program, 6, [...writer, ...writer.slice(1)])]) {
+    expect(skip).not.toContain('one short first part')
+  }
+  const part = pair('first', 'mcp__store__write', {}, JSON.stringify({
+    kind: 'draft', saved: false, parts: 1, id: 'c'.repeat(24),
+  }))
+  const later = note([...program, ...part] as Message[], 5, writer)
+  expect(later).not.toContain('one short first part')
+  expect(later).toContain('same writer')
+  expect(later).not.toContain('cccccc')
+  const { FileWriteTool } = require('../FileWriteTool/FileWriteTool.js') as typeof import('../FileWriteTool/FileWriteTool.js')
+  const { ResearchStudyTool } = require('./ResearchStudyTool.js') as typeof import('./ResearchStudyTool.js')
+  const native = [ResearchStudyTool, FileWriteTool, { name: 'Read' }]
+  expect(note(program, 7, native)).toContain('ResearchStudy stage')
+  expect(note(program, 7, [...native, { name: 'Write' }])).not.toContain('ResearchStudy stage')
+  expect(note(program, 7, fileTools)).not.toContain('ResearchStudy stage')
+})
+
 test('a program cutoff narrows the next step without authorizing a write or restarting a discarded one', () => {
   const rows = [user, ...pair('plan', 'ResearchStudy', { action: 'plan', purpose: 'analysis',
     deliverable: 'program', objectives: [{ id: 'x', question: 'private data', test: 'test signal', alternative: 'selection' }],
