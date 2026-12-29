@@ -15,6 +15,8 @@ export type RecordedRequest = {
   stream: boolean
   body: MockRequest & { stream?: boolean }
   receivedAt: number
+  /** The selected response, independent of whether the client consumed it. */
+  stopReason?: Extract<MockReply, { kind: 'message' }>['stopReason']
   /**
    * How the reply ended. `cancelled` means the client hung up mid-stream — the only
    * upstream-side proof that a user's stop actually closed the connection.
@@ -141,6 +143,7 @@ function handleMessages(record: RecordedRequest, reply: MockReply, estimate?: To
     )
   }
 
+  record.stopReason = reply.stopReason
   const model = request.model || MODEL_FALLBACK
   const inputTokens = estimate?.(request) ?? 12
   const outputTokens = estimate?.(reply.content) ?? 8

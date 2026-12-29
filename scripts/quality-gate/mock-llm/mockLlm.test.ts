@@ -12,7 +12,7 @@ import { stagedPlanIdentity } from './teamReview'
 import { forwardProvenanceRequest } from './leanSkillProvenance'
 
 import { SessionSocket } from '../agent-flow/execute'
-import { createMockOnlyRunners, MOCK_AGENT_SCENARIOS, toolResultsSentUpstream, waitForCollaborationTool } from './scenarios'
+import { createMockOnlyRunners, describeRequests, MOCK_AGENT_SCENARIOS, toolResultsSentUpstream, waitForCollaborationTool } from './scenarios'
 import {
   decideReply,
   GOOGLE_ADC_QUOTA_PROJECT_MESSAGE,
@@ -218,6 +218,33 @@ describe('scripted model', () => {
       { type: 'text', text: 'Reply with one short sentence after refusal.' },
     ] }]))).toMatchObject({ kind: 'message', stopReason: 'end_turn' })
   })
+
+  test.each([
+    '<system-reminder>A<system-reminder>B</system-reminder>C</system-reminder>',
+    '<system-reminder>CRITICAL: Respond with TEXT ONLY</system-reminder>',
+  ])('routes the last real prompt before a trailing reminder: %s', reminder => {
+    const run = (...texts: string[]) => decideReply(agentRequest([{
+      role: 'user', content: texts.map(text => ({ type: 'text', text })),
+    }]))
+    expect(run(UPSTREAM_REFUSAL_TRIGGER, reminder)).toEqual({ kind: 'message', content: [], stopReason: 'refusal' })
+    expect(run(UPSTREAM_REFUSAL_TRIGGER, 'Reply after refusal.', reminder)).toMatchObject({
+      stopReason: 'end_turn', content: [{ text: 'Ready when you are.' }],
+    })
+    expect(run(UPSTREAM_REFUSAL_TRIGGER, 'CRITICAL: Respond with TEXT ONLY', reminder)).toMatchObject({
+      stopReason: 'end_turn', chunkDelayMs: 60,
+    })
+    expect(run('CRITICAL: Respond with TEXT ONLY', UPSTREAM_REFUSAL_TRIGGER, reminder)).toMatchObject({ stopReason: 'refusal' })
+  })
+
+  test('ignores nested reminder text without losing adjacent user text or treating titles as agent turns', () => {
+    const reminder = '<system-reminder><system-reminder>one</system-reminder>' + UPSTREAM_REFUSAL_TRIGGER + '</system-reminder>'
+    expect(decideReply(agentRequest([{ role: 'user', content: reminder + 'Reply normally.' + reminder }])))
+      .toMatchObject({ stopReason: 'end_turn', content: [{ text: 'Ready when you are.' }] })
+    expect(decideReply(agentRequest([{ role: 'user', content: reminder + UPSTREAM_REFUSAL_TRIGGER + reminder }])))
+      .toMatchObject({ stopReason: 'refusal' })
+    expect(decideReply({ messages: [{ role: 'user', content: UPSTREAM_REFUSAL_TRIGGER }] }))
+      .toMatchObject({ stopReason: 'end_turn', content: [{ text: 'Mock title' }] })
+  })
 })
 
 type SseEvent = { event: string; data: Record<string, unknown> }
@@ -387,7 +414,23 @@ describe('mock Anthropic endpoint', () => {
     const events = parseSse(await response.text())
     expect(events.map(event => event.event)).toEqual(['message_start', 'message_delta', 'message_stop'])
     expect(events[1]!.data.delta).toMatchObject({ stop_reason: 'refusal' })
-    expect(server!.requests[0]).toMatchObject({ outcome: 'completed', body: { model: 'mock-model' } })
+    expect(server!.requests[0]).toMatchObject({ outcome: 'completed', stopReason: 'refusal', body: { model: 'mock-model' } })
+    expect(describeRequests(server!.requests)[0]).toMatchObject({ kind: 'agent', stopReason: 'refusal' })
+  })
+
+  test('diagnoses the actual chosen reply without logging prompt text or session metadata', async () => {
+    server = startMockLlmServer(() => ({ kind: 'message', content: [], stopReason: 'end_turn' }))
+    const messages = [{ role: 'user', content: UPSTREAM_REFUSAL_TRIGGER }]
+    for (const request of [agentRequest(messages), { messages }, agentRequest([{ role: 'user', content: 'CRITICAL: Respond with TEXT ONLY' }])]) {
+      await (await post({ ...request, metadata: { user_id: 'private-fixture' } })).json()
+    }
+    const log = describeRequests(server.requests)
+    expect(log).toMatchObject([
+      { kind: 'agent', stopReason: 'end_turn' },
+      { kind: 'auxiliary', stopReason: 'end_turn' },
+      { kind: 'compact', stopReason: 'end_turn' },
+    ])
+    expect(JSON.stringify(log)).not.toMatch(/MOCK_UPSTREAM_REFUSAL|private-fixture|CRITICAL/)
   })
 
   test('records a client hang-up mid-stream as cancelled', async () => {
@@ -491,6 +534,36 @@ describe('mock-LLM scenario catalog', () => {
 
     const runners = createMockOnlyRunners([])
     for (const id of ids.filter((id) => id.startsWith('mock-'))) expect(typeof runners[id]).toBe('function')
+  })
+
+  test.each(['end_turn', 'refusal'] as const)('diagnoses upstream %s and terminal frames without exposing error payloads', async stopReason => {
+    const requests: RecordedRequest[] = []
+    const socket = new SessionSocket('http://localhost', 'fixture')
+    socket.messages.push({ type: 'error', message: 'The selected model (mock-model) refused.' }, { type: 'message_complete' })
+    socket.send = message => {
+      for (const body of [agentRequest([{ role: 'user', content: String(message.content) }]), {}]) {
+        requests.push({
+          path: '/v1/messages', stream: true, receivedAt: 0, outcome: 'completed',
+          body: { ...body, model: 'mock-model' }, stopReason: 'tools' in body ? stopReason : 'end_turn',
+        })
+      }
+      if (stopReason === 'end_turn') socket.messages.push({ type: 'error', message: 'private-fixture', code: 'private-code' })
+      socket.messages.push({ type: 'message_complete' })
+    }
+    const runner = createMockOnlyRunners(requests)['mock-provider-refusal-recovers']!
+    const result = await runner({
+      baseUrl: '', workRoot: '', configDir: '', artifactDir: '', stepTimeoutMs: 500,
+      target: { modelId: 'mock-model', providerId: '', providerName: '', host: '', source: '' },
+      async createSession() { return 'fixture' }, async openSocket() { return socket }, pinRuntime() {},
+    }).then(() => '', (error: Error) => error.message)
+    expect(result).toContain(stopReason === 'refusal' ? 'did not identify' : 'upstream reply was not observed')
+    const evidence = JSON.parse(result.slice(result.indexOf('{')))
+    expect(evidence.upstream).toMatchObject([
+      { kind: 'agent', current: true, stopReason },
+      { kind: 'auxiliary', current: false, stopReason: 'end_turn' },
+    ])
+    expect(evidence.terminal).toEqual(stopReason === 'refusal' ? ['message_complete'] : ['error', 'message_complete'])
+    expect(result).not.toMatch(/private-fixture|private-code|MOCK_UPSTREAM_REFUSAL/)
   })
 
   test('a background completion cannot finish WaitSessions or supply its result', async () => {

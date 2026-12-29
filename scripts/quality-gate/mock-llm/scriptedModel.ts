@@ -108,6 +108,22 @@ export function workingDirectoryOf(request: MockRequest): string | null {
   return match ? match[1]! : null
 }
 
+// A reminder can quote another reminder. Strip balanced spans in one pass so
+// neither inner text nor a dangling outer close wins over the human prompt.
+function stripReminders(text: string): string {
+  let depth = 0
+  let start = 0
+  let visible = ''
+  for (const tag of text.matchAll(/<(\/?)system-reminder>/g)) {
+    if (!tag[1]) {
+      if (depth++ === 0) visible += text.slice(start, tag.index)
+    } else if (depth > 0 && --depth === 0) {
+      start = tag.index + tag[0].length
+    }
+  }
+  return depth ? visible : visible + text.slice(start)
+}
+
 /**
  * The user text the model is answering: the last text block of the latest user
  * message. Two rules make that the right block:
@@ -123,7 +139,7 @@ function latestUserPrompt(messages: RequestMessage[]) {
     if (message.role !== 'user') continue
     const texts = blocksOf(message)
       .filter((block) => block.type === 'text' && typeof block.text === 'string')
-      .map((block) => block.text!.replace(/<([a-z_-]+)>[\s\S]*?<\/\1>/g, '').trim())
+      .map((block) => stripReminders(block.text!).replace(/<([a-z_-]+)>[\s\S]*?<\/\1>/g, '').trim())
       .filter(Boolean)
     if (texts.length > 0) return texts[texts.length - 1]!
   }
@@ -132,6 +148,15 @@ function latestUserPrompt(messages: RequestMessage[]) {
 
 function hasTool(request: MockRequest, name: string) {
   return (request.tools ?? []).some((tool) => tool.name === name)
+}
+
+/** Compaction can inherit agent tools. Only its actual prompt starts with this preamble. */
+export function mockTurn(request: MockRequest) {
+  const prompt = latestUserPrompt(request.messages ?? [])
+  const kind = prompt.startsWith('CRITICAL: Respond with TEXT ONLY') ? 'compact'
+    : hasTool(request, 'Write') || hasTool(request, 'Bash') || hasTool(request, 'PowerShell') ? 'agent'
+    : 'auxiliary'
+  return { kind, prompt } as const
 }
 
 let toolUseCounter = 0
@@ -164,12 +189,12 @@ function toolUse(name: string, input: Record<string, unknown>): MockReply {
 export function decideReply(request: MockRequest): MockReply {
   const messages = request.messages ?? []
   const last = messages[messages.length - 1]
-  const prompt = latestUserPrompt(messages)
+  const { kind, prompt } = mockTurn(request)
 
   // Compaction is a real CLI side request. Keep it streaming long enough for
   // progress to cross the server after a canceled question, rather than using
   // the generic neutral title reply that ends before the throttle can fire.
-  if (textOf(blocksOf(last)).includes('CRITICAL: Respond with TEXT ONLY')) {
+  if (kind === 'compact') {
     return text(`<summary>${'The user canceled an A/B question. Nothing was changed. Continue normally.\n'.repeat(24)}</summary>`, 60)
   }
 
@@ -193,12 +218,10 @@ export function decideReply(request: MockRequest): MockReply {
     return { kind: 'error', status: 403, errorType: 'permission_error', message: GOOGLE_ADC_QUOTA_PROJECT_MESSAGE }
   }
 
+  if (kind === 'auxiliary') return text('Mock title')
   if (prompt.includes(UPSTREAM_REFUSAL_TRIGGER)) {
     return { kind: 'message', content: [], stopReason: 'refusal' }
   }
-
-  const isAgentTurn = hasTool(request, 'Write') || hasTool(request, 'Bash') || hasTool(request, 'PowerShell')
-  if (!isAgentTurn) return text('Mock title')
 
   // A tool just ran: report what came back, the way a model summarises a result.
   const results = blocksOf(last).filter((block) => block.type === 'tool_result')

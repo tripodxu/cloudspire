@@ -22,6 +22,7 @@ import {
   GOOGLE_ADC_QUOTA_PROJECT_TRIGGER,
   KIMI_USAGE_LIMIT_MESSAGE,
   KIMI_USAGE_LIMIT_TRIGGER,
+  mockTurn,
   PROMPT_TOO_LONG_TRIGGER,
   RELAY_OVERFLOW_TRIGGER,
   UPSTREAM_ERROR_MESSAGE,
@@ -1162,37 +1163,52 @@ export function createMockOnlyRunners(
         if (!response.ok) throw new Error(`reading refusal session runtime failed: ${response.status}`)
         const session = await response.json() as { runtimeProviderId?: string | null; runtimeModelId?: string }
         if (session.runtimeProviderId !== ctx.target.providerId || session.runtimeModelId !== ctx.target.modelId) {
-          throw new Error(`Refusal changed the selected provider or model: ${JSON.stringify(session)}`)
+          throw new Error('Refusal changed the selected provider or model')
         }
       }
-      const requestStart = requests.length
+      const runTurn = async (content: string, expected: 'refusal' | 'end_turn') => {
+        const start = socket.messages.length
+        const since = requests.length
+        socket.send({ type: 'user_message', content })
+        await socket.waitFor(m => m.type === 'message_complete', ctx.stepTimeoutMs, expected + ' completion', start)
+        const frames = socket.messages.slice(start)
+        const errors = frames.filter(m => m.type === 'error')
+        // Background calls share the request log. Match this exact prompt, and
+        // keep all diagnostics to enums and booleans (no prompt or error text).
+        const upstream = requests.slice(since).map(request => {
+          const { kind, prompt } = mockTurn(request.body)
+          return {
+            kind, current: kind === 'agent' && prompt === content,
+            selected: request.body.model === ctx.target.modelId, stream: request.stream,
+            outcome: request.outcome, stopReason: request.stopReason,
+          }
+        })
+        const hasText = Boolean(streamedText(frames).trim())
+        const fail = (reason: string) => {
+          const terminal = frames.map(m => m.type).filter(type => type === 'error' || type === 'message_complete')
+          return new Error(reason + ' ' + JSON.stringify({ expected, upstream, terminal, hasText }))
+        }
+        if (upstream.some(request => !request.selected)) throw fail('Refusal scenario changed upstream model')
+        if (!upstream.some(request => request.current && request.outcome === 'completed' && request.stopReason === expected)) {
+          throw fail('Expected upstream reply was not observed for this turn')
+        }
+        if (expected === 'refusal') {
+          const detail = errors.map(m => String(m.message ?? '')).join('\n')
+          if (!/selected model.*refus/i.test(detail) || !detail.includes(ctx.target.modelId)) {
+            throw fail('Refusal did not identify the selected model')
+          }
+          if (/anthropic\.com|Usage Policy|claude-sonnet|Claude Code/i.test(detail)) {
+            throw fail('Third-party refusal was attributed to Anthropic')
+          }
+        } else if (!hasText || errors.length) {
+          throw fail('The session did not answer normally after a provider refusal')
+        }
+        await assertRuntime()
+      }
       try {
         ctx.pinRuntime(socket)
-        const start = socket.messages.length
-        socket.send({ type: 'user_message', content: `${UPSTREAM_REFUSAL_TRIGGER}: refuse this turn.` })
-        await socket.waitFor(m => m.type === 'message_complete', ctx.stepTimeoutMs, 'refused turn completion', start)
-        const errors = socket.messages.slice(start).filter(m => m.type === 'error')
-        const detail = errors.map(m => String(m.message ?? '')).join('\n')
-        if (!/selected model.*refus/i.test(detail)) throw new Error(`Refusal did not identify the selected model: ${detail}`)
-        if (/anthropic\.com|Usage Policy|claude-sonnet|Claude Code/i.test(detail)) {
-          throw new Error(`Third-party refusal was attributed to Anthropic: ${detail}`)
-        }
-        if (requests.slice(requestStart).some(request => request.body.model !== ctx.target.modelId)) {
-          throw new Error('Refusal switched the upstream request model')
-        }
-        await assertRuntime()
-
-        const next = socket.messages.length
-        const recoveryRequestStart = requests.length
-        socket.send({ type: 'user_message', content: 'Reply with one short sentence after refusal.' })
-        await socket.waitFor(m => m.type === 'message_complete', ctx.stepTimeoutMs, 'next turn after refusal', next)
-        if (!streamedText(socket.messages.slice(next)).trim() || socket.messages.slice(next).some(m => m.type === 'error')) {
-          throw new Error('The session did not answer normally after a provider refusal')
-        }
-        if (requests.length === recoveryRequestStart || requests.slice(recoveryRequestStart).some(request => request.body.model !== ctx.target.modelId)) {
-          throw new Error('The turn after refusal did not use the selected upstream model')
-        }
-        await assertRuntime()
+        await runTurn(`${UPSTREAM_REFUSAL_TRIGGER}: refuse this turn.`, 'refusal')
+        await runTurn('Reply with one short sentence after refusal.', 'end_turn')
       } finally {
         socket.close()
       }
@@ -1471,6 +1487,8 @@ export function describeRequests(requests: readonly RecordedRequest[]) {
     stream: request.stream,
     model: request.body.model,
     tools: (request.body.tools ?? []).length,
+    kind: mockTurn(request.body).kind,
+    stopReason: request.stopReason,
     lastRole: request.body.messages?.[request.body.messages.length - 1]?.role,
     outcome: request.outcome,
   }))
