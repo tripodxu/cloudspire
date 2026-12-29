@@ -87,9 +87,14 @@ export function withStudyReminder(
   const reviewed = status === 'reviewed' || status === 'partial'
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
-  const recent = [...studySources(receipts.filter(r => r.index > latest.index).slice(-8)).values()]
-    .map(row => [row.id, row.kind, row.sourceHash, usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
-      .filter(Boolean).join(' '))
+  // A checked script may predate an inspection or review. Resolve the full
+  // bounded history before selecting only new receipt metadata for display.
+  const recent = [...studySources(receipts).values()].filter(r => r.index > latest.index).slice(-8)
+    .map(row => {
+      const eligible = usable(row) && (row.kind !== 'command' || !!row.programRead)
+      return [row.id, row.kind, row.sourceHash, eligible ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
+        .filter(Boolean).join(' ')
+    })
   const previous = checkpoints.at(-2)
   const repeated = !recent.length && [previous, latest].every(entry => {
     const result = entry?.result as { action?: string, status?: string } | undefined
@@ -106,7 +111,7 @@ export function withStudyReminder(
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
     review && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
-      'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',
+      (file?.blocked ? 'Qualify the result or mark blocked.' : 'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.'),
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'

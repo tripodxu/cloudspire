@@ -78,6 +78,9 @@ export function studySources(rows: StudyReceipt[]): StudySources {
       items[i] = { ...item, superseded: true }
       versions.set(item.artifact, null)
     } else if (item.complete && item.state === 'ok') versions.set(item.artifact, item.digest)
+    // A conflicting fragment retires only earlier reads. Even a later
+    // restoration of the original bytes cannot revive the old execution.
+    if (item.versionChanged) versions.set(item.artifact, null)
   }
   // Link a command to an earlier complete Read of the exact program that
   // was invoked. A changed file invalidates its older results. A generated

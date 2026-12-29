@@ -235,11 +235,29 @@ test('a checked analysis program can proceed to a permitted run or a qualified r
   expect(note(running, 4, shell)).toContain('TaskOutput')
   expect(note(running, 4, shell)).not.toMatch(/private|invoke|\.py/)
   expect(note(running, 4, shell.slice(0, -1))).not.toContain('TaskOutput')
+  const premature = pair('early', 'ResearchStudy', { action: 'review' }, JSON.stringify({ action: 'review', status: 'revise' }))
+  for (const turns of [2, 5]) {
+    const stillRunning = note([...running, ...premature] as Message[], turns, shell)
+    expect(stillRunning).toContain('TaskOutput')
+    expect(stillRunning).not.toMatch(/invoke|rerun|private/)
+    const refused = note([...deniedRun, ...premature] as Message[], turns, shell)
+    expect(refused).toContain('Never repeat a denied command')
+    expect(refused).not.toContain('rerun if possible')
+  }
+  const final = note([...running, ...premature] as Message[], 1, shell)
+  expect(final).toMatch(/pending/)
+  expect(final).not.toMatch(/invoke|TaskOutput|private/)
+  expect(note([...checked, ...premature] as Message[], 4, shell)).not.toContain('invoke')
   const [poll, done] = pair('completed', 'TaskOutput', { task_id: 'private' }, '<output>\nvalue is 2\n</output>')
   const task = { task_id: 'private', task_type: 'local_bash', status: 'completed', exitCode: 0, output: 'value is 2' }
   const finished = [...running, poll, { ...done, toolUseResult: { retrieval_status: 'success', task } }] as Message[]
   expect(note(finished, 4, shell)).toContain('Call review')
   expect(note(finished, 4, shell)).not.toMatch(/private|invoke|TaskOutput|value is/)
+  const delayed = [...running, ...premature, ...finished.slice(running.length)] as Message[]
+  expect(note(delayed, 4, shell)).toContain('command usable')
+  expect(note(delayed, 4, shell)).not.toMatch(/pending|TaskOutput|private/)
+  const query = pair('query', 'Bash', { command: 'pwd' }, 'private cwd')
+  expect(note([...finished, ...query] as Message[], 4, shell)).toContain('command context only')
   const wrong = [...running, poll, { ...done, toolUseResult: { retrieval_status: 'success', task: { ...task, output: 'mismatch' } } }] as Message[]
   expect(note(wrong, 4, shell)).toContain('could not be linked')
   expect(note(wrong, 4, shell)).not.toMatch(/private|invoke|TaskOutput|value is/)

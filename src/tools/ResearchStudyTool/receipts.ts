@@ -19,6 +19,8 @@ export type StudyReceipt = {
   artifact?: string
   /** Only a complete, contiguous built-in Read can establish whole-file coverage. */
   complete?: boolean
+  /** A confirmed change in total lines or overlapping text retires older reads. */
+  versionChanged?: boolean
   /** A matching built-in write started before this read finished in this turn. */
   generated?: boolean
   /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
@@ -132,7 +134,26 @@ function writtenDigest(input: Record<string, unknown>, metadata: unknown) {
   return fingerprint(content.replace(/^\uFEFF/, '').replace(/\r(?=\n|$)/g, ''))
 }
 
-function readText(text: string, details: Record<string, unknown>, input: Record<string, unknown>) {
+type ReadRange = { total: number, offset: number, lines: string[] }
+type ReadVersion = { total: number, lines: Map<number, string> }
+
+// Retain only observed lines while collecting this bounded turn. A large
+// file's reported line count or requested offset must never size an array.
+function changed(versions: Map<string, ReadVersion>, key: string, range: ReadRange) {
+  const previous = versions.get(key)
+  const { total, offset, lines } = range
+  const conflict = !!previous && (previous.total !== total || lines.some((line, i) => {
+    const old = previous.lines.get(offset + i)
+    return old !== undefined && old !== line
+  }))
+  const current = previous && !conflict ? previous : { total, lines: new Map<number, string>() }
+  lines.forEach((line, i) => current.lines.set(offset + i, line))
+  versions.set(key, current)
+  return conflict
+}
+
+function readText(text: string, details: Record<string, unknown>, input: Record<string, unknown>):
+  { text: string, complete: boolean, range?: ReadRange } {
   const empty = { text: '', complete: false }
   if ((details.type && details.type !== 'text') || text.startsWith(FILE_UNCHANGED_STUB) ||
       /^PDF (file read|pages extracted):/.test(text)) return empty
@@ -146,15 +167,29 @@ function readText(text: string, details: Record<string, unknown>, input: Record<
     if (Number(prefix[1]) !== first + numbered.length) return empty
     numbered.push(stripLineNumberPrefix(line))
   }
-  if (!numbered.length) return text.includes('<system-reminder>') ? empty : { text, complete: false }
   const body = numbered.join('\n')
   const file = record(details.file) ? details.file : {}
+  const partial = { text: numbered.length ? body : text.includes('<system-reminder>') ? '' : text, complete: false }
   // Compare against the typed metadata, but never recover hidden bytes from it.
-  const complete = details.type === 'text' && !details.truncated && !file.truncated && !file.truncatedByBytes &&
-    (first === 1 || first === 0) && first === (input.offset ?? 1) && first === file.startLine &&
-    numbered.length === file.numLines && file.numLines === file.totalLines &&
-    typeof input.file_path === 'string' && input.file_path === file.filePath && body === file.content && !!body.trim()
-  return { text: body, complete }
+  const { startLine: start, totalLines: total } = file
+  if (details.type !== 'text' || details.truncated || file.truncated || file.truncatedByBytes ||
+      typeof input.file_path !== 'string' || input.file_path !== file.filePath || body !== file.content ||
+      typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start !== (input.offset ?? 1) ||
+      typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return partial
+  // Read accepts 0 and 1 for the first line, numbering from the requested value.
+  const offset = Math.max(0, start - 1)
+  if (!numbered.length) {
+    // Native Read renders an empty selection as a warning, including when
+    // the selection was a single blank line. Require the visible count too.
+    const warning = total === 0 ? 'the contents are empty.'
+      : `is shorter than the provided offset (${start}). The file has ${total} lines.`
+    if (text !== `<system-reminder>Warning: the file exists but ${warning}</system-reminder>`) return partial
+    if (offset < total) numbered.push('')
+  } else if (first !== start || numbered.length > total - offset) return partial
+  if (numbered.length !== file.numLines ||
+      (typeof input.limit === 'number' && numbered.length > input.limit)) return partial
+  const complete = offset === 0 && numbered.length === total && !!body.trim()
+  return { text: body, complete, range: { total, offset, lines: numbered } }
 }
 
 function classify(pair: Pair, input: Record<string, unknown>, text: string, launches: Map<string, Launch | null>) {
@@ -163,6 +198,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   let kind = kindOf(call.tool)
   let state: StudyReceipt['state'] = 'ok'
   let complete = false
+  let range: ReadRange | undefined
   let started = call.started
   const path = kind === 'command' ? invokedProgram(call.tool, input.command) : undefined
   let program = path ? fingerprint(['file', path]) : undefined
@@ -213,9 +249,10 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
     const read = readText(text, details, input)
     text = read.text
     complete = read.complete
+    range = read.range
   }
   if (state === 'ok' && !text.trim()) state = 'partial'
-  return { kind, state, text, started, requestDigest, ...(program && { program, programOutput: state === 'ok' && programOutput }),
+  return { kind, state, text, started, requestDigest, range, ...(program && { program, programOutput: state === 'ok' && programOutput }),
     ...(call.tool === 'Read' && { complete }) }
 }
 
@@ -266,6 +303,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   history.turnScope = fingerprint(['study', prompt])
   const launches = new Map<string, Launch | null>()
   const writes = new Map<string, { first: number, latest: StudyReceipt }>()
+  const versions = new Map<string, ReadVersion>()
   let remaining = maxTurnChars
   for (const pair of pairs) {
     const { call, block, index, metadata } = pair
@@ -305,13 +343,15 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
       } catch { /* A partial or malformed checkpoint is not evidence. */ }
       continue
     }
-    const result = classify(pair, call.input, text, launches)
+    const { range, ...result } = classify(pair, call.input, text, launches)
     const digest = fingerprint(result.text)
     const artifact = artifactKey(call.tool, call.input)
     const id = fingerprint([prompt, call.uuid, call.id, pair.uuid, result.requestDigest, digest, result.state]).slice(0, 24)
     const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
     const prior = artifact ? writes.get(artifact) : undefined
+    if (artifact && range && changed(versions, artifact, range)) receipt.versionChanged = true
     if (artifact && result.kind === 'write' && result.state !== 'failed') {
+      versions.delete(artifact)
       if (call.tool === 'Write' && result.state === 'ok' && (!prior || prior.latest.index < call.started)) {
         receipt.writtenDigest = writtenDigest(call.input, metadata)
       }

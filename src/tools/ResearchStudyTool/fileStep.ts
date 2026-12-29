@@ -67,6 +67,10 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
       const entry = native.get(row.artifact)
       if (!entry || row.started <= entry.write.index) continue
       if (row.state === 'failed') return 'failed'
+      if (row.versionChanged) {
+        entry.state = 'mismatch'
+        entry.checkedAt = undefined
+      }
       if (row.complete && row.state === 'ok') {
         entry.state = verifiedReadBack(entry.write, row) ? 'checked' : 'mismatch'
         if (entry.state === 'checked') entry.checkedAt ??= row.index
@@ -111,15 +115,23 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
 
 // Suggest only the next step. An inspection has no execution authority.
 // Keep a pending launch distinct from its completion and from polling
-// an earlier launch. A review after this file ends these suggestions.
-function runStep(history: History, file: { write: StudyReceipt, checkedAt?: number }, names: Set<string>): FileStep | undefined {
-  if (!file.checkedAt || history.checkpoints.some(row =>
-    row.started > file.write.index && (row.input as { action?: string }).action === 'review')) return
+// an earlier launch. An early review cannot settle a pending or failed run.
+function runStep(
+  history: History, file: { write: StudyReceipt, checkedAt?: number }, names: Set<string>, remaining?: number,
+): FileStep | undefined {
+  if (!file.checkedAt) return
   let latest: StudyReceipt | undefined
   for (const row of history.receipts) {
     if (row.kind === 'command' && row.program === file.write.artifact && row.started > file.checkedAt &&
         (!latest || row.started >= latest.started)) latest = row
   }
+  if (remaining === 1) {
+    if (latest?.state === 'pending') return { message: 'Report the analysis as pending. Do not claim a result.' }
+    if (latest && !latest.programOutput) return { message: 'Report that no verified execution result is available.' }
+    return
+  }
+  if (!latest && ((remaining !== undefined && remaining < 3) || history.checkpoints.some(row =>
+    row.started > file.write.index && (row.input as { action?: string }).action === 'review'))) return
   if (!latest) return {
     message: 'Only if execution was requested and permitted, invoke the checked script directly with its absolute path and literal arguments. Never start a duplicate. For a code-only request or unavailable execution, review now and state what remains untested.',
   }
@@ -158,6 +170,12 @@ export function fileStep(
     names.has(name.slice(0, -5) + 'read')))
   if (!writers.size && !(names.has('Write') && names.has('Read'))) return
   const status = artifactStatus(history, plan.index, writers)
+  if (!discardedWrite && goal === 'program' && typeof status === 'object' && status.last &&
+      (plan.input as { purpose?: unknown }).purpose === 'analysis' &&
+      (names.has('Bash') || names.has('PowerShell'))) {
+    const next = runStep(history, status.last, names, remaining)
+    if (next) return next
+  }
   if (remaining === 1) {
     // An interrupted write has no receipt. Only an earlier complete pair
     // can justify this statement. Never echo a filename or tool output.
@@ -177,13 +195,7 @@ export function fileStep(
     message: 'The saved contents could not be verified. Disclose the discrepancy. Do not assume a matching path proves delivery.',
   }
   if (typeof status === 'object' && status.checked) {
-    if (goal !== 'program' || (remaining !== undefined && remaining < 3)) return
-    if (status.last && (plan.input as { purpose?: unknown }).purpose === 'analysis' &&
-        (names.has('Bash') || names.has('PowerShell'))) {
-      const next = runStep(history, status.last, names)
-      if (next) return next
-    }
-    if (remaining !== undefined && remaining < 4) return
+    if (goal !== 'program' || (remaining !== undefined && remaining < 4)) return
     const count = (plan.result as { objectives: unknown[] }).objectives.length
     if (status.checked >= count || history.checkpoints.some(row =>
       row.index > plan.index && (row.input as { action?: string }).action === 'review')) return
