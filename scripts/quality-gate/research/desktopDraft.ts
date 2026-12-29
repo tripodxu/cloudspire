@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText'
+import { assistantFileName, assistantQuestion, ordinaryPrompt } from './desktopAssistant'
 
 export const draftQuestion = 'Can the synthetic rainfall event reach the specified total?\n' +
   'Local trial: 24-hour rainfall ≥ 35 mm; end 2024-07-02T00:00Z'
@@ -18,11 +20,11 @@ const design = {
     resources: 'One local calculation', stop: 'Stop at a missing hour.',
   },
 }
-const proposal = { ...design, citations, trialId: 'T1' }
 
-// Two exact synthetic exchanges. Record only stage names; a third request or
-// sample data in either request fails the entire scenario even if the UI recovers.
-export function draftProvider() {
+// Two research exchanges. Only the return to ordinary chat can generate a
+// separate title, with the exact ordinary turn as its entire conversation.
+export function draftProvider(kind: 'artifact' | 'paper' = 'artifact') {
+  const proposal = { ...design, citations, ...(kind === 'artifact' && { trialId: 'T1' }) }
   const stages: string[] = []
   return {
     async respond(request: Request) {
@@ -32,15 +34,25 @@ export function draftProvider() {
         const body = await request.json() as { messages: { role: string; content: string }[]; system: string; stream: boolean }
         assert.equal(new URL(request.url).pathname, '/v1/messages')
         assert.equal(request.method, 'POST')
-        assert.equal(body.stream, false)
         assert.equal(body.messages.length, 1)
         assert.equal(body.messages[0]!.role, 'user')
+        assert.ok(!JSON.stringify(body).includes(assistantFileName))
+        if (kind === 'paper' && attempt === 2 && body.system === SESSION_TITLE_PROMPT) {
+          const text = body.messages[0]!.content
+          const transcript = ordinaryPrompt + ' Echo: ' + ordinaryPrompt
+          assert.equal(text.slice(text.indexOf('<conversation>')), '<conversation>\n' + transcript + '\n</conversation>')
+          assert.ok(!JSON.stringify(body).includes(assistantQuestion) && !JSON.stringify(body).includes(draftExcerpt))
+          stages[attempt] = 'ordinary-title'
+          return Response.json({ content: [{ type: 'text', text: JSON.stringify({ title: 'Ordinary chat check' }) }] })
+        }
+        assert.equal(body.stream, false)
         const packet = JSON.parse(body.messages[0]!.content)
-        assert.equal(packet.question, draftQuestion)
-        assert.deepEqual(packet.evidence, [{ id: 'E1', kind: 'artifact', text: draftExcerpt, origins: 1 }])
+        assert.equal(packet.question, kind === 'paper' ? assistantQuestion : draftQuestion)
+        assert.deepEqual(packet.evidence, [{ id: 'E1', kind, text: draftExcerpt, origins: 1 }])
         assert.doesNotMatch(JSON.stringify(body), /end_time|amount_mm|trialDraft|issue_time/)
         if (attempt === 0) {
-          assert.match(body.system, /T1=rain-24h/)
+          if (kind === 'artifact') assert.match(body.system, /T1=rain-24h/)
+          else assert.doesNotMatch(body.system, /T1=rain-24h/)
           assert.deepEqual(Object.keys(packet).sort(), ['evidence', 'question'])
         } else {
           assert.equal(attempt, 1)
@@ -60,7 +72,7 @@ export function draftProvider() {
       }
     },
     verifiedStages() {
-      assert.deepEqual(stages, ['propose', 'challenge'])
+      assert.deepEqual(stages, kind === 'paper' ? ['propose', 'challenge', 'ordinary-title'] : ['propose', 'challenge'])
       return [...stages]
     },
   }

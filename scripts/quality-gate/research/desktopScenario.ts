@@ -13,17 +13,20 @@ import {
   DESKTOP_UI_SMOKE_ATTENTION_TAB,
 } from '../desktop-smoke/deterministic'
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
+import { assistantFileName, assistantQuestion, ordinaryPrompt } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
 const root = resolve(import.meta.dir, '../../..')
 const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-paired'
 const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-draft'
+const assistantOnly = process.argv.length === 3 && process.argv[2] === '--assistant'
 const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
-const mode = trialOnly ? 'trial' : process.argv[3]
-assert.ok(import.meta.main && (trialOnly ||
+const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : process.argv[3]
+assert.ok(import.meta.main && (trialOnly || assistantOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
-assert.ok(home && home === process.env.HOME && project === join(home, 'project') && pdf === join(project, 'alpha.pdf'))
+assert.ok(home && home === process.env.HOME && project === join(home, 'project'))
+assert.ok(pdf && pdf === (assistantOnly ? join(home, assistantFileName) : join(project, 'alpha.pdf')))
 assert.ok(out && dirname(out) === join(root, 'artifacts/desktop-ui-smoke/research-07'))
 assert.ok(executable && existsSync(executable) && id && /^[a-f0-9-]{36}$/i.test(id))
 assert.ok(token && token.startsWith('fixture-'))
@@ -55,7 +58,16 @@ const runStep = (args: string[], allowFailure = false) => runLoggedCommand(agent
 })
 const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
-const wait = (condition: string) => step('wait', '--fn', condition)
+async function wait(condition: string) {
+  const args = ['wait', '--fn', condition]
+  if (!assistantOnly) return step(...args)
+  // The Windows daemon can drop a reply. Repeat only this read-only probe,
+  // never a click, keystroke, timeout or failed condition.
+  const result = await runStep(args, true)
+  if (result.exitCode === 0) return result
+  if ((result.stdout + result.stderr).includes('Invalid response: EOF while parsing a value')) return step(...args)
+  throw Error('Assistant UI condition failed. See browser.log')
+}
 const quote = (value: string) => JSON.stringify(value)
 const one = (selector: string) => 'document.querySelector(' + quote(selector) + ')'
 const all = (selector: string) => '[...document.querySelectorAll(' + quote(selector) + ')]'
@@ -184,6 +196,62 @@ async function permission() {
   await wait('!' + one(DESKTOP_UI_SMOKE_ALLOW_SELECTOR) + ' && !!' + one('[data-tool-use-id]') +
     ' && ' + contains('body', 'ui-smoke-output.txt'))
   await shot('permission-after')
+}
+
+// Exercise the normal composer, its native switch and the production report.
+// No form values, research endpoints, grants or store mutations are injected.
+async function assistant() {
+  const { draftExcerpt } = await import('./desktopDraft')
+  const off = { papers: false, github: false, brainstorm: false }
+  const active = { ...off, papers: true, brainstorm: true }
+  const switches = all('[role="switch"]') + '.filter(el=>el.getClientRects().length && ' +
+    '(el.getAttribute("aria-label") || document.getElementById(el.getAttribute("aria-labelledby"))?.textContent' +
+    ' || el.labels?.[0]?.innerText.trim())==="Research Brainstorm")'
+  const toggle = switches + '[0]'
+  const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
+  const mainOnly = all(editor) + '.filter(el=>el.getClientRects().length).length===1 && !' + one(brainstorm)
+  const response = '[data-testid="research-assistant-response"]'
+  const report = response + ' details[data-testid="research-assistant-details"]'
+  await wait(switches + '.length===1 && ' + toggle + '.checked===false && ' + mainOnly)
+  await observe('assistant default', off)
+  await activate(toggle, 'Space')
+  await wait(toggle + '?.checked && ' + mainOnly + ' && ' +
+    contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))
+  await step('type', editor, assistantQuestion + ' "' + pdf + '"')
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await shot('assistant-composer')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait('!!' + one(response + '[data-stage="ready"]') + ' && ' + mainOnly)
+  await observe('assistant paper and study', active, 1)
+  await shot('assistant-result')
+  await activate(one(report + ':not([open]) > summary'))
+  await wait(contains(report, assistantQuestion))
+  await click('Hypotheses · 1', report)
+  const hypotheses = named(report + ' [role="tabpanel"]', 'Hypotheses')
+  await wait(contains(hypotheses, 'The 24-hour rainfall total may reach 35 mm.') + ' && ' +
+    contains(hypotheses, 'Check sample completeness.'))
+  await step('eval', one(hypotheses) + '.scrollIntoView({block:"start",behavior:"instant"})')
+  await shot('assistant-critique')
+  await click('Evidence · 1', report)
+  const article = named(report + ' [role="tabpanel"]', 'Evidence') + ' article'
+  await wait(contains(article + ' blockquote', draftExcerpt))
+  await activate(one(article + ' button[aria-label^="Verify source"]'))
+  await wait(contains(library + ' blockquote', draftExcerpt) + ' && ' +
+    contains(library, 'Text verified · page 1, paragraph 2') + ' && !!' + one(library + ' canvas') +
+    ' && !!' + one(library + ' svg[viewBox][preserveAspectRatio="none"] rect'))
+  await shot('assistant-original')
+  await step('press', 'Escape')
+  await wait('!' + one(library) + ' && !!' + one(report + '[open]'))
+  await activate(toggle, 'Space')
+  await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
+  await observe('assistant disabled', off)
+  await step('type', editor, ordinaryPrompt)
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(contains('body', 'Echo: ' + ordinaryPrompt) + ' && ' +
+    contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName))
+  await observe('ordinary conversation', off)
+  await shot('assistant-back-to-chat')
 }
 
 const evidence = named(brainstorm + ' [role="tabpanel"]', 'Evidence')
@@ -588,7 +656,8 @@ try {
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
     ' && ' + contains('body', 'project'))
-  if (trialOnly) await trial()
+  if (assistantOnly) await assistant()
+  else if (trialOnly) await trial()
   else if (mode === 'appearance') await appearance()
   else {
     if (mode === 'permission' || mode === 'both') await permission()

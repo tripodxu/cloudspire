@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
+import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
 import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
+import { assistantFileName, assistantQuestion, assistantReader, ordinaryPrompt, verifyAssistantHistory } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
   capturePairedExport, captureTrialExport, injectPairedFile, pairedDigest, pairedFileName, pairedMarkdown, pairedSample,
@@ -45,6 +47,63 @@ test('the draft provider admits one public proposal and review but never a local
   expect(await rejected.text()).not.toContain('amount_mm')
 })
 
+test('the assistant bridge can only return its exact disposable PDF and never reads the filesystem', async () => {
+  const path = '/sandbox/' + assistantFileName
+  const reader = assistantReader({ path, data: 'Zml4dHVyZQ==' })
+  const read = new Function('return ' + reader)()
+  expect(await read(path)).toEqual({ name: assistantFileName, data: 'Zml4dHVyZQ==' })
+  for (const other of [assistantFileName, '/sandbox/project/../' + assistantFileName, path + '.pdf', '/elsewhere/report.pdf']) {
+    expect(await read(other)).toBeNull()
+  }
+  expect(() => assistantReader({ path: '/sandbox/other.pdf', data: 'Zml4dHVyZQ==' })).toThrow()
+  const html = '<script type="module" src="/src/main.tsx"></script>'
+  expect(shell(html, 'chat', 'http://127.0.0.1:1', 'fixture')).not.toContain('readResearchFile:')
+  expect(shell(html, 'chat', 'http://127.0.0.1:1', 'fixture', undefined, { path, data: 'Zml4dHVyZQ==' })).toContain(reader)
+})
+
+test('assistant mode admits a verified paper excerpt only and protects the next ordinary turn', async () => {
+  const request = (kind = 'paper', question = assistantQuestion, candidate?: object) => new Request('http://127.0.0.1:1/v1/messages', {
+    method: 'POST',
+    body: JSON.stringify({
+      stream: false, system: 'No tools',
+      messages: [{ role: 'user', content: JSON.stringify({
+        question, evidence: [{ id: 'E1', kind, text: draftExcerpt, origins: 1 }],
+        ...(candidate && { candidates: [candidate] }),
+      }) }],
+    }),
+  })
+  const provider = draftProvider('paper')
+  const first = await provider.respond(request())
+  expect(first.status).toBe(200)
+  const body = await first.json() as { content: { text: string }[] }
+  const { citations, ...proposal } = JSON.parse(body.content[0]!.text).candidates[0]
+  expect(proposal.trialId).toBeUndefined()
+  const review = { ...proposal, id: 'hypothesis.1', citedAs: { background: [citations[0].id] } }
+  expect((await provider.respond(request('paper', assistantQuestion, review))).status).toBe(200)
+  const title = (conversation: string) => new Request('http://127.0.0.1:1/v1/messages', {
+    method: 'POST', body: JSON.stringify({ system: SESSION_TITLE_PROMPT,
+      messages: [{ role: 'user', content: '<conversation>\n' + conversation + '\n</conversation>' }] }),
+  })
+  expect((await provider.respond(title(ordinaryPrompt + ' Echo: ' + ordinaryPrompt))).status).toBe(200)
+  expect(provider.verifiedStages()).toEqual(['propose', 'challenge', 'ordinary-title'])
+  expect((await provider.respond(request())).status).toBe(400)
+  expect(() => provider.verifiedStages()).toThrow()
+  const compromised = draftProvider('paper')
+  await compromised.respond(request())
+  await compromised.respond(request('paper', assistantQuestion, review))
+  expect((await compromised.respond(title(assistantFileName + ' ' + ordinaryPrompt))).status).toBe(400)
+  expect(() => compromised.verifiedStages()).toThrow()
+  expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
+  expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
+  const user = (content: string) => JSON.stringify({ type: 'user', message: { content } }) + '\n'
+  const reply = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } })
+  expect(() => verifyAssistantHistory(user(ordinaryPrompt) + reply)).not.toThrow()
+  for (const invalid of [user(assistantFileName), user(assistantQuestion), user('Research mode: ' + ordinaryPrompt)]) {
+    expect(() => verifyAssistantHistory(invalid + user(ordinaryPrompt) + reply)).toThrow()
+  }
+  expect(() => verifyAssistantHistory(user(ordinaryPrompt))).toThrow()
+})
+
 test('the paired case seeds a disposable Chinese dark profile before the first desktop import', () => {
   const html = '<script type="module" src="/src/main.tsx"></script>'
   const page = shell(html, 'fixture', 'http://127.0.0.1:1', 'fixture-only', { locale: 'zh', theme: 'dark' })
@@ -70,6 +129,10 @@ test('the isolated local trial is opt-in and never implied by broader desktop mo
   }
   expect(parse(['--trial-paired'])).toBe('trial-paired')
   expect(parse(['--trial-draft'])).toBe('trial-draft')
+  expect(parse(['--assistant'])).toBe('assistant')
+  for (const args of [['--assistant', '--trial'], ['--full', '--only', 'assistant'], ['--assistant', '--full']]) {
+    expect(() => parse(args)).toThrow()
+  }
   for (const args of [['--trial-draft', '--trial'], ['--full', '--only', 'trial-draft'], ['--trial-draft', '--full']]) {
     expect(() => parse(args)).toThrow()
   }

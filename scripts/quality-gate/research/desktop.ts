@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { assistantFileName, verifyAssistantHistory } from './desktopAssistant'
 
 const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --help
@@ -11,6 +12,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-paired
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-draft
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full --only appearance
 No arguments only shows this text. --self-test parses fixture code without starting a server.
@@ -18,6 +20,7 @@ No arguments only shows this text. --self-test parses fixture code without start
 --trial checks one synthetic 24-hour rainfall, missing-row correction, verification and in-memory export.
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
+--assistant checks one chat switch, an isolated PDF, evidence, critique and return to ordinary chat.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
 The integrated run clicks the ordinary Write permission and traces two local sources.
 Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
@@ -28,7 +31,7 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
@@ -36,11 +39,12 @@ export function parse(args: string[]): Mode {
   if (args.length === 1 && args[0] === '--trial') return 'trial'
   if (args.length === 1 && args[0] === '--trial-paired') return 'trial-paired'
   if (args.length === 1 && args[0] === '--trial-draft') return 'trial-draft'
+  if (args.length === 1 && args[0] === '--assistant') return 'assistant'
   if (args.length === 1 && args[0] === '--full') return 'both'
   const scenario = args[2]
   if (args.length === 3 && args[0] === '--full' && args[1] === '--only' &&
       (scenario === 'permission' || scenario === 'sources' || scenario === 'appearance')) return scenario
-  throw Error('Unknown arguments. Use --help. Specify one trial or --full.')
+  throw Error('Unknown arguments. Use --help. Specify one scenario or --full.')
 }
 
 const root = resolve(import.meta.dir, '../../..')
@@ -52,6 +56,8 @@ async function selfTest() {
   assert.equal(parse(['--trial']), 'trial')
   assert.equal(parse(['--trial-paired']), 'trial-paired')
   assert.equal(parse(['--trial-draft']), 'trial-draft')
+  assert.equal(parse(['--assistant']), 'assistant')
+  assert.throws(() => parse(['--assistant', '--full']))
   assert.throws(() => parse(['--full', '--only', 'trial']))
   assert.equal(parse(['--full']), 'both')
   for (const mode of ['permission', 'sources', 'appearance']) {
@@ -74,6 +80,11 @@ async function selfTest() {
   assert.equal(formatDesktopVersion('1.0.10'), '1.0.10')
   const js = new Bun.Transpiler({ loader: 'js' })
   js.transformSync(script)
+  const assistant = shell(readFileSync(join(desktop, 'index.html'), 'utf8'), 'fixture-session',
+    'http://127.0.0.1:1', 'fixture-only', undefined, { path: join(root, assistantFileName), data: 'Zml4dHVyZQ==' })
+  const withReader = assistant.split('<script type="module">').at(-1)?.split('</script>')[0]
+  assert.ok(withReader?.includes('readResearchFile:') && !script.includes('readResearchFile:'))
+  js.transformSync(withReader!)
   js.transformSync(viteSource)
   const cases = await appearanceCases()
   assert.equal(cases.length, 10)
@@ -84,7 +95,7 @@ async function selfTest() {
     for (const label of Object.values(test.labels)) assert.ok(label && !label.startsWith('research.'))
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
-  for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts']) {
+  for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts', 'desktopAssistant.ts', 'desktopDraft.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
@@ -125,6 +136,7 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
     sourceConfigDir: process.env.CLOUDSPIRE_TEST_HOME ? realUserConfigDir() : join(out, 'guard'),
     envOverrides: {
       CLAUDE_CLI_PATH: join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      ...(mode === 'assistant' && { MOCK_SDK_PERSIST_TRANSCRIPT: '1' }),
       CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1',
       DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1',
@@ -134,7 +146,8 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
   })
   const children: { child: Bun.Subprocess; log: string; name: string }[] = []
   const { state, runtime } = fixtureRuntime()
-  const draft = mode === 'trial-draft' ? (await import('./desktopDraft')).draftProvider() : undefined
+  const draft = mode === 'trial-draft' || mode === 'assistant'
+    ? (await import('./desktopDraft')).draftProvider(mode === 'assistant' ? 'paper' : 'artifact') : undefined
   state.releases = [Object.assign(release(1), { body: releaseBody, target_commitish: head })]
   const github = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -162,11 +175,24 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
   let failure: unknown
   try {
     seedDesktopUiSmokeProvider(sandbox.configDir, draft ? github.port : undefined)
+    if (mode === 'assistant') {
+      // The prewarmed mock SDK acknowledges "mock-opus". The composer's
+      // disclosure and the actual research transport must select that same model.
+      const file = join(sandbox.configDir, 'cloudspire', 'providers.json')
+      const seed = JSON.parse(readFileSync(file, 'utf8')) as {
+        activeId: string; providers: { id: string; models: Record<string, string> }[]
+      }
+      const active = seed.providers.find(provider => provider.id === seed.activeId)
+      assert.ok(active && active.models.main === 'desktop-ui-smoke-model')
+      for (const name of Object.keys(active.models)) active.models[name] = 'mock-opus'
+      writeFileSync(file, JSON.stringify(seed) + '\n')
+    }
     const project = join(sandbox.home, 'project')
-    const pdf = join(project, 'alpha.pdf')
+    const pdf = mode === 'assistant' ? join(sandbox.home, assistantFileName) : join(project, 'alpha.pdf')
     mkdirSync(project)
-    writeFileSync(pdf, createSyntheticPdf([['Introduction', 'Source comparison.'], ['Methods', paper]],
-      { title: 'Evidence fixture', author: 'Synthetic' }))
+    const pages = mode === 'assistant' ? [['Methods', (await import('./desktopDraft')).draftExcerpt]]
+      : [['Introduction', 'Source comparison.'], ['Methods', paper]]
+    writeFileSync(pdf, createSyntheticPdf(pages, { title: 'Evidence fixture', author: 'Synthetic' }))
     const serverPort = await getPort()
     let uiPort = await getPort()
     while (uiPort === serverPort) uiPort = await getPort()
@@ -193,7 +219,8 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
     assert.match(sessionId, /^[a-f0-9-]{36}$/i)
     const entry = join(sandbox.home, 'fixture.html')
     writeFileSync(entry, shell(readFileSync(join(desktop, 'index.html'), 'utf8'), sessionId, base, token,
-      mode === 'trial-paired' ? { locale: 'zh', theme: 'dark' } : undefined))
+      mode === 'trial-paired' ? { locale: 'zh', theme: 'dark' } : undefined,
+      mode === 'assistant' ? { path: pdf, data: readFileSync(pdf).toString('base64') } : undefined))
     const vite = launch('vite', ['node', '--input-type=module', '-e', viteSource], desktop, {
       ...sandbox.env, VITE_DESKTOP_SERVER_URL: base, SMOKE_HTML: entry, SMOKE_CACHE: join(sandbox.home, 'vite-cache'),
       SMOKE_PAGE: page, SMOKE_PORT: String(uiPort),
@@ -213,7 +240,7 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const flags = mode.startsWith('trial') ? ['--' + mode] : ['--full', mode]
+      const flags = mode.startsWith('trial') || mode === 'assistant' ? ['--' + mode] : ['--full', mode]
       const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
@@ -221,6 +248,11 @@ async function run(mode: Exclude<Mode, 'help' | 'self-test'>) {
       const code = await Promise.race([driver.exited, failureWatch, stop.promise.then(() => -1)])
       assert.equal(code, 0, 'UI driver failed. See ' + out)
       if (draft) writeFileSync(join(out, 'model-stages.json'), JSON.stringify(draft.verifiedStages()) + '\n')
+      if (mode === 'assistant') {
+        const { sanitizePath } = await import('../../../src/utils/sessionStoragePortable')
+        const transcript = join(sandbox.configDir, 'projects', sanitizePath(project), sessionId + '.jsonl')
+        verifyAssistantHistory(readFileSync(transcript, 'utf8'))
+      }
       if (mode === 'sources' || mode === 'both') {
         assert.ok(state.requests.some(r => r.path.includes('/releases')), 'Missing loopback release')
       } else {

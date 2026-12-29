@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { buildDesktopUiSmokeBootstrap } from '../desktop-smoke/deterministic'
+import { assistantReader, type AssistantFile } from './desktopAssistant'
 
 export const paper = 'Alpha encoding reduces transfer delay for archive chunks.'
 export const releaseBody = 'Alpha encoding does not reduce transfer delay for archive chunks. Public counterexample.'
@@ -44,7 +45,7 @@ export function appearanceSetup({ locale, theme }: Pick<Appearance, 'locale' | '
 // Only the host bridge is synthetic. The desktop entry, stores, lazy pages,
 // WebSocket, local bearer protocol and authenticated fetches are the product.
 export function shell(html: string, sessionId: string, base: string, token: string,
-  appearance?: Pick<Appearance, 'locale' | 'theme'>) {
+  appearance?: Pick<Appearance, 'locale' | 'theme'>, file?: AssistantFile) {
   // Mirror Electron's raw package version. The renderer owns the display label.
   const manifest = new URL('../../../desktop/package.json', import.meta.url)
   const { version } = JSON.parse(readFileSync(manifest, 'utf8'))
@@ -61,6 +62,7 @@ export function shell(html: string, sessionId: string, base: string, token: stri
     }
     window.desktopHost = {
       ...browserHost, kind: 'electron', isDesktop: true,
+      ${file ? 'files: { ...browserHost.files, readResearchFile: ' + assistantReader(file) + ' },' : ''}
       app: {
         ...browserHost.app,
         async getVersion() { return ${JSON.stringify(version)} },
