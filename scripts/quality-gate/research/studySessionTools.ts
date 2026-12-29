@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync,
   realpathSync, writeFileSync, type BigIntStats,
@@ -8,6 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { computeColumn } from '../../../src/tools/ResearchStudyTool/columns.js'
+import { advanceDraft, type Draft } from '../../../src/tools/ResearchStudyTool/drafts.js'
 
 export { computeColumn }
 
@@ -71,13 +72,15 @@ function page(value: string, offset: number) {
   return { text: value.slice(offset, end), next: end < value.length ? end : null }
 }
 
-export function createStudyTools(sources: StudySource[], directory: string) {
+export function createStudyTools(sources: StudySource[], directory: string, allowDrafts = false) {
   if (sources.some(item => item.name.startsWith('output/'))) throw Error('Reserved output namespace')
   const root = resolve(directory)
   const owner = lstatSync(root, { bigint: true })
   if (!owner.isDirectory()) changed()
   const canonical = realpathSync(root)
   const outputs = new Map<string, Output>()
+  const scope = allowDrafts ? randomUUID() : undefined
+  const drafts = new Map<string, Draft>()
   const target = (name: string) => {
     const current = lstatSync(root, { bigint: true })
     if (!current.isDirectory() || !sameFile(owner, current) || realpathSync(root) !== canonical || !validName(name)) changed()
@@ -88,6 +91,34 @@ export function createStudyTools(sources: StudySource[], directory: string) {
     const source = sources.find(item => item.name === name)
     if (!source) throw Error('Choose a listed input')
     return source
+  }
+  function reserved(name: string) {
+    if (outputs.size + drafts.size >= 12 || outputs.has('output/' + name) || drafts.has(name)) return true
+    // A direct write must not claim a pending Windows filename under
+    // different casing while the reserved path still has no directory entry.
+    return process.platform === 'win32' &&
+      [...drafts.keys()].some(key => key.toUpperCase() === name.toUpperCase())
+  }
+  function save(name: string, text: string) {
+    const readAs = 'output/' + name
+    const bytes = Buffer.byteLength(text)
+    if (!validName(name) || outputs.has(readAs) || outputs.size >= 12 ||
+        !text.trim() || text.includes('\0') || bytes > 131_072 || !text.isWellFormed()) {
+      throw Error('Invalid file name, type or size, or output count exceeded')
+    }
+    const path = target(name)
+    const fd = openSync(path, 'wx', 0o600)
+    let created: BigIntStats
+    try {
+      writeFileSync(fd, text)
+      created = fstatSync(fd, { bigint: true })
+    } finally { closeSync(fd) }
+    const stat = lstatSync(target(name), { bigint: true })
+    if (!sameFile(created, stat) || !stat.isFile() || stat.nlink !== 1n ||
+        stat.size !== BigInt(bytes) || relative(path, realpathSync(path))) changed()
+    const sha256 = digest(text), characters = text.length
+    outputs.set(readAs, { name, bytes, characters, sha256, stat })
+    return { kind: 'output' as const, name, readAs, bytes, characters, sha256, executed: false }
   }
   return {
     list() { return catalog },
@@ -111,32 +142,35 @@ export function createStudyTools(sources: StudySource[], directory: string) {
       return { name, sha256: source.sha256, ...computeColumn(source.text, column, compare) }
     },
     write(name: string, text: string) {
-      const readAs = 'output/' + name
-      const bytes = Buffer.byteLength(text)
-      if (!validName(name) || outputs.has(readAs) || outputs.size >= 12 ||
-          !text.trim() || text.includes('\0') || bytes > 131_072 || !text.isWellFormed()) {
+      if (scope && reserved(name)) {
         throw Error('Invalid file name, type or size, or output count exceeded')
       }
-      const path = target(name)
-      const fd = openSync(path, 'wx', 0o600)
-      let created: BigIntStats
-      try {
-        writeFileSync(fd, text)
-        created = fstatSync(fd, { bigint: true })
-      } finally { closeSync(fd) }
-      const stat = lstatSync(target(name), { bigint: true })
-      if (!sameFile(created, stat) || !stat.isFile() || stat.nlink !== 1n ||
-          stat.size !== BigInt(bytes) || relative(path, realpathSync(path))) changed()
-      const sha256 = digest(text), characters = text.length
-      outputs.set(readAs, { name, bytes, characters, sha256, stat })
-      return { kind: 'output' as const, name, readAs, bytes, characters, sha256, executed: false }
+      return save(name, text)
+    },
+    stage(name: string, text: string, after?: string) {
+      const previous = drafts.get(name)
+      if (!scope || !validName(name) || (!previous && reserved(name)) ||
+          lstatSync(target(name), { throwIfNoEntry: false })) throw Error('Draft target unavailable')
+      const draft = advanceDraft(scope, name, text, after, previous)
+      if (!draft) throw Error('Invalid draft part, size or continuation. Use the latest id for this name.')
+      drafts.set(name, draft)
+      return { kind: 'draft' as const, id: draft.id, parts: draft.parts, bytes: draft.bytes, saved: false }
+    },
+    commit(name: string, id: string) {
+      const draft = drafts.get(name)
+      if (!scope || !draft || draft.id !== id) throw Error('Use the latest draft id for this name.')
+      // A draft already occupies its slot. Only a successful exclusive
+      // creation replaces it with an output that can be read back.
+      const output = save(name, draft.content)
+      drafts.delete(name)
+      return output
     },
   }
 }
 
-async function serve(directory: string) {
+async function serve(directory: string, allowDrafts: boolean) {
   const sources: StudySource[] = JSON.parse(readFileSync(join(directory, 'sources.json'), 'utf8'))
-  const tools = createStudyTools(sources, join(directory, 'generated'))
+  const tools = createStudyTools(sources, join(directory, 'generated'), allowDrafts)
   const server = new McpServer({ name: 'study', version: '1.0.0' })
   let calls = 0
   function perform(tool: string, action: () => unknown) {
@@ -148,7 +182,11 @@ async function serve(directory: string) {
       result = error instanceof Error && !('code' in error) ? error.message : 'File operation failed'
     }
     const text = JSON.stringify(result)
+    // The model needs the current draft id to continue. Never copy this
+    // token, its input arguments or draft text to the evaluation log.
+    const write = tool === 'write' && !failed ? result as ReturnType<typeof tools.write | typeof tools.stage> : undefined
     const metadata = tool === 'read' && !failed ? { ...result as object, text: undefined, outputText: undefined } :
+      write?.kind === 'draft' ? { kind: write.kind, parts: write.parts, bytes: write.bytes, saved: false } :
       tool === 'list' ? undefined : result
     appendFileSync(join(directory, 'tools.jsonl'), JSON.stringify({
       tool, status: failed ? 'denied' : 'ok', digest: digest(text), result: metadata,
@@ -164,10 +202,32 @@ async function serve(directory: string) {
   server.tool('summarize', 'All rows in one unquoted numeric CSV/TSV column. Optional compare gives paired errors (compare minus column). Empty, NA, N/A, null and NaN are gaps. No row filters or sentinel inference.',
     { name, column: z.string().min(1).max(128), compare: z.string().min(1).max(128).optional() },
     async input => perform('summarize', () => tools.summarize(input.name, input.column, input.compare)))
-  server.tool('write', 'Create one new UTF-8 file (simple name with .md .txt .json .csv .tsv .py .r). No overwriting or execution. Maximum 128 KiB per file. Use readAs to check the saved file.',
-    { name, text: z.string().min(1).max(131072) },
-    async input => perform('write', () => tools.write(input.name, input.text)))
+  const description = 'Create one new UTF-8 file (simple name with .md .txt .json .csv .tsv .py .r). No overwriting or execution. Maximum 128 KiB per file. Use readAs to check the saved file.'
+  const text = z.string().min(1).max(131072)
+  if (!allowDrafts) {
+    server.tool('write', description, { name, text },
+      async input => perform('write', () => tools.write(input.name, input.text)))
+  } else {
+    const id = z.string().regex(/^[a-f0-9]{24}$/)
+    server.registerTool('write', {
+      description: description + ' Use name and text for a short file. For a long file start with a small part using name, stage:true and text. Send just one part per turn (8192 UTF-8 bytes max, 32 parts). Append with the same name, stage:true, text and after set to the previous id. Include separators in text. Drafts are unsaved. When complete, send only name and commit set to the latest id. Never print draft ids.',
+      inputSchema: z.strictObject({ name, text: text.optional(), stage: z.literal(true).optional(), after: id.optional(), commit: id.optional() }),
+    }, async input => perform('write', () => {
+      if (input.commit !== undefined) {
+        if (input.text === undefined && input.after === undefined && input.stage === undefined) {
+          return tools.commit(input.name, input.commit)
+        }
+      } else if (input.text !== undefined) {
+        if (input.stage === true) return tools.stage(input.name, input.text, input.after)
+        if (input.after === undefined) return tools.write(input.name, input.text)
+      }
+      throw Error('Use a direct write, one draft part, or a commit by itself.')
+    }))
+  }
   await server.connect(new StdioServerTransport())
 }
 
-if (import.meta.main && process.argv.length === 3) await serve(process.argv[2]!)
+if (import.meta.main && (process.argv.length === 3 ||
+    (process.argv.length === 4 && process.argv[3] === '--drafts'))) {
+  await serve(process.argv[2]!, process.argv[3] === '--drafts')
+}

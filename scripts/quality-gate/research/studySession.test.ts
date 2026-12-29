@@ -485,6 +485,61 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   }
 }, 60_000)
 
+test('real CLI commits only an acknowledged draft, reads back both pages and discards an unfinished file', async () => {
+  const f = fixture()
+  const tokens: string[] = []
+  const name = 'steps.py'
+  const first = '# First complete section\n' + 'x = 1\n'.repeat(1050)
+  const second = '# Second complete section\n' + 'y = 2\n'.repeat(1050)
+  const mock = startMockLlmServer((request): MockReply => {
+    const results = (request.messages ?? []).flatMap(message =>
+      Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
+    const n = results.length
+    if (n >= 7) return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Read both pages.' }] }
+    if (n === 1 || n === 2 || n === 6) {
+      const result = results.at(-1)?.content
+      const raw = Array.isArray(result) ? result[0]?.text : result
+      const draft = JSON.parse(String(raw))
+      if (draft.kind !== 'draft' || !draft.id || draft.saved !== false) throw Error('Missing draft acknowledgment')
+      tokens.push(draft.id)
+    }
+    const writes = [
+      { name, stage: true, text: first },
+      { name, stage: true, text: second, after: tokens[0] },
+      { name, commit: tokens[1] },
+    ]
+    const input = writes[n] ?? (n === 5 ? { name: 'unfinished.md', text: 'uncommitted input', stage: true }
+      : { name: 'output/' + (n === 6 ? 'unfinished.md' : name), offset: n === 4 ? 12000 : 0 })
+    return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', id: 'draft_' + n, name: n < 3 || n === 5 ? 'mcp__study__write' : 'mcp__study__read', input },
+    ] }
+  })
+  try {
+    const args = [...f.args, '--drafts', '--allow-live', '--max-turns', '9']
+    const receipt = await runStudy(parseStudyArgs(args), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(receipt).toMatchObject({
+      status: 'completed', comparison: { drafts: true },
+      evidence: { filesCreated: 1, outputsReadBack: 1, failedCalls: 1, scriptsExecuted: 0, draftParts: 3 },
+      output: [{ name, readBack: true }],
+    })
+    expect(tokens).toHaveLength(3)
+    expect(readFileSync(join(f.out, 'files', name), 'utf8')).toBe(first + second)
+    expect(existsSync(join(f.out, 'files', 'unfinished.md'))).toBe(false)
+    const report = readFileSync(join(f.out, 'summary.json'), 'utf8')
+    for (const token of [...tokens, 'First complete section', 'Second complete section', 'uncommitted input']) {
+      expect(report).not.toContain(token)
+    }
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 for (const finalCutoff of [false, true]) test(finalCutoff
   ? 'a truncated final study answer keeps the output limit error without requesting another turn'
   : 'a capped research session reserves its last request for delivery even after an output recovery', async () => {

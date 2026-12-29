@@ -17,7 +17,7 @@ import { createReadbackTrace } from './studyReadback'
 
 const root = resolve(import.meta.dir, '../../..')
 const usage = [
-  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--max-turns 10] [--seconds 480] [--allow-live]',
+  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--drafts] [--max-turns 10] [--seconds 480] [--allow-live]',
   'Both modes use the current CLI. --baseline compares frozen 7b043fd guidance and four study tools against current guidance with the additional read-only ResearchStudy tool.',
 ].join('\n')
 // Freeze the prior research-on contract, not the tested questions or answers.
@@ -33,7 +33,7 @@ const baseline = [
 
 export function parseStudyArgs(args: string[]) {
   const options = new Map<string, string>()
-  const flags = ['--allow-live', '--baseline']
+  const flags = ['--allow-live', '--baseline', '--drafts']
   const values = ['--input', '--question', '--out', '--max-turns', '--seconds', '--brief', '--deliverables', '--review']
   for (let i = 0; i < args.length; i++) {
     const name = args[i]!
@@ -57,7 +57,7 @@ export function parseStudyArgs(args: string[]) {
     brief: options.has('--brief') ? path('--brief') : undefined,
     deliverables: options.get('--deliverables') ?? '',
     review: options.has('--review') ? path('--review') : undefined,
-    baseline: options.has('--baseline'), live: options.has('--allow-live'),
+    baseline: options.has('--baseline'), live: options.has('--allow-live'), drafts: options.has('--drafts'),
     maxTurns: bound('--max-turns', 10, 24), seconds: bound('--seconds', 480, 1800),
   }
 }
@@ -287,7 +287,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
   const started = Date.now()
   try {
     const config = { mcpServers: { study: {
-      type: 'stdio', command: process.execPath, args: ['--no-env-file', join(import.meta.dir, 'studySessionTools.ts'), home],
+      type: 'stdio', command: process.execPath, args: ['--no-env-file', join(import.meta.dir, 'studySessionTools.ts'), home,
+        ...options.drafts ? ['--drafts'] : []],
     } } }
     const env = createSandboxedTestEnvironment(home, {
       NODE_ENV: 'production', CI: '', CALLER_DIR: directory, ANTHROPIC_BASE_URL: gateway.endpoint,
@@ -423,7 +424,8 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
   const manifest = {
     mode: options.baseline ? '7b043fd' : 'current', maxTurns: options.maxTurns, deadlineSeconds: options.seconds,
     comparison: { design: 'guidance-and-tool-ablation', runtime: 'current',
-      guidance: options.baseline ? '7b043fd' : 'current', tools: expectedStudyTools(options.baseline) },
+      guidance: options.baseline ? '7b043fd' : 'current', tools: expectedStudyTools(options.baseline),
+      ...(options.drafts && { drafts: true }) },
     promptSha256: digest(prompt), questionSha256: digest(data.question), omitted: data.omitted,
     sources: data.sources.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 })),
   }
@@ -460,6 +462,8 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
       sourcesConsulted: [...new Set(reads.map(item => item.result.name as string))],
       statisticsComputed: mcpSummaries + progress.studyAnalyses, mcpSummaries, ...progress,
       filesCreated: output.length, outputsReadBack: output.filter(file => file.readBack).length, scriptsExecuted: 0,
+      ...(options.drafts && { draftParts: tools.filter(row =>
+        row.tool === 'write' && row.status === 'ok' && row.result?.kind === 'draft' && row.result.saved === false).length }),
       failedCalls: record.calls.filter(item => item.failed !== false).length,
     }
     const safeTools = tools.map(item => {

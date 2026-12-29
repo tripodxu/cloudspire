@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -148,17 +148,115 @@ test('preserves the creation limits and never executes generated programs', () =
   } finally { f.cleanup() }
 })
 
+test('drafts are opt-in, in-memory only, exact and tied to the session, name and latest part', () => {
+  const f = fixture()
+  try {
+    const { sources, directory } = f
+    const name = 'report.md'
+    const tools = createStudyTools(sources, directory, true)
+    const other = createStudyTools(sources, directory, true)
+    const start = '第一段\n', end = '\n🔬 results'
+    const first = tools.stage(name, start)
+    expect(first).toEqual({ kind: 'draft', id: expect.stringMatching(/^[a-f0-9]{24}$/),
+      parts: 1, bytes: Buffer.byteLength(start), saved: false })
+    const unrelated = other.stage(name, start)
+    expect(first.id).not.toBe(unrelated.id)
+    expect(() => f.tools.stage(name, start)).toThrow()
+    expect(() => f.tools.commit(name, first.id)).toThrow()
+    expect(() => tools.stage(name, end)).toThrow()
+    expect(() => tools.stage('other.md', end, first.id)).toThrow()
+    expect(() => tools.commit('other.md', first.id)).toThrow()
+    expect(() => tools.stage(name, end, unrelated.id)).toThrow()
+    expect(() => tools.commit(name, unrelated.id)).toThrow()
+    expect(() => tools.write(name, 'bypass')).toThrow()
+    if (process.platform === 'win32') expect(() => tools.write(name.toUpperCase(), 'alias')).toThrow()
+    const second = tools.stage(name, end, first.id)
+    expect(second).toMatchObject({ parts: 2, bytes: Buffer.byteLength(start + end), saved: false })
+    expect(second.id).not.toBe(first.id)
+    expect(() => tools.stage(name, 'stale append', first.id)).toThrow()
+    expect(() => tools.commit(name, first.id)).toThrow()
+    expect(() => tools.read('output/' + name, 0)).toThrow()
+    expect(tools.list()).toEqual(f.tools.list())
+    expect(readdirSync(directory)).toEqual([])
+    const saved = tools.commit(name, second.id)
+    expect(saved).toEqual({ kind: 'output', name, readAs: 'output/' + name, bytes: second.bytes,
+      characters: (start + end).length, sha256: digest(start + end), executed: false })
+    expect(tools.read(saved.readAs, 0)).toMatchObject({ outputText: start + end, executed: false })
+    expect(() => tools.commit(name, second.id)).toThrow()
+    expect(() => tools.stage(name, 'replacement')).toThrow()
+    expect(() => tools.write(name, 'replacement')).toThrow()
+    expect(() => other.commit(name, unrelated.id)).toThrow()
+    expect(readFileSync(join(directory, name), 'utf8')).toBe(start + end)
+  } finally { f.cleanup() }
+})
+
+test('drafts obey byte and count limits without consuming a second slot on commit', () => {
+  const f = fixture()
+  try {
+    const tools = createStudyTools(f.sources, f.directory, true)
+    for (const name of ['../a.md', 'output/b.csv', 'C:\\bad.py', 'NUL.md', 'script.exe']) {
+      expect(() => tools.stage(name, 'bad')).toThrow()
+    }
+    const part = '🔬'.repeat(2048)
+    for (const text of ['', 'x\0', 'broken\ud800', part + 'x']) {
+      expect(() => tools.stage('bad.md', text)).toThrow()
+    }
+    let full = tools.stage('full.txt', part)
+    for (let i = 1; i < 16; i++) full = tools.stage('full.txt', part, full.id)
+    expect(full.bytes).toBe(131_072)
+    expect(() => tools.stage('full.txt', 'x', full.id)).toThrow()
+    let many = tools.stage('many.md', '1')
+    for (let i = 1; i < 32; i++) many = tools.stage('many.md', '1', many.id)
+    expect(many.parts).toBe(32)
+    expect(() => tools.stage('many.md', 'x', many.id)).toThrow()
+    for (let i = 0; i < 10; i++) tools.write('direct' + i + '.txt', 'x')
+    expect(() => tools.write('overflow.txt', 'x')).toThrow()
+    expect(() => tools.stage('overflow.txt', 'x')).toThrow()
+    expect(tools.commit('many.md', many.id).sha256).toBe(digest('1'.repeat(32)))
+    expect(tools.commit('full.txt', full.id).sha256).toBe(digest(part.repeat(16)))
+    expect(readdirSync(f.directory)).toHaveLength(12)
+    expect(() => tools.stage('overflow.txt', 'x')).toThrow()
+  } finally { f.cleanup() }
+})
+
+test('a staged program cannot replace a file or escape a replaced output directory', () => {
+  const f = fixture()
+  try {
+    const tools = createStudyTools(f.sources, f.directory, true)
+    const pending = tools.stage('program.py', 'raise SystemExit(1)')
+    const existing = join(f.directory, 'program.py')
+    writeFileSync(existing, 'unrelated')
+    expect(() => tools.commit('program.py', pending.id)).toThrow()
+    expect(readFileSync(existing, 'utf8')).toBe('unrelated')
+    expect(() => tools.read('output/program.py', 0)).toThrow()
+    const next = tools.stage('report.md', 'data')
+    const moved = join(f.root, 'moved')
+    renameSync(f.directory, moved)
+    symlinkSync(moved, f.directory, 'junction')
+    expect(() => tools.commit('report.md', next.id)).toThrow()
+    expect(readdirSync(moved)).toEqual(['program.py'])
+  } finally { f.cleanup() }
+})
+
+async function connect(client: Client, f: ReturnType<typeof fixture>, flags: string[] = []) {
+  writeFileSync(join(f.root, 'sources.json'), JSON.stringify(f.sources))
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['--no-env-file', join(import.meta.dir, 'studySessionTools.ts'), f.root, ...flags],
+    cwd: f.root, env: { HOME: f.root, USERPROFILE: f.root, BUN_CONFIG_AUTO_INSTALL: 'disable', CLOUDSPIRE_SKIP_DOTENV: '1' },
+  }))
+}
+
 test('real MCP stdio keeps the same four tools and logs hash-bound receipts without output text', async () => {
   const f = fixture()
   const client = new Client({ name: 'offline-readback', version: '1' })
   try {
-    writeFileSync(join(f.root, 'sources.json'), JSON.stringify(f.sources))
-    await client.connect(new StdioClientTransport({
-      command: process.execPath, args: ['--no-env-file', join(import.meta.dir, 'studySessionTools.ts'), f.root],
-      cwd: f.root, env: { HOME: f.root, USERPROFILE: f.root, BUN_CONFIG_AUTO_INSTALL: 'disable', CLOUDSPIRE_SKIP_DOTENV: '1' },
-    }))
+    await connect(client, f)
     const advertised = await client.listTools()
     expect(advertised.tools.map(t => 'mcp__study__' + t.name).sort()).toEqual([...studyNames].sort())
+    const writer = advertised.tools.find(t => t.name === 'write')!
+    expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['name', 'text'])
+    expect(writer.inputSchema.required?.sort()).toEqual(['name', 'text'])
+    expect(writer.description).toBe('Create one new UTF-8 file (simple name with .md .txt .json .csv .tsv .py .r). No overwriting or execution. Maximum 128 KiB per file. Use readAs to check the saved file.')
     const text = 'untrusted report text'
     const early = await client.callTool({ name: 'read', arguments: { name: 'output/result.md' } })
     expect(early.isError).toBe(true)
@@ -175,6 +273,59 @@ test('real MCP stdio keeps the same four tools and logs hash-bound receipts with
     const expected = JSON.stringify({ ...receipt, outputText: text })
     expect(calls[2].digest).toBe(digest(expected))
     expect(read.content).toEqual([{ type: 'text', text: expected }])
+  } finally {
+    try { await client.close() } finally { f.cleanup() }
+  }
+})
+
+test('MCP draft mode rejects mixed writes and logs neither draft content nor chain tokens', async () => {
+  const f = fixture()
+  const client = new Client({ name: 'offline-drafts', version: '1' })
+  try {
+    await connect(client, f, ['--drafts'])
+    const advertised = await client.listTools()
+    expect(advertised.tools.map(t => 'mcp__study__' + t.name).sort()).toEqual([...studyNames].sort())
+    const writer = advertised.tools.find(t => t.name === 'write')!
+    expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['after', 'commit', 'name', 'stage', 'text'])
+    expect(writer.inputSchema.required).toEqual(['name'])
+    const name = 'result.md', a = 'private beginning\n', b = 'private ending'
+    const write = (args: object) => client.callTool({ name: 'write', arguments: { name, ...args } })
+    async function success(args: object) {
+      const response = await write(args)
+      expect(response.isError).toBe(false)
+      const [block] = response.content as { type: string, text: string }[]
+      expect(block?.type).toBe('text')
+      return JSON.parse(block!.text)
+    }
+    const first = await success({ stage: true, text: a })
+    expect(first).toMatchObject({ kind: 'draft', saved: false, parts: 1, id: expect.stringMatching(/^[a-f0-9]{24}$/) })
+    for (const args of [
+      { text: b }, { text: b, after: first.id }, { stage: true, text: b },
+      { stage: true, text: b, after: first.id, commit: first.id }, { commit: first.id, text: b },
+      { commit: first.id, after: first.id }, { commit: first.id, stage: true },
+      { name: 'other.md', text: b, after: first.id }, { name: 'other.md', commit: first.id },
+      { stage: true }, {},
+    ]) expect((await write(args)).isError).toBe(true)
+    const second = await success({ stage: true, after: first.id, text: b })
+    expect(second).toMatchObject({ kind: 'draft', saved: false, parts: 2 })
+    expect((await write({ commit: first.id })).isError).toBe(true)
+    expect(readdirSync(f.directory)).toEqual([])
+    const committed = await success({ commit: second.id })
+    expect(committed).toMatchObject({ kind: 'output', name, sha256: digest(a + b), executed: false })
+    expect(await success({ name: 'direct.md', text: b })).toMatchObject({ kind: 'output', sha256: digest(b) })
+    const read = await client.callTool({ name: 'read', arguments: { name: committed.readAs } })
+    expect(read.isError).toBe(false)
+    const log = readFileSync(join(f.root, 'tools.jsonl'), 'utf8')
+    for (const privateValue of [first.id, second.id, a.trim(), b]) expect(log).not.toContain(privateValue)
+    const receipts = log.trim().split('\n').map(row => JSON.parse(row))
+    const writes = receipts.filter(row => row.tool === 'write' && row.status === 'ok')
+    expect(writes.map(row => row.result)).toEqual([
+      { kind: 'draft', parts: 1, bytes: first.bytes, saved: false },
+      { kind: 'draft', parts: 2, bytes: second.bytes, saved: false },
+      committed, expect.objectContaining({ name: 'direct.md', executed: false }),
+    ])
+    expect(writes[2].digest).toBe(digest(JSON.stringify(committed)))
+    expect(readFileSync(join(f.directory, name), 'utf8')).toBe(a + b)
   } finally {
     try { await client.close() } finally { f.cleanup() }
   }
