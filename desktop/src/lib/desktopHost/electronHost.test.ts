@@ -5,6 +5,21 @@ import { createElectronHost } from './electronHost'
 import { PUBLIC_ACCESS_CONSENT_VERSION, type WorkspaceBrowserMenuOptions } from './types'
 
 describe('electron desktop host', () => {
+  it('uses a dedicated metadata channel and never forwards the local failure reason', async () => {
+    const path = 'D:/本机/field.nc'
+    const data = { format: 'HDF5', status: 'unsupported', dimensions: [], variables: [], time: { source: 'unknown' } }
+    const invoke = vi.fn().mockResolvedValueOnce(data)
+      .mockRejectedValueOnce(new Error('ENOENT ' + path))
+      .mockImplementationOnce(() => { throw new Error('EACCES ' + path) })
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    await expect(host.files.inspectResearchDataset(path)).resolves.toEqual(data)
+    for (const value of [path, path, 'relative.nc', '/local/report.pdf', '\\\\server\\data\\remote.nc']) {
+      await expect(host.files.inspectResearchDataset(value)).rejects.toEqual(new Error('Research dataset unavailable'))
+    }
+    expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () =>
+      [ELECTRON_IPC_CHANNELS.filesInspectResearchDataset, path]))
+  })
+
   it('passes explicit paths to separate research channels and drops invalid requests before IPC', async () => {
     const folder = 'E:\\项目资料\\论文 2021'
     const path = folder + '\\郑州 7·20.pdf'

@@ -1,7 +1,9 @@
-import { constants } from 'node:fs'
-import fs from 'node:fs/promises'
+import { constants, type BigIntStats } from 'node:fs'
+import fs, { type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
-import { isResearchDirectoryPath, isResearchFilePath } from '../ipc/researchPaths'
+import type { ResearchDatasetMetadata } from '../../src/lib/desktopHost/researchDataset'
+import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath } from '../ipc/researchPaths'
+import { inspectResearchDatasetHeader } from './researchDataset'
 
 const MAX_PDF_BYTES = 32 * 1024 * 1024
 const MAX_TABLE_BYTES = 12 * 1024
@@ -34,35 +36,41 @@ function validTable(bytes: Buffer, delimiter: string) {
     !!text.split(/[\r\n]/, 1)[0]?.includes(delimiter)
 }
 
-// Open the same regular file we inspected. A growing file must not turn a
-// size check followed by readFile() into an unbounded allocation.
-async function readChecked(file: string, headerOnly = false) {
-  const pdf = /\.pdf$/i.test(file)
+// Keep the reader on the validated descriptor. Verify both the descriptor
+// and named file before and after reading, even if the path was replaced.
+async function withCheckedFile<T>(
+  file: string, maxBytes: number, inspect: (source: FileHandle, size: number) => Promise<T | null>,
+) {
   const before = await fs.lstat(file, { bigint: true })
-  if (!before.isFile() || before.nlink !== 1n || before.size <= 0n ||
-      before.size > (pdf ? MAX_PDF_BYTES : MAX_TABLE_BYTES)) return null
+  if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > maxBytes) return null
   const flags = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
   const source = await fs.open(file, constants.O_RDONLY | flags)
   try {
-    const unchanged = async () => {
-      const stat = await source.stat({ bigint: true })
-      return stat.isFile() && stat.dev === before.dev && stat.ino === before.ino && stat.nlink === 1n &&
-        stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs
-    }
-    if (!await unchanged() || path.relative(file, await fs.realpath(file)) !== '') return null
-    const bytes = Buffer.allocUnsafe(headerOnly ? 8 : Number(before.size))
+    const same = (stat: BigIntStats) => stat.isFile() && stat.dev === before.dev && stat.ino === before.ino &&
+      stat.nlink === 1n && stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs
+    const unchanged = async () => same(await source.stat({ bigint: true })) &&
+      same(await fs.lstat(file, { bigint: true })) && path.relative(file, await fs.realpath(file)) === ''
+    if (!await unchanged()) return null
+    const result = await inspect(source, Number(before.size))
+    return await unchanged() ? result : null
+  } finally {
+    await source.close()
+  }
+}
+
+async function readChecked(file: string, headerOnly = false) {
+  const pdf = /\.pdf$/i.test(file)
+  return withCheckedFile(file, pdf ? MAX_PDF_BYTES : MAX_TABLE_BYTES, async (source, size) => {
+    const bytes = Buffer.allocUnsafe(headerOnly ? 8 : size)
     let offset = 0
     while (offset < bytes.length) {
       const { bytesRead } = await source.read(bytes, offset, bytes.length - offset)
       if (!bytesRead) return null
       offset += bytesRead
     }
-    if (!await unchanged()) return null
     if (pdf) return /^%PDF-\d\.\d/.test(bytes.toString('latin1', 0, 8)) ? bytes : null
     return validTable(bytes, /\.tsv$/i.test(file) ? '\t' : ',') ? bytes : null
-  } finally {
-    await source.close()
-  }
+  })
 }
 
 export function createResearchFiles(local: () => boolean) {
@@ -90,6 +98,23 @@ export function createResearchFiles(local: () => boolean) {
         const bytes = await readChecked(file)
         return bytes && { name: path.basename(file), data: bytes.toString('base64') }
       })
+    },
+    async inspectResearchDataset(absolutePath: unknown): Promise<ResearchDatasetMetadata> {
+      try {
+        const summary = await submit(async () => {
+          if (!isResearchDatasetPath(absolutePath)) return null
+          const file = path.normalize(absolutePath)
+          if (!await localDirectory(path.dirname(file))) return null
+          // File size bounds the reader's offsets, never a buffer allocation.
+          return withCheckedFile(file, Number.MAX_SAFE_INTEGER, async (source, size) =>
+            local() ? inspectResearchDatasetHeader(source, size) : null,
+          )
+        })
+        if (summary) return summary
+      } catch {
+        // A profile lookup can itself fail during shutdown.
+      }
+      throw new Error('Research dataset unavailable')
     },
     listResearchPapers(absoluteDirectory: unknown) {
       return submit(async () => {

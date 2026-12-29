@@ -10,6 +10,26 @@ import {
 } from './capabilities'
 
 describe('Electron IPC capabilities', () => {
+  it('allows only one explicit meteorological dataset path on the metadata channel', () => {
+    const channel = ELECTRON_IPC_CHANNELS.filesInspectResearchDataset
+    expect(isElectronIpcChannel(channel)).toBe(true)
+    expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+    expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
+    for (const suffix of ['nc', 'nc3', 'NC4', 'netcdf', 'hdf', 'hdf4', 'hdf5', 'h4', 'h5', 'he5',
+      'grib', 'grib1', 'GRIB2', 'grb', 'grb1', 'grb2']) {
+      for (const file of ['D:\\数据 空间\\温度.' + suffix, '/data/fields.' + suffix]) {
+        expect(validateElectronIpcPayload(channel, file)).toBe(true)
+        expect(validateElectronIpcPayload(ELECTRON_IPC_CHANNELS.filesReadResearchFile, file)).toBe(false)
+      }
+    }
+    for (const value of [
+      {}, ['/tmp/a.nc'], { path: '/tmp/a.nc' }, 'a.nc', '../fields.nc', '/tmp/.nc', '/tmp/a.nc/', '/tmp/a.nc.exe',
+      '/tmp/a.csv', '/tmp/a.pdf', '/tmp/a.tsv', '/tmp/a.nc.gz', 'file:///tmp/a.nc', 'https://example.test/a.nc',
+      '\\\\server\\share\\a.hdf', 'D:\\a.nc:stream.grib', 'D:\\..\\a.nc', 'D:\\NUl.nc',
+      '/proc/self/fd/x.nc', '/tmp/a\u0000.nc', '/tmp/a.nc\n', '//server/path.grib2',
+    ]) expect(validateElectronIpcPayload(channel, value)).toBe(false)
+  })
+
   it('accepts only explicit research paths in the main desktop frame', () => {
     const read = ELECTRON_IPC_CHANNELS.filesReadResearchFile
     const list = ELECTRON_IPC_CHANNELS.filesListResearchPapers

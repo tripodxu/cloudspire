@@ -11,6 +11,7 @@ import {
   type ElectronIpcChannel,
 } from '../../../electron/ipc/channels'
 import { validateElectronIpcPayload } from '../../../electron/ipc/capabilities'
+import type { ResearchDatasetMetadata } from './researchDataset'
 
 export type ElectronHostBridge = {
   invoke<T>(channel: ElectronIpcChannel, payload?: unknown): Promise<T>
@@ -145,6 +146,14 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
       },
       readImagePreview: filePath => invoke(ELECTRON_IPC_CHANNELS.filesReadImagePreview, filePath),
       readResearchFile: path => invoke<{ name: string; data: string } | null>(ELECTRON_IPC_CHANNELS.filesReadResearchFile, path).catch(() => null),
+      async inspectResearchDataset(path) {
+        try {
+          return await invoke<ResearchDatasetMetadata>(ELECTRON_IPC_CHANNELS.filesInspectResearchDataset, path)
+        } catch {
+          // Electron may prefix IPC errors with system paths and error codes.
+          throw new Error('Research dataset unavailable')
+        }
+      },
       listResearchPapers: path => invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchPapers, path).catch(() => null),
     },
     events: {

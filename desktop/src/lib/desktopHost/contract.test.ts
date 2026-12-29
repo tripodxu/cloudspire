@@ -12,6 +12,8 @@ describe('desktop host contract', () => {
   it('cannot read or list local research material from a browser tab', async () => {
     await expect(browserHost.files.readResearchFile('/tmp/real.pdf')).resolves.toBeNull()
     await expect(browserHost.files.listResearchPapers('/tmp')).resolves.toBeNull()
+    await expect(browserHost.files.inspectResearchDataset('/tmp/real.nc'))
+      .rejects.toEqual(new Error('Research dataset unavailable'))
   })
 
   it('keeps browser fallback explicit for non-desktop runtimes', () => {
