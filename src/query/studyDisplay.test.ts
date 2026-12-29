@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AssistantMessage, StreamEvent } from '../types/message.js'
-import { createStudyDeliveryGuard, createStudyDisplay } from './studyDisplay.js'
+import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './studyDisplay.js'
 
 const filter = (text: string) => text.replaceAll('unlocated.work', '[source omitted]')
 function frame(event: object) {
@@ -33,6 +33,37 @@ test('an ignored no-tools directive cannot leak arguments into the stream or lau
   expect(partial.message.content[1]).toBe(tool)
   guard.reset()
   expect(guard.blocked).toBe(false)
+})
+
+test('a study retry releases only one complete verified action after its whole batch has ended', async () => {
+  const study = { type: 'tool_use', name: 'ResearchStudy', id: 'a', input: { action: 'inspect' } }
+  const write = { ...study, name: 'Write', id: 'b', input: { text: 'private' } }
+  const reply = (...content: object[]) => ({ type: 'assistant', message: { content } }) as AssistantMessage
+  const rejected = { ...reply({ type: 'text', text: 'not executed' }), isApiErrorMessage: true }
+  const original = { ...rejected, error: 'max_output_tokens' } as AssistantMessage
+  const valid = reply(study)
+  const start = (tool: object) => frame({ type: 'content_block_start', index: 0, content_block: tool })
+  const args = frame({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: 'private' } })
+  const check = (input: unknown) => input === study.input
+  async function run(...rows: (AssistantMessage | StreamEvent)[]) {
+    let finished = false
+    async function* source() { yield* rows; finished = true }
+    const visible = []
+    for await (const row of guardStudyRetry(source(), check, () => rejected)) {
+      if (row === valid) expect(finished).toBe(true)
+      visible.push(row)
+    }
+    return visible
+  }
+  expect(await run(start(study), args, end(0), valid)).toEqual([valid])
+  for (const invalid of [
+    [valid, reply(write)], [reply(write), valid], [reply(study, write)], [valid, valid],
+    [valid, reply({ ...write, type: 'mcp_tool_use' })], [start({ ...write, type: 'server_tool_use' }), valid],
+    [start(write), args, end(0), valid], [start({ ...study, id: 'foreign' }), end(0), valid],
+    [reply({ ...study, input: {} })], [start(study), args, end(0)],
+  ]) expect(await run(...invalid)).toEqual([rejected])
+  expect(await run(start(study), args, end(0), original)).toEqual([original])
+  expect(await run(original, valid, rejected)).toEqual([original])
 })
 
 test('a publication split across deltas stays out of the preview and transcript', () => {

@@ -1,4 +1,4 @@
-import type { AssistantMessage, StreamEvent } from '../types/message.js'
+import type { AssistantMessage, StreamEvent, SystemAPIErrorMessage, SystemStreamingFallbackMessage } from '../types/message.js'
 
 type Visible = StreamEvent | AssistantMessage
 
@@ -30,6 +30,48 @@ export function createStudyDeliveryGuard() {
     return row
   }
   return { project, reset, get blocked() { return blocked } }
+}
+
+// A replacement is authorized for one read-only study step only. The first
+// assistant tool row must not reach either executor until all rows are known.
+export async function* guardStudyRetry(
+  stream: AsyncIterable<Visible | SystemAPIErrorMessage | SystemStreamingFallbackMessage>,
+  valid: (input: unknown) => boolean, denied: () => AssistantMessage,
+) {
+  const preview = createStudyDeliveryGuard()
+  let request: AssistantMessage | undefined
+  let streamedId: string | undefined
+  let blocked = false
+  let failed: AssistantMessage | undefined
+  for await (const row of stream) {
+    if (row.type === 'system') {
+      yield row
+      continue
+    }
+    if (row.type === 'assistant') {
+      const tool = row.message.content.find(block => block.type === 'tool_use' || block.type.endsWith('_tool_use'))
+      if (row.isApiErrorMessage && !tool) { failed ??= row; continue }
+      if (tool) {
+        if (request || row.isApiErrorMessage || row.message.content.length !== 1 ||
+            tool.type !== 'tool_use' || tool.name !== 'ResearchStudy' ||
+            !tool.id || (streamedId && tool.id !== streamedId) || !valid(tool.input)) blocked = true
+        else request = row
+        continue
+      }
+    } else if (row.event.type === 'content_block_start') {
+      const block = row.event.content_block
+      if (block.type.endsWith('_tool_use')) { blocked = true; continue }
+      if (block.type === 'tool_use') {
+        if (request || streamedId || block.name !== 'ResearchStudy' || !block.id) blocked = true
+        streamedId = block.id
+      }
+    }
+    const visible = preview.project(row)
+    if (visible) yield visible
+  }
+  if (failed) yield failed
+  else if (blocked || (streamedId && !request)) yield denied()
+  else if (request) yield request
 }
 
 function projected(row: AssistantMessage, next: () => string): AssistantMessage {

@@ -2091,6 +2091,7 @@ async function* queryModel(
   let fallbackMessage: AssistantMessage | undefined;
   let maxOutputTokens = 0;
   let outputLimitRetryBudget: number | undefined
+  let explicitStudyRequest = false
   let responseHeaders: globalThis.Headers | undefined = undefined;
   let research: unknown = undefined;
   let isFastModeRequest = isFastMode; // Keep separate state as it may change if falling back
@@ -2116,7 +2117,12 @@ async function* queryModel(
   const captureModelRequest = (params: BetaMessageStreamParams) => {
     captureAPIRequest(params, options.querySource)
     maxOutputTokens = params.max_tokens
-    outputLimitRetryBudget = getOutputBudgetSource(params) === 'default'
+    const source = getOutputBudgetSource(params)
+    explicitStudyRequest = source === 'explicit' && !options.agentId && !getAgentContext() &&
+      !isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) &&
+      (options.querySource === 'sdk' || options.querySource.startsWith('repl_main_thread')) &&
+      params.tools?.some(tool => 'name' in tool && tool.name === 'ResearchStudy') === true
+    outputLimitRetryBudget = source === 'default'
       ? getMaxOutputTokensRetryBudget(options.model, maxOutputTokens)
       : undefined
   }
@@ -2874,6 +2880,9 @@ async function* queryModel(
             const outputLimitCommit = commitOutputLimitResponse(
               assistantCommitBuffer,
               isNewStopReason ? stopReason : null,
+              explicitStudyRequest ? {
+                source: 'explicit', blocks: contentBlocks, completed: completedBlockIndexes, messages: newMessages,
+              } : undefined,
             );
             if (outputLimitCommit) {
               for (const committedMessage of outputLimitCommit.messages) {
@@ -2901,6 +2910,7 @@ async function* queryModel(
                 maxOutputTokens,
                 truncatedToolUse: outputLimitCommit?.truncatedToolUse ?? false,
                 retryBudget: outputLimitRetryBudget,
+                commit: outputLimitCommit ?? undefined,
               });
             }
 

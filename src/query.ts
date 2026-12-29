@@ -38,7 +38,7 @@ import {
 import { BUSINESS_ERROR_CODES } from './constants/businessErrors.js'
 import { ImageSizeError } from './utils/imageValidation.js'
 import { ImageResizeError } from './utils/imageResizer.js'
-import { findToolByName, type ToolUseContext } from './Tool.js'
+import { findToolByName, toolMatchesName, type Tools, type ToolUseContext } from './Tool.js'
 import { asSystemPrompt, type SystemPrompt } from './utils/systemPromptType.js'
 import type {
   AssistantMessage,
@@ -101,6 +101,7 @@ import {
   tokenCountWithEstimation,
 } from './utils/tokens.js'
 import { getOutputLimitRetryBudget } from './services/api/outputBudget.js'
+import { getDiscardedStudyToolLimit } from './services/api/streamResponseBoundary.js'
 import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
 import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
 import { executeStopFailureHooks } from './utils/hooks.js'
@@ -113,7 +114,7 @@ import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
-import { createStudyDeliveryGuard, createStudyDisplay } from './query/studyDisplay.js'
+import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './query/studyDisplay.js'
 import { studyBudget, studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
@@ -183,6 +184,14 @@ export function* yieldMissingToolResultBlocks(
  * rules, ye will be punished with an entire day of debugging and hair pulling.
  */
 const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 3
+
+// A same-named plugin cannot opt into, or receive, a replacement request.
+function nativeStudyTool(tools: Tools): Tools[number] | undefined {
+  const { ResearchStudyTool } = require('./tools/ResearchStudyTool/ResearchStudyTool.js') as
+    typeof import('./tools/ResearchStudyTool/ResearchStudyTool.js')
+  const selected = tools.filter(tool => toolMatchesName(tool, ResearchStudyTool.name))
+  return selected.length === 1 && selected[0] === ResearchStudyTool ? ResearchStudyTool : undefined
+}
 
 /**
  * Is this a max_output_tokens error message? If so, the streaming loop should
@@ -330,6 +339,7 @@ async function* queryLoop(
   // compacted retry it led to is accepted (see promptTooLongRecovery.ts).
   let pendingProviderContextLimit: { model: string, limit: number } | undefined
   const nextStudyBudget = studyBudget(maxTurns)
+  let replacedStudyStep = false
 
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
@@ -621,6 +631,7 @@ async function* queryLoop(
     const toolUseBlocks: ToolUseBlock[] = []
     let needsFollowUp = false
     let delivery = false
+    let retryStudy: AssistantMessage | undefined
 
     queryCheckpoint('query_setup_start')
     const useStreamingToolExecution = config.gates.streamingToolExecution
@@ -765,19 +776,33 @@ async function* queryLoop(
           const display = filter && createStudyDisplay(filter)
           const remaining = nextStudyBudget(turnCount)
           const requestMessages = projection?.messages ?? withStudyReminder(
-            messagesForQuery, modelTools, toolUseContext.agentId, remaining,
+            messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy,
           )
+          const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
+          const sharedAttempts = toolUseContext.apiAttemptBudget
+          const retryTool = retryStudy && activeStudy && remaining && remaining >= 2 &&
+            (!sharedAttempts || sharedAttempts.remaining >= 2)
+            ? nativeStudyTool(modelTools) : undefined
+          if (retryStudy && !retryTool) {
+            yield retryStudy
+            void executeStopFailureHooks(retryStudy, toolUseContext)
+            return { reason: 'completed' }
+          }
+          // As with context projection, reserve a single physical attempt across
+          // every transport layer. Keep a separate slot for the final answer.
+          if (retryTool && sharedAttempts) sharedAttempts.remaining--
+          let interrupted: AssistantMessage | undefined
           // A tool result from the last permitted call has no subsequent
           // turn in which to answer. Only an active main study reserves it.
-          delivery = !projection && remaining === 1 && requestMessages !== messagesForQuery
+          delivery = activeStudy && remaining === 1
           const guard = delivery ? createStudyDeliveryGuard() : undefined
-          for await (const rawEvent of deps.callModel({
+          const responseStream = deps.callModel({
             messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             // A few compatible endpoints select tools even with choice=none.
             // Retain prior tool results but offer no new actions on delivery.
-            tools: delivery ? [] : modelTools,
+            tools: delivery ? [] : retryTool ? [retryTool] : modelTools,
             signal: projection?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {
@@ -791,7 +816,7 @@ async function* queryLoop(
               toolChoice: delivery ? { type: 'none' } : undefined,
               isNonInteractiveSession:
                 toolUseContext.options.isNonInteractiveSession,
-              fallbackModel,
+              fallbackModel: retryTool ? undefined : fallbackModel,
               onStreamingFallback: () => {
                 streamingFallbackOccured = true
                 guard?.reset()
@@ -802,9 +827,9 @@ async function* queryLoop(
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
               hasAppendSystemPrompt:
                 !!toolUseContext.options.appendSystemPrompt,
-              maxOutputTokensOverride,
+              maxOutputTokensOverride: retryStudy ? getDiscardedStudyToolLimit(retryStudy) : maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
-              mcpTools: delivery ? [] : appState.mcp.tools,
+              mcpTools: delivery || retryTool ? [] : appState.mcp.tools,
               hasPendingMcpServers: appState.mcp.clients.some(
                 c => c.type === 'pending',
               ),
@@ -813,10 +838,10 @@ async function* queryLoop(
               effortValue: appState.effortValue,
               effortValueOverridesEnv:
                 toolUseContext.options.effortValueOverridesEnv,
-              advisorModel: appState.advisorModel,
+              advisorModel: retryTool ? undefined : appState.advisorModel,
               skipCacheWrite,
-              ...(projection && { disableNonStreamingFallback: true }),
-              apiAttemptBudget: projection?.apiAttemptBudget ?? toolUseContext.apiAttemptBudget,
+              ...((projection || retryTool) && { disableNonStreamingFallback: true }),
+              apiAttemptBudget: retryTool ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,
               agentId: toolUseContext.agentId,
               addNotification: toolUseContext.addNotification,
               ...(params.taskBudget && {
@@ -828,7 +853,14 @@ async function* queryLoop(
                 },
               }),
             },
-          })) {
+          })
+          const stream = retryTool ? guardStudyRetry(responseStream, input => {
+            const parsed = retryTool.inputSchema.safeParse(input)
+            return parsed.success && retryTool.isReadOnly(parsed.data)
+          }, () => createAssistantAPIErrorMessage({
+            content: 'The replacement did not contain a single valid read-only research step. No replacement action was run.',
+          })) : responseStream
+          for await (const rawEvent of stream) {
             if (contextRevoked) break
             const event = guard && (rawEvent.type === 'assistant' || rawEvent.type === 'stream_event')
               ? guard.project(rawEvent) : rawEvent
@@ -957,7 +989,16 @@ async function* queryLoop(
             ) {
               withheld = true
             }
-            if (isWithheldMaxOutputTokens(message)) {
+            if (message.type === 'assistant' && getDiscardedStudyToolLimit(message) && !replacedStudyStep &&
+                activeStudy && remaining !== undefined && remaining >= 3 && !needsFollowUp &&
+                (!sharedAttempts || sharedAttempts.remaining >= 2) &&
+                (maxOutputTokensOverride === undefined || maxOutputTokensOverride === params.maxOutputTokensOverride) &&
+                nativeStudyTool(modelTools)) {
+              interrupted = message
+              withheld = true
+            }
+            if (isWithheldMaxOutputTokens(message) ||
+                (retryStudy && message.type === 'assistant' && message.isApiErrorMessage)) {
               withheld = true
             }
             if (!withheld) {
@@ -1006,6 +1047,19 @@ async function* queryLoop(
             }
           }
           if (display && !contextRevoked) yield* display.finish()
+          // Ask for a new step from the previous checkpoint. Drop the entire
+          // failed response, never appending a partial tool call or prose.
+          if (interrupted && !contextRevoked && !toolUseContext.abortController.signal.aborted &&
+              !needsFollowUp && assistantMessages.at(-1) === interrupted) {
+            for (const message of assistantMessages) {
+              if (message !== interrupted) yield { type: 'tombstone' as const, message }
+            }
+            assistantMessages.length = 0
+            retryStudy = interrupted
+            replacedStudyStep = true
+            attemptWithFallback = true
+            continue
+          }
           if (guard?.blocked && !contextRevoked && !toolUseContext.abortController.signal.aborted) {
             const failure = createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery) })
             assistantMessages.push(failure)
@@ -1051,7 +1105,7 @@ async function* queryLoop(
         } catch (innerError) {
           contextTurn?.withdraw()
           if (contextRevoked) break
-          if (innerError instanceof FallbackTriggeredError && fallbackModel) {
+          if (innerError instanceof FallbackTriggeredError && fallbackModel && !retryStudy) {
             // Fallback was triggered - switch model and retry
             currentModel = fallbackModel
             attemptWithFallback = true
@@ -1249,6 +1303,13 @@ async function* queryLoop(
 
     if (!needsFollowUp) {
       const lastMessage = assistantMessages.at(-1)
+      // A replacement gets exactly one try. Even a different error must not
+      // trigger compaction, replay, or a request to resume partial text.
+      if (retryStudy && lastMessage?.isApiErrorMessage) {
+        yield lastMessage
+        void executeStopFailureHooks(lastMessage, toolUseContext)
+        return { reason: 'completed' }
+      }
 
       // Prompt-too-long recovery: the streaming loop withheld the error
       // (see withheldByCollapse / withheldByReactive above). Try collapse

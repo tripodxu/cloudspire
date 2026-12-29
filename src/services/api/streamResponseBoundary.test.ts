@@ -5,6 +5,7 @@ import { getOutputLimitRetryBudget } from './outputBudget.js'
 import {
   commitOutputLimitResponse,
   createOutputLimitErrorMessage,
+  getDiscardedStudyToolLimit,
 } from './streamResponseBoundary.js'
 
 function assistant(uuid: string): AssistantMessage {
@@ -83,6 +84,50 @@ describe('stream response boundary', () => {
       error: 'max_output_tokens',
       apiError: undefined,
     })
+  })
+
+  test('only an explicitly capped, uncommitted all-Study stream can authorize a fresh request', () => {
+    const study = { type: 'tool_use', name: 'ResearchStudy', id: 'call', input: 'abandoned-input-marker' }
+    const write = { ...study, name: 'Write', id: 'write' }
+    const text = { type: 'text', text: 'intermediate observation' }
+    function limited(blocks: { type: string; name?: string; id?: string }[], options: {
+      source?: 'default' | 'explicit'; committed?: boolean; context?: boolean; missing?: boolean; retryBudget?: number
+    } = {}) {
+      const buffer = new StreamAssistantCommitBuffer<AssistantMessage>({ deferToolUseCommit: true })
+      if (options.committed) {
+        buffer.add(assistant('already sent'), 'text')
+        buffer.flush()
+      }
+      const messages = blocks.map((block, index) => {
+        const row = assistant(String(index))
+        row.message.content = [block] as AssistantMessage['message']['content']
+        buffer.add(row, block.type)
+        return row
+      })
+      const completed = new Set(blocks.map((_, index) => index))
+      if (options.missing) completed.delete(blocks.length - 1)
+      const stopReason = options.context ? 'model_context_window_exceeded' : 'max_tokens'
+      const commit = commitOutputLimitResponse(buffer, stopReason, { source: options.source, blocks, completed, messages })!
+      const error = createOutputLimitErrorMessage({
+        stopReason, maxOutputTokens: 8192, truncatedToolUse: commit.truncatedToolUse,
+        retryBudget: options.retryBudget, commit,
+      })
+      return { error, commit }
+    }
+    const explicit = { source: 'explicit' as const }
+    const good = limited([text, study, { ...study, id: 'other' }], explicit)
+    expect(getDiscardedStudyToolLimit(good.error)).toBe(8192)
+    expect(good.error.apiError).toBeUndefined()
+    expect(good.commit.messages.map(row => row.uuid)).toEqual(['0'])
+    expect(JSON.stringify(good)).not.toContain('abandoned-input-marker')
+    expect(getDiscardedStudyToolLimit(JSON.parse(JSON.stringify(good.error)))).toBeUndefined()
+    for (const blocked of [
+      limited([study]), limited([study], { source: 'default' }), limited([study], { ...explicit, context: true }),
+      limited([study], { ...explicit, committed: true }), limited([study], { ...explicit, missing: true }),
+      limited([study], { ...explicit, retryBudget: 32_000 }), limited([text], explicit), limited([write], explicit),
+      limited([study, write], explicit), limited([study, study], explicit),
+      limited([study, { ...study, id: 'remote', type: 'server_tool_use' }], explicit),
+    ]) expect(getDiscardedStudyToolLimit(blocked.error)).toBeUndefined()
   })
 
   test('keeps ordinary output-limit recovery when no tool is pending', () => {

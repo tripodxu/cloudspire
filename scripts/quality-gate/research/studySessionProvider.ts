@@ -121,7 +121,7 @@ type StudyRequest = {
 // an instruction in source text or a nested tool result as a delivery flag.
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
-  let result = false, studyReminder = false, finalReminder = false
+  let result = false, studyReminder = false, finalReminder = false, retryReminder = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
@@ -129,10 +129,12 @@ function deliveryFlags(body: StudyRequest) {
           block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
         studyReminder = true
         finalReminder ||= block.text.includes('Give a concise final answer now.')
+        retryReminder ||= block.text.startsWith('<system-reminder>\nActive ResearchStudy. The previous ResearchStudy call was truncated.')
       }
     }
   }
-  return { forcedNoTools: body.tool_choice?.type === 'none', studyReminder, finalReminder }
+  return { forcedNoTools: body.tool_choice?.type === 'none', studyReminder, finalReminder,
+    ...(retryReminder && { retryReminder }) }
 }
 
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
@@ -140,6 +142,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
   const receipts: (ReturnType<typeof deliveryFlags> & { bytes: number; maxTokens: number; status: number })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
+  let retried = false
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
     async fetch(request) {
@@ -149,11 +152,18 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       const flags = deliveryFlags(body)
       const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length
+      const previous = receipts.at(-1)
+      const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
+        previous?.status === 200 && previous.studyReminder && flags.retryReminder && !flags.finalReminder &&
+        (!body.tool_choice || body.tool_choice.type === 'auto') &&
+        Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens &&
+        Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
       const reason = signal.aborted ? 'aborted'
         : receipts.length >= maxTurns ? 'budget'
         : body.model !== target.model ? 'model'
         : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ? 'output'
-        : !Array.isArray(body.tools) || (!delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
+        : !Array.isArray(body.tools) || (flags.retryReminder ? !retry
+          : !delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
           ? 'tools' : undefined
       if (reason) {
         rejected.add(reason)
@@ -162,7 +172,8 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
       const payload = JSON.stringify(body)
       const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
-        ...(delivery && { toolCount: 0 }) }
+        ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
+      if (retry) retried = true
       receipts.push(row)
       try {
         const res = await target.send(payload, AbortSignal.any([signal, request.signal]))

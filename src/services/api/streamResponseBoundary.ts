@@ -10,10 +10,50 @@ export type OutputLimitStopReason = Extract<
   'max_tokens' | 'model_context_window_exceeded'
 >
 
+type StudyStream = {
+  source?: 'default' | 'explicit'
+  blocks: readonly { type: string; name?: unknown; id?: unknown }[]
+  completed: ReadonlySet<number>
+  messages: readonly AssistantMessage[]
+}
+type LimitCommit = { messages: AssistantMessage[]; truncatedToolUse: boolean }
+
+// A discarded input is never replayable. Only the exact in-memory error can
+// authorize asking for a fresh, smaller study step, never a transcript copy.
+const discardedStudies = new WeakSet<LimitCommit>()
+const studyErrors = new WeakMap<object, number>()
+export function getDiscardedStudyToolLimit(error: object) {
+  return studyErrors.get(error)
+}
+
+function studyOnly({ source, blocks, completed, messages }: StudyStream) {
+  if (source !== 'explicit' || blocks.length !== completed.size || messages.length !== blocks.length) return false
+  const ids = new Set<string>()
+  const prose = (type: string) => type === 'text' || type === 'thinking' || type === 'redacted_thinking'
+  for (const [index, block] of blocks.entries()) {
+    if (!block || !completed.has(index)) return false
+    if (prose(block.type)) continue
+    if (block.type !== 'tool_use' || block.name !== 'ResearchStudy' ||
+        typeof block.id !== 'string' || !block.id || ids.has(block.id)) return false
+    ids.add(block.id)
+  }
+  if (!ids.size) return false
+  // Compare the assembled messages too. A repeated or replaced stream index
+  // cannot make an earlier foreign tool disappear from the pending batch.
+  for (const row of messages) {
+    const [block] = row.message.content
+    if (row.isApiErrorMessage || row.message.content.length !== 1 || !block) return false
+    if (prose(block.type)) continue
+    if (block.type !== 'tool_use' || block.name !== 'ResearchStudy' || !ids.delete(block.id)) return false
+  }
+  return !ids.size
+}
+
 export function commitOutputLimitResponse(
   buffer: StreamAssistantCommitBuffer<AssistantMessage>,
   stopReason: BetaStopReason | null,
-): { messages: AssistantMessage[]; truncatedToolUse: boolean } | null {
+  stream?: StudyStream,
+): LimitCommit | null {
   if (
     stopReason !== 'max_tokens' &&
     stopReason !== 'model_context_window_exceeded'
@@ -21,12 +61,15 @@ export function commitOutputLimitResponse(
     return null
   }
   const truncatedToolUse = buffer.hasPendingToolUse()
-  return {
+  const discarded = stopReason === 'max_tokens' && truncatedToolUse && !buffer.hasCommitted() && stream && studyOnly(stream)
+  const commit = {
     messages: truncatedToolUse
       ? buffer.flushWithoutToolUse()
       : buffer.flush(),
     truncatedToolUse,
   }
+  if (discarded) discardedStudies.add(commit)
+  return commit
 }
 
 export function createOutputLimitErrorMessage({
@@ -34,11 +77,13 @@ export function createOutputLimitErrorMessage({
   maxOutputTokens,
   truncatedToolUse,
   retryBudget,
+  commit,
 }: {
   stopReason: OutputLimitStopReason
   maxOutputTokens: number
   truncatedToolUse: boolean
   retryBudget?: number
+  commit?: LimitCommit
 }): AssistantMessage {
   const canRetry = stopReason === 'max_tokens' && retryBudget !== undefined && retryBudget > maxOutputTokens
   const content = stopReason === 'max_tokens'
@@ -54,5 +99,9 @@ export function createOutputLimitErrorMessage({
     ...(!truncatedToolUse || canRetry ? { apiError: 'max_output_tokens' } : undefined),
     error: 'max_output_tokens',
   })
+  if (commit && discardedStudies.delete(commit) && truncatedToolUse && stopReason === 'max_tokens' &&
+      !canRetry && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0) {
+    studyErrors.set(message, maxOutputTokens)
+  }
   return canRetry ? markOutputLimitRetryBudget(message, retryBudget) : message
 }

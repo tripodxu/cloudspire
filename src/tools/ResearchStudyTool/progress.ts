@@ -37,6 +37,7 @@ function hasStudyCall(rows: Message[]) {
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
   rows: Message[], tools: readonly { name: string }[], agentId?: string, remaining?: number,
+  retryStudy = false,
 ) {
   if (agentId || !tools.some(tool => tool.name === STUDY_TOOL_NAME) || !hasStudyCall(rows)) return rows
   const { available, checkpoints, receipts, truncated } = collectStudyReceipts(rows)
@@ -53,7 +54,9 @@ export function withStudyReminder(
     return result?.action === 'review' && result.status === 'revise'
   })
   const text = [
-    'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
+    retryStudy
+      ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
+      : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
     remaining !== 1 && repeated && 'Do not repeat the same review. Retain only verified links. Mark unresolved tests inconclusive or blocked with specific limitations, then deliver. If a check still fails, disclose the failure.',

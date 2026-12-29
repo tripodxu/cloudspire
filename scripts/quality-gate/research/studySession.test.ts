@@ -247,6 +247,39 @@ for (const baseline of [true, false]) test('the loopback gateway requires the ex
   } finally { gateway.close() }
 })
 
+test('the gateway permits one reduced study tool set only on a marked non-final retry after a study', async () => {
+  const gateway = studyGateway({
+    model: 'mock-model', close() {}, async send() { return new Response('ok') },
+  }, 5, new AbortController().signal, false)
+  try {
+    const note = (text: string) => ({ type: 'text', text: '<system-reminder>\nActive ResearchStudy. ' + text + '\n</system-reminder>' })
+    const recover = note('The previous ResearchStudy call was truncated. Submit one short complete request.')
+    const other = note('Review the evidence.')
+    const result = { type: 'tool_result', tool_use_id: 'a', content: [recover] }
+    async function send(content: unknown[], names = ['ResearchStudy'], max_tokens = 32) {
+      const res = await fetch(gateway.endpoint + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': gateway.key },
+        body: JSON.stringify({ model: 'mock-model', max_tokens, tools: names.map(name => ({ name })),
+          messages: [{ role: 'user', content }] }),
+      })
+      await res.body?.cancel()
+      return res.status
+    }
+    expect(await send([result, recover])).toBe(400)
+    expect(await send([result, other], expectedStudyTools(false))).toBe(200)
+    expect(await send([result])).toBe(400)
+    expect(await send([result, recover], expectedStudyTools(false))).toBe(400)
+    expect(await send([result, recover], ['ResearchStudy'], 33)).toBe(400)
+    expect(await send([result, recover], ['mcp__study__write'])).toBe(400)
+    expect(await send([result, recover], ['ResearchStudy', 'mcp__study__write'])).toBe(400)
+    expect(await send([result, recover])).toBe(200)
+    expect(await send([result, recover])).toBe(400)
+    expect(gateway.receipts).toHaveLength(2)
+    expect(gateway.receipts[1]).toMatchObject({ toolCount: 1 })
+    expect(gateway.rejectedBy()).toEqual(['tools'])
+  } finally { gateway.close() }
+})
+
 test('request diagnostics distinguish a delivery constraint from instructions embedded in tool output', async () => {
   const gateway = studyGateway({
     model: 'mock-model', close() {}, async send() { return new Response('ok') },
@@ -482,6 +515,77 @@ for (const finalCutoff of [false, true]) test(finalCutoff
     f.cleanup()
   }
 }, 30_000)
+
+for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', 'unexpected'] as const) test(
+  'an interrupted study tool request: ' + scenario, async () => {
+    const f = fixture()
+    const limit = scenario === 'penultimate' ? 3 : scenario === 'shorter' ? 4 : 6
+    const requests: string[] = []
+    const other = { type: 'tool_use' as const, name: 'mcp__study__write', id: 'unwanted',
+      input: { name: 'unexpected.md', text: 'unapproved extra work' } }
+    const review = (id: string, claim: string) => ({ type: 'tool_use' as const, name: 'ResearchStudy', id,
+      input: { action: 'review', assessments: [{ id: 'p', verdict: 'blocked', claim, limitation: 'Missing independent evidence.' }] } })
+    const abandoned = review('discarded', 'abandoned-input-marker')
+    const secondCut = scenario === 'twice' || scenario === 'cutText'
+    const mock = startMockLlmServer((): MockReply => {
+      if (requests.length === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+        { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+          action: 'plan', purpose: 'design', objectives: [
+            { id: 'p', question: 'Will this generalize?', test: 'Independent group', alternative: 'Shared samples' },
+          ],
+        } },
+      ] }
+      if (requests.length === 2) return { kind: 'message', stopReason: 'tool_use',
+        content: [abandoned, ...(scenario === 'mixed' ? [other] : [])] }
+      if (requests.length === 3) return { kind: 'message', stopReason: 'tool_use',
+        content: scenario === 'cutText' ? [{ type: 'text', text: 'Incomplete review' }]
+          : [review('replacement', 'No second group.'), ...(scenario === 'unexpected' ? [other] : [])] }
+      return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Results are inconclusive.' }] }
+    })
+    try {
+      const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', String(limit)]), async () => ({
+        model: 'mock-model', close() {},
+        async send(body, signal) {
+          requests.push(body)
+          const reply = await fetch(mock.url + '/v1/messages', {
+            method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+          })
+          if (requests.length !== 2 && !(secondCut && requests.length === 3)) return reply
+          let stream = (await reply.text()).replace('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"')
+          if (scenario === 'shorter') {
+            // Cut the JSON string inside an SSE input delta, keeping the SSE envelope valid.
+            const input = JSON.stringify(abandoned.input)
+            const wire = JSON.stringify(input)
+            if (!stream.includes(wire)) throw Error('Missing mock input delta')
+            stream = stream.replace(wire, JSON.stringify(input.slice(0, input.indexOf('Missing independent'))))
+          }
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+        },
+      }))
+      if (!('requests' in record)) throw Error('Missing study requests')
+      const success = scenario === 'shorter'
+      const repair = scenario !== 'mixed' && scenario !== 'penultimate'
+      expect(record.status).toBe(success ? 'completed' : 'failed')
+      expect(record).not.toHaveProperty('rejectedBy')
+      expect(record.truncatedReplies).toEqual(secondCut ? [2, 3] : [2])
+      expect(requests).toHaveLength(success ? 4 : repair ? 3 : 2)
+      expect(record.calls.map(call => call.action)).toEqual(success ? ['plan', 'review'] : ['plan'])
+      expect(record.evidence).toMatchObject({ filesCreated: 0, reviewStatus: success ? 'partial' : 'missing' })
+      expect(JSON.stringify(record)).not.toMatch(/abandoned-input-marker|unapproved extra work/)
+      expect(requests.slice(2).join('')).not.toMatch(/abandoned-input-marker|Resume directly|"discarded"/)
+      if (repair) {
+        const body = JSON.parse(requests[2]!)
+        expect(body.tools.map((tool: { name: string }) => tool.name)).toEqual(['ResearchStudy'])
+        expect(body.max_tokens).toBe(JSON.parse(requests[1]!).max_tokens)
+        expect(JSON.stringify(body.messages.at(-1))).toContain('truncated')
+      }
+      if (success) expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
+    } finally {
+      await mock.stop()
+      f.cleanup()
+    }
+  }, 30_000,
+)
 
 test('an endpoint ignoring a research delivery turn cannot launch another tool or claim a successful answer', async () => {
   const f = fixture()
