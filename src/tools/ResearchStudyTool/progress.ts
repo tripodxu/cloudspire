@@ -48,8 +48,12 @@ export function withStudyReminder(
   const { status, action, repair } = latest.result as { status?: string, action?: string, repair?: { id?: unknown } }
   const canRepair = status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
     /^[a-f0-9]{24}$/.test(repair.id)
-  const output = retryStudy ? undefined : fileStep(history, tools, remaining)
-  if (remaining !== 1 && !output && (status === 'reviewed' || status === 'partial')) return rows
+  // The query loop uses array identity to keep a study active. A restricted
+  // retry must retain a pending file goal without offering file operations.
+  const file = fileStep(history, tools, remaining)
+  const reviewed = status === 'reviewed' || status === 'partial'
+  if (remaining !== 1 && !file && reviewed) return rows
+  const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
   const recent = [...studySources(receipts.filter(r => r.index > latest.index).slice(-8)).values()]
     .map(row => [row.id, row.kind, row.sourceHash, usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
       .filter(Boolean).join(' '))
@@ -64,13 +68,14 @@ export function withStudyReminder(
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    remaining !== 1 && !output && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
-    remaining !== 1 && !output && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
+    !retryStudy && file?.message,
+    review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
+    review && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
-      : output ? output
+      : !review ? undefined
       : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'

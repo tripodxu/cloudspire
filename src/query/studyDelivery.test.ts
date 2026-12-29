@@ -8,7 +8,7 @@ import type { ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 import type { EffortValue } from '../utils/effort.js'
 
-test('only the tool-free study delivery reduces optional thinking without changing the session', async () => {
+test('study delivery preserves a final tool-free answer, user settings and scoped retries', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cs-study-delivery-'))
   const cwd = process.cwd()
   const original = { ...process.env }
@@ -29,20 +29,36 @@ test('only the tool-free study delivery reduces optional thinking without changi
     const { createAssistantMessage, createUserMessage } = await import('../utils/messages.js')
     const { asSystemPrompt } = await import('../utils/systemPromptType.js')
     const { ResearchStudyTool } = await import('../tools/ResearchStudyTool/ResearchStudyTool.js')
+    const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
+    const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
+    const { StreamAssistantCommitBuffer } = await import('../services/api/streamAssistantCommitBuffer.js')
+    const { commitOutputLimitResponse, createOutputLimitErrorMessage } =
+      await import('../services/api/streamResponseBoundary.js')
     const user = createUserMessage({ content: 'Check the evidence.' })
     const plan = createAssistantMessage({ content: [
-      { type: 'tool_use', id: 'plan', name: ResearchStudyTool.name, input: { action: 'plan', purpose: 'literature' } },
+      { type: 'tool_use', id: 'plan', name: ResearchStudyTool.name, input: {
+        action: 'plan', purpose: 'literature', deliverable: 'document',
+        objectives: [{ id: 'a', question: 'What is supported?', test: 'Check sources', alternative: 'Insufficient data' }],
+      } },
     ] })
     const result = createUserMessage({ sourceToolAssistantUUID: plan.uuid, content: [
-      { type: 'tool_result', tool_use_id: 'plan', content: '{"action":"plan","status":"planned"}' },
+      { type: 'tool_result', tool_use_id: 'plan', content: '{"action":"plan","status":"planned","objectives":["a"]}' },
+    ] })
+    const review = createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'review', name: ResearchStudyTool.name, input: { action: 'review' } },
+    ] })
+    const partial = createUserMessage({ sourceToolAssistantUUID: review.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'review', content: '{"action":"review","status":"partial"}' },
     ] })
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
-    async function capture(active: boolean, maxTurns: number, effort: EffortValue | undefined, override = false) {
+    async function capture(active: boolean, maxTurns: number, effort: EffortValue | undefined,
+      override = false, retryFile = false) {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
       const context = {
         options: {
-          commands: [], debug: false, mainLoopModel: 'fixture-model', tools: [ResearchStudyTool],
+          commands: [], debug: false, mainLoopModel: 'fixture-model',
+          tools: retryFile ? [ResearchStudyTool, FileWriteTool, FileReadTool] : [ResearchStudyTool],
           verbose: false, thinkingConfig: thinking, effortValueOverridesEnv: override,
           mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
           agentDefinitions: { activeAgents: [], allAgents: [] },
@@ -54,21 +70,44 @@ test('only the tool-free study delivery reduces optional thinking without changi
       } as ToolUseContext
       const calls: unknown[] = []
       const params: QueryParams = {
-        messages: active ? [user, plan, result] : [user], systemPrompt: asSystemPrompt([]),
+        messages: retryFile ? [user, plan, result, review, partial] : active ? [user, plan, result] : [user],
+        systemPrompt: asSystemPrompt([]),
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns, toolUseContext: context,
         canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
         deps: {
           async *callModel({ thinkingConfig, options, tools }) {
             calls.push({ thinkingConfig, tools: tools.length, toolChoice: options.toolChoice, effort: options.effortValue,
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
-            yield createAssistantMessage({ content: 'Unresolved.' })
+            if (retryFile && calls.length === 1) {
+              const block = { type: 'tool_use' as const, id: 'abandoned', name: ResearchStudyTool.name, input: { action: 'inspect' } }
+              const abandoned = createAssistantMessage({ content: [block] })
+              const buffer = new StreamAssistantCommitBuffer<typeof abandoned>({ deferToolUseCommit: true })
+              buffer.add(abandoned, 'tool_use')
+              const commit = commitOutputLimitResponse(buffer, 'max_tokens', {
+                source: 'explicit', blocks: [block], completed: new Set([0]), messages: [abandoned],
+              })!
+              yield createOutputLimitErrorMessage({
+                stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: commit.truncatedToolUse, commit,
+              })
+            } else if (retryFile && calls.length === 2) {
+              expect(tools).toEqual([ResearchStudyTool])
+              expect(options.apiAttemptBudget?.remaining).toBe(1)
+              yield createAssistantMessage({ content: [
+                { type: 'tool_use', id: 'replacement', name: ResearchStudyTool.name, input: { action: 'inspect' } },
+              ] })
+            } else yield createAssistantMessage({ content: 'Unresolved.' })
           },
           microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
         },
       }
       const run = query(params)
-      while (!(await run.next()).done) { /* drain the one injected response */ }
-      expect(calls).toHaveLength(1)
+      while (!(await run.next()).done) { /* drain injected responses */ }
+      expect(calls).toHaveLength(retryFile ? 3 : 1)
+      if (retryFile) {
+        expect(calls[0]).toMatchObject({ tools: 3, thinkingConfig: thinking })
+        expect(calls[1]).toMatchObject({ tools: 1, maxTokens: 512 })
+        expect(calls[2]).toMatchObject({ tools: 0, toolChoice: { type: 'none' }, thinkingConfig: { type: 'disabled' } })
+      }
       expect(state.effortValue).toBe(effort)
       expect(context.options.thinkingConfig).toEqual({ type: 'enabled', budgetTokens: 4000 })
       expect(state.advisorModel).toBe('fixture-advisor')
@@ -87,6 +126,7 @@ test('only the tool-free study delivery reduces optional thinking without changi
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: undefined, override: false })
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: 'low', override: true })
+    await capture(true, 3, 'high', false, true)
   } finally {
     process.chdir(cwd)
     bootstrap.setCwdState(before[0])

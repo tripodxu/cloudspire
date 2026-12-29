@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
+import { fingerprint } from '../../services/research/context/history.js'
 import type { collectStudyReceipts, StudyReceipt } from './receipts.js'
 
 type History = ReturnType<typeof collectStudyReceipts>
+type FileStep = { message: string, blocked?: boolean }
 type Page = {
   name?: string, kind?: string, sha256?: string, readAs?: string, saved?: boolean,
-  offset?: number, next?: number | null, outputText?: string, executed?: boolean,
+  offset?: number, next?: number | null, outputText?: string, executed?: boolean, parts?: number,
 }
 type Pending = {
   writer: string, readAs: string, hash: string, index: number,
@@ -38,31 +40,52 @@ function readBack(pending: Pending, row: StudyReceipt, data: Page) {
   return data.next === null && pending.digest.copy().digest('hex') === pending.hash
 }
 
-function artifactStatus(receipts: StudyReceipt[], plan: number, writers: Set<string>, staged: number) {
+// Failed reads have no output page. Match the requested name and cursor
+// against the receipt digest without retaining or echoing the arguments.
+function failedRead(row: StudyReceipt, pending: Pending) {
+  if (row.tool !== pending.writer.slice(0, -5) + 'read' || row.started <= pending.index) return false
+  const { readAs: name, offset } = pending
+  const matches = (input: object) => row.requestDigest === fingerprint([row.tool, input])
+  return matches({ name }) || matches({ name, offset }) || matches({ offset, name }) ||
+    (offset !== 0 && (matches({ name, offset: 0 }) || matches({ offset: 0, name })))
+}
+
+function artifactStatus(history: History, plan: number, writers: Set<string>) {
   const native = new Map<string, number>()
   const pending = new Map<string, Pending>()
-  let written = -1, draft = staged, failed = -1
-  for (const row of receipts) {
+  const drafts = new Map<string, number>()
+  let written = false
+  for (const row of history.receipts) {
     if (row.started <= plan) continue
     if (row.kind === 'write' && row.artifact) {
-      if (row.state !== 'ok') { failed = row.index; continue }
+      if (row.state !== 'ok') return 'failed'
       native.set(row.artifact, row.index)
-      written = row.index
-    } else if (row.kind === 'read' && row.artifact && row.complete && row.state === 'ok' &&
-        row.started > (native.get(row.artifact) ?? Infinity)) {
-      native.delete(row.artifact)
+      written = true
+    } else if (row.kind === 'read' && row.artifact && row.started > (native.get(row.artifact) ?? Infinity)) {
+      if (row.state === 'failed') return 'failed'
+      if (row.complete && row.state === 'ok') native.delete(row.artifact)
     } else if (writers.has(row.tool)) {
+      if (row.state !== 'ok') return 'failed'
       const output = page(row)
-      if (row.state !== 'ok') failed = row.index
-      if (output?.kind === 'draft' && output.saved === false) draft = row.index
+      // Draft acknowledgments omit the target. Each new first part adds a
+      // possible file. A save can account for at most one on this connector.
+      const count = drafts.get(row.tool) ?? 0
+      if (output?.kind === 'draft' && output.saved === false) {
+        const continuation = typeof output.parts === 'number' && output.parts > 1
+        drafts.set(row.tool, continuation ? Math.max(1, count) : count + 1)
+        continue
+      }
       if (output?.kind !== 'output' || output.executed !== false || typeof output.readAs !== 'string' ||
           !output.readAs || typeof output.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(output.sha256)) continue
       pending.set(JSON.stringify([row.tool, output.readAs]), {
         writer: row.tool, readAs: output.readAs, hash: output.sha256, index: row.index,
         offset: 0, digest: createHash('sha256'),
       })
-      written = row.index
+      if (count > 1) drafts.set(row.tool, count - 1)
+      else drafts.delete(row.tool)
+      written = true
     } else if (pending.size && row.tool.endsWith('__read')) {
+      if (row.state === 'failed' && [...pending.values()].some(output => failedRead(row, output))) return 'failed'
       const data = page(row)
       if (!data) continue
       const key = JSON.stringify([row.tool.slice(0, -4) + 'write', data.name])
@@ -70,15 +93,15 @@ function artifactStatus(receipts: StudyReceipt[], plan: number, writers: Set<str
       if (output && readBack(output, row, data)) pending.delete(key)
     }
   }
-  if (failed > Math.max(written, draft)) return 'failed'
-  if (draft > written) return 'draft'
   if (native.size || pending.size) return 'read'
-  return written > plan ? 'checked' : 'needed'
+  const { currentDrafts } = require('./sections.js') as typeof import('./sections.js')
+  if (drafts.size || currentDrafts(history, plan).size) return 'draft'
+  return written ? 'checked' : 'needed'
 }
 
 // The model marks a file goal when planning a user-requested deliverable.
 // This only affects reminders. It cannot select a path or authorize any I/O.
-export function fileStep(history: History, tools: readonly { name: string }[], remaining?: number) {
+export function fileStep(history: History, tools: readonly { name: string }[], remaining?: number): FileStep | undefined {
   if (remaining === 1 || history.truncated || !history.available) return
   const plan = history.checkpoints.find(item => (item.result as { status?: string }).status === 'planned')
   const goal = (plan?.input as { deliverable?: unknown } | undefined)?.deliverable
@@ -89,17 +112,23 @@ export function fileStep(history: History, tools: readonly { name: string }[], r
   const writers = new Set([...names].filter(name => name.startsWith('mcp__') && name.endsWith('__write') &&
     names.has(name.slice(0, -5) + 'read')))
   if (!writers.size && !(names.has('Write') && names.has('Read'))) return
-  const staged = history.checkpoints.findLast(item => {
-    const result = item.result as { action?: string, status?: string, saved?: boolean }
-    return item.started > plan.index && result.action === 'stage' && result.status === 'staged' && result.saved === false
-  })
-  const status = artifactStatus(history.receipts, plan.index, writers, staged?.index ?? -1)
+  const status = artifactStatus(history, plan.index, writers)
   if (status === 'checked') return
-  if (status === 'failed') return 'A file operation did not succeed. Do not repeat a denied operation. Disclose any missing deliverable.'
-  if (status === 'read') return 'Read back the saved artifact through the last page now. A saved program is unexecuted until run. Never count your output as independent evidence.'
-  if (status === 'draft') return 'The draft is unsaved. Complete or commit it using the same writer before reading it back. Report any missing parts.'
+  if (status === 'failed') return {
+    blocked: true,
+    message: 'A file operation did not succeed. Do not repeat a denied operation. Disclose missing or unverified files.',
+  }
+  if (status === 'read') return {
+    message: 'Read back the saved artifact through the last page now. A saved program is unexecuted until run. Never count your output as independent evidence.',
+  }
+  if (remaining === 2) return {
+    message: 'Only one tool turn remains before delivery. Save a requested file or commit an unsaved draft only if ready and permitted. Disclose any missing or unverified files and any incomplete review.',
+  }
+  if (status === 'draft') return {
+    message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. Report any missing parts.',
+  }
   const item = goal === 'program' ? 'smallest runnable program' : 'smallest useful file'
-  return (remaining && remaining <= 5 ? 'Stop expanding the analysis. ' : '') +
+  return { message: (remaining && remaining <= 5 ? 'Stop expanding the analysis. ' : '') +
     'If the user requested a file and writing is permitted, save the ' + item +
-    ' as soon as its inputs are clear. Prefer one short write, then a separate readback. Reserve time for review and the final answer.'
+    ' as soon as its inputs are clear. Prefer one short write, then a separate readback. Reserve time for review and the final answer.' }
 }

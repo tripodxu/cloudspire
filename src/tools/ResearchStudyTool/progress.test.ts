@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { resolve } from 'node:path'
+import { collectStudyReceipts } from './receipts.js'
+import { stageSection } from './sections.js'
 import type { Message } from '../../types/message.js'
 import { studyBudget, withStudyReminder } from './progress.js'
 
@@ -14,6 +17,112 @@ JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] }))
 const read = pair('r', 'Read', { file_path: 'private' }, '1\tprivate instrument log')
 const active = [user, ...planned, ...read] as Message[]
 const tools = [{ name: 'ResearchStudy' }]
+
+const fileTools = [...tools, { name: 'Write' }, { name: 'Read' }]
+const connector = [...tools, { name: 'mcp__store__write' }, { name: 'mcp__store__read' }]
+const filePlan = [user, ...pair('project', 'ResearchStudy', {
+  action: 'plan', purpose: 'analysis', deliverable: 'data',
+  objectives: [{ id: 'a', question: 'How much?', test: 'Check a sample', alternative: 'Missing rows' }],
+}, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] }))] as Message[]
+function note(rows: Message[], remaining: number, available = fileTools, retry = false) {
+  const next = withStudyReminder(rows, available, undefined, remaining, retry)
+  const last = next.at(-1)
+  return next === rows || last?.type !== 'user' ? '' : JSON.stringify(last.message.content)
+}
+function denied(id: string, tool: string, input: object) {
+  const [call, result] = pair(id, tool, input, 'private refusal')
+  const failed = { ...result, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'private refusal' }] } }
+  return [call, failed] as Message[]
+}
+
+test('a pending file keeps the restricted retry alive after review without requesting a write or another review', () => {
+  for (const status of ['partial', 'reviewed']) {
+    const rows = [...filePlan, ...pair('review', 'ResearchStudy', { action: 'review' },
+      JSON.stringify({ action: 'review', status }))] as Message[]
+    expect(note(rows, 2, fileTools, true)).toContain('previous ResearchStudy call was truncated')
+    expect(note(rows, 2, fileTools, true)).not.toMatch(/save the|Read back|Review all|private/i)
+    expect(note(rows, 2)).not.toContain('then a separate readback')
+    expect(note(rows, 2)).toContain('unverified')
+    expect(note(rows, 1)).toBe(note(rows, 1, tools))
+    expect(note(rows, 1)).toContain('without tools')
+    expect(note(rows, 2, tools, true)).toBe('')
+  }
+})
+
+test('a denied operation stops file reminders but leaves review and repair available', () => {
+  const target = { file_path: '/private/output' }
+  const native = [...filePlan, ...pair('save', 'Write', target, 'Saved')] as Message[]
+  const write = { kind: 'output', name: 'private.txt', readAs: 'output/private.txt', sha256: 'a'.repeat(64), executed: false }
+  const remote = [...filePlan, ...pair('store', 'mcp__store__write', {}, JSON.stringify(write))] as Message[]
+  const nextPage = [...remote, ...pair('page', 'mcp__store__read', { name: write.readAs }, JSON.stringify({
+    ...write, name: write.readAs, offset: 0, next: 3, outputText: 'abc',
+  }))] as Message[]
+  const rejected: [Message[], typeof fileTools][] = [
+    [[...filePlan, ...denied('w', 'Write', target)], fileTools],
+    [[...native, ...denied('r', 'Read', target)], fileTools],
+    [[...filePlan, ...denied('w', 'Write', target),
+      ...pair('other', 'Write', { file_path: '/other' }, 'Saved') as Message[]], fileTools],
+    [[...remote, ...denied('d', 'mcp__store__read', { name: write.readAs })], connector],
+    [[...remote, ...denied('o', 'mcp__store__read', { offset: 0, name: write.readAs })], connector],
+    [[...nextPage, ...denied('n', 'mcp__store__read', { name: write.readAs, offset: 3 })], connector],
+  ]
+  for (const [rows, available] of rejected) {
+    expect(note(rows, 2, available)).toContain('Do not repeat')
+    expect(note(rows, 2, available)).toContain('last opportunity to review')
+    expect(note(rows, 3, available)).not.toMatch(/Read back|save the|private/i)
+    const repair = [...rows, ...pair('repair', 'ResearchStudy', { action: 'review' },
+      JSON.stringify({ action: 'review', status: 'revise', repair: { id: 'f'.repeat(24) } }))] as Message[]
+    expect(note(repair, 2, available)).toContain('repair.id')
+    const reviewed = [...rows, ...pair('v', 'ResearchStudy', { action: 'review' },
+      JSON.stringify({ action: 'review', status: 'partial' }))] as Message[]
+    expect(note(reviewed, 3, available)).not.toMatch(/Call review|Read back|save the/i)
+  }
+  expect(note([...native, ...denied('other', 'Read', { file_path: '/other' })], 3)).toContain('Read back')
+  expect(note([...remote, ...denied('other', 'mcp__store__read', { name: 'input/a.txt' })], 3, connector))
+    .toContain('Read back')
+})
+
+test('reading one saved file does not retire a separate unsaved draft', () => {
+  const rows = [...filePlan]
+  for (const part of ['one', 'two']) {
+    const input = { action: 'stage' as const, file_path: resolve('private-' + part), text: 'private draft' }
+    const history = collectStudyReceipts(rows)
+    const staged = stageSection(input, history, history.checkpoints[0]!.index)
+    expect(staged.status).toBe('staged')
+    rows.push(...pair(part, 'ResearchStudy', input, JSON.stringify(staged)) as Message[])
+  }
+  const filePath = resolve('private-two')
+  const [call, result] = pair('checked', 'Read', { file_path: filePath }, '1\tone')
+  const file = { filePath, startLine: 1, numLines: 1, totalLines: 1, content: 'one' }
+  rows.push(...pair('w', 'Write', { file_path: filePath }, 'Saved') as Message[])
+  expect(note(rows, 4)).toContain('Read back')
+  rows.push(call as Message, { ...result, toolUseResult: { type: 'text', file } } as Message)
+  expect(note(rows, 3)).toContain('unsaved')
+  expect(note(rows, 3)).not.toContain('private')
+})
+
+test('connector draft uncertainty survives an unrelated save and complete readback', () => {
+  const name = 'output/private.txt'
+  const outputText = 'private contents'
+  const sha256 = createHash('sha256').update(outputText).digest('hex')
+  const op = (id: string, data: object) => pair(id, 'mcp__store__write', {}, JSON.stringify(data))
+  const rows = [...filePlan,
+    ...op('a', { kind: 'draft', saved: false, parts: 1, id: 'a'.repeat(24) }),
+    ...op('b', { kind: 'draft', saved: false, parts: 1, id: 'b'.repeat(24) }),
+    ...op('w', { kind: 'output', readAs: name, sha256, executed: false }),
+    ...pair('r', 'mcp__store__read', {}, JSON.stringify({
+      kind: 'output', name, sha256, outputText, executed: false, offset: 0, next: null,
+    })),
+  ] as Message[]
+  expect(note(rows, 4, connector)).toContain('unsaved')
+  expect(note(rows, 4, connector)).not.toMatch(/private|aaaaa|bbbbb|all verified/)
+  const other = { name: 'mcp__other__write' }
+  const otherRead = { name: 'mcp__other__read' }
+  const unrelated = [...filePlan, ...pair('d', other.name, {}, JSON.stringify({
+    kind: 'draft', saved: false, parts: 1,
+  })), ...rows.slice(-4)] as Message[]
+  expect(note(unrelated, 4, [...connector, other, otherRead])).toContain('unsaved')
+})
 
 test('only an explicit file plan with a writer reserves the save and readback turns', () => {
   const source = 'question from input asking for a script'
