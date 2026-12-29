@@ -5,7 +5,7 @@ import { collectStudyReceipts } from './receipts.js'
 import { stageSection } from './sections.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance } from '../../shared/researchRequest.js'
-import { studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
+import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
 
@@ -53,6 +53,10 @@ test('a capped delivery preserves the API failure and reports only verified prog
   const args = { action: 'review', assessments: [assessment] }
   const checked = { action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 'a', verdict: 'blocked', links: [] }] }
   const rows = [question, ...planned, ...read, ...pair('review', 'ResearchStudy', args, JSON.stringify(checked))] as Message[]
+  expect(reviewedReportReady(rows)).toBe(true)
+  expect(reviewedReportReady([...rows, ...pair('extra', 'Read', { file_path: '/private' }, '1\tNew item')] as Message[])).toBe(false)
+  expect(reviewedReportReady([...filePlan, ...rows.slice(-2)])).toBe(false)
+  expect(reviewedReportReady([question, ...read] as Message[])).toBe(false)
   const annotated = withStudyCutoff(error, rows)
   expect(annotated).toMatchObject({ uuid: 'limit', isApiErrorMessage: true, error: 'max_output_tokens', apiError: 'max_output_tokens' })
   expect(JSON.stringify(annotated)).toContain('API Error: limit')
@@ -68,6 +72,7 @@ test('a capped delivery preserves the API failure and reports only verified prog
     pair('mixed', 'ResearchStudy', args, JSON.stringify({ ...checked, assessments: [{ id: 'b', verdict: 'blocked' }] })),
     pair('same', 'ResearchStudy', args, JSON.stringify({ ...checked, assessments: [...checked.assessments, ...checked.assessments] })),
   ]) {
+    expect(reviewedReportReady([...rows, ...extra] as Message[])).toBe(false)
     const stale = JSON.stringify(withStudyCutoff(error, [...rows, ...extra] as Message[]))
     expect(stale).not.toContain('仍待核实')
     expect(stale).toContain('复核状态未确认')

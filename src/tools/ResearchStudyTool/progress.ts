@@ -6,16 +6,14 @@ import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
+import { missingReviewNote, partialReviewNote } from './reportNotes.js'
 
-// Keep the upstream error and terminal state. Only matched plan/review
-// counts may accompany it. Never replay prose from a truncated response.
-export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
-  const block = error.message.content[0]
-  if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
-      error.message.content.length !== 1 || block?.type !== 'text') return error
+// Reconstruct only the current review. A missing result, conflicting
+// verdict or later failed review invalidates its counts.
+function reviewProgress(rows: readonly Message[]) {
   const history = collectStudyReceipts(rows)
   const plan = history.available && history.checkpoints.find(verifiedStudyPlan)
-  if (!plan) return error
+  if (!plan) return
   const ids = (plan.result as { objectives: string[] }).objectives
   const review = currentStudyReview(history, plan.index)
   let unresolved: number | undefined
@@ -26,6 +24,28 @@ export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[
     const missing = blocked + review.claims.filter(row => row.verdict === 'inconclusive').length
     if (review.blocked === blocked && review.status === (missing ? 'partial' : 'reviewed')) unresolved = missing
   }
+  return { ids, unresolved, review, plan, history }
+}
+
+// A reasoning-only length stop has no user-visible sentence to continue.
+// Leave tool recovery, pending files and fresh evidence to the normal loop.
+export function reviewedReportReady(rows: readonly Message[]) {
+  const result = reviewProgress(rows)
+  if (!result?.review || result.unresolved === undefined) return false
+  const { review, plan, history } = result
+  return !(plan.input as { deliverable?: unknown }).deliverable &&
+    !history.receipts.some(row => row.index > review.started)
+}
+
+// Keep the upstream error and terminal state. Only matched plan/review
+// counts may accompany it. Never replay prose from a truncated response.
+export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
+  const block = error.message.content[0]
+  if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
+      error.message.content.length !== 1 || block?.type !== 'text') return error
+  const result = reviewProgress(rows)
+  if (!result) return error
+  const { ids, unresolved } = result
   const user = rows.findLast(isRecallPrompt)
   const text = user ? parts(user).find(part => part.type === 'text')?.text ?? '' : ''
   const n = ids.length
@@ -149,8 +169,8 @@ export function withStudyReminder(
     remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    pending && 'The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets.',
-    reviewed && status === 'partial' && remaining === 1 && 'Review is partial. Say which findings are unresolved and why.',
+    pending && missingReviewNote,
+    reviewed && status === 'partial' && remaining === 1 && partialReviewNote,
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
     review && !pending && !restartReview && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&

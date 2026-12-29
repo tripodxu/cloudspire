@@ -4,6 +4,7 @@ import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import { getProviderIndexPath, loadProviderIndex } from '../providerTargets'
 import { describeUserStateMutations, fingerprintUserState, realUserConfigDir } from '../sandbox'
 import { studyNames } from './studySessionTools'
+import { missingReviewNote, partialReviewNote, reportRecovery } from '../../../src/tools/ResearchStudyTool/reportNotes'
 
 // Use the CLI wire name here: the host must not initialize the product tool
 // registry (or the user's configuration) during a dry run.
@@ -186,10 +187,7 @@ function isFinalNote(text: unknown, opening = start) {
   const prefixEnd = opening === start && text.startsWith(unverified, start.length)
     ? start.length + unverified.length : opening.length
   const middle = text.slice(prefixEnd, -finalNote.length)
-  const status = [
-    ' The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets.',
-    ' Review is partial. Say which findings are unresolved and why.',
-  ].find(note => middle.endsWith(note))
+  const status = [' ' + missingReviewNote, ' ' + partialReviewNote].find(note => middle.endsWith(note))
   const metadata = (status ? middle.slice(0, -status.length) : middle)
     .replace(/ Incomplete evidence window\. Do not claim full coverage\.$/, '')
   if (!metadata) return true
@@ -209,7 +207,8 @@ function deliveryFlags(body: StudyRequest) {
   let draftReminder = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
-    continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
+    continued = last.content.length === 2 && resume?.type === 'text' &&
+      (resume.text === continuation || resume.text === reportRecovery + '\n') &&
       note?.type === 'text' && typeof note.text === 'string' && note.text.startsWith('<system-reminder>\nActive ResearchStudy.') &&
       note.text.endsWith('</system-reminder>')
     resumed = continued && isFinalNote(note.text)

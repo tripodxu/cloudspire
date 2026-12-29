@@ -15,6 +15,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
     const question = join(root, 'question.txt')
     const out = join(root, 'out')
     let replies = 0
+    let recoveryText = ''
     const answer = 'The source is still missing.'
     const mock = startMockLlmServer((): MockReply => {
       replies++
@@ -45,6 +46,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       ]), async () => ({
         model: cutoff === 'text' ? 'gpt-5.2' : 'mock-model', close() {},
         async send(body, signal) {
+          if (replies === 3) recoveryText = JSON.parse(body).messages.at(-1)?.content?.[0]?.text ?? ''
           const reply = await fetch(mock.url + '/v1/messages', {
             method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
           })
@@ -68,6 +70,10 @@ for (const cutoff of ['text', 'thinking'] as const) test(
         deliveryControls: { cli: { effort: cutoff === 'text' ? 'low' : 'omitted' } },
       })
       expect(replies).toBe(4)
+      if (cutoff === 'thinking') {
+        expect(recoveryText).toContain('Start with the shortest complete answer')
+        expect(recoveryText).not.toMatch(/mid-thought|No original|Obtain the source|Unfinished note/)
+      } else expect(recoveryText).toContain('Resume directly')
       expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
     } finally {
       await mock.stop()

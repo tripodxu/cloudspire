@@ -117,7 +117,8 @@ import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './query/studyDisplay.js'
-import { studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { reportRecovery } from './tools/ResearchStudyTool/reportNotes.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -626,6 +627,7 @@ async function* queryLoop(
     const toolUseBlocks: ToolUseBlock[] = []
     let needsFollowUp = false
     let delivery = false
+    let mayResumeReport = false
     let retryStudy: AssistantMessage | undefined
 
     queryCheckpoint('query_setup_start')
@@ -810,8 +812,9 @@ async function* queryLoop(
             (typeof chosenEffort === 'string' && isEffortLevel(chosenEffort)))
           // Planning nudges do not opt a conversation into study control
           // flow. Keep projected contexts and restricted retries unchanged.
-          const promptMessages = filter && !activeStudy && !projection && !retryStudy &&
-            !toolUseContext.agentId && nativeStudyTool(modelTools)
+          mayResumeReport = !!filter && !activeStudy && !projection && !retryStudy &&
+            !toolUseContext.agentId && !!nativeStudyTool(modelTools)
+          const promptMessages = mayResumeReport
             ? withStudyPlanning(requestMessages, remaining, maxOutputTokensRecoveryCount > 0)
             : requestMessages
           const responseStream = deps.callModel({
@@ -1564,8 +1567,11 @@ async function* queryLoop(
         }
 
         if (!delivery && maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
+          const shortReport = mayResumeReport && !assistantMessages.some(message =>
+            !message.isApiErrorMessage && message.message.content.some(block => block.type === 'text' && block.text.trim())) &&
+            reviewedReportReady(messagesForQuery)
           const recoveryMessage = createUserMessage({
-            content:
+            content: shortReport ? reportRecovery :
               `Output token limit hit. Resume directly — no apology, no recap of what you were doing. ` +
               `Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.`,
             isMeta: true,
