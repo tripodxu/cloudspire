@@ -3,6 +3,7 @@ import { groundedResearchText } from '../../shared/researchProse.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
+import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
@@ -117,8 +118,20 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
         pair.left.coverage?.valid !== statistics.valid || pair.right.coverage?.valid !== statistics.valid)) {
       return revise('coverage', 'Measured row counts disagree with declared coverage. Reconcile gaps on a common sample. Check the requested source hash and scope, then compare again.')
     }
-    return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash, statistics,
+    // Keep the recheck inside this calculation. It inherits the same source,
+    // comparison validity and receipt ID, including during history replay.
+    const raw = input.columns.baseline ? undefined : reviewPairs(source.text, input.columns, { ...statistics, aggregate: undefined })
+    if (!input.columns.baseline && !raw?.verified) {
+      const reason = raw ? 'Disagreement on ' + raw.discrepancies.join(', ') + '.' : 'Could not reproduce the raw pairs.'
+      return revise('table', reason + ' Check the common rows and numerical precision before using these scores.', input.objective)
+    }
+    // The arithmetic tolerance is metadata, not a citable measured value.
+    const pairReview = raw && { ...raw, scope: 'raw', independent: false,
+      tolerance: 'absolute difference <= ' + pairReviewRelativeTolerance + ' times the larger magnitude' }
+    return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash,
+      statistics: pairReview ? { ...statistics, pairReview } : statistics,
       next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
+        (raw ? ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE. Halves follow valid input order. signRobustness tests deleting one pair at a time.' : '') +
         (pair && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
         ' Challenge with a distinct check and cite a numeric metric path in review.' }
   } catch (error) {

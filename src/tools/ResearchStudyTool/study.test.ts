@@ -116,12 +116,97 @@ test('a failed alignment forces correction before scoring and a dependent calcul
   expect(s.run(compare())).toMatchObject({ status: 'compatible' })
   const out = s.run(analyze)
   expect(out).toMatchObject({ status: 'computed', statistics: { valid: 2, mseSkill: -1.5 } })
+  expect(out.statistics).not.toHaveProperty('pairReview')
   const basis = { id: s.last(), quote: '"mseSkill":-1.5' }
   expect(s.run(review({ basis, check: { id: source, quote: 'ref,model,baseline' } }))).toMatchObject({ status: 'revise' })
   const check = s.tool('Read', { file_path: 'holdout' }, 'Another sample gave a negative skill score')
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
   s.run(compare({ unit: 'Pa' }))
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+})
+
+test('a raw pair recheck is part of its own calculation, never an independent result', () => {
+  const s = session()
+  s.run(plan)
+  const body = 'k,x,y\nA,0,2\nB,NA,6\nC,1,5\nD,8,7\nE,3,-999\nF,4,2\nG,5,2'
+  const source = s.tool('mcp__docs__get', { name: 'input' }, data('input', body)).id
+  const input = { action: 'analyze', objective: 'a', source,
+    columns: { reference: 'x', estimate: 'y', keys: ['k'], missing: [-999] } }
+  const out = s.run(input)
+  expect(out).toMatchObject({ status: 'computed', statistics: { pairReview: {
+    verified: true, scope: 'raw', independent: false, pairedRows: 5, excludedRows: 2, signRobustness: 'sensitive',
+    firstHalf: { count: 2, bias: 3, mae: 3 }, secondHalf: { count: 3, bias: -2, mae: 2 },
+    tolerance: expect.stringContaining(String(16 * Number.EPSILON)),
+  } } })
+  expect(JSON.stringify(out)).not.toContain('A,0,2')
+  expect(s.inspect().receipts.filter(row => row.id !== source)).toEqual([expect.objectContaining({ id: out.id })])
+  const basis = { id: out.id, metric: 'pairReview.firstHalf.bias' }
+  const check = { id: out.id, metric: 'pairReview.secondHalf.bias' }
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  const open = { verdict: 'inconclusive', limitation: 'Only one sample is available.' }
+  expect(s.run(review({ ...open, basis }))).toMatchObject({ status: 'partial', assessments: [{
+    links: [{ ...basis, value: 3 }],
+  }] })
+  for (const metric of ['pairReview.verified', 'pairReview.scope', 'pairReview.tolerance', 'pairReview.independent',
+    'pairReview.signRobustness', 'pairReview.firstHalf.rmse', 'paired.firstHalf.bias']) {
+    const invalid = s.run(review({ ...open, basis: { id: out.id, metric } }))
+    expect(invalid).toMatchObject({ status: 'revise', issues: [{ code: 'quote' }],
+      repairs: [{ calculations: [{ id: out.id, metrics: expect.arrayContaining(['pairReview.secondHalf.bias']) }] }] })
+    expect(JSON.stringify(invalid.repairs)).not.toContain(metric)
+  }
+  s.run({ ...compare(), source })
+  const stale = s.run(review({ ...open, basis }))
+  expect(stale).toMatchObject({ status: 'revise', issues: [{ code: 'objective' }],
+    repairs: [{ objective: 'a', calculations: [] }] })
+})
+
+test('disagreement from nested cancellation fails closed without issuing a calculation', () => {
+  const s = session()
+  s.run(plan)
+  // The compensated estimate and bias sums can lose the tiny term when
+  // adding 1 to the correction, then cancelling the two larger scales.
+  const body = 'x,y\n0,1e100\n0,1e-200\n0,1\n0,-1e100\n0,-1'
+  const source = s.tool('mcp__docs__get', { name: 'raw' }, data('raw', body)).id
+  const out = s.run({ action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' } })
+  expect(out).toMatchObject({ status: 'revise', issues: [{ code: 'table', advice: expect.stringContaining('bias') }] })
+  expect(out).not.toHaveProperty('id')
+  expect(out).not.toHaveProperty('statistics')
+  expect(JSON.stringify(out)).not.toContain('1e100')
+  expect(s.inspect().receipts).toEqual([expect.objectContaining({ id: source })])
+})
+
+test('history replay rejects a modified nested recheck even when the main statistics match', () => {
+  const s = session()
+  s.run(plan)
+  const body = 'x,y\n1,2\n2,3\n3,4\n4,5'
+  const source = s.tool('mcp__docs__get', { name: 'sample' }, data('sample', body)).id
+  const input = { action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' } }
+  const forged = runStudyAction(studyInput.parse(input), s.rows as Message[])
+  const stats = forged.statistics as { pairReview: { firstHalf: { bias: number } } }
+  stats.pairReview.firstHalf.bias = 99
+  s.record('ResearchStudy', input, JSON.stringify(forged), false, forged)
+  const result = s.run(review({ basis: { id: forged.id, metric: 'pairReview.firstHalf.bias' },
+    verdict: 'inconclusive', limitation: 'Need other evidence.' }))
+  expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'source' }], repairs: [{ calculations: [] }] })
+})
+
+test('nested pair metrics respect the repair budget across a full plan', () => {
+  const s = session()
+  const objectives = Array.from({ length: 8 }, (_, index) => ({ ...plan.objectives[0], id: 'target' + index }))
+  s.run({ ...plan, objectives })
+  const body = ['date,x,y', ...Array.from({ length: 12 }, (_, i) =>
+    '2000-' + String(i + 1).padStart(2, '0') + ',' + i + ',' + (i + 1))].join('\n')
+  const source = s.tool('mcp__docs__get', { name: 'sample' }, data('sample', body)).id
+  const assessments = objectives.map(({ id }) => {
+    const score = s.run({ action: 'analyze', objective: id, source, columns: { reference: 'x', estimate: 'y' },
+      time: { column: 'date', cadence: 'month', aggregate: 'year', reduction: 'mean' } })
+    return { id, claim: 'Unclear', verdict: 'inconclusive', limitation: 'One cycle.',
+      basis: { id: score.id, metric: 'aggregate.pairReview.secondHalf.bias' } }
+  })
+  const result = s.run({ action: 'review', assessments })
+  expect(result).toMatchObject({ status: 'revise', repairs: assessments.map(({ id, basis }) =>
+    ({ objective: id, calculations: [{ id: basis.id }] })) })
+  expect(JSON.stringify(result).length).toBeLessThan(ResearchStudyTool.maxResultSizeChars)
 })
 
 test('only a later matching read can check a written deliverable, and later edits invalidate it', () => {
@@ -187,14 +272,18 @@ test('calculation repairs list only finite paths for the actual temporal scale',
   const source = s.tool('mcp__docs__get', { name: 'test.csv' }, data('test.csv', body)).id
   const score = s.run({ action: 'analyze', source, objective: 'a', columns: { reference: 'observation', estimate: 'estimate', keys: ['t'] },
     time: { column: 't', cadence: 'month', aggregate: 'year', reduction: 'mean' } })
-  expect(score).toMatchObject({ status: 'computed' })
+  expect(score).toMatchObject({ status: 'computed', statistics: {
+    pairReview: { pairedRows: 12, firstHalf: { count: 6 } }, aggregate: { valid: 1 },
+  } })
+  expect(score.statistics).not.toHaveProperty('aggregate.pairReview')
   const bad = s.run(review({ verdict: 'inconclusive', limitation: 'One cycle only.',
     basis: { id: score.id, metric: 'aggregate.diagnostics.estimate.pearson' } }))
   expect(bad).toMatchObject({ status: 'revise', repairs: [{ objective: 'a', calculations: [
-    { id: score.id, metrics: expect.arrayContaining(['paired.mae', 'aggregate.paired.mae', 'aggregate.ordering.discordant']) },
+    { id: score.id, metrics: expect.arrayContaining(['paired.mae', 'aggregate.paired.mae', 'aggregate.ordering.discordant', 'pairReview.firstHalf.count']) },
   ] }] })
   expect(JSON.stringify(bad.repairs)).not.toContain('pearson')
   expect(JSON.stringify(bad.repairs)).not.toContain('uniqueKeys')
+  expect(JSON.stringify(bad.repairs)).not.toContain('aggregate.pairReview')
 })
 
 test('calculated evidence is scoped to one objective and a repeated calculation cannot reverse a verdict', () => {

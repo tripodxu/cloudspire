@@ -2,6 +2,7 @@ import { columnSpec, parseSample, type scoreTable } from './columns.js'
 
 type Columns = { reference: string, estimate: string, missing?: number[], keys?: string[] }
 type Half = { count: number, mae: number, bias: number }
+export const pairReviewRelativeTolerance = 16 * Number.EPSILON
 type PairReview = {
   verified: boolean
   discrepancies: string[]
@@ -136,7 +137,7 @@ export function reviewPairs(
   function compare(field: string, given: number, expected: number) {
     // No absolute tolerance floor: a tiny but representable error is not zero.
     check(field, Number.isFinite(given) && Number.isFinite(expected) &&
-      Math.abs(given - expected) <= 16 * Number.EPSILON * Math.max(Math.abs(given), Math.abs(expected)))
+      Math.abs(given - expected) <= pairReviewRelativeTolerance * Math.max(Math.abs(given), Math.abs(expected)))
   }
   check('column', statistics.column === selected.data.reference)
   check('compare', statistics.paired.compare === selected.data.estimate)

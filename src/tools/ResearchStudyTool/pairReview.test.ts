@@ -50,6 +50,16 @@ test('rejects an incorrect RMSE even where bias, mean absolute error and extreme
   expect(result?.verified).toBe(false)
 })
 
+test('the advertised relative tolerance admits rounding noise only within its bound', () => {
+  const text = errors([1, 1])
+  const stats = scoreTable(text, pair)
+  const shifted = (steps: number) => reviewPairs(text, pair, {
+    ...stats, paired: { ...stats.paired!, mae: 1 + steps * Number.EPSILON },
+  })
+  expect(shifted(16)?.verified).toBe(true)
+  expect(shifted(17)?.discrepancies).toEqual(['mae'])
+})
+
 test('one-row deletions include reversals and ties, and respect the minimum sample sizes', () => {
   expect(review(errors([2]))).toEqual({ verified: true, discrepancies: [], pairedRows: 1, excludedRows: 0 })
   for (const [values, expected] of [
