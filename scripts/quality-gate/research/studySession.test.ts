@@ -412,6 +412,40 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   }
 }, 60_000)
 
+test('an endpoint ignoring a research delivery turn cannot launch another tool or claim a successful answer', async () => {
+  const f = fixture()
+  let calls = 0
+  const mock = startMockLlmServer((): MockReply => {
+    calls++
+    return { kind: 'message', stopReason: 'tool_use', content: calls === 1 ? [
+      { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+        action: 'plan', purpose: 'design', objectives: [
+          { id: 'p', question: 'Does this transfer?', test: 'Separate validation', alternative: 'Shared upstream' },
+        ],
+      } },
+    ] : [
+      { type: 'tool_use', name: 'mcp__study__write', id: 'invalid', input: { name: 'extra.md', text: 'An unsupported result.' } },
+    ] }
+  })
+  try {
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '2']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(calls).toBe(2)
+    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true })
+    expect(record.evidence).toMatchObject({ filesCreated: 0, reviewStatus: 'missing' })
+    expect(record).toMatchObject({ status: 'failed', resultError: true, malformed: false })
+    expect(record.calls.map(item => item.tool)).toEqual(['ResearchStudy'])
+    expect(JSON.stringify(record)).not.toContain('An unsupported result.')
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 for (const recover of [true, false]) test('the CLI counts output limits ' +
   (recover ? 'before a successful recovery' : 'through the final error without double counting'), async () => {
   const f = fixture()

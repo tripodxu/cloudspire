@@ -1,6 +1,36 @@
 import type { AssistantMessage, StreamEvent } from '../types/message.js'
 
 type Visible = StreamEvent | AssistantMessage
+
+// A provider can ignore tool_choice=none. Suppress both representations
+// before the UI, transcript, streaming executor and batch executor see them.
+export function createStudyDeliveryGuard() {
+  const hidden = new Set<number>()
+  let blocked = false
+  function reset() {
+    hidden.clear()
+    blocked = false
+  }
+  function project(row: Visible): Visible | undefined {
+    if (row.type === 'assistant') {
+      const content = row.message.content.filter(block => block.type !== 'tool_use')
+      if (content.length === row.message.content.length) return row
+      blocked = true
+      if (!content.length) return
+      return withContent(row, content)
+    }
+    const { event } = row
+    if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
+      hidden.add(event.index)
+      return
+    }
+    if (event.type === 'content_block_delta' && (hidden.has(event.index) || event.delta.type === 'input_json_delta')) return
+    if (event.type === 'content_block_stop' && hidden.delete(event.index)) return
+    return row
+  }
+  return { project, reset, get blocked() { return blocked } }
+}
+
 function projected(row: AssistantMessage, next: () => string): AssistantMessage {
   const response = row.message
   let changed = false
@@ -11,7 +41,11 @@ function projected(row: AssistantMessage, next: () => string): AssistantMessage 
     changed = true
     return { ...block, text }
   })
-  if (!changed) return row
+  return changed ? withContent(row, content) : row
+}
+
+function withContent(row: AssistantMessage, content: AssistantMessage['message']['content']): AssistantMessage {
+  const response = row.message
   // The provider updates usage and terminal fields after yielding a block.
   return { ...row, message: {
     ...response, content,

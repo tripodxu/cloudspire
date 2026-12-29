@@ -113,8 +113,8 @@ import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
-import { createStudyDisplay } from './query/studyDisplay.js'
-import { withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { createStudyDeliveryGuard, createStudyDisplay } from './query/studyDisplay.js'
+import { studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -765,7 +765,8 @@ async function* queryLoop(
           // A tool result from the last permitted call has no subsequent
           // turn in which to answer. Only an active main study reserves it.
           const delivery = !projection && remaining === 1 && requestMessages !== messagesForQuery
-          for await (const event of deps.callModel({
+          const guard = delivery ? createStudyDeliveryGuard() : undefined
+          for await (const rawEvent of deps.callModel({
             messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
@@ -786,6 +787,7 @@ async function* queryLoop(
               fallbackModel,
               onStreamingFallback: () => {
                 streamingFallbackOccured = true
+                guard?.reset()
               },
               querySource,
               agents: toolUseContext.options.agentDefinitions.activeAgents,
@@ -821,6 +823,9 @@ async function* queryLoop(
             },
           })) {
             if (contextRevoked) break
+            const event = guard && (rawEvent.type === 'assistant' || rawEvent.type === 'stream_event')
+              ? guard.project(rawEvent) : rawEvent
+            if (!event) continue
             if (projection && event.type === 'stream_event') {
               const part = event.event
               if (part.type === 'message_start') projection.reported(part.message?.usage)
@@ -994,6 +999,11 @@ async function* queryLoop(
             }
           }
           if (display && !contextRevoked) yield* display.finish()
+          if (guard?.blocked && !contextRevoked && !toolUseContext.abortController.signal.aborted) {
+            const failure = createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery) })
+            assistantMessages.push(failure)
+            yield failure
+          }
           queryCheckpoint('query_api_streaming_end')
           if (projection) {
             const response = assistantMessages.at(-1)

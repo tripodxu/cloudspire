@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AssistantMessage, StreamEvent } from '../types/message.js'
-import { createStudyDisplay } from './studyDisplay.js'
+import { createStudyDeliveryGuard, createStudyDisplay } from './studyDisplay.js'
 
 const filter = (text: string) => text.replaceAll('unlocated.work', '[source omitted]')
 function frame(event: object) {
@@ -9,6 +9,26 @@ function frame(event: object) {
 const begin = (index: number, text = '') => frame({ type: 'content_block_start', index, content_block: { type: 'text', text } })
 const delta = (index: number, text: string) => frame({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } })
 const end = (index: number) => frame({ type: 'content_block_stop', index })
+
+test('an ignored no-tools directive cannot leak arguments into the stream or launch an action', () => {
+  const guard = createStudyDeliveryGuard()
+  const tool = { type: 'tool_use', name: 'Write', id: 'invalid', input: { text: 'private' } }
+  expect(guard.project(frame({ type: 'content_block_start', index: 2, content_block: tool }))).toBeUndefined()
+  expect(guard.project(frame({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: 'private' } }))).toBeUndefined()
+  expect(guard.project(end(2))).toBeUndefined()
+  const partial = { type: 'assistant', message: { content: [{ type: 'text', text: 'Partial' }, tool] } } as AssistantMessage
+  const visible = guard.project(partial)
+  expect(JSON.stringify(visible)).not.toContain('private')
+  expect(JSON.stringify(visible)).toContain('Partial')
+  expect(guard.blocked).toBe(true)
+  expect(guard.project({ ...partial, message: { ...partial.message, content: [tool] } } as AssistantMessage)).toBeUndefined()
+  const usage = frame({ type: 'message_delta', usage: { output_tokens: 90 } })
+  expect(guard.project(usage)).toBe(usage)
+  expect(guard.project(delta(1, 'untouched'))).toEqual(delta(1, 'untouched'))
+  expect(partial.message.content[1]).toBe(tool)
+  guard.reset()
+  expect(guard.blocked).toBe(false)
+})
 
 test('a publication split across deltas stays out of the preview and transcript', () => {
   const display = createStudyDisplay(filter)

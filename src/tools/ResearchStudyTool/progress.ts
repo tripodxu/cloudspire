@@ -4,6 +4,16 @@ import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usable } from './sources.js'
 
+export function studyDeliveryFailure(rows: readonly Message[]) {
+  const user = rows.findLast(isRecallPrompt)
+  const text = user ? parts(user).find(block => block.type === 'text')?.text ?? '' : ''
+  if (/[ぁ-ヿ]/u.test(text)) return '調査の上限に達しました。追加の操作は実行していません。既存の結果は未完了です。'
+  if (/[가-힣]/u.test(text)) return '연구 호출 한도에 도달했습니다. 추가 작업을 실행하지 않았으며 기존 결과는 미완료 상태입니다.'
+  if (/[論驗證據]/u.test(text)) return '本輪研究已到呼叫上限。模型又請求了工具，未執行這些操作。目前結果仍需複核。'
+  if (/\p{Script=Han}/u.test(text)) return '本轮研究已到调用上限。模型又请求了工具，未执行这些操作。已有结果仍需复核。'
+  return 'The study reached its turn limit. The model requested more tools during delivery. Those actions were not run. Treat existing results as incomplete.'
+}
+
 function hasStudyCall(rows: Message[]) {
   for (let i = rows.length - 1; i >= 0 && rows.length - i <= 4096; i--) {
     const row = rows[i]!
