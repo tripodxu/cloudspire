@@ -260,6 +260,7 @@ test('a checked analysis program can proceed to a permitted run or a qualified r
   const checked = rows('analysis')
   expect(note(checked, 4, shell)).toContain('if execution was requested and permitted')
   expect(note(checked, 4, shell)).toContain('shapes, masks, time bounds and units')
+  expect(note(checked, 4, shell)).toContain('first and last valid')
   expect(note(checked, 1, shell)).not.toContain('shapes, masks')
   expect(note(checked, 4, shell, true)).not.toContain('shapes, masks')
   expect(note(checked, 4, shell)).not.toMatch(/private|observations|\.py/)
@@ -383,6 +384,11 @@ test('a first long file reserves separate draft, commit, read and review turns o
   expect(ongoing).toContain('same writer')
   expect(later).not.toContain('one short first part')
   expect(later).toContain('same writer')
+  for (const next of [first, ongoing, later]) {
+    expect(next).toContain('first and last valid')
+    expect(next).toContain('known sign')
+  }
+  expect(note([...filePlan, ...part] as Message[], 5, writer)).not.toContain('known sign')
   expect(later).not.toContain('cccccc')
   const { FileWriteTool } = require('../FileWriteTool/FileWriteTool.js') as typeof import('../FileWriteTool/FileWriteTool.js')
   const { ResearchStudyTool } = require('./ResearchStudyTool.js') as typeof import('./ResearchStudyTool.js')

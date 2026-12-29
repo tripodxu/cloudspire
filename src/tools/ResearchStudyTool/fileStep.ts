@@ -114,7 +114,9 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
   return { checked: targets.size, last: files.sort((a, b) => b.write.index - a.write.index)[0] }
 }
 
-const programCheck = 'Trace one sample through shapes, masks, time bounds and units to each output. Check empty subsets and scale factors in tables and figures.'
+const programCheck = 'Trace the first and last valid records through shapes, masks, time bounds and units to each output. ' +
+  'Check neighbor indices, empty or constant subsets, and missing values before averaging. ' +
+  'Hand-check a small case with known sign and scale. Compare saved outputs if available.'
 
 // Suggest only the next step. An inspection has no execution authority.
 // Keep a pending launch distinct from its completion and from polling
@@ -249,6 +251,7 @@ export function fileStep(
   if (status === 'draft') return {
     message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. ' +
       (remaining !== undefined && remaining >= 5 ? 'Add just one short final section if needed, then commit in a separate turn. ' : '') +
+      (goal === 'program' ? programCheck + ' Finish one test before optional extensions. ' : '') +
       'Reserve a read, review and answer. Report any missing parts.',
   }
   // Two parts, save, read, review, answer. Do not start a new draft
