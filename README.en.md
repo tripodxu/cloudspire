@@ -71,7 +71,7 @@ cloudspire is a **desktop Claude Code workspace** for macOS, Windows, and Linux:
 
 1. Download the desktop installer for your system and processor from [Releases](https://github.com/tripodxu/cloudspire/releases). On Windows x64, pick the file ending in `Windows-x64-Setup.exe`. No separate Bun installation is required.
 2. Follow the [installation guide](docs/en/start/install.md). If your system blocks the installer, check its source and version first.
-3. Try the [weather research walkthrough](docs/en/cases/weather-research.md) with four synthetic forecast pairs and no API key. To chat with the agent or generate hypotheses, [connect a model](docs/en/start/models.md).
+3. Try the [weather research walkthrough](docs/en/cases/weather-research.md) with four synthetic forecast pairs and no API key. The [Nimbus-12 demo kit](examples/research-demo/README.md) adds a Chinese presentation guide, a sample paper, and a missing-data exercise. To chat with the agent or generate hypotheses, [connect a model](docs/en/start/models.md).
 4. Mobile (optional; the app interface is currently Chinese only): on Android, download `cloudspire-mobile-*.apk` from Releases; on iPhone, install TestFlight and open the [public link](https://testflight.apple.com/join/Nd49JrWZ). The mobile app needs desktop v0.7.6 or later. Pair it by scanning the QR code under **Phone connection** in the desktop app: connect directly on the same Wi-Fi, or through Cloudflare when you are away. See [Mobile app and remote connection](docs/en/desktop/remote.md).
 
 For source builds, see the [contributor guide](docs/en/internals/contributing.md). Use **Bun 1.5.0** on Windows.

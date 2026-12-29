@@ -71,7 +71,7 @@ cloudspire 是一个**桌面端 Claude Code 工作台**：多会话与全局搜�
 
 1. 从 [Releases](https://github.com/tripodxu/cloudspire/releases) 下载适合系统和处理器的桌面安装包。Windows x64 选 `Windows-x64-Setup.exe` 结尾的文件，无需另装 Bun。
 2. 按[安装指南](docs/start/install.md)完成安装。遇到系统拦截时，先核实安装包来源与版本。
-3. 先试试[气象研究复算](docs/cases/weather-research.md)，用四对合成数据验证预报误差，无需密钥。要让 Agent 对话或提出假设，请先[连接模型](docs/start/models.md)。
+3. 先试试[气象研究复算](docs/cases/weather-research.md)，用四对合成数据验证预报误差，无需密钥。[Nimbus-12 演示包](examples/research-demo/README.md)还提供可投屏的分步讲义、样文和缺测练习。要让 Agent 对话或提出假设，请先[连接模型](docs/start/models.md)。
 4. 手机端（可选）：Android 在 Releases 下载 `cloudspire-mobile-*.apk` 安装；iPhone 先装 TestFlight，再打开[公开链接](https://testflight.apple.com/join/Nd49JrWZ)加入测试。手机 App 需要桌面端 v0.7.6 或更新版本。在桌面端「手机连接」里扫码配对，同一 Wi-Fi 直连，外出用 Cloudflare 连接，详见 [手机 App 与远程连接](docs/desktop/remote.md)。
 
 从源码开发或打包请看[贡献指南](docs/internals/contributing.md)。Windows 本地使用 **Bun 1.5.0**。
