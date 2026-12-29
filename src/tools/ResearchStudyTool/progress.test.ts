@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import type { Message } from '../../types/message.js'
 import { studyBudget, withStudyReminder } from './progress.js'
 
@@ -13,6 +14,78 @@ JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] }))
 const read = pair('r', 'Read', { file_path: 'private' }, '1\tprivate instrument log')
 const active = [user, ...planned, ...read] as Message[]
 const tools = [{ name: 'ResearchStudy' }]
+
+test('only an explicit file plan with a writer reserves the save and readback turns', () => {
+  const source = 'question from input asking for a script'
+  const rows = (deliverable?: string) => [user, ...pair('k', 'ResearchStudy', {
+    action: 'plan', purpose: 'analysis', deliverable,
+    objectives: [{ id: 'a', question: 'A problem', test: 'run a baseline', alternative: 'bias' }],
+  }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] })),
+  ...pair('source', 'Read', { file_path: 'input' }, source)] as Message[]
+  const all = [...tools, { name: 'Write' }, { name: 'Read' }]
+  const program = rows('program')
+  const hint = (messages: Message[], available = all, n = 4) =>
+    JSON.stringify(withStudyReminder(messages, available, undefined, n).at(-1))
+  expect(hint(program)).toContain('smallest runnable')
+  expect(hint(program)).not.toContain(source)
+  expect(hint(rows())).not.toContain('smallest runnable')
+  expect(hint(rows('unknown'))).not.toContain('smallest runnable')
+  expect(hint(program, tools)).not.toContain('smallest runnable')
+  expect(hint(program, all, 1)).not.toContain('smallest runnable')
+  expect(hint(program, all, 1)).toContain('without tools')
+
+  const reviewed = [...program, ...pair('v', 'ResearchStudy', { action: 'review' },
+    JSON.stringify({ action: 'review', status: 'partial' }))] as Message[]
+  expect(hint(reviewed)).toContain('smallest runnable')
+  expect(hint(reviewed)).not.toContain('Call review')
+  const written = [...reviewed, ...pair('w', 'Write', { file_path: '/private/program.py' }, 'Success')] as Message[]
+  expect(hint(written, all, 2)).toContain('Read back')
+  expect(hint(written, all, 2)).not.toContain('private')
+  function readOutput(filePath: string) {
+    const [call, result] = pair('back', 'Read', { file_path: filePath }, '1\tprint(1)')
+    const file = { filePath, startLine: 1, numLines: 1, totalLines: 1, content: 'print(1)' }
+    return [...written, call, { ...result, toolUseResult: { type: 'text', file } }] as Message[]
+  }
+  const checked = readOutput('/private/program.py')
+  expect(withStudyReminder(checked, all, undefined, 3)).toBe(checked)
+  expect(hint(readOutput('/private/other.py'))).toContain('Read back')
+  const failed = structuredClone(written)
+  const failure = failed.at(-1) as unknown as { message: { content: { is_error?: boolean }[] } }
+  failure.message.content[0]!.is_error = true
+  expect(hint(failed)).not.toContain('Read back')
+  expect(hint(failed)).toContain('Do not repeat')
+})
+
+test('a connector draft remains unsaved and only a complete, linked readback retires file reminders', () => {
+  const messages = [user, ...pair('p', 'ResearchStudy', {
+    action: 'plan', purpose: 'design', deliverable: 'document',
+    objectives: [{ id: 'a', question: 'Study design', test: 'independent replication', alternative: 'selection' }],
+  }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] })),
+  ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({ action: 'review', status: 'partial' }))] as Message[]
+  const all = [...tools, { name: 'mcp__local__write' }, { name: 'mcp__local__read' }]
+  const hint = (rows: Message[]) => JSON.stringify(withStudyReminder(rows, all, undefined, 3).at(-1))
+  const append = (id: string, tool: string, data: object) => messages.push(...pair(id, tool, {}, JSON.stringify(data)) as Message[])
+  append('d', 'mcp__local__write', { kind: 'draft', saved: false, id: 'a'.repeat(24) })
+  expect(hint(messages)).toContain('unsaved')
+  expect(hint(messages)).not.toContain('aaaaaaaa')
+  const name = 'output/internal.txt'
+  const outputText = 'private evidence'
+  const sha256 = createHash('sha256').update(outputText).digest('hex')
+  append('w', 'mcp__local__write', { kind: 'output', name: 'internal.txt', readAs: name, sha256, executed: false })
+  expect(hint(messages)).toContain('Read back')
+  const page = { kind: 'output', name, sha256, outputText, executed: false, offset: 0, next: null }
+  append('foreign', 'mcp__external__read', page)
+  append('unrelated', 'mcp__local__read', { ...page, name: 'another file' })
+  append('gap', 'mcp__local__read', { ...page, offset: 5 })
+  append('wrong', 'mcp__local__read', { ...page, outputText: 'other bytes' })
+  expect(hint(messages)).toContain('Read back')
+  expect(hint(messages)).not.toContain('private')
+  append('one', 'mcp__local__read', { ...page, outputText: outputText.slice(0, 8), next: 8 })
+  expect(hint(messages)).toContain('Read back')
+  append('two', 'mcp__local__read', { ...page, outputText: outputText.slice(8), offset: 8 })
+  expect(withStudyReminder(messages, all, undefined, 3)).toBe(messages)
+  expect(hint(messages)).not.toContain('Read back')
+})
 
 test('the last two bounded requests preserve a review and answer even after a partial review', () => {
   const done = [...active, ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({

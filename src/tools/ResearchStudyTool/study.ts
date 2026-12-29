@@ -15,6 +15,8 @@ import { auditLink, receiptId, samePaper, studySources, usable, type StudySource
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
     .describe('literature: assess published evidence. analysis: run tests on data. design: propose a protocol.'),
+  deliverable: z.enum(['program', 'document', 'data', 'figure']).optional()
+    .describe('Only if the user requested a file, identify the primary output. Omit for chat or read-only work.'),
   objectives: z.array(z.strictObject({
     id: objective, question: note, test: note, alternative: note,
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
@@ -383,6 +385,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
+      ...(input.deliverable && { delivery: 'Keep the requested file small and complete. Use the permitted writer, verify by a separate read, then review. A draft is unsaved. Report missing outputs and unexecuted code.' }),
       next: input.purpose === 'literature'
         ? 'Read original papers. Use inspect for receipt IDs. On each paper link copy a short unique body phrase from one printed line and the exact title and identifier from its header. A quotation establishes what was reported, not independent confirmation.'
         : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }

@@ -29,6 +29,11 @@ test('a dry run never contacts a provider or creates output and both modes see t
     expect(studyPrompt(data, true)).toContain('a minimal validation plan with a baseline and stopping rule')
     expect(studyPrompt(data, false)).toContain(data.question)
     expect(studyPrompt(data, false)).not.toContain(f.root)
+    for (const previous of [true, false]) {
+      expect(studyPrompt(data, previous)).toContain('create files only when requested')
+      expect(studyPrompt(data, previous)).not.toContain('Requested deliverables')
+      expect(studyPrompt({ ...data, deliverables: 'One script' }, previous)).toContain('Requested deliverables\nOne script')
+    }
     let connected = false
     const receipt = await runStudy(options, async () => { connected = true; throw Error('unexpected') })
     expect(receipt.status).toBe('dry-run')
