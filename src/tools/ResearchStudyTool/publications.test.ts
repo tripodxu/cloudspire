@@ -313,6 +313,63 @@ test('bulleted author-year articles use a single verified record even without a 
   expect(checked(finding)).toBe(finding)
 })
 
+test('consecutive rejected citation items omit orphan page locators without losing a mixed finding', () => {
+  const s = turn()
+  s.run(s.plan)
+  const checked = studyPublicationFilter(s.rows)!
+  const unknown = '“An unlocated passage in a different study.”'
+  const list = ['- ' + unknown + ' (Example, 2021)', '- ' + unknown + '（同上，p. 32）',
+    '- ' + unknown + '（同上，pp. 33、35）', '- ' + unknown + '（第 37 页）']
+  const findings = [
+    '- 空白样本占 15%，另见 ' + unknown + '（第 39 页）。',
+    '- [表格](https://data.invalid/table.csv)',
+    '- ' + '`' + 'print("example")' + '`',
+    '| 记录 | 12 | ' + unknown + ' |', '~~~text', ...list, '~~~',
+    '- 〔引文未核验〕（同上，p. 34）',
+  ]
+  for (const newline of ['\n', '\r\n']) {
+    const text = [...list, ...findings, ...list].join(newline)
+    const out = checked(text)
+    const notice = '- 〔未核验的引证已省略〕'
+    expect(out).toBe([notice, ...findings.map((line, i) =>
+      i === 0 || i === 3 ? line.replace(unknown, '〔引文未核验〕') : line), notice].join(newline))
+    expect(checked(out)).toBe(out)
+  }
+})
+
+test('omission notices are local to a list, language and indentation, including across provider blocks', () => {
+  const checked = studyPublicationFilter([user(envelope + 'Check sources.')])!
+  for (const [title, notice] of [
+    ['Notes', '〔unverified citations omitted〕'], ['说明', '〔未核验的引证已省略〕'],
+    ['證據', '〔未核驗的引證已省略〕'], ['まとめ', '〔未確認の引用を省略〕'], ['요약', '〔확인되지 않은 인용 생략〕'],
+  ] as const) {
+    const text = [title, '1. 10.0000/unknown', '2. 10.0000/other (ibid., pp. 11–15)',
+      '   - 10.0000/other', '', '- 10.0000/unknown', '- 10.0000/other', ''].join('\n')
+    const safe = checked(text)
+    expect(safe).toBe([title, '1. ' + notice, '   - ' + notice, '', '- ' + notice, ''].join('\n'))
+    expect(checked(safe)).toBe(safe)
+  }
+})
+
+test('a trailing parenthetical attribution must match the quoted body in the same item', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  for (const tail of [' (Fixture, 2020)', '（Fixture, 2020, p. 6）', ' (Fixture et al., 2020)']) {
+    const valid = '“' + assessment.basis.quote + '”' + tail
+    expect(checked(valid)).toBe(valid)
+    const wrong = checked('“' + assessment.check.quote + '”' + tail)
+    expect(wrong).not.toMatch(/Second fixture study|Fixture|2020|p\. 6/u)
+    expect(wrong).toMatch(/quotation|引文/u)
+    const separate = '“' + assessment.check.quote + '”\n\nA separate finding' + tail
+    expect(checked(separate)).toBe(separate)
+  }
+  const variable = '变量“ABC” (Fixture, 2020)'
+  expect(checked(variable)).toBe(variable)
+  const evidence = '- “' + assessment.check.quote + '” (Example, 2021)'
+  const list = ['- 10.0000/unseen', evidence, '- 10.0000/unseen'].join('\n')
+  expect(checked(list)).toBe(['- 〔unverified citations omitted〕', evidence, '- 〔unverified citations omitted〕'].join('\n'))
+})
+
 test('a formatted page attribution binds the quotation to that paper, including in a blockquote', () => {
   const { rows, assessment } = reviewed(true)
   const checked = studyPublicationFilter(rows)!

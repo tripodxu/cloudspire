@@ -96,12 +96,12 @@ function linkedPapers(
   return papers
 }
 
-function warning(text: string) {
-  if (/[ぁ-ヿ]/u.test(text)) return '〔出典未確認〕'
-  if (/[가-힣]/u.test(text)) return '〔미확인 문헌〕'
-  if (/[獻論驗證據]/u.test(text)) return '〔文獻未核驗〕'
-  if (/\p{Script=Han}/u.test(text)) return '〔文献未核验〕'
-  return '〔unverified citation〕'
+function warning(text: string, omitted = false) {
+  if (/[ぁ-ヿ]/u.test(text)) return omitted ? '〔未確認の引用を省略〕' : '〔出典未確認〕'
+  if (/[가-힣]/u.test(text)) return omitted ? '〔확인되지 않은 인용 생략〕' : '〔미확인 문헌〕'
+  if (/[獻論驗證據]/u.test(text)) return omitted ? '〔未核驗的引證已省略〕' : '〔文獻未核驗〕'
+  if (/\p{Script=Han}/u.test(text)) return omitted ? '〔未核验的引证已省略〕' : '〔文献未核验〕'
+  return omitted ? '〔unverified citations omitted〕' : '〔unverified citation〕'
 }
 
 const paperLabel = /(?:\b(?:paper|article|publication|study|title|doi|arxiv)\b|论文|論文|文献|文獻|논문)/iu
@@ -257,13 +257,23 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     const phrase = /^(\x60+)([^\x60\n]+)\1$/u.exec(words)?.[2] ?? words
     const title = compact(phrase)
     const nearby = text.slice(Math.max(0, m.index - 48), m.index)
+    // A parenthetical citation immediately after a quotation attributes
+    // the words to that record. Do not infer this across sentences or lines.
+    const end = m.index + m[0].length
+    const trailing = literature && (m[3] || m[5]) ? spans.find(s => s.kind === 'author' &&
+      s.start >= end && s.start - end <= 8 && text[s.start] === '(' && /^[ \t*_]*$/u.test(text.slice(end, s.start))) : undefined
+    const markQuote = () => {
+      const matches = (trailing?.matches ?? papers).filter(p => p.locates(phrase))
+      if (trailing) trailing.matches = matches
+      mark(m.index, m[0], 'quote', matches)
+    }
     if (m[5]) {
-      if (literature && attribution.test(nearby)) mark(m.index, m[0], 'quote', papers.filter(p => p.locates(phrase)))
+      if (literature && attribution.test(nearby)) markQuote()
       continue
     }
     const titleMatches = papers.filter(p => compact(p.title) === title)
     if (m[3] && !titleMatches.length) {
-      const nearAuthor = spans.some(s => s.kind === 'author' && s.end <= m.index &&
+      const nearAuthor = trailing || spans.some(s => s.kind === 'author' && s.end <= m.index &&
         (m.index - s.end <= 4 || (m.index - s.end <= 96 && pageAttribution.test(text.slice(s.end, m.index)))))
       const literal = literature && directQuotation(nearby, phrase)
       if (!literal && !nearAuthor && !paperLabel.test(nearby.slice(-24))) continue
@@ -273,7 +283,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       const named = introducesTitle.test(nearby)
       if (!literal && !named && label) continue
       if (!named && (literal || (literature && nearAuthor))) {
-        mark(m.index, m[0], 'quote', papers.filter(p => p.locates(phrase)))
+        markQuote()
         continue
       }
     }
@@ -351,6 +361,38 @@ function startsReference(line: string, inList: boolean) {
     (/[《『]/u.test(plain) || plain.search(narrativeCitation) >= 0 || plain.search(authorYearCitation) >= 0)
 }
 
+// Keep only a single notice for adjacent list items whose entire evidence
+// was removed. Literal markers, mixed findings and layout boundaries survive.
+function compactOmissions(raw: string, safe: string, notice: string) {
+  if (safe === raw) return safe
+  const before = raw.split(/(?<=\n)/u)
+  const lines = safe.split(/(?<=\n)/u)
+  if (before.length !== lines.length) return safe
+  const quote = quoteWarning(notice)
+  const omission = warning(raw, true)
+  const output: string[] = []
+  let previous = ''
+  for (const [i, line] of lines.entries()) {
+    const source = before[i]!
+    const prefix = listItem.exec(line)?.[0]
+    if (prefix && source !== line && source.startsWith(prefix) && !source.includes('|') &&
+        !source.includes(notice) && !source.includes(quote) && (line.includes(notice) || line.includes(quote))) {
+      const rest = line.slice(prefix.length).replaceAll(notice, '').replaceAll(quote, '').trim()
+        .replace(/^[（(]|[）)][。.]?$/gu, '').trim().replace(/^(?:同上|ibid\.?|상동)\s*[,，]?\s*/iu, '')
+      if (!rest || /^(?:pp?\.\s*\d+(?:\s*[-–—,，、]\s*\d+)*|第\s*\d+\s*[页頁]|\d+\s*(?:쪽|ページ))$/iu.test(rest)) {
+        const family = prefix.replace(/\d+/u, '#')
+        const item = family === previous ? output.pop()!.trimEnd() : prefix + omission
+        output.push(item + (line.match(/\r?\n$/u)?.[0] ?? ''))
+        previous = family
+        continue
+      }
+    }
+    output.push(line)
+    previous = ''
+  }
+  return output.join('')
+}
+
 function display(text: string, papers: Paper[], literature: boolean) {
   const notice = warning(text)
   let fence = '', references = false, paragraph = '', entry = ''
@@ -404,7 +446,7 @@ function display(text: string, papers: Paper[], literature: boolean) {
     }
   }
   flush()
-  return output.join('')
+  return compactOmissions(text, output.join(''), notice)
 }
 
 // Apply the same citation checks to the exact read-back text before

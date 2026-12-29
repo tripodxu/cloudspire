@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { AssistantMessage, StreamEvent } from '../types/message.js'
+import type { AssistantMessage, Message, StreamEvent } from '../types/message.js'
+import { studyPublicationFilter } from '../tools/ResearchStudyTool/publications.js'
 import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './studyDisplay.js'
 
 const filter = (text: string) => text.replaceAll('unlocated.work', '[source omitted]')
@@ -154,6 +155,23 @@ test('consecutive provider blocks cannot reconstruct an unlocated citation in th
   const flushed = [...display.push(fallback), ...display.finish()]
   expect(JSON.stringify(flushed)).not.toMatch(/unlo|cated\.work/)
   expect(JSON.stringify(flushed)).toContain('source omitted')
+})
+
+test('rejected citation lists split across provider blocks produce one omission in preview and transcript', () => {
+  const content = '<research-brainstorm-request>\nResearch Brainstorm mode.\n</research-brainstorm-request>\n\nCheck sources.'
+  const checked = studyPublicationFilter([{ type: 'user', uuid: 'user', message: { content } } as Message])!
+  const display = createStudyDisplay(checked)
+  const chunks = ['Notes\n- 10.0000/unknown\n', '- 10.0000/other (ibid., p. 7)\n', '- Value: 4']
+  const visible = chunks.flatMap((text, index) => {
+    const row = { type: 'assistant', uuid: String(index), message: { content: [{ type: 'text', text }] } } as AssistantMessage
+    return [begin(index), delta(index, text), row, end(index)].flatMap(item => display.push(item))
+  })
+  visible.push(...display.finish())
+  const preview = visible.flatMap(v => v.type === 'stream_event' && v.event.type === 'content_block_delta' &&
+    v.event.delta.type === 'text_delta' ? [v.event.delta.text] : []).join('')
+  const transcript = visible.flatMap(v => v.type === 'assistant' ? v.message.content : [])
+  expect(preview).toBe('Notes\n- 〔unverified citations omitted〕\n- Value: 4')
+  expect(transcript.map(block => block.type === 'text' && block.text).join('')).toBe(preview)
 })
 
 test('empty blocks, repeated seeds and abandoned attempts cannot flush stale content', () => {
