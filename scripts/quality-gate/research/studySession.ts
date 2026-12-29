@@ -274,32 +274,92 @@ function projectSeries(input: unknown) {
   if (Object.keys(out).length) return out
 }
 
-// Results and requests can contain private quotes, hypotheses or tool inputs.
-// Only computed analyses can expose their projected measurements.
-export function summarizeStudyResult(requested: unknown, content: unknown, failed = false) {
-  const action = safeAction(requested)
-  const empty = { action, status: failed ? 'error' : 'invalid', issueCount: 0, issueCodes: [] as string[], blocked: 0, receiptCount: 0 }
-  if (failed || action === 'unknown') return empty
+const validationCodes = new Set([
+  'invalid_type', 'invalid_value', 'invalid_format', 'invalid_union', 'unrecognized_keys',
+  'too_small', 'too_big', 'not_multiple_of', 'invalid_key', 'invalid_element', 'custom',
+])
+const validationFields = new Set([
+  'action', 'purpose', 'deliverable', 'objectives', 'question', 'test', 'alternative', 'matchFields',
+  'objective', 'source', 'comparison', 'left', 'right', 'alsoFor', 'columns', 'reference', 'estimate',
+  'baseline', 'keys', 'missing', 'time', 'series', 'quality', 'column', 'value', 'at', 'from', 'to',
+  'resume', 'assessments', 'id', 'claim', 'verdict', 'basis', 'check', 'limitation', 'change',
+  'quote', 'metric', 'observation', 'utc', 'paper', 'title', 'doi', 'author', 'year', 'deliveries', 'write', 'read',
+  'name', 'offset', 'text', 'compare', 'stage', 'after', 'commit',
+])
+
+function knownIssueCodes(issues: { code?: unknown }[]) {
+  const codes = new Set<string>()
+  for (const issue of issues) {
+    if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
+  }
+  return [...codes]
+}
+
+function toolText(content: unknown) {
   const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
     ? content[0].text : content
-  if (typeof text !== 'string' || text.length > 131_072) return empty
+  return typeof text === 'string' && text.length <= 131_072 ? text : undefined
+}
+
+// CLI validation details can contain arbitrary argument previews, unknown
+// keys and provider text. Never record messages, paths, indices or values.
+function failureSummary(action: string, content: unknown, details: unknown) {
+  const text = toolText(content) ?? ''
+  const prefix = 'InputValidationError: '
+  const opening = '<tool_use_error>' + prefix
+  if (text.startsWith(opening) && text.endsWith('</tool_use_error>')) {
+    const typed = toolText(details)
+    const error = typed?.startsWith(prefix) ? typed.slice(prefix.length) : text.slice(opening.length, -'</tool_use_error>'.length)
+    if (/^(?:JSON parse failed \(|[\w.-]+ was called with input that could not be parsed as JSON\.)/.test(error)) {
+      return { kind: 'invalid_json' }
+    }
+    const codes = new Set<string>(), fields = new Set<string>()
+    try {
+      const issues = JSON.parse(error)
+      if (Array.isArray(issues)) for (const issue of issues.slice(0, 32)) {
+        if (!validationCodes.has(issue?.code)) continue
+        codes.add(issue.code)
+        if (Array.isArray(issue.path)) for (const field of issue.path.slice(0, 12)) {
+          if (validationFields.has(field)) fields.add(field)
+        }
+      }
+    } catch { /* The visible message may contain only a human-readable hint. */ }
+    return { kind: 'schema', codes: [...codes], fields: [...fields] }
+  }
+  if (/^Permission (?:for this tool use was denied\.|for this action has been denied\.|to use [\w.-]+ has been denied\b)/.test(text)) {
+    return { kind: 'permission' }
+  }
+  if (action === 'review') try {
+    const result = JSON.parse(text)
+    if (result?.action === action && result.status === 'revise' && Array.isArray(result.issues)) {
+      const codes = knownIssueCodes(result.issues)
+      if (codes.length) return { kind: 'evidence', codes }
+    }
+  } catch { /* Unstructured tool errors are deliberately opaque. */ }
+  return { kind: 'unknown' }
+}
+
+// Results and requests can contain private quotes, hypotheses or tool inputs.
+// Only computed analyses can expose their projected measurements.
+export function summarizeStudyResult(requested: unknown, content: unknown, failed = false, details?: unknown) {
+  const action = safeAction(requested)
+  const empty = { action, status: failed ? 'error' : 'invalid', issueCount: 0, issueCodes: [] as string[], blocked: 0, receiptCount: 0 }
+  if (failed) return { ...empty, failure: failureSummary(action, content, details) }
+  const text = toolText(content)
+  if (action === 'unknown' || text === undefined) return empty
   try {
     const result = JSON.parse(text)
     if (result?.action !== action || (result.status !== 'unavailable' && !studyStatuses[action]!.includes(result.status)) ||
         (result.issues !== undefined && !Array.isArray(result.issues)) ||
         (result.receipts !== undefined && !Array.isArray(result.receipts)) ||
         (result.blocked !== undefined && (!Number.isSafeInteger(result.blocked) || result.blocked < 0))) return empty
-    const codes = new Set<string>()
-    for (const issue of result.issues ?? []) {
-      if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
-    }
     const computed = (action === 'analyze' || action === 'series') && result.status === 'computed'
     const statistics = !computed ? undefined : action === 'series'
       ? projectSeries(result.statistics) : projectStatistics(result.statistics, analysisFields)
     const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
-    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: [...codes],
+    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
       ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),
       blocked: result.blocked ?? 0, receiptCount: result.receipts?.length ?? 0 }
   } catch { return empty }
@@ -307,6 +367,7 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
 
 type StudyCall = {
   tool: string, failed?: boolean, statistics?: Record<string, unknown>, reply?: number,
+  failure?: ReturnType<typeof failureSummary>
   deliverable?: 'program' | 'document' | 'data' | 'figure'
 } &
   Partial<ReturnType<typeof summarizeStudyResult>>
@@ -464,13 +525,14 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
               }
               call.failed = !!block.is_error
               readback.finish(call, block.content)
+              const details = frame.message.content.length === 1 ? frame.tool_use_result : undefined
               if (call.tool === nativeStudyTool) {
-                Object.assign(call, summarizeStudyResult(call.action, block.content, call.failed))
+                Object.assign(call, summarizeStudyResult(call.action, block.content, call.failed, details))
                 if (call.status === 'invalid') {
                   malformed = true
                   call.failed = true
                 }
-              }
+              } else if (call.failed) call.failure = failureSummary('unknown', block.content, details)
             }
           }
         }

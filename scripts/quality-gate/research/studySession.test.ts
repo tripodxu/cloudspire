@@ -170,6 +170,43 @@ test('native study summaries expose only typed status and counts, never tool arg
   }
 })
 
+test('failed tool diagnostics retain only known schema codes and field names from CLI validation issues', () => {
+  const details = 'InputValidationError: ' + JSON.stringify([
+    { code: 'invalid_format', path: ['assessments', 2, 'basis', 'id'], pattern: 'private pattern' },
+    { code: 'too_small', path: ['assessments', 5, 'check', 'quote'], message: 'private fragment' },
+    { code: 'unrecognized_keys', path: ['assessments', 0, 'private name'], keys: ['private key'] },
+    { code: '__proto__', path: ['private field'] }, { code: 'private error', path: ['change'] },
+  ])
+  const failure = summarizeStudyResult('review',
+    '<tool_use_error>InputValidationError: ResearchStudy failed due to the following issues:\nprivate detail</tool_use_error>',
+    true, details)
+  expect(failure).toMatchObject({ action: 'review', status: 'error', issueCodes: [], failure: {
+    kind: 'schema', codes: ['invalid_format', 'too_small', 'unrecognized_keys'],
+    fields: ['assessments', 'basis', 'id', 'check', 'quote'],
+  } })
+  expect(JSON.stringify(failure)).not.toMatch(/private|__proto__|pattern|change/)
+})
+
+test('failed tool diagnostics distinguish malformed inputs, refusals and rejected evidence without echoing text', () => {
+  const rejected = JSON.stringify({ action: 'review', status: 'revise', issues: [
+    { code: 'source', advice: 'private source' }, { code: 'private reason' },
+  ] })
+  for (const [content, failure] of [
+    ['<tool_use_error>InputValidationError: ResearchStudy was called with input that could not be parsed as JSON.\nprivate</tool_use_error>',
+      { kind: 'invalid_json' }],
+    [[{ type: 'text', text: 'Permission to use ResearchStudy has been denied because private' }], { kind: 'permission' }],
+    [rejected, { kind: 'evidence', codes: ['source'] }],
+    ['private Permission to use ResearchStudy has been denied.', { kind: 'unknown' }],
+    ['private'.repeat(20_000), { kind: 'unknown' }],
+    [{ content: 'private' }, { kind: 'unknown' }],
+  ] as const) {
+    const result = summarizeStudyResult('review', content, true)
+    expect(result).toMatchObject({ status: 'error', failure })
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+  expect(summarizeStudyResult('review', rejected)).not.toHaveProperty('failure')
+})
+
 test('only fixed issue codes survive, including repeated diagnoses and an unknown code with private content', () => {
   const result = summarizeStudyResult('review', JSON.stringify({
     action: 'review', status: 'revise', statistics: { mean: 100 }, sourceHash: 'abcde1234567',
