@@ -45,9 +45,11 @@ function denied(id: string, tool: string, input: object) {
   return [call, failed] as Message[]
 }
 
+const cutoffError = { type: 'assistant', isApiErrorMessage: true, uuid: 'limit', error: 'max_output_tokens',
+  apiError: 'max_output_tokens', message: { content: [{ type: 'text', text: 'API Error: limit' }] } } as unknown as AssistantMessage
+
 test('a capped delivery preserves the API failure and reports only verified progress, never the answer or plan text', () => {
-  const error = { type: 'assistant', isApiErrorMessage: true, uuid: 'limit', error: 'max_output_tokens',
-    apiError: 'max_output_tokens', message: { content: [{ type: 'text', text: 'API Error: limit' }] } } as unknown as AssistantMessage
+  const error = cutoffError
   const question = { ...user, message: { content: '请复核记录' } }
   const assessment = { id: 'a', verdict: 'blocked', claim: 'Private reason.', limitation: 'Private sample.' }
   const args = { action: 'review', assessments: [assessment] }
@@ -76,10 +78,81 @@ test('a capped delivery preserves the API failure and reports only verified prog
     const stale = JSON.stringify(withStudyCutoff(error, [...rows, ...extra] as Message[]))
     expect(stale).not.toContain('仍待核实')
     expect(stale).toContain('复核状态未确认')
+    expect(stale).toContain('计划目标 1 项')
+    expect(stale).toContain('原始材料 0 份')
     expect(stale).not.toMatch(/private/i)
   }
   expect(JSON.stringify(withStudyCutoff(error, prior))).toContain('复核状态未确认')
   expect(JSON.stringify(withStudyCutoff(error, [user, ...rows.slice(1)] as Message[]))).toContain('Unresolved objectives at the last review 1/1')
+})
+
+test('an interrupted study counts distinct current complete originals only, without revealing their identities', () => {
+  const request = { ...user, message: { content: '研究 private' } }
+  const rows = [request, ...planned] as Message[]
+  const original = (id: string, path: string, content: string, totalLines = 1) => {
+    const [call, result] = pair(id, 'Read', { file_path: path }, '1\t' + content)
+    const file = { filePath: path, startLine: 1, numLines: 1, totalLines, content }
+    rows.push(call as Message, { ...result, toolUseResult: { type: 'text', file } } as Message)
+  }
+  const page = (id: string, name: string, text: string, extra: object = {}) => {
+    const sha256 = createHash('sha256').update(text).digest('hex')
+    rows.push(...pair(id, 'mcp__local__read', { name }, JSON.stringify({
+      name, text, offset: 0, next: null, sha256, ...extra,
+    })) as Message[])
+  }
+  const progress = (count: number) => {
+    const error = withStudyCutoff(cutoffError, rows)
+    expect(error).toMatchObject({ isApiErrorMessage: true, apiError: 'max_output_tokens', uuid: 'limit' })
+    const notice = JSON.stringify(error.message.content)
+    expect(notice).toContain('API Error: limit')
+    expect(notice).toContain('计划目标 1 项')
+    expect(notice).toContain('原始材料 ' + count + ' 份')
+    expect(notice).toContain('复核状态未确认')
+    expect(notice).not.toMatch(/private|cross-validation|[a-f\d]{12}|已执行|最终报告|已验证/i)
+  }
+  original('r1', '/private/raw', 'private observation')
+  original('r2', '/private/raw', 'private observation')
+  page('dup', 'private-copy', 'private observation')
+  progress(1)
+  page('old', 'private-data', 'private old version')
+  page('new', 'private-data', 'private new version')
+  progress(2)
+  page('part', 'private-data', 'private update', { text: 'private', next: 7 })
+  progress(1)
+  page('rest', 'private-data', 'private update', { offset: 7, text: ' update' })
+  progress(2)
+  rows.push(...pair('shell', 'Bash', { command: 'private' }, 'private command output') as Message[])
+  rows.push(...pair('write', 'Write', { file_path: '/private/result', content: 'private output' }, 'Saved') as Message[])
+  original('output', '/private/result', 'private output')
+  original('short', '/private/incomplete', 'private first row', 2)
+  for (const kind of ['context', 'generated', 'output', 'review']) {
+    page('non-source-' + kind, 'private-' + kind, 'private ' + kind, { kind })
+  }
+  page('bad', 'private-corrupt', 'private corrupt', { sha256: '0'.repeat(64) })
+  progress(2)
+  expect(withStudyCutoff(cutoffError, [request, ...rows.slice(3)] as Message[])).toBe(cutoffError)
+})
+
+test('a plan without a matching review reports the scope of this turn in the question language', () => {
+  const objectives = ['a', 'b'].map(id => ({ id, question: 'private issue', test: 'private test', alternative: 'other cause' }))
+  const plan = pair('plan', 'ResearchStudy', { action: 'plan', purpose: 'analysis', objectives },
+    JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a', 'b'] }))
+  const text = 'private contents'
+  const document = pair('read', 'mcp__papers__open', {}, JSON.stringify({
+    text, name: 'private', offset: 0, next: null, sha256: createHash('sha256').update(text).digest('hex'),
+  }))
+  for (const [prompt, goals, sources, unconfirmed] of [
+    ['请研究', '计划目标 2 项', '原始材料 1 份', '复核状态未确认'],
+    ['請檢驗', '計畫目標 2 項', '原始資料 1 份', '複核狀態未確認'],
+    ['調べて', '目標は 2 件', '重複を除いて 1 件', '確認状況は不明'],
+    ['조사해 주세요', '목표는 2개', '중복을 제외하고 1건', '검토 상태를 확인할 수 없습니다'],
+    ['Check the evidence', '2 objectives', '1 distinct original source', 'Review status could not be confirmed'],
+  ] as const) {
+    const rows = [{ ...user, message: { content: prompt } }, ...document, ...plan] as Message[]
+    const notice = JSON.stringify(withStudyCutoff(cutoffError, rows).message.content)
+    for (const expected of [goals, sources, unconfirmed]) expect(notice).toContain(expected)
+    expect(notice).not.toContain('private')
+  }
 })
 
 test('a pending file keeps the restricted retry alive after review without requesting a write or another review', () => {

@@ -63,8 +63,26 @@ function finalReportRows(rows: Message[], history: ReturnType<typeof collectStud
   return omit.size ? rows.filter((_, index) => !omit.has(index)) : rows
 }
 
-// Keep the upstream error and terminal state. Only matched plan/review
-// counts may accompany it. Never replay prose from a truncated response.
+function interruptedStudy(text: string, goals: number, history: ReturnType<typeof collectStudyReceipts>) {
+  // The same bytes can be read through several paths or connectors. Count
+  // only versions still usable this turn, never an output, command or draft.
+  const originals = new Set<string>()
+  for (const source of studySources(history.receipts).values()) {
+    if (source.kind === 'read' && source.complete && source.sourceHash && usableForCheck(source)) {
+      originals.add(source.sourceHash)
+    }
+  }
+  const count = originals.size
+  if (/[ぁ-ヿ]/u.test(text)) return `調査が中断されました。計画した目標は ${goals} 件です。今回、全文の読み込みを確認できた原資料は重複を除いて ${count} 件です。確認状況は不明です。`
+  if (/[가-힣]/u.test(text)) return `연구가 중단되었습니다. 계획한 목표는 ${goals}개입니다. 이번 요청에서 전체를 읽은 것으로 확인된 원자료는 중복을 제외하고 ${count}건입니다. 검토 상태를 확인할 수 없습니다.`
+  if (/[論驗證據]/u.test(text)) return `研究已中斷。計畫目標 ${goals} 項。本輪可確認已完整讀取的原始資料 ${count} 份（已去重）。複核狀態未確認。`
+  if (/\p{Script=Han}/u.test(text)) return `研究已中断。计划目标 ${goals} 项。本轮可确认已完整读入的原始材料 ${count} 份（已去重）。复核状态未确认。`
+  return `Study interrupted. The plan has ${goals} objective${goals === 1 ? '' : 's'}. ` +
+    `Full reads confirmed for ${count} distinct original source${count === 1 ? '' : 's'} this turn. Review status could not be confirmed.`
+}
+
+// Keep the upstream error and terminal state. Only verified counts may
+// accompany it. Never replay prose from a truncated response.
 export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
   const block = error.message.content[0]
   if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
@@ -75,16 +93,17 @@ export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[
   const user = rows.findLast(isRecallPrompt)
   const text = user ? parts(user).find(part => part.type === 'text')?.text ?? '' : ''
   const n = ids.length
-  const notice = /[ぁ-ヿ]/u.test(text)
-    ? '最終報告は途中で切れました。' + (unresolved === undefined ? '確認状況は不明です。' : `${n} 項目のうち ${unresolved} 項目が未解決です。`)
+  const notice = unresolved === undefined
+    ? interruptedStudy(text, n, result.history)
+    : /[ぁ-ヿ]/u.test(text)
+    ? `最終報告は途中で切れました。${n} 項目のうち ${unresolved} 項目が未解決です。`
     : /[가-힣]/u.test(text)
-    ? '최종 보고서가 중간에 잘렸습니다. ' + (unresolved === undefined ? '검토 상태를 확인할 수 없습니다.' : `${n}개 항목 중 ${unresolved}개가 미해결 상태입니다.`)
+    ? `최종 보고서가 중간에 잘렸습니다. ${n}개 항목 중 ${unresolved}개가 미해결 상태입니다.`
     : /[論驗證據]/u.test(text)
-    ? '最終報告已截斷。' + (unresolved === undefined ? '複核狀態未確認。' : `最近一次複核的 ${n} 項中有 ${unresolved} 項仍待核實。`)
+    ? `最終報告已截斷。最近一次複核的 ${n} 項中有 ${unresolved} 項仍待核實。`
     : /\p{Script=Han}/u.test(text)
-    ? '最终报告已截断。' + (unresolved === undefined ? '复核状态未确认。' : `最近一次复核的 ${n} 项中有 ${unresolved} 项仍待核实。`)
-    : 'The final report was cut off. ' + (unresolved === undefined
-      ? 'Review status could not be confirmed.' : `Unresolved objectives at the last review ${unresolved}/${n}.`)
+    ? `最终报告已截断。最近一次复核的 ${n} 项中有 ${unresolved} 项仍待核实。`
+    : `The final report was cut off. Unresolved objectives at the last review ${unresolved}/${n}.`
   return { ...error, message: { ...error.message, content: [{ ...block, text: block.text + '\n\n' + notice }] } }
 }
 
