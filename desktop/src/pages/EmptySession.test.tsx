@@ -541,6 +541,23 @@ describe('EmptySession', () => {
       expect(mocks.createSession).not.toHaveBeenCalled()
     })
 
+    it('protects an unsupported private dataset before chat or prompt optimization with brainstorming off', async () => {
+      render(<EmptySession initialWorkDir="/workspace/project" />)
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
+      const draft = '请盘点 D:\\team\\unpublished.h5 的变量和时间范围'
+      setComposerText(draft)
+      fireEvent.click(screen.getByTestId('prompt-optimize-button'))
+      const run = screen.getByRole('button', { name: /Run/i })
+      await waitFor(() => expect(run).toBeEnabled())
+      fireEvent.click(run)
+      expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Check the local paths')
+      expect(getComposerText()).toBe(draft)
+      expect(mocks.optimizeDraftPrompt).not.toHaveBeenCalled()
+      expect(mocks.createSession).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('keeps an unsupported private path editable without even creating a session', async () => {
       const path = 'D:\\私有数据\\rain.nc'
       await submitResearch(path)

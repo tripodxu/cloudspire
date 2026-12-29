@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planResearch, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
+import { hasResearchSource, planResearch, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -278,6 +278,45 @@ describe('one composer for research', () => {
     expect(route('不要导入 D:\\data\\no.pdf', false)).toBeUndefined()
     expect(route('~~~\nD:\\data\\no.pdf\n~~~', false)).toBeUndefined()
   })
+  it('never forwards a local table when analysis or reading has been declined', () => {
+    for (const enabled of [false, true]) {
+      for (const question of ['只看列名，不要计算', '禁止读取', '不要分析', '别分析', 'Do not analyse this file']) {
+        expect(route(question + '\nD:\\team\\internal.csv', enabled), question).toMatchObject({ type: 'error' })
+        expect(route(question, enabled, [{ path: 'D:\\team\\internal.tsv' }])).toMatchObject({ type: 'error' })
+        expect(route(question, enabled, [{ name: 'internal.csv', data: 'fixture' }])).toMatchObject({ type: 'error' })
+      }
+      expect(route('不要联网，只看列名', enabled, [{ path: 'D:\\team\\internal.tsv' }])).toMatchObject({
+        type: 'local', localOnly: true, samples: ['D:\\team\\internal.tsv'],
+      })
+    }
+  })
+
+  it('keeps unsupported local datasets in the draft, including relative names and byte-only attachments', () => {
+    for (const enabled of [false, true]) {
+      for (const message of [
+        '请盘点 D:\\team\\archive.nc 的变量和时间范围', '列出 /tmp/local/fields.h5 的维度',
+        'summarize ./local/source.HDF5', '查看 local.grib2 的变量', 'Inspect data/archive.grb',
+        '不要读取 internal.nc4', '请检查 “D:\\lab\\data.hdf” 的字段',
+        'Inspect ./local/input.nc.', '盘点 D:\\team\\www.archive.grib 的变量',
+      ]) {
+        expect(hasResearchSource(message), message).toBe(true)
+        expect(route(message, enabled), message).toMatchObject({ type: 'error' })
+      }
+      expect(route('有哪些变量？', enabled, [{ name: 'input.grib', data: 'fixture' }])).toMatchObject({ type: 'error' })
+      expect(route('盘点字段', enabled, [{ path: '/tmp/team/raw.nc' }])).toMatchObject({ type: 'error' })
+    }
+  })
+
+  it('keeps programming work, public dataset links and unrelated attachments on the ordinary route', () => {
+    for (const message of [
+      'git add output.csv', 'git commit -m "remove output.csv"', '写一个脚本分析 D:\\team\\archive.nc 里的变量',
+      '修复读取 archive.h5 变量的代码', 'python stats.py /tmp/series.nc',
+      '分析 https://example.org/path/archive.nc 的变量', 'Do not analyse https://example.org/data.csv',
+    ]) expect(route(message, false), message).toBeUndefined()
+    expect(route('只看列名，不要计算', false, [{ name: 'screen.png', data: 'fixture' }])).toBeUndefined()
+    expect(route('盘点字段', false, [{ name: 'template.txt', data: 'fixture' }])).toBeUndefined()
+  })
+
   it('keeps unresolvable or unsupported local data away from the model', () => {
     for (const text of ['导入 ..\\private.pdf', '请导入 \\\\storage\\private\\paper.pdf', '本机复算 ..\\obs.csv 按200 mm']) {
       expect(route(text, false)).toMatchObject({ type: 'error' })

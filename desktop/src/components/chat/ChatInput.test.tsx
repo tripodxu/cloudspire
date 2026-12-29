@@ -595,6 +595,17 @@ describe('ChatInput file mentions', () => {
       expect(getComposerText()).toBe(draft)
     })
 
+    it('does not send a local analysis to side chat when brainstorming is off', () => {
+      render(<ChatInput compact />)
+      const draft = '/btw 分析 D:\\team\\unpublished.tsv 的缺测'
+      setComposerText(draft, draft.length)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(mocks.sideOpen).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(getComposerText()).toBe(draft)
+    })
+
     it('protects a local import from prompt optimization even with brainstorming off', () => {
       render(<ChatInput compact />)
       const button = screen.getByTestId('prompt-optimize-button')
@@ -607,6 +618,39 @@ describe('ChatInput file mentions', () => {
       expect(mocks.optimizePrompt).not.toHaveBeenCalled()
       expect(getComposerText()).toBe(draft)
       expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
+
+    it('keeps restricted table attachments editable without sending or optimizing them', async () => {
+      const text = '只看列名，不要计算'
+      render(<ChatInput compact />)
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
+      act(() => useChatStore.getState().queueComposerPrefill(sessionId, {
+        text, attachments: [{ type: 'file', name: 'internal.csv', data: 'aWQsdmFsdWUKMSwyCg==' }],
+      }))
+      await waitFor(() => expect(getComposerText()).toBe(text))
+      fireEvent.click(screen.getByTestId('prompt-optimize-button'))
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Check the local paths')
+      expect(getComposerText()).toBe(text)
+      expect(mocks.optimizePrompt).not.toHaveBeenCalled()
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('keeps a private dataset out of the queue with brainstorming off', () => {
+      useChatStore.setState(state => ({
+        sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, chatState: 'streaming' } },
+      }))
+      render(<ChatInput compact />)
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
+      const draft = '请盘点 D:\\team\\archive.nc 的变量和时间范围'
+      setComposerText(draft)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(getComposerText()).toBe(draft)
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages ?? []).toEqual([])
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
     function renderStreamingChat(queued?: string) {

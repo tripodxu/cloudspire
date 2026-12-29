@@ -97,6 +97,26 @@ const absolute = /^(?:[a-z]:[\\/]|\/(?!\/))/i
 const pathMarker = /(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:[~.][\\/]|\.{2}[\\/]|\/(?!\/))|\\\\|file:\/\//i
 const endsInFile = /\.(?:pdf|csv|tsv)$/i
 const fileMention = /\.(?:pdf|csv|tsv)\b/i
+const datasetFile = /[^\s"'“”/\\:<>.]\.(?:nc[34]?|netcdf|hdf[45]?|h[45]|he5|grib[12]?|grb[12]?)(?![\w-]|\.\w)/iu
+const inspectData = /[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:variables?|dimensions?|coordinates?|timestamps?|metadata|inventory|inspect)\b/iu
+const declineData = /(?:别|別|不准|不必|不|不要|禁止|请勿)\s*(?:[读讀]取?|分析|[计計]算|[处處]理)|\b(?:do not|don['’]t|never)\s+(?:analyse|process|calculate)\b/iu
+const withoutWebLinks = (text: string) => text.replace(/(?:https?:\/\/|(?<![\w./\\-])(?:www\.|github\.com\/))[^\s，。；、]+/giu, ' ')
+
+// Detection is separate from positive intent. Declining an operation cannot
+// authorize forwarding the file to chat. Unsupported data stays in the draft.
+function blockedDataRequest(commands: string, attachments: ComposerSource[]) {
+  if (command.test(commands) || codingTask.test(commands)) return false
+  const local = withoutWebLinks(commands)
+  const binary = datasetFile.test(local) || attachments.some(file =>
+    datasetFile.test(file.path ?? '') || datasetFile.test(file.name ?? ''))
+  if ((binary || /\.[ct]sv\b/i.test(local) || attachments.some(file =>
+    /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))) &&
+      (negative.test(commands) || declineData.test(commands))) return true
+  if (!binary || editFile.test(commands) ||
+      buildFailure.test(commands) || /修[复復]|重构|调试|\b(?:fix|debug)\b/iu.test(commands)) return false
+  return attachments.length > 0 || !commands.trim() || pathMarker.test(local) || datasetFile.test(local.trim().split(/\s+/).at(-1) ?? '') ||
+    tableQuestion.test(commands) || inspectData.test(commands) || readPrefix.test(commands) || studyIntent.test(commands) || trialAction.test(commands)
+}
 const problem = (key: TranslationKey = 'research.assistant.pathError'): ResearchRoute => ({ type: 'error', key })
 
 function trimLabel(value: string) {
@@ -110,7 +130,7 @@ function withoutLocalDirectives(value: string) {
 // Prompt optimization sends the draft verbatim to a separate endpoint. It
 // must not get a local path, pasted evidence, or an offline-only request.
 export function hasResearchSource(text: string, reuse = false) {
-  return fileMention.test(text) || pathMarker.test(text) ||
+  return fileMention.test(text) || pathMarker.test(text) || datasetFile.test(withoutWebLinks(text)) ||
     /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text ||
     /\bgithub\.com\/|\bgithub\s+[\w-]+\/[\w.-]+/i.test(text) || (reuse && !!followUpScope(text))
 }
@@ -222,12 +242,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
 }): ResearchRoute | undefined {
   const text = raw.trim()
   if (!text && !attachments.length) return
+  const commands = withoutLocalDirectives(text)
+  if (blockedDataRequest(commands, attachments)) return problem()
   // Only an explicit table question or trial correction can reuse the local
   // selection. Never append a new location to an old list of files.
   const samples = pendingTrial?.samples ?? pendingTable
   if (samples?.length && !attachments.length && !fileMention.test(text) &&
       !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text) &&
-      text.length <= 1024 && !negative.test(withoutLocalDirectives(text)) && !command.test(text)) {
+      text.length <= 1024 && !negative.test(commands) && !command.test(text)) {
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''
@@ -247,7 +269,6 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       }
     }
   }
-  const commands = withoutLocalDirectives(text)
   const localOnly = commands !== text
   const slash = /^\/[\w-]+(?:\s|$)/.test(text)
   const source = attachments.length || fileMention.test(text) ||

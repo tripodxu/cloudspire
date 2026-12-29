@@ -613,7 +613,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     }
   }, [antigravity?.currentModelId, draftRuntimeSelection, isAntigravity, workDir])
 
-  const protectDraft = research.protectDraft(input)
+  const protectDraft = research.protectDraft(input, attachments)
   const promptOptimize = usePromptOptimize({
     sessionId: null,
     draftContextKey: String(draftRevision ?? 0),

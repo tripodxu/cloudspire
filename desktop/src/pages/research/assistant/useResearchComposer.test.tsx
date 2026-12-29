@@ -47,3 +47,23 @@ it('keeps a repository follow-up offline and cannot use the repository as a pape
   expect(protectDraft(question)).toBe(true)
   expect(plan('总结刚才这篇论文', [])).toMatchObject({ type: 'error' })
 })
+
+it.each([true, false])('never falls back to chat when local research is unavailable (visible=%s)', visible => {
+  useServerConnectionStore.setState({ activeMode: visible ? 'remote' : 'local', switching: false })
+  try {
+    const { plan, protectDraft } = renderHook(() => useResearchComposer({
+      eligible: true, visible, sessionId: 'chat', workDir: '/project', generation: '1',
+    })).result.current
+    const text = '分析 D:\\lab\\private.csv 的字段'
+    expect(plan(text, [])).toMatchObject({ type: 'error' })
+    expect(protectDraft(text)).toBe(true)
+    const attachments = [{ name: 'private.h5', data: 'fixture' }]
+    expect(plan('有哪些变量？', attachments)).toMatchObject({ type: 'error' })
+    expect(protectDraft('有哪些变量？', attachments)).toBe(true)
+    expect(plan('解释大气环流', [])).toBeUndefined()
+    expect(protectDraft('解释大气环流')).toBe(false)
+    expect(plan('https://github.com/org/repo', [])).toBeUndefined()
+  } finally {
+    useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  }
+})

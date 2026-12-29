@@ -71,15 +71,27 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const pendingTable = slot?.progress?.tables?.length ? slot.turn?.request.samples : undefined
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
-    if (!available || !visible) return
+    if (!available || !visible) {
+      if (!attachments.length && !hasResearchSource(text)) return
+      // Switching profile or losing access to a local worker must not turn
+      // a private analysis into a chat upload. Public links still work.
+      const route = planResearch({ text, attachments, workDir, enabled: false, reuse: false })
+      if (route?.type === 'error') return route
+      if (route?.type === 'local' && (route.localOnly || route.folders.length || route.papers.some(paper => 'path' in paper))) {
+        return { type: 'error', key: 'research.assistant.pathError' } as const
+      }
+      return
+    }
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
     })
   }
 
-  function protectDraft(text: string) {
-    return available && (!!pendingTrial || !!pendingTable || hasResearchSource(text, reuse) && (enabled || !!plan(text, [])))
+  function protectDraft(text: string, attachments: ComposerSource[] = []) {
+    if (pendingTrial || pendingTable) return true
+    if (!attachments.length && !hasResearchSource(text, reuse)) return false
+    return enabled || !!plan(text.replace(/^\s*\/btw(?:\s+|$)/i, ''), attachments)
   }
 
   function submit(id: string, request: ResearchRequest) {

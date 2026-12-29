@@ -623,7 +623,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     () => ({ text: inputRef.current, mentions: mentionsRef.current }),
     [],
   )
-  const protectDraft = research.protectDraft(input)
+  const protectDraft = research.protectDraft(input, attachments)
   const promptOptimize = usePromptOptimize({
     sessionId: !isMemberSession ? (activeTabId ?? null) : null,
     disabled: protectDraft || composerDisabled || dictationLive || (showLaunchControls && !launchReady),
@@ -1441,9 +1441,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // Immediate local command: never enter the main turn, launch flow or queue.
     const sideQuestion = !isMemberSession ? parseSideQuestionCommand(text) : null
     if (sideQuestion !== null && activeTabId) {
-      const route = research.plan(text, attachments)
-      if (route?.type === 'error') {
-        useUIStore.getState().addToast({ type: 'error', message: t(route.key) })
+      const route = research.plan(sideQuestion, attachments)
+      if (route?.type === 'error' || route?.type === 'local') {
+        useUIStore.getState().addToast({
+          type: 'error', message: t(route.type === 'error' ? route.key : 'research.assistant.pathError'),
+        })
         return
       }
       promptHistory.recordSubmission({ text: input, mentions })
