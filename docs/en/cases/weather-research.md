@@ -19,6 +19,16 @@ If your project already contains a daily temperature table and documentation cle
 
 For a design discussion, add “Propose the smallest useful comparison and a stopping rule. Wait before running it.” With no sources selected, the agent may use the current model and permitted tools over multiple rounds. The agent fills in the research steps itself. You can skip tool names.
 
+## Inspect a local dataset
+
+In **Standard mode** in the local desktop app, send one local data file path at a time. To try it, download xarray’s public [air_temperature.nc](https://github.com/pydata/xarray-data/blob/master/air_temperature.nc) sample to the root of your current project and send this request.
+
+> Inspect ./air_temperature.nc for variables and the time range.
+
+This read-only inspection stays on your device even with **Research Brainstorm** on. It makes no model calls and uploads neither the file nor its metadata. **Local dataset inventory** shows the format, dimensions, variables and any units recorded in the file. The reader checks the file header and supports classic NetCDF formats CDF-1 and CDF-2. It cannot list variables for CDF-5, HDF4, HDF5 (including HDF5-based NetCDF-4) or GRIB. A damaged file or a structure that exceeds inspection limits can also prevent an inventory.
+
+Under **Time coordinate extrema**, you’ll see the earliest and latest timestamps found by reading the entire time axis. There may still be gaps, duplicate times or missing field values. **File-declared time range · unverified** comes only from file attributes. If the time axis is unclear, check the data documentation before comparing records.
+
 ## Analyze a local table in the same chat box {#local-tables}
 
 In **Standard mode** in the local desktop app, you can inspect a small table or compare two columns of paired values. Research Brainstorm can stay off. This table analysis reads the files and calculates results locally without calling a model.
@@ -46,11 +56,19 @@ When available, the agent uses the read-only `ResearchStudy` tool to organize th
 - **Compute statistics** works with a small, unquoted CSV or TSV with unique headers read in full during the current turn. For forecast errors, name the observations as the reference. Compare jointly valid sample counts with gaps in the original table and revisit the rows with the largest errors to see what the average hides.
 - **Review evidence** pairs the original evidence with a separate cross-check. **Records checked** means the evidence and test records were checked against this turn’s objectives. The scientific conclusion still depends on data quality and study design. **Evidence incomplete** flags unresolved questions. **Revision needed** means the material or procedure needs correction. Try asking “What is missing, and which check would best distinguish the two explanations?”
 
+If only some objectives need revision in the current turn, the agent can replace just the flagged assessments. It then rechecks every objective and delivery record. If a source has changed, the agent needs to read the current version and repeat any analysis that used the old one.
+
+When looking for the first and last samples that meet a threshold in a single series, distinguish the sampling interval from the window each value covers. For example, totals for the previous six hours recorded every hour have overlapping windows. For interval data or timestamps without a time zone, place a separate, fully readable specification in the approved project. It should document the field’s window direction and duration or time zone. The first and last qualifying samples locate observations or windows. They cannot establish the exact start and end of an event.
+
 When asking the agent to aggregate by day, month or year, use consecutive, complete Gregorian periods for each series. For hourly data, specify whether timestamps mark the start, end or instant of observation. Non-UTC timestamps also require a fixed offset for grouping. For interval data, coverage includes the start and excludes the end. For instantaneous data, it includes both the first and last observations. Day and month labels use UTC boundaries. Check the original records for duplicate times, gaps or partial periods at either end. Leave missing values unfilled. Annual averages of monthly means weight each month equally. Annual averages of daily values weight each day equally. Sum only non-overlapping amounts.
+
+### Ask for a file
+
+Include the deliverable in your question, for example “Save the calculation script as `verify.py`, read it back and tell me whether it ran.” The agent can include the file in its research plan. Reading and writing still require permission. A draft is unsaved. To check delivery, the agent should read the complete file in a separate step after the last write. This checks the saved content. Execution and the scientific conclusion each need their own evidence.
 
 ## If you already have papers
 
-Put the actual path to a permitted PDF or folder of papers on a line by itself. Add a question on a new line if useful. Only top-level PDFs are read. With the switch off, sending just the path imports the papers. Turn on **Research Brainstorm** before sending to propose hypotheses from selected excerpts, look for counterexamples and critique the proposals. Expand **Research record** to check original pages and export any records you need before replacing the sources.
+Send a PDF or folder path on its own, or include a question in the same sentence, for example “My papers are in ./papers, please compare the methods.” Replace `./papers` with your actual folder. Only top-level PDFs are read. With **Research Brainstorm** off, the path alone imports the papers. Adding the question above lets you check excerpts by page under **Selected passages**. Turn the switch on before sending to propose hypotheses from selected excerpts, look for counterexamples and critique the proposals. Expand **Research record** to check original pages and export any records you need before replacing the sources.
 
 Each research record for selected sources uses at most **two model calls** per round. The question, excerpts and proposals for review may go to the model shown in the interface. This cap applies only to that record. Regular agent work may need more model calls.
 
@@ -58,7 +76,13 @@ Each research record for selected sources uses at most **two model calls** per r
 
 When the regular agent uses `ResearchStudy` to check a citation, it needs the complete original text in this turn. It matches the title and DOI, or the title, author and year, near the start of the paper and locates a unique verbatim passage. Search snippets and reference lists provide leads. Check statements in the abstract against the full text. **A match only locates a quote in the text that was read.** Check the publisher’s record separately to authenticate the publication and version. Read the surrounding text, methods and scope to decide whether the paper supports the conclusion.
 
-In a planned study, the agent checks recognized bibliographic entries in the answer. An “unverified citation” notice means the evidence available in this turn cannot confirm the reference. Provide a readable original and ask for a short body quotation and page number. Copies of one paper cannot provide independent verification. If the study reaches its call limit, check which calculations and reviews finished before resuming. Review saved drafts, code and external files separately.
+In a planned study, the agent checks recognized bibliographic entries in the answer. If you see “unverified citation”, provide a readable original and ask for a short body quotation and a location you can check. For repeated phrases or numbers cut off by a quotation, the agent may get line and column hints for the text it read. These coordinates cannot establish journal page numbers. Copies of one paper cannot provide independent verification. If the study reaches its call limit, check which calculations and reviews finished before resuming.
+
+## Check recent changes to research software
+
+Paste a repository’s main URL, for example [pydata/xarray](https://github.com/pydata/xarray), followed by “What changed recently?” After you confirm local tracking, **Recent repository activity** shows excerpts saved on this device. This question stays offline even with Research Brainstorm on. Missing or incomplete records cannot establish that the repository had no recent updates.
+
+If public network access is allowed, send “Follow and sync GitHub pydata/xarray” separately to fetch public activity. With Research Brainstorm on, other repository research requests may also involve a public sync. Check the confirmation prompt. To determine whether a change affects your calculation, check the source code and actual run results.
 
 ## Exercise without a model {#practice}
 
