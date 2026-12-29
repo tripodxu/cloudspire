@@ -282,6 +282,22 @@ Focused tests are the normal development loop. Run `bun run verify` locally when
 
 Executable JS/TS production changes must include matching tests. See the Feature Quality Contract above and `scripts/pr/change-policy.ts` for area boundaries; missing same-area tests block the change unless a maintainer applies `allow-missing-tests`. Coverage baseline/threshold changes are also blocked unless a maintainer applies `allow-coverage-baseline-change`.
 
+### Check the research composer
+
+Run these commands from the repository root. Use Bun 1.5.0 on Windows. The first two use isolated services and fixtures to cover the chat composer, evidence, proposals, critique and the return to ordinary chat. The other two check the SHA-256 digests of the published demonstration files in `artifacts/Zhengzhou-720/` before processing them. The files are `Xiao-2023-HESS-4563.pdf`, `Li-2023-HESS-1033.pdf`, `ERA5-24h.csv` and `POWER-24h.csv`. Keep inputs and outputs outside Git.
+
+```bash
+bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
+bun --no-env-file scripts/quality-gate/research/assistantGithub.ts --self-test
+bun --no-env-file scripts/quality-gate/research/assistantLive.ts --local
+bun --no-env-file scripts/quality-gate/research/assistantSamples.ts --local
+```
+
+Run the following manual checks separately after explicit authorization. Keep them out of PR jobs.
+
+- Replace `--local` with `--allow-live` for `assistantLive.ts` to make at most two calls using the active saved provider and its main model. The check requires real proposals and critiques, and verifies excerpts against pages in both PDFs. Results go to `artifacts/research-live/`.
+- Replace `--self-test` with `--allow-live` for `assistantGithub.ts` to perform a single anonymous sync of `pydata/xarray` and verify events and source links. Exit code 2 indicates verified partial coverage, 1 indicates failure, and 0 indicates success. This check never calls a model.
+
 ## Live Model Baseline
 
 `quality:baseline` runs real Coding Agent tasks: it starts the local server, creates isolated fixtures, asks a model through chat to fix code, runs tests, and saves transcripts, diffs, verification logs, and a report. It also runs provider live smoke: saved or active OpenAI-compatible providers validate connectivity, proxy conversion, and streaming proxy behavior; env-only provider smoke validates upstream connectivity and the transform pipeline.

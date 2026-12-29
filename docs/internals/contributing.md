@@ -282,6 +282,22 @@ bun run check:coverage    # root、desktop、adapters 覆盖率报告和 ratchet
 
 可执行 JS/TS 生产代码改动必须带对应测试文件；同区域划分见上文 Feature Quality Contract 和 `scripts/pr/change-policy.ts`，缺失时会触发阻断。只有维护者确认不适合自动化测试时，才能使用 `allow-missing-tests`。覆盖率 baseline/threshold 变更同样需要维护者确认并加 `allow-coverage-baseline-change`。
 
+### 验证科研输入框
+
+从仓库根目录运行。Windows 使用 Bun 1.5.0。前两项用隔离的本地服务与测试资料，覆盖主输入框、来源核对、提案、质询和退出研究后的普通消息。后两项读取本机 `artifacts/Zhengzhou-720/` 下的公开演示文件，按 SHA-256 核对后才处理。PDF 文件名为 `Xiao-2023-HESS-4563.pdf` 和 `Li-2023-HESS-1033.pdf`，逐时表为 `ERA5-24h.csv` 和 `POWER-24h.csv`。材料和结果不随源码提交。
+
+```bash
+bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
+bun --no-env-file scripts/quality-gate/research/assistantGithub.ts --self-test
+bun --no-env-file scripts/quality-gate/research/assistantLive.ts --local
+bun --no-env-file scripts/quality-gate/research/assistantSamples.ts --local
+```
+
+以下是独立的手动实测。只在明确授权后替换对应参数，不要把实测加入 PR 任务。
+
+- 将 `assistantLive.ts` 的 `--local` 换成 `--allow-live`，使用当前已保存的服务与主模型，最多调用两次。原文摘录必须核回对应 PDF 的页码，提案和质询都要有实际返回。结果保存在 `artifacts/research-live/`。
+- 将 `assistantGithub.ts` 的 `--self-test` 换成 `--allow-live`，匿名读取一次 `pydata/xarray`，核验活动及原链接。退出码 2 表示资料可核验但覆盖不完整，退出码 1 表示失败，0 表示通过。此检查不调用模型。
+
 ## 真实模型 Baseline
 
 `quality:baseline` 用来跑真实 Coding Agent 任务：启动本地服务端、创建隔离 fixture、让模型通过聊天修代码、跑测试，并保存 transcript、diff、verification log 和报告。它还会对 provider 进行 live smoke：已保存或当前激活的 OpenAI-compatible provider 会验证连通性、proxy 转换和流式 proxy 结果；env-only provider smoke 只验证上游连通性和转换管线。

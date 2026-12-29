@@ -27,7 +27,14 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 
 ## Research in a local session
 
-Open a project session in the local desktop app. Expand **Research** in the sidebar to find the first three features below. Each control applies to the selected session. By default, memory is **Standard** and the other four features are off.
+In a local desktop project, send a PDF path or the path to a folder of papers in the chat box. Cloudspire imports the papers into the local project library and selects the editions you supplied. To also propose hypotheses, look for counterexamples and run an independent critique, turn on **Research Brainstorm** before sending.
+
+- A path is enough. Put each path on its own line. A folder search reads PDFs at the top level only. You can add a question to the message or ask a follow-up in the same box.
+- Send `Follow and sync GitHub pydata/xarray` to follow this public repository and fetch its activity. A repository link by itself asks you to confirm once in chat. Include the command and paper paths on separate lines in one message to compare both sources.
+- With Research Brainstorm on, check the displayed model. Each study of selected sources makes up to two calls with the question, selected excerpts and proposals for critique. Include “local only” to keep the work on your machine. Calculation samples always stay local.
+- Expand **Research record** to check citations and original pages. Export records you want to keep before changing sessions, replacing the sources or turning the switch off. Imported papers and the watchlist stay in the project.
+
+For source management, manual budgets or earlier records, open **Research** in the sidebar. Memory defaults to **Standard**. Each module applies to the selected session.
 
 | Goal | Where to start | What to check |
 | --- | --- | --- |
@@ -37,7 +44,7 @@ Open a project session in the local desktop app. Expand **Research** in the side
 | Inspect context use | Context usage ring in the composer → Context insights | After a conversation, inspect the local request timeline. The dashboard can include other recent sessions. Basic usage stays visible when insights are off. |
 | Recall earlier work | Right-click a supported local CLI session → Session memory | **Billion Context** keeps a local archive. Authorize history tools separately for the next message if the model may read earlier content. |
 
-Try [the weather research walkthrough](../cases/weather-research.md) with synthetic data and no model. To compare papers and repository activity together, enable both sources in the same session. For restricted samples, follow [the Linux and HPC instructions](../cases/weather-research.md#offline) where the data already lives.
+Try [the weather research walkthrough](../cases/weather-research.md) without a model. For restricted samples, follow [the Linux and HPC instructions](../cases/weather-research.md#offline) where the data already lives.
 
 ## Getting more work out of it
 

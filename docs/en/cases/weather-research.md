@@ -9,6 +9,19 @@ order: 6
 
 A candidate forecast has lower mean absolute error (MAE). Did it improve by at least 1 K? Four synthetic observations and paired predictions let you check both statements by hand. Neither calculation requires a model.
 
+## Work directly with local files
+
+Send the path to a folder of papers in the local desktop chat box. To have the agent propose and critique hypotheses from selected excerpts, turn on **Research Brainstorm** first. Optionally add a question on a new line. Expand the research record to check the original evidence. Export any records you need before sending a calculation.
+
+For a UTF-8 rainfall table with hourly end times, send these two lines in the same box, replacing the second line with your actual file path. Local calculations work with Research Brainstorm off.
+
+```text
+Local trial, threshold 250 mm, end 2021-07-20T12:00Z
+D:\Research\rainfall.csv
+```
+
+Use the header `end_time,amount_mm`. Send up to four files for the same window, one path per line. You can omit the end time if there is exactly one consecutive 24-hour window. When asked, supply the threshold or an end time with a time zone in the same box. The agent never guesses the threshold from a paper. The detailed form below lets you inspect individual rows.
+
 ## Choose where the data stays
 
 1. In the **local desktop app**, select an active project session. On a fresh installation, choose **New project** next to **Projects**, select **Use existing folder**, pick an empty local practice directory in **Source folder**, then select **Create project**. There is no need to send a message.
