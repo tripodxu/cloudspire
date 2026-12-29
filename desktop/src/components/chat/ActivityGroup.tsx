@@ -277,7 +277,10 @@ export const ActivityGroup = memo(function ActivityGroup({
         : ''
 
   const soleToolCall = steps.length === 1 && steps[0]?.kind === 'tool' ? steps[0].toolCall : null
-  const soleStepLabel = soleToolCall ? describeToolStep(soleToolCall, t, { detailed: isDetailed }) : null
+  const soleStepLabel = soleToolCall ? describeToolStep(soleToolCall, t, {
+    detailed: isDetailed,
+    result: resultMap.get(soleToolCall.toolUseId),
+  }) : null
   const soleToolStopped = Boolean(
     soleToolCall && soleToolCall.status === 'stopped' && !resultMap.has(soleToolCall.toolUseId),
   )

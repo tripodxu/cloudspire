@@ -16,6 +16,7 @@ import { ActivityGroup, ToolTimeline } from './ActivityGroup'
 import { ThinkingBlock } from './ThinkingBlock'
 import {
   activityStepToolCalls,
+  describeToolStep,
   toActivitySteps,
   toolCallDurationMs,
   type ActivityStep,
@@ -1463,6 +1464,10 @@ function formatRecentToolUseSummary(
     ? toolCall.input as Record<string, unknown>
     : {}
   const result = resultMap.get(toolCall.toolUseId)
+  if (toolCall.toolName === 'ResearchStudy') {
+    const { action, detail } = describeToolStep(toolCall, t, { result })
+    return [action, result ? detail : t('agentStatus.running')].filter(Boolean).join(' · ')
+  }
   const state = t(result?.isError ? 'agentStatus.failed' : result ? 'agentStatus.done' : 'agentStatus.running')
   const str = (value: unknown) => (typeof value === 'string' ? value : '')
 

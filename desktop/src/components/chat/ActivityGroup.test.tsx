@@ -69,6 +69,32 @@ describe('ActivityGroup', () => {
     timestamp: 2_000,
   })
 
+  it('shows the research phase without exposing the input in collapsed, live, or expanded groups', () => {
+    const study = toolCall({
+      id: 'study-call', toolUseId: 'study-review', toolName: 'ResearchStudy',
+      input: { action: 'review', file_path: '/private-study/file.csv', description: 'private-study hypothesis' },
+    })
+    const steps: ActivityStep[] = [{ kind: 'tool', toolCall: study }]
+    const content = JSON.stringify({ action: 'review', status: 'partial', note: 'private-study excerpt' })
+    const settled = resultsOf([toolResult({ id: 'study-result', toolUseId: study.toolUseId, content })])
+    const props = { steps, childToolCallsByParent: new Map(), resultMap: settled }
+    const view = render(<ActivityGroup {...props} />)
+    const header = screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!
+    expect(header).toHaveTextContent('Review evidence')
+    expect(header).toHaveTextContent('Evidence incomplete')
+    expect(view.container.innerHTML).not.toContain('private-study')
+    fireEvent.click(header)
+    expect(view.container.querySelector('[data-tool-call-chrome="row"]')).toHaveTextContent('Evidence incomplete')
+    expect(view.container.innerHTML).not.toContain('private-study')
+    fireEvent.click(header)
+    const multi: ActivityStep[] = [{ kind: 'tool', toolCall: readCall }, ...steps]
+    view.rerender(<ActivityGroup {...props} steps={multi} resultMap={new Map()} isLive isStreaming />)
+    expect(view.container).toHaveTextContent('Research')
+    expect(view.container).not.toHaveTextContent('ResearchStudy')
+    expect(view.container).toHaveTextContent('Review evidence')
+    expect(view.container.innerHTML).not.toContain('private-study')
+  })
+
   it('keeps stable tool anchors when an expanded group gains older steps', () => {
     const steps: ActivityStep[] = [{ kind: 'tool', toolCall: bashCall }]
     const props = { steps, resultMap: new Map(), childToolCallsByParent: new Map(), isStreaming: true, isLive: true }

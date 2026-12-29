@@ -73,6 +73,28 @@ describe('ToolCallGroup Agent result modal (#2156)', () => {
     useChatStore.setState({ sessions: {} })
   })
 
+  it('reports an unavailable research step under an agent without claiming completion', () => {
+    const step = makeAgentToolCall({
+      id: 'inspect', toolUseId: 'inspect', toolName: 'ResearchStudy',
+      input: { action: 'inspect', description: 'private-study' },
+    })
+    const result: ToolResult = {
+      ...makeAsyncLaunchResult(step.toolUseId),
+      content: { action: 'inspect', status: 'unavailable', next: 'private-study' },
+    }
+    const { container } = render(
+      <ToolCallGroup
+        toolCalls={[makeAgentToolCall()]}
+        resultMap={new Map([[step.toolUseId, result]])}
+        childToolCallsByParent={new Map([[TOOL_USE_ID, [step]]])}
+        agentTaskNotifications={{}}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /dispatched an agent/ }))
+    expect(screen.getByText('Inspect sources · Unavailable')).toBeTruthy()
+    expect(container.innerHTML).not.toContain('private-study')
+  })
+
   it('opens an untruncated subagent report without fetching from the server or showing a truncation banner', () => {
     const getRunByTool = vi.spyOn(subagentsApi, 'getRunByTool')
     const notification: AgentTaskNotification = {

@@ -5,6 +5,7 @@ import {
   FilePen,
   FilePlus,
   FileText,
+  FlaskConical,
   Globe,
   ListTodo,
   MessageSquare,
@@ -17,7 +18,7 @@ import type { TranslationKey } from '../../i18n'
 import type { UIMessage } from '../../types/chat'
 import { isExitPlanModeTool, isPlanRevisionResult } from './PlanModePreview'
 import { thinkingPreview } from './thinkingPreview'
-import { formatDetailedToolTarget, toolVerb } from './toolCallPresentation'
+import { formatDetailedToolTarget, studyResultSummary, toolVerb } from './toolCallPresentation'
 
 type ToolCall = Extract<UIMessage, { type: 'tool_use' }>
 type ToolResult = Extract<UIMessage, { type: 'tool_result' }>
@@ -84,6 +85,7 @@ const TOOL_VERBS: Record<string, (count: number, t: Translate) => string> = {
   Grep: (n, t) => n === 1 ? t('toolGroup.searchedOne') : t('toolGroup.searchedMany', { count: n }),
   Agent: (n, t) => n === 1 ? t('toolGroup.agentOne') : t('toolGroup.agentMany', { count: n }),
   WebSearch: (_n, t) => t('toolGroup.searchedWeb'),
+  ResearchStudy: (_n, t) => t('toolVerb.research'),
   WebFetch: (n, t) => n === 1 ? t('toolGroup.fetchedOne') : t('toolGroup.fetchedMany', { count: n }),
   // A todo list is one artifact however many times it is rewritten, so the
   // summary says what happened to it rather than counting the rewrites.
@@ -116,6 +118,7 @@ const TOOL_SEGMENT_ICONS: Record<string, LucideIcon> = {
   ToolSearch: Search,
   Agent: Bot,
   WebSearch: Globe,
+  ResearchStudy: FlaskConical,
   WebFetch: Globe,
   BrowserTabs: Globe,
   BrowserNavigate: Globe,
@@ -421,11 +424,18 @@ function compactToolTarget(toolCall: ToolCall): string {
 export function describeToolStep(
   toolCall: ToolCall,
   t: Translate,
-  options: { detailed?: boolean } = {},
+  options: { detailed?: boolean; result?: ToolResult } = {},
 ): { action: string; detail: string; detailMono?: boolean } {
   const input = toolCall.input && typeof toolCall.input === 'object' && !Array.isArray(toolCall.input)
     ? (toolCall.input as Record<string, unknown>)
     : {}
+  if (toolCall.toolName === 'ResearchStudy') {
+    return {
+      action: toolVerb(toolCall.toolName, t, input.action),
+      detail: studyResultSummary(input.action, options.result, t),
+      detailMono: false,
+    }
+  }
   const shellDescription =
     (toolCall.toolName === 'Bash' || toolCall.toolName === 'PowerShell') &&
     typeof input.description === 'string' &&
@@ -585,7 +595,7 @@ function describeFinishedToolForFeed(
 ): LiveActivityFeedRow | null {
   const result = resultMap.get(toolCall.toolUseId)
   if (!result && toolCall.status !== 'stopped') return null
-  const described = describeToolStep(toolCall, t, options)
+  const described = describeToolStep(toolCall, t, { ...options, result })
   return {
     stepKey: toolCall.id,
     kind: 'tool',

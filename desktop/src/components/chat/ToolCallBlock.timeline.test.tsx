@@ -24,6 +24,57 @@ describe('ToolCallBlock · timeline row', () => {
     useActivityDisplayModeStore.setState({ mode: 'compact' })
   })
 
+  it.each([
+    ['plan', 'planned', 'Plan research', 'Plan recorded'],
+    ['inspect', 'idle', 'Inspect sources', 'No active plan'],
+    ['inspect', 'working', 'Inspect sources', 'In progress'],
+    ['compare', 'compatible', 'Compare measurements', 'Comparable'],
+    ['compare', 'conditional', 'Compare measurements', 'Conditions apply'],
+    ['compare', 'incomplete', 'Compare measurements', 'Missing information'],
+    ['compare', 'incompatible', 'Compare measurements', 'Incompatible'],
+    ['analyze', 'computed', 'Compute statistics', 'Computed'],
+    ['review', 'reviewed', 'Review evidence', 'Records checked'],
+    ['review', 'partial', 'Review evidence', 'Evidence incomplete'],
+    ['review', 'revise', 'Review evidence', 'Revision needed'],
+    ['review', 'unavailable', 'Review evidence', 'Unavailable'],
+  ])('labels the research phase %s and outcome %s without repeating study data', (action, status, phase, outcome) => {
+    const text = JSON.stringify({ action, status, evidence: 'private-study excerpt', confidence: '99.91%' })
+    const { container } = render(
+      <ToolCallBlock
+        toolName="ResearchStudy" chrome="row" detailed defaultExpanded
+        input={{ action, query: 'private-study question', path: '/private-study/test' }}
+        result={{ content: [{ type: 'text', text }], isError: false }}
+      />,
+    )
+    const head = container.querySelector('[data-chat-disclosure="true"]')!
+    expect(head.textContent).toContain(phase)
+    expect(head.textContent).toContain(outcome)
+    expect(container.innerHTML).not.toMatch(/private-study|99\.91%/)
+  })
+
+  it('never falls back to raw research data for streams, malformed results or mismatched actions', () => {
+    const props = { toolName: 'ResearchStudy', compact: true, defaultExpanded: true }
+    const { container, rerender } = render(
+      <ToolCallBlock {...props} input={{ action: 'private-study' }} isPending partialInput='{"query":"private-study' />,
+    )
+    expect(container.textContent).toContain('Research')
+    expect(container.innerHTML).not.toContain('private-study')
+    for (const content of [
+      '{"action":"review","note":"private-study"',
+      { action: 'review', status: 'private-study' },
+      { action: 'analyze', status: 'computed', note: 'private-study' },
+      { action: 'review', status: 'computed', note: 'private-study' },
+      { action: 'review', status: 'constructor', note: 'private-study' },
+    ]) {
+      rerender(<ToolCallBlock {...props} input={{ action: 'review' }} result={{ content, isError: false }} />)
+      expect(container.textContent).toContain('Review evidence')
+      expect(container.innerHTML).not.toMatch(/private-study|Computed|Records checked|constructor/)
+    }
+    rerender(<ToolCallBlock {...props} input={{ action: 'review' }} result={{ content: 'private-study', isError: true }} />)
+    expect(container.textContent).toContain(t('tool.error'))
+    expect(container.innerHTML).not.toContain('private-study')
+  })
+
   it('shows an edit as +N −N on the row and the same counts on its diff block', () => {
     const { container } = render(
       <ToolCallBlock

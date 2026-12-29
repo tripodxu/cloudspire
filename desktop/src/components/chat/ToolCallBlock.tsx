@@ -27,6 +27,7 @@ import {
   parseSearchResult,
   parseShellExitCode,
   parseTodos,
+  studyResultSummary,
   toolVerb,
   type GrepResult,
   type TodoItem,
@@ -226,7 +227,16 @@ type ContentStats = {
   windowed?: boolean
 }
 
-export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, result, errorSeverity, compact = false, chrome = 'card', isPending = false, status, partialInput, defaultExpanded = false, durationMs, disclosureKey, toolUseId, navigationHighlighted = false, awaitingApproval = false, running, detailed = false }: Props) {
+export const ToolCallBlock = memo(function ToolCallBlock(props: Props) {
+  const {
+    toolName, input, errorSeverity, compact = false, chrome = 'card', isPending = false,
+    status, defaultExpanded = false, durationMs, disclosureKey, toolUseId,
+    navigationHighlighted = false, awaitingApproval = false, running, detailed = false,
+  } = props
+  // Keep raw study material out of generic targets, previews and streamed JSON.
+  const study = toolName === 'ResearchStudy'
+  const result = study && props.result ? { isError: props.result.isError, content: null } : props.result
+  const partialInput = study ? undefined : props.partialInput
   const isRow = chrome === 'row'
   const isExitPlanTool = isExitPlanModeTool(toolName)
   const isEnterPlanTool = isEnterPlanModeTool(toolName)
@@ -239,14 +249,12 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
     if (disclosureKey) setDisclosure(disclosureKey, resolved)
   }
   const t = useTranslation()
-  const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const obj: Record<string, unknown> = study ? {} : fields
   const target = detailed ? formatDetailedToolTarget(toolName, obj) : getToolTarget(toolName, obj)
-  const outputSummary = getToolResultSummary(
-    toolName,
-    result?.content,
-    result?.isError ?? false,
-    t,
-  )
+  const outputSummary = study
+    ? studyResultSummary(fields.action, props.result, t)
+    : getToolResultSummary(toolName, result?.content, result?.isError ?? false, t)
   const pendingSummary = isPending && !result
     ? getPendingSummary(toolName, t)
     : ''
@@ -316,7 +324,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
   // it only stutters, and the pipeline it stands for truncates into noise. The
   // command moves to the tooltip and the terminal block's `$` line.
   const shellDescription = isShellTool(toolName) && typeof obj.description === 'string' ? obj.description.trim() : ''
-  const verb = shellDescription || toolVerb(toolName, t)
+  const verb = shellDescription || toolVerb(toolName, t, fields.action)
   const labelKind: 'verb' | 'toolName' | 'description' = shellDescription
     ? 'description'
     : hasToolVerb(toolName) ? 'verb' : 'toolName'

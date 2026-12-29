@@ -27,6 +27,7 @@ const TOOL_VERB_KEYS: Record<string, TranslationKey> = {
   TaskGet: 'toolVerb.viewTasks',
   WebSearch: 'toolVerb.searchWeb',
   WebFetch: 'toolVerb.fetchWeb',
+  ResearchStudy: 'toolVerb.research',
   Agent: 'toolVerb.agent',
   Skill: 'toolVerb.skill',
   BrowserTabs: 'toolVerb.browserTabs',
@@ -254,7 +255,61 @@ export function describeBrowserToolCall(
   }
 }
 
-export function toolVerb(toolName: string, t: Translate): string {
+const STUDY_PHASES = new Map<string, TranslationKey>([
+  ['plan', 'study.plan'],
+  ['inspect', 'study.inspect'],
+  ['compare', 'study.compare'],
+  ['analyze', 'study.analyze'],
+  ['review', 'study.review'],
+])
+
+const STUDY_OUTCOMES = new Map<string, TranslationKey>([
+  ['plan:planned', 'study.planned'],
+  ['inspect:idle', 'study.idle'],
+  ['inspect:working', 'study.working'],
+  ['compare:compatible', 'study.compatible'],
+  ['compare:conditional', 'study.conditional'],
+  ['compare:incomplete', 'study.incomplete'],
+  ['compare:incompatible', 'study.incompatible'],
+  ['analyze:computed', 'study.computed'],
+  ['review:reviewed', 'study.reviewed'],
+  ['review:partial', 'study.partial'],
+])
+
+/** A receipt check says nothing about the truth of a claim. Only show known
+ * outcomes for this phase, never a fallback snippet from a research payload. */
+export function studyResultSummary(
+  action: unknown,
+  result: { content: unknown; isError: boolean } | null | undefined,
+  t: Translate,
+): string {
+  if (!result) return ''
+  if (result.isError) return t('tool.error')
+  if (typeof action !== 'string' || !STUDY_PHASES.has(action)) return ''
+  let data = result.content
+  if (Array.isArray(data)) {
+    if (data.length !== 1 || data[0]?.type !== 'text') return ''
+    data = data[0].text
+  }
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data)
+    } catch {
+      return ''
+    }
+  }
+  if (!data || typeof data !== 'object' || !('action' in data) || data.action !== action) return ''
+  if (!('status' in data) || typeof data.status !== 'string') return ''
+  if (data.status === 'unavailable') return t('study.unavailable')
+  if (data.status === 'revise' && action !== 'inspect') return t('study.revise')
+  const key = STUDY_OUTCOMES.get(`${action}:${data.status}`)
+  return key ? t(key) : ''
+}
+
+export function toolVerb(toolName: string, t: Translate, action?: unknown): string {
+  if (toolName === 'ResearchStudy' && typeof action === 'string') {
+    return t(STUDY_PHASES.get(action) ?? 'toolVerb.research')
+  }
   const key = TOOL_VERB_KEYS[toolName]
   return key ? t(key) : toolName
 }
