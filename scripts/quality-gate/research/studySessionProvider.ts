@@ -14,7 +14,13 @@ export function expectedStudyTools(baseline: boolean) {
 }
 
 export function matchesStudyTools(names: unknown, baseline: boolean): names is string[] {
-  const expected = expectedStudyTools(baseline)
+  return matchesGatewayTools(names, baseline ? 'baseline' : 'candidate')
+}
+
+type GatewayProfile = 'baseline' | 'candidate' | 'native'
+
+function matchesGatewayTools(names: unknown, profile: GatewayProfile): names is string[] {
+  const expected = profile === 'native' ? [nativeStudyTool, 'Read', 'Write', 'Bash'] : expectedStudyTools(profile === 'baseline')
   return Array.isArray(names) && names.length === expected.length && new Set(names).size === expected.length &&
     names.every(name => typeof name === 'string' && expected.includes(name))
 }
@@ -250,6 +256,17 @@ export function studyOutputLimit(turns: number, tokens: number) {
 }
 
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean, outputTokens = 8192) {
+  return startGateway(target, maxTurns, signal, baseline ? 'baseline' : 'candidate', outputTokens)
+}
+
+// A separate caller opts into the fixed native CLI profile. The replay
+// gateway cannot select this profile or add local tools to an MCP session.
+export function nativeStudyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, outputTokens = 8192) {
+  return startGateway(target, maxTurns, signal, 'native', outputTokens)
+}
+
+function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, profile: GatewayProfile, outputTokens: number) {
+  const baseline = profile === 'baseline'
   const limit = studyOutputLimit(maxTurns, outputTokens)
   const outputCap = Math.min(target.outputCap ?? limit, limit)
   if (!Number.isSafeInteger(outputCap) || outputCap < 1) throw Error('Invalid provider output limit')
@@ -286,7 +303,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
       const allowedTools = !invalidFileStop && Array.isArray(body.tools) && (flags.retryReminder ? retry
         : resumed || flags.fileStop || (flags.finalReminder && flags.forcedNoTools) ? delivery
-        : matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
+        : matchesGatewayTools(body.tools.map(tool => tool?.name), profile))
       const reason = signal.aborted ? 'aborted'
         : closed || receipts.length >= maxTurns ? 'budget'
         : body.model !== target.model ? 'model'
