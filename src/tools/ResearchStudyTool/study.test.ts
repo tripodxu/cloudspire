@@ -208,6 +208,52 @@ test('explicit-offset single-field records stay traceable to the original rows a
   expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Verify the source.' }))).toMatchObject({ status: 'revise' })
 })
 
+test('a cited point binds its source column, UTC instant, value and row in the reconstructed calculation', () => {
+  const s = session()
+  s.run(plan)
+  const csv = 'time,primary,alternate,quality\n2017-05-01T00:00Z,4,5,G\n2017-05-01T00:15Z,,3,G\n2017-05-01T00:30Z,5,6,X\n2017-05-01T01:00Z,7,7,G'
+  const source = s.tool('mcp__docs__get', { name: 'records' }, data('records', csv)).id
+  const at = ['00:00', '00:15', '00:30', '00:45', '01:00'].map(t => '2017-05-01T' + t + 'Z')
+  const query = (value: string, times = at, allow = ['G']) => s.run({ action: 'series', objective: 'a', source,
+    series: { time: 'time', value, stepMinutes: 15, stamp: 'instant', at: times, quality: { column: 'quality', allow } } })
+  const first = query('primary'), other = query('alternate')
+  const cite = { id: first.id, observation: { column: 'primary', utc: '2017-05-01T02:00+02:00', value: 4 } }
+  const testPoint = (basis: object) => s.run(review({ basis, claim: 'A reading was located.',
+    verdict: 'inconclusive', limitation: 'Only one sample.' }))
+  expect(testPoint(cite)).toMatchObject({ status: 'partial', assessments: [{ links: [
+    { id: first.id, metric: 'points.p0.value', row: 1, utc: '2017-05-01T00:00:00.000Z', value: 4 },
+  ] }] })
+  for (const observation of [
+    { ...cite.observation, value: 5 },
+    { column: 'alternate', utc: at[4], value: 7 },
+    { column: 'Primary', utc: at[0], value: 4 },
+    ...at.slice(1).map(utc => ({ ...cite.observation, utc })),
+    { ...cite.observation, utc: at[2], value: 5 },
+    { ...cite.observation, utc: '2017-05-01T00:00-00:00' },
+  ]) {
+    const result = testPoint({ id: first.id, observation })
+    expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'basis' }] })
+    expect(JSON.stringify(result)).not.toMatch(/primary|alternate|points\.p\d+\.(?:value|row)/)
+  }
+  for (const change of [
+    { ...cite, id: source }, { ...cite, id: other.id }, { ...cite, metric: 'min.value' },
+    { ...cite, quote: 'source text' }, { id: first.id, metric: 'points.p0.value' },
+    { id: first.id, quote: '"value":7' },
+  ]) expect(testPoint(change)).toMatchObject({ status: 'revise' })
+  const check = { id: other.id, observation: { column: 'alternate', utc: at[0], value: 5 } }
+  expect(testPoint(check)).toMatchObject({ status: 'partial' })
+  expect(s.run(review({ basis: cite, check }))).toMatchObject({
+    status: 'revise', issues: [{ code: 'dependent' }, { code: 'reversal' }],
+  })
+  const copied = { ...cite, observation: { ...cite.observation, utc: '2017-05-01T00:00:00.000Z' } }
+  expect(testPoint(copied)).toMatchObject({ status: 'partial' })
+  query('primary', [at[4]!])
+  expect(testPoint(cite)).toMatchObject({ status: 'partial' })
+  query('primary', at, ['G', 'X'])
+  expect(testPoint(cite)).toMatchObject({ status: 'revise' })
+  expect(testPoint(check)).toMatchObject({ status: 'partial' })
+})
+
 test('only observed differences are reviewable and another interval cannot supply an absent endpoint', () => {
   const s = session()
   s.run(plan)

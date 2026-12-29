@@ -3,6 +3,7 @@ import { z } from 'zod/v4'
 import { normalizeDoi } from '../../shared/researchIdentifiers.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import type { StudyReceipt } from './receipts.js'
+import { knownInstant } from './timeAxis.js'
 
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
 const paper = z.strictObject({
@@ -17,6 +18,9 @@ export const evidenceLink = z.strictObject({
   quote: z.string().trim().min(6, quoteLength).max(640, quoteLength).optional().describe('Unique verbatim passage or execution output'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
     .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
+  observation: z.strictObject({
+    column: z.string().min(1).max(128), utc: z.string().min(1).max(32), value: z.number(),
+  }).optional().describe('For an observed series.at point use the exact value column, ISO instant with offset and measured number instead of metric or quote.'),
   paper: paper.optional(),
 })
 export type EvidenceLink = z.infer<typeof evidenceLink>
@@ -24,6 +28,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   kind: StudyReceipt['kind'] | 'calculation'
   superseded?: boolean
   parentDigest?: string
+  observedColumn?: string
   objective?: string
   sourceHash?: string
 }
@@ -275,10 +280,28 @@ export function samePaper(a: EvidenceLink, b: EvidenceLink) {
 }
 
 type Passage = {
-  id: string, start?: number, end?: number, metric?: string, value?: number,
+  id: string, start?: number, end?: number, metric?: string, value?: number, row?: number, utc?: string,
   paper?: 'located', section?: 'body' | 'abstract',
 }
 type LinkResult = (Passage & { error?: never }) | { error: string, code: 'source' | 'quote' | 'identity' }
+
+// The reconstructed result is trusted only after the whole series has been
+// recomputed from the original table. Match a single point, not several
+// unrelated numbers in the serialized result.
+function observationProof(item: StudySource, observed: NonNullable<EvidenceLink['observation']>): Passage | undefined {
+  if (item.kind !== 'calculation' || item.observedColumn !== observed.column) return
+  // Accept copied UTC output without weakening the whole-second input rule.
+  const ms = knownInstant(observed.utc.replace(/(T\d\d:\d\d:\d\d)\.000Z$/, '$1Z'))
+  if (ms === null) return
+  const utc = new Date(ms).toISOString()
+  const { points } = JSON.parse(item.text)
+  for (const key of Object.keys(points)) {
+    const point = points[key]
+    if (point.status === 'ok' && point.utc === utc && point.value === observed.value) {
+      return { id: item.id, metric: 'points.' + key + '.value', value: point.value, row: point.row, utc }
+    }
+  }
+}
 
 function metricValue(item: StudySource, metric: string) {
   let result: unknown = JSON.parse(item.text)
@@ -361,6 +384,13 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   const item = sources.get(link.id)
   if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
+  if (link.observation || (item.observedColumn && (link.quote || link.metric?.startsWith('points.')))) {
+    if (link.observation && !link.metric && !link.quote && !link.paper) {
+      const proof = observationProof(item, link.observation)
+      if (proof) return proof
+    }
+    return { code: 'quote', error: 'Use observation with the same value column, UTC timestamp and numeric value from one ok point of this series.at receipt. Do not infer or substitute unavailable readings.' }
+  }
   if (link.metric && !link.quote && !link.paper && item.kind === 'calculation') {
     const value = metricValue(item, link.metric)
     if (value !== undefined) return { id: item.id, metric: link.metric, value }

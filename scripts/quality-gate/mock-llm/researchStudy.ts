@@ -64,16 +64,22 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   if (score?.status !== 'computed') return done
   if (!seen('change')) return call('change', { action: 'series', objective: 'fit', source, series: {
     value: 'obs', time: 'valid', quality, stepMinutes: 30, stamp: 'instant',
+    at: ['2020-10-30T00:30Z', '2020-10-30T01:00Z', '2020-10-30T01:30Z'],
     change: { from: '2020-10-30T00:00:00Z', to: '2020-10-30T10:00:00+08:00' },
   } })
   const basis = { id: score.id, quote: '"mseSkill":' + score.statistics.mseSkill }
-  const review = (key: string, check: { id: string; quote: string }) => call(key, {
+  type Check = { id: string } & ({ quote: string } | { observation: { column: string, utc: string, value: number } })
+  const review = (key: string, check: Check) => call(key, {
     action: 'review', assessments: [
       { id: 'fit', claim: 'The estimate beats the control on both splits.', verdict: 'refuted', basis, check },
       { id: 'transfer', claim: 'Transfer has not been tested.', verdict: 'blocked', limitation: 'Need a second site.' },
     ],
   })
-  if (!seen('dependent')) return review('dependent', { id: source, quote: 'obs,estimate,control' })
+  const series = response(rows, 'change')
+  if (!series?.statistics?.points) return done
+  if (!seen('dependent')) return review('dependent', { id: series.id,
+    observation: { column: 'obs', utc: series.statistics.points.p0.utc, value: 4 },
+  })
   if (!seen('second')) return call('second', { file_path: second }, 'Read')
   if (!seen('recheck')) return call('recheck', { action: 'inspect' })
   if (!seen('holdout')) return analyze('holdout', original('recheck'))
@@ -153,7 +159,10 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(get('score')?.status, 'computed')
     const { rows: count, valid, missing, qualityRejected, mseSkill } = get('score').statistics
     assert.deepEqual([count, valid, missing, qualityRejected, mseSkill], [4, 2, 1, 1, -0.25])
-    const { change } = get('change').statistics
+    const { change, points } = get('change').statistics
+    assert.deepEqual(points.p0, { row: 2, utc: '2020-10-30T00:30:00.000Z', status: 'ok', value: 4 })
+    assert.deepEqual(points.p1, { utc: '2020-10-30T01:00:00.000Z', status: 'absent' })
+    assert.deepEqual(points.p2, { row: 3, utc: '2020-10-30T01:30:00.000Z', status: 'qualityRejected' })
     assert.equal(change.status, 'computed')
     assert.deepEqual([change.from.row, change.to.row, change.elapsedMinutes, change.delta], [1, 4, 120, 4])
     assert.deepEqual(change.interior, { gaps: 1, missingSteps: 1, qualityRejected: 1, missing: 0 })

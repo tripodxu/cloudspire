@@ -154,7 +154,9 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
   try {
     const { statistics, settings } = measuredSeries(table.text, input)
     return { status: 'computed' as const, id: fingerprint([input, table.digest]).slice(0, 24), sourceHash: table.sourceHash,
-      statistics, settings, next: (input.series.change
+      statistics, settings, next: (input.series.at
+        ? 'Check points in request order. For each cited reading use observation with this value column, the returned utc and its observed value. Never transfer a value between columns or timestamps. '
+        : '') + (input.series.change
         ? 'Use change.delta only when change.status is computed. It is the later value minus the earlier value. Report unavailable endpoints and gaps. A difference alone cannot show a continuous trend. '
         : '') + 'The first and last observed matches only locate samples. Keep row labels separate from windows. Gaps can hide additional matches. Do not infer exact event times or causality. Check the source definitions and competing explanations.' }
   } catch (error) {
@@ -209,7 +211,10 @@ function restore(history: History, sources: StudySources) {
     if (sources.has(result.id) && !state.samples.has(result.id)) continue
     // Recalculation can restore validity after a correction. Re-reading the
     // same bytes or re-submitting a score cannot turn it into a new test.
-    const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest, input.series])
+    // Choosing different labels from the same series cannot turn a prior
+    // calculation into a new experiment for a verdict reversal.
+    const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest,
+      { ...input.series, at: undefined }])
       : fingerprint([input.objective, original.digest, input.columns, input.time])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
     state.samples.set(result.id, input.action === 'series' ? bindSeries(input, state, original, entry.started)
@@ -218,6 +223,7 @@ function restore(history: History, sources: StudySources) {
     const text = JSON.stringify(result.statistics)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
+      ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
       parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact, objective: input.objective })
   }
   return state
@@ -298,7 +304,10 @@ function numericPaths(item: StudySource) {
   function visit(value: unknown, path: string) {
     if (typeof value === 'number' && Number.isFinite(value)) paths.push(path)
     if (value && typeof value === 'object' && !Array.isArray(value)) {
-      for (const [key, child] of Object.entries(value)) visit(child, path ? path + '.' + key : key)
+      for (const [key, child] of Object.entries(value)) {
+        if (!path && key === 'points') continue // These require column + UTC + value.
+        visit(child, path ? path + '.' + key : key)
+      }
     }
   }
   visit(JSON.parse(item.text), '')
