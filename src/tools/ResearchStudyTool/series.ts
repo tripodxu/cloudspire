@@ -18,11 +18,17 @@ const change = z.strictObject({ from: endpoint, to: endpoint }).refine(({ from, 
 }, 'Use two valid, increasing ISO instants with explicit UTC offsets')
   .describe('Subtract the earlier observed value from the later one. Exact labels only, never interpolate or match by window overlap.')
 
-export const seriesSpec = z.strictObject({
+const fields = {
   time: columnSpec.shape.reference,
   value: columnSpec.shape.reference,
   missing: columnSpec.shape.missing,
   quality: columnSpec.shape.quality,
+}
+const labelSpec = z.strictObject({ ...fields, change })
+type LabelSpec = z.infer<typeof labelSpec>
+
+export const seriesSpec = z.strictObject({
+  ...fields,
   zone: z.string().trim().max(6)
     .refine(zone => knownInstant('1970-01-01T00:00:00' + zone) !== null, 'Use Z or a known fixed offset ±HH:MM')
     .optional().describe('Documented fixed offset only when all timestamps lack an offset. Never infer a local time zone.'),
@@ -39,7 +45,7 @@ export type SeriesSpec = z.infer<typeof seriesSpec>
 
 // Validate every time label, even when its observation is missing. Count
 // missing steps arithmetically, never by allocating a gap-filled timeline.
-function timeline(text: string, spec: SeriesSpec) {
+function timeline(text: string, spec: SeriesSpec | LabelSpec) {
   if (text.length > 4_194_304) throw Error('Series exceeds the table size limit')
   if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain CSV or TSV with LF or CRLF line endings')
   const quality = spec.change && spec.quality
@@ -51,28 +57,30 @@ function timeline(text: string, spec: SeriesSpec) {
   const flag = quality ? fields.indexOf(quality.column) : -1
   const rejected = quality && new Uint8Array(records.length)
   const times: number[] = []
-  const step = spec.stepMinutes * minute
+  const step = 'stepMinutes' in spec ? spec.stepMinutes * minute : undefined
+  const zone = 'zone' in spec ? spec.zone ?? '' : ''
   let gaps = 0, missingSteps = 0
   for (const record of records) {
     const row = cells(record)
     if (quality && rejected && !quality.allow.includes(row[flag]!)) rejected[times.length] = 1
     const label = row[column]!.trim()
-    const time = label.length > 32 ? null : knownInstant(label.replace(/^(\d{4}-\d\d-\d\d) /, '$1T') + (spec.zone ?? ''))
+    const time = label.length > 32 ? null : knownInstant(label.replace(/^(\d{4}-\d\d-\d\d) /, '$1T') + zone)
     if (time === null) throw Error('Expected valid timestamps with known offsets, or all without offsets plus a documented zone')
     const previous = times[times.length - 1]
     if (previous !== undefined) {
       const delta = time - previous
       if (delta === 0) throw Error('Duplicate UTC timestamp')
       if (delta < 0) throw Error('Timestamps must be in ascending UTC order')
-      if (delta % step) throw Error('Time difference is not a whole multiple of stepMinutes')
-      if (delta > step) {
+      if (step !== undefined && delta % step) throw Error('Time difference is not a whole multiple of stepMinutes')
+      if (step !== undefined && delta > step) {
         gaps++
         missingSteps += delta / step - 1
       }
     }
     times.push(time)
   }
-  return { times, gaps, missingSteps, rejected }
+  const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing, quality: spec.quality })
+  return { times, gaps, missingSteps, rejected, sample }
 }
 
 function iso(ms: number) {
@@ -82,12 +90,56 @@ function iso(ms: number) {
   return date.toISOString()
 }
 
+function endpointDifference<P extends { row: number, utc: string }>(
+  { times, rejected, sample }: ReturnType<typeof timeline>,
+  request: LabelSpec['change'],
+  point: (row: number) => P,
+) {
+  const { reference: values, ordinals } = sample
+  function observed(label: string) {
+    const index = times.indexOf(knownInstant(label)!)
+    if (index < 0) return { status: 'absent' } as const
+    const row = index + 1
+    const sampleIndex = ordinals.indexOf(row)
+    if (sampleIndex < 0) return { ...point(row), status: rejected?.[index] ? 'qualityRejected' : 'missing' } as const
+    return { ...point(row), status: 'ok', value: values[sampleIndex]! } as const
+  }
+
+  const from = observed(request.from), to = observed(request.to)
+  if (from.status === 'absent' || to.status === 'absent') return { status: 'unavailable', from, to } as const
+
+  // Count exclusions only among existing records strictly between the endpoints.
+  const elapsedMinutes = (times[to.row - 1]! - times[from.row - 1]!) / minute
+  let qualityRejected = 0
+  if (rejected) {
+    for (let i = from.row; i < to.row - 1; i++) qualityRejected += rejected[i]!
+  }
+  const valid = ordinals.reduce((count, row) => count + Number(row > from.row && row < to.row), 0)
+  const missing = to.row - from.row - 1 - valid - qualityRejected
+  const interior = { missing, qualityRejected }
+  if (from.status !== 'ok' || to.status !== 'ok') {
+    return { status: 'unavailable', from, to, elapsedMinutes, interior } as const
+  }
+  const delta = to.value - from.value
+  if (!Number.isFinite(delta)) throw Error('Numeric overflow in endpoint difference')
+  return { status: 'computed', from, to, elapsedMinutes, delta, interior } as const
+}
+
+/** Compare exact, offset-bearing labels without assuming a cadence or window.
+ * Row numbers are one-based data ordinals. A difference alone is not a trend. */
+export function compareSeriesLabels(text: string, input: LabelSpec) {
+  const spec = labelSpec.parse(input)
+  const data = timeline(text, spec)
+  const change = endpointDifference(data, spec.change, row => ({ row, utc: iso(data.times[row - 1]!) }))
+  return { ...sampleCounts(data.sample), change }
+}
+
 /** Rows are one-based data ordinals, excluding the header. First/last matches
  * are observed samples only, never inferred onset or completion of an event. */
 export function summarizeSeries(text: string, input: SeriesSpec) {
   const spec = seriesSpec.parse(input)
-  const { times, gaps, missingSteps, rejected } = timeline(text, spec)
-  const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing, quality: spec.quality })
+  const data = timeline(text, spec)
+  const { times, gaps, missingSteps, sample } = data
   const { rows, reference: values, ordinals } = sample
   const { stamp, stepMinutes, durationMinutes, threshold } = spec
   const duration = (durationMinutes ?? 0) * minute
@@ -99,37 +151,16 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
     return { row, utc, start: iso(start), end: iso(start + duration) }
   }
 
-  function observed(label: string) {
-    const index = times.indexOf(knownInstant(label)!)
-    if (index < 0) return { status: 'absent' } as const
-    const row = index + 1
-    const sampleIndex = ordinals.indexOf(row)
-    if (sampleIndex < 0) return { ...point(row), status: rejected?.[index] ? 'qualityRejected' : 'missing' } as const
-    return { ...point(row), status: 'ok', value: values[sampleIndex]! } as const
-  }
-
   function difference(request: NonNullable<SeriesSpec['change']>) {
-    const from = observed(request.from), to = observed(request.to)
-    if (from.status === 'absent' || to.status === 'absent') return { status: 'unavailable', from, to } as const
-
-    // Both labels were observed. Count absent ticks between them separately
-    // from present but invalid rows. A valid endpoint difference is not a trend.
-    const elapsedMinutes = (times[to.row - 1]! - times[from.row - 1]!) / minute
+    const result = endpointDifference(data, request, point)
+    if (!result.interior) return result
+    const { from, to, elapsedMinutes } = result
     const missingSteps = elapsedMinutes / stepMinutes - (to.row - from.row)
-    let gaps = 0, qualityRejected = 0
+    let gaps = 0
     for (let i = from.row; i < to.row; i++) {
       if (times[i]! - times[i - 1]! > stepMinutes * minute) gaps++
-      if (i < to.row - 1 && rejected?.[i]) qualityRejected++
     }
-    const valid = ordinals.reduce((count, row) => count + Number(row > from.row && row < to.row), 0)
-    const missing = to.row - from.row - 1 - valid - qualityRejected
-    const interior = { gaps, missingSteps, missing, qualityRejected }
-    if (from.status !== 'ok' || to.status !== 'ok') {
-      return { status: 'unavailable', from, to, elapsedMinutes, interior } as const
-    }
-    const delta = to.value - from.value
-    if (!Number.isFinite(delta)) throw Error('Numeric overflow in endpoint difference')
-    return { status: 'computed', from, to, elapsedMinutes, delta, interior } as const
+    return { ...result, interior: { gaps, missingSteps, ...result.interior } } as const
   }
 
   function select(match: (value: number) => boolean) {

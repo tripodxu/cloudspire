@@ -1,10 +1,70 @@
 import { expect, test } from 'bun:test'
-import { seriesSpec, summarizeSeries, type SeriesSpec } from './series.js'
+import { compareSeriesLabels, seriesSpec, summarizeSeries, type SeriesSpec } from './series.js'
 import { measuredSeries, seriesSignature, timelineInput } from './seriesEvidence.js'
 
 const instant: SeriesSpec = { time: 'recorded', value: 'reading', stepMinutes: 30, stamp: 'instant' }
 const csv = (...rows: string[]) => ['recorded,reading', ...rows].join('\n')
 const stamp = (row: number, date: string) => ({ row, utc: date + ':00.000Z' })
+
+test('compares irregular, offset-labelled rows without claiming a cadence or observation window', () => {
+  const data = [
+    'recorded\treading\tq',
+    '2021-01-31T23:00Z\tNA\t01',
+    '2021-02-01 05:10+05:45\t7\t01',
+    '2021-01-31T23:26Z\t-999\t01',
+    '2021-01-31T23:29Z\tNA\t1',
+    '2021-01-31T23:51Z\t8\t01',
+    '2021-02-01T00:02:30Z\t-1\t01',
+    '2021-02-01T02:59Z\t123\tbad',
+  ].join('\r\n')
+  const change = { from: '2021-01-31T23:25Z', to: '2021-02-01T01:02:30+01:00' }
+  const spec = { time: 'recorded', value: 'reading', change, missing: [-999], quality: { column: 'q', allow: ['01'] } }
+  expect(compareSeriesLabels(data, spec)).toEqual({
+    rows: 7, valid: 3, missing: 2, qualityRejected: 2,
+    change: {
+      status: 'computed', delta: -8, elapsedMinutes: 37.5,
+      from: { ...stamp(2, '2021-01-31T23:25'), status: 'ok', value: 7 },
+      to: { row: 6, utc: '2021-02-01T00:02:30.000Z', status: 'ok', value: -1 },
+      interior: { missing: 1, qualityRejected: 1 },
+    },
+  })
+  expect(() => summarizeSeries(data, { ...instant, ...spec })).toThrow(/stepMinutes/)
+})
+
+test('reports rejected, missing and absent labels separately without interpolation', () => {
+  const data = ['recorded,reading,q', '2020-03-01T00:00Z,NA,bad', '2020-03-01T00:03Z,-999,ok',
+    '2020-03-01T00:25Z,0,ok'].join('\n')
+  const spec = { time: 'recorded', value: 'reading', missing: [-999], quality: { column: 'q', allow: ['ok'] } }
+  const from = '2020-03-01T00:00Z'
+  expect(compareSeriesLabels(data, { ...spec, change: { from, to: '2020-03-01T00:03Z' } }).change).toEqual({
+    status: 'unavailable', elapsedMinutes: 3,
+    from: { ...stamp(1, '2020-03-01T00:00'), status: 'qualityRejected' },
+    to: { ...stamp(2, '2020-03-01T00:03'), status: 'missing' },
+    interior: { missing: 0, qualityRejected: 0 },
+  })
+  const change = { from: '2020-03-01T00:10Z', to: '2020-03-01T00:25Z' }
+  expect(compareSeriesLabels(csv(change.to + ',0'), { time: spec.time, value: spec.value, change })).toEqual({
+    rows: 1, valid: 1, missing: 0,
+    change: { status: 'unavailable', from: { status: 'absent' }, to: { ...stamp(1, '2020-03-01T00:25'), status: 'ok', value: 0 } },
+  })
+})
+
+test('requires increasing absolute labels on every row even outside the requested interval', () => {
+  const from = '2020-02-29T23:55Z', to = '2020-03-01T00:00Z'
+  const spec = { time: 'recorded', value: 'reading', change: { from, to } }
+  const data = csv(from + ',2', to + ',3')
+  for (const label of ['2020-03-01T01:00+01:00', '2020-03-01T00:01+01:00', '2020-03-01T01:00',
+    '2020-03-01T01:00-00:00', '2020-02-30T01:00Z']) {
+    expect(() => compareSeriesLabels(data + '\n' + label + ',NA', spec)).toThrow(/duplicate|ascending|timestamp/i)
+  }
+  for (const change of [{ from: to, to: from }, { from, to: '2020-03-01T00:00' }, { from, to: '2020-03-01T00:55+01:00' }]) {
+    expect(() => compareSeriesLabels(data, { ...spec, change })).toThrow()
+  }
+  const extra = { ...spec, zone: 'Z' }
+  expect(() => compareSeriesLabels(data, extra)).toThrow()
+  expect(() => compareSeriesLabels(data, { ...spec, quality: { column: 'recorded', allow: ['ok'] } })).toThrow()
+  expect(() => compareSeriesLabels(csv(from + ',-1e308', to + ',1e308'), spec)).toThrow(/overflow/i)
+})
 
 test('exact change uses original UTC labels and distinguishes interior gaps, missing values and quality exclusions', () => {
   const data = [
