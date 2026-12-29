@@ -4,6 +4,24 @@ import { computeColumn, inspectTable, scoreTable, sharedTableSample } from './co
 const daily = 'site\tdate\tobs\test\tbase\nX\t1\t0\t1\t2\nY\t1\t5\t3\t5\nY\t2\t-999\t0\t2\nY\t3\t2\tNA\t1\nX\t2\t2\t8\t\n'
 const columns = { reference: 'obs', estimate: 'est', baseline: 'base', keys: ['site', 'date'], missing: [-999] }
 
+test('the local inventory and paired scores use the same row quality mask without averaging flags', () => {
+  const text = 'obs,estimate,qc\n4,5,01\nNA,6,01\n111,100,1\nbad,invalid,02'
+  const quality = { column: 'qc', allow: ['01'] }
+  const inventory = inspectTable(text, [], quality)
+  expect(inventory).toMatchObject({ rows: 4, qualityRejected: 2, columns: [
+    { name: 'obs', numeric: true, valid: 1, missing: 1, mean: 4 },
+    { name: 'estimate', numeric: true, valid: 2, missing: 0, mean: 5.5 },
+    { name: 'qc', numeric: false, valid: 2, missing: 0 },
+  ] })
+  expect(inventory.columns[2]).not.toHaveProperty('mean')
+  const score = scoreTable(text, { reference: 'obs', estimate: 'estimate', quality })
+  expect(score).toMatchObject({ qualityRejected: inventory.qualityRejected, valid: 1, missing: 1 })
+  expect(inspectTable(text)).not.toHaveProperty('qualityRejected')
+  expect(() => inspectTable(text, [], { column: 'unknown', allow: ['01'] })).toThrow()
+  expect(inspectTable(text, [], { column: 'qc', allow: ['none'] }))
+    .toMatchObject({ rows: 4, qualityRejected: 4, columns: [{ valid: 0, missing: 0 }, { valid: 0, missing: 0 }, { valid: 0, missing: 0 }] })
+})
+
 test('an explicit quality mask selects the same exact raw codes for all compared columns', () => {
   const quality = { column: 'qc', allow: ['01', 'G'] }
   const text = [

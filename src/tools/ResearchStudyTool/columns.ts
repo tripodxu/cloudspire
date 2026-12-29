@@ -16,6 +16,7 @@ export const columnSpec = z.strictObject({
 }).refine(({ quality, reference, estimate, baseline, keys }) => !quality ||
   ![reference, estimate, baseline, ...keys ?? []].includes(quality.column), 'Use a separate quality column')
 type Columns = z.infer<typeof columnSpec>
+export type ColumnQuality = NonNullable<Columns['quality']>
 type Sample = { reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number, qualityRejected?: number }
 type Selection = Partial<Columns> & { reference: string }
 
@@ -231,16 +232,32 @@ type ColumnProfile = {
 
 /** Count non-missing cells independently. A mixed column has no numeric
  * summary. Never infer a sentinel, unit, time axis or role from a heading. */
-export function inspectTable(text: string, fill: readonly number[] = []): { rows: number, columns: ColumnProfile[] } {
+export function inspectTable(
+  text: string, fill: readonly number[] = [], quality?: ColumnQuality,
+): { rows: number, columns: ColumnProfile[], qualityRejected?: number } {
   const markers = columnSpec.shape.missing.parse(fill) ?? []
   if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain text with LF or CRLF line endings')
-  const { fields, records, cells } = table(text)
+  const rule = columnSpec.shape.quality.parse(quality)
+  const { fields, records, cells } = table(text, rule ? [rule.column] : [])
   if (!records.length) throw Error('Expected data rows after the header')
+  const flag = rule ? fields.indexOf(rule.column) : -1
+  const accepted = rule && new Set(rule.allow)
+  let rejected = 0
   const profiles = fields.map(name => ({
     name, valid: 0, numeric: true, min: Infinity, max: -Infinity, sum: accumulator(),
   }))
   for (const row of records) {
-    for (const [index, cell] of cells(row).entries()) {
+    const values = cells(row)
+    if (accepted && !accepted.has(values[flag]!)) {
+      rejected++
+      continue
+    }
+    for (const [index, cell] of values.entries()) {
+      if (index === flag) {
+        profiles[index]!.valid++
+        profiles[index]!.numeric = false
+        continue
+      }
       const raw = cell.trim()
       if (missing(raw)) continue
       const column = profiles[index]!
@@ -259,13 +276,13 @@ export function inspectTable(text: string, fill: readonly number[] = []): { rows
   }
   const rows = records.length
   const columns = profiles.map(({ name, valid, numeric, min, max, sum }) => {
-    const counts = { name, valid, missing: rows - valid }
+    const counts = { name, valid, missing: rows - rejected - valid }
     if (!numeric || valid === 0) return { ...counts, numeric: false }
     // Rounding after rescaling can put a mean one ULP outside the column.
     const mean = Math.max(min, Math.min(max, sum.value(valid)))
     return { ...counts, numeric: true, min, max, mean }
   })
-  return { rows, columns }
+  return { rows, columns, ...(rule && { qualityRejected: rejected }) }
 }
 
 export function parseSample(
