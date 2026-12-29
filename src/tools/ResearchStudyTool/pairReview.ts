@@ -1,6 +1,6 @@
 import { columnSpec, parseSample, type scoreTable } from './columns.js'
 
-type Columns = { reference: string, estimate: string, missing?: number[], keys?: string[] }
+type Columns = Parameters<typeof scoreTable>[1]
 type Half = { count: number, mae: number, bias: number }
 export const pairReviewRelativeTolerance = 16 * Number.EPSILON
 type PairReview = {
@@ -143,7 +143,8 @@ export function reviewPairs(
   check('compare', statistics.paired.compare === selected.data.estimate)
   check('rows', statistics.rows === sample.rows)
   check('valid', statistics.valid === n)
-  check('missing', statistics.missing === excludedRows)
+  check('missing', statistics.missing === excludedRows - (sample.qualityRejected ?? 0))
+  check('qualityRejected', statistics.qualityRejected === sample.qualityRejected)
   check('uniqueKeys', statistics.uniqueKeys === (selected.data.keys ? true : null))
   check('minimum', statistics.minimum === minimum)
   check('maximum', statistics.maximum === maximum)

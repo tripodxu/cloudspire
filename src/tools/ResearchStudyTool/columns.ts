@@ -2,13 +2,21 @@ import { z } from 'zod/v4'
 import { groupTimeAxis, knownInstant, type TimeAxis, type TimeWindow } from './timeAxis.js'
 
 const name = z.string().trim().min(1).max(128)
+const quality = z.strictObject({
+  column: name,
+  allow: z.array(z.string().min(1).max(64).refine(code =>
+    code === code.trim() && !missing(code) && !/[\0\r\n\t",]/.test(code), 'Use non-missing literal quality codes'))
+    .min(1).max(16).refine(codes => new Set(codes).size === codes.length, 'Quality codes must be unique'),
+}).describe('Use only documented, accepted row flags. Match exact text including case and leading zeros. Never infer a code.').optional()
 export const columnSpec = z.strictObject({
   reference: name, estimate: name, baseline: name.optional(),
   keys: z.array(name).min(1).max(8).optional().describe('Columns forming one unique observation key, e.g. station and time'),
   missing: z.array(z.number()).max(16).optional().describe('Documented numeric fill values shared by these columns'),
-})
+  quality,
+}).refine(({ quality, reference, estimate, baseline, keys }) => !quality ||
+  ![reference, estimate, baseline, ...keys ?? []].includes(quality.column), 'Use a separate quality column')
 type Columns = z.infer<typeof columnSpec>
-type Sample = { reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number }
+type Sample = { reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number, qualityRejected?: number }
 type Selection = Partial<Columns> & { reference: string }
 
 function finite(value: number) {
@@ -113,7 +121,7 @@ export type TableSample = {
   text: string
   columns?: Columns
   time?: string
-  series?: { time: string, value: string, missing?: readonly number[] }
+  series?: { time: string, value: string, missing?: readonly number[], quality?: Columns['quality'] }
 }
 
 // Local labels match literally. Only a known explicit offset identifies a
@@ -135,12 +143,26 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
   if ((!selected && !a.columns && !b.columns) || [a, b].some(({ text }) =>
     text.length > 1_048_576 || text.includes('\0') || /\r(?!\n)/.test(text))) return false
   try {
-    const tables = [table(a.text), table(b.text)]
+    // Changing a flag or a mask does not create independent observations.
+    // Never drop a field that either selection uses for data or identity.
+    const flags = new Set<string>()
+    for (const { columns, series } of [a, b]) {
+      const flag = columns?.quality ?? series?.quality
+      if (flag) flags.add(flag.column)
+    }
+    for (const { columns, series, time } of [a, b]) {
+      for (const field of [columns?.reference, columns?.estimate, columns?.baseline, ...columns?.keys ?? [],
+        time, series?.time, series?.value]) if (field) flags.delete(field)
+    }
+    const tables = [a, b].map(source => {
+      const parsed = table(source.text)
+      return { ...parsed, names: parsed.fields.filter(field => !flags.has(field)) }
+    })
     if (tables.some(t => !t.records.length || t.fields.length > 256 ||
         t.records.length * t.fields.length > 100_000)) return false
-    tables.sort((x, y) => x.records.length - y.records.length || x.fields.length - y.fields.length)
+    tables.sort((x, y) => x.records.length - y.records.length || x.names.length - y.names.length)
     const small = tables[0]!, large = tables[1]!
-    const fields = small.fields
+    const fields = small.names
     if (!fields.every(name => large.fields.includes(name))) return false
     const numeric = new Set<string>()
     const fills = new Set<number>()
@@ -181,6 +203,9 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
           if (!numeric.has(fields[i]!)) return series?.time === fields[i] ? seriesKey(raw, times) : raw
           if (missing(raw)) return null
           const value = decimal(raw)
+          // A rejected row can contain a nonnumeric placeholder. Preserve it
+          // literally for copy detection without counting it as an observation.
+          if (value === null && flags.size) return raw
           if (value === null) throw Error('Not a numeric sample')
           if (current === small && (scored || fields[i] === series?.value) && !fills.has(value)) observed = true
           return value
@@ -245,13 +270,18 @@ export function inspectTable(text: string, fill: readonly number[] = []): { rows
 
 export function parseSample(
   text: string,
-  { reference, estimate, baseline, missing: fill, keys }: Selection,
+  { reference, estimate, baseline, missing: fill, keys, quality }: Selection,
   axis?: TimeAxis,
 ) {
   const names = [reference, ...estimate ? [estimate] : [], ...baseline ? [baseline] : []]
-  const { fields, records, cells } = table(text, [...names, ...keys ?? []])
+  const { fields, records, cells } = table(text, [...names, ...keys ?? [], ...quality ? [quality.column] : []])
   const timeIndex = axis ? fields.indexOf(axis.column) : -1
-  if (axis && (timeIndex < 0 || names.includes(axis.column))) throw Error('Select an independent time column')
+  if (axis && (timeIndex < 0 || names.includes(axis.column) || axis.column === quality?.column)) {
+    throw Error('Select an independent time column')
+  }
+  const flagIndex = quality ? fields.indexOf(quality.column) : -1
+  const accepted = quality && new Set(quality.allow)
+  let rejected = 0
   const indices = names.map(key => fields.indexOf(key))
   const keyIndices = keys?.map(key => fields.indexOf(key))
   const seen = new Set<string>()
@@ -265,6 +295,13 @@ export function parseSample(
       const token = JSON.stringify(key)
       if (key.some(missing) || seen.has(token)) throw Error('Missing or duplicate observation keys')
       seen.add(token)
+    }
+    // Check the full row and observation key first. A rejected observation
+    // is not also a missing measurement, even if its value is a placeholder.
+    if (accepted && !accepted.has(values[flagIndex]!)) {
+      if (axis) throw Error('A calendar aggregation cannot silently skip quality exclusions')
+      rejected++
+      continue
     }
     const numbers = indices.map(index => {
       const raw = values[index]!.trim()
@@ -283,7 +320,14 @@ export function parseSample(
     if (baseline) sample.baseline.push(numbers[2]!)
   }
   if (!sample.reference.length) throw Error('No usable rows on the common sample')
+  if (quality) sample.qualityRejected = rejected
   return { sample, timestamps }
+}
+
+export function sampleCounts({ reference, rows, qualityRejected }: Sample) {
+  const valid = reference.length
+  return { rows, valid, missing: rows - valid - (qualityRejected ?? 0),
+    ...(qualityRejected !== undefined && { qualityRejected }) }
 }
 
 function summarize(sample: Sample, { reference, estimate, baseline, keys }: Selection) {
@@ -298,7 +342,7 @@ function summarize(sample: Sample, { reference, estimate, baseline, keys }: Sele
     if (baseline) control.add(sample.baseline[index]! - value)
   }
   const stats = {
-    column: reference, rows: sample.rows, valid, missing: sample.rows - valid,
+    column: reference, ...sampleCounts(sample),
     minimum, maximum, sum: sum.value(), mean: sum.value() / valid,
     ...(estimate && { paired: model.finish(estimate, valid) }),
   }

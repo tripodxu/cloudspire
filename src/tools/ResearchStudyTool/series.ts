@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { columnSpec, parseSample, table } from './columns.js'
+import { columnSpec, parseSample, sampleCounts, table } from './columns.js'
 import { knownInstant } from './timeAxis.js'
 
 const minute = 60_000
@@ -15,6 +15,7 @@ export const seriesSpec = z.strictObject({
   time: columnSpec.shape.reference,
   value: columnSpec.shape.reference,
   missing: columnSpec.shape.missing,
+  quality: columnSpec.shape.quality,
   zone: z.string().trim().max(6)
     .refine(zone => knownInstant('1970-01-01T00:00:00' + zone) !== null, 'Use Z or a known fixed offset ±HH:MM')
     .optional().describe('Documented fixed offset only when all timestamps lack an offset. Never infer a local time zone.'),
@@ -23,6 +24,7 @@ export const seriesSpec = z.strictObject({
   durationMinutes: minutes.optional().describe('Required for start and end only. Use the actual fixed window duration.'),
   threshold: z.strictObject({ op: z.enum(['gt', 'gte', 'lt', 'lte', 'eq']), value: z.number() }).optional(),
 }).refine(spec => spec.time !== spec.value, 'Select distinct time and value columns')
+  .refine(spec => !spec.quality || ![spec.time, spec.value].includes(spec.quality.column), 'Use a separate quality column')
   .refine(spec => (spec.stamp === 'instant') === (spec.durationMinutes === undefined),
     'Specify durationMinutes for windowed observations only')
 export type SeriesSpec = z.infer<typeof seriesSpec>
@@ -70,7 +72,7 @@ function iso(ms: number) {
 export function summarizeSeries(text: string, input: SeriesSpec) {
   const spec = seriesSpec.parse(input)
   const { times, gaps, missingSteps } = timeline(text, spec)
-  const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing })
+  const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing, quality: spec.quality })
   const { rows, reference: values, ordinals } = sample
   const { stamp, stepMinutes, durationMinutes, threshold } = spec
   const duration = (durationMinutes ?? 0) * minute
@@ -107,7 +109,7 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
     }
   }
   return {
-    rows, valid: values.length, missing: rows - values.length, gaps, missingSteps,
+    ...sampleCounts(sample), gaps, missingSteps,
     stamp, stepMinutes, ...(durationMinutes !== undefined && { durationMinutes }),
     first: point(1), last: point(rows),
     min: extreme(values.reduce((a, b) => Math.min(a, b))),

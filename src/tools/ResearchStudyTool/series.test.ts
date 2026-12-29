@@ -1,9 +1,42 @@
 import { expect, test } from 'bun:test'
 import { seriesSpec, summarizeSeries, type SeriesSpec } from './series.js'
+import { measuredSeries, seriesSignature, timelineInput } from './seriesEvidence.js'
 
 const instant: SeriesSpec = { time: 'recorded', value: 'reading', stepMinutes: 30, stamp: 'instant' }
 const csv = (...rows: string[]) => ['recorded,reading', ...rows].join('\n')
 const stamp = (row: number, date: string) => ({ row, utc: date + ':00.000Z' })
+
+test('quality exclusions do not become extremes, threshold hits, numeric gaps or new time steps', () => {
+  const spec = { ...instant, quality: { column: 'flag', allow: ['00'] },
+    threshold: { op: 'gt' as const, value: 40 }, missing: [-999] }
+  const input = ['recorded,reading,flag',
+    '2012-03-01T00:00Z,10,00', '2012-03-01T00:30Z,50,0', '2012-03-01T01:00Z,12,00',
+    '2012-03-01T02:00Z,-999,00', '2012-03-01T02:30Z,90,', '2012-03-01T03:00Z,NaN,bad',
+  ].join('\n')
+  expect(summarizeSeries(input, spec)).toMatchObject({
+    rows: 6, valid: 2, missing: 1, qualityRejected: 3, gaps: 1, missingSteps: 1,
+    max: { value: 12, first: { row: 3 } }, threshold: { matches: 0, first: null },
+    first: { row: 1 }, last: { row: 6 },
+  })
+  expect(() => summarizeSeries(input.replace('00:30Z', '00:00Z'), spec)).toThrow(/duplicate/i)
+  expect(() => summarizeSeries(input.replace('00:30Z', '00:40Z'), spec)).toThrow(/multiple/i)
+  for (const column of ['recorded', 'reading', 'absent']) {
+    expect(() => summarizeSeries(input, { ...spec, quality: { ...spec.quality, column } })).toThrow()
+  }
+})
+
+test('series evidence binds the quality rule and returns counts without private codes or flags', () => {
+  const input = (code: string) => timelineInput.parse({
+    action: 'series', objective: 'a', source: 'a'.repeat(24),
+    series: { ...instant, quality: { column: 'private_flag', allow: [code] } },
+  })
+  const accepted = input('private-code')
+  const text = 'recorded,reading,private_flag\n2019-05-01T00:00Z,5,private-code\n2019-05-01T00:30Z,8,other'
+  const output = measuredSeries(text, accepted)
+  expect(output.statistics).toMatchObject({ valid: 1, missing: 0, qualityRejected: 1, max: { value: 5 } })
+  expect(JSON.stringify(output)).not.toContain('private')
+  expect(seriesSignature(accepted)).not.toBe(seriesSignature(input('other')))
+})
 
 test('preserves original row numbers, missing values, cadence gaps and every tied extreme', () => {
   const data = [

@@ -4,6 +4,19 @@ import { reviewPairs } from './pairReview.js'
 
 const pair = { reference: 'x', estimate: 'y' }
 
+test('the quality-aware recheck distinguishes rejected observations from numeric gaps', () => {
+  const text = 'x,y,qc\n10,10,good\n50,10,rejected\n12,12,good\nNaN,0,good\n20,20,'
+  const selection = { ...pair, quality: { column: 'qc', allow: ['good'] } }
+  const stats = scoreTable(text, selection)
+  expect(stats).toMatchObject({ valid: 2, qualityRejected: 2, missing: 1, paired: { mae: 0 } })
+  expect(reviewPairs(text, selection, stats)).toMatchObject({ verified: true, pairedRows: 2, excludedRows: 3 })
+  const wrong = reviewPairs(text, selection, { ...stats, qualityRejected: 1, missing: 2 })
+  expect(wrong?.verified).toBe(false)
+  expect(wrong?.discrepancies.sort()).toEqual(['missing', 'qualityRejected'])
+  expect(reviewPairs(text, pair, stats)?.verified).toBe(false)
+  expect(reviewPairs(text, selection, scoreTable(text, pair))?.verified).toBe(false)
+})
+
 function errors(residuals: number[]) {
   return ['x,y', ...residuals.map(value => '0,' + value)].join('\n')
 }

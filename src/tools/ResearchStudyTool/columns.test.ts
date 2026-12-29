@@ -4,6 +4,62 @@ import { computeColumn, inspectTable, scoreTable, sharedTableSample } from './co
 const daily = 'site\tdate\tobs\test\tbase\nX\t1\t0\t1\t2\nY\t1\t5\t3\t5\nY\t2\t-999\t0\t2\nY\t3\t2\tNA\t1\nX\t2\t2\t8\t\n'
 const columns = { reference: 'obs', estimate: 'est', baseline: 'base', keys: ['site', 'date'], missing: [-999] }
 
+test('an explicit quality mask selects the same exact raw codes for all compared columns', () => {
+  const quality = { column: 'qc', allow: ['01', 'G'] }
+  const text = [
+    'site,date,obs,est,base,qc',
+    'A,1,3,3,0,01', 'A,2,90,0,0,1', 'A,3,NA,7,7,', 'A,4,-999,0,0,G',
+    'A,5,4,6,5,G', 'A,6,7,9,NA,G', 'A,7,9,0,5,g', 'A,8,9,0,2, G ',
+  ].join('\n')
+  const stats = scoreTable(text, { ...columns, quality })
+  expect(stats).toMatchObject({
+    rows: 8, valid: 2, missing: 2, qualityRejected: 4, minimum: 3, maximum: 4,
+    paired: { mae: 1 }, baseline: { mae: 2 }, differences: { maximum: { value: 2, row: 5 } },
+  })
+  expect(JSON.stringify(stats)).not.toContain('qc')
+  expect(scoreTable(text, columns)).not.toHaveProperty('qualityRejected')
+  expect(() => scoreTable(text.replace('A,2,', 'A,1,'), { ...columns, quality })).toThrow(/duplicate/i)
+  expect(() => scoreTable(text, { ...columns, quality: { ...quality, allow: ['Q'] } })).toThrow(/usable/i)
+  expect(scoreTable(text.replace(',90,', ',unusable,'), { ...columns, quality })).toEqual(stats)
+  expect(() => scoreTable(text.replace(',3,3,', ',corrupt,3,'), { ...columns, quality })).toThrow(/finite/i)
+})
+
+test('quality rules require an independent, real column and explicit non-missing, unique text codes', () => {
+  const text = 'site,date,obs,est,base,qc\nA,1,1,1,1,1'
+  for (const column of ['site', 'date', 'obs', 'est', 'base', 'absent']) {
+    expect(() => scoreTable(text, { ...columns, quality: { column, allow: ['1'] } })).toThrow()
+  }
+  for (const allow of [[], [''], [' '], [' G '], ['NaN'], ['null'], ['N/A'], ['na'], ['1', '1'],
+    ['1\n2'], ['x'.repeat(65)], Array.from({ length: 17 }, (_, i) => String(i))]) {
+    expect(() => scoreTable(text, { ...columns, quality: { column: 'qc', allow } })).toThrow()
+  }
+})
+
+test('quality exclusions cannot create a complete calendar or be hidden in the time axis', () => {
+  const fields = { reference: 'x', estimate: 'y', quality: { column: 'flag', allow: ['A'] } }
+  const text = ['day,x,y,flag', ...Array.from({ length: 28 }, (_, i) =>
+    '2019-02-' + String(i + 1).padStart(2, '0') + ',2,3,A')].join('\n')
+  const time = { column: 'day', cadence: 'day', aggregate: 'month', reduction: 'mean' } as const
+  expect(scoreTable(text, fields, time)).toMatchObject({ qualityRejected: 0, aggregate: { valid: 1 } })
+  expect(() => scoreTable(text.replace(',3,A', ',3,X'), fields, time)).toThrow(/quality/i)
+  expect(() => scoreTable(text, fields, { ...time, column: 'flag' })).toThrow(/time/i)
+})
+
+test('quality flags and changing the filter cannot make a projection independent evidence', () => {
+  const text = 't,x,y,qc\n2022-01-01T00:00Z,2,3,01\n2022-01-01T01:00Z,4,5,00'
+  const quality = { column: 'qc', allow: ['01'] }
+  const pair = { reference: 'x', estimate: 'y', keys: ['t'], quality }
+  const series = { time: 't', value: 'x', quality }
+  const revised = { column: 'flag', allow: ['G'] }
+  const copy = text.replace('qc', 'flag').replace(',01\n', ',G\n').replace(',00', ',X')
+  expect(sharedTableSample({ text, columns: pair }, { text: copy, columns: { ...pair, quality: revised } })).toBe(true)
+  expect(sharedTableSample({ text, series }, { text: copy, series: { ...series, quality: revised } })).toBe(true)
+  const flagged = text.replace(',4,5,', ',skip,5,')
+  expect(sharedTableSample({ text: flagged, series }, { text: 't,x\n2022-01-01T00:00Z,2' })).toBe(true)
+  expect(sharedTableSample({ text, series }, { text: 't,x\n2022-01-01T00:00Z,2' })).toBe(true)
+  expect(sharedTableSample({ text, series }, { text: 't,x\n2022-01-01T00:00Z,3' })).toBe(false)
+})
+
 test('inspects each column independently while preserving order, zeroes and every missing marker', () => {
   const input = '\uFEFF site \tday\tmeasure\tblank\r\nA\t1\t0\t \r\nB\t2\t NA \tn/A\r\nA\t3\t-.5e+1\tNaN\r\nB\t4\tNULL\t\r\n'
   expect(inspectTable(input)).toEqual({
