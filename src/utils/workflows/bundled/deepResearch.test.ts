@@ -10,8 +10,8 @@ const origin = 'https://fixture.invalid/paper'
 const supports = { aligned: true, verdict: 'supported', reason: 'Reproduced in a second sample.', url: 'https://a.invalid/data' }
 const contradicts = { aligned: true, verdict: 'refuted', reason: 'Skill fell on the held-out storms.', url: 'https://b.invalid/results' }
 const claim = (text: string) => ({ claim: text, quote: 'Observed: ' + text, url: origin })
-type Vote = (Omit<typeof supports, 'aligned'> & { aligned?: boolean }) | null | Error
-type Claim = ReturnType<typeof claim>
+type Vote = (Omit<typeof supports, 'aligned'> & { aligned?: boolean; primaryUrl?: string }) | null | Error
+type Claim = ReturnType<typeof claim> & { primaryUrl?: string }
 
 // Execute the bundled script in its real VM. No tools, network or model are available to this fixture.
 async function run(
@@ -418,6 +418,105 @@ test('case-sensitive units never share a verdict or trigger additional verifier 
   expect(result.unverified.map(row => row.claim)).toEqual([high.claim])
   expect(result.report).toContain(high.claim)
   expect(result.prompts).toHaveLength(6)
+})
+
+test('a tracked copy or a review that points back to the original study cannot corroborate it', async () => {
+  const article = 'https://primary.invalid/series?edition=2'
+  const row = { ...claim('The polymer was stable.'), primaryUrl: article }
+  const repeats = [
+    { ...supports, url: 'https://FIXTURE.invalid:443/paper/?utm_source=mail#abstract' },
+    { ...supports, url: 'https://primary.invalid/series?utm_campaign=launch&edition=2' },
+    { ...supports, primaryUrl: article + '#figure' },
+  ]
+  for (const vote of repeats) {
+    const result = await run([row], [[supports, vote]])
+    expect(result.prompts).toHaveLength(5)
+    expect(result.supported).toEqual([])
+    expect(result.unverified).toMatchObject([{ status: 'unverifiable', votes: [supports, vote] }])
+    expect(result.report).toContain('original source')
+    if ('primaryUrl' in vote && vote.primaryUrl) expect(result.report).toContain(vote.primaryUrl)
+    expect(result.report).toContain('independent')
+  }
+  const other = { ...supports, url: 'https://primary.invalid/series?edition=3' }
+  const current = await run([row], [[supports, other]])
+  expect(current.supported).toMatchObject([row])
+  expect(current.report).toContain('2 URLs')
+})
+
+test('two review pages quoting the same original retain their shared provenance and a next check', async () => {
+  const shared = 'https://journal.invalid/article/120'
+  const row = claim('The material fractured.')
+  const first = { ...supports, primaryUrl: shared + '#table' }
+  const other = { ...supports, url: 'https://index.invalid/results', primaryUrl: shared + '?utm_medium=web' }
+  const result = await run([row], [[first, other]])
+  expect(result.prompts).toHaveLength(6)
+  expect(result.report).toContain(shared)
+  expect(result.report).toContain('shared source')
+  expect(result.report).toContain('independent')
+  for (const text of [first.url, other.url]) expect(result.report).toContain(text)
+})
+
+test('a source gap or a contested result has an explicit next check without automatically spending more', async () => {
+  const empty = await run([], [])
+  expect(empty.prompts).toHaveLength(3)
+  expect(empty.supported).toEqual([])
+  expect(empty.note).toBe('no claims found')
+  expect(empty.report).toContain('primary source')
+
+  const row = claim('The intervention was effective.')
+  const result = await run([row], [[supports, contradicts]])
+  expect(result.prompts).toHaveLength(5)
+  expect(result.report).toContain('disputed')
+  expect(result.report).toContain('Next check')
+  expect(result.report).toContain(contradicts.reason)
+  expect(result.report).toContain(contradicts.url)
+})
+
+test('measurement substitution cannot be voted through across unrelated fields', async () => {
+  const rows = [
+    ['Power draw was 4 MW.', 'Power draw was 4 mW.'],
+    ['The response took 3 min.', 'The response took 3 s.'],
+    ['At 2 h the gain was 3 dB.', 'At 2 min the gain was 3 dB.'],
+    ['Mass was 2.4 kg.', 'Mass was 2.4 g.'],
+    ['累计产量为 20 kg。', '生产速率为 20 kg/h。'],
+    ['The length was 3 m.', 'The speed was 3 m/s.'],
+    ['The transfer rate was 2 kg/s.', 'The transfer rate was 2 kg/min.'],
+    ['The loss was 5% of samples.', 'The loss was 5‰ of samples.'],
+    ['Output increased by about 3%.', 'Output decreased by about 3%.'],
+    ['The sample at 2025-04-01T09:00Z was 2 g.', 'The sample at 2025-04-01T10:00Z was 2 g.'],
+    ['The response time was .5 s.', 'The response time was 5 s.'],
+    ['Throughput was 2 g/ms.', 'Throughput was 2 g/s.'],
+  ].map(([text, quote]) => ({ ...claim(text!), quote: quote! }))
+  const result = await run(rows, rows.map(() => [supports, supports]))
+  expect(result.supported).toEqual([])
+  expect(result.prompts).toHaveLength(3)
+  expect(result.unverified).toMatchObject(rows.map(row => ({ ...row, status: 'unverifiable', votes: [] })))
+  expect(result.report).toContain('Next check')
+})
+
+test('legitimate unit changes, ambiguous scales and multiple intervals remain reviewable', async () => {
+  const rows = [
+    ['The response took 2 h.', 'The response took 120 min.'],
+    ['Power draw was 1.2 MW.', 'Power draw was 1200 kW.'],
+    ['Mass was 20 g.', 'Mass was 0.02 kg.'],
+    ['The speed was 36 km/h.', 'The speed was 10 m/s.'],
+    ['The rate was 1.5%.', 'The rate was 15‰.'],
+    ['The rate was 1 g/s.', 'The rate was 1 mg/ms.'],
+    ['The rate was 1 g/h.', 'The rate was 1 g h⁻¹.'],
+    ['The flux was 1 g/s.', 'The flux was 1 g·s⁻¹.'],
+    ['The inflow was 1 g/s.', 'The inflow was 1 g per second.'],
+    ['The load was 1 kW.', 'The load was 1000 J/s.'],
+    ['The length was .5 m.', 'The length was 5e2 mm.'],
+    ['At 2025-04-01T00:00Z the load was 2 W.', 'At 2025-04-01T08:00+08:00 the load was 2 W.'],
+    ['The expected total was 30 kg.', 'Over 2 hours, output was 15 kg/h.'],
+    ['Temperature was 0 °C.', 'Temperature was 273.15 K.'],
+    ['The sample area was 1 m².', 'The sample area was 10000 cm².'],
+    ['A cycle lasted 1 year.', 'A cycle lasted 365 days.'],
+  ].map(([text, quote]) => ({ ...claim(text!), quote: quote! }))
+  const result = await run(rows, rows.map(() => [supports, supports]))
+  expect(result.supported).toMatchObject(rows)
+  expect(result.unverified).toEqual([])
+  expect(result.prompts.filter(p => p.startsWith('Verify'))).toHaveLength(2 * rows.length)
 })
 
 test('failed synthesis preserves the original reviews and records a failure without retrying', async () => {
