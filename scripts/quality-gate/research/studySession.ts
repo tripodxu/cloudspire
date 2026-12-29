@@ -164,6 +164,7 @@ const issueLabels = new Set([
 const choices = {
   raw: ['raw'], sign: ['positive', 'negative', 'sensitive', 'zero'],
   stamp: ['start', 'end', 'instant'], comparison: ['gt', 'gte', 'lt', 'lte', 'eq'],
+  change: ['computed', 'unavailable'], endpoint: ['ok', 'absent', 'missing', 'qualityRejected'],
 }
 type Projection = { [key: string]: 'number' | 'boolean' | 'utc' | keyof typeof choices | Projection }
 function numbers(...keys: string[]): Projection {
@@ -185,10 +186,13 @@ const statsFields: Projection = {
 const point: Projection = { row: 'number', utc: 'utc', start: 'utc', end: 'utc' }
 const matchedPoint: Projection = { ...point, value: 'number' }
 const seriesExtreme = { ...numbers('count', 'value'), first: point, last: point }
+const endpoint: Projection = { ...matchedPoint, status: 'endpoint' }
 const seriesFields: Projection = {
   ...numbers('rows', 'valid', 'missing', 'qualityRejected', 'gaps', 'missingSteps'),
   first: point, last: point, min: seriesExtreme, max: seriesExtreme,
   threshold: { ...numbers('matches', 'equal'), first: matchedPoint, last: matchedPoint },
+  change: { status: 'change', from: endpoint, to: endpoint, ...numbers('elapsedMinutes', 'delta'),
+    interior: numbers('gaps', 'missingSteps', 'missing', 'qualityRejected') },
 }
 const seriesSettings: Projection = {
   stamp: 'stamp', ...numbers('stepMinutes', 'durationMinutes'), threshold: { op: 'comparison', value: 'number' },

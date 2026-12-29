@@ -208,6 +208,28 @@ test('explicit-offset single-field records stay traceable to the original rows a
   expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Verify the source.' }))).toMatchObject({ status: 'revise' })
 })
 
+test('only observed differences are reviewable and another interval cannot supply an absent endpoint', () => {
+  const s = session()
+  s.run(plan)
+  const csv = 'speed,time,flag\n9,2023-01-01T10:00Z,A\n3,2023-01-01T10:30Z,D\n5,2023-01-01T11:00Z,A'
+  const source = s.tool('mcp__docs__get', { name: 'site' }, data('site', csv)).id
+  const change = (to: string, allow = ['A']) => s.run({ action: 'series', objective: 'a', source, series: {
+    time: 'time', value: 'speed', stepMinutes: 30, stamp: 'instant', quality: { column: 'flag', allow },
+    change: { from: '2023-01-01T10:00Z', to },
+  } })
+  const valid = change('2023-01-01T11:00Z')
+  const rejected = change('2023-01-01T10:30Z')
+  const absent = change('2023-01-01T11:30Z')
+  const assess = (id: unknown) => s.run(review({ claim: 'The end value was lower.', verdict: 'inconclusive',
+    limitation: 'No independent data.', basis: { id, metric: 'change.delta' } }))
+  expect(assess(absent.id)).toMatchObject({ status: 'revise' })
+  expect(assess(rejected.id)).toMatchObject({ status: 'revise' })
+  expect(assess(valid.id)).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: -4 }] }] })
+  const corrected = change('2023-01-01T10:30Z', ['A', 'D'])
+  expect(assess(valid.id)).toMatchObject({ status: 'revise' })
+  expect(assess(corrected.id)).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: -6 }] }] })
+})
+
 test('timing anchors bind exact field names, offsets, durations and visible values even after replay', () => {
   const s = session()
   s.run(plan)

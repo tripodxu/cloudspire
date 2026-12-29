@@ -50,8 +50,11 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     ],
   })
   const original = (key: string) => response(rows, key)?.receipts?.find((r: Receipt) => r.tool === 'Read' && r.complete && r.usable)?.id
+  const quality = { column: 'flag', allow: ['01'] }
   const analyze = (key: string, source?: string) => source ? call(key, {
-    action: 'analyze', source, objective: 'fit', columns: { reference: 'obs', estimate: 'estimate', baseline: 'control' },
+    action: 'analyze', source, objective: 'fit', columns: {
+      reference: 'obs', estimate: 'estimate', baseline: 'control', ...(key === 'score' && { quality }),
+    },
   }) : done
   if (!seen('first')) return call('first', { file_path: first }, 'Read')
   if (!seen('inspect')) return call('inspect', { action: 'inspect' })
@@ -59,6 +62,10 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   if (!seen('score')) return analyze('score', source)
   const score = response(rows, 'score')
   if (score?.status !== 'computed') return done
+  if (!seen('change')) return call('change', { action: 'series', objective: 'fit', source, series: {
+    value: 'obs', time: 'valid', quality, stepMinutes: 30, stamp: 'instant',
+    change: { from: '2020-10-30T00:00:00Z', to: '2020-10-30T10:00:00+08:00' },
+  } })
   const basis = { id: score.id, quote: '"mseSkill":' + score.statistics.mseSkill }
   const review = (key: string, check: { id: string; quote: string }) => call(key, {
     action: 'review', assessments: [
@@ -127,7 +134,13 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     return rows
   }
   try {
-    writeFileSync(files[0]!, 'obs,estimate,control\n1,2,3\n4,NA,8\n5,7,5')
+    writeFileSync(files[0]!, [
+      'obs,estimate,control,flag,valid',
+      '1,2,3,01,2020-10-30T00:00:00Z',
+      '4,NA,8,01,2020-10-30T00:30:00Z',
+      '100,0,1,1,2020-10-30T01:30:00Z',
+      '5,7,5,01,2020-10-30T02:00:00Z',
+    ].join('\n'))
     writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5')
     ctx.pinRuntime(socket)
     const rows = await turn(JSON.stringify(files))
@@ -138,8 +151,12 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.ok(source?.complete && source.usable, 'Read must supply a complete original')
     assert.match(source.id, /^[a-f0-9]{24}$/)
     assert.equal(get('score')?.status, 'computed')
-    const { rows: count, valid, missing, mseSkill } = get('score').statistics
-    assert.deepEqual([count, valid, missing, mseSkill], [3, 2, 1, -0.25])
+    const { rows: count, valid, missing, qualityRejected, mseSkill } = get('score').statistics
+    assert.deepEqual([count, valid, missing, qualityRejected, mseSkill], [4, 2, 1, 1, -0.25])
+    const { change } = get('change').statistics
+    assert.equal(change.status, 'computed')
+    assert.deepEqual([change.from.row, change.to.row, change.elapsedMinutes, change.delta], [1, 4, 120, 4])
+    assert.deepEqual(change.interior, { gaps: 1, missingSteps: 1, qualityRejected: 1, missing: 0 })
     assert.equal(get('dependent')?.status, 'revise')
     assert.match(get('dependent').issues[0].advice, /independent/)
     const reads = get('recheck').receipts.filter((r: Receipt) => r.tool === 'Read' && r.usable && r.complete)

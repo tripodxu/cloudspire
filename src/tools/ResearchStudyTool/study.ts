@@ -154,7 +154,9 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
   try {
     const { statistics, settings } = measuredSeries(table.text, input)
     return { status: 'computed' as const, id: fingerprint([input, table.digest]).slice(0, 24), sourceHash: table.sourceHash,
-      statistics, settings, next: 'The first and last observed matches only locate samples. Keep row labels separate from windows. Gaps can hide additional matches. Do not infer exact event times or causality. Check the source definitions and competing explanations.' }
+      statistics, settings, next: (input.series.change
+        ? 'Use change.delta only when change.status is computed. It is the later value minus the earlier value. Report unavailable endpoints and gaps. A difference alone cannot show a continuous trend. '
+        : '') + 'The first and last observed matches only locate samples. Keep row labels separate from windows. Gaps can hide additional matches. Do not infer exact event times or causality. Check the source definitions and competing explanations.' }
   } catch (error) {
     return revise('table', error instanceof Error ? error.message : 'Check the time axis and numeric values.', input.objective)
   }

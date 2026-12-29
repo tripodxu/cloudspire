@@ -6,6 +6,94 @@ const instant: SeriesSpec = { time: 'recorded', value: 'reading', stepMinutes: 3
 const csv = (...rows: string[]) => ['recorded,reading', ...rows].join('\n')
 const stamp = (row: number, date: string) => ({ row, utc: date + ':00.000Z' })
 
+test('exact change uses original UTC labels and distinguishes interior gaps, missing values and quality exclusions', () => {
+  const data = [
+    'recorded,reading,flag',
+    '2020-02-28T22:00Z,NA,G',
+    '2020-02-29T05:15+05:45,7,G', // 23:30 UTC on the previous date
+    '2020-02-29T00:00Z,-999,G',
+    '2020-02-29T00:30Z,99,F',
+    '2020-02-29T01:30Z,4,G',
+    '2020-02-29T02:00Z,-1,G',
+    '2020-02-29T05:00Z,10,G',
+  ].join('\n')
+  const change = { from: '2020-02-28T23:30Z', to: '2020-02-29T03:00+01:00' }
+  const result = summarizeSeries(data, { ...instant, missing: [-999], quality: { column: 'flag', allow: ['G'] }, change })
+  expect(result.change).toEqual({
+    status: 'computed', elapsedMinutes: 150, delta: -8,
+    from: { status: 'ok', ...stamp(2, '2020-02-28T23:30'), value: 7 },
+    to: { status: 'ok', ...stamp(6, '2020-02-29T02:00'), value: -1 },
+    interior: { gaps: 1, missingSteps: 1, missing: 1, qualityRejected: 1 },
+  })
+})
+
+test('invalid change endpoints never yield a delta, including coincident quality and missing exclusions', () => {
+  const data = [
+    'recorded,reading,q', '2020-03-01T00:00Z,NA,bad', '2020-03-01T00:30Z,0,ok',
+    '2020-03-01T01:30Z,-999,ok', '2020-03-01T02:00Z,99,bad',
+  ].join('\n')
+  const spec = { ...instant, missing: [-999], quality: { column: 'q', allow: ['ok'] } }
+  const check = (from: string, to: string) => summarizeSeries(data, {
+    ...spec, change: { from: '2020-03-01T' + from + 'Z', to: '2020-03-01T' + to + 'Z' },
+  }).change
+  expect(check('00:00', '01:30')).toEqual({
+    status: 'unavailable', elapsedMinutes: 90,
+    from: { status: 'qualityRejected', ...stamp(1, '2020-03-01T00:00') },
+    to: { status: 'missing', ...stamp(3, '2020-03-01T01:30') },
+    interior: { gaps: 1, missingSteps: 1, missing: 0, qualityRejected: 0 },
+  })
+  expect(check('01:00', '02:00')).toEqual({
+    status: 'unavailable', from: { status: 'absent' }, to: { status: 'qualityRejected', ...stamp(4, '2020-03-01T02:00') },
+  })
+  expect(check('00:30', '00:31')).toEqual({
+    status: 'unavailable', from: { status: 'ok', ...stamp(2, '2020-03-01T00:30'), value: 0 }, to: { status: 'absent' },
+  })
+})
+
+test('change compares exact window labels, not the overlap of their measurement windows', () => {
+  const data = csv('2020-03-01 00:00,5', '2020-03-01 00:30,5')
+  const spec = { ...instant, zone: '+01:00', stamp: 'end' as const, durationMinutes: 1440 }
+  const change = { from: '2020-02-29T23:00Z', to: '2020-02-29T23:30Z' }
+  expect(summarizeSeries(data, { ...spec, change }).change).toMatchObject({
+    status: 'computed', delta: 0, elapsedMinutes: 30,
+    from: { start: '2020-02-28T23:00:00.000Z', end: '2020-02-29T23:00:00.000Z' },
+    interior: { gaps: 0, missingSteps: 0, missing: 0, qualityRejected: 0 },
+  })
+  const from = '2020-02-29T22:30Z'
+  const unavailable = summarizeSeries(data, { ...spec, change: { ...change, from } }).change
+  expect(unavailable).toMatchObject({ status: 'unavailable', from: { status: 'absent' }, to: { status: 'ok', row: 2 } })
+  expect(unavailable).not.toHaveProperty('delta')
+  expect(unavailable).not.toHaveProperty('elapsedMinutes')
+})
+
+test('change requires two real, ordered absolute instants, never rollover, row numbers or a default zone', () => {
+  const to = '2020-03-01T00:00Z'
+  for (const from of ['1', '2019-02-29T00:00Z', '2020-02-29T12:00', '2020-02-29T10:00-00:00',
+    '2020-02-29T10:00+14:01', '2020-02-29T19:00-05:00', '2020-03-01T00:01Z']) {
+    expect(seriesSpec.safeParse({ ...instant, zone: 'Z', change: { from, to } }).success).toBe(false)
+  }
+  const from = '2020-02-29T23:30Z'
+  expect(() => summarizeSeries(csv(from + ',-1e308', to + ',1e308'), { ...instant, change: { from, to } })).toThrow(/overflow/i)
+})
+
+test('change requests are settings and do not invalidate other queries on the same series', () => {
+  const request = { action: 'series', source: 'a'.repeat(24), objective: 'change' }
+  const change = { from: '2020-02-29T11:01Z', to: '2020-02-29T12:00Z' }
+  const current = timelineInput.parse({ ...request, series: { ...instant, change, threshold: { op: 'lt', value: 99 } } })
+  const initial = timelineInput.parse({ ...request, series: instant })
+  const data = csv('2020-02-29T11:00Z,1', '2020-02-29T12:00Z,3')
+  expect(seriesSignature(current)).toBe(seriesSignature(initial))
+  const output = measuredSeries(data, current)
+  expect(output.settings).toMatchObject({ change })
+  expect(JSON.stringify(output.statistics)).not.toContain(change.from)
+  expect(output.statistics).toMatchObject({
+    change: { status: 'unavailable', from: { status: 'absent' }, to: { status: 'ok', value: 3 } },
+    threshold: { matches: 2 },
+  })
+  expect(measuredSeries(data, initial).settings).not.toHaveProperty('change')
+  expect(summarizeSeries(data, instant)).not.toHaveProperty('change')
+})
+
 test('quality exclusions do not become extremes, threshold hits, numeric gaps or new time steps', () => {
   const spec = { ...instant, quality: { column: 'flag', allow: ['00'] },
     threshold: { op: 'gt' as const, value: 40 }, missing: [-999] }

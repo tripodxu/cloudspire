@@ -175,6 +175,28 @@ test('a review keeps quality exclusions separate from missing measurements and w
   }
 })
 
+test('series changes retain only actual endpoint rows, times, valid differences and known gap fields', () => {
+  const from = { status: 'ok', utc: '2023-09-04T01:30:00.000Z', row: 3, value: 7 }
+  const to = { status: 'ok', utc: '2023-09-04T02:00:00.000Z', row: 4, value: 3 }
+  const result = (change: object) => summarizeStudyResult('series', JSON.stringify({
+    action: 'series', status: 'computed', settings: { change: { from: 'private', to: 'private' } },
+    statistics: { change },
+  }))
+  const record = { from, to, status: 'computed', elapsedMinutes: 30, delta: -4,
+    interior: { gaps: 0, missingSteps: 0, missing: 0, qualityRejected: 0 } }
+  expect(result({ ...record, from: { ...from, column: 'private' }, note: 'private' }))
+    .toMatchObject({ statistics: { change: record } })
+  const missing = result({ from: { status: 'qualityRejected', row: 3, flag: 'private' },
+    to: { status: 'absent' }, status: 'unavailable' })
+  expect(missing).toMatchObject({ statistics: { change: {
+    from: { status: 'qualityRejected', row: 3 }, to: { status: 'absent' }, status: 'unavailable',
+  } } })
+  expect(missing).not.toHaveProperty('statistics.change.delta')
+  for (const attempt of [missing, result({ status: 'private', to: { status: 'private' }, delta: 'private' })]) {
+    expect(JSON.stringify(attempt)).not.toContain('private')
+  }
+})
+
 test('series summaries retain measured values, canonical times and fixed method fields, but omit all source prose', () => {
   const instant = '2022-06-08T08:30:00.000Z'
   const data = { action: 'series', status: 'computed', settings: { stamp: 'end', durationMinutes: 90, stepMinutes: 60,

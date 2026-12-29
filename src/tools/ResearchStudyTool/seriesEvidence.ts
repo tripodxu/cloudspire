@@ -64,7 +64,7 @@ export function timeEvidence(input: TimelineInput, sources: StudySources, before
 }
 
 export function seriesSignature(input: TimelineInput) {
-  const { threshold: _criterion, ...clock } = input.series
+  const { threshold: _criterion, change: _endpoints, ...clock } = input.series
   return fingerprint(clock)
 }
 
@@ -75,5 +75,8 @@ export function measuredSeries(text: string, input: TimelineInput) {
   const statistics = threshold ? { ...observations, threshold: {
     matches: threshold.matches, equal: threshold.equal, first: threshold.first, last: threshold.last,
   } } : observations
-  return { statistics, settings: { stamp, stepMinutes, durationMinutes, threshold: input.series.threshold } }
+  return { statistics, settings: {
+    stamp, stepMinutes, durationMinutes, threshold: input.series.threshold,
+    ...(input.series.change && { change: input.series.change }),
+  } }
 }
