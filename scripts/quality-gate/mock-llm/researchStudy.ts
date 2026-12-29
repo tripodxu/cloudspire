@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { LiveContext } from '../agent-flow/live'
+import type { MockReply, MockRequest } from './scriptedModel'
+
+export const studyTrigger = 'MOCK_RESEARCH_STUDY '
+const prefix = 'toolu_study_'
+type Result = { tool_use_id?: string; is_error?: boolean; content?: unknown }
+type Receipt = { id: string; tool: string; usable: boolean; complete?: boolean }
+
+function text(result: Result) {
+  const value = result.content
+  return Array.isArray(value) ? value.map(block => block.text ?? '').join('\n') : String(value ?? '')
+}
+
+function response(rows: Result[], key: string) {
+  const result = rows.find(row => row.tool_use_id === prefix + key)
+  if (!result || result.is_error) return
+  // The CLI can append a reminder after the tool's single JSON line.
+  try { return JSON.parse(text(result).split(/\n+<system-reminder>/u, 1)[0]!) } catch { return }
+}
+
+// One real main turn. The script can only learn receipt IDs through inspect
+// and analyze on the wire. It has no access to the study implementation.
+export function researchStudyReply(request: MockRequest, prompt: string): MockReply {
+  const rows = (request.messages ?? []).flatMap(m => m.role === 'user' && Array.isArray(m.content)
+    ? m.content.filter(block => block.type === 'tool_result' && block.tool_use_id?.startsWith(prefix)) : [])
+  const done: MockReply = { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Study fixture complete' }] }
+  const seen = (key: string) => rows.some(row => row.tool_use_id === prefix + key)
+  const call = (key: string, input: Record<string, unknown>, name = 'ResearchStudy'): MockReply => ({
+    kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', id: prefix + key, name, input }],
+  })
+  if (rows.some(r => r.is_error)) return done
+  if (!request.tools?.some(tool => tool.name === 'ResearchStudy') && !seen('discover')) {
+    return request.tools?.some(tool => tool.name === 'ToolSearch')
+      ? call('discover', { query: 'select:ResearchStudy' }, 'ToolSearch') : done
+  }
+  const spec = prompt.slice(studyTrigger.length)
+  if (spec === 'fresh') return seen('fresh') ? done : call('fresh', { action: 'inspect' })
+  const [first, second] = JSON.parse(spec)
+  if (!seen('plan')) return call('plan', {
+    action: 'plan', purpose: 'analysis', objectives: [
+      { id: 'fit', question: 'Is the estimate better?', test: 'Compare MSE on two splits', alternative: 'Missing pairs' },
+      { id: 'transfer', question: 'Will this transfer?', test: 'Check another site', alternative: 'Site effects' },
+    ],
+  })
+  const original = (key: string) => response(rows, key)?.receipts?.find((r: Receipt) => r.tool === 'Read' && r.complete && r.usable)?.id
+  const analyze = (key: string, source?: string) => source ? call(key, {
+    action: 'analyze', source, objective: 'fit', columns: { reference: 'obs', estimate: 'estimate', baseline: 'control' },
+  }) : done
+  if (!seen('first')) return call('first', { file_path: first }, 'Read')
+  if (!seen('inspect')) return call('inspect', { action: 'inspect' })
+  const source = original('inspect')
+  if (!seen('score')) return analyze('score', source)
+  const score = response(rows, 'score')
+  if (score?.status !== 'computed') return done
+  const basis = { id: score.id, quote: '"mseSkill":' + score.statistics.mseSkill }
+  const review = (key: string, check: { id: string; quote: string }) => call(key, {
+    action: 'review', assessments: [
+      { id: 'fit', claim: 'The estimate beats the control on both splits.', verdict: 'refuted', basis, check },
+      { id: 'transfer', claim: 'Transfer has not been tested.', verdict: 'blocked', limitation: 'Need a second site.' },
+    ],
+  })
+  if (!seen('dependent')) return review('dependent', { id: source, quote: 'obs,estimate,control' })
+  if (!seen('second')) return call('second', { file_path: second }, 'Read')
+  if (!seen('recheck')) return call('recheck', { action: 'inspect' })
+  if (!seen('holdout')) return analyze('holdout', original('recheck'))
+  const holdout = response(rows, 'holdout')
+  if (holdout?.status !== 'computed') return done
+  if (!seen('misquote')) return review('misquote', { id: holdout.id, quote: basis.quote })
+  if (!seen('review')) return review('review', { id: holdout.id, quote: '"mseSkill":' + holdout.statistics.mseSkill })
+  return done
+}
+
+export async function runResearchStudy(ctx: LiveContext, readResults: () => Result[]) {
+  const files = [join(ctx.workRoot, 'study-first.csv'), join(ctx.workRoot, 'study-check.csv')]
+  const socket = await ctx.openSocket(await ctx.createSession())
+  async function turn(spec: string) {
+    const start = socket.messages.length
+    const since = readResults().length
+    socket.send({ type: 'user_message', content: studyTrigger + spec })
+    const end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
+      ctx.stepTimeoutMs, 'main conversation study completes', start)
+    assert.equal(end.type, 'message_complete')
+    const rows = readResults().slice(since).filter(row => row.tool_use_id?.startsWith(prefix))
+    for (const row of rows) assert.ok(!row.is_error, row.tool_use_id + ': ' + text(row).slice(0, 250))
+    return rows
+  }
+  try {
+    writeFileSync(files[0]!, 'obs,estimate,control\n1,2,3\n4,NA,8\n5,7,5')
+    writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5')
+    ctx.pinRuntime(socket)
+    const rows = await turn(JSON.stringify(files))
+    const get = (key: string) => response(rows, key)
+    assert.equal(get('plan')?.status, 'planned')
+    assert.deepEqual(get('inspect')?.objectives, ['fit', 'transfer'])
+    const source = get('inspect').receipts.find((r: Receipt) => r.tool === 'Read')
+    assert.ok(source?.complete && source.usable, 'Read must supply a complete original')
+    assert.match(source.id, /^[a-f0-9]{24}$/)
+    assert.equal(get('score')?.status, 'computed')
+    const { rows: count, valid, missing, mseSkill } = get('score').statistics
+    assert.deepEqual([count, valid, missing, mseSkill], [3, 2, 1, -0.25])
+    assert.equal(get('dependent')?.status, 'revise')
+    assert.match(get('dependent').issues[0].advice, /independent/)
+    const reads = get('recheck').receipts.filter((r: Receipt) => r.tool === 'Read' && r.usable && r.complete)
+    assert.equal(reads.length, 2)
+    assert.notEqual(reads[0].id, source.id)
+    assert.equal(reads[1].id, source.id)
+    assert.equal(get('holdout')?.statistics.mseSkill, -3)
+    assert.equal(get('misquote')?.status, 'revise')
+    assert.match(get('misquote').issues[0].advice, /exact passage/)
+    const review = get('review')
+    assert.equal(review?.status, 'partial')
+    assert.equal(review.blocked, 1)
+    const [fit, transfer] = review.assessments
+    assert.deepEqual([fit.id, fit.verdict, transfer.id, transfer.verdict], ['fit', 'refuted', 'transfer', 'blocked'])
+    assert.deepEqual(fit.links.map((link: { id: string }) => link.id), [get('score').id, get('holdout').id])
+    assert.notEqual(get('score').id, get('holdout').id)
+    assert.doesNotMatch(JSON.stringify(review), /obs,estimate,control|mseSkill/)
+    const fresh = response(await turn('fresh'), 'fresh')
+    assert.equal(fresh?.status, 'idle')
+    assert.deepEqual(fresh.receipts, [])
+  } finally {
+    socket.close()
+    for (const path of files) rmSync(path, { force: true })
+  }
+}

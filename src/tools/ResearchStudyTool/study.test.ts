@@ -1,0 +1,196 @@
+import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import type { Message } from '../../types/message.js'
+import { studyInput, runStudyAction } from './study.js'
+import { ResearchStudyTool } from './ResearchStudyTool.js'
+
+const plan = { action: 'plan', purpose: 'analysis', objectives: [
+  { id: 'a', question: 'Is this transferable?', test: 'Test held-out data', alternative: 'Temporal leakage' },
+] }
+const review = (changes: object = {}) => ({ action: 'review', assessments: [
+  { id: 'a', claim: 'The baseline was stronger.', verdict: 'refuted', ...changes },
+] })
+const field = { variable: 'wind_speed', unit: 'm/s', statistic: 'instant', end: '2024-03-02T12:00Z',
+  level: { type: 'height', value: 10, unit: 'm' }, space: { support: 'station', id: 'S' },
+  coverage: { valid: 2, expected: 2 } }
+const compare = (right = {}) => ({ action: 'compare', objective: 'a',
+  comparison: { left: field, right: { ...field, ...right } } })
+const text = 'ref,model,baseline\n1,2,1\n3,6,1'
+const data = (name: string, body = text) => JSON.stringify({
+  name, sha256: createHash('sha256').update(body).digest('hex'), offset: 0, next: null, text: body,
+})
+function session() {
+  const rows: unknown[] = [{ uuid: 'human', type: 'user', message: { content: 'Investigate this question.' } }]
+  function record(tool: string, input: object, content: string, error = false, details?: object) {
+    const id = String(rows.length)
+    rows.push({ uuid: 'a' + id, type: 'assistant', message: { content: [{ type: 'tool_use', name: tool, id, input }] } },
+      { uuid: 'r' + id, type: 'user', sourceToolAssistantUUID: 'a' + id, toolUseResult: details,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: error }] } })
+  }
+  const run = (input: object) => {
+    const out = runStudyAction(studyInput.parse(input), rows as Message[])
+    record('ResearchStudy', input, JSON.stringify(out), false, out)
+    return out
+  }
+  const inspect = () => run({ action: 'inspect' }) as { receipts: { id: string }[] }
+  const last = () => inspect().receipts[0]!.id
+  const tool = (name: string, input: object, quote: string, failed = false) => {
+    record(name, input, quote, failed)
+    return { id: last(), quote }
+  }
+  return { rows, record, run, inspect, last, tool }
+}
+
+test('one bounded main-turn scope, ordinary provider schema and no raw content, even on a failed inspection', () => {
+  const s = session()
+  expect(ResearchStudyTool.inputJSONSchema).toMatchObject({ type: 'object', required: ['action'] })
+  expect(ResearchStudyTool.isReadOnly({ action: 'inspect' })).toBe(true)
+  expect(ResearchStudyTool.isConcurrencySafe({ action: 'inspect' })).toBe(false)
+  expect(runStudyAction({ action: 'inspect' }, [])).toMatchObject({ status: 'unavailable' })
+  expect(runStudyAction({ action: 'inspect' }, s.rows as Message[], 'child')).toMatchObject({ status: 'unavailable' })
+  expect(studyInput.safeParse({ action: 'inspect', command: 'anything' }).success).toBe(false)
+  expect(s.run(review())).toMatchObject({ status: 'revise' })
+  expect(s.run({ ...plan, objectives: [...plan.objectives, ...plan.objectives] })).toMatchObject({ status: 'revise' })
+  expect(s.run(plan)).toMatchObject({ status: 'planned' })
+  expect(s.run({ ...plan, purpose: 'design' })).toMatchObject({ status: 'revise' })
+  s.record('Bash', { command: 'private input' }, 'private text', true)
+  expect(s.inspect()).toMatchObject({ status: 'working', receipts: [{ state: 'failed', usable: false }] })
+  expect(JSON.stringify(s.inspect())).not.toContain('private')
+  s.rows.push({ type: 'user', uuid: 'next', message: { content: 'A different question' } })
+  expect(s.inspect()).toMatchObject({ status: 'idle', receipts: [] })
+})
+
+test('execution cannot be replaced by a script, a stale result, a failed job, a second read or an identical rerun', () => {
+  const s = session()
+  const before = s.tool('Bash', { command: 'old' }, 'old run before planning')
+  s.run(plan)
+  const check = s.tool('Read', { file_path: 'independent' }, 'Independent instrument record')
+  for (const basis of [before, check,
+    s.tool('Bash', { command: 'test' }, 'job failed', true),
+    s.tool('Read', { file_path: 'article' }, 'A different measurement'),
+    s.tool('WebSearch', {}, 'A plausible abstract'),
+    s.tool('Write', { file_path: 'file' }, 'Code saved to file')]) {
+    expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+  }
+  const basis = s.tool('Bash', { command: 'test' }, 'paired error was 2.3')
+  for (const other of [s.tool('Bash', { command: 'test' }, 'different output'),
+    s.tool('PowerShell', { command: 'different' }, basis.quote)]) {
+    expect(s.run(review({ basis, check: other }))).toMatchObject({ status: 'revise' })
+  }
+  const out = s.run(review({ basis, check }))
+  expect(out).toMatchObject({ status: 'reviewed', blocked: 0 })
+  expect(JSON.stringify(out)).not.toContain(check.quote)
+  expect(s.run(review({ basis, check, verdict: 'supported' }))).toMatchObject({ status: 'revise' })
+  expect(s.run(review({ basis, check, verdict: 'supported', change: 'Reinterpreted' }))).toMatchObject({ status: 'revise' })
+  const repeat = s.tool('Bash', { command: 'corrected' }, 'Recomputed on common mask')
+  expect(s.run(review({ basis: repeat, check, verdict: 'supported', change: 'Rebuilt mask' }))).toMatchObject({ status: 'reviewed' })
+})
+
+test('all objectives remain accounted for and a blocked or inconclusive study stays explicitly partial', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const a = { id: 'a', verdict: 'blocked', claim: 'No data', limitation: 'Need independent coverage' }
+  const b = { id: 'b', verdict: 'inconclusive', claim: 'Signal unresolved', limitation: 'Wide intervals' }
+  for (const assessments of [[a], [a, a], [a, { ...b, id: 'c' }], [a, { ...b, limitation: undefined }]]) {
+    expect(s.run({ action: 'review', assessments })).toMatchObject({ status: 'revise' })
+  }
+  expect(s.run({ action: 'review', assessments: [a, b] })).toMatchObject({ status: 'partial', blocked: 1 })
+})
+
+test('a failed alignment forces correction before scoring and a dependent calculation cannot cross-check itself', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const source = s.tool('mcp__docs__get', { name: 'input.csv' }, data('input.csv')).id
+  const analyze = { action: 'analyze', source, objective: 'a',
+    columns: { reference: 'ref', estimate: 'model', baseline: 'baseline' } }
+  expect(s.run(analyze)).toMatchObject({ status: 'revise' })
+  expect(s.run(compare({ unit: 'K' }))).toMatchObject({ status: 'incompatible' })
+  expect(s.run(analyze)).toMatchObject({ status: 'revise' })
+  expect(s.run(compare())).toMatchObject({ status: 'compatible' })
+  const out = s.run(analyze)
+  expect(out).toMatchObject({ status: 'computed', statistics: { valid: 2, mseSkill: -1.5 } })
+  const basis = { id: s.last(), quote: '"mseSkill":-1.5' }
+  expect(s.run(review({ basis, check: { id: source, quote: 'ref,model,baseline' } }))).toMatchObject({ status: 'revise' })
+  const check = s.tool('Read', { file_path: 'holdout' }, 'Another sample gave a negative skill score')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  s.run(compare({ unit: 'Pa' }))
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+})
+
+test('only a later matching read can check a written deliverable, and later edits invalidate it', () => {
+  const s = session()
+  s.run(plan)
+  const basis = s.tool('Bash', { command: 'estimate' }, 'Model error = 1')
+  const check = s.tool('Read', { file_path: 'second' }, 'Independent test')
+  const write = s.tool('Write', { file_path: 'report' }, 'Created a file').id
+  const input = (read: string) => ({ ...review({ basis, check }), deliveries: [{ write, read }] })
+  expect(s.run(input(check.id))).toMatchObject({ status: 'revise' })
+  s.record('Read', { file_path: 'report' }, '1\tValidation report', false, { type: 'text',
+    file: { filePath: 'report', startLine: 1, numLines: 1, totalLines: 1, content: 'Validation report' } })
+  const read = s.last()
+  expect(s.run(input(read))).toMatchObject({ status: 'reviewed', readBack: 1 })
+  s.record('Edit', { file_path: 'report' }, 'Permission denied', true)
+  expect(s.run(input(read))).toMatchObject({ status: 'reviewed', readBack: 1 })
+  s.record('Edit', { file_path: 'report' }, 'New content')
+  expect(s.run(input(read))).toMatchObject({ status: 'revise' })
+})
+
+test('calculated evidence is scoped to one objective and a repeated calculation cannot reverse a verdict', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const source = s.tool('mcp__docs__get', { name: 'input.csv' }, data('input.csv')).id
+  const analyze = { action: 'analyze', source, objective: 'a', columns: { reference: 'ref', estimate: 'model' } }
+  const first = s.run(analyze)
+  const check = s.tool('Read', { file_path: 'holdout' }, 'Another sample gave a negative skill score')
+  const a = { id: 'a', claim: 'Baseline was stronger.', verdict: 'supported', basis: { id: first.id, quote: '"mae":2' }, check }
+  const b = { id: 'b', claim: 'Cannot tell', verdict: 'blocked', limitation: 'No independent replication.' }
+  const both = (x: object, y: object) => s.run({ action: 'review', assessments: [x, y] })
+  expect(both(a, { ...a, id: 'b' })).toMatchObject({ status: 'revise' })
+  expect(both(a, b)).toMatchObject({ status: 'partial' })
+  s.run(analyze)
+  expect(both({ ...a, verdict: 'refuted', change: 'New run' }, b)).toMatchObject({ status: 'revise' })
+})
+
+test('distinct files for one paper, including a changed version label, cannot act as independent studies', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  function article(path: string, title: string, doi: string, quote: string) {
+    const body = [title, 'Q. Researcher', '2020', doi, 'Abstract', 'A summary only', 'Introduction', quote].join('\n')
+    const id = s.tool('mcp__library__text', { name: path }, data(path, body)).id
+    return { id, quote, paper: { title, doi } }
+  }
+  const basis = article('study', 'Uncertainty in observations', '10.1234/example', 'Changes are consistent with noise.')
+  const repeat = article('other', 'Updated uncertainty in observations', '10.1234/EXAMPLE', 'Updated estimates are smaller.')
+  const copy = article('copy', basis.paper.title, '10.1234/copy', 'Other notes for the same study.')
+  const check = article('external', 'Assessing sensitivity', '10.1234/independent', 'Measurements have analytic errors.')
+  for (const item of [repeat, copy, { ...check, paper: undefined }, { ...check, quote: 'A summary only' }]) {
+    expect(s.run(review({ basis, check: item }))).toMatchObject({ status: 'revise' })
+  }
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  for (const claim of ['See 10.0123/forged', '《Imaginary research》', 'Falsetto et al. (1999)']) {
+    expect(s.run(review({ basis, check, claim }))).toMatchObject({ status: 'revise' })
+  }
+})
+
+test('no accidental verification of observed number prefixes or slices of generated output', () => {
+  const s = session()
+  s.run(plan)
+  const basis = s.tool('Bash', { command: 'compute' }, 'Measured bias: -12.3456')
+  const check = s.tool('Read', { file_path: 'second' }, 'Independent test')
+  for (const quote of ['Measured bias: -1', 'Measured bias: -12', '12.3456']) {
+    expect(s.run(review({ basis: { ...basis, quote }, check }))).toMatchObject({ status: 'revise' })
+  }
+  const write = s.tool('Write', { file_path: 'rest' }, 'Created a file').id
+  const read = s.tool('Read', { file_path: 'rest', offset: 3 }, '3\tFooter').id
+  expect(s.run({ ...review({ basis, check }), deliveries: [{ write, read }] })).toMatchObject({ status: 'revise' })
+})
+
+test('non-empirical tasks cannot erase unresolved comparisons or print arbitrary citations in limitations', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'design' })
+  const basis = s.tool('Read', { file_path: 'paper' }, 'The method can be applied here')
+  const check = s.tool('Read', { file_path: 'holdout' }, 'Another dataset offers a cross-check')
+  expect(s.run(review({ basis, check, limitation: 'doi:10.1234/bad' }))).toMatchObject({ status: 'revise' })
+  expect(s.run(compare({ level: { type: 'height', unit: 'm', value: 2 } }))).toMatchObject({ status: 'incompatible' })
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+})

@@ -52,6 +52,22 @@ function agentRequest(messages: MockRequest['messages']): MockRequest {
 }
 
 describe('scripted model', () => {
+  test('the research script uses the CLI receipt and stops if Read is not complete', () => {
+    const prompt = { role: 'user', content: 'MOCK_RESEARCH_STUDY ["first.csv","check.csv"]' }
+    const tools = [...AGENT_TOOLS, { name: 'ResearchStudy' }]
+    const source = 'b31e3dbba7f326f419ce742e'
+    const run = (complete: boolean) => decideReply({ tools, messages: [prompt, { role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'toolu_study_plan', content: '{"status":"planned"}' },
+      { type: 'tool_result', tool_use_id: 'toolu_study_first', content: 'input' },
+      { type: 'tool_result', tool_use_id: 'toolu_study_inspect', content: JSON.stringify({
+        status: 'working', receipts: [{ tool: 'Read', id: source, usable: true, complete }],
+      }) + '\n\n<system-reminder>Task reminder.</system-reminder>' },
+    ] }] })
+    expect(run(true)).toMatchObject({ content: [{ name: 'ResearchStudy', input: { action: 'analyze', source } }] })
+    expect(run(false)).toMatchObject({ stopReason: 'end_turn' })
+    expect(decideReply({ messages: [prompt] })).toMatchObject({ content: [{ text: 'Mock title' }] })
+  })
+
   test('sends task ownership requests and exposes rejected assignment results', () => {
     const messages: MockRequest['messages'] = [{ role: 'user', content: 'MOCK_TEAM_OWNER {"tool":"TaskUpdate","input":{"taskId":"1","owner":"patcher"}}' }]
     const request = { ...agentRequest(messages), tools: [...AGENT_TOOLS, { name: 'TaskUpdate' }] }

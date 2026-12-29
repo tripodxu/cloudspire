@@ -25,6 +25,22 @@ afterAll(() => {
   clearGitBashPathCache()
 })
 
+test('bare research checks must be explicitly selected and still obey deny rules', async () => {
+  const { getTools } = await import('./tools.js')
+  const previous = process.env.CLAUDE_CODE_SIMPLE
+  try {
+    process.env.CLAUDE_CODE_SIMPLE = '1'
+    const context = getEmptyToolPermissionContext()
+    expect(getTools(context).some(tool => tool.name === 'ResearchStudy')).toBe(false)
+    const cli = { ...context, alwaysAllowRules: { cliArg: ['ResearchStudy'] } }
+    expect(getTools(cli).some(tool => tool.name === 'ResearchStudy')).toBe(true)
+    expect(getTools({ ...cli, alwaysDenyRules: cli.alwaysAllowRules }).some(tool => tool.name === 'ResearchStudy')).toBe(false)
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CODE_SIMPLE
+    else process.env.CLAUDE_CODE_SIMPLE = previous
+  }
+})
+
 describe('Windows shell tool exposure', () => {
   test('substitutes PowerShell for Bash when Git Bash is unavailable', async () => {
     if (process.platform !== 'win32') return

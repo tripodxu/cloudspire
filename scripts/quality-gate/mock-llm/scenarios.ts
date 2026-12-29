@@ -31,6 +31,7 @@ import {
 import { createScheduleInput, newScheduleDraft } from '../../../mobile/src/core/scheduleDraft'
 import { runGlobPermissions } from './globPermissions'
 import { runNotebookReadGuards } from './notebookReadGuards'
+import { runResearchStudy } from './researchStudy'
 import { runWorktreeSession } from './worktreeSession'
 
 export type MockAgentScenario = { id: string; title: string }
@@ -39,6 +40,7 @@ export const MOCK_ONLY_SCENARIOS: readonly MockAgentScenario[] = [
   { id: 'mock-provider-subagent-model', title: 'Provider JSON subagent models survive save and reach real child requests in new sessions' },
   { id: 'mock-worktree-session', title: 'Enter/ExitWorktree synchronizes the same turn, reconnect, Git and persisted session without changing other sessions' },
   { id: 'mock-glob-absolute-permissions', title: 'Absolute Glob roots require approval and denied enumeration recovers on the next workspace turn' },
+  { id: 'mock-research-study', title: 'Main-turn research uses real Read receipts, rejects circular checks and preserves partial findings' },
   { id: 'mock-read-pagination', title: 'Repeated Read returns a pagination hint to the model before the next page' },
   { id: 'mock-notebook-read-guards', title: 'Notebook edits reject unread and concurrently modified files, then recover after a fresh read' },
   { id: 'mock-project-additional-directories', title: 'Project directory snapshots grant real CLI file access only to newly created tasks' },
@@ -219,6 +221,7 @@ export function createMockOnlyRunners(
     },
     'mock-worktree-session': ctx => runWorktreeSession(ctx, () => toolResultsSentUpstream(requests)),
     'mock-glob-absolute-permissions': ctx => runGlobPermissions(ctx, () => toolResultsSentUpstream(requests)),
+    'mock-research-study': ctx => runResearchStudy(ctx, () => toolResultsSentUpstream(requests)),
     'mock-read-pagination': async ctx => {
       const socket = await ctx.openSocket(await ctx.createSession())
       const file = join(ctx.workRoot, 'read-pagination.txt')

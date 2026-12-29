@@ -113,6 +113,7 @@ import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
+import { withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -753,7 +754,9 @@ async function* queryLoop(
           stopWatching = projection?.watchRevocation(() => { contextRevoked = true })
           if (contextRevoked) break
           for await (const event of deps.callModel({
-            messages: prependUserContext(projection?.messages ?? messagesForQuery, userContext),
+            messages: prependUserContext(projection?.messages ?? withStudyReminder(
+              messagesForQuery, modelTools, toolUseContext.agentId, maxTurns ? maxTurns - turnCount + 1 : undefined,
+            ), userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: modelTools,

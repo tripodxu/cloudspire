@@ -15,6 +15,8 @@
  * Pure module: the decision of what to reply is unit-testable without a socket.
  */
 
+import { researchStudyReply, studyTrigger } from './researchStudy'
+
 export type MockContentBlock =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
@@ -200,6 +202,7 @@ export function decideReply(request: MockRequest): MockReply {
 
   // A tool just ran: report what came back, the way a model summarises a result.
   const results = blocksOf(last).filter((block) => block.type === 'tool_result')
+  if (prompt.startsWith(studyTrigger)) return researchStudyReply(request, prompt)
   if (prompt.startsWith('MOCK_TEAM_OWNER ')) {
     const { tool, input } = JSON.parse(prompt.slice('MOCK_TEAM_OWNER '.length)) as { tool: string; input: Record<string, unknown> }
     const discovered = results.some(block => Array.isArray(block.content) &&

@@ -308,6 +308,9 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
   const items = [
     `Do NOT use the ${BASH_TOOL_NAME} to run commands when a relevant dedicated tool is provided. Using dedicated tools allows the user to better understand and review your work. This is CRITICAL to assisting the user:`,
     providedToolSubitems,
+    enabledTools.has('ResearchStudy')
+      ? `For substantive scientific investigations use ResearchStudy to plan falsifiable tests, inventory permitted data, papers and code, compare physical quantities at matching support, execute with available tools, independently challenge findings, correct and rerun, then review every objective. Never invent a citation or claim an experiment ran without observed results. Distinguish metadata from original passages. Keep private data in its authorized environment. Respect design-only requests. Skip this process for simple questions and routine coding.`
+      : null,
     taskToolName
       ? `Break down and manage your work with the ${taskToolName} tool. These tools are helpful for planning your work and helping the user track your progress. Mark each task as completed as soon as you are done with the task. Do not batch up multiple tasks before marking them as completed.`
       : null,

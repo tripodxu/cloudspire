@@ -65,12 +65,25 @@ test('lean prompt assembly skips MCP instructions and restores standard behavior
   expect(await build()).toEqual(before)
 })
 
+test('scientific investigation guidance follows tool availability, including a deny rule', async () => {
+  setAgentProfile('standard')
+  const context = getEmptyToolPermissionContext()
+  const standard = getTools(context)
+  const restricted = getTools({ ...context, alwaysDenyRules: { cliArg: ['ResearchStudy'] } })
+  const build = async (tools: typeof standard) => (await getSystemPrompt(tools, 'fixture-model', [], [])).join('\n')
+  expect(standard.some(t => t.name === 'ResearchStudy')).toBe(true)
+  expect(restricted.some(t => t.name === 'ResearchStudy')).toBe(false)
+  expect(await build(standard)).toContain('ResearchStudy')
+  expect(await build(restricted)).not.toContain('ResearchStudy')
+})
+
 // Pinned before the lean compaction landed: lean work must not move a byte of the
 // standard prompt. The environment section (cwd, OS, shell, model lineup) and the
 // auto-memory path are host-specific, so they are factored out of the hash.
-test.skipIf(process.platform === 'win32')('standard system prompt is byte-identical to the pinned baseline', async () => {
+test.skipIf(process.platform === 'win32')('standard prompt without the optional research tool retains its pinned baseline', async () => {
   setAgentProfile('standard')
-  const sections = await getSystemPrompt(getTools(getEmptyToolPermissionContext()), 'fixture-model', ['/fixture/extra'], [])
+  const tools = getTools(getEmptyToolPermissionContext()).filter(tool => tool.name !== 'ResearchStudy')
+  const sections = await getSystemPrompt(tools, 'fixture-model', ['/fixture/extra'], [])
   const envInfo = await computeSimpleEnvInfo('fixture-model', ['/fixture/extra'])
   expect(sections).toContain(envInfo)
   const text = sections.filter(section => section !== envInfo).join('\n').split(getAutoMemPath()).join('<auto-memory>/')
