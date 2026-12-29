@@ -384,7 +384,9 @@ test('a raw pair recheck is part of its own calculation, never an independent re
   const input = { action: 'analyze', objective: 'a', source,
     columns: { reference: 'x', estimate: 'y', keys: ['k'], missing: [-999] } }
   const out = s.run(input)
-  expect(out).toMatchObject({ status: 'computed', statistics: { pairReview: {
+  // Bun 1.4 can replace the matched value with its asymmetric matcher.
+  // Keep the original tool result intact for the receipt replay below.
+  expect(structuredClone(out)).toMatchObject({ status: 'computed', statistics: { pairReview: {
     verified: true, scope: 'raw', independent: false, pairedRows: 5, excludedRows: 2, signRobustness: 'sensitive',
     firstHalf: { count: 2, bias: 3, mae: 3 }, secondHalf: { count: 3, bias: -2, mae: 2 },
     tolerance: expect.stringContaining(String(16 * Number.EPSILON)),
