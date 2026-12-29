@@ -31,16 +31,25 @@ Under **Time coordinate extrema**, you’ll see the earliest and latest timestam
 
 ## Analyze a local table in the same chat box {#local-tables}
 
-In **Standard mode** in the local desktop app, you can inspect a small table or compare two columns of paired values. Research Brainstorm can stay off. This table analysis reads the files and calculates results locally without calling a model.
+In **Standard mode** in the local desktop app, you can list column names, inspect a small table or compare two columns of paired values. These operations run locally without calling a model. Research Brainstorm can stay off.
 
-1. **Inspect the table.** Send the actual CSV or TSV file path on its own line. Expand **Columns and missing values** for counts of present and missing values per column. A column shows a mean and range if at least one value is present and all present values are finite numbers.
+**Column names only.** Save `pairs.csv` from the [calculation exercise](#practice) in your current project’s root folder and send both lines together. You can substitute the path to your own local CSV or TSV file.
+
+```text
+Show only the column names, do not calculate
+./pairs.csv
+```
+
+The example lists `issue_time`, `valid_time` and the other column names. Specify one file per request. Even for a large table, this reads only the first line and skips data rows and statistics. The UTF-8 header can be up to **12 KiB**, including any byte order mark (BOM) and excluding the line ending. Use at least two unique, nonempty, unquoted column names.
+
+1. **Inspect the entire small table.** Send the actual CSV or TSV file path by itself in a new message. Expand **Columns and missing values** for counts of present and missing values per column. A column shows a mean and range if at least one value is present and all present values are finite numbers.
 2. **Compare two columns.** Keep the result open and follow up in the same box. Replace the names below with the actual column headings. You can omit the path in a follow-up or send the question and path on separate lines in the first message.
 
 > Compare forecast against obs and report errors and correlation.
 
 Check the subtraction order and number of paired rows first. Here the mean difference uses `forecast − obs`. If you omit the reference, the app subtracts the first column from the second in the order you named them. If you omit both names, it uses the header order. Mean difference, mean absolute error (MAE), root mean square error (RMSE) and correlation all use the same rows with values in both columns. Correlation displays as “—” for fewer than two pairs or a constant series.
 
-- **Files.** Send up to four files at a time, each up to 12 KiB. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Send papers and GitHub links separately.
+- **Whole-table calculations.** Send up to four files at a time, each up to 12 KiB in total. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Send papers and GitHub links separately.
 - **Missing data.** Blanks, `NA`, `N/A`, `null` and `NaN` count as missing. Numeric codes count as values by default. If the data documentation assigns `-999` to missing observations throughout the table, try “Missing code is -999, compare forecast and obs”. Retain genuine zeros. Check the inventory if the column names are ambiguous, either column contains text or no valid rows overlap.
 - **Time and units.** Local comparisons pair values by row. Missing or duplicate entries in a recognized time key stop pairing. Check the stations, issue and valid times, date range and units yourself. Equal row counts can hide shifts. The app does not align rows or convert units automatically.
 
