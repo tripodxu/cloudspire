@@ -1,0 +1,271 @@
+"""Single-run gate for the native CLI SDK stream, with no I/O.
+
+The host must isolate the process, pin the read-only inputs and interpreter,
+start with an empty private output directory, and force Read/Write/Bash to ask.
+Stop the child on any protocol error. Never persist incoming frames.
+"""
+
+import hashlib
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+
+TOOLS = ("Read", "Write", "Bash", "ResearchStudy")
+ACTIONS = ("inspect", "plan", "compare", "series", "analyze", "review", "stage")
+OUTPUT = re.compile(r"/work/out/[^\W_][\w .()+-]{0,115}\.(?:md|txt|csv|tsv|py)")
+NUMBERED = re.compile(r"^ *(\d+)[→\t](.*)$")
+
+
+def _id(value):
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise ValueError("Malformed SDK identifier")
+    return value
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode()).digest()
+
+
+def _text(block):
+    value = block.get("content")
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict) and value[0].get("type") == "text":
+        value = value[0].get("text")
+    return value if isinstance(value, str) else ""
+
+
+@dataclass
+class _Call:
+    tool: str
+    action: str = ""
+    announced: bool = False
+    approved: bool | None = None
+    success: bool | None = None
+    path: str = ""
+    digest: bytes | None = None
+    offset: int = 1
+    limit: int | None = None
+
+
+def _whole_read(call, details, visible):
+    # Mirror the two FileReadTool line formats. Metadata alone does not show
+    # that a complete, untruncated program was visible to the model.
+    file = details.get("file")
+    if (details.get("type") != "text" or not isinstance(file, dict) or file.get("filePath") != call.path
+            or details.get("truncated") or details.get("truncatedByBytes")
+            or file.get("truncated") or file.get("truncatedByBytes")):
+        return None
+    start, n, total = (file.get(key) for key in ("startLine", "numLines", "totalLines"))
+    if (any(type(value) is not int for value in (start, n, total)) or start != call.offset or start not in (0, 1)
+            or n != total or n <= 0 or (call.limit is not None and n > call.limit)):
+        return None
+    lines = []
+    for line in visible.replace("\r\n", "\n").split("\n"):
+        match = NUMBERED.fullmatch(line)
+        if match:
+            if match[1] != str(start + len(lines)):
+                return None
+            lines.append(match[2])
+    body = "\n".join(lines)
+    if len(lines) == total and body.strip() and body == file.get("content"):
+        return _digest(body)
+    return None
+
+
+class Policy:
+    def __init__(self, reads: set[str], command: str, max_runs: int = 2):
+        match = re.fullmatch(r"python -I -B (/work/input/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.py)", command)
+        if not match or match[1] not in reads or type(max_runs) is not int or max_runs < 0:
+            raise ValueError("Expected one selected program and a nonnegative execution limit")
+        for path in reads:
+            if (not path.startswith("/") or path.startswith("/work/out/") or "\\" in path
+                    or any(c in path for c in "\r\n\0") or set(path[1:].split("/")) & {"", ".", ".."}):
+                raise ValueError("Expected literal absolute input paths")
+        self._reads = frozenset(reads)
+        self._program, self._command, self._limit = match[1], command, max_runs
+        self._calls: dict[str, _Call] = {}
+        self._requests: set[str] = set()
+        self._reserved: set[str] = set()
+        self._saved: dict[str, bytes] = {}
+        self._read_back: set[str] = set()
+        self._approvals = []
+        self._program_seen = self._linked = self._done = False
+        self._executions = self._runs = 0
+        self._review = "missing"
+        self._session = None
+        self.answer = ""
+
+    def _call(self, uid, name, args):
+        name = name if name in TOOLS else "unknown"
+        action = args.get("action") if name == "ResearchStudy" and isinstance(args, dict) else None
+        action = action if action in ACTIONS else ""
+        call = self._calls.setdefault(_id(uid), _Call(name, action))
+        if call.tool != name or call.action != action or call.success is not None:
+            raise ValueError("Conflicting SDK tool use")
+        return call
+
+    def _allow(self, call, args):
+        if call.tool == "ResearchStudy":
+            return bool(call.action)
+        if call.tool == "Bash":
+            if (not self._program_seen or self._runs >= self._limit or args.get("command") != self._command
+                    or set(args) - {"command", "description", "timeout", "run_in_background", "dangerouslyDisableSandbox"}
+                    or args.get("run_in_background", False) is not False
+                    or args.get("dangerouslyDisableSandbox", False) is not False
+                    or not isinstance(args.get("description", ""), str)
+                    or type(args.get("timeout", 1)) is not int or args.get("timeout", 1) < 1):
+                return False
+            self._runs += 1  # Reserve before replying, including parallel or failed calls.
+            return True
+        path = args.get("file_path")
+        if not isinstance(path, str):
+            return False
+        if call.tool == "Read":
+            offset, limit = args.get("offset", 1), args.get("limit")
+            if (path not in self._reads and path not in self._saved
+                    or set(args) - {"file_path", "offset", "limit"}
+                    or type(offset) is not int or offset < 0
+                    or "limit" in args and (type(limit) is not int or limit < 1)):
+                return False
+            call.path, call.offset, call.limit = path, offset, limit
+            return True
+        if call.tool == "Write":
+            text = args.get("content")
+            if (set(args) != {"file_path", "content"} or not OUTPUT.fullmatch(path)
+                    or len(self._reserved) >= 6 or path in self._reserved or not isinstance(text, str)
+                    or not text.strip() or "\0" in text):
+                return False
+            try:
+                if len(text.encode()) > 128 * 1024 or len(path.split("/")[-1].encode()) > 255:
+                    return False
+            except UnicodeEncodeError:
+                return False
+            self._reserved.add(path)
+            call.path, call.digest = path, _digest(text)
+            return True
+        return False
+
+    def _control(self, row):
+        req = row.get("request")
+        rid = _id(row.get("request_id"))
+        if (rid in self._requests or not isinstance(req, dict) or req.get("subtype") != "can_use_tool"
+                or not isinstance(req.get("input"), dict)):
+            raise ValueError("Unexpected SDK control request")
+        self._requests.add(rid)
+        call = self._call(req.get("tool_use_id"), req.get("tool_name"), req["input"])
+        if call.approved is not None:
+            raise ValueError("Repeated SDK permission request")
+        call.approved = (req.get("agent_id") is None and row.get("parent_tool_use_id") is None
+                         and self._allow(call, req["input"]))
+        self._approvals.append({"tool": call.tool, "allowed": call.approved})
+        # The SDK interprets {} as the original validated input. Never return
+        # a modified input, grant a persistent rule, or echo model arguments.
+        verdict = ({"behavior": "allow", "updatedInput": {}} if call.approved else
+                   {"behavior": "deny", "message": "Outside the approved operation for this run."})
+        return {"type": "control_response", "response": {
+            "subtype": "success", "request_id": rid, "response": verdict}}
+
+    def _study(self, call, text):
+        if call.action == "review":
+            self._review = "invalid" if call.success else "error"
+        if not call.success:
+            return
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(data, dict) or data.get("action") != call.action:
+            return
+        status = data.get("status")
+        if call.action == "plan" and status == "planned":
+            self._review = "missing"
+        if call.action == "review" and status in ("reviewed", "partial", "revise"):
+            self._review = status
+        if call.action == "inspect" and status == "working" and isinstance(data.get("receipts"), list):
+            self._linked |= any(isinstance(r, dict) and isinstance(r.get("programRead"), str)
+                                and bool(re.fullmatch("[a-f0-9]{24}", r["programRead"])) for r in data["receipts"])
+
+    def _result(self, block, details):
+        call = self._calls.get(_id(block.get("tool_use_id")))
+        if call is None or call.success is not None:
+            raise ValueError("Unmatched SDK result")
+        call.success = block.get("is_error", False) is False and details.get("isError", False) is False
+        if call.success and (call.approved is False or call.approved is None and call.tool != "ResearchStudy"):
+            raise ValueError("Native tool ran without approval")
+        text = _text(block)
+        if call.tool == "ResearchStudy":
+            self._study(call, text)
+        elif call.success and call.tool == "Read":
+            digest = _whole_read(call, details, text)
+            if digest is not None:
+                if call.path == self._program:
+                    self._program_seen = True
+                if digest == self._saved.get(call.path):
+                    self._read_back.add(call.path)
+        elif call.success and call.tool == "Write":
+            if (details.get("type") != "create" or details.get("originalFile") is not None
+                    or details.get("filePath") != call.path or not isinstance(details.get("content"), str)
+                    or _digest(details["content"]) != call.digest):
+                raise ValueError("No matching native creation receipt")
+            # readFileInRange strips one BOM and one CR at each line end.
+            visible = re.sub(r"\r(?=\n|\Z)", "", details["content"].removeprefix("\ufeff"))
+            self._saved[call.path] = _digest(visible)
+        elif call.success and call.tool == "Bash":
+            if details.get("backgroundTaskId") or details.get("dangerouslyDisableSandbox"):
+                raise ValueError("Unexpected execution mode")
+            call.success = (details.get("interrupted") is False and details.get("exitCode", 0) == 0
+                            and not details.get("returnCodeInterpretation") and isinstance(details.get("stdout"), str))
+            if call.success:
+                self._executions += 1
+
+    def accept(self, row: dict) -> dict | None:
+        kind = row.get("type")
+        if row.get("session_id") is not None:
+            session = _id(row["session_id"])
+            if self._session is not None and self._session != session:
+                raise ValueError("Unexpected SDK session")
+            self._session = session
+        if kind == "control_request" and not self._done:
+            return self._control(row)
+        if not isinstance(kind, str) or kind.startswith("control_"):
+            raise ValueError("Unsupported SDK control")
+        if row.get("parent_tool_use_id") is not None or row.get("isReplay") or row.get("isSynthetic"):
+            return None
+        if kind == "result":
+            if self._done:
+                raise ValueError("Repeated SDK completion")
+            self._done = True
+            if row.get("subtype") == "success" and row.get("is_error") is False and isinstance(row.get("result"), str):
+                self.answer = row["result"]
+        if kind not in ("assistant", "user"):
+            return None
+        blocks = row.get("message", {}).get("content")
+        if not isinstance(blocks, list):
+            return None
+        if kind == "user" and sum(b.get("type") == "tool_result" for b in blocks) > 1:
+            raise ValueError("Ambiguous native result metadata")
+        for block in blocks:
+            if kind == "assistant" and block.get("type") == "tool_use":
+                call = self._call(block.get("id"), block.get("name"), block.get("input") or {})
+                if call.announced:
+                    raise ValueError("Repeated SDK tool announcement")
+                call.announced = True
+            elif kind == "user" and block.get("type") == "tool_result":
+                details = row.get("tool_use_result")
+                self._result(block, details if isinstance(details, dict) else {})
+        return None
+
+    def summary(self) -> dict:
+        calls = list(self._calls.values())
+        return {
+            "tools": dict(Counter(c.tool for c in calls)),
+            "successes": dict(Counter(c.tool for c in calls if c.success)),
+            "failed": sum(c.success is False for c in calls),
+            "pending": sum(c.success is None for c in calls),
+            "approvals": list(self._approvals),
+            "reviewStatus": self._review, "programRead": self._linked,
+            "programReadComplete": self._program_seen, "successfulRuns": self._executions,
+            "filesCreated": len(self._saved), "filesReadBack": len(self._read_back),
+            "completed": bool(self.answer),
+        }
