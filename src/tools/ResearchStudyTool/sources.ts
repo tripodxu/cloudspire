@@ -582,7 +582,7 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (!match || repeated) {
     const reason = repeated
       ? 'This phrase occurs more than once. Extend it with unique adjacent words.'
-      : 'No exact match. Copy one unique continuous phrase. Retain case, signs and hyphens.' +
+      : 'No exact match. Copy one unique continuous phrase verbatim. Retain case, signs and hyphens.' +
         (link.paper ? ' Ordinary line wraps may be spaces. Do not join split words or separate paragraphs.' : '')
     const location = reread(item, link.paper, search)
     const advice = !location && !repeated && item.kind === 'read'
