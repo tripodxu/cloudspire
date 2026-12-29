@@ -2,18 +2,18 @@
 // Manual research replay. A fresh public input directory and explicit --allow-live
 // are required for provider access. Generated programs are inert review artifacts.
 import {
-  closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
+  closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   readSync, realpathSync, writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
-import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
+import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
   expectedStudyTools, matchesStudyTools, nativeStudyTool, openStudyProvider, studyGateway, type StudyTarget,
 } from './studySessionProvider'
 import { digest, validName, type StudySource } from './studySessionTools'
 import { createReadbackTrace } from './studyReadback'
+import { createStudySandbox } from './studySandbox'
 
 const root = resolve(import.meta.dir, '../../..')
 const usage = [
@@ -465,7 +465,7 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
   }
   if (!options.live) return { ...manifest, status: 'dry-run' }
   mkdirSync(options.out)
-  const home = mkdtempSync(join(tmpdir(), 'cloudspire-study-'))
+  const { home, cleanup } = createStudySandbox()
   try {
     const generated = join(home, 'generated')
     mkdirSync(generated)
@@ -511,7 +511,7 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
     writeFileSync(join(options.out, 'answer.md'), answer, { flag: 'wx' })
     writeFileSync(join(options.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' })
     return summary
-  } finally { removeTestSandbox(home, 'study-session') }
+  } finally { await cleanup() }
 }
 
 if (import.meta.main) {
