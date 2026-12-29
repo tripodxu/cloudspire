@@ -1,0 +1,258 @@
+import { createHash, webcrypto } from 'node:crypto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { getDefaultBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
+import '@/components/research/library/abortSignalAny.testHelpers'
+import { browserHost } from '@/lib/desktopHost/browserHost'
+import { setActiveServerMode } from '@/lib/serverModeState'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { openAssistantGitHub, openAssistantPapers } from './sources'
+
+const base = 'http://127.0.0.1:20164'
+const localMode = useServerConnectionStore.getState().activeMode
+const input = { path: 'C:\\Studies\\same.pdf' }
+const data = btoa('%PDF-1.4\nResearch attachment')
+const fingerprint = createHash('sha256').update(atob(data)).digest('hex')
+const readResearchFile = vi.fn(async (_path: string) => ({ name: 'same.pdf', data }))
+const access = {
+  epoch: 'anonymous', mode: 'offline', host: 'github.com',
+  preferences: { auto: 'off', notify: 'off' },
+}
+const sub = {
+  id: 'tracked', active: true, frozen: false, target: { kind: 'repository', value: 'org/rain' },
+  repo: 'org/rain', gaps: [], lastSuccess: 100,
+}
+const file = {
+  sourceId: 'pdf', revision: 'pages', name: 'same.pdf', fingerprint,
+  storage: 'managed', quality: 'text', count: 8, revoked: false,
+}
+const edition = {
+  id: 'paper', revision: 'edition', citation: { title: 'Paper' },
+  attachments: [{ ...file, fingerprint: 'other', sourceId: 'older' }, file],
+}
+const receipt = { id: 'paper', revision: 'edition', sourceId: 'pdf', outcome: 'unchanged' }
+const imported = {
+  id: 'parse', total: 1, status: 'completed', results: [{ index: 0, items: [receipt] }],
+}
+const pick = { id: 'paper', revision: 'edition', sourceId: 'pdf', sourceRevision: 'pages' }
+
+function selection(module: 'papers' | 'github', enabled: boolean) {
+  return {
+    version: 1, sessionId: 'chat', revision: enabled ? 'all-open' : 'all-off',
+    moduleRevisions: {
+      memory: 'off', insights: 'off', papers: 'off', github: 'off', brainstorm: 'off',
+      [module]: enabled ? 'grant' : 'off',
+    },
+    available: [module], picks: [], access: enabled && module === 'github' ? access : undefined,
+    selection: {
+      version: 1, memory: 'standard', insights: false, papers: false, github: false, brainstorm: false,
+      [module]: enabled,
+    },
+  }
+}
+
+type Call = { route: string; body: Record<string, unknown> | undefined; epoch: string | null }
+function serve(module: 'papers' | 'github', reply: (call: Call) => unknown, release?: Promise<void>) {
+  let watch!: ReadableStreamDefaultController<Uint8Array>
+  const calls: Call[] = []
+  const releases: unknown[] = []
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(String(input))
+    expect(url.origin).toBe(base)
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer local-test')
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    if (url.pathname.endsWith('/selection/chat')) {
+      const enabled = body?.value === true
+      if (body?.value === false) {
+        releases.push(body)
+        await release
+      }
+      return Response.json(selection(module, enabled))
+    }
+    expect(url.searchParams.get('revision')).toBe('grant')
+    if (url.pathname.endsWith('/watch')) {
+      expect(url.searchParams.get('module')).toBe(module)
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          watch = controller
+          watch.enqueue(module === 'papers' ? new Uint8Array([1]) : new TextEncoder().encode('{"type":"ready"}\n'))
+        },
+      }))
+    }
+    expect(url.searchParams.get('sessionId')).toBe('chat')
+    const route = url.pathname.replace('/api/research/' + module + '/', '')
+    const call = { route, body, epoch: url.searchParams.get('epoch') }
+    calls.push(call)
+    const result = await reply(call)
+    if (result === undefined) throw new Error('Unexpected route ' + route)
+    return Response.json(result)
+  })
+  return { calls, releases, fetch, disconnect: () => watch.close() }
+}
+
+beforeEach(() => {
+  setBaseUrl(base)
+  setAuthToken('local-test')
+  setActiveServerMode('local')
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  vi.stubGlobal('crypto', webcrypto)
+  window.desktopHost = {
+    ...browserHost, isDesktop: true, kind: 'electron',
+    files: { ...browserHost.files, readResearchFile },
+  }
+})
+afterEach(() => {
+  setBaseUrl(getDefaultBaseUrl())
+  setAuthToken(null)
+  useServerConnectionStore.setState({ activeMode: localMode })
+  setActiveServerMode('local')
+  Reflect.deleteProperty(window, 'desktopHost')
+  readResearchFile.mockClear()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('imports sequentially, chooses the exact PDF and keeps an identifier-only edition metadata-only', async () => {
+  const details = { ...edition, id: 'doi', citation: { doi: '10.5194/example' } }
+  const { calls, releases } = serve('papers', ({ route, body }) => {
+    if (route === 'import' && body?.pdf) return { ...imported, status: 'running', results: [] }
+    if (route === 'jobs/parse') return imported
+    if (route === 'import') return { items: [{ id: 'doi', revision: 'edition', outcome: 'unchanged' }] }
+    if (route === 'paper') return edition
+    if (route === 'doi') return details
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+  })
+  const lost = vi.fn()
+  const result = await openAssistantPapers('chat', [input, { identifier: 'https://doi.org/10.5194/EXAMPLE' }],
+    new AbortController().signal, lost)
+  expect(calls.map(c => c.route)).toEqual(['import', 'jobs/parse', 'import', 'paper', 'doi', 'choose'])
+  expect(calls[0]!.body).toEqual({
+    requestId: expect.any(String), pdf: { name: 'same.pdf', data, storage: 'managed' },
+  })
+  expect(calls[2]!.body).toEqual({ requestId: expect.any(String), format: 'identifier', input: '10.5194/example' })
+  expect(result.picks).toEqual([pick, { id: 'doi', revision: 'edition', sourceId: 'doi' }])
+  expect(result.readable).toBe(1)
+  expect(result.titles).toEqual(['Paper', '10.5194/example'])
+  expect(calls.at(-1)?.body?.picks).toEqual(result.picks)
+  await Promise.all([result.close(), result.close()])
+  expect(releases).toEqual([{ requestId: expect.any(String), module: 'papers', expectedRevision: 'all-open', value: false }])
+  expect(lost).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['changed fingerprint', { ...file, fingerprint: 'other' }],
+  ['revoked source', { ...file, revoked: true }],
+  ['same name, different source', { ...file, sourceId: 'something-else' }],
+])('refuses %s before sharing a local file', async (_label, changed) => {
+  const { calls, releases } = serve('papers', ({ route }) => route === 'import'
+    ? imported : { ...edition, attachments: [changed] })
+  await expect(openAssistantPapers('chat', [input], new AbortController().signal, vi.fn()))
+    .rejects.toMatchObject({ key: 'research.library.changed' })
+  expect(calls.map(c => c.route)).toEqual(['import', 'paper'])
+  expect(releases).toHaveLength(1)
+})
+
+it('does not authorize text from a scan and notifies its owner on watch loss', async () => {
+  const { disconnect, releases } = serve('papers', ({ route, body }) => {
+    if (route === 'import') return imported
+    if (route === 'paper') return { ...edition, attachments: [{ ...file, count: 0, quality: 'scan' }] }
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+  })
+  const lost = vi.fn()
+  const result = await openAssistantPapers('chat', [input], new AbortController().signal, lost)
+  expect(result.readable).toBe(0)
+  expect(result.picks).toEqual([{ id: 'paper', revision: 'edition', sourceId: 'paper' }])
+  disconnect()
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce())
+  await result.close()
+  expect(releases).toHaveLength(1)
+})
+
+it('stops before an import if the user cancels while the native file chooser is reading', async () => {
+  const { calls, releases } = serve('papers', () => undefined)
+  const controller = new AbortController()
+  readResearchFile.mockImplementationOnce(async () => {
+    controller.abort()
+    return { name: 'same.pdf', data }
+  })
+  const lost = vi.fn()
+  await expect(openAssistantPapers('chat', [input], controller.signal, lost)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(calls).toEqual([])
+  expect(releases).toHaveLength(1)
+  expect(lost).not.toHaveBeenCalled()
+})
+
+it('keeps following offline, ignores unrelated subscriptions and awaits the exact grant release', async () => {
+  let confirm!: () => void
+  const pending = new Promise<void>(resolve => { confirm = resolve })
+  const { calls, releases } = serve('github', ({ body }) => body
+    ? { id: sub.id } : { subscriptions: [{ ...sub, id: 'other' }, { ...sub, lastSuccess: null }] }, pending)
+  const lost = vi.fn()
+  const result = await openAssistantGitHub('chat', ['Org/Rain', 'org/rain'], false, new AbortController().signal, lost)
+  expect(result).toMatchObject({ ids: ['tracked'], incomplete: true, publicOnly: true })
+  expect(calls.map(c => c.route)).toEqual(['subscriptions', 'subscriptions'])
+  expect(calls[0]?.body).toEqual({ requestId: expect.any(String), change: { action: 'follow', target: sub.target } })
+  let closed = false
+  const first = result.close()
+  expect(result.close()).toBe(first)
+  void first.then(() => { closed = true })
+  await Promise.resolve()
+  expect(closed).toBe(false)
+  confirm()
+  await first
+  expect(closed).toBe(true)
+  expect(releases).toHaveLength(1)
+  expect(lost).not.toHaveBeenCalled()
+})
+
+it('syncs only confirmed public targets, checks the job and refreshes the scoped view after the epoch changes', async () => {
+  const frozen = { ...sub, id: 'blocked', frozen: true, target: { kind: 'repository', value: 'org/blocked' } }
+  let id: unknown
+  const { calls, disconnect, releases } = serve('github', ({ route, body }) => {
+    if (route === 'subscriptions' && body) return { id: id ? frozen.id : (id = sub.id) }
+    if (route === 'subscriptions') return { subscriptions: [sub, frozen, { ...sub, id: 'unrelated' }] }
+    if (route === 'access') return { ...access, mode: 'public', epoch: 'live' }
+    if (route === 'sync') {
+      id = body?.requestId
+      return { id, status: 'running', total: 0, reports: [] }
+    }
+    if (route === 'jobs/' + id) {
+      return { id, status: 'done', total: 1, reports: [{ subscriptionId: sub.id, inserted: 7, complete: false, gaps: ['rate'] }] }
+    }
+  })
+  const lost = vi.fn()
+  const result = await openAssistantGitHub('chat', ['org/rain', 'org/blocked'], true, new AbortController().signal, lost)
+  expect(result).toMatchObject({ ids: ['tracked'], incomplete: true, publicOnly: true })
+  expect(result).toMatchObject({ names: ['org/rain'], inserted: 7 })
+  expect(calls.filter(c => c.route === 'access').map(c => c.body))
+    .toEqual([{ requestId: expect.any(String), mode: 'public', host: 'github.com' }])
+  expect(calls.filter(c => c.route === 'sync')).toEqual([
+    { route: 'sync', epoch: 'live', body: { requestId: id, subscriptionId: sub.id } },
+  ])
+  expect(calls.at(-1)).toEqual({ route: 'subscriptions', epoch: 'live', body: undefined })
+  disconnect()
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce())
+  await result.close()
+  expect(releases).toHaveLength(1)
+})
+
+it('rejects an unexpected private connection before any sync', async () => {
+  const { calls, releases } = serve('github', ({ route, body }) => {
+    if (route === 'access') return { ...access, mode: 'private', epoch: 'wrong' }
+    return body ? { id: sub.id } : { subscriptions: [sub] }
+  })
+  await expect(openAssistantGitHub('chat', ['org/rain'], true, new AbortController().signal, vi.fn()))
+    .rejects.toMatchObject({ key: 'research.github.revoked' })
+  expect(calls.map(c => c.route)).not.toContain('sync')
+  expect(releases).toHaveLength(1)
+})
+
+it('does not start a local source grant or read a file against a remote profile', async () => {
+  const { fetch } = serve('papers', () => undefined)
+  setActiveServerMode('remote')
+  useServerConnectionStore.setState({ activeMode: 'remote' })
+  const signal = new AbortController().signal
+  await expect(openAssistantPapers('chat', [input], signal, vi.fn())).rejects.toMatchObject({ key: 'research.library.unauthorized' })
+  await expect(openAssistantGitHub('chat', ['org/rain'], true, signal, vi.fn())).rejects.toMatchObject({ name: 'AssistantSourceError' })
+  expect(readResearchFile).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+})

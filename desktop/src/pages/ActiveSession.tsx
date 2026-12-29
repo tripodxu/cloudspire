@@ -22,6 +22,7 @@ import {
 } from '../stores/tabStore'
 import { getSessionById, useSessionStore } from '../stores/sessionStore'
 import { useSessionRuntimeStore } from '../stores/sessionRuntimeStore'
+import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { useUIStore } from '../stores/uiStore'
 import { useChatStore } from '../stores/chatStore'
 import { ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
@@ -110,6 +111,7 @@ const EMPTY_DISMISSED_BACKGROUND_TASK_KEYS: readonly string[] = []
 
 // Loaded on first switch to 轨迹, so sessions that never open it pay nothing.
 const TrajectoryView = lazy(() => import('../components/trajectory/TrajectoryView'))
+const ResearchResponse = lazy(() => import('@/pages/research/assistant/ResearchResponse'))
 
 function isSessionTabState(activeTabId: string | null, activeTabType: TabType | null | undefined) {
   if (!activeTabId) return false
@@ -611,7 +613,10 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     [allWorkflowRuns, activeTabId],
   )
   const activeGoal = sessionState?.activeGoal ?? null
-  const isEmpty =
+  const researchVisible = useResearchChannel(s => s.active?.sessionId === activeTabId &&
+    !!(s.active?.turn || s.active?.progress))
+  const researching = useResearchChannel(s => s.active?.sessionId === activeTabId && s.active?.enabled)
+  const isEmpty = !researchVisible &&
     messages.length === 0 &&
     !sessionState?.hasStreamingText &&
     !isPreparingTurn &&
@@ -1103,12 +1108,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                 <h1
                   className={`mt-2 font-semibold leading-[1.3] tracking-tight text-[var(--color-text-primary)] ${compactEmptyHero ? 'text-[22px]' : 'text-[26px]'}`}
                 >
-                  {emptyHeroProject
+                  {researching ? t('research.assistant.hero') : emptyHeroProject
                     ? t('empty.heroTitle', { project: emptyHeroProject })
                     : t('empty.heroTitleNoProject')}
                 </h1>
                 <p className="text-[14px] leading-6 text-[var(--color-text-tertiary)]">
-                  {t(isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
+                  {t(researching ? 'research.assistant.heroHint' : isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
                 </p>
               </div>
             </div>
@@ -1175,7 +1180,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
               {/* The chat stays mounted under 轨迹 so its scroll position, measured heights and draft survive the switch. */}
               <div className={showTrajectory ? 'hidden' : 'relative flex min-h-0 flex-1 flex-col overflow-hidden'}>
-                {isHistoryLoading ? (
+                {researchVisible && !messages.length ? null : isHistoryLoading ? (
                   <div className="flex flex-1 items-center justify-center p-8">
                     <LoadingState label={t('common.loading')} variant="inline" size="md" />
                   </div>
@@ -1194,6 +1199,13 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   visible={active && !showTrajectory && !isWorkspaceFull}
                   compact={showRightPanel}
                 />
+                {researchVisible && activeTabId && (
+                  <div className={`min-h-0 overflow-y-auto overscroll-contain px-5 ${messages.length ? 'max-h-[48dvh] shrink-0' : 'flex-1'}`}>
+                    <Suspense fallback={<LoadingState label={t('common.loading')} variant="inline" size="sm" />}>
+                      <ResearchResponse key={activeTabId} sessionId={activeTabId} />
+                    </Suspense>
+                  </div>
+                )}
               </div>
               {trajectoryOpened && activeTabId && !isMobileLayout ? (
                 <div className={showTrajectory ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-testid="session-trajectory-panel">
@@ -1261,12 +1273,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
           {showNewSessionStarter && activeTabId ? (
             <div className="flex min-h-0 flex-[1.3] flex-col items-center overflow-y-auto px-8 pb-8 pt-1">
-              <NewSessionStarter
+              {!researching && <NewSessionStarter
                 projectPath={session ? getSessionProjectKey(session) : null}
                 projectLabel={emptyHeroProject}
                 excludeSessionId={activeTabId}
                 onSuggestion={(text) => useChatStore.getState().queueComposerInsertion(activeTabId, { text })}
-              />
+              />}
             </div>
           ) : null}
 

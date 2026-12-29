@@ -9,6 +9,9 @@ import { registerSideChatSession, unregisterSideChatSession } from '@/lib/sideCh
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
+import { promptHistoryApi } from '@/api/promptHistory'
+import { withResearchGuidance } from '@/lib/researchRequest'
+import { clearResearch, useResearchChannel } from '@/pages/research/assistant/channel'
 import { withAgentTeamRequest } from '@/lib/agentTeamRequest'
 import { withBrowserUseRequest } from '@/lib/browserUseRequest'
 import { COMPUTER_USE_ENABLE_REQUEST } from '@/lib/computerUseEnable'
@@ -26,6 +29,7 @@ const originalRangeGetClientRects = Object.getOwnPropertyDescriptor(Range.protot
 const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
 
 const mocks = vi.hoisted(() => ({
+  researchRun: vi.fn().mockResolvedValue(undefined),
   sideOpen: vi.fn(),
   create: vi.fn(),
   delete: vi.fn(),
@@ -66,6 +70,14 @@ vi.mock('@/api/promptHistory', () => ({
   promptHistoryApi: {
     list: vi.fn(async () => ({ entries: [] })),
     append: vi.fn(async () => ({ ok: true })),
+  },
+}))
+
+vi.mock('@/pages/research/assistant/run', () => ({
+  assistantError: () => 'research.brainstorm.failed',
+  ResearchSession: class {
+    run = mocks.researchRun
+    async close() {}
   },
 }))
 
@@ -462,6 +474,150 @@ describe('ChatInput file mentions', () => {
       },
     }
   }
+
+  describe('research in an existing session', () => {
+    beforeEach(() => {
+      installElectronFileHost()
+    })
+
+    afterEach(() => {
+      const active = useResearchChannel.getState().active
+      if (active) act(() => clearResearch(active.sessionId))
+    })
+
+    it.each([true, false])('uses the same question editor with the research switch set to %s', async enabled => {
+      const question = 'What might explain the onset of heavy rainfall?'
+      render(<ChatInput compact />)
+      const toggle = screen.getByRole('switch', { name: 'Research Brainstorm' })
+      setComposerText(question)
+      fireEvent.click(toggle)
+      if (!enabled) fireEvent.click(toggle)
+      expect(getComposerText()).toBe(question)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+
+      await waitFor(() => expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
+        type: 'user_message', content: enabled ? withResearchGuidance(question) : question, attachments: [],
+      }))
+      expect(useChatStore.getState().sessions[sessionId]?.messages).toContainEqual(
+        expect.objectContaining({ type: 'user_text', content: question }),
+      )
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
+
+    it('holds a bare GitHub link for confirmation without a chat send or automatic follow', async () => {
+      render(<ChatInput compact />)
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
+      setComposerText('https://github.com/pydata/xarray')
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+
+      await waitFor(() => expect(useResearchChannel.getState().active).toMatchObject({
+        sessionId, enabled: false, busy: false,
+        turn: { request: { repositories: ['pydata/xarray'], confirmFollow: true } },
+      }))
+      expect(getComposerText()).toBe('')
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      act(() => useTabStore.setState({ activeTabId: '__settings__' }))
+      expect(useResearchChannel.getState().active).toBeUndefined()
+    })
+
+    it('imports a local paper from the ordinary composer without enabling brainstorming or sending chat', async () => {
+      const path = 'D:\\气象 论文\\rainfall.pdf'
+      render(<ChatInput compact />)
+      setComposerText('Import ' + path)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', innovate: false, papers: [{ path }],
+      })
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
+      expect(getComposerText()).toBe('')
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('protects a local import from prompt optimization even with brainstorming off', () => {
+      render(<ChatInput compact />)
+      const button = screen.getByTestId('prompt-optimize-button')
+      setComposerText('Explain the rainfall distribution')
+      expect(button).toBeEnabled()
+      const draft = 'Import D:\\气象 论文\\rainfall.pdf'
+      setComposerText(draft)
+      fireEvent.click(button)
+
+      expect(mocks.optimizePrompt).not.toHaveBeenCalled()
+      expect(getComposerText()).toBe(draft)
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
+
+    function renderStreamingChat(queued?: string) {
+      useChatStore.setState(state => ({
+        sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, chatState: 'streaming' } },
+      }))
+      render(<ChatInput compact />)
+      if (queued) {
+        setComposerText(queued)
+        fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      }
+      fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+    }
+
+    it('never queues a local paper as a chat prompt while the previous reply streams', () => {
+      renderStreamingChat()
+      const path = 'D:\\私有 资料\\降水.pdf'
+      setComposerText(path)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+
+      expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Wait for the current chat turn')
+      expect(getComposerText()).toBe(path)
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages ?? []).toEqual([])
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('does not let Guide now replace a queued chat message with a private research draft', () => {
+      renderStreamingChat('Explain the forecast')
+      const path = 'D:\\私有 资料\\降水.pdf'
+      setComposerText(path)
+      fireEvent.click(screen.getByRole('button', { name: /Guide now/i }))
+
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(screen.getByTestId('pending-user-message')).toHaveTextContent('Explain the forecast')
+      expect(getComposerText()).toBe(path)
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
+
+    it('keeps a local source in the queue editor without overwriting the pending chat message', () => {
+      renderStreamingChat('Explain the forecast')
+      fireEvent.click(screen.getByRole('button', { name: /Edit queued message/i }))
+      const path = 'D:\\私有 资料\\降水.pdf'
+      fireEvent.change(screen.getByLabelText('Queued message text'), { target: { value: path } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(screen.getByLabelText('Queued message text')).toHaveValue(path)
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages).toMatchObject([
+        { content: 'Explain the forecast' },
+      ])
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
+
+    it('guides the current turn with a research question when no local source is involved', () => {
+      renderStreamingChat('Explain the forecast')
+      const question = 'How could a terrain sensitivity test refute this hypothesis?'
+      setComposerText(question)
+      fireEvent.click(screen.getByRole('button', { name: /Guide now/i }))
+
+      expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
+        type: 'user_message', content: withResearchGuidance(question), attachments: [],
+      })
+      expect(getComposerText()).toBe('')
+      expect(screen.queryByTestId('pending-user-message')).not.toBeInTheDocument()
+    })
+  })
 
   it('prewarms a released idle tab once on real draft input, never when just reading', () => {
     const chat = useChatStore.getState()

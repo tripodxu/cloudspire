@@ -1,8 +1,9 @@
 import { Button } from '@/components/ui/Button'
+import { Badge } from '@/components/ui/Badge'
 import { openSessionSource, sessionSourceTitle } from '@/lib/sessionNavigation'
 import { memo, useCallback, useMemo } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { Box, Puzzle, SquareSlash, UsersRound } from 'lucide-react'
+import { Box, FlaskConical, Puzzle, SquareSlash, UsersRound } from 'lucide-react'
 import type { UIAttachment } from '../../types/chat'
 import { useTranslation } from '../../i18n'
 import { isAntigravitySwarmRequest, stripAgentTeamRequest } from '../../lib/agentTeamRequest'
@@ -111,10 +112,16 @@ export const UserMessage = memo(function UserMessage({
     const browserUse = browserRequest?.requested ? (browserRequest.target ?? 'auto') : null
     // A live bubble shows the composer's `@Label` projection; the model text
     // carries the capability itself, so read pills from it when it has them.
-    const restored = modelContent ? extractRestoredUserDisplay(modelContent).content.trim() : ''
-    const text = restored && hasCapabilitySentence(restored) ? restored : content
-    return { agentTeam, browserUse, segments: parseUserMessageSegments(text) }
+    const restored = modelContent ? extractRestoredUserDisplay(modelContent) : undefined
+    const body = restored?.content.trim()
+    const text = body && hasCapabilitySentence(body) ? body : content
+    return { agentTeam, browserUse, research: restored?.research, segments: parseUserMessageSegments(text) }
   }, [content, modelContent])
+  const researchBadge = display.research ? (
+    <Badge tone="brand" size="sm" className="self-end" icon={<FlaskConical size={12} aria-hidden="true" />}>
+      {t('research.brainstorm.title')}
+    </Badge>
+  ) : null
   const catalog = useCapabilityCatalogStore((state) => state.entries)
 
   const handleLinkClick = useCallback(
@@ -257,6 +264,7 @@ export const UserMessage = memo(function UserMessage({
           data-editing="true"
           className="flex w-full min-w-0 max-w-[82%] flex-col items-stretch lg:max-w-[640px]"
         >
+          {researchBadge}
           <UserMessageEditor
             initialDraft={editAction.getDraft()}
             sessionId={sessionId}
@@ -285,8 +293,9 @@ export const UserMessage = memo(function UserMessage({
           {sessionReferences?.length ? <div className="flex max-w-full flex-wrap gap-1" aria-label={t('chat.referenceSessions')}>
             {sessionReferences.map(reference => <Button key={reference.sessionId} size="sm" variant="ghost" onClick={() => openSessionSource(reference.sessionId)}>{t('chat.openReferencedSession', { id: sessionSourceTitle(reference.sessionId) })}</Button>)}
           </div> : null}
-          {(display.agentTeam || display.browserUse) ? (
+          {(display.agentTeam || display.browserUse || display.research) ? (
             <div className="flex max-w-full flex-wrap justify-end gap-1.5">
+              {researchBadge}
               {display.agentTeam ? <AgentTeamChip /> : null}
               {display.browserUse ? <BrowserUseTargetPill target={display.browserUse} /> : null}
             </div>
@@ -300,6 +309,7 @@ export const UserMessage = memo(function UserMessage({
               renderMarkdown &&
               !display.agentTeam &&
               !display.browserUse &&
+              !display.research &&
               display.segments.every((segment) => segment.type === 'text')
             return (
               <div

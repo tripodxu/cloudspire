@@ -8,6 +8,7 @@ vi.mock('../../lib/openPreviewLink', () => ({ openPreviewLink }))
 import { UserMessage, type UserMessageEditAction } from './UserMessage'
 import { withAgentTeamRequest } from '../../lib/agentTeamRequest'
 import { withBrowserUseRequest } from '../../lib/browserUseRequest'
+import { withResearchGuidance } from '@/lib/researchRequest'
 import { useCapabilityCatalogStore } from '../../stores/capabilityCatalogStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 
@@ -324,6 +325,19 @@ it('labels a collaboration delivery with its source session above a normal user 
 })
 
 describe('UserMessage capability pills', () => {
+  it('labels an actual research turn without exposing the guidance in the user text', () => {
+    useSettingsStore.setState({ locale: 'en' })
+    const question = 'How does rainfall vary?'
+    const modelContent = '@"/tmp/weather.md" ' + withResearchGuidance(question)
+    const { container, rerender } = render(<UserMessage content={question} modelContent={modelContent} />)
+    expect(screen.queryByText('Research Brainstorm')).not.toBeNull()
+    expect(bubbleOf(container).textContent).toBe(question)
+    expect(container.textContent).not.toContain('Research Brainstorm mode.')
+    rerender(<UserMessage content={question} modelContent={'Quoted: ' + withResearchGuidance(question)} />)
+    expect(screen.queryByText('Research Brainstorm')).toBeNull()
+    expect(bubbleOf(container).textContent).toBe(question)
+  })
+
   const SKILL = 'Use the Skill tool with skill: "frontend-design" for this request.'
   const TEAM_MODEL_CONTENT = withAgentTeamRequest(`${SKILL} 做个落地页`)
 

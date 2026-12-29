@@ -51,6 +51,7 @@ export class GitHubClient {
   private host = 'github.com'
   private notifications = false
   private ready = false
+  private release?: Promise<void>
 
   constructor(readonly sessionId: string, private readonly onMessage: Listener) {
     this.scope.addEventListener('abort', () => this.revoke(), { once: true, signal: this.controller.signal })
@@ -79,15 +80,16 @@ export class GitHubClient {
     this.onMessage({ type: 'revoked' })
   }
 
-  close() {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closed) return this.release ?? Promise.resolve()
     this.notifications = false
     // Stop streaming and in-flight work first. The pinned CAS below is
     // independent of this controller and tolerates a watch-first revocation.
     this.controller.abort()
     if (this.revision && this.selectionRevision && this.sameServer()) {
-      void closeSelection('github', this.sessionId, this.revision, this.selectionRevision, fresh()).catch(() => {})
+      this.release = closeSelection('github', this.sessionId, this.revision, this.selectionRevision, fresh()).catch(() => {})
     }
+    return this.release ?? Promise.resolve()
   }
 
   async enable() {

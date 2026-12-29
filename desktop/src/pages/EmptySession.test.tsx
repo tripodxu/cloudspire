@@ -7,6 +7,7 @@ const originalRangeGetClientRects = Object.getOwnPropertyDescriptor(Range.protot
 const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
 
 const mocks = vi.hoisted(() => ({
+  researchRun: vi.fn().mockResolvedValue(undefined),
   preload: vi.fn(),
   createSession: vi.fn(),
   listSessions: vi.fn(),
@@ -55,6 +56,14 @@ vi.mock('@/api/promptHistory', () => ({
   promptHistoryApi: {
     list: vi.fn(async () => ({ entries: [] })),
     append: vi.fn(async () => ({ ok: true })),
+  },
+}))
+
+vi.mock('@/pages/research/assistant/run', () => ({
+  assistantError: () => 'research.brainstorm.failed',
+  ResearchSession: class {
+    run = mocks.researchRun
+    async close() {}
   },
 }))
 
@@ -219,6 +228,9 @@ vi.mock('../components/controls/ModelSelector', async () => {
 
 vi.mock('./activeSessionModule', () => ({ preloadActiveSession: mocks.preload }))
 import { EmptySession } from './EmptySession'
+import { promptHistoryApi } from '@/api/promptHistory'
+import { withResearchGuidance } from '@/lib/researchRequest'
+import { clearResearch, useResearchChannel } from '@/pages/research/assistant/channel'
 import { SwiftMode } from '../components/layout/workspaceMode'
 import { clearComposerPromptHistoryCacheForTesting } from '@/hooks/useComposerPromptHistory'
 import { ApiError } from '../api/client'
@@ -426,6 +438,107 @@ describe('EmptySession', () => {
     usePluginStore.setState(initialPluginState, true)
     useProviderStore.setState(initialProviderState, true)
     useWorkflowStore.setState(initialWorkflowState, true)
+  })
+
+  describe('research from the draft composer', () => {
+    beforeEach(() => {
+      mocks.isTauriRuntime = true
+      mocks.getRepositoryContext.mockResolvedValue(notGitRepositoryContext())
+    })
+
+    afterEach(() => {
+      const active = useResearchChannel.getState().active
+      if (active) clearResearch(active.sessionId)
+    })
+
+    async function submitResearch(text: string) {
+      render(<EmptySession initialWorkDir="/workspace/project" />)
+      const toggle = screen.getByRole('switch', { name: 'Research Brainstorm' })
+      expect(toggle).not.toBeChecked()
+      fireEvent.click(toggle)
+      expect(toggle).toBeChecked()
+      expect(document.querySelectorAll('[data-composer-editor]')).toHaveLength(1)
+      setComposerText(text)
+      const run = screen.getByRole('button', { name: /Run/i })
+      await waitFor(() => expect(run).toBeEnabled())
+      fireEvent.click(run)
+    }
+
+    it('opens a new session for a local paper without sending the path to chat or prompt history', async () => {
+      const path = 'D:\\气象 论文\\郑州 7.20.pdf'
+      await submitResearch(path)
+
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.createSession).toHaveBeenCalledTimes(1)
+      expect(useTabStore.getState().activeTabId).toBe('draft-session')
+      expect(useResearchChannel.getState().active).toMatchObject({ sessionId: 'draft-session', enabled: true })
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', innovate: true, papers: [{ path }], question: '',
+      })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(getComposerText()).toBe('')
+    })
+
+    it('does not start reading a paper after the user has left the pending session', async () => {
+      let complete!: (value: { sessionId: string }) => void
+      mocks.createSession.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+      await submitResearch('D:\\本地资料\\rain.pdf')
+      await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1))
+      act(() => useTabStore.getState().openTab('other-session', 'Other session'))
+      await act(async () => complete({ sessionId: 'draft-session' }))
+
+      expect(useTabStore.getState().activeTabId).toBe('other-session')
+      expect(useResearchChannel.getState().active).toBeUndefined()
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('does not submit a local paper path to the new-session prompt optimizer', () => {
+      render(<EmptySession initialWorkDir="/workspace/project" />)
+      fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      const button = screen.getByTestId('prompt-optimize-button')
+      const question = 'Compare rainfall estimates'
+      setComposerText(question)
+      expect(button).toBeEnabled()
+      const draft = question + ' D:\\气象 论文\\rainfall.pdf'
+      setComposerText(draft)
+      fireEvent.click(button)
+
+      expect(mocks.optimizeDraftPrompt).not.toHaveBeenCalled()
+      expect(getComposerText()).toBe(draft)
+      expect(mocks.createSession).not.toHaveBeenCalled()
+    })
+
+    it('keeps an unsupported private path editable without even creating a session', async () => {
+      const path = 'D:\\私有数据\\rain.nc'
+      await submitResearch(path)
+
+      expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Check the local paths')
+      expect(getComposerText()).toBe(path)
+      expect(mocks.createSession).not.toHaveBeenCalled()
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('carries the switch into the first chat turn and only wraps the model request', async () => {
+      // Optimistic tab titles are cached by id beyond a single render.
+      const sessionId = 'draft-research-question'
+      mocks.createSession.mockResolvedValueOnce({ sessionId })
+      const question = 'How could we test the effect of terrain on extreme rainfall?'
+      await submitResearch(question)
+
+      await waitFor(() => expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, {
+        type: 'user_message', content: withResearchGuidance(question), attachments: [],
+      }))
+      expect(useResearchChannel.getState().active).toMatchObject({ sessionId, enabled: true })
+      expect(useChatStore.getState().sessions[sessionId]?.messages).toContainEqual(
+        expect.objectContaining({ type: 'user_text', content: question }),
+      )
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+    })
   })
 
   it('leaves the draft composer alone after a model pick on touch H5 (#2106)', async () => {

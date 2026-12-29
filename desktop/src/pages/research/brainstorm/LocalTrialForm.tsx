@@ -11,8 +11,9 @@ import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
 import { localTrialSchema, trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { TrialChanges, trialDelta } from './TrialChanges'
+import { localTrialBudget } from './localTrialBudget'
 
-export const localTrialBudget = { calls: 0, tokens: 0, concurrency: 1, seconds: 30 } as const
+export { localTrialBudget }
 
 type Method = LocalTrial['method']
 export type TrialRevision = { text: string; hypothesis?: LocalTrial }

@@ -1,0 +1,183 @@
+import { describe, expect, it } from 'vitest'
+import { planResearch, type ComposerSource } from './intent'
+
+const cwd = 'C:\\项目\\工作区'
+function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
+  return planResearch({ text, enabled, workDir: cwd, attachments, reuse })
+}
+
+describe('one composer for research', () => {
+  it('treats a literal path alone as a library import, even with the switch off', () => {
+    const path = 'E:\\资料\\郑州 7.20\\文章.pdf'
+    expect(route('"' + path + '"', false)).toMatchObject({
+      type: 'local', innovate: false, papers: [{ path }], question: '',
+    })
+    expect(route(path)).toMatchObject({ type: 'local', innovate: true, question: '' })
+  })
+  it('strips paths from the research question, preserves the actual scientific question and deduplicates files', () => {
+    const path = 'D:\\data sets\\HESS 1.pdf'
+    expect(route('对比 “' + path + '” 和 @"E:\\论文\\雷达.pdf" ，讨论降水尺度', true, [{ path }])).toMatchObject({
+      type: 'local', papers: [{ path }, { path: 'E:\\论文\\雷达.pdf' }],
+      question: expect.stringContaining('讨论降水尺度'),
+    })
+    expect(JSON.stringify(route(path))).not.toContain('https://')
+    expect(route('比较这两篇论文\n' + path + '\n/Users/doc/Li et al.pdf')).toMatchObject({
+      type: 'local', papers: [{ path }, { path: '/Users/doc/Li et al.pdf' }], question: '比较这两篇论文',
+    })
+  })
+  it('handles dropped PDFs, relative files and deliberately named paper folders', () => {
+    expect(route('', false, [{ path: 'D:\\paper.pdf' }])).toMatchObject({ type: 'local', innovate: false })
+    expect(route('文献目录：D:\\文献 资料\\七月', false)).toMatchObject({ type: 'local', folders: ['D:\\文献 资料\\七月'] })
+    expect(route('./evidence/Xiao.pdf')).toMatchObject({ type: 'local', papers: [{ path: cwd + '\\evidence\\Xiao.pdf' }] })
+    expect(route('D:\\读物\\July 20')).toMatchObject({ type: 'local', folders: ['D:\\读物\\July 20'] })
+  })
+  it('understands a paper location without inventing a research question or widening the folder', () => {
+    const path = 'E:\\资料\\郑州 7.20\\Paper one.pdf'
+    const folder = 'E:\\资料\\郑州 7.20'
+    for (const text of [path, '@' + path, '论文位置是：' + path, '论文位置:' + path, '我的论文在 “' + path + '”。']) {
+      expect(route(text, false)).toMatchObject({ type: 'local', question: '', papers: [{ path }] })
+    }
+    for (const text of [folder, '@"' + folder + '"', '文献目录是 ' + folder]) {
+      expect(route(text, false)).toMatchObject({ type: 'local', folders: [folder], question: '' })
+    }
+    expect(route('论文在' + folder + '，分析降水')).toMatchObject({ folders: [folder], question: '分析降水' })
+    expect(route('论文在' + path + '，分析降水')).toMatchObject({ papers: [{ path }], question: '分析降水' })
+    expect(route('@"D:\\papers，2024" 分析降水')).toMatchObject({ folders: ['D:\\papers，2024'], question: '分析降水' })
+    expect(route('docs/paper.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\docs\\paper.pdf' }] })
+    expect(route('导入 paper.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\paper.pdf' }] })
+    expect(route('请导入这篇论文：docs/paper.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\docs\\paper.pdf' }] })
+    expect(route('帮我导入这篇论文', false, [{ path }])).toMatchObject({ papers: [{ path }] })
+  })
+  it('keeps normal writing and coding requests out of the library with the switch off', () => {
+    const path = 'D:\\论文\\a.pdf'
+    for (const text of ['翻译这篇论文', '检查论文的引文', '帮我修改摘要', '修复读取论文的逻辑', 'Translate the paper']) {
+      expect(route(text, false, [{ path }])).toBeUndefined()
+      expect(route(text + ' ' + path, false)).toBeUndefined()
+    }
+    for (const text of ['检查 paper.pdf', '修改论文.pdf', 'fix paper.pdf', '检查导入论文的函数 ' + path,
+      'git status', 'npm run check', 'cd D:\\data', 'git add docs/new.pdf', '请修复 ' + path + ' 导入失败的问题']) {
+      expect(route(text, false)).toBeUndefined()
+    }
+  })
+  it('keeps compound privacy instructions local, including requests on dropped files and follow-ups', () => {
+    const path = 'D:\\研究\\新论文.pdf'
+    for (const text of ['仅本机处理，不上传，也不要联网', '仅在本地处理，不调用模型', '不要把附件发给模型',
+      '不要将论文发送给大模型', '本地处理，不联网', 'Do not upload or share. Do not send the attachment to the model.']) {
+      expect(route(text, true, [{ path }])).toMatchObject({ type: 'local', localOnly: true, papers: [{ path }] })
+      expect(route(text, true, [], true)).toMatchObject({ type: 'local', localOnly: true, reuse: true })
+    }
+    expect(route('仅在本地处理，不上传', false, [{ path }])).toMatchObject({ type: 'local', localOnly: true })
+    expect(route('不要联网，也不要上传，帮我复算', false, [{ path: 'D:\\obs.csv' }])).toMatchObject({
+      type: 'local', localOnly: true, innovate: false, samples: ['D:\\obs.csv'],
+    })
+    expect(route('跟踪并同步 https://github.com/pydata/xarray，不联网', false)).toMatchObject({
+      type: 'local', localOnly: true, sync: false,
+    })
+  })
+  it('blocks ambiguous private submissions instead of falling through to the ordinary model', () => {
+    const file = { path: 'C:\\private\\one.pdf' }
+    for (const text of ['不要导入', '~~~\nexample\n~~~', '/clear']) {
+      expect(route(text, true, [file])).toMatchObject({ type: 'error' })
+      expect(route('不要上传\n' + text, false, [file])).toMatchObject({ type: 'error' })
+    }
+    expect(route('不要上传，翻译这篇论文', false, [file])).toMatchObject({ type: 'error' })
+    expect(route('不要把附件发给模型', false, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
+    expect(route('仅本机处理，不上传\n未公开的观测数据', false)).toMatchObject({ type: 'error' })
+    expect(route('只在本地处理 D:\\private\\one.nc', false)).toMatchObject({ type: 'error' })
+    expect(route('x'.repeat(200_001), true, [file])).toMatchObject({ type: 'error' })
+    expect(route('x'.repeat(200_001), false)).toBeUndefined()
+  })
+  it('does not claim that a DOI or arXiv record includes a PDF', () => {
+    expect(route('https://doi.org/10.5194/hess-27-4563-2023\narXiv:2106.04554')).toMatchObject({
+      type: 'local', papers: [{ identifier: '10.5194/hess-27-4563-2023' }, { identifier: 'arXiv:2106.04554' }],
+    })
+    expect(route('https://arxiv.org/pdf/2106.04554.pdf')).toMatchObject({
+      type: 'local', papers: [{ identifier: 'arXiv:2106.04554' }], folders: [],
+    })
+    expect(route('https://example.org/paper.pdf', false)).toBeUndefined()
+    expect(route('https://example.org/paper.pdf')).toEqual({ type: 'agent' })
+  })
+  it('prefills only explicit public repositories and separates consent to sync', () => {
+    expect(route('跟踪 https://github.com/pydata/xarray.git', false)).toMatchObject({
+      type: 'local', repositories: ['pydata/xarray'], sync: false, confirmFollow: false,
+    })
+    expect(route('跟踪并同步 GitHub pydata/xarray', false)).toMatchObject({
+      type: 'local', repositories: ['pydata/xarray'], sync: true, confirmFollow: false, question: '',
+    })
+    expect(route('Follow and sync GitHub pydata/xarray\nWhich changes affect calendars?')).toMatchObject({
+      question: 'Which changes affect calendars?', repositories: ['pydata/xarray'], sync: true, confirmFollow: false,
+    })
+    expect(route('https://github.com/pydata/xarray')).toMatchObject({
+      type: 'local', repositories: ['pydata/xarray'], sync: true, confirmFollow: true,
+    })
+    expect(route('https://github.com.evil.test/pydata/xarray', false)).toBeUndefined()
+    expect(route('不要订阅 https://github.com/pydata/xarray', false)).toBeUndefined()
+    expect(route('请修改 https://github.com/pydata/xarray 的 README', false)).toBeUndefined()
+    expect(route('https://github.com/watch/latest', false)).toMatchObject({
+      type: 'local', confirmFollow: true, sync: false,
+    })
+  })
+  it('keeps unrelated coding, slash commands and quoted examples on their existing route', () => {
+    expect(route('请检查 docs/manual.pdf 的链接', false)).toBeUndefined()
+    expect(route('修复解析 C:\\temp\\weather.pdf 的逻辑', false)).toBeUndefined()
+    expect(route('/clear')).toBeUndefined()
+    expect(route('/clear', true, [], true)).toBeUndefined()
+    expect(route('git status', false)).toBeUndefined()
+    expect(route('不要导入 D:\\data\\no.pdf', false)).toBeUndefined()
+    expect(route('~~~\nD:\\data\\no.pdf\n~~~', false)).toBeUndefined()
+  })
+  it('keeps unresolvable or unsupported local data away from the model', () => {
+    for (const text of ['../private.pdf', '\\\\server\\s\\paper.pdf', 'E:\\data\\rain.nc', 'C:\\temp\\bad.pdf.exe',
+      'https://example.org/?read=/tmp/paper.pdf', 'https://example.org/?read=./private.pdf', 'file:///D:/private.pdf',
+      'C:\\temp\\..\\private.pdf', 'x = "D:\\test.pdf"',
+      'C:\\papers && echo x', '~~~\nC:\\data\\paper.pdf\n~~~', '请检查 docs/manual.pdf 的链接']) {
+      expect(route(text)).toMatchObject({ type: 'error' })
+    }
+    expect(route('请阅读', true, [{ path: 'D:\\weather.csv' }, { path: 'D:\\paper.pdf' }])).toMatchObject({ type: 'error' })
+    expect(route('', true, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
+  })
+  it('routes weather samples to a separate offline operation and accepts natural language as the next turn', () => {
+    expect(route('按 250 mm 比较\nE:\\obs\\one.csv\nE:\\obs\\two.tsv')).toMatchObject({
+      type: 'local', samples: ['E:\\obs\\one.csv', 'E:\\obs\\two.tsv'], question: '按 250 mm 比较',
+    })
+    expect(route('变化可能来自哪里？', true, [], true)).toMatchObject({ type: 'local', reuse: true })
+    expect(route('调研东亚极端降水')).toEqual({ type: 'agent' })
+  })
+  it('accepts a missing threshold or end time without asking for the same files again', () => {
+    const samples = ['D:\\obs.csv']
+    const correct = (text: string, question = '本机复算') => planResearch({
+      text, workDir: cwd, enabled: false, reuse: false, attachments: [], pendingTrial: { samples, question },
+    })
+    expect(correct('按 250 mm 比较')).toMatchObject({
+      type: 'local', localOnly: true, innovate: false, samples, question: '按 250 mm 比较',
+    })
+    expect(correct('截至 2021-07-20T12:00Z', '按 250 mm 比较')).toMatchObject({
+      samples, question: '按 250 mm 比较\n截至 2021-07-20T12:00Z',
+    })
+    expect(correct('本机复算 按 80 mm 比较\nD:\\new.csv')).toMatchObject({ samples: ['D:\\new.csv'] })
+    expect(correct('D:\\paper.pdf')).toMatchObject({ papers: [{ path: 'D:\\paper.pdf' }], samples: [] })
+    expect(correct('介绍一下云图')).toBeUndefined()
+  })
+  it('uses pasted excerpts verbatim without promoting a question to evidence', () => {
+    expect(route('[Article 1]\nA finding.\n\n[Article 2]\nA contrary finding.\n\n[研究问题]\n差异在哪里？')).toMatchObject({
+      type: 'local', materials: [{ title: 'Article 1', text: 'A finding.' }, { title: 'Article 2', text: 'A contrary finding.' }],
+      question: '差异在哪里？',
+    })
+    const path = 'D:\\user\\paper.pdf'
+    const evidence = '[Article 1]\nA finding.\n\n[研究问题]\n对比降水'
+    expect(route(evidence + '\n' + path)).toMatchObject({
+      type: 'local', papers: [{ path }], materials: [{ title: 'Article 1', text: 'A finding.' }], question: '对比降水',
+    })
+    expect(route(evidence, true, [{ path }])).toMatchObject({
+      type: 'local', papers: [{ path }], materials: [{ title: 'Article 1', text: 'A finding.' }], question: '对比降水',
+    })
+    expect(route(path + '\n\n' + evidence)).toMatchObject({
+      type: 'local', papers: [{ path }], materials: [{ title: 'Article 1', text: 'A finding.' }], question: '对比降水',
+    })
+    expect(route('[Article 1]\nRead ' + path + '\n\n[研究问题]\n对比降水')).toMatchObject({ type: 'error' })
+    expect(route('[Article 1]\nA finding.\n\nRead ' + path + '\n\n[研究问题]\n对比降水')).toMatchObject({ type: 'error' })
+    expect(route('[Article 1]\nFirst.\n\nSecond.\n\n[研究问题]\n对比降水')).toMatchObject({
+      type: 'local', materials: [{ title: 'Article 1', text: 'First.\n\nSecond.' }],
+    })
+  })
+})

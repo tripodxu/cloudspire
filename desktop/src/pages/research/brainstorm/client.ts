@@ -50,6 +50,7 @@ export class BrainstormClient {
   private readonly lifetimes = new Map<string, AbortController>()
   private listener?: (notice: SourceLoss) => void
   private readonly pending: SourceLoss[] = []
+  private release?: Promise<void>
 
   constructor(readonly sessionId: string, private readonly onRevoke: () => void) {
     this.scope.addEventListener('abort', this.revoke, { once: true, signal: this.controller.signal })
@@ -78,14 +79,15 @@ export class BrainstormClient {
     this.onRevoke()
   }
 
-  close() {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closed) return this.release ?? Promise.resolve()
     this.unsubscribe?.()
     window.removeEventListener('pagehide', this.revoke)
     this.controller.abort()
     if (this.revision && this.selectionRevision && this.sameServer()) {
-      void closeSelection('brainstorm', this.sessionId, this.revision, this.selectionRevision, crypto.randomUUID()).catch(() => {})
+      this.release = closeSelection('brainstorm', this.sessionId, this.revision, this.selectionRevision, crypto.randomUUID()).catch(() => {})
     }
+    return this.release ?? Promise.resolve()
   }
 
   async enable(): Promise<SelectionView> {

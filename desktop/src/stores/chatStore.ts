@@ -51,6 +51,7 @@ import type { ComposerMention } from '../lib/composerMentions'
 import type { MessageEntry } from '../types/session'
 import { stripAgentTeamRequest } from '../lib/agentTeamRequest'
 import { stripBrowserUseRequest } from '../lib/browserUseRequest'
+import { stripResearchGuidance } from '@/lib/researchRequest'
 import type { PermissionMode } from '../types/settings'
 import type { RuntimeSelection } from '../types/runtime'
 import type {
@@ -9747,6 +9748,7 @@ type RestoredUserDisplay = {
   content: string
   attachments?: UIAttachment[]
   modelContent?: string
+  research?: boolean
 }
 
 export function extractRestoredUserDisplay(text: string): RestoredUserDisplay {
@@ -9764,8 +9766,13 @@ export function extractRestoredUserDisplay(text: string): RestoredUserDisplay {
     return { ...extractRestoredUserDisplay(referenceContext.content), sessionReferences: referenceContext.sessionReferences, modelContent: text }
   }
   const leading = extractLeadingFileReferences(text)
-  const workspace = parseWorkspaceReferenceHistoryPrompt(leading.content)
-  if (!workspace) return leading
+  // Transport attachment paths precede the guidance. A workspace quotation
+  // follows it, and its contents must never turn an ordinary prompt into research.
+  const research = stripResearchGuidance(leading.content)
+  const workspace = parseWorkspaceReferenceHistoryPrompt(research.content)
+  if (!workspace) return research.requested
+    ? { ...leading, content: research.content, modelContent: text, research: true }
+    : leading
 
   const unmatchedLeading = [...(leading.attachments ?? [])]
   for (const attachment of workspace.attachments) {
@@ -9780,6 +9787,7 @@ export function extractRestoredUserDisplay(text: string): RestoredUserDisplay {
     content: workspace.content,
     attachments: attachments.length > 0 ? attachments : undefined,
     modelContent: text,
+    ...(research.requested ? { research: true } : {}),
   }
 }
 

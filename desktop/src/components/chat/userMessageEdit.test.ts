@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { UIAttachment, UIMessage } from '../../types/chat'
 import { withAgentTeamRequest } from '../../lib/agentTeamRequest'
 import { withBrowserUseRequest } from '../../lib/browserUseRequest'
+import { withResearchGuidance } from '@/lib/researchRequest'
 import { useCapabilityCatalogStore } from '../../stores/capabilityCatalogStore'
 import { formatWorkspaceReferencePrompt, type WorkspaceChatReference } from '../../stores/workspaceChatContextStore'
 import {
@@ -23,6 +24,24 @@ const WORKSPACE_PROMPT = [
 ].join('\n')
 
 describe('createUserMessageEditDraft', () => {
+  it('edits just the research question and wraps the revised turn exactly once, preserving references', () => {
+    const refs = '\n\n<session_references>\nContext\n[{"sessionId":"prior"}]\n</session_references>'
+    const question = 'Compare the baselines'
+    const modelContent = '@"/repo/src/app.ts" ' + withResearchGuidance(WORKSPACE_PROMPT + '\n\n' + question) + refs
+    const draft = createUserMessageEditDraft({ content: question, modelContent })
+    expect(draft).toMatchObject({
+      text: question, research: true, sessionReferences: [{ sessionId: 'prior' }],
+      attachments: [{ path: '/repo/src/app.ts', lineStart: 3, lineEnd: 5, note: 'why does this loop' }],
+    })
+    const payload = buildUserMessageResendPayload({ ...draft, text: 'Compare the controls' }, labels)!
+    expect(payload.options.displayContent).toBe('Compare the controls')
+    expect(payload.options.sessionReferences).toEqual([{ sessionId: 'prior' }])
+    expect(payload.attachments).toMatchObject([{ path: '/repo/src/app.ts', lineStart: 3 }])
+    expect(payload.content).toBe(withResearchGuidance(
+      buildUserMessageResendPayload({ ...draft, research: false, text: 'Compare the controls' }, labels)!.content,
+    ))
+  })
+
   it('edits the plain prompt of a message with nothing attached', () => {
     const draft = createUserMessageEditDraft({ content: 'Fix the login bug' })
 

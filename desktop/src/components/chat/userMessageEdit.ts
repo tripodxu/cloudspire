@@ -1,6 +1,7 @@
 import type { BrowserPreferredTarget } from '@/api/browserUse'
 import { stripAgentTeamRequest, withAgentTeamRequest } from '@/lib/agentTeamRequest'
 import { stripBrowserUseRequest, withBrowserUseRequest } from '@/lib/browserUseRequest'
+import { withResearchGuidance } from '@/lib/researchRequest'
 import { splitSessionReferenceContext } from '@/lib/sessionReferences'
 import { parseUserMessageSegments } from '@/lib/userMessageCapabilities'
 import {
@@ -41,6 +42,8 @@ export type UserMessageEditDraft = {
   agentTeam?: boolean
   /** The message was sent with the composer's Browser Use switch armed. */
   browserUse?: BrowserPreferredTarget
+  /** Restore only the original research instruction, never the session's current switch. */
+  research?: boolean
   /** Skill/plugin pills shown as `@label` in `text`, in the shape the composer keeps them. */
   mentions?: ComposerMention[]
 }
@@ -178,6 +181,7 @@ export function createUserMessageEditDraft(
     sessionReferences: message.sessionReferences ?? referenceContext.sessionReferences,
     ...(stripAgentTeamRequest(source).requested ? { agentTeam: true } : {}),
     ...(browserRequest.requested ? { browserUse: browserRequest.target ?? 'auto' } : {}),
+    ...(parsed.research ? { research: true } : {}),
     ...(capabilities.mentions.length > 0 ? { mentions: capabilities.mentions } : {}),
   }
 }
@@ -279,9 +283,11 @@ export function buildUserMessageResendPayload(
       .map(toWorkspaceReference),
   )
   const joined = [referencePrompt, expandCapabilityPills(text, draft.mentions ?? [])].filter(Boolean).join('\n\n')
-  // Same order as the composer: Browser Use wraps the body, then Agent Team wraps everything.
+  // Match the composer: research questions use their own wrapper. Ordinary
+  // turns retain the existing Browser Use / Agent Team nesting order.
   const withBrowser = draft.browserUse ? withBrowserUseRequest(joined, draft.browserUse) : joined
-  const content = draft.agentTeam ? withAgentTeamRequest(withBrowser) : withBrowser
+  const content = draft.research ? withResearchGuidance(joined)
+    : draft.agentTeam ? withAgentTeamRequest(withBrowser) : withBrowser
 
   const attachments: AttachmentRef[] = sendable.map((attachment) =>
     attachment.type === 'image'

@@ -1,4 +1,7 @@
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
+import { useResearchComposer } from '@/pages/research/assistant/useResearchComposer'
+import { withResearchGuidance } from '@/lib/researchRequest'
+import { clearResearch, setResearchEnabled } from '@/pages/research/assistant/channel'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
 import { useSideChatStore } from '@/stores/sideChatStore'
 import { openSideChat } from '@/lib/workspace/openSideChat'
@@ -570,6 +573,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const fitsAtLeast = (minWidth: number) => shellWidth === null ? !compact : shellWidth >= minWidth
   const useCompactControls = isMobileComposer || !fitsAtLeast(TOOLBAR_LOCATION_MIN_WIDTH)
   const activeLaunchWorkDir = showLaunchControls ? (launchWorkDir || resolvedWorkDir || '') : (resolvedWorkDir || '')
+  const research = useResearchComposer({
+    eligible: !!activeTabId && !!listedSession && !listedSession.archived && !isWorkspaceMissing &&
+      !isMemberSession && !sideChat && !isLean && !isAntigravity && !activeTabId.startsWith('__'),
+    sessionId: activeTabId, generation: String(clearGeneration), workDir: activeLaunchWorkDir,
+    visible, runtime: runtimeSelection, compact: useCompactControls,
+  })
   const sessionPromptHistoryEntries = useMemo(
     () => extractSessionPromptHistory(sessionState?.messages),
     [sessionState?.messages],
@@ -614,13 +623,15 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     () => ({ text: inputRef.current, mentions: mentionsRef.current }),
     [],
   )
+  const protectDraft = research.protectDraft(input)
   const promptOptimize = usePromptOptimize({
     sessionId: !isMemberSession ? (activeTabId ?? null) : null,
-    disabled: composerDisabled || dictationLive || (showLaunchControls && !launchReady),
+    disabled: protectDraft || composerDisabled || dictationLive || (showLaunchControls && !launchReady),
     getDraft: getPromptOptimizeDraft,
     applyDraft: applyOptimizedDraft,
   })
   const canOptimizePrompt =
+    !protectDraft &&
     !isMemberSession &&
     Boolean(activeTabId) &&
     !composerDisabled &&
@@ -665,7 +676,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const pendingSlashUiAction = isAntigravity && !ANTIGRAVITY_HOST_UI_SLASH_COMMANDS.has(pendingSlashCommandName)
     ? null
     : rawPendingSlashUiAction
-  const canSubmit = !isWorkspaceMissing &&
+  const canSubmit = !isWorkspaceMissing && !research.busy &&
     !launchTransitioning &&
     !isPreparingTurn &&
     (!showLaunchControls || launchReady || !!pendingSlashUiAction) &&
@@ -1373,6 +1384,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     ]
     return {
       sessionReferences,
+      serializedText,
       joinedContent,
       displayContent,
       attachments: [...uploadAttachmentPayload, ...workspaceAttachmentPayload],
@@ -1405,7 +1417,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const handleSubmit = async () => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
     // slash-Enter, programmatic) funnels through here.
-    if (questionPending) return
+    if (questionPending || research.busy) return
     const text = input.trim()
     if (isLean && resolvedPermissionMode === 'plan') {
       useUIStore.getState().addToast({ type: 'info', message: t('agentProfile.planUnavailable') })
@@ -1489,11 +1501,20 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
 
     const {
       sessionReferences,
+      serializedText,
       joinedContent,
       displayContent,
       attachments: attachmentPayload,
       displayAttachments: visibleAttachmentPayload,
     } = buildComposerPayload(input, mentions, attachments, workspaceReferences)
+    const route = research.plan(serializedText, [...attachments, ...attachmentPayload.slice(attachments.length)])
+    if (route?.type === 'error' || (route?.type === 'local' && (sessionReferences.length ||
+        workspaceReferences.some(item => item.kind === 'chat-selection') || chatState !== 'idle'))) {
+      useUIStore.getState().addToast({
+        type: 'error', message: t(route.type === 'error' ? route.key : 'research.assistant.busy'),
+      })
+      return
+    }
     // Agent Team / Browser Use armed in the + menu: the model gets the
     // instruction block, the bubble keeps what the user typed plus the chip.
     // Never wrap leading slash commands (`/clear`, `/init`, `/plan`, etc.) so
@@ -1504,7 +1525,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const contentWithBrowser = sendAsBrowserUse
       ? withBrowserUseRequest(joinedContent, capabilityMenu.browserUse.preferredTarget)
       : joinedContent
-    const contentForModel = sendAsTeam
+    const contentForModel = route?.type === 'agent' ? withResearchGuidance(joinedContent) : sendAsTeam
       ? (isAntigravity ? withAntigravitySwarmRequest(contentWithBrowser) : withAgentTeamRequest(contentWithBrowser))
       : contentWithBrowser
 
@@ -1512,7 +1533,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // socket, and the composer would only reconnect: the turn, with its pasted
     // screenshots inlined as data URLs, would vanish without a trace. Say why
     // and keep the draft instead.
-    if (!isMemberSession) {
+    if (!isMemberSession && route?.type !== 'local') {
       const budget = checkUserMessageBudget({
         type: 'user_message',
         content: contentForModel,
@@ -1608,7 +1629,13 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     const targetChatState = useChatStore.getState().sessions[targetSessionId]?.chatState ?? 'idle'
-    if (!isMemberSession && targetChatState !== 'idle') {
+    if (route?.type === 'local') {
+      if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
+      if (targetChatState !== 'idle' || !research.submit(targetSessionId, route)) {
+        useUIStore.getState().addToast({ type: 'error', message: t('research.brainstorm.changed') })
+        return
+      }
+    } else if (!isMemberSession && targetChatState !== 'idle') {
       queueUserMessage(targetSessionId, {
         content: contentForModel,
         sessionReferences,
@@ -1623,7 +1650,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         displayAttachments: visibleAttachmentPayload,
       })
     }
-    if (text) {
+    if (route?.type !== 'local') {
+      clearResearch(targetSessionId, true)
+      if (route?.type === 'agent' && targetSessionId !== activeTabId) setResearchEnabled(targetSessionId, true)
+    }
+    if (text && route?.type !== 'local') {
       promptHistory.recordSubmission(
         { text: input, mentions },
         {
@@ -1897,6 +1928,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     if (!activeTabId || !editingQueuedMessageId) return
     const nextContent = editingQueuedMessageText.trim()
     if (!nextContent) return
+    if (blockedQueueEdit(research.plan(nextContent, []))) return
     updateQueuedUserMessage(activeTabId, editingQueuedMessageId, nextContent)
     setEditingQueuedMessageId(null)
     setEditingQueuedMessageText('')
@@ -1905,6 +1937,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const cancelQueuedMessageEdit = () => {
     setEditingQueuedMessageId(null)
     setEditingQueuedMessageText('')
+  }
+
+  function blockedQueueEdit(route: ReturnType<typeof research.plan>) {
+    if (route?.type !== 'local' && route?.type !== 'error') return false
+    useUIStore.getState().addToast({
+      type: 'error', message: t(route.type === 'error' ? route.key : 'research.assistant.busy'),
+    })
+    return true
   }
 
   const guideQueuedMessage = (messageId: string) => {
@@ -1924,10 +1964,15 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         attachmentsRef.current,
         workspaceReferences,
       )
+      const route = research.plan(payload.serializedText, [
+        ...attachmentsRef.current, ...payload.attachments.slice(attachmentsRef.current.length),
+      ])
+      if (blockedQueueEdit(route)) return
+      const modelContent = route?.type === 'agent' ? withResearchGuidance(payload.joinedContent) : payload.joinedContent
       if (!isMemberSession) {
         const budget = checkUserMessageBudget({
           type: 'user_message',
-          content: payload.joinedContent,
+          content: modelContent,
           attachments: payload.attachments,
           ...(payload.sessionReferences.length ? { sessionReferences: payload.sessionReferences } : {}),
         })
@@ -1940,7 +1985,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         }
       }
       updateQueuedUserMessage(activeTabId, messageId, payload.displayContent, {
-        modelContent: payload.joinedContent,
+        modelContent,
         attachments: payload.attachments,
         displayAttachments: payload.displayAttachments,
         sessionReferences: payload.sessionReferences,
@@ -2136,7 +2181,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [activeTabId, capabilityMenu.browserUse.remoteHostName])
 
   const composerPlaceholder =
-    capabilityMenu.agentTeamArmed && !isWorkspaceMissing && !questionPending && !isMemberSession
+    research.placeholder && !questionPending ? research.placeholder
+      : capabilityMenu.agentTeamArmed && !isWorkspaceMissing && !questionPending && !isMemberSession
       ? t('chat.capabilities.teamPlaceholder')
       : isHeroComposer
       ? t('empty.placeholder')
@@ -2305,6 +2351,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           onBlurCapture={handlePanelBlurCapture}
           {...dragHandlers}
         >
+          {research.notice}
           {isDragActive && (
             <ComposerDropOverlay
               testId="chat-input-drop-overlay"
@@ -2561,6 +2608,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                     <AgentTeamsCostDialog allowDismiss {...capabilityMenu.agentTeamsNotice} />
                   </div>
 
+                  {research.toggle}
                   {!isMobileComposer && capabilityMenu.agentTeamArmed && !isMemberSession ? (
                     <AgentTeamChip onRemove={capabilityMenu.disarmAgentTeam} />
                   ) : null}

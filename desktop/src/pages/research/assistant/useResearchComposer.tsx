@@ -1,0 +1,112 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Switch } from '@/components/ui/Switch'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { useTranslation } from '@/i18n'
+import { isDesktopRuntime } from '@/lib/desktopRuntime'
+import { resolveActiveProviderRuntimeSelection } from '@/lib/runtimeSelection'
+import { useProviderStore } from '@/stores/providerStore'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
+import { useSettingsStore } from '@/stores/settingsStore'
+import { useTabStore } from '@/stores/tabStore'
+import type { RuntimeSelection } from '@/types/runtime'
+import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
+import { hasResearchSource, planResearch, type ComposerSource, type ResearchRequest } from './intent'
+
+type Options = {
+  eligible: boolean
+  sessionId?: string | null
+  workDir: string
+  visible: boolean
+  runtime?: RuntimeSelection
+  generation: string
+  compact?: boolean
+}
+
+export function useResearchComposer({ eligible, workDir, sessionId, visible, runtime, generation, compact }: Options) {
+  const t = useTranslation()
+  const local = useServerConnectionStore(s => s.activeMode === 'local' && !s.switching)
+  const profile = useServerConnectionStore(s => s.activeProfileId)
+  const available = eligible && local && isDesktopRuntime()
+  const language = useSettingsStore(s => s.locale)
+  const defaultModel = useSettingsStore(s => s.currentModel?.id)
+  const providerName = useSettingsStore(s => s.activeProviderName)
+  const providerId = useProviderStore(s => s.activeId)
+  const providers = useProviderStore(s => s.providers)
+  const slot = useResearchChannel(s => sessionId && s.active?.sessionId === sessionId ? s.active : undefined)
+  const [armedDraft, armDraft] = useState<string>()
+  const scope = JSON.stringify([generation, profile, workDir])
+  const owner = useRef<{ id: string; scope: string }>()
+  const enabled = available && (sessionId ? !!slot?.enabled : armedDraft === scope)
+  const selection = !available ? null : runtime ?? resolveActiveProviderRuntimeSelection(
+    providerId, providerName, providers, defaultModel,
+  )
+  const provider = selection && providers.find(item => item.id === selection.providerId)
+  const target = provider && selection?.modelId
+    ? { provider: provider.name, model: selection.modelId.replace(/\[(?:1|2)m\]/gi, '') } : undefined
+
+  useLayoutEffect(() => {
+    if (!sessionId) return
+    if (owner.current?.id === sessionId && owner.current.scope !== scope) clearResearch(sessionId)
+    if (!available || !visible) {
+      clearResearch(sessionId)
+      return
+    }
+    // A cleared transcript or a change of worktree/profile ends this scope.
+    // StrictMode can immediately remount the same chat on its first render.
+    const binding = { id: sessionId, scope }
+    owner.current = binding
+    const unsubscribe = useTabStore.subscribe(state => {
+      if (state.activeTabId !== sessionId) clearResearch(sessionId)
+    })
+    return () => {
+      unsubscribe()
+      queueMicrotask(() => {
+        if (owner.current === binding) clearResearch(sessionId)
+      })
+    }
+  }, [sessionId, available, scope, visible])
+
+  const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
+  function plan(text: string, attachments: ComposerSource[]) {
+    if (!available || !visible) return
+    return planResearch({ text, attachments, workDir, enabled, reuse: !!slot?.worker?.reusable, pendingTrial })
+  }
+
+  function protectDraft(text: string) {
+    return available && (!!pendingTrial || hasResearchSource(text) && (enabled || !!plan(text, [])))
+  }
+
+  function submit(id: string, request: ResearchRequest) {
+    if (!available || !visible || useTabStore.getState().activeTabId !== id ||
+        useServerConnectionStore.getState().activeProfileId !== profile ||
+        useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
+    const bound = useSessionRuntimeStore.getState().selections[id]
+    if (request.innovate && selection && bound &&
+        (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
+    if (!sessionId) armDraft(undefined)
+    return startResearch(id, { request, language, target })
+  }
+
+  const title = t('research.brainstorm.title')
+  const toggle = available && (
+    <Tooltip content={t('research.assistant.hint')} placement="top-start">
+      <span className="inline-flex shrink-0 items-center px-1.5">
+        <Switch size="sm" checked={enabled} label={title} labelHidden={compact}
+          onChange={value => {
+            if (sessionId) setResearchEnabled(sessionId, value)
+            else armDraft(value ? scope : undefined)
+          }} />
+      </span>
+    </Tooltip>
+  )
+  const notice = enabled && (
+    <div className="mx-1 mb-1 rounded-[var(--radius-control)] bg-[var(--color-brand-soft)] px-2.5 py-1.5 text-xs leading-5 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+      {compact && <span className="font-medium text-[var(--color-text-primary)]">{title} · </span>}
+      <span>{target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
+    </div>
+  )
+  const placeholder = pendingTrial ? t('research.assistant.trialFollowup') :
+    enabled ? t(slot?.worker?.reusable ? 'research.assistant.followup' : 'research.assistant.placeholder') : undefined
+  return { busy: !!slot?.busy, enabled, toggle, notice, placeholder, plan, protectDraft, submit }
+}

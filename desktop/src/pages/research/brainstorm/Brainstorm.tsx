@@ -89,11 +89,15 @@ function Status({ view, children, compact = false }: { view: RunView; children?:
   )
 }
 
-function Workspace({ selection: initial, client }: { selection: SelectionView; client: BrainstormClient }) {
+export function BrainstormWorkspace({ selection: initial, client, embedded }: {
+  selection: SelectionView
+  client: BrainstormClient
+  embedded?: { view: RunView; model?: RunInput['model'] }
+}) {
   const [selection, setSelection] = useState(initial)
   const t = useTranslation()
   const language = useSettingsStore(state => state.locale)
-  const [view, setView] = useState<RunView>()
+  const [view, setView] = useState<RunView | undefined>(embedded?.view)
   const [recent, setRecent] = useState(selection.recent)
   const [error, setError] = useState<TranslationKey>()
   const [busy, setBusy] = useState(false)
@@ -104,7 +108,9 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   // Only the hypothesis parameters follow the active run, never its input rows.
   const [comparison, setComparison] = useState<{ originRunId: string; runId: string; spec: LocalTrial }>()
   const [source, setSource] = useState<{ original: Original; access: ReturnType<BrainstormClient['access']> }>()
-  const permissions = useRef(new Map<string, Permission>())
+  const permissions = useRef(new Map<string, Permission>(
+    embedded ? [[embedded.view.runId, { online: false, model: embedded.model }]] : [],
+  ))
   const permission = view && permissions.current.get(view.runId)
   const localTrial = view?.report?.localTrial !== undefined
   const trial = view?.status === 'completed' && view.report && localTrial ? readTrial(view.report) : undefined
@@ -118,8 +124,9 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
   const inFlight = useRef(false)
 
   // A source notice may arrive after receive() schedules a render but before it commits.
-  const currentRun = useRef<string | undefined>(undefined)
-  useLayoutEffect(() => client.onSourceLoss(({ kind, sourceId, runs }) => {
+  const currentRun = useRef<string | undefined>(embedded?.view.runId)
+  // In chat the parent owns the watch and invalidates the whole bound response.
+  useLayoutEffect(() => embedded ? undefined : client.onSourceLoss(({ kind, sourceId, runs }) => {
     if (kind === 'paper') setSelection(old => ({ ...old, papers: undefined }))
     if (kind === 'github') setSelection(old => ({
       ...old, github: sourceId && old.github
@@ -138,7 +145,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
       setRestoring(false)
       setError('research.brainstorm.changed')
     }
-  }), [client])
+  }), [client, embedded])
 
   function receive(next: RunView) {
     if (!client.current(next.runId)) return
@@ -283,12 +290,12 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
         <Button variant="danger-outline" size="base" loading={busy}
           onClick={() => void act(() => client.stop(view.runId))}>{t('common.stop')}</Button>
       ) : <>
-        <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>
+        {!embedded && <Button variant="secondary" size="base" disabled={busy || !!draft} onClick={reset}>{t('research.brainstorm.new')}</Button>}
         {canRevise && <Button variant={trial?.status === 'insufficient' ? 'primary' : 'secondary'} size="base"
           aria-disabled={busy || !!draft} className="aria-disabled:opacity-50" onClick={revise}>
           {t('research.brainstorm.trialResult.revise')}
         </Button>}
-        {!restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
+        {!embedded && !restoring && !view.reasons.includes('deadline') && (view.status === 'stopped' || view.status === 'failed') && (
           <Button size="base" disabled={busy} onClick={() => {
             if (view.restoreRequired || !permission) setRestoring(true)
             else setConfirm(true)
@@ -308,7 +315,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
     </div>
   )
 
-  return (
+  const workspace = (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       {error && <ErrorState title={t(error)} size="sm" retryLabel={t('common.retry')}
         onRetry={view && !restoring ? () => void act(() => client.get(view.runId)) : undefined} />}
@@ -324,7 +331,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
       {view?.status === 'completed' && !error && !localTrial && (
         <p className={muted}>{t(view.report ? 'research.brainstorm.saveHint' : 'research.brainstorm.receipt')}</p>
       )}
-      {(!view || restoring) && <ScopeForm busy={busy} selection={selection} restore={view?.budget} onSubmit={submit} />}
+      {!embedded && (!view || restoring) && <ScopeForm busy={busy} selection={selection} restore={view?.budget} onSubmit={submit} />}
       {view && confirm && permission && (
         <ConfirmDialog open title={t('research.brainstorm.resume')} confirmLabel={t('research.brainstorm.authorizeResume')}
           cancelLabel={t('common.cancel')} confirmVariant="primary" onClose={() => setConfirm(false)}
@@ -358,7 +365,7 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
           revision={draft.text !== undefined ? { text: draft.text, hypothesis: hypothesis?.spec } : undefined}
           error={draft.error && t(draft.error)} onSubmit={submitDraft}
           onCancel={() => { if (!inFlight.current) setDraft(undefined) }} />}
-      {selection.guide?.[language] && (
+      {!embedded && selection.guide?.[language] && (
         <details className="space-y-2 border-t border-[var(--color-border)] pt-2">
           <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
             {t('research.brainstorm.guide')}
@@ -373,6 +380,27 @@ function Workspace({ selection: initial, client }: { selection: SelectionView; c
           </Suspense>
         : <OriginalDialog original={source.original} verifiedSample={showTrial} onClose={() => setSource(undefined)} busy={busy}
             onOpen={() => void act(() => client.openGitHub(view.runId, source.original))} />)}
+    </div>
+  )
+  if (!embedded || !view || localTrial || !view.report || view.status !== 'completed') return workspace
+  const candidate = view.report.candidates[0]
+  return (
+    <div className="min-w-0 space-y-2 text-sm leading-6 [overflow-wrap:anywhere]">
+      {candidate && <>
+        <h3 className="font-semibold">{t('research.brainstorm.statement')}</h3>
+        <p dir="auto">{candidate.statement}</p>
+        <p><span className={muted}>{t('research.brainstorm.candidate.counterexample')} · </span>{candidate.counterexample}</p>
+        {candidate.critiques[0] && <p><span className={muted}>{t('research.brainstorm.critiques')} · </span>{candidate.critiques[0]}</p>}
+      </>}
+      {view.reasons.map(reason => <p key={reason} className={muted}>{t(`research.brainstorm.reason.${reason}`)}</p>)}
+      <details data-testid="research-assistant-details">
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.assistant.details', {
+            quotes: view.report.evidence.length, ideas: view.report.candidates.length, calls: view.usage.modelCalls,
+          })}
+        </summary>
+        {workspace}
+      </details>
     </div>
   )
 }
@@ -424,7 +452,7 @@ function Session({ sessionId }: { sessionId: string }) {
     {loading && <div className="col-span-full"><LoadingState label={t('research.brainstorm.connecting')} size="sm" /></div>}
     {selection && client.current && (
       <div className="col-span-full min-w-0 border-t border-[var(--color-border)] pt-4">
-        <Workspace selection={selection} client={client.current} />
+        <BrainstormWorkspace selection={selection} client={client.current} />
       </div>
     )}
   </>

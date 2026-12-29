@@ -1,0 +1,191 @@
+import type { Locale, TranslationKey } from '@/i18n'
+import { t } from '@/i18n'
+import { getDesktopHost } from '@/lib/desktopHost'
+import {
+  BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
+} from '@/pages/research/brainstorm/client'
+import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
+import { AssistantTrialError, prepareAssistantTrials } from './trials'
+import type { ResearchRequest } from './intent'
+import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
+
+type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
+type GitHub = Awaited<ReturnType<typeof openAssistantGitHub>>
+export type Loaded = {
+  titles: string[]
+  readable: number
+  repositories: string[]
+  inserted?: number
+  incomplete: boolean
+}
+export type BoundRun = {
+  view: RunView
+  label?: string
+  model?: RunInput['model']
+}
+export type Progress = {
+  stage: 'reading' | 'github' | 'starting' | 'working' | 'ready'
+  loaded?: Loaded
+  runs: BoundRun[]
+  error?: TranslationKey
+  model?: string
+}
+
+export function assistantError(error: unknown) {
+  return error instanceof AssistantSourceError || error instanceof AssistantTrialError || error instanceof StudyInputError
+    ? error.key : messageFor(error)
+}
+function changed(): never { throw new AssistantSourceError('research.brainstorm.changed') }
+
+async function resolvePapers(request: ResearchRequest, signal: AbortSignal) {
+  const papers = [...request.papers]
+  const paths = new Set(papers.flatMap(item => 'path' in item ? [item.path] : []))
+  for (const folder of request.folders) {
+    signal.throwIfAborted()
+    const files = await getDesktopHost().files.listResearchPapers(folder)
+    signal.throwIfAborted()
+    if (!files?.length) throw new AssistantSourceError('research.assistant.emptyFolder')
+    for (const path of files) {
+      if (paths.has(path)) continue
+      paths.add(path)
+      papers.push({ path })
+    }
+    if (papers.length > 64) throw new AssistantSourceError('research.assistant.limit')
+  }
+  return papers
+}
+
+function waitForProgress(signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(done, 550)
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    if (signal.aborted) done()
+    else signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** A single live source selection, owned by one local project tab. No transcripts or settings. */
+export class ResearchSession {
+  private readonly controller = new AbortController()
+  private release?: Promise<void>
+  private papers?: Papers
+  private github?: GitHub
+  private loaded?: Loaded
+  private excerpts: RunInput['materials'] = []
+  private localOnly = false
+  client?: BrainstormClient
+  selection?: SelectionView
+  constructor(private readonly id: string, private readonly onLost: () => void) {}
+
+  get closed() { return this.controller.signal.aborted }
+  get reusable() { return !this.closed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
+
+  private lost = () => {
+    if (this.closed) return
+    void this.close()
+    this.onLost()
+  }
+
+  close() {
+    if (!this.release) {
+      this.controller.abort()
+      this.release = this.dispose()
+    }
+    return this.release
+  }
+
+  private async dispose() {
+    await this.client?.close()
+    await this.github?.close()
+    await this.papers?.close()
+    this.excerpts = []
+    this.loaded = this.selection = this.papers = this.github = this.client = undefined
+  }
+
+  private async connect() {
+    const signal = this.controller.signal
+    signal.throwIfAborted()
+    if (!this.client) {
+      this.client = new BrainstormClient(this.id, this.lost)
+      const selection = await this.client.enable()
+      signal.throwIfAborted()
+      if (selection.sessionId !== this.id) changed()
+      this.selection = selection
+    }
+    if (!this.selection || this.client.closed) changed()
+    return { client: this.client, selection: this.selection }
+  }
+
+  async run(request: ResearchRequest, language: Locale, target: ResearchTarget | undefined, report: (value: Progress) => void) {
+    const signal = this.controller.signal
+    const runs: BoundRun[] = []
+    const update = (stage: Progress['stage'], model?: string) => {
+      signal.throwIfAborted()
+      report({ stage, loaded: this.loaded, runs: [...runs], model })
+    }
+    signal.throwIfAborted()
+    if (request.reuse && !this.reusable) changed()
+    if (!request.reuse) {
+      update('reading')
+      const papers = await resolvePapers(request, signal)
+      signal.throwIfAborted()
+      // Each module activation advances the same CAS revision. The brainstorm
+      // grant snapshots picks, so activate it only after choosing exact editions.
+      if (papers.length) this.papers = await openAssistantPapers(this.id, papers, signal, this.lost)
+      signal.throwIfAborted()
+      this.loaded = {
+        titles: this.papers?.titles ?? [], readable: this.papers?.readable ?? 0, repositories: [], incomplete: false,
+      }
+      if (request.repositories.length) {
+        update('github')
+        this.github = await openAssistantGitHub(this.id, request.repositories, request.sync, signal, this.lost)
+        signal.throwIfAborted()
+        this.loaded = {
+          ...this.loaded, repositories: this.github.names, incomplete: this.github.incomplete, inserted: this.github.inserted,
+        }
+      }
+      this.excerpts = request.materials
+      this.localOnly = request.localOnly
+    }
+    if (!request.innovate && !request.samples.length) return update('ready')
+    if (!request.samples.length && !this.reusable) {
+      throw new AssistantSourceError(this.github ? 'research.github.noEventsHint' : 'research.assistant.noText')
+    }
+    const trials = request.samples.length
+      ? await prepareAssistantTrials(request.samples, request.question, language, signal)
+      : undefined
+    update('starting')
+    const { client, selection } = await this.connect()
+    signal.throwIfAborted()
+    client.onSourceLoss(this.lost)
+    signal.throwIfAborted()
+    if (trials && selection.localTrialVersion !== 1) changed()
+    const inputs = trials ?? [prepareStudy({
+      ...request, materials: this.excerpts, localOnly: request.localOnly || this.localOnly,
+    }, language, selection, this.papers, this.github, target,
+    t(this.papers?.readable && this.github?.ids.length ? 'research.assistant.mixedQuestion'
+      : this.papers?.readable ? 'research.assistant.paperQuestion' : 'research.assistant.repoQuestion'))]
+    const label = inputs[0]?.model ? selection.model?.label : undefined
+    for (const input of inputs) {
+      signal.throwIfAborted()
+      update('working', label)
+      let view = await client.create(input)
+      while (view.status === 'running') {
+        signal.throwIfAborted()
+        report({ stage: 'working', loaded: this.loaded, model: label, runs: [...runs, { view }] })
+        await waitForProgress(signal)
+        signal.throwIfAborted()
+        view = await client.get(view.runId)
+      }
+      signal.throwIfAborted()
+      if (!client.current(view.runId)) changed()
+      runs.push({ view, model: input.model, label: trials ? input.materials[0]?.title : undefined })
+      if (view.status !== 'completed') break
+    }
+    update('ready', label)
+  }
+}

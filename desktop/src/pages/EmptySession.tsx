@@ -1,4 +1,7 @@
 import type { AgentProfile } from '@/types/session'
+import { useResearchComposer } from '@/pages/research/assistant/useResearchComposer'
+import { withResearchGuidance } from '@/lib/researchRequest'
+import { setResearchEnabled } from '@/pages/research/assistant/channel'
 import { preloadActiveSession } from './activeSessionModule'
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
@@ -504,6 +507,10 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   }, [workDir])
 
   const draftModelLabel = draftRuntimeSelection?.modelId ?? currentModel?.name ?? currentModel?.id
+  const research = useResearchComposer({
+    eligible: !isLean && !isAntigravity, workDir, visible, runtime: draftRuntimeSelection,
+    generation: String(draftRevision ?? 'draft') + '/' + draftScopeNonce,
+  })
   const isMobileComposer = useMobileViewport() && !isDesktopRuntime()
   const swift = useContext(SwiftMode) && !isMobileComposer
   // Picking the Agent mode is a row of the "+" menu (the phone's "+" sheet opens
@@ -606,16 +613,18 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     }
   }, [antigravity?.currentModelId, draftRuntimeSelection, isAntigravity, workDir])
 
+  const protectDraft = research.protectDraft(input)
   const promptOptimize = usePromptOptimize({
     sessionId: null,
     draftContextKey: String(draftRevision ?? 0),
     getDraftContext: getPromptOptimizeDraftContext,
-    disabled: isSubmitting || dictationLive,
+    disabled: protectDraft || isSubmitting || dictationLive,
     getDraft: getPromptOptimizeDraft,
     applyDraft: applyOptimizedDraft,
   })
 
   const canOptimizePrompt =
+    !protectDraft &&
     !isSubmitting &&
     !dictationLive &&
     isOptimizablePrompt(input)
@@ -1198,6 +1207,11 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
 
     const submittedTabId = useTabStore.getState().activeTabId
     const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
+    const route = research.plan(serializedText, attachments)
+    if (route?.type === 'error') {
+      addToast({ type: 'error', message: t(route.key) })
+      return
+    }
     const attachmentPayload: AttachmentRef[] = attachments.map((attachment) => {
       if (attachment.type === 'image' && attachment.path && attachment.previewUrl && !attachment.data) {
         rememberDesktopImagePreview(attachment.path, attachment.previewUrl)
@@ -1222,7 +1236,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     const contentWithBrowser = sendAsBrowserUse
       ? withBrowserUseRequest(serializedText, capabilityMenu.browserUse.preferredTarget)
       : serializedText
-    const contentForModel = sendAsTeam
+    const contentForModel = route?.type === 'agent' ? withResearchGuidance(serializedText) : sendAsTeam
       ? (isAntigravity ? withAntigravitySwarmRequest(contentWithBrowser) : withAgentTeamRequest(contentWithBrowser))
       : contentWithBrowser
     // The local server drops a frame over its input budget by closing the
@@ -1230,7 +1244,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     // pasted screenshots inlined as data URLs, would vanish without a trace.
     // Checked before the draft becomes a session, so the draft stays as it is.
     const budget = checkUserMessageBudget({ type: 'user_message', content: contentForModel, attachments: attachmentPayload })
-    if (!budget.ok) {
+    if (!budget.ok && route?.type !== 'local') {
       addToast({
         type: 'error',
         message: t('chat.messageTooLarge', { size: formatBytes(budget.bytes), limit: formatBytes(budget.limit) }),
@@ -1266,7 +1280,15 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         useSessionStore.getState().setActiveSession(activeTab?.type === 'session' ? activeTab.sessionId : null)
       }
       connectToSession(sessionId)
-      if (sentFirstMessage) {
+      if (route?.type === 'local') {
+        if (!ownedDraft || !research.submit(sessionId, route)) {
+          addToast({ type: 'error', message: t('research.brainstorm.changed') })
+          return
+        }
+      } else if (sentFirstMessage) {
+        if (route?.type === 'agent' && ownedDraft && useTabStore.getState().activeTabId === sessionId) {
+          setResearchEnabled(sessionId, true)
+        }
         sendMessage(sessionId, contentForModel, attachmentPayload, { displayContent: text })
       } else {
         const expectedDefaultTeamArmed =
@@ -1279,7 +1301,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           })
         }
       }
-      if (text) {
+      if (text && route?.type !== 'local') {
         const createdSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
         promptHistory.recordSubmission(
           { text: input, mentions },
@@ -1885,12 +1907,12 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           isMobileComposer ? 'text-[22px]' : 'text-[26px]'
         }`}
       >
-        {heroProject
+        {research.enabled ? t('research.assistant.hero') : heroProject
           ? t('empty.heroTitle', { project: heroProject })
           : t('empty.heroTitleNoProject')}
       </h1>
       <p className="text-[14px] leading-6 text-[var(--color-text-tertiary)]">
-        {t(isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
+        {t(research.enabled ? 'research.assistant.heroHint' : isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
       </p>
     </div>
   )
@@ -1916,6 +1938,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           className={`composer-glass relative z-[var(--z-raised)] flex flex-col overflow-visible rounded-[var(--radius-2xl)] p-2 transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-[var(--color-outline)] ${isDragActive ? 'composer-drop-target-active' : ''}`}
           {...dragHandlers}
         >
+          {research.notice}
           {isDragActive && (
             <ComposerDropOverlay
               testId="empty-session-drop-overlay"
@@ -2012,7 +2035,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
                 onPaste={handleComposerPaste}
                 onCompositionStart={dictation.compositionHandlers.onCompositionStart}
                 onCompositionEnd={dictation.compositionHandlers.onCompositionEnd}
-                placeholder={capabilityMenu.agentTeamArmed ? t('chat.capabilities.teamPlaceholder') : t('empty.placeholder')}
+                placeholder={research.placeholder ?? (capabilityMenu.agentTeamArmed ? t('chat.capabilities.teamPlaceholder') : t('empty.placeholder'))}
                 // `min-w-0`: see ChatInput — an unbreakable long run (URL,
                 // hash) otherwise grows this flex item past the panel.
                 className="flex-1 min-w-0"
@@ -2107,6 +2130,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
                   <AgentTeamsCostDialog allowDismiss {...capabilityMenu.agentTeamsNotice} />
                 </div>
 
+                {research.toggle}
                 {!isMobileComposer && capabilityMenu.agentTeamArmed ? (
                   <AgentTeamChip onRemove={capabilityMenu.disarmAgentTeam} />
                 ) : null}
@@ -2244,9 +2268,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         </>
       ) : (
         <div data-hero={hasHeroMascot && !swift} className="workspace-draft scrollbar-autohide flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 pb-10">
-          {hasHeroMascot && !swift && heroBlock}
+          {(hasHeroMascot || research.enabled) && !swift && heroBlock}
           {composerShell}
-          {!swift && visible && <div className="mt-6 flex w-full max-w-[var(--chat-content-max-width)] flex-col items-center">
+          {!swift && visible && !research.enabled && <div className="mt-6 flex w-full max-w-[var(--chat-content-max-width)] flex-col items-center">
             <NewSessionStarter
               projectPath={workDir || null}
               projectLabel={heroProject}

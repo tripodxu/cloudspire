@@ -1,0 +1,100 @@
+import { create } from 'zustand'
+import type { Locale } from '@/i18n'
+import type { ResearchRequest } from './intent'
+import type { Progress, ResearchSession } from './run'
+import type { ResearchTarget } from './study'
+
+type Turn = {
+  request: ResearchRequest
+  target?: ResearchTarget
+  language: Locale
+}
+type Active = {
+  sessionId: string
+  enabled: boolean
+  turn?: Turn
+  worker?: ResearchSession
+  progress?: Progress
+  busy?: boolean
+}
+
+// The visible chat owns this ephemeral channel. Never serialize paths, excerpts,
+// result text or grants to session messages, prompt history or local storage.
+export const useResearchChannel = create<{ active?: Active }>(() => ({}))
+let releasing = Promise.resolve()
+
+function release(worker?: ResearchSession) {
+  if (!worker) return
+  releasing = Promise.all([releasing, worker.close()]).then(() => undefined)
+}
+
+export function clearResearch(sessionId: string, keepMode = false) {
+  const { active } = useResearchChannel.getState()
+  if (active?.sessionId !== sessionId) return
+  useResearchChannel.setState({ active: keepMode && active.enabled ? { sessionId, enabled: true } : undefined })
+  release(active.worker)
+}
+
+export function setResearchEnabled(sessionId: string, enabled: boolean) {
+  const { active } = useResearchChannel.getState()
+  if (!enabled) return clearResearch(sessionId)
+  if (active && active.sessionId !== sessionId) clearResearch(active.sessionId)
+  useResearchChannel.setState({
+    active: { ...(active?.sessionId === sessionId ? active : {}), sessionId, enabled },
+  })
+}
+
+export function startResearch(sessionId: string, turn: Turn) {
+  const { active } = useResearchChannel.getState()
+  if (active?.sessionId === sessionId && active.busy) return false
+  const { request } = turn
+  const previous = request.reuse && active?.sessionId === sessionId ? active.worker : undefined
+  if (request.reuse && !previous?.reusable) return false
+  if (!previous && active) clearResearch(active.sessionId)
+  useResearchChannel.setState({ active: {
+    sessionId, enabled: request.innovate, turn, worker: previous, busy: !request.confirmFollow,
+  } })
+  if (!request.confirmFollow) void dispatch(sessionId, turn)
+  return true
+}
+
+export function confirmFollow(sessionId: string) {
+  const active = useResearchChannel.getState().active
+  const turn = active?.turn
+  if (!turn?.request.confirmFollow || active?.sessionId !== sessionId) return
+  startResearch(sessionId, { ...turn, request: { ...turn.request, confirmFollow: false } })
+}
+
+async function dispatch(sessionId: string, turn: Turn) {
+  const current = () => useResearchChannel.getState().active
+  const patch = (fields: Partial<Active>) => {
+    const active = current()
+    if (active?.turn === turn) useResearchChannel.setState({ active: { ...active, ...fields } })
+  }
+  let worker = current()?.worker
+  try {
+    const { ResearchSession, assistantError } = await import('./run')
+    await releasing
+    if (current()?.turn !== turn) return
+    const lost = () => {
+      if (current()?.worker !== worker) return
+      useResearchChannel.setState({ active: {
+        sessionId, enabled: false, progress: { stage: 'ready', error: 'research.brainstorm.changed', runs: [] },
+      } })
+    }
+    worker ??= new ResearchSession(sessionId, lost)
+    patch({ worker })
+    try {
+      await worker.run(turn.request, turn.language, turn.target, progress => patch({ progress }))
+      patch({ busy: false })
+    } catch (error) {
+      if (current()?.turn !== turn) return
+      const loaded = current()?.progress?.loaded
+      patch({ busy: false, worker: undefined, progress: { stage: 'ready', runs: [], loaded, error: assistantError(error) } })
+      release(worker)
+    }
+  } catch {
+    patch({ worker: undefined, busy: false, progress: { stage: 'ready', runs: [], error: 'research.brainstorm.failed' } })
+    release(worker)
+  }
+}

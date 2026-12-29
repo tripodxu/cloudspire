@@ -205,6 +205,7 @@ vi.mock('./cliTaskStore', () => ({
 
 import { sessionsApi } from '../api/sessions'
 import { ApiResponseParseError } from '../api/client'
+import { withResearchGuidance } from '@/lib/researchRequest'
 import { t } from '../i18n'
 import type { ServerMessage } from '../types/chat'
 import { useSettingsStore } from './settingsStore'
@@ -4783,6 +4784,30 @@ describe('chatStore history mapping', () => {
         }],
       },
     ])
+  })
+
+  it.each(['string', 'blocks', 'replay'])('restores research questions and transport references through %s', mode => {
+    const question = 'Compare rainfall estimates'
+    const content = '@"/tmp/context.txt" ' + withResearchGuidance(question) +
+      '\n\n<session_references>\nContext\n[{"sessionId":"previous"}]\n</session_references>'
+    const mapped = mode === 'replay'
+      ? appendReplayedUserMessage([], content, 1)
+      : mapHistoryMessagesToUiMessages([{
+          id: 'research', type: 'user', timestamp: '2026-09-21T00:00:00.000Z',
+          content: mode === 'string' ? content : [{ type: 'text', text: content }],
+        }])
+    expect(mapped).toMatchObject([{
+      type: 'user_text', content: question, modelContent: content,
+      sessionReferences: [{ sessionId: 'previous' }], attachments: [{ path: '/tmp/context.txt' }],
+    }])
+    expect(appendReplayedUserMessage(mapped, content, 2)).toEqual(mapped)
+  })
+
+  it('preserves partial or quoted research guidance as literal user input', () => {
+    const wrapped = withResearchGuidance('question')
+    for (const content of ['Quoted:\n' + wrapped, wrapped.replace('Brainstorm', 'Brainstorms'), wrapped.split('\n')[0]!]) {
+      expect(appendReplayedUserMessage([], content, 1)).toMatchObject([{ type: 'user_text', content }])
+    }
   })
 
   it.each(['string', 'blocks', 'replay'])('restores path-only image references as previews through %s', (mode) => {
