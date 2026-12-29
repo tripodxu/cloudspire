@@ -64,50 +64,131 @@ export function usable(source: StudySource | undefined) {
     (source.kind === 'read' || source.kind === 'command' || source.kind === 'calculation')
 }
 
-const bibliography = /^[\t #]*(?:references|bibliography|literature cited|参考文献|引用文献)\s*[:：]?\s*$/im
-const heading = /^[\t #]*(?:\d+(?:\.\d+)*[.)]?\s+)?(abstract|summary|摘要|introduction|methods|results|discussion|conclusions?|引言|方法|结果|结论)(?=[\s:：.]|$)/gim
+const bibliography = /^[\t #]*(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.)、．]?|[【[(（]\d+[】\])）])?[\t ]*(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)[\t ]*(?:[:：]|$)/imu
+const heading = /^[\t #]*(?:\d+(?:\.\d+)*[.)]?[\t ]+)?(abstract|summary|摘要|introduction|methods|results|discussion|conclusions?|引言|方法|结果|结论)(?=[\s:：.]|$)/gim
+const abstract = /^(?:abstract|summary|摘要)$/iu
 const compact = (value: string) => value.replace(/\s+/gu, ' ').trim()
+const identifier = /(?<![\w.])(?:https?:\/\/(?:dx\.|www\.)?doi\.org\/)?10\.\d{4,9}(?:\.\d+)*(?:\/|%2f)[^\s<>"，。；]+/giu
+const doiLine = /^(?:(?:article\s+)?doi\s*[:：]?\s*)?$/iu
 
-function hasField(header: string, value: string) {
-  const start = header.indexOf(value)
-  return start >= 0 && !/[\p{L}\p{N}]/u.test(header[start - 1] ?? '') &&
-    !/[\p{L}\p{N}]/u.test(header[start + value.length] ?? '')
+// All DOI mentions in a front matter block must resolve to a single
+// identity. A linked dataset alone cannot establish an article's DOI.
+function headerDoi(lines: string[], standaloneOnly = false) {
+  const ids = new Set<string>()
+  let own: string | undefined
+  for (const line of lines) {
+    if (!line.includes('10.')) continue
+    for (const token of line.matchAll(identifier)) {
+      const id = normalizeDoi(token[0].replace(/[.,;]+$/u, ''))
+      if (!id) continue
+      const primary = doiLine.test(line.slice(0, token.index).split('|').at(-1)!.trim())
+      if (standaloneOnly && (!primary || /\p{L}/u.test(line.slice(token.index + token[0].length)))) continue
+      ids.add(id)
+      if (primary) own = id
+    }
+  }
+  return { own, ambiguous: ids.size > 1 }
 }
 
-function hasTitle(header: string, title: string) {
-  const lines = header.trim().split(/\r?\n/).map(compact)
-  // A soft line break inside a title is not a second, shorter title.
-  return lines.some((line, i) => {
-    const marked = /^#{1,6}\s+/.test(line)
-    const prev = lines[i - 1] ?? ''
-    if (!line || (!marked && prev && !/^(?:journal|proceedings|volume|vol\.|doi:|https?:\/\/doi\.org\/)/i.test(prev))) return false
+function hasField(line: string, value: string) {
+  const start = line.indexOf(value)
+  return start >= 0 && !/[\p{L}\p{N}]/u.test(line[start - 1] ?? '') &&
+    !/[\p{L}\p{N}]/u.test(line[start + value.length] ?? '')
+}
+
+function afterMasthead(line: string) {
+  return /^(?:journal\b|proceedings\b|volume\b|vol\.)/iu.test(line) || !!headerDoi([line], true).own
+}
+
+function titleRange(lines: string[], title: string) {
+  // A soft line break inside a title is not a new title. Keep the range
+  // so a date or a name in the title cannot double as publication metadata.
+  for (const [i, line] of lines.entries()) {
+    const prev = lines[i - 1]
+    if (!line || (!/^#{1,6}\s+/.test(line) && prev && !afterMasthead(prev))) continue
     let joined = ''
-    for (const current of lines.slice(i, i + 8)) {
-      if (!current) break
-      joined = joined ? joined + ' ' + current : current.replace(/^#{1,6}\s+/, '')
-      if (joined === title) return true
+    for (let j = i; j < i + 8 && lines[j]; j++) {
+      joined = joined ? joined + ' ' + lines[j]! : lines[j]!.replace(/^#{1,6}\s+/, '')
+      if (joined === title) return { start: i, end: j + 1 }
       if (!title.startsWith(joined + ' ')) break
     }
-    return false
-  })
+  }
 }
 
-function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number): 'body' | 'abstract' | false {
-  const preamble = text.slice(0, Math.min(3600, start))
-  const marker = preamble.matchAll(heading).next().value
-  if (!marker) return false
-  const header = preamble.slice(0, marker.index)
+function hasByline(lines: string[], author: string) {
+  // Restrict the match to the byline, including wrapped author lists.
+  // A name in an affiliation or a later citation does not establish authorship.
+  const i = lines.findIndex(line => /\p{L}/u.test(line.replace(identifier, '').replace(/^doi\s*[:：]?/iu, '')))
+  if (i < 0) return false
+  let line = lines[i]!
+  for (const next of lines.slice(i + 1, i + 8)) {
+    if (!next || !/[,，、;&]$/u.test(line)) break
+    line += ' ' + next
+  }
+  return hasField(line, compact(author))
+}
+
+function hasYear(lines: string[], year: number) {
+  const explicit = new Set<number>(), possible = new Set<number>()
+  for (const line of lines) {
+    const metadata = line.replace(identifier, '')
+    for (const token of metadata.matchAll(/(?<![\p{Script=Latin}\d])\d{4}(?![\p{Script=Latin}\d])/gu)) {
+      const label = metadata.slice(0, token.index).split(/[;；|]|\d{4}/u).at(-1)!
+      if (/\b(?:published|publication date)\b|出版|發行|発行|발행/iu.test(label)) explicit.add(Number(token[0]))
+      else if (!/\b(?:received|accepted|revised|submitted|updated)\b|收稿|修订|修訂/iu.test(label)) possible.add(Number(token[0]))
+    }
+  }
+  const years = explicit.size ? explicit : possible
+  return years.size === 1 && years.has(year)
+}
+
+// Look for a distinct title / byline / year at a document boundary, even
+// when the next extraction has no section heading or explicit DOI.
+function otherByline(lines: string[], title: string) {
+  for (let i = 2; i < lines.length; i++) {
+    if (!/^\(?\d{4}\)?$/u.test(lines[i]!)) continue
+    const previous = lines[i - 3]
+    const candidate = lines[i - 2]!
+    if (previous && !candidate.startsWith('#') && !/^\d{4}$/u.test(previous) && !afterMasthead(previous)) continue
+    if (/\p{L}/u.test(candidate) && /\p{L}/u.test(lines[i - 1]!) &&
+        candidate.replace(/^#{1,6}\s+/, '') !== title) return true
+  }
+  return false
+}
+
+function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
+  const throughQuote = text.slice(0, end)
+  if (bibliography.test(throughQuote)) return false
   const title = compact(input.title)
-  if (bibliography.test(text.slice(0, start)) || !hasTitle(header, title)) return false
-  const fields = compact(header)
-  if ((input.year && !hasField(fields, String(input.year))) ||
-      (input.author && !hasField(fields, compact(input.author)))) return false
-  const section = Array.from(text.slice(0, start).matchAll(heading)).at(-1)![1]!
-  const location = /^(?:abstract|summary|摘要)$/i.test(section) ? 'abstract' : 'body'
-  if (input.doi === undefined) return input.year && input.author ? location : false
-  const doi = normalizeDoi(input.doi)
-  const identifiers = fields.matchAll(/(?<![\w.])10\.\d{4,9}(?:\.\d+)*\/[^\s<>"，。]+/gu)
-  return !!doi && Array.from(identifiers).some(([id]) => normalizeDoi(id.replace(/[.,;]+$/, '')) === doi) ? location : false
+  const sections = throughQuote.matchAll(heading)
+  let first = sections.next().value
+  // A title may itself start with a section word such as "Introduction".
+  if (first && title.startsWith(first[1]! + ' ') &&
+      compact(throughQuote.slice(first.index).split(/\r?\n/u, 1)[0]!).replace(/^#{1,6}\s+/, '') === title) {
+    first = sections.next().value
+  }
+  if (!first || first.index >= Math.min(3600, start)) return false
+  const lines = throughQuote.slice(0, first.index).trim().split(/\r?\n|\f/u).map(compact)
+  const range = titleRange(lines, title)
+  if (!range || otherByline(lines, title)) return false
+  const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
+  const doi = headerDoi(metadata)
+  if (doi.ambiguous || (input.doi ? !doi.own || normalizeDoi(input.doi) !== doi.own : !input.author || !input.year)) return false
+  if (input.author && !hasByline(lines.slice(range.end), input.author)) return false
+  if (input.year && !hasYear(metadata, input.year)) return false
+
+  // Running headers may repeat the same DOI. In-prose mentions of other
+  // identifiers are citations, not standalone document identifiers.
+  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r?\n|\f/u).map(compact)
+  const repeated = headerDoi(body, true)
+  if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) return false
+  let summary = abstract.test(first[1]!)
+  for (const section of sections) {
+    const nextSummary = abstract.test(section[1]!)
+    if (!summary && nextSummary) return false
+    if (section.index < start) summary = nextSummary
+  }
+  return summary ? 'abstract' : 'body'
 }
 
 // Never accept a fragment of a signed quantity, decimal or exponent.
@@ -155,13 +236,14 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (start < 0 || item.text.indexOf(link.quote, start + 1) !== -1 || !/[\p{L}\p{N}]/u.test(link.quote)) {
     return { code: 'quote', error: 'Choose a unique exact passage from the stated receipt. Do not paraphrase or quote a search snippet.' }
   }
-  if (clipped(item.text, start, start + link.quote.length) ||
+  const end = start + link.quote.length
+  if (clipped(item.text, start, end) ||
       (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
     return { code: 'quote', error: 'Quote the full signed value with its metric, including precision and exponent.' }
   }
-  const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start)
+  const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start, end)
   if (link.paper && !section) {
-    return { code: 'identity', error: 'Recover matching title and identifier from the original header and a passage outside the bibliography, or omit the paper.' }
+    return { code: 'identity', error: 'Select one original paper. Check its title, byline, publication year and DOI, then locate a passage before the references or omit the paper.' }
   }
-  return { id: item.id, start, end: start + link.quote.length, ...(section && { paper: 'located' as const, section }) }
+  return { id: item.id, start, end, ...(section && { paper: 'located' as const, section }) }
 }

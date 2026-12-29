@@ -34,6 +34,82 @@ test('rejects a near title, foreign DOI, suffix collision, conflated authors, da
   expect(audit({ quote: paper.author })).toHaveProperty('error')
 })
 
+const header = [paper.title, paper.author, '2021', 'doi: ' + paper.doi]
+const result = ['Results', quote]
+const related = ['Another fixture record', 'X. Example', '2022', 'doi: 10.0000/another']
+const section = (lines: string[], changes: Partial<typeof paper> = {}, excerpt = quote) =>
+  audit({ paper: { ...paper, ...changes }, quote: excerpt }, file(lines.join('\n')))
+
+test('multiple works or identifiers in one header cannot lend each other metadata', () => {
+  const linked = [...header, 'Associated data DOI: 10.0000/another', ...result]
+  for (const candidate of [
+    section(linked, { doi: '10.0000/another' }),
+    section([...header, ...related, ...result], { doi: '10.0000/another', author: 'X. Example', year: 2022 }),
+    section([...header, ...related, ...result], { doi: undefined }),
+    section([...header, '', ...related.slice(0, 3), ...result], { author: undefined, year: undefined }),
+    section([...header.slice(0, 2), '', ...related, ...result], { doi: '10.0000/another', author: undefined, year: undefined }),
+    section(['Journal of testing', '', ...header, ...result], { title: 'Journal of testing' }),
+    section(['Journal of testing', '', ...header, ...result], { title: 'Journal of testing', author: undefined }),
+    section([paper.title, paper.author, '2021', 'Associated data DOI: 10.0000/another', ...result], { doi: '10.0000/another' }),
+  ]) expect(candidate).toMatchObject({ code: 'identity' })
+})
+
+test('the byline and publication date exclude affiliations, title dates, DOI digits and editorial history', () => {
+  const dates = ['Submitted 2019; published 2021; updated 2022']
+  const timed = [paper.title, paper.author, 'Department of Metrology', ...dates, paper.doi, ...result]
+  expect(section(timed)).toMatchObject({ section: 'body' })
+  for (const change of [{ year: 2019 }, { year: 2022 }, { author: 'Department of Metrology' }]) {
+    expect(section(timed, change)).toMatchObject({ code: 'identity' })
+  }
+  const title = 'Observed in 1998'
+  const doi = '10.2023/report.2016'
+  for (const year of [1998, 2023, 2016]) {
+    expect(section([title, paper.author, doi, ...result], { title, doi, year })).toMatchObject({ code: 'identity' })
+  }
+  for (const date of ['2021 / 2022', 'Received 2021', 'Published online 2021; published in print 2022']) {
+    expect(section([paper.title, paper.author, date, paper.doi, ...result])).toMatchObject({ code: 'identity' })
+  }
+  expect(section([paper.title, paper.author, 'Received 2021', paper.doi, ...result], { year: undefined }))
+    .toMatchObject({ section: 'body' })
+})
+
+test('a locator in the bibliography or a quotation crossing that boundary is not a body passage', () => {
+  for (const heading of ['8. References', '## 6.3 Bibliography', 'IV. Literature cited', '6 参考文献', '【7】参考文献']) {
+    const article = [...header, 'Results', 'End of the main article.', heading, quote]
+    expect(section(article)).toMatchObject({ code: 'identity' })
+    expect(section(article, {}, article.slice(-3).join('\n'))).toMatchObject({ code: 'identity' })
+  }
+  expect(section([...header, ...result, '8. References', 'Other work, 2020'])).toMatchObject({ section: 'body' })
+})
+
+test('the original article cannot claim a result in another concatenated paper', () => {
+  const complete = [...header, 'Results', 'The first result.', '']
+  for (const second of [related, related.slice(0, 3), ['# Another fixture record', 'X. Example', 'Abstract', 'A separate summary']]) {
+    expect(section([...complete, ...second, ...result])).toMatchObject({ code: 'identity' })
+  }
+  expect(section([...complete, ...related, quote])).toMatchObject({ code: 'identity' })
+  expect(section([...complete, ...related.slice(0, 3), quote])).toMatchObject({ code: 'identity' })
+  const merged = [...complete, ...related, ...result]
+  expect(section(merged, {}, 'The first result.')).toMatchObject({ section: 'body' })
+  expect(section(merged, {}, merged.slice(5).join('\n'))).toMatchObject({ code: 'identity' })
+})
+
+test('one normalized DOI may recur in page headers and a body can discuss other DOIs', () => {
+  const proceedings = 'Proceedings of the annual conference'
+  expect(section([proceedings, ...header.slice(1), ...result], { title: proceedings })).toMatchObject({ section: 'body' })
+  const title = 'Introduction to the tested protocol'
+  expect(section([title, paper.author, '发表于2021年', 'Vol. 2 | DOI: ' + paper.doi, ...result], { title }))
+    .toMatchObject({ section: 'body' })
+  const same = 'https://doi.org/10.1234/STUDY.01'
+  expect(section([...header, 'Introduction', '10.0000/another provided the comparison.', ...result])).toMatchObject({ section: 'body' })
+  const article = ['Journal of testing', '', ...header, same, 'https://dx.doi.org/10.1234%2Fstudy.01',
+    'Abstract', 'The summary.', 'Introduction', 'The protocol cited 10.0000/another for comparison.',
+    '\f' + same, '2. Results', quote, 'References', 'Other reference']
+  expect(section(article)).toMatchObject({ section: 'body', start: article.join('\n').indexOf(quote) })
+  expect(section([paper.title, paper.author, '2021', same, 'Abstract', 'A short summary', 'Introduction',
+    '', paper.title, paper.author, '2021', paper.doi, ...result])).toMatchObject({ section: 'body' })
+})
+
 test('search, summaries, failed, generated, unpaired and ambiguous materials cannot certify a quotation', () => {
   for (const input of [
     { kind: 'discovery' as const }, { tool: 'WebFetch' }, { kind: 'write' as const }, { generated: true },
