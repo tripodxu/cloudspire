@@ -16,6 +16,10 @@ const quoteLength = 'Use a unique verbatim passage of 6 to 640 characters after 
 export const evidenceLink = z.strictObject({
   id: receiptId,
   quote: z.string().trim().min(6, quoteLength).max(640, quoteLength).optional().describe('Unique verbatim passage or execution output'),
+  definition: z.strictObject({
+    label: z.string().regex(/^[\p{L}_][\p{L}\p{M}\p{N}_]{0,79}$/u),
+    code: z.string().trim().min(6, quoteLength).max(640, quoteLength),
+  }).optional().describe('With a linked command quote, locate the output label in one line and in a unique code excerpt from the same program. This locates text only.'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
     .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
   observation: z.strictObject({
@@ -365,6 +369,7 @@ export function samePaper(a: EvidenceLink, b: EvidenceLink) {
 type Passage = {
   id: string, start?: number, end?: number, metric?: string, value?: number, row?: number, utc?: string,
   paper?: 'located', section?: 'body' | 'abstract',
+  programRead?: string, outputLine?: number, definition?: { status: 'located', line: number, endLine: number },
 }
 type LinkResult = (Passage & { error?: never }) | { error: string, code: 'source' | 'quote' | 'identity' }
 
@@ -463,10 +468,39 @@ function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnT
     (matches.length ? '' : ' Only the two ends were located.')
 }
 
+function outputLocation(item: StudySource, sources: StudySources, link: EvidenceLink, start: number, end: number): LinkResult {
+  const program = item.programRead && sources.get(item.programRead)
+  const proof = { id: item.id, start, end }
+  const line = (text: string, at: number) => text.slice(0, at).split(/\r\n?|\n/).length
+  if (!program || program.kind !== 'read' || !program.complete || program.superseded ||
+      program.digest !== item.parentDigest || program.index >= item.started) {
+    return link.definition ? { code: 'source', error: 'Use output from the actual run of a previously read, unchanged program.' } : proof
+  }
+  const run = { ...proof, programRead: program.id, outputLine: line(item.text, start) }
+  if (!link.definition) return run
+  // Locate a label in the quoted output and source. Even exact matches
+  // cannot prove the calculation was sound or that a code branch ran.
+  const { code, label } = link.definition
+  const snippet = passage(program.text, code, false)
+  function labels(text: string, from: number, to: number) {
+    const offset = Math.max(0, from - 2)
+    return [...text.slice(offset, to + 2).matchAll(/[\p{L}\p{M}\p{N}_]+/gu)].filter(token =>
+      offset + token.index >= from && offset + token.index + token[0].length <= to && token[0] === label)
+  }
+  if (!snippet || /[\r\n]/.test(item.text.slice(start, end)) || clipped(program.text, snippet.start, snippet.end) ||
+      labels(item.text, start, end).length !== 1 || !labels(program.text, snippet.start, snippet.end).length) {
+    return { code: 'quote', error: 'Copy one output line containing the exact label once, and one unique defining code passage with that label from the linked program. Do not guess a mapping.' }
+  }
+  return { ...run, definition: { status: 'located', line: line(program.text, snippet.start), endLine: line(program.text, snippet.end - 1) } }
+}
+
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
   if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
+  if (link.definition && (item.kind !== 'command' || !link.quote || link.paper || link.observation || link.metric)) {
+    return { code: 'quote', error: 'Use definition only with an exact command output quote.' }
+  }
   if (link.observation || (item.observedColumn && (link.quote || link.metric?.startsWith('points.')))) {
     if (link.observation && !link.metric && !link.quote && !link.paper) {
       const proof = observationProof(item, link.observation)
@@ -489,12 +523,17 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
     return { code: 'quote', error: reason + reread(item, link.paper, search) }
   }
   const { start, end } = match
-  const cut = clipped(item.text, start, end)
+  // A ratio or percentage fragment changes the reported measurement.
+  const cut = clipped(item.text, start, end) || (item.kind === 'command' && (
+    (/\d$/u.test(link.quote) && /^[ \t]*(?:[%％‰]|\/[ \t]*\d)/u.test(item.text.slice(end))) ||
+    (/^\d/u.test(link.quote) && /\d[ \t]*\/[ \t]*$/u.test(item.text.slice(0, start)))
+  ))
   if (cut || (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
     const reason = cut ? 'A quote boundary cuts through a number. ' : ''
     return { code: 'quote', error: reason + 'Quote the full signed value with its metric, including precision and exponent.' +
       reread(item, link.paper, search) }
   }
+  if (item.kind === 'command' && !link.paper) return outputLocation(item, sources, link, start, end)
   const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start, end)
   if (link.paper && !section) {
     return { code: 'identity', error: 'Select one original paper. Check its title, byline, publication year and DOI, then locate a passage before the references or omit the paper.' }

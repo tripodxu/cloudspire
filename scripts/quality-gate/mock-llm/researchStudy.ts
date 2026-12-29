@@ -9,7 +9,7 @@ export const studyTrigger = 'MOCK_RESEARCH_STUDY '
 const prefix = 'toolu_study_'
 const intro = 'Protocol  \n'
 const limits = 'One independent split. Transfer remains untested.\n'
-const program = 'console.log("study-check:" + (6 * 7))'
+const program = 'console.log("study_check:" + (6 * 7))'
 const windows = process.platform === 'win32'
 const shell = windows ? 'PowerShell' : 'Bash'
 const location = windows ? '(Get-Location).Path' : 'pwd'
@@ -77,10 +77,13 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   } })
   const basis = { id: score.id, quote: '"mseSkill":' + score.statistics.mseSkill }
   type Check = { id: string } & ({ quote: string } | { observation: { column: string, utc: string, value: number } })
+  const linked = response(rows, 'commands')?.receipts?.find((row: { programRead?: string }) => row.programRead)
   const review = (key: string, check: Check) => call(key, {
     action: 'review', assessments: [
       { id: 'fit', claim: 'The estimate beats the control on both splits.', verdict: 'refuted', basis, check },
-      { id: 'transfer', claim: 'Transfer has not been tested.', verdict: 'blocked', limitation: 'Need a second site.' },
+      { id: 'transfer', claim: 'Transfer has not been tested.', verdict: 'blocked', limitation: 'Need a second site.',
+        ...(linked && { basis: { id: linked.id, quote: 'study_check:42', definition: { label: 'study_check', code: program } } }),
+      },
     ],
   })
   const series = response(rows, 'change')
@@ -227,13 +230,17 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.deepEqual([ordinary.tool, ordinary.state, run.tool, run.state], [shell, 'ok', shell, 'ok'])
     assert.ok(!('programRead' in ordinary), 'Printing the directory must not count as a program run')
     assert.equal(run.programRead, script.id)
-    assert.match(text(rows.find(row => row.tool_use_id === prefix + 'run')!), /^study-check:42(?:\s|$)/)
+    assert.match(text(rows.find(row => row.tool_use_id === prefix + 'run')!), /^study_check:42(?:\s|$)/)
     const review = get('review')
     assert.equal(review?.status, 'partial')
     assert.equal(review.blocked, 1)
     assert.equal(review.readBack, 1, 'The approved Write and independent full Read should verify one file')
     const [fit, transfer] = review.assessments
     assert.deepEqual([fit.id, fit.verdict, transfer.id, transfer.verdict], ['fit', 'refuted', 'transfer', 'blocked'])
+    const [located] = transfer.links
+    assert.deepEqual([located.id, located.programRead, located.outputLine], [run.id, script.id, 1])
+    assert.deepEqual(located.definition, { status: 'located', line: 1, endLine: 1 })
+    assert.doesNotMatch(JSON.stringify(review), /study_check|console\.log/)
     assert.deepEqual(fit.links.map((link: { id: string }) => link.id), [get('score').id, get('holdout').id])
     assert.notEqual(get('score').id, get('holdout').id)
     assert.doesNotMatch(JSON.stringify(review), /obs,estimate,control|mseSkill/)

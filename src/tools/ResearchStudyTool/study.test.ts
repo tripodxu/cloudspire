@@ -133,6 +133,52 @@ test('a linked program prompts a check of metric definitions without attributing
   expect(unlinked.next).not.toMatch(/threshold.+exact count/i)
 })
 
+test('a reported metric locates one exact output line and its own unchanged program, without echoing either', () => {
+  const s = session()
+  s.run(plan)
+  const program = '/private/run.py'
+  const code = 'positive_days = sum(v > 0 for v in hourly_means)'
+  const content = ['from helpers import hourly_means', code, 'print("positive_days", positive_days)'].join('\n')
+  s.record('Read', { file_path: program }, content.split('\n').map((v, i) => (i + 1) + '\t' + v).join('\n'),
+    false, { type: 'text', file: { filePath: program, numLines: 3, totalLines: 3, startLine: 1, content } })
+  const script = s.last()
+  const output = s.command('python ' + program, 'dry_days=4/8\npositive_days=4/6')
+  const basis = { id: output.id, quote: 'positive_days=4/6', definition: { label: 'positive_days', code } }
+  const assess = (b: object) => s.run(review({ basis: b, verdict: 'inconclusive', limitation: 'No independent check.' }))
+  const result = assess(basis)
+  expect(result).toMatchObject({ status: 'partial', assessments: [{ links: [
+    { id: output.id, programRead: script, outputLine: 2, definition: { status: 'located', line: 2, endLine: 2 } },
+  ] }] })
+  expect(JSON.stringify(result)).not.toMatch(/positive_days|hourly_means|private|4\/6/)
+  for (const bad of [
+    { quote: 'dry_days=4/8' }, { quote: 'positive_days=4' }, { quote: output.quote },
+    { definition: { label: 'days', code } }, { definition: { label: 'positive_days', code: 'positive_days = 4' } },
+    { id: script, quote: code }, { metric: 'positive_days' },
+  ]) {
+    expect(assess({ ...basis, ...bad })).toMatchObject({ status: 'revise' })
+  }
+  s.readScript(program, 'print("new calculation")')
+  expect(assess(basis)).toMatchObject({ status: 'revise' })
+})
+
+test('a changed or repeated program passage cannot explain a different run or a second output label', () => {
+  const s = session()
+  s.run(plan)
+  const code = 'rate = mean(values)'
+  s.readScript('/data/v1.py', code)
+  s.readScript('/data/v2.py', code + '; ' + code)
+  s.readScript('/data/v3.py', 'rate = median(values)')
+  for (const [name, quote] of [['v2', 'rate=20%'], ['v3', 'rate=20%'], ['v1', 'rate=20%, rate=50%']] as const) {
+    const basis = { ...s.command('python /data/' + name + '.py', quote), definition: { label: 'rate', code } }
+    expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Unknown provenance.' })))
+      .toMatchObject({ status: 'revise' })
+  }
+  const actual = s.command('python /data/v1.py', 'rate=20%')
+  const incomplete = { ...actual, quote: 'rate=20' }
+  expect(s.run(review({ basis: incomplete, verdict: 'inconclusive', limitation: 'Not independently confirmed.' })))
+    .toMatchObject({ status: 'revise' })
+})
+
 test('analysis distinguishes completed commands from direct runs of an inspected program', () => {
   const s = session()
   s.run({ ...plan, deliverable: 'program' })
