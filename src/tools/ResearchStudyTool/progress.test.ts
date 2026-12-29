@@ -375,6 +375,11 @@ test('a first long file reserves separate draft, commit, read and review turns o
     note(program, 6, [...writer, ...writer.slice(1)])]) {
     expect(skip).not.toContain('one short first part')
   }
+  const revise = capable({ ...schema, source: {}, edits: {} })
+  expect(note(program, 6, revise)).toContain('old_string')
+  expect(first).not.toContain('old_string')
+  expect(note(program, 6, capable({ ...schema, edits: {} }))).not.toContain('old_string')
+  expect(note(program, 6, revise, true)).not.toContain('old_string')
   const part = pair('first', 'mcp__store__write', {}, JSON.stringify({
     kind: 'draft', saved: false, parts: 1, id: 'c'.repeat(24),
   }))

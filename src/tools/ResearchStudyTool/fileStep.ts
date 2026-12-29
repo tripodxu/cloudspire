@@ -174,7 +174,7 @@ function draftRoute(tools: readonly StudyTool[], writers: Set<string>) {
   if (tools.some(t => t.name === 'Write')) {
     if (!tools.some(t => t.name === 'Read')) return
     const { nativeWriter, nativeStudyTool } = require('../../query/studyWriter.js') as typeof import('../../query/studyWriter.js')
-    if (nativeWriter(tools as Tools) && nativeStudyTool(tools as Tools)) return 'ResearchStudy stage'
+    if (nativeWriter(tools as Tools) && nativeStudyTool(tools as Tools)) return { stage: 'ResearchStudy stage', edits: true }
     return
   }
   if (writers.size !== 1) return
@@ -183,7 +183,10 @@ function draftRoute(tools: readonly StudyTool[], writers: Set<string>) {
   const rows = tools.filter(t => t.name === pair[0]!.name.slice(0, -5) + 'read')
   const fields = pair[0]!.inputJSONSchema?.properties
   if (rows.length === 1 && fields && ['name', 'text', 'stage', 'after', 'commit'].every(field =>
-    Object.hasOwn(fields, field))) return 'the selected writer’s own stage option'
+    Object.hasOwn(fields, field))) return {
+      stage: 'the selected writer’s own stage option',
+      edits: Object.hasOwn(fields, 'source') && Object.hasOwn(fields, 'edits'),
+    }
 }
 
 // The model marks a file goal when planning a user-requested deliverable.
@@ -263,8 +266,10 @@ export function fileStep(
     const route = draftRoute(tools, writers)
     if (route) return {
       message: (recovering ? 'Reduce scope again. Do not resume a partial call. ' : '') +
-        'Only if requested and permitted, focus on one objective. For a nontrivial script, use ' + route +
-        ' for one short first part now and stop. Start with loading and an input check. Use a second part for the test and control. ' +
+        'Only if requested and permitted, focus on one objective. ' +
+        (route.edits ? 'For a small fix to a fully read program, stage source and edits for a new file instead of rewriting it. Use unique literal old_string and new_string pairs. ' : '') +
+        'For a new nontrivial script, use ' + route.stage + ' for one short first part now and stop. ' +
+        'Start with loading and an input check. Use a second part for the test and control. ' +
         programCheck + ' ' +
         metricLabels + ' Keep each part small. Save, read back, review and report in separate turns. A draft is unsaved. No code dump in chat.',
     }

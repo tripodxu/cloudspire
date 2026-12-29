@@ -114,7 +114,7 @@ function visibleText(content: unknown, history: StudyHistory) {
   return ''
 }
 
-function dependencyKey(path: string) {
+export function dependencyKey(path: string) {
   const file = /^[A-Za-z]:[\\/]/.test(path) ? path.replaceAll('\\', '/').toLowerCase() : path
   return fingerprint(['file', file])
 }

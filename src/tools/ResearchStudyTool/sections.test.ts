@@ -13,11 +13,11 @@ const plan = { action: 'plan', purpose: 'design', objectives: [
 
 function turn() {
   const rows: Message[] = [{ type: 'user', uuid: 'main', message: { content: 'Run the study.' } } as unknown as Message]
-  const add = (input: object, result: object, name = 'ResearchStudy', failed = false) => {
+  const add = (input: object, result: object, name = 'ResearchStudy', failed = false, body = JSON.stringify(result)) => {
     const id = 'call_' + rows.length
     rows.push({ type: 'assistant', uuid: id, message: { content: [{ type: 'tool_use', id, name, input }] } } as unknown as Message)
     rows.push({ type: 'user', uuid: id + '_end', sourceToolAssistantUUID: id, toolUseResult: result,
-      message: { content: [{ type: 'tool_result', tool_use_id: id, content: JSON.stringify(result), is_error: failed }] },
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content: body, is_error: failed }] },
     } as unknown as Message)
   }
   const run = (input: object) => {
@@ -88,4 +88,59 @@ test('names and counts are bounded and the target must be explicit', () => {
   expect(s.run({ ...first, text: '雨'.repeat(3000) })).toMatchObject({ status: 'revise' })
   for (let i = 0; i < 12; i++) expect(s.run({ ...first, file_path: target + i }).status).toBe('staged')
   expect(s.run(first)).toMatchObject({ status: 'revise' })
+})
+
+const original = resolve('study', 'original.md')
+const sourceText = 'Full original\nUse metric one\nKeep this annotation.'
+function sourceTurn(content = sourceText, total = 3) {
+  const s = turn()
+  s.run(plan)
+  const read = (content: string, totalLines = 3) => {
+    const lines = content.split('\n')
+    s.add({ file_path: original }, { type: 'text', file: {
+      filePath: original, startLine: 1, numLines: lines.length, totalLines, content,
+    } }, 'Read', false, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
+    const receipts = s.run({ action: 'inspect' }).receipts as { id: string }[]
+    return receipts[0]!.id
+  }
+  const source = read(content, total)
+  const edits = [{ old_string: 'metric one', new_string: 'metric two' }]
+  return { ...s, read, edit: { action: 'stage', file_path: target, source, edits } }
+}
+
+test('a small exact revision stages the full visible document for a separate write and readback', () => {
+  const s = sourceTurn()
+  const result = s.run(s.edit)
+  expect(result).toMatchObject({ status: 'staged', parts: 1, saved: false })
+  expect(JSON.stringify(result)).not.toMatch(/metric|original\.md|paper\.md|annotation/)
+  expect(s.drafts().get(target)?.content).toBe(sourceText.replace('one', 'two'))
+  expect(s.run(s.edit).status).toBe('revise')
+  const append = s.run({ ...first, text: '\nCheck independently.', after: result.id })
+  expect(append).toMatchObject({ status: 'staged', parts: 2, saved: false })
+  expect(s.drafts().get(target)?.content).toEndWith('Keep this annotation.\nCheck independently.')
+  const receipts = collectStudyReceipts(s.rows)
+  expect(receipts.receipts.map(row => row.kind)).toEqual(['read'])
+  receipts.checkpoints.find(check => (check.result as { status?: string }).status === 'staged')!.started = 2
+  expect(currentDrafts(receipts, 2).size).toBe(0)
+  s.read(sourceText.replace('one', 'three'))
+  expect(s.drafts().size).toBe(0)
+  expect(s.run(s.edit).status).toBe('revise')
+})
+
+test('a revision needs a complete current native read, a different target and one unambiguous request form', () => {
+  const s = sourceTurn()
+  for (const bad of [{ text: 'also supply text' }, { after: '1'.repeat(24) }, { edits: undefined },
+    { source: undefined }, { edits: [] }, { edits: [{ old_string: 'a', new_string: 'b', extra: true }] }]) {
+    expect(studyInput.safeParse({ ...s.edit, ...bad }).success).toBe(false)
+  }
+  for (const bad of [{ source: '0'.repeat(24) }, { file_path: original },
+    { edits: [{ old_string: 'absent', new_string: 'replacement' }] }]) {
+    expect(s.run({ ...s.edit, ...bad }).status).toBe('revise')
+  }
+  const partial = sourceTurn(sourceText, 4)
+  expect(partial.run(partial.edit).status).toBe('revise')
+  expect(partial.drafts().size).toBe(0)
+  const history = collectStudyReceipts(s.rows)
+  expect(history.receipts[0]?.complete).toBe(true)
+  expect(s.drafts().size).toBe(0)
 })

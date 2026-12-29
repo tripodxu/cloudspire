@@ -7,6 +7,7 @@ import type { MockReply, MockRequest } from './scriptedModel'
 
 export const studyTrigger = 'MOCK_RESEARCH_STUDY '
 const prefix = 'toolu_study_'
+const template = 'Protocol (working copy)'
 const intro = 'Protocol  \n'
 const limits = 'One independent split. Transfer remains untested.\n'
 const program = 'console.log("study_check:" + (6 * 7))'
@@ -50,7 +51,7 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   }
   const spec = prompt.slice(studyTrigger.length)
   if (spec === 'fresh') return seen('fresh') ? done : call('fresh', { action: 'inspect' })
-  const [first, second, destination] = JSON.parse(spec)
+  const [first, second, destination, draftSource] = JSON.parse(spec)
   if (!seen('plan')) return call('plan', {
     action: 'plan', purpose: 'analysis', objectives: [
       { id: 'fit', question: 'Is the estimate better?', test: 'Compare MSE on two splits', alternative: 'Missing pairs' },
@@ -97,12 +98,17 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   const holdout = response(rows, 'holdout')
   if (holdout?.status !== 'computed') return done
   if (destination) {
+    if (!seen('template')) return call('template', { file_path: draftSource }, 'Read')
+    if (!seen('inspectTemplate')) return call('inspectTemplate', { action: 'inspect' })
     const start = response(rows, 'draft')
     const end = response(rows, 'append')
     if (!seen('draft')) {
-      const stages = request.tools?.find(tool => tool.name === 'ResearchStudy')?.input_schema?.properties?.action?.enum
-      if (!stages?.includes('stage')) return done
-      return call('draft', { action: 'stage', file_path: destination, text: intro })
+      const fields = request.tools?.find(tool => tool.name === 'ResearchStudy')?.input_schema?.properties
+      if (!fields?.action?.enum?.includes('stage') || !fields.edits) return done
+      const source = original('inspectTemplate')
+      if (!source) return done
+      return call('draft', { action: 'stage', file_path: destination, source,
+        edits: [{ old_string: '(working copy)', new_string: ' \n' }] })
     }
     if (!start?.id || start?.saved !== false) return done
     if (!seen('append')) return call('append', { action: 'stage', file_path: destination, text: limits, after: start.id })
@@ -129,7 +135,7 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
 
 export async function runResearchStudy(ctx: LiveContext, readResults: () => Result[]) {
   const files = [join(ctx.workRoot, 'study-first.csv'), join(ctx.workRoot, 'study-check.csv')]
-  files.push(join(ctx.workRoot, 'study-protocol.md'))
+  files.push(join(ctx.workRoot, 'study-protocol.md'), join(ctx.workRoot, 'study-working-copy.md'))
   const spec = JSON.stringify(files)
   const path = join(ctx.workRoot, 'study-check.js')
   assert.ok([process.execPath, path].every(value => /^[\p{L}\p{M}\p{N} ._:/\\+-]+$/u.test(value)),
@@ -183,6 +189,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
       '5,7,5,01,2020-10-30T02:00:00Z',
     ].join('\n'))
     writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5')
+    writeFileSync(files[3]!, template, { flag: 'wx' })
     writeFileSync(path, program, { flag: 'wx' })
     programs.set(spec, { path, command })
     ctx.pinRuntime(socket)
@@ -215,6 +222,8 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.deepEqual([issue.code, issue.objective, issue.link], ['quote', 'fit', 'check'])
     assert.match(issue.advice, /verbatim/)
     assert.equal(get('draft')?.saved, false)
+    assert.equal(get('draft')?.bytes, Buffer.byteLength(intro))
+    assert.equal(readFileSync(files[3]!, 'utf8'), template)
     assert.equal(get('append')?.parts, 2)
     assert.equal(readFileSync(files[2]!, 'utf8'), intro + limits)
     assert.match(text(rows.find(row => row.tool_use_id === prefix + 'readBack')!), /Transfer remains untested/)

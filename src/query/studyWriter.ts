@@ -44,7 +44,7 @@ export function withStudyWriter(tools: Tools, messages: Message[]): Tools {
   const staged: Tool = { ...study, inputJSONSchema: stageSchema,
     async prompt(options) {
       return (await study.prompt(options)) +
-        ' For a long requested file, start early. Stage one small complete section per response with action stage, file_path and text. Continue with after using the previous id. Finish with Write using only the identical file_path and study_draft. Reserve time to read back, review and report. Never count a draft as delivered or run.'
+        ' For a long requested file, start early. Stage one small complete section per response with action stage, file_path and text. Continue with after using the previous id. For a small revision to a long file, stage a new path using source (the complete native Read id) and edits instead of text. Keep each old_string unique and literal. Finish with Write using only the identical file_path and study_draft. Reserve time to read back, review and report. Never count a draft as delivered or run.'
     },
   }
   if (!drafts.size) return tools.map(tool => tool === study ? staged : tool)
