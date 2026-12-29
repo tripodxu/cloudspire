@@ -1,7 +1,7 @@
 import type { Message } from '../../types/message.js'
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
-import { authorYearCitation, narrativeCitation } from '../../shared/researchProse.js'
+import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { auditLink, studySources, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
@@ -155,7 +155,7 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
       mark(m.index, value, 'identifier', papers.filter(p => matchingDoi(value, p)))
     }
   }
-  for (const pattern of [authorYearCitation, narrativeCitation]) {
+  for (const pattern of [authorYearCitation, narrativeCitation, reportingCitation]) {
     for (const m of text.matchAll(pattern)) {
       mark(m.index, m[0], 'author', papers.filter(p => sameByline(p, m[0])))
     }
@@ -188,13 +188,61 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
   return result + raw.slice(offset(cursor))
 }
 
+const referencesHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)\s*[:：]?\s*$/iu
+const listItem = /^([ \t]*(?:[-*+]|\[\d+\]|\d+[.)])\s+)/u
+const bylineEntry = /^[\p{L}\p{M}.,&'’ -]{2,100}[（(]\d{4}[）)][.,，。]\s*\S/u
+const referenceTable = /[|][^|\r\n]*[|]/u
+
+// A citation list may contain fields (journal, pages, author initials) we
+// have no evidence for. Render the located record from the receipt instead
+// of approving the rest of a line because its DOI happened to be genuine.
+function referenceItem(raw: string, papers: Paper[], notice: string) {
+  const prefix = listItem.exec(raw)?.[0] ?? ''
+  const suffix = raw.slice(raw.trimEnd().length)
+  const text = compact(raw.slice(prefix.length).replace(/[\p{Cf}*\u0060]/gu, ''))
+  const matches = new Set<string>()
+  for (const paper of papers) {
+    const title = compact(paper.title)
+    const parts = text.split(title)
+    if (parts.length !== 2 || !/(?:^|[\s\p{P}])$/u.test(parts[0]!) ||
+        !/^(?:$|[\s\p{P}])/u.test(parts[1]!)) continue
+    const outside = parts.join(' ')
+    const doi = paper.doi && normalizeDoi(paper.doi)
+    const ids = [...outside.matchAll(bareDoi)]
+    if (ids.some(m => !doi || !matchingDoi(m[0].replace(/[.,;:|)\]]+$/u, ''), paper))) continue
+    if (paper.year && [...outside.matchAll(/[（(](\d{4})[）)]/gu)].some(m => Number(m[1]) !== paper.year)) continue
+    if (outside.search(identifiers) >= 0) continue
+    const author = paper.author && compact(paper.author)
+    const fields = [author, paper.year && '(' + paper.year + ')', '《' + title + '》', doi && 'https://doi.org/' + doi]
+    const entry = fields.filter(Boolean).join(' ')
+    if (/[\r\n<>|\u0060]|\]\s*\(/u.test(entry)) continue
+    matches.add(entry)
+  }
+  const approved = matches.size === 1 && filterProse(text, papers, notice) === text
+    ? matches.values().next().value : undefined
+  return prefix + (approved ?? notice) + suffix
+}
+
+function startsReference(line: string, inList: boolean) {
+  const item = listItem.exec(line)?.[0]
+  const plain = line.slice(item?.length ?? 0).replace(/[*_\u0060]/gu, '').trim()
+  if (inList && (item || /\d{4}|[《『]/u.test(plain))) return true
+  if (item?.includes('[') && /\b\d{4}\b/u.test(plain)) return true
+  if (bylineEntry.test(plain) && /,\s*\p{Lu}\./u.test(plain)) return true
+  // Consecutive Markdown cells in the same bibliographic row are one
+  // record even if an unverified journal name interrupts the fields.
+  return referenceTable.test(plain) && (plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0) &&
+    (/[《『]/u.test(plain) || plain.search(narrativeCitation) >= 0 || plain.search(authorYearCitation) >= 0)
+}
+
 function display(text: string, papers: Paper[]) {
   const notice = warning(text)
-  let fence = '', references = false, paragraph = ''
+  let fence = '', references = false, paragraph = '', entry = ''
   const output: string[] = []
   function flush() {
+    if (entry) output.push(referenceItem(entry, papers, notice))
     if (paragraph) output.push(filterProse(paragraph, papers, notice))
-    paragraph = ''
+    entry = paragraph = ''
   }
   function literal(value: string) {
     flush()
@@ -211,15 +259,26 @@ function display(text: string, papers: Paper[]) {
     }
     if (marker) { fence = marker; literal(line); continue }
     if (!line.trim()) { literal(line); continue }
-    if (/^ {0,3}(?:#{1,6}\s*)?(?:references|bibliography|参考文献|參考文獻|참고문헌)\s*[:：]?\s*$/iu.test(line)) references = true
-    else if (/^ {0,3}#/.test(line)) references = false
-    const entry = /^(\s*(?:[-*]|\[\d+\]|\d+[.)])?\s*)([\p{L}\p{M}.,&'’ -]{2,100})[（(](\d{4})[）)][.,，。]\s*\S/u.exec(line)
-    if (entry && (references || entry[1]!.includes('[') || /,\s*\p{Lu}\./u.test(entry[2]!)) && !papers.some(p =>
-      p.year === Number(entry[3]) && p.author && entry[2]!.includes(compact(p.author).split(' ').at(-1)!) &&
-      compact(line).includes(compact(p.title)))) {
-      literal(entry[1] + notice + line.slice(line.trimEnd().length))
+    if (referencesHeading.test(line.replace(/[*_]/gu, '').trim())) {
+      references = true
+      literal(line)
       continue
     }
+    if (/^ {0,3}#/u.test(line)) { references = false; flush() }
+    if (entry && /^[ \t]+/u.test(line) && !listItem.test(line) && !referenceTable.test(line)) {
+      entry += line
+      continue
+    }
+    if (startsReference(line, references)) {
+      flush()
+      entry = line
+      continue
+    }
+    if (entry && references && !listItem.test(line) && !referenceTable.test(line)) {
+      entry += line
+      continue
+    }
+    if (entry) flush()
     for (const [i, part] of line.split(/(\u0060+[^\u0060]*\u0060+)/gu).entries()) {
       // Backticks around a bare DOI are common in Markdown bibliographies.
       if (i % 2 && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)

@@ -185,3 +185,47 @@ test('a lead, a rejected correction, a lost source and a stale review cannot aut
   expect(valid.run({ action: 'review', assessments: [{ ...valid.assessment, basis: wrong }] }).status).toBe('revise')
   expect(studyPublicationFilter(valid.rows)?.(first.doi)).not.toContain(first.doi)
 })
+
+test('a bibliographic item is one record even across mixed Markdown and unanchored journal details', () => {
+  const checked = studyPublicationFilter(reviewed().rows)!
+  const unknown = studyPublicationFilter([user(envelope + 'Inspect the bibliography.')])!
+  for (const entry of [
+    '## References\nFixture, A. (2020). First fixture study. Unchecked Journal 27. ' + other.doi,
+    '| Fixture et al. (2020) | 《First fixture study》 | Unchecked Journal | [DOI](https://doi.org/' + other.doi + ') |',
+    '### **参考文献**\n[1] **A. Fixture** (2020). *Second fixture study*. **Unchecked Journal**.',
+    'References:\n[2] Example B. A nonexistent title. Unchecked Journal. 2021;27(4):1–4.',
+    'References:\n3. A. Fixture (2020).\n   Unchecked title.\n   Unchecked Journal. ' + first.doi,
+  ]) {
+    for (const filter of [checked, unknown]) {
+      const safe = filter(entry)
+      expect(safe).not.toMatch(/Unchecked|nonexistent|test-b|Second fixture study/)
+      expect(safe).toMatch(/unverified|未核验/u)
+      expect(filter(safe)).toBe(safe)
+    }
+  }
+  const item = '## References\n1. Fixture, A. (2020). *First fixture study*. Unchecked Journal 9. ' + first.doi
+  const verified = checked(item)
+  expect(verified).toContain(first.title)
+  expect(verified).toContain(first.doi)
+  expect(verified).not.toContain('Unchecked')
+  expect(checked(verified)).toBe(verified)
+  expect(unknown(item)).not.toMatch(/Fixture|Unchecked|test-a|First fixture study/)
+})
+
+test('single author narrative claims cannot change a known year or invent an author', () => {
+  const s = turn()
+  s.run(s.plan)
+  const basis = s.read({ ...first, author: 'Alice Fixture' })
+  const check = s.read(other)
+  const review = (claim: string) => s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'supported', claim, basis, check }] })
+  for (const claim of ['Alice Fixture (2010) reported an effect.', 'Fixture (2010) found a bias.', 'Example (2010) contradicts this.']) {
+    expect(review(claim).status).toBe('revise')
+  }
+  expect(review('The estimates agree.').status).toBe('reviewed')
+  const filter = studyPublicationFilter(s.rows)!
+  expect(filter('Alice Fixture (2010) reported an effect.')).not.toContain('2010')
+  expect(filter('Fixture (2010) found a bias.')).not.toContain('2010')
+  expect(filter('Alice Fixture (2020) reported an effect.')).toBe('Alice Fixture (2020) reported an effect.')
+  expect(filter('At Station A (2021) we measured a change.')).toBe('At Station A (2021) we measured a change.')
+  expect(filter('At North Station (2021) the record ends.')).toBe('At North Station (2021) the record ends.')
+})
