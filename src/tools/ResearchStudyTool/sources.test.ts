@@ -119,12 +119,16 @@ test('a failed paper link identifies the first unverified field without echoing 
 
 test('duplicate and clipped quotes report bounded original coordinates without exposing the source', () => {
   const repeated = 'sample label'
-  const body = [...header, 'Results', '   sample   label', '📄 sample label', repeated].join('\r\n')
+  const body = [...header, 'Results 📄', '   sample   label', '📄 sample label', repeated].join('\r\n')
   const duplicate = audit({ quote: repeated }, file(body))
   expect(duplicate).toMatchObject({ code: 'quote' })
   expect(duplicate.error).toContain('more than once')
   expect(duplicate.error).toContain('6:4–6:17')
   expect(duplicate.error).toContain('7:4–7:15')
+  expect(duplicate.error).toContain('zero-based UTF-16')
+  expect(duplicate.error).toContain(`${body.indexOf('   sample')}, ${body.indexOf('📄 sample')}`)
+  expect(duplicate.error).toMatch(/reader.*support/i)
+  expect(duplicate.error).toMatch(/rereading only/i)
   expect(duplicate.error).not.toContain('8:1')
   expect(duplicate.error).not.toContain(repeated)
   expect(passage(body, repeated, true)).toBeUndefined()
@@ -148,13 +152,16 @@ test('two unique exact ends can point to a passage to reread but never repair a 
   expect(issue.error).toContain('No exact match')
   expect(issue.error).toContain('hyphens')
   expect(issue.error).toContain('6:1–7:26')
+  expect(issue.error).toContain(String(article.indexOf(broken)))
+  expect(issue.error).toContain('Only the two ends were located.')
   expect(issue.error).not.toContain('Workers')
   expect(issue.error).not.toContain(paper.title)
   expect(passage(article, excerpt, true)).toBeUndefined()
   expect(audit({ quote: 'proofing in older rooms.' }, file(article))).toMatchObject({ section: 'body' })
   const missing = audit({ quote: 'unrelated assertion from a different paper' }, file(article))
   expect(missing.error).toContain('No exact match')
-  expect(missing.error).not.toMatch(/\d+:\d+/)
+  expect(missing.error).toMatch(/short direct quote.*signs.*multipliers/i)
+  expect(missing.error).not.toMatch(/\d+:\d+|offset|unrelated assertion|Workers/i)
 })
 
 test('no guessed location for an ambiguous, cross-boundary, incomplete or untrusted source', () => {
@@ -173,9 +180,9 @@ test('no guessed location for an ambiguous, cross-boundary, incomplete or untrus
   ]) {
     const issue = audit(changed, input)
     expect(issue).toHaveProperty('error')
-    expect(issue.error).not.toMatch(/\d+:\d+/)
+    expect(issue.error).not.toMatch(/\d+:\d+|offset/i)
   }
-  expect(audit({ ...changed, paper: { ...paper, year: 2000 } }, row).error).not.toMatch(/\d+:\d+/)
+  expect(audit({ ...changed, paper: { ...paper, year: 2000 } }, row).error).not.toMatch(/\d+:\d+|offset/i)
 })
 
 test('quote length validation names both bounds without echoing the rejected text', () => {

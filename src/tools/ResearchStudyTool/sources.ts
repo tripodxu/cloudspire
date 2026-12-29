@@ -512,16 +512,19 @@ function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnT
       first = br.index + br[0].length
       line++
     }
-    return `${line}:${offset - first + 1}`
+    return { first, position: `${line}:${offset - first + 1}` }
   }
   const bounds = ranges.flatMap(({ start, end }) => {
     if (/\f|\n[^\S\n]*\n/u.test(text.slice(start, end).replace(/\r\n?/g, '\n'))) return []
     if (paper && locatePaper(paper, text, start, end) !== 'body') return []
-    return [`${point(start)}–${point(end - 1)}`]
+    const from = point(start)
+    return [{ first: from.first, range: `${from.position}–${point(end - 1).position}` }]
   })
   if (!bounds.length) return ''
-  return ` Reread receipt line:column (1-based UTF-16, inclusive) ${bounds.join(', ')}.` +
-    (matches.length ? '' : ' Only the two ends were located.')
+  const starts = [...new Set(bounds.map(b => b.first))]
+  return ` Reread receipt line:column (1-based UTF-16, inclusive) ${bounds.map(b => b.range).join(', ')}.` +
+    (matches.length ? '' : ' Only the two ends were located.') +
+    ` If the reader supports zero-based UTF-16 offsets, use line starts ${starts.join(', ')} for rereading only.`
 }
 
 function outputLocation(item: StudySource, sources: StudySources, link: EvidenceLink, start: number, end: number): LinkResult {
@@ -579,7 +582,11 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
     const reason = repeated
       ? 'This phrase occurs more than once. Extend it with unique adjacent words.'
       : 'No exact match. Copy a unique verbatim phrase from one printed line. Retain case, signs and hyphens. Avoid joining split words.'
-    return { code: 'quote', error: reason + reread(item, link.paper, search) }
+    const location = reread(item, link.paper, search)
+    const advice = !location && !repeated && item.kind === 'read'
+      ? ' Use a short direct quote with the original signs, multipliers and units. Do not convert values.'
+      : ''
+    return { code: 'quote', error: reason + location + advice }
   }
   const { start, end } = match
   // A ratio or percentage fragment changes the reported measurement.
