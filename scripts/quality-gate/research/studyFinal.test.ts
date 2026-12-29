@@ -43,7 +43,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       const record = await runStudy(parseStudyArgs([
         '--input', source, '--question', question, '--out', out, '--allow-live', '--max-turns', '4',
       ]), async () => ({
-        model: 'mock-model', close() {},
+        model: cutoff === 'text' ? 'gpt-5.2' : 'mock-model', close() {},
         async send(body, signal) {
           const reply = await fetch(mock.url + '/v1/messages', {
             method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
@@ -64,6 +64,9 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       if (!('requests' in record)) throw Error('Missing study requests')
       expect(record.requests).toHaveLength(4)
       expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
+      expect(record.requests.at(-1)).toMatchObject({
+        deliveryControls: { cli: { effort: cutoff === 'text' ? 'low' : 'omitted' } },
+      })
       expect(replies).toBe(4)
       expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
     } finally {
@@ -138,3 +141,48 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
       expect(JSON.stringify(gateway.receipts)).not.toContain('Output token limit')
     } finally { gateway.close() }
   })
+
+test('delivery diagnostics record only bounded wire controls and distinguish omission from unavailable translation', async () => {
+  for (const [format, wire, thinking, effort] of [
+    ['anthropic', '{"thinking":{"type":"disabled"},"output_config":{"effort":"low"}}', 'disabled', 'low'],
+    ['openai_chat', '{"reasoning_effort":"minimal","thinking":{"type":"private-label"}}', 'other', 'minimal'],
+    ['openai_responses', '{"reasoning":{"effort":"none","summary":"private-text"}}', 'omitted', 'none'],
+    ['openai_responses', '{"reasoning":{"effort":"private-effort"}}', 'omitted', 'other'],
+    ['openai_chat', 'private-invalid-body', 'unavailable', 'unavailable'],
+  ] as const) {
+    let observed = 0
+    const gateway = studyGateway({
+      model: 'mock-model', close() {},
+      async send(_body, _signal, observe) {
+        if (observe) {
+          observed++
+          observe(format, wire)
+        }
+        return new Response(null)
+      },
+    }, 2, new AbortController().signal, false)
+    try {
+      const result = { type: 'tool_result', tool_use_id: 'private-id', content: 'private-result' }
+      for (const last of [false, true]) {
+        const response = await fetch(gateway.endpoint + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': gateway.key },
+          body: JSON.stringify({
+            model: 'mock-model', max_tokens: 512, thinking: { type: 'disabled' },
+            output_config: { effort: 'low', other: 'private-incoming' },
+            tools: last ? [] : expectedStudyTools(false).map(name => ({ name })),
+            tool_choice: { type: last ? 'none' : 'auto' },
+            messages: [{ role: 'user', content: last ? [result, reminder] : [result] }],
+          }),
+        })
+        await response.body?.cancel()
+        expect(response.status).toBe(200)
+      }
+      expect(observed).toBe(1)
+      expect(gateway.receipts[0]).not.toHaveProperty('deliveryControls')
+      expect(gateway.receipts[1]).toMatchObject({ deliveryControls: {
+        cli: { thinking: 'disabled', effort: 'low' }, upstream: { format, thinking, effort },
+      } })
+      expect(JSON.stringify(gateway.receipts)).not.toContain('private')
+    } finally { gateway.close() }
+  }
+})

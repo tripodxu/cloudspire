@@ -111,6 +111,7 @@ import { createDumpPromptsFetch } from './services/api/dumpPrompts.js'
 import { shouldCaptureApiTrace } from './services/api/traceCapture.js'
 import { StreamingToolExecutor } from './services/tools/StreamingToolExecutor.js'
 import { queryCheckpoint } from './utils/queryProfiler.js'
+import { getEffortEnvOverride, isEffortLevel } from './utils/effort.js'
 import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
@@ -790,10 +791,19 @@ async function* queryLoop(
           // turn in which to answer. Only an active main study reserves it.
           delivery = activeStudy && remaining === 1
           const guard = delivery ? createStudyDeliveryGuard() : undefined
+          // Spend the last, tool-free request on visible output. Adapters can
+          // require thinking or suppress effort independently. Keep explicit
+          // opt-outs and provider-specific numeric values intact.
+          const scopedEffort = toolUseContext.options.effortValueOverridesEnv
+          const envEffort = delivery && !(scopedEffort && appState.effortValue !== undefined)
+            ? getEffortEnvOverride() : undefined
+          const chosenEffort = envEffort === undefined ? appState.effortValue : envEffort
+          const lowEffort = delivery && (chosenEffort === undefined ||
+            (typeof chosenEffort === 'string' && isEffortLevel(chosenEffort)))
           const responseStream = deps.callModel({
             messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
-            thinkingConfig: toolUseContext.options.thinkingConfig,
+            thinkingConfig: delivery ? { type: 'disabled' } : toolUseContext.options.thinkingConfig,
             // A few compatible endpoints select tools even with choice=none.
             // Retain prior tool results but offer no new actions on delivery.
             tools: delivery ? [] : retryTool ? [retryTool]
@@ -830,10 +840,9 @@ async function* queryLoop(
               ),
               queryTracking,
               openAITurnState,
-              effortValue: appState.effortValue,
-              effortValueOverridesEnv:
-                toolUseContext.options.effortValueOverridesEnv,
-              advisorModel: retryTool ? undefined : appState.advisorModel,
+              effortValue: lowEffort ? 'low' : appState.effortValue,
+              effortValueOverridesEnv: lowEffort ? true : scopedEffort,
+              advisorModel: delivery || retryTool ? undefined : appState.advisorModel,
               skipCacheWrite,
               ...((projection || retryTool) && { disableNonStreamingFallback: true }),
               apiAttemptBudget: retryTool ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,

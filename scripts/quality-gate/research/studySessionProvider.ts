@@ -19,10 +19,42 @@ export function matchesStudyTools(names: unknown, baseline: boolean): names is s
     names.every(name => typeof name === 'string' && expected.includes(name))
 }
 
+// Observe only controls already present on this request. The transport can
+// omit or translate them. Never infer whether the upstream model honored them.
+type Format = 'anthropic' | 'openai_chat' | 'openai_responses'
+type ObserveWire = (format: string, body: unknown) => void
+
+function wireControls(format: Format, body: unknown) {
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body) } catch { body = undefined }
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { thinking: 'unavailable', effort: 'unavailable' }
+  }
+  const fields = body as {
+    thinking?: { type?: unknown }, output_config?: { effort?: unknown },
+    reasoning_effort?: unknown, reasoning?: { effort?: unknown },
+  }
+  const effort = format === 'openai_chat' ? fields.reasoning_effort
+    : format === 'openai_responses' ? fields.reasoning?.effort : fields.output_config?.effort
+  function label(value: unknown, known: string[]) {
+    if (value === undefined) return 'omitted'
+    return typeof value === 'string' && known.includes(value) ? value : 'other'
+  }
+  return {
+    thinking: label(fields.thinking?.type, ['enabled', 'adaptive', 'disabled']),
+    effort: label(effort, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+  }
+}
+type DeliveryControls = {
+  cli: ReturnType<typeof wireControls>
+  upstream?: ReturnType<typeof wireControls> & { format: Format }
+}
+
 export type StudyTarget = {
   model: string
   outputCap?: number
-  send: (body: string, signal: AbortSignal) => Promise<Response>
+  send: (body: string, signal: AbortSignal, observe?: ObserveWire) => Promise<Response>
   close: () => void
 }
 
@@ -78,7 +110,7 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
       }), { flag: 'wx', mode: 0o600 })
       const { handleProxyRequest } = await import('../../../src/server/proxy/handler')
       const url = new URL('http://127.0.0.1/proxy/providers/' + encodeURIComponent(activeId) + '/v1/messages')
-      return { model, outputCap, close, send(body, signal) {
+      return { model, outputCap, close, send(body, signal, observe) {
         let sent = false
         return handleProxyRequest(
           new Request(url, { method: 'POST', body, signal, headers: { 'content-type': 'application/json' } }), url,
@@ -86,6 +118,7 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
             // A translator recovery retry must not silently spend another request.
             if (sent) throw Error('One upstream dispatch per admitted request')
             sent = true
+            observe?.(format, init?.body)
             return dispatch(input, init)
           },
         )
@@ -102,7 +135,10 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
     if (auth.ANTHROPIC_API_KEY) headers.set('x-api-key', auth.ANTHROPIC_API_KEY)
     if (auth.ANTHROPIC_AUTH_TOKEN) headers.set('authorization', 'Bearer ' + auth.ANTHROPIC_AUTH_TOKEN)
     if (!headers.has('authorization') && !headers.has('x-api-key') && !isLoopbackHost(target.hostname)) throw Error('No API key')
-    return { model, outputCap, close, send: (body, signal) => dispatch(endpoint, { method: 'POST', body, headers, signal }) }
+    return { model, outputCap, close, send(body, signal, observe) {
+      observe?.('anthropic', body)
+      return dispatch(endpoint, { method: 'POST', body, headers, signal })
+    } }
   } catch (error) {
     close()
     throw error
@@ -167,7 +203,9 @@ function deliveryFlags(body: StudyRequest) {
 
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
   const key = crypto.randomUUID()
-  const receipts: (ReturnType<typeof deliveryFlags> & { bytes: number; maxTokens: number; status: number })[] = []
+  const receipts: (ReturnType<typeof deliveryFlags> & {
+    bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls
+  })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
   let retried = false
@@ -203,12 +241,19 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       }
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
       const payload = JSON.stringify(body)
+      const deliveryControls: DeliveryControls | undefined = delivery ? { cli: wireControls('anthropic', body) } : undefined
+      const observe: ObserveWire | undefined = deliveryControls ? (format, wire) => {
+        if (format === 'anthropic' || format === 'openai_chat' || format === 'openai_responses') {
+          deliveryControls.upstream = { format, ...wireControls(format, wire) }
+        }
+      } : undefined
       const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
+        ...(deliveryControls && { deliveryControls }),
         ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
       if (retry) retried = true
       receipts.push(row)
       try {
-        const res = await target.send(payload, AbortSignal.any([signal, request.signal]))
+        const res = await target.send(payload, AbortSignal.any([signal, request.signal]), observe)
         row.status = res.status
         if (res.ok) return res
         await res.body?.cancel()
