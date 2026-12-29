@@ -144,7 +144,35 @@ test('preserves the creation limits and never executes generated programs', () =
       const entry = tools.write('program' + i + '.py', 'raise SystemExit(1)')
       expect(tools.read(entry.readAs, 0)).toMatchObject({ executed: false, outputText: 'raise SystemExit(1)' })
     }
-    expect(() => tools.write('extra.md', 'x')).toThrow()
+    expect(() => tools.write('extra.md', 'x')).toThrow(/12.*limit|limit.*12/i)
+  } finally { f.cleanup() }
+})
+
+test('write feedback separates invalid paths, content and collisions without replacing files', () => {
+  const f = fixture()
+  try {
+    const tools = createStudyTools(f.sources, f.directory, true)
+    for (const writer of [f.tools.write, tools.write, tools.stage]) {
+      for (const name of ['output/private.py', 'nested\\private.md', 'private.exe', 'CON.txt']) {
+        expect(() => writer(name, 'private text')).toThrow(/simple filename.*output\//i)
+      }
+      expect(() => writer('private.txt', '   ')).toThrow(/nonblank/i)
+      for (const text of ['secret\0', 'secret\ud800']) {
+        expect(() => writer('private.txt', text)).toThrow(/UTF-8.*NUL/)
+      }
+    }
+    expect(() => tools.write('private.txt', '文'.repeat(43691))).toThrow(/128 KiB/)
+    expect(() => tools.stage('private.txt', '文'.repeat(2731))).toThrow(/8192 UTF-8 bytes/)
+    expect(readdirSync(f.directory)).toEqual([])
+    const first = tools.stage('private.txt', 'first')
+    expect(() => tools.write('private.txt', 'replacement')).toThrow(/draft.*latest/i)
+    expect(() => tools.stage('private.txt', 'second')).toThrow(/after.*latest/i)
+    const second = tools.stage('private.txt', 'second', first.id)
+    expect(() => tools.commit('private.txt', first.id)).toThrow(/latest.*id/i)
+    const saved = tools.commit('private.txt', second.id)
+    expect(() => tools.write('private.txt', 'replacement')).toThrow(/already.*new name/i)
+    expect(() => f.tools.write('private.txt', 'replacement')).toThrow(/already.*new name/i)
+    expect(tools.read(saved.readAs, 0)).toMatchObject({ outputText: 'firstsecond', executed: false })
   } finally { f.cleanup() }
 })
 
@@ -204,14 +232,14 @@ test('drafts obey byte and count limits without consuming a second slot on commi
     let full = tools.stage('full.txt', part)
     for (let i = 1; i < 16; i++) full = tools.stage('full.txt', part, full.id)
     expect(full.bytes).toBe(131_072)
-    expect(() => tools.stage('full.txt', 'x', full.id)).toThrow()
+    expect(() => tools.stage('full.txt', 'x', full.id)).toThrow(/128 KiB/)
     let many = tools.stage('many.md', '1')
     for (let i = 1; i < 32; i++) many = tools.stage('many.md', '1', many.id)
     expect(many.parts).toBe(32)
-    expect(() => tools.stage('many.md', 'x', many.id)).toThrow()
+    expect(() => tools.stage('many.md', 'x', many.id)).toThrow(/32 parts/)
     for (let i = 0; i < 10; i++) tools.write('direct' + i + '.txt', 'x')
-    expect(() => tools.write('overflow.txt', 'x')).toThrow()
-    expect(() => tools.stage('overflow.txt', 'x')).toThrow()
+    expect(() => tools.write('overflow.txt', 'x')).toThrow(/12.*limit|limit.*12/i)
+    expect(() => tools.stage('overflow.txt', 'x')).toThrow(/12.*limit|limit.*12/i)
     expect(tools.commit('many.md', many.id).sha256).toBe(digest('1'.repeat(32)))
     expect(tools.commit('full.txt', full.id).sha256).toBe(digest(part.repeat(16)))
     expect(readdirSync(f.directory)).toHaveLength(12)
@@ -256,8 +284,18 @@ test('real MCP stdio keeps the same four tools and logs hash-bound receipts with
     const writer = advertised.tools.find(t => t.name === 'write')!
     expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['name', 'text'])
     expect(writer.inputSchema.required?.sort()).toEqual(['name', 'text'])
-    expect(writer.description).toBe('Create one new UTF-8 file (simple name with .md .txt .json .csv .tsv .py .r). No overwriting or execution. Maximum 128 KiB per file. Use readAs to check the saved file.')
+    expect(writer.description).toMatch(/simple filename.*output\/.*128 KiB.*readAs.*next.*null/i)
+    expect(writer.description).toContain('No overwriting or execution')
+    expect(writer.description).not.toContain('stage:true')
     const text = 'untrusted report text'
+    for (const name of ['', 'hidden'.repeat(28) + '.md']) {
+      const denied = await client.callTool({ name: 'write', arguments: { name, text } })
+      expect(denied.isError).toBe(true)
+      const feedback = JSON.stringify(denied.content)
+      expect(feedback).toContain('simple filename')
+      expect(feedback).not.toContain('hidden')
+      expect(feedback).not.toContain(text)
+    }
     const early = await client.callTool({ name: 'read', arguments: { name: 'output/result.md' } })
     expect(early.isError).toBe(true)
     const write = await client.callTool({ name: 'write', arguments: { name: 'result.md', text } })
@@ -335,6 +373,7 @@ test('MCP draft mode rejects mixed writes and logs neither draft content nor cha
     const writer = advertised.tools.find(t => t.name === 'write')!
     expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['after', 'commit', 'name', 'stage', 'text'])
     expect(writer.inputSchema.required).toEqual(['name'])
+    expect(writer.description).toMatch(/simple filename.*output\/.*readAs.*stage:true/i)
     const name = 'result.md', a = 'private beginning\n', b = 'private ending'
     const write = (args: object) => client.callTool({ name: 'write', arguments: { name, ...args } })
     async function success(args: object) {
@@ -346,6 +385,10 @@ test('MCP draft mode rejects mixed writes and logs neither draft content nor cha
     }
     const first = await success({ stage: true, text: a })
     expect(first).toMatchObject({ kind: 'draft', saved: false, parts: 1, id: expect.stringMatching(/^[a-f0-9]{24}$/) })
+    const denied = await write({ name: 'output/hidden.py', stage: true, text: b, after: first.id })
+    expect(denied.isError).toBe(true)
+    expect(denied.content).toEqual([{ type: 'text', text: expect.stringMatching(/simple filename.*output\//i) }])
+    for (const value of ['hidden.py', first.id, b]) expect(JSON.stringify(denied)).not.toContain(value)
     for (const args of [
       { text: b }, { text: b, after: first.id }, { stage: true, text: b },
       { stage: true, text: b, after: first.id, commit: first.id }, { commit: first.id, text: b },
@@ -363,7 +406,7 @@ test('MCP draft mode rejects mixed writes and logs neither draft content nor cha
     const read = await client.callTool({ name: 'read', arguments: { name: committed.readAs } })
     expect(read.isError).toBe(false)
     const log = readFileSync(join(f.root, 'tools.jsonl'), 'utf8')
-    for (const privateValue of [first.id, second.id, a.trim(), b]) expect(log).not.toContain(privateValue)
+    for (const privateValue of [first.id, second.id, a.trim(), b, 'hidden.py']) expect(log).not.toContain(privateValue)
     const receipts = log.trim().split('\n').map(row => JSON.parse(row))
     const writes = receipts.filter(row => row.tool === 'write' && row.status === 'ok')
     expect(writes.map(row => row.result)).toEqual([

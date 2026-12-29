@@ -34,7 +34,21 @@ function sameFile(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino
 }
 
-function changed(): never { throw Error('Output unavailable or changed') }
+// Only fixed, actionable messages cross the writer boundary. Never echo a
+// rejected path, draft id, file content or a filesystem diagnostic.
+class FileIssue extends Error {}
+const filenameRule = 'Use a simple filename without directories or an output/ prefix. ' +
+  'Start with a letter or digit, keep the name short and end with .md .txt .json .csv .tsv .py or .r. Avoid reserved device names.'
+const occupied = 'File already exists. Choose a new name. No overwriting.'
+const tooLarge = 'Shorten the file to at most 128 KiB of UTF-8 text, including all draft parts.'
+const nonblank = 'Provide nonblank text for the file or draft part.'
+function contentBytes(text: string) {
+  if (!text.trim()) throw new FileIssue(nonblank)
+  if (text.includes('\0') || !text.isWellFormed()) throw new FileIssue('Use valid UTF-8 text without NUL characters.')
+  return Buffer.byteLength(text)
+}
+
+function changed(): never { throw new FileIssue('Output unavailable or changed') }
 
 function verifyOutput(path: string, output: Output) {
   const check = (current: BigIntStats) => {
@@ -92,22 +106,31 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
     if (!source) throw Error('Choose a listed input')
     return source
   }
-  function reserved(name: string) {
-    if (outputs.size + drafts.size >= 12 || outputs.has('output/' + name) || drafts.has(name)) return true
+  function checkName(name: string, ownDraft = false) {
+    if (!validName(name)) throw new FileIssue(filenameRule)
+    if (outputs.has('output/' + name)) throw new FileIssue(occupied)
+    if (ownDraft) return // A continuation or commit already owns one slot.
     // A direct write must not claim a pending Windows filename under
     // different casing while the reserved path still has no directory entry.
-    return process.platform === 'win32' &&
-      [...drafts.keys()].some(key => key.toUpperCase() === name.toUpperCase())
-  }
-  function save(name: string, text: string) {
-    const readAs = 'output/' + name
-    const bytes = Buffer.byteLength(text)
-    if (!validName(name) || outputs.has(readAs) || outputs.size >= 12 ||
-        !text.trim() || text.includes('\0') || bytes > 131_072 || !text.isWellFormed()) {
-      throw Error('Invalid file name, type or size, or output count exceeded')
+    if (drafts.has(name) || (process.platform === 'win32' &&
+        [...drafts.keys()].some(key => key.toUpperCase() === name.toUpperCase()))) {
+      throw new FileIssue('A draft reserves this name. Continue or commit it with its latest id, or choose a new name.')
     }
+    if (outputs.size + drafts.size >= 12) {
+      throw new FileIssue('Limit of 12 files including pending drafts reached. No new files can be created.')
+    }
+  }
+  function save(name: string, text: string, committing = false) {
+    checkName(name, committing)
+    const readAs = 'output/' + name
+    const bytes = contentBytes(text)
+    if (bytes > 131_072) throw new FileIssue(tooLarge)
     const path = target(name)
-    const fd = openSync(path, 'wx', 0o600)
+    let fd: number
+    try { fd = openSync(path, 'wx', 0o600) } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'EEXIST') throw new FileIssue(occupied)
+      throw error
+    }
     let created: BigIntStats
     try {
       writeFileSync(fd, text)
@@ -142,26 +165,32 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
       return { name, sha256: source.sha256, ...computeColumn(source.text, column, compare) }
     },
     write(name: string, text: string) {
-      if (scope && reserved(name)) {
-        throw Error('Invalid file name, type or size, or output count exceeded')
-      }
       return save(name, text)
     },
     stage(name: string, text: string, after?: string) {
+      if (!scope) throw new FileIssue('Drafts are disabled. Write one complete file using name and text.')
       const previous = drafts.get(name)
-      if (!scope || !validName(name) || (!previous && reserved(name)) ||
-          lstatSync(target(name), { throwIfNoEntry: false })) throw Error('Draft target unavailable')
+      checkName(name, !!previous)
+      if (lstatSync(target(name), { throwIfNoEntry: false })) throw new FileIssue(occupied)
       const draft = advanceDraft(scope, name, text, after, previous)
-      if (!draft) throw Error('Invalid draft part, size or continuation. Use the latest id for this name.')
+      if (!draft) {
+        if (after !== previous?.id) throw new FileIssue('Omit after on the first part. For later parts set after to the latest id for this name.')
+        const bytes = contentBytes(text)
+        if (bytes > 8192) throw new FileIssue('Shorten this draft part to at most 8192 UTF-8 bytes.')
+        if (previous && previous.parts >= 32) throw new FileIssue('Draft limit of 32 parts reached. Commit only if complete.')
+        if (previous && previous.bytes + bytes > 131_072) throw new FileIssue(tooLarge)
+        throw new FileIssue('Draft continuity could not be verified. Do not commit this draft.')
+      }
       drafts.set(name, draft)
       return { kind: 'draft' as const, id: draft.id, parts: draft.parts, bytes: draft.bytes, saved: false }
     },
     commit(name: string, id: string) {
+      if (!validName(name)) throw new FileIssue(filenameRule)
       const draft = drafts.get(name)
-      if (!scope || !draft || draft.id !== id) throw Error('Use the latest draft id for this name.')
+      if (!scope || !draft || draft.id !== id) throw new FileIssue('Use the latest draft id for this name.')
       // A draft already occupies its slot. Only a successful exclusive
       // creation replaces it with an output that can be read back.
-      const output = save(name, draft.content)
+      const output = save(name, draft.content, true)
       drafts.delete(name)
       return output
     },
@@ -201,7 +230,8 @@ async function serve(directory: string, allowDrafts: boolean) {
       if (tool === 'summarize') summary = summaryReceipt(sources, result as ReturnType<typeof tools.summarize>)
     } catch (error) {
       failed = true
-      result = error instanceof Error && !('code' in error) ? error.message : 'File operation failed'
+      result = error instanceof Error && !('code' in error) && (tool !== 'write' || error instanceof FileIssue)
+        ? error.message : 'File operation failed'
     }
     const text = JSON.stringify(result)
     // The model needs the current draft id to continue. Never copy this
@@ -225,16 +255,19 @@ async function serve(directory: string, allowDrafts: boolean) {
   server.tool('summarize', 'All rows in one unquoted numeric CSV/TSV column. Optional compare gives paired errors (compare minus column). Empty, NA, N/A, null and NaN are gaps. No row filters or sentinel inference.',
     { name, column: z.string().min(1).max(128), compare: z.string().min(1).max(128).optional() },
     async input => perform('summarize', () => tools.summarize(input.name, input.column, input.compare)))
-  const description = 'Create one new UTF-8 file (simple name with .md .txt .json .csv .tsv .py .r). No overwriting or execution. Maximum 128 KiB per file. Use readAs to check the saved file.'
-  const text = z.string().min(1).max(131072)
+  const description = 'Create a new file. ' + filenameRule +
+    ' Nonblank UTF-8 text only, up to 128 KiB per file and 12 files total. No overwriting or execution.' +
+    ' After saving, call read with the returned readAs name and follow next until null.'
+  const filename = z.string().min(1, filenameRule).max(160, filenameRule)
+  const text = z.string().min(1, nonblank).max(131072, tooLarge)
   if (!allowDrafts) {
-    server.tool('write', description, { name, text },
+    server.tool('write', description, { name: filename, text },
       async input => perform('write', () => tools.write(input.name, input.text)))
   } else {
     const id = z.string().regex(/^[a-f0-9]{24}$/)
     server.registerTool('write', {
       description: description + ' Use name and text for a short file. For a long file start with a small part using name, stage:true and text. Send just one part per turn (8192 UTF-8 bytes max, 32 parts). Append with the same name, stage:true, text and after set to the previous id. Include separators in text. Drafts are unsaved. When complete, send only name and commit set to the latest id. Never print draft ids.',
-      inputSchema: z.strictObject({ name, text: text.optional(), stage: z.literal(true).optional(), after: id.optional(), commit: id.optional() }),
+      inputSchema: z.strictObject({ name: filename, text: text.optional(), stage: z.literal(true).optional(), after: id.optional(), commit: id.optional() }),
     }, async input => perform('write', () => {
       if (input.commit !== undefined) {
         if (input.text === undefined && input.after === undefined && input.stage === undefined) {
@@ -244,7 +277,7 @@ async function serve(directory: string, allowDrafts: boolean) {
         if (input.stage === true) return tools.stage(input.name, input.text, input.after)
         if (input.after === undefined) return tools.write(input.name, input.text)
       }
-      throw Error('Use a direct write, one draft part, or a commit by itself.')
+      throw new FileIssue('Use a direct write, one draft part, or a commit by itself.')
     }))
   }
   await server.connect(new StdioServerTransport())
