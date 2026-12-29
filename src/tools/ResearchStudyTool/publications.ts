@@ -76,11 +76,12 @@ function linkedPapers(
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
         const checked = new Map<string, boolean>()
-        const header = (!link.paper.author || !link.paper.year) &&
+        const header = (!link.paper.author || !link.paper.year || !link.paper.doi) &&
           paperHeader(link.paper, source.text.slice(0, proof.end), proof.start)
         const author = link.paper.author ?? (header ? leadName(header.byline) : undefined)
         const year = link.paper.year ?? (header ? header.year : undefined)
-        papers.push({ ...link.paper, author, year, locates(quote) {
+        const doi = link.paper.doi ?? (header ? header.doi.printed : undefined)
+        papers.push({ ...link.paper, author, year, doi, locates(quote) {
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known

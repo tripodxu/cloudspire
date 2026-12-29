@@ -162,6 +162,15 @@ test('quote length validation names both bounds without echoing the rejected tex
   }
 })
 
+test('a dataset or software DOI cannot become the article identifier through a line or column break', () => {
+  for (const marker of ['Dataset | DOI: ', 'Associated data\nDOI: ', 'Software:\n', '补充数据 | ']) {
+    expect(audit({}, file(raw.replace('https://doi.org/', marker + 'https://doi.org/'))))
+      .toMatchObject({ code: 'identity' })
+  }
+  expect(audit({}, file(raw.replace('https://doi.org/', 'Article | DOI: https://doi.org/'))))
+    .toMatchObject({ paper: 'located' })
+})
+
 test('multiple works or identifiers in one header cannot lend each other metadata', () => {
   const linked = [...header, 'Associated data DOI: 10.0000/another', ...result]
   for (const candidate of [

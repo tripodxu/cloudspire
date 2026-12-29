@@ -408,8 +408,11 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       next: 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.' }) }
   }
   const citesRun = assessments.some(row => row.links.some(link => state.sources.get(link.id)?.programRead))
+  const citesBody = assessments.some(row => row.links.some(link => link.section === 'body'))
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
     next: (citesRun ? resultCheck + ' ' : '') +
+      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Copy short uninterrupted body quotes with page or passage locations. Separate shared inputs from independent checks. ' : '') +
+      (blocked ? 'Disclose which questions remain unassessed. ' : '') +
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 

@@ -202,18 +202,27 @@ const doiLine = /^(?:(?:article\s+)?doi\s*[:：]?\s*)?$/iu
 function headerDoi(lines: string[], standaloneOnly = false) {
   const ids = new Set<string>()
   let own: string | undefined
-  for (const line of lines) {
+  let printed: string | undefined
+  for (const [index, line] of lines.entries()) {
     if (!line.includes('10.')) continue
     for (const token of line.matchAll(identifier)) {
       const id = normalizeDoi(token[0].replace(/[.,;]+$/u, ''))
       if (!id) continue
-      const primary = doiLine.test(line.slice(0, token.index).split('|').at(-1)!.trim())
+      const prefix = line.slice(0, token.index).trim()
+      const parts = prefix.split('|')
+      const label = parts.pop()!.trim()
+      const preceding = parts.at(-1)?.trim() || lines[index - 1] || ''
+      const primary = doiLine.test(label) &&
+        !/(?:\bdata(?:set)?|\bdata availability|\bsoftware|\bcode|\bsupplement(?:ary material)?|数据|附件)\s*[:：]?\s*$/iu.test(preceding)
       if (standaloneOnly && (!primary || /\p{L}/u.test(line.slice(token.index + token[0].length)))) continue
       ids.add(id)
       if (primary) own = id
+      // Only infer an omitted DOI from an explicitly marked standalone line.
+      const explicit = prefix ? doiLine.test(prefix) : /^https?:\/\//iu.test(token[0])
+      if (primary && explicit && !line.slice(token.index + token[0].length).trim()) printed = id
     }
   }
-  return { own, ambiguous: ids.size > 1 }
+  return { own, printed, ambiguous: ids.size > 1 }
 }
 
 function hasField(line: string, value: string) {

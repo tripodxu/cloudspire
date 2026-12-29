@@ -390,6 +390,33 @@ test('mixed-script author-year references still require one located byline and y
   expect(studyPublicationFilter(missing.rows)!('**Fixture 等（2020）**')).not.toContain('Fixture')
 })
 
+test('author-year evidence can recover one printed article DOI without borrowing an unrelated identifier', () => {
+  for (const identity of ['doi: ' + first.doi, 'https://doi.org/' + first.doi, 'Dataset | DOI: ' + first.doi, 'Dataset: ' + first.doi, '']) {
+    const s = turn()
+    s.run(s.plan)
+    const { title, author, year } = first
+    const quote = 'The body of the article gives a second measurement.'
+    const filePath = 'original.txt'
+    const lines = [title, author, String(year), identity, 'Results', quote, 'Other instrument: ' + other.doi]
+    s.add('Read', { file_path: filePath }, { type: 'text',
+      file: { filePath, content: lines.join('\n'), startLine: 1, numLines: lines.length, totalLines: lines.length },
+    }, lines.map((v, i) => (i + 1) + '\t' + v).join('\n'))
+    const [paper] = s.run({ action: 'inspect' }).receipts as { id: string }[]
+    const basis = { id: paper!.id, paper: { title, author, year }, quote }
+    const answer = s.run({ action: 'review', assessments: [
+      { id: 'a', verdict: 'inconclusive', claim: 'One article.', basis, limitation: 'Independent check needed.' },
+    ] })
+    expect(answer.status).toBe('partial')
+    expect(answer.next).toMatch(/DOI/)
+    expect(JSON.stringify(answer)).not.toContain(first.doi)
+    const render = studyPublicationFilter(s.rows)!
+    if (identity.startsWith('doi:') || identity.startsWith('https:')) {
+      expect(render(first.doi)).toBe(first.doi)
+    } else expect(render(first.doi)).not.toContain(first.doi)
+    expect(render(other.doi)).not.toContain(other.doi)
+  }
+})
+
 test('a located DOI can verify names from an unambiguous byline and year without trusting prose', () => {
   const s = turn()
   s.run(s.plan)
