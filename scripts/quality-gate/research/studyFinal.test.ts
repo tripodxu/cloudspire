@@ -177,7 +177,10 @@ test('delivery diagnostics record only bounded wire controls and distinguish omi
         await response.body?.cancel()
         expect(response.status).toBe(200)
       }
-      expect(observed).toBe(1)
+      expect(observed).toBe(2)
+      expect(gateway.receipts[0]).toMatchObject({ requestControls: {
+        cli: { thinking: 'disabled', effort: 'low' }, upstream: { format, thinking, effort },
+      } })
       expect(gateway.receipts[0]).not.toHaveProperty('deliveryControls')
       expect(gateway.receipts[1]).toMatchObject({ deliveryControls: {
         cli: { thinking: 'disabled', effort: 'low' }, upstream: { format, thinking, effort },

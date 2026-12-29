@@ -252,7 +252,10 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
   } catch { return empty }
 }
 
-type StudyCall = { tool: string, failed?: boolean, statistics?: Record<string, unknown> } &
+type StudyCall = {
+  tool: string, failed?: boolean, statistics?: Record<string, unknown>, reply?: number,
+  deliverable?: 'program' | 'document' | 'data' | 'figure'
+} &
   Partial<ReturnType<typeof summarizeStudyResult>>
 
 // Delivery is a property of the CLI run. Reviews belong to the latest
@@ -339,6 +342,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       limitCounted = true
     }
     let replies = 0, limitCounted = false
+    let streamId: string | undefined
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
     const calls: StudyCall[] = []
@@ -359,6 +363,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         if (frame.type === 'stream_event') {
           if (frame.event?.type === 'message_start') {
             replies++
+            const id = frame.event.message?.id
+            streamId = typeof id === 'string' && id ? id : undefined
             limitCounted = false
             lastBlock = 'unknown'
           }
@@ -374,8 +380,15 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           for (const block of frame.message.content) {
             if (frame.type === 'assistant' && block.type === 'tool_use') {
               const call: StudyCall = { tool: expected.includes(block.name) ? block.name : 'unapproved' }
+              // Tie actual tool blocks to the matching stream, never to the
+              // position of a failed result or an uncommitted start event.
+              if (streamId && frame.message.id === streamId) call.reply = replies
               if (call.tool === nativeStudyTool) {
                 call.action = safeAction(block.input?.action)
+                const goal = block.input?.deliverable
+                if (call.action === 'plan' && (goal === 'program' || goal === 'document' || goal === 'data' || goal === 'figure')) {
+                  call.deliverable = goal
+                }
                 call.status = 'pending'
               }
               const previous = byId.get(block.id)

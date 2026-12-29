@@ -181,10 +181,13 @@ function isFinalNote(text: unknown) {
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
+  let continued = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
-    resumed = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
-      note?.type === 'text' && isFinalNote(note.text)
+    continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
+      note?.type === 'text' && typeof note.text === 'string' && note.text.startsWith('<system-reminder>\nActive ResearchStudy.') &&
+      note.text.endsWith('</system-reminder>')
+    resumed = continued && isFinalNote(note.text)
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
@@ -198,13 +201,15 @@ function deliveryFlags(body: StudyRequest) {
   return {
     forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed,
     finalReminder: finalReminder || resumed, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
+    // Observational only. This marker must not authorize any reduced tool list.
+    ...(continued && { continuation: true }),
   }
 }
 
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
   const key = crypto.randomUUID()
   const receipts: (ReturnType<typeof deliveryFlags> & {
-    bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls
+    bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls; requestControls?: DeliveryControls
   })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
@@ -241,14 +246,14 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       }
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
       const payload = JSON.stringify(body)
-      const deliveryControls: DeliveryControls | undefined = delivery ? { cli: wireControls('anthropic', body) } : undefined
-      const observe: ObserveWire | undefined = deliveryControls ? (format, wire) => {
+      const controls: DeliveryControls = { cli: wireControls('anthropic', body) }
+      const observe: ObserveWire = (format, wire) => {
         if (format === 'anthropic' || format === 'openai_chat' || format === 'openai_responses') {
-          deliveryControls.upstream = { format, ...wireControls(format, wire) }
+          controls.upstream = { format, ...wireControls(format, wire) }
         }
-      } : undefined
+      }
       const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
-        ...(deliveryControls && { deliveryControls }),
+        ...(delivery ? { deliveryControls: controls } : { requestControls: controls }),
         ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
       if (retry) retried = true
       receipts.push(row)

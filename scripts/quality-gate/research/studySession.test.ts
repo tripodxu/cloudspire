@@ -348,7 +348,7 @@ test('request diagnostics distinguish a delivery constraint from instructions em
       expect(response.status).toBe(200)
       await response.body?.cancel()
     }
-    expect(gateway.receipts.map(({ bytes, maxTokens, status, ...rest }) => rest)).toEqual([
+    expect(gateway.receipts.map(({ bytes, maxTokens, status, requestControls, ...rest }) => rest)).toEqual([
       { forcedNoTools: false, studyReminder: false, finalReminder: false },
       { forcedNoTools: true, studyReminder: false, finalReminder: false },
       { forcedNoTools: false, studyReminder: true, finalReminder: true },
@@ -403,7 +403,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   (baseline ? 'baseline' : 'candidate'), async () => {
   const f = fixture()
   const steps: [string, Record<string, unknown>][] = [
-    ['ResearchStudy', { action: 'plan', purpose: 'analysis', objectives: [{
+    ['ResearchStudy', { action: 'plan', purpose: 'analysis', deliverable: 'program', objectives: [{
       id: 'error', question: 'How large are paired errors?', test: 'Compare on shared rows', alternative: 'Selection bias',
     }] }],
     ['mcp__study__read', { name: 'input/数据.csv' }],
@@ -476,7 +476,8 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(saved.requests.at(-1)).toMatchObject({ forcedNoTools: !baseline, studyReminder: !baseline, finalReminder: !baseline })
     expect(saved.calls.map((item: { tool: string }) => item.tool)).toEqual(scripted.map(([name]) => name))
     if (!baseline) {
-      expect(saved.calls[0]).toMatchObject({ action: 'plan', status: 'planned' })
+      expect(saved.calls[0]).toMatchObject({ action: 'plan', status: 'planned', deliverable: 'program', reply: 1 })
+      expect(saved.calls[7]).toMatchObject({ tool: 'mcp__study__write', reply: 8, failed: false })
       expect(saved.calls[2]).toMatchObject({
         action: 'inspect', status: 'working', failed: false, issueCount: 0, blocked: 0, receiptCount: 1,
       })
@@ -616,6 +617,10 @@ for (const finalCutoff of [false, true]) test(finalCutoff
     expect(record.requests).toHaveLength(maxTurns)
     expect(record.requests.slice(0, -1).every(row => !row.forcedNoTools)).toBe(true)
     expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
+    if (!finalCutoff) {
+      expect(record.requests[2]).toMatchObject({ continuation: true })
+      expect(record.calls.at(-1)).toMatchObject({ action: 'review', reply: 3 })
+    }
     if (finalCutoff) expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe('')
   } finally {
     await mock.stop()
