@@ -54,13 +54,15 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
   const native = new Map<string, number>()
   const pending = new Map<string, Pending>()
   const drafts = new Map<string, number>()
-  let written = false
+  // Count distinct completed targets only to pace suggestions. A file
+  // count cannot establish objective coverage, execution or quality.
+  const targets = new Set<string>()
   for (const row of history.receipts) {
     if (row.started <= plan) continue
     if (row.kind === 'write' && row.artifact) {
       if (row.state !== 'ok') return 'failed'
       native.set(row.artifact, row.index)
-      written = true
+      targets.add(row.artifact)
     } else if (row.kind === 'read' && row.artifact && row.started > (native.get(row.artifact) ?? Infinity)) {
       if (row.state === 'failed') return 'failed'
       if (row.complete && row.state === 'ok') native.delete(row.artifact)
@@ -83,7 +85,7 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
       })
       if (count > 1) drafts.set(row.tool, count - 1)
       else drafts.delete(row.tool)
-      written = true
+      targets.add(JSON.stringify([row.tool, output.readAs]))
     } else if (pending.size && row.tool.endsWith('__read')) {
       if (row.state === 'failed' && [...pending.values()].some(output => failedRead(row, output))) return 'failed'
       const data = page(row)
@@ -96,12 +98,14 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
   if (native.size || pending.size) return 'read'
   const { currentDrafts } = require('./sections.js') as typeof import('./sections.js')
   if (drafts.size || currentDrafts(history, plan).size) return 'draft'
-  return written ? 'checked' : 'needed'
+  return { checked: targets.size }
 }
+
+export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test, including units, exclusions and a check. Aim for about 35 lines. Leave other tests for later turns.'
 
 // The model marks a file goal when planning a user-requested deliverable.
 // This only affects reminders. It cannot select a path or authorize any I/O.
-export function fileStep(history: History, tools: readonly { name: string }[], remaining?: number): FileStep | undefined {
+export function fileStep(history: History, tools: readonly { name: string }[], remaining?: number, recovering = false): FileStep | undefined {
   if (remaining === 1 || history.truncated || !history.available) return
   const plan = history.checkpoints.find(item => (item.result as { status?: string }).status === 'planned')
   const goal = (plan?.input as { deliverable?: unknown } | undefined)?.deliverable
@@ -113,7 +117,14 @@ export function fileStep(history: History, tools: readonly { name: string }[], r
     names.has(name.slice(0, -5) + 'read')))
   if (!writers.size && !(names.has('Write') && names.has('Read'))) return
   const status = artifactStatus(history, plan.index, writers)
-  if (status === 'checked') return
+  if (typeof status === 'object' && status.checked) {
+    if (goal !== 'program' || (remaining !== undefined && remaining < 4)) return
+    const count = (plan.result as { objectives: unknown[] }).objectives.length
+    if (status.checked >= count || history.checkpoints.some(row =>
+      row.index > plan.index && (row.input as { action?: string }).action === 'review')) return
+    return { message: 'Readback checks file contents only. If another test is still required and the user permits separate files, ' +
+      'save one short standalone program for the next uncovered objective, then read it back. Otherwise review all objectives now. Do not infer coverage from the file count.' }
+  }
   if (status === 'failed') return {
     blocked: true,
     message: 'A file operation did not succeed. Do not repeat a denied operation. Disclose missing or unverified files.',
@@ -127,8 +138,13 @@ export function fileStep(history: History, tools: readonly { name: string }[], r
   if (status === 'draft') return {
     message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. Report any missing parts.',
   }
-  const item = goal === 'program' ? 'smallest runnable program' : 'smallest useful file'
+  if (goal === 'program') return {
+    message: 'Only if requested and permitted. ' + (recovering
+      ? 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call.'
+      : programStep) +
+      ' When ready, make one short write now. Wait for its result, then read back. Respect single-file constraints. No code dump in chat.',
+  }
   return { message: (remaining && remaining <= 5 ? 'Stop expanding the analysis. ' : '') +
-    'If the user requested a file and writing is permitted, save the ' + item +
+    'If the user requested a file and writing is permitted, save the smallest useful file' +
     ' as soon as its inputs are clear. Prefer one short write, then a separate readback. Reserve time for review and the final answer.' }
 }

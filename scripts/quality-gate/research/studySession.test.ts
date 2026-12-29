@@ -582,6 +582,55 @@ test('real CLI commits only an acknowledged draft, reads back both pages and dis
   }
 }, 30_000)
 
+test('a cutoff before the first program leaves room to read back two small tests and review both goals', async () => {
+  const f = fixture()
+  const questions = ['fit', 'shift']
+  const prompts: string[] = []
+  const names = ['first.py', 'second.py']
+  const mock = startMockLlmServer((request): MockReply => {
+    prompts.push(JSON.stringify(request.messages?.at(-1)))
+    const n = prompts.length
+    if (n === 2 || n > 7) return { kind: 'message', stopReason: 'end_turn', content: [
+      { type: 'text', text: n === 2 ? 'A long design' : 'Two scripts were checked, neither was run.' },
+    ] }
+    const file = names[n < 5 ? 0 : 1]!
+    const tool = n === 1 || n === 7 ? 'ResearchStudy' : n % 2 ? 'mcp__study__write' : 'mcp__study__read'
+    const input = n === 1 ? { action: 'plan', purpose: 'analysis', deliverable: 'program', objectives:
+      questions.map(id => ({ id, question: 'Can it transfer?', test: 'A paired comparison', alternative: 'Input bias' })) }
+      : n === 7 ? { action: 'review', assessments: questions.map(id =>
+        ({ id, verdict: 'blocked', claim: 'No result available.', limitation: 'Need an independent run.' })) }
+      : n % 2 ? { name: file, text: 'print(' + n + ')' } : { name: 'output/' + file }
+    return { kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', id: 'op_' + n, name: tool, input }] }
+  })
+  try {
+    const receipt = await runStudy(parseStudyArgs([...f.args, '--drafts', '--allow-live', '--max-turns', '8']), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        const reply = await fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+        if (prompts.length !== 2) return reply
+        return new Response((await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"'),
+          { headers: { 'content-type': 'text/event-stream' } })
+      },
+    }))
+    expect(prompts).toHaveLength(8)
+    expect(prompts[1]).toContain('one objective')
+    expect(prompts[2]).toContain('Reduce scope again')
+    expect(prompts[3]).toContain('Read back')
+    expect(prompts[4]).toContain('another test')
+    expect(prompts[5]).toContain('Read back')
+    expect(prompts[6]).toContain('last opportunity')
+    expect(prompts[7]).toContain('without tools')
+    expect(receipt).toMatchObject({ status: 'completed', evidence: {
+      filesCreated: 2, outputsReadBack: 2, scriptsExecuted: 0, reviewStatus: 'partial',
+    } })
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 for (const finalCutoff of [false, true]) test(finalCutoff
   ? 'a truncated final study answer keeps the output limit error without requesting another turn'
   : 'a capped research session reserves its last request for delivery even after an output recovery', async () => {

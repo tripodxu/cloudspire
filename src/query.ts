@@ -773,6 +773,7 @@ async function* queryLoop(
           const remaining = discardedWrite ? 1 : budget
           const requestMessages = projection?.messages ?? withStudyReminder(
             messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy && !discardedWrite, !!discardedWrite,
+            maxOutputTokensRecoveryCount > 0,
           )
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
           const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep

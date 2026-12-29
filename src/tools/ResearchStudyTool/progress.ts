@@ -45,7 +45,7 @@ function hasStudyCall(rows: Message[]) {
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
   rows: Message[], tools: readonly { name: string }[], agentId?: string, remaining?: number,
-  retryStudy = false, discardedWrite = false,
+  retryStudy = false, discardedWrite = false, recovering = false,
 ) {
   if (agentId || !tools.some(tool => tool.name === STUDY_TOOL_NAME) || !hasStudyCall(rows)) return rows
   const history = collectStudyReceipts(rows)
@@ -57,7 +57,7 @@ export function withStudyReminder(
     /^[a-f0-9]{24}$/.test(repair.id)
   // The query loop uses array identity to keep a study active. A restricted
   // retry must retain a pending file goal without offering file operations.
-  const file = fileStep(history, tools, remaining)
+  const file = fileStep(history, tools, remaining, recovering)
   const reviewed = status === 'reviewed' || status === 'partial'
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))

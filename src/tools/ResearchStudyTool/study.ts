@@ -7,6 +7,7 @@ import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { programStep } from './fileStep.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { fullReview, note, objective, review, reviewRepair } from './review.js'
@@ -385,8 +386,12 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
-      ...(input.deliverable && { delivery: 'Keep the requested file small and complete. Use the permitted writer, verify by a separate read, then review. A draft is unsaved. Report missing outputs and unexecuted code.' }),
-      next: input.purpose === 'literature'
+      ...(input.deliverable && { delivery: input.deliverable === 'program'
+        ? programStep + ' Save only when authorized. Verify by a separate read. A saved program has not yet run.'
+        : 'Keep the requested file small and complete. Use the permitted writer, verify by a separate read, then review. A draft is unsaved. Report missing outputs and unexecuted code.' }),
+      next: input.deliverable === 'program'
+        ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
+        : input.purpose === 'literature'
         ? 'Read original papers. Use inspect for receipt IDs. On each paper link copy a short unique body phrase from one printed line and the exact title and identifier from its header. A quotation establishes what was reported, not independent confirmation.'
         : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
   }

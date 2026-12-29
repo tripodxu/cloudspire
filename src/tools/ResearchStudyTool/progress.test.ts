@@ -174,6 +174,55 @@ test('only an explicit file plan with a writer reserves the save and readback tu
   expect(hint(failed)).toContain('Do not repeat')
 })
 
+test('a multi-test program advances only after verified readback, with time for the next test and review', () => {
+  const objectives = ['a', 'b'].map(id => ({ id, question: 'private subject', test: 'private test', alternative: 'private control' }))
+  const rows = [user, ...pair('plan', 'ResearchStudy', { action: 'plan', purpose: 'analysis',
+    deliverable: 'program', objectives }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a', 'b'] })),
+  ] as Message[]
+  expect(note(rows, 8, connector)).toContain('one objective')
+  expect(note(rows, 8, connector)).not.toContain('private')
+  expect(note(rows, 8, tools)).not.toContain('one objective')
+  expect(note(rows, 8, connector, true)).not.toMatch(/one objective|save the/)
+  const append = (id: string, kind: string, message: object) =>
+    rows.push(...pair(id, 'mcp__store__' + kind, {}, JSON.stringify(message)) as Message[])
+  function check(id: string) {
+    const name = 'output/private' + id + '.py'
+    const outputText = 'print(' + id + ')'
+    const sha256 = createHash('sha256').update(outputText).digest('hex')
+    const record = { kind: 'output', executed: false, sha256 }
+    append('w' + id, 'write', { ...record, readAs: name })
+    expect(note(rows, 5, connector)).toContain('Read back')
+    expect(note(rows, 5, connector)).not.toContain('another test')
+    append('r' + id, 'read', { ...record, name, outputText, offset: 0, next: null })
+  }
+  check('1')
+  const next = note(rows, 4, connector)
+  expect(next).toContain('another test')
+  expect(next).not.toMatch(/private|all objectives complete/)
+  expect(note(rows, 3, connector)).toContain('Call review')
+  expect(note(rows, 3, connector)).not.toContain('another test')
+  expect(note(rows, 1, connector)).toContain('without tools')
+  const partial = [...rows, ...pair('partial', 'ResearchStudy', { action: 'review' },
+    JSON.stringify({ action: 'review', status: 'partial' }))] as Message[]
+  expect(withStudyReminder(partial, connector, undefined, 5)).toBe(partial)
+  check('2')
+  expect(note(rows, 7, connector)).toContain('Call review')
+  expect(note(rows, 7, connector)).not.toContain('another test')
+})
+
+test('a program cutoff narrows the next step without authorizing a write or restarting a discarded one', () => {
+  const rows = [user, ...pair('plan', 'ResearchStudy', { action: 'plan', purpose: 'analysis',
+    deliverable: 'program', objectives: [{ id: 'x', question: 'private data', test: 'test signal', alternative: 'selection' }],
+  }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['x'] }))] as Message[]
+  const resume = (available: typeof fileTools, discard = false) =>
+    JSON.stringify(withStudyReminder(rows, available, undefined, discard ? 1 : 6, false, discard, true).at(-1))
+  expect(resume(fileTools)).toContain('Reduce scope again')
+  expect(resume(fileTools)).not.toContain('private')
+  expect(resume(tools)).not.toContain('Reduce scope')
+  expect(resume(connector, true)).not.toContain('Reduce scope')
+  expect(resume(connector, true)).toContain('Do not retry')
+})
+
 test('a connector draft remains unsaved and only a complete, linked readback retires file reminders', () => {
   const messages = [user, ...pair('p', 'ResearchStudy', {
     action: 'plan', purpose: 'design', deliverable: 'document',
