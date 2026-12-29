@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { startMockLlmServer } from '../mock-llm/server'
 import type { MockReply } from '../mock-llm/scriptedModel'
-import { parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
+import { createStudyStreamTrace, parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
 import { computeColumn, createStudyTools, studyNames } from './studySessionTools'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
 
@@ -265,6 +265,56 @@ test('failed, malformed and pending attempts cannot make earlier review results 
     plan, analysis, { ...analysis, failed: true }, { ...analysis, failed: undefined },
     { ...analysis, tool: 'unapproved' }, { ...analysis, status: 'revise' }, { ...analysis, statistics: undefined },
   ])).toMatchObject({ reviewStatus: 'missing', studyAnalyses: 1, studyReviews: 0 })
+})
+
+test('stream stop evidence never falls back to an earlier reply or a non-streamed request', () => {
+  const stream = createStudyStreamTrace()
+  const stop = (stop_reason: unknown) => stream.observe({ type: 'message_delta', delta: { stop_reason } })
+  stop('max_tokens')
+  expect(stream.last(0)).toBe('unknown')
+  stream.observe({ type: 'message_start' })
+  stop('max_tokens')
+  stream.observe({ type: 'message_stop' })
+  stop('end_turn')
+  expect(stream.last(1)).toBe('max_tokens')
+  expect(stream.last(2)).toBe('unknown')
+  stream.observe({ type: 'message_start' })
+  expect(stream.last(2)).toBe('unknown')
+  stop('private reason')
+  expect(stream.last(2)).toBe('unknown')
+  stream.observe({ type: 'message_start' })
+  stop('end_turn')
+  stop(null)
+  expect(stream.last(3)).toBe('end_turn')
+  stop('tool_use')
+  expect(stream.last(3)).toBe('unknown')
+})
+
+test('review counts require a complete current result without exposing objective names or claims', () => {
+  const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
+  const data = { action: 'review', status: 'partial', blocked: 1, assessments: [
+    { id: 'secret_1', verdict: 'blocked', claim: 'private claim' },
+    { id: 'secret_2', verdict: 'inconclusive', limitation: 'private reason' },
+    { id: 'secret_3', verdict: 'refuted' },
+  ] }
+  const result = (overrides = {}) => ({
+    tool: 'ResearchStudy', failed: false, ...summarizeStudyResult('review', JSON.stringify({ ...data, ...overrides })),
+  })
+  const review = result()
+  const progress = (...calls: Parameters<typeof summarizeStudyProgress>[0]) => summarizeStudyProgress([plan, ...calls])
+  expect(progress(review)).toMatchObject({ reviewCounts: { objectives: 3, blocked: 1, inconclusive: 1 } })
+  expect(summarizeStudyProgress([review])).not.toHaveProperty('reviewCounts')
+  expect(summarizeStudyResult('review', JSON.stringify(data), false, { ...data, blocked: 2 })).not.toHaveProperty('reviewCounts')
+  const resolved = result({ status: 'reviewed', blocked: 0, assessments: data.assessments.map(row => ({ ...row, verdict: 'refuted' })) })
+  expect(progress(review, resolved)).toMatchObject({ reviewCounts: { objectives: 3, blocked: 0, inconclusive: 0 } })
+  expect(JSON.stringify([review, progress(review)])).not.toMatch(/secret_|private/)
+  for (const later of [
+    plan, { ...review, failed: true }, { ...review, failed: undefined }, result({ status: 'revise' }),
+    result({ blocked: 0 }), result({ status: 'reviewed' }), result({ assessments: [] }),
+    result({ blocked: 2, assessments: [data.assessments[0], data.assessments[0]] }),
+    result({ blocked: 0, assessments: Array.from({ length: 9 }, (_, i) => ({ id: 'id_' + i, verdict: 'inconclusive' })) }),
+    result({ assessments: [data.assessments[0], { id: 'secret', verdict: 'private' }] }),
+  ]) expect(progress(review, later)).not.toHaveProperty('reviewCounts')
 })
 
 test('a review keeps quality exclusions separate from missing measurements and withholds source flags', () => {
@@ -849,10 +899,14 @@ test('a cutoff before the first program leaves room to read back two small tests
   }
 }, 30_000)
 
-for (const finalCutoff of [false, true]) test(finalCutoff
+for (const cutoff of ['early', 'final', 'both']) test(cutoff === 'both'
+  ? 'a text cutoff followed by a partial review and a final cutoff preserves both stop reasons'
+  : cutoff === 'final'
   ? 'a truncated final study answer keeps the output limit error without requesting another turn'
   : 'a capped research session reserves its last request for delivery even after an output recovery', async () => {
-  const maxTurns = finalCutoff ? 3 : 4
+  const finalCutoff = cutoff !== 'early'
+  const maxTurns = cutoff === 'final' ? 3 : 4
+  const cutReplies = cutoff === 'both' ? [2, maxTurns] : [finalCutoff ? maxTurns : 2]
   const f = fixture()
   let replies = 0
   const mock = startMockLlmServer((): MockReply => {
@@ -880,7 +934,7 @@ for (const finalCutoff of [false, true]) test(finalCutoff
         const reply = await fetch(mock.url + '/v1/messages', {
           method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
         })
-        if (replies !== (finalCutoff ? maxTurns : 2)) return reply
+        if (!cutReplies.includes(replies)) return reply
         const stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
         return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
       },
@@ -889,19 +943,22 @@ for (const finalCutoff of [false, true]) test(finalCutoff
     // replies alone would miss an attempted recovery after the final turn.
     expect(record).toMatchObject({
       status: finalCutoff ? 'failed' : 'completed', resultError: finalCutoff,
-      maxTokenStops: 1, truncatedReplies: [finalCutoff ? maxTurns : 2], evidence: { reviewStatus: 'partial' },
-      truncations: [{ reply: finalCutoff ? maxTurns : 2, lastBlock: 'text' }],
+      stopReason: finalCutoff ? 'stop_sequence' : 'end_turn', streamStopReason: finalCutoff ? 'max_tokens' : 'end_turn',
+      maxTokenStops: cutReplies.length, truncatedReplies: cutReplies,
+      evidence: { reviewStatus: 'partial', reviewCounts: { objectives: 1, blocked: 1, inconclusive: 0 } },
+      truncations: cutReplies.map(reply => ({ reply, lastBlock: 'text' })),
     })
     expect(record).not.toHaveProperty('rejectedBy')
     if (!('requests' in record)) throw Error('Missing study requests')
     expect(record.requests).toHaveLength(maxTurns)
     expect(record.requests.slice(0, -1).every(row => !row.forcedNoTools)).toBe(true)
     expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
-    if (!finalCutoff) {
+    if (cutoff !== 'final') {
       expect(record.requests[2]).toMatchObject({ continuation: true })
       expect(record.calls.at(-1)).toMatchObject({ action: 'review', reply: 3 })
     }
     if (finalCutoff) expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe('')
+    expect(JSON.stringify(record)).not.toContain('The result remains unconfirmed.')
   } finally {
     await mock.stop()
     f.cleanup()

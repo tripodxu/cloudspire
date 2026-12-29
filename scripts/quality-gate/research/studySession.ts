@@ -6,6 +6,7 @@ import {
   readSync, realpathSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
@@ -339,6 +340,25 @@ function failureSummary(action: string, content: unknown, details: unknown) {
   return { kind: 'unknown' }
 }
 
+// Only a complete native review returns one verdict per objective, including
+// the retained rows of a repaired review. Never count the submitted patch.
+function reviewCounts(result: { status: string, blocked?: number, assessments?: unknown }) {
+  const rows = result.assessments
+  if ((result.status !== 'reviewed' && result.status !== 'partial') ||
+      !Array.isArray(rows) || !rows.length || rows.length > 8) return
+  const ids = new Set<string>()
+  let blocked = 0, inconclusive = 0
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,24}$/.test(row.id) || ids.has(row.id)) return
+    ids.add(row.id)
+    if (row.verdict === 'blocked') blocked++
+    else if (row.verdict === 'inconclusive') inconclusive++
+    else if (row.verdict !== 'supported' && row.verdict !== 'refuted') return
+  }
+  if (blocked !== result.blocked || (blocked + inconclusive > 0) !== (result.status === 'partial')) return
+  return { objectives: rows.length, blocked, inconclusive }
+}
+
 // Results and requests can contain private quotes, hypotheses or tool inputs.
 // Only computed analyses can expose their projected measurements.
 export function summarizeStudyResult(requested: unknown, content: unknown, failed = false, details?: unknown) {
@@ -360,7 +380,10 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
+    const counts = action === 'review' && (details === undefined || isDeepStrictEqual(details, result))
+      ? reviewCounts(result) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
+      ...(counts && { reviewCounts: counts }),
       ...((restartReason === 'resume' || restartReason === 'objectives') && { restartReason }),
       ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),
       blocked: result.blocked ?? 0, receiptCount: result.receipts?.length ?? 0 }
@@ -370,6 +393,7 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
 type StudyCall = {
   tool: string, failed?: boolean, statistics?: Record<string, unknown>, reply?: number,
   failure?: ReturnType<typeof failureSummary>
+  reviewCounts?: ReturnType<typeof reviewCounts>
   deliverable?: 'program' | 'document' | 'data' | 'figure'
 } &
   Partial<ReturnType<typeof summarizeStudyResult>>
@@ -378,12 +402,14 @@ type StudyCall = {
 // accepted plan, while computation counts cover the whole session.
 export function summarizeStudyProgress(calls: readonly StudyCall[]) {
   let reviewStatus = 'unplanned', studyReviews = 0, studyAnalyses = 0
+  let counts: ReturnType<typeof reviewCounts>
   for (const call of calls) {
     if (call.tool !== nativeStudyTool) continue
     const { action, status, failed } = call
     if (action === 'plan' && status === 'planned' && failed === false) {
       reviewStatus = 'missing'
       studyReviews = 0
+      counts = undefined
     }
     if ((action === 'analyze' || action === 'series') && status === 'computed' && failed === false) {
       const { rows, valid } = call.statistics ?? {}
@@ -391,6 +417,7 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
           Number.isSafeInteger(valid) && rows >= valid && valid > 0) studyAnalyses++
     }
     if (action !== 'review' || reviewStatus === 'unplanned') continue
+    counts = undefined
     // A later failed or incomplete review supersedes the earlier result.
     if (failed === undefined) reviewStatus = 'pending'
     else if (status === 'invalid') reviewStatus = 'invalid'
@@ -399,9 +426,41 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
     else if (status === 'partial' || status === 'reviewed') {
       reviewStatus = status
       studyReviews++
+      counts = call.reviewCounts
     } else reviewStatus = 'invalid'
   }
-  return { reviewStatus, studyReviews, studyAnalyses }
+  return { reviewStatus, studyReviews, studyAnalyses, ...(counts && { reviewCounts: counts }) }
+}
+
+const stopReasons = new Set(['end_turn', 'max_tokens', 'tool_use', 'stop_sequence', 'refusal', 'pause_turn', 'model_context_window_exceeded'])
+
+function knownStopReason(value: unknown) {
+  return typeof value === 'string' && stopReasons.has(value) ? value : 'unknown'
+}
+
+// SDK result.stop_reason can describe a synthetic error. Keep only the
+// observed last stream's delta, with no fallback across missing replies.
+export function createStudyStreamTrace() {
+  let replies = 0, open = false
+  let reason: string | undefined
+  return {
+    get replies() { return replies },
+    observe(event?: { type?: string, delta?: { stop_reason?: unknown } }) {
+      if (event?.type === 'message_start') {
+        replies++
+        open = true
+        reason = undefined
+      }
+      if (event?.type === 'message_stop') open = false
+      if (open && event?.type === 'message_delta' && event.delta?.stop_reason != null) {
+        const stop = knownStopReason(event.delta.stop_reason)
+        reason = reason && reason !== stop ? 'unknown' : stop
+      }
+    },
+    last(requests: number) {
+      return replies === requests && reason ? reason : 'unknown'
+    },
+  }
 }
 
 // Last block observed at the wire boundary, never a guess about the cause.
@@ -453,12 +512,13 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     let stopReason = 'no_result', resultError = false
     // Count streamed replies, not turns. Recovery may reuse the same logical turn.
     const truncations: { reply: number, lastBlock: string }[] = []
+    const stream = createStudyStreamTrace()
     let lastBlock = 'unknown'
     function recordLimit() {
-      if (!limitCounted) truncations.push({ reply: replies || gateway.receipts.length, lastBlock })
+      if (!limitCounted) truncations.push({ reply: stream.replies || gateway.receipts.length, lastBlock })
       limitCounted = true
     }
-    let replies = 0, limitCounted = false
+    let limitCounted = false
     let streamId: string | undefined
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
@@ -478,8 +538,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         // The completed assistant block precedes message_delta. A later retry
         // can succeed, so the final result alone hides earlier truncations.
         if (frame.type === 'stream_event') {
+          stream.observe(frame.event)
           if (frame.event?.type === 'message_start') {
-            replies++
             const id = frame.event.message?.id
             streamId = typeof id === 'string' && id ? id : undefined
             limitCounted = false
@@ -499,7 +559,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
               const call: StudyCall = { tool: expected.includes(block.name) ? block.name : 'unapproved' }
               // Tie actual tool blocks to the matching stream, never to the
               // position of a failed result or an uncommitted start event.
-              if (streamId && frame.message.id === streamId) call.reply = replies
+              if (streamId && frame.message.id === streamId) call.reply = stream.replies
               if (call.tool === nativeStudyTool) {
                 call.action = safeAction(block.input?.action)
                 const goal = block.input?.deliverable
@@ -541,8 +601,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         if (frame.type === 'result') {
           subtype = frame.subtype
           resultError = frame.is_error === true
-          stopReason = ['end_turn', 'max_tokens', 'tool_use', 'stop_sequence', 'refusal', 'pause_turn', 'model_context_window_exceeded']
-            .includes(frame.stop_reason) ? frame.stop_reason : 'unknown'
+          stopReason = knownStopReason(frame.stop_reason)
           if (stopReason === 'max_tokens') recordLimit()
           usage = frame.usage
           if (!frame.is_error && frame.subtype === 'success' && typeof frame.result === 'string') answer = frame.result
@@ -554,6 +613,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
       return {
         answer, readback, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        streamStopReason: malformed || gateway.blocked() ? 'unknown' : stream.last(gateway.receipts.length),
         maxTokenStops: truncations.length, truncatedReplies: truncations.map(item => item.reply), truncations,
         usage, malformed, permissions: { mode: 'dontAsk', available }, calls, requests: gateway.receipts,
         ...(gateway.blocked() && { rejectedBy: gateway.rejectedBy() }),
