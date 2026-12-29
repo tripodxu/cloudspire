@@ -69,7 +69,10 @@ def make_command(root: Path, work: Path, env: dict[str, str], argv: list[str]) -
     command += ["--dir", "/tmp/config", "--ro-bind", "/usr/bin", "/usr/bin",
                 "--ro-bind", str(bwrap), "/engine/bwrap", "--ro-bind", bun, "/engine/bun",
                 "--ro-bind", str(launcher), "/engine/python", "--ro-bind", str(root / "bench/science"), "/venv"]
-    for part in ("src", "node_modules", "package.json", "preload.ts", "tsconfig.json"):
+    # Bun resolves these two aliases through tsconfig before tool selection.
+    # Mount the checked files individually, only in the outer CLI namespace.
+    for part in ("src", "node_modules", "package.json", "preload.ts", "tsconfig.json",
+                 "stubs/ant-claude-for-chrome-mcp.ts", "stubs/color-diff-napi.ts"):
         command.extend(("--ro-bind", str(root / "check" / part), "/app/" + part))
     command += ["--ro-bind", str(work / "input"), "/work/input",
                 "--ro-bind", str(work / "data"), "/data",

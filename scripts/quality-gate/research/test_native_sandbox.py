@@ -31,7 +31,9 @@ class TestNativeSandbox(unittest.TestCase):
         self.bwrap.touch()
         for folder in ("bench/science", "check/src", "check/node_modules"):
             (self.root / folder).mkdir(parents=True)
-        for file in ("package.json", "preload.ts", "tsconfig.json"):
+        (self.root / "check/stubs").mkdir()
+        for file in ("package.json", "preload.ts", "tsconfig.json",
+                     "stubs/ant-claude-for-chrome-mcp.ts", "stubs/color-diff-napi.ts", "stubs/unrelated.ts"):
             (self.root / "check" / file).touch()
         resolver = patch("native_sandbox.shutil.which", return_value=str(self.bun))
         self.which = resolver.start()
@@ -71,6 +73,8 @@ class TestNativeSandbox(unittest.TestCase):
                     "/channel": str(self.work / "channel"), "/venv": str(self.root / "bench/science")}
         for part in ("src", "node_modules", "package.json", "preload.ts", "tsconfig.json"):
             expected["/app/" + part] = str(self.root / "check" / part)
+        for stub in ("ant-claude-for-chrome-mcp.ts", "color-diff-napi.ts"):
+            expected["/app/stubs/" + stub] = str(self.root / "check/stubs" / stub)
         self.assertCountEqual(pairs(outer, "--ro-bind"), [(v, k) for k, v in expected.items()])
         env = dict(pairs(outer, "--setenv"))
         self.assertEqual(env["PATH"], "/engine:/usr/bin:/bin")

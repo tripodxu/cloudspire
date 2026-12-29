@@ -70,7 +70,7 @@ export function sshCommand({ host, machine, workspace, marker, revision }: Remot
     'cd "$HOME"/' + workspace, 'test "$(pwd -P)" = "$HOME"/' + workspace,
     'test "$(cat .cs-purpose)" = ' + marker, 'export GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1',
     'test "$(git -C check rev-parse HEAD)" = ' + revision,
-    'git -C check diff --quiet HEAD -- src scripts/quality-gate/research preload.ts package.json tsconfig.json',
+    'git -C check diff --quiet HEAD -- src stubs scripts/quality-gate/research preload.ts package.json tsconfig.json',
     'exec flock -n active.lock systemd-run --user --quiet --scope -p MemoryHigh=1400M -p MemoryMax=1800M' +
       ' -p TasksMax=96 -p CPUQuota=100% -p RuntimeMaxSec=975 taskset -c 2,3 nice -n 15' +
       ' /usr/bin/python3.13 -I -B -u check/scripts/quality-gate/research/native_session.py',

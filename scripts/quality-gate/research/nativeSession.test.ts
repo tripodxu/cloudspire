@@ -67,6 +67,7 @@ test('only literal remote labels can select a pinned revision and resource-limit
   expect(cmd.at(-1)).toContain('flock -n active.lock')
   expect(cmd.at(-1)).toContain('MemoryMax=1800M')
   expect(cmd.at(-1)).toContain(r.revision)
+  expect(cmd.at(-1)).toContain('git -C check diff --quiet HEAD -- src stubs ')
 })
 
 test('only new matching outputs with recorded runs are saved', () => {
