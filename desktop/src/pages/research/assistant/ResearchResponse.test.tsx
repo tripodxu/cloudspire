@@ -72,6 +72,15 @@ function showDataset(metadata: ResearchDatasetMetadata) {
   return render(<ResearchResponse sessionId="chat" />)
 }
 
+it('shows only the requested column labels, without a path, counts or analysis controls', async () => {
+  ready({ tableHeader: { name: 'data.csv', fields: ['observed', 'predicted', '站号'] } })
+  const { container } = show('Only show the column names\nD:\\private\\data.csv', false)
+  expect(await screen.findByRole('heading', { name: 'data.csv' })).toBeVisible()
+  expect(screen.getAllByRole('listitem').map(row => row.textContent)).toEqual(['observed', 'predicted', '站号'])
+  expect(screen.getByText(/nothing was uploaded/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/private|missing|average|rows|MAE|RMSE|\d/i)
+})
+
 it('shows dataset coordinate extrema, dimensions and collapsible variable units without exposing the local path', () => {
   const { container } = showDataset(inventory)
   expect(screen.getByRole('heading', { name: 'Local dataset inventory' })).toBeVisible()

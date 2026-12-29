@@ -146,6 +146,14 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
       },
       readImagePreview: filePath => invoke(ELECTRON_IPC_CHANNELS.filesReadImagePreview, filePath),
       readResearchFile: path => invoke<{ name: string; data: string } | null>(ELECTRON_IPC_CHANNELS.filesReadResearchFile, path).catch(() => null),
+      async readResearchTableHeader(path) {
+        try {
+          const header = await invoke<string | null>(ELECTRON_IPC_CHANNELS.filesReadResearchTableHeader, path)
+          return typeof header === 'string' && !/[\r\n]/.test(header) ? header : null
+        } catch {
+          return null
+        }
+      },
       async inspectResearchDataset(path) {
         try {
           return await invoke<ResearchDatasetMetadata>(ELECTRON_IPC_CHANNELS.filesInspectResearchDataset, path)

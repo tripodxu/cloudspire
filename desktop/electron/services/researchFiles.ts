@@ -2,7 +2,7 @@ import { constants, type BigIntStats } from 'node:fs'
 import fs, { type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { ResearchDatasetMetadata } from '../../src/lib/desktopHost/researchDataset'
-import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath } from '../ipc/researchPaths'
+import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath, isResearchTablePath } from '../ipc/researchPaths'
 import { inspectResearchDatasetHeader } from './researchDataset'
 
 const MAX_PDF_BYTES = 32 * 1024 * 1024
@@ -30,10 +30,10 @@ async function localDirectory(directory: string) {
   return true
 }
 
-function validTable(bytes: Buffer, delimiter: string) {
+function decodeTable(bytes: Buffer, delimiter: string) {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   return !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text) &&
-    !!text.split(/[\r\n]/, 1)[0]?.includes(delimiter)
+    text.split(/[\r\n]/, 1)[0]?.includes(delimiter) ? text : null
 }
 
 // Keep the reader on the validated descriptor. Verify both the descriptor
@@ -69,7 +69,7 @@ async function readChecked(file: string, headerOnly = false) {
       offset += bytesRead
     }
     if (pdf) return /^%PDF-\d\.\d/.test(bytes.toString('latin1', 0, 8)) ? bytes : null
-    return validTable(bytes, /\.tsv$/i.test(file) ? '\t' : ',') ? bytes : null
+    return decodeTable(bytes, /\.tsv$/i.test(file) ? '\t' : ',') ? bytes : null
   })
 }
 
@@ -97,6 +97,26 @@ export function createResearchFiles(local: () => boolean) {
         if (!await localDirectory(path.dirname(file))) return null
         const bytes = await readChecked(file)
         return bytes && { name: path.basename(file), data: bytes.toString('base64') }
+      })
+    },
+    readResearchTableHeader(absolutePath: unknown) {
+      return submit(async () => {
+        if (!isResearchTablePath(absolutePath)) return null
+        const file = path.normalize(absolutePath)
+        if (!await localDirectory(path.dirname(file))) return null
+        return withCheckedFile(file, MAX_TABLE_BYTES, async (source, size) => {
+          // A buffered stream can read ahead into records. For explicit
+          // header-only requests stop on the first CR or LF, even in CRLF.
+          const bytes = Buffer.alloc(size)
+          let end = 0
+          for (; end < size; end++) {
+            if (!local() || (await source.read(bytes, end, 1, end)).bytesRead !== 1) return null
+            if (bytes[end] === 13 || bytes[end] === 10) break
+          }
+          const tsv = /\.tsv$/i.test(file)
+          const header = decodeTable(bytes.subarray(0, end), tsv ? '\t' : ',')
+          return !tsv && header?.includes('\t') ? null : header
+        })
       })
     },
     async inspectResearchDataset(absolutePath: unknown): Promise<ResearchDatasetMetadata> {

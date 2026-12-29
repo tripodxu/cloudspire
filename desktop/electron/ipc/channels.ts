@@ -26,6 +26,7 @@ export const ELECTRON_IPC_CHANNELS = {
   appGetVersion: 'desktop:app:get-version',
   filesReadImagePreview: 'desktop:files:read-image-preview',
   filesReadResearchFile: 'desktop:files:read-research-file',
+  filesReadResearchTableHeader: 'desktop:files:read-research-table-header',
   filesInspectResearchDataset: 'desktop:files:inspect-research-dataset',
   filesListResearchPapers: 'desktop:files:list-research-papers',
   powerSetPreventSleepWhileRunning: 'desktop:power:set-prevent-sleep-while-running',

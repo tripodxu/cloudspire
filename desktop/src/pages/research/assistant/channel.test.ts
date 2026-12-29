@@ -13,6 +13,7 @@ const library = vi.fn()
 const repositories = vi.fn()
 const list = vi.fn()
 const read = vi.fn()
+const readHeader = vi.fn()
 const inspect = vi.fn()
 const poll = vi.fn()
 const create = vi.fn()
@@ -24,7 +25,9 @@ let selection: SelectionView
 
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
-  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read, inspectResearchDataset: inspect }, shell: { open } }),
+  getDesktopHost: () => ({ files: {
+    listResearchPapers: list, readResearchFile: read, readResearchTableHeader: readHeader, inspectResearchDataset: inspect,
+  }, shell: { open } }),
 }))
 vi.mock('./sources', () => ({
   openAssistantPapers: (...args: unknown[]) => library(...args),
@@ -87,6 +90,37 @@ afterEach(async () => {
   await worker?.close()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+})
+
+test.each([true, false])('only reads literal column names, without statistics, a trial or a model (%s)', async enabled => {
+  const file = 'D:\\private\\records.tsv'
+  const request = planResearch({ text: '只看列名，不要计算', attachments: [{ path: file }], workDir: '', enabled, reuse: false })
+  if (request?.type !== 'local') throw new Error('Unresolved local header')
+  readHeader.mockResolvedValue('\ufeff first \t时刻\tlast')
+  expect(startResearch('chat', { request, language: 'zh', target })).toBe(true)
+  await done()
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)
+  expect(active()?.progress).toEqual({ stage: 'ready', runs: [], tableHeader: {
+    name: 'records.tsv', fields: ['first', '时刻', 'last'],
+  } })
+  expect(read).not.toHaveBeenCalled()
+  expect(inspect).not.toHaveBeenCalled()
+  expect(events).toEqual([])
+})
+
+test('does not retry a malformed or unavailable heading as a normal table or model request', async () => {
+  const invalid = ['a,a', 'a, ', '"a",b', 'a,b\n1,2', 'a\tb', null, new Error('private details')]
+  for (const header of invalid) {
+    if (header instanceof Error) readHeader.mockRejectedValueOnce(header)
+    else readHeader.mockResolvedValueOnce(header)
+    expect(startResearch('chat', turn({ papers: [], localOnly: true, tableHeader: 'D:\\private\\data.csv' }))).toBe(true)
+    await done()
+    expect(active()?.progress?.error).toBeDefined()
+    expect(JSON.stringify(active()?.progress)).not.toContain('private')
+  }
+  expect(readHeader).toHaveBeenCalledTimes(invalid.length)
+  expect(read).not.toHaveBeenCalled()
+  expect(events).toEqual([])
 })
 
 test.each([true, false])('inventories only the local dataset header without a model or library (%s)', async innovate => {

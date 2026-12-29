@@ -2,6 +2,7 @@ import type { Locale, TranslationKey } from '@/i18n'
 import { t } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
+import { table } from '../../../../../src/tools/ResearchStudyTool/columns'
 import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
@@ -31,6 +32,7 @@ export type Progress = {
   loaded?: Loaded
   runs: BoundRun[]
   tables?: LocalTable[]
+  tableHeader?: { name: string; fields: string[] }
   dataset?: { name: string; metadata: ResearchDatasetMetadata }
   paperReading?: PaperReading
   repositoryReading?: RepositoryReading[]
@@ -146,13 +148,30 @@ export class ResearchSession {
       report({ stage, loaded: this.loaded, runs: [...runs], model })
     }
     signal.throwIfAborted()
-    if (request.dataset) {
+    const inventory = request.dataset ?? request.tableHeader
+    if (inventory) {
       if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.papers.length ||
+          (request.dataset && request.tableHeader) ||
           request.samples.length || request.folders.length || request.repositories.length || request.materials.length) changed()
-      const name = request.dataset.split(/[\\/]/).at(-1)
+      const name = inventory.split(/[\\/]/).at(-1)
       if (!name) changed()
       update('reading')
-      const metadata = await getDesktopHost().files.inspectResearchDataset(request.dataset).catch(() => {
+      if (request.tableHeader) {
+        if (!/\.[ct]sv$/i.test(name)) changed()
+        const header = await getDesktopHost().files.readResearchTableHeader(inventory).catch(() => null)
+        signal.throwIfAborted()
+        if (!header) throw new AssistantSourceError('research.assistant.datasetError')
+        let fields: string[]
+        try {
+          if (/[\r\n\0]/.test(header) || header.includes('\t') !== /\.tsv$/i.test(name)) throw Error()
+          fields = table(header).fields
+          if (fields.length < 2) throw Error()
+        } catch {
+          throw new AssistantSourceError('research.assistant.tableFormat')
+        }
+        return report({ stage: 'ready', runs, tableHeader: { name, fields } })
+      }
+      const metadata = await getDesktopHost().files.inspectResearchDataset(inventory).catch(() => {
         throw new AssistantSourceError('research.assistant.datasetError')
       })
       signal.throwIfAborted()

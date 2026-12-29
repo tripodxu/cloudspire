@@ -14,6 +14,7 @@ export type ResearchRequest = {
   repositories: string[]
   samples: string[]
   dataset?: string
+  tableHeader?: string
   /** A short question bound to the existing, in-memory table selection. */
   tableFollowUp?: true
   /** Subject omitted from the question but unambiguous in this turn's locations. */
@@ -102,14 +103,37 @@ const pathMarker = /(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:[~.][\\/]|\.{2}[\\/]
 const endsInFile = /\.(?:pdf|csv|tsv)$/i
 const fileMention = /\.(?:pdf|csv|tsv)\b/i
 const datasetFile = new RegExp(String.raw`[^\s"'“”/\\:<>.]${datasetExtension}(?![\w-]|\.\w)`, 'iu')
-const datasetLocation = new RegExp(
-  String.raw`@?["“‘'\x60]([^"“”‘’'\x60\r\n]+?${datasetExtension})["”’'\x60]` +
-  String.raw`|@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\.[\\/]|\/(?!\/)))[^"'“”‘’<>|:\r\n]*?${datasetExtension}` +
-  String.raw`|(?<![\w:/\\])[\w.-]+(?:[\\/][\w.-]+)*${datasetExtension})(?=$|[.,;，。；、）)\]\s]|[\u3400-\u9fff])`, 'iu',
-)
+function singleDataLocation(extension: string) {
+  return new RegExp(
+    String.raw`@?["“‘'\x60]([^"“”‘’'\x60\r\n]+?${extension})["”’'\x60]` +
+    String.raw`|@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\.[\\/]|\/(?!\/)))[^"'“”‘’<>|:\r\n]*?${extension}` +
+    String.raw`|(?<![\w:/\\])[\w.-]+(?:[\\/][\w.-]+)*${extension})(?=$|[.,;，。；、）)\]\s]|[\u3400-\u9fff])`, 'iu',
+  )
+}
+const datasetLocation = singleDataLocation(datasetExtension)
+const tableLocation = singleDataLocation(String.raw`\.[ct]sv`)
 const inspectData = /[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:variables?|dimensions?|coordinates?|timestamps?|metadata|inventory|inspect)\b/iu
 const declineData = /(?:别|別|不准|不必|不|不要|禁止|请勿)\s*(?:[读讀]取?|分析|[计計]算|[处處]理)|\b(?:do not|don['’]t|never)\s+(?:analyse|process|calculate)\b/iu
 const withoutWebLinks = (text: string) => text.replace(/(?:https?:\/\/|(?<![\w./\\-])(?:www\.|github\.com\/))[^\s，。；、]+/giu, ' ')
+
+// Keep a positive, narrow request separate from general analysis. An
+// additional instruction must not widen "headers only" to a full read.
+const headerSubject = /(?:列名|字段名|[栏欄]位名)(?:[称稱])?|表[头頭]|\b(?:(?:column|field) names?|(?:column )?headers?)\b/iu
+const forbidReading = /(?:别|別|不准|不许|不必|不用|不需要|不|不要|禁止|请勿|勿)\s*(?:[读讀]取?|[阅閱][读讀]|打[开開])|\b(?:do not|don['’]t|never)\s+(?:read|open)\b/iu
+function headerRequest(question: string) {
+  if (!headerSubject.test(question)) return
+  const plain = question.replace(/(?:不(?:要|用|需要)?|无需|無需|别|別|请勿|禁止)\s*(?:[计計]算|[统統][计計])|\b(?:(?:do not|don['’]t|never)\s+(?:compute|calculate)|no calculations?)\b/giu, ' ')
+  const subject = headerSubject.exec(plain)!
+  const before = trimLabel(plain.slice(0, subject.index)).replace(/\s+/g, ' ')
+  const after = trimLabel(plain.slice(subject.index + subject[0].length))
+  // "Only" must qualify the header, not a filter or unrelated metric.
+  const chinese = /[请請]?(?:[帮幫]我)?(?:[只仅僅](?:想|需|要|需要)?)? ?(?:查?看|列出|[显顯]示|[读讀]取?)? ?的?$/u
+  const english = /\b(?:please\b ?)?(?:(?:only|just)\b ?)?(?:(?:list|show|read|display)\b ?)?(?:(?:only|just)\b ?)?(?:the)?$/i
+  const prefix = chinese.exec(before)?.[0] || english.exec(before)?.[0] || ''
+  if (plain === question && !/[只仅僅]|\b(?:only|just)\b/iu.test(prefix) && !/^(?:即可|就好|就行|only\b)/iu.test(after)) return
+  return prefix === before && /^(?:即可|就好|就行|only)?[?？.!！]?$/iu.test(after)
+    ? 'header' : 'conflict'
+}
 
 // A data attachment without a native path must never be uploaded as chat
 // context. Resolve only a single path supplied by this turn, before reuse.
@@ -119,8 +143,28 @@ function localDataRequest(text: string, commands: string, attachments: ComposerS
   const binary = attached || datasetFile.test(local)
   const table = /\.[ct]sv\b/i.test(local) || attachments.some(file =>
     /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
-  if (!binary && !table) return
+  if (!binary && !table) return !attachments.length && headerRequest(commands) === 'header' ? problem() : undefined
   if (command.test(commands) || codingTask.test(commands)) return attached ? problem() : undefined
+  if (table && headerSubject.test(text)) {
+    if (text.length > 32768) return problem()
+    const match = attachments.length ? null : tableLocation.exec(text)
+    const question = match ? trimLabel(text.slice(0, match.index) + ' ' + text.slice(match.index + match[0].length)) : text
+    // A broader "do not send ... to a model" directive can contain a
+    // separate denial of file access. Check it before stripping directives.
+    if (forbidReading.test(question)) return problem()
+    const header = headerRequest(withoutLocalDirectives(question))
+    if (header) {
+      const file = match?.[1] ?? match?.[2] ?? attachments[0]?.path
+      if (header === 'conflict' || binary || question.length > 1024 || !file || attachments.length > 1 ||
+          (attachments.length && (!absolute.test(file) || attachments[0]?.isDirectory || attachments[0]?.data))) return problem()
+      const tableHeader = location(file, workDir)
+      if (!tableHeader || !/\.[ct]sv$/i.test(tableHeader)) return problem()
+      return {
+        type: 'local', tableHeader, question, innovate: enabled, localOnly: true, sync: false, confirmFollow: false,
+        reuse: false, samples: [], papers: [], folders: [], materials: [], repositories: [],
+      }
+    }
+  }
   if (negative.test(commands) || declineData.test(commands)) return problem()
   if (!binary) return
   if (editFile.test(commands) || buildFailure.test(commands) || /修[复復]|重构|调试|\b(?:fix|debug)\b/iu.test(commands)) {
@@ -165,7 +209,7 @@ function withoutLocalDirectives(value: string) {
 // must not get a local path, pasted evidence, or an offline-only request.
 export function hasResearchSource(text: string, reuse = false) {
   return fileMention.test(text) || pathMarker.test(text) || datasetFile.test(withoutWebLinks(text)) ||
-    /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text ||
+    /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text || headerRequest(text) === 'header' ||
     /\bgithub\.com\/|\bgithub\s+[\w-]+\/[\w.-]+/i.test(text) || (reuse && !!followUpScope(text))
 }
 
@@ -289,6 +333,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (samples?.length && !attachments.length && !fileMention.test(text) &&
       !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text) &&
       text.length <= 1024 && !negative.test(commands) && !command.test(text)) {
+    if (headerRequest(commands)) return problem()
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''

@@ -27,6 +27,43 @@ describe('local research file bridge', () => {
     await fs.rm(directory, { recursive: true, force: true })
   })
 
+  it('reads only through the first line terminator, without decoding or loading records', async () => {
+    const first = '\ufeff时刻,field'
+    const file = await save('private.csv', Buffer.concat([Buffer.from(first + '\r\n'), Buffer.from([0xff, 0, 1])]))
+    const nativeOpen = fs.open
+    let reads: unknown[][] = []
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await nativeOpen(...args)
+      reads = vi.spyOn(handle, 'read').mock.calls
+      return handle
+    })
+    await expect(files.readResearchTableHeader(file)).resolves.toBe('时刻,field')
+    expect(reads).toHaveLength(Buffer.byteLength(first + '\r'))
+    expect(reads.every(([, , length, position], i) => length === 1 && position === i)).toBe(true)
+    await expect(files.readResearchTableHeader(await save('a.tsv', 'a\tb'))).resolves.toBe('a\tb')
+    await expect(files.readResearchTableHeader(await save('b.csv', 'a,b\n1,2\n'))).resolves.toBe('a,b')
+  })
+
+  it('keeps header access local, bounded to tables, and rejects undecodable or mismatched headings', async () => {
+    const large = await save('large.csv', 'x,y\n')
+    await fs.truncate(large, 12 * 1024 + 1)
+    const linked = await save('linked.csv', 'x,y\n')
+    await fs.link(linked, path.join(directory, 'alias.csv'))
+    const open = vi.spyOn(fs, 'open')
+    for (const input of [large, linked, null, await save('paper.pdf', pdf), await save('a.nc', 'x,y')]) {
+      await expect(files.readResearchTableHeader(input)).resolves.toBeNull()
+    }
+    const file = await save('x.csv', 'a,b\n')
+    local = false
+    await expect(files.readResearchTableHeader(file)).resolves.toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    local = true
+    for (const [name, bytes] of [['bad.csv', Buffer.from([0xff, 44, 97])], ['x.tsv', 'x,y\n1,2'],
+      ['empty.csv', '\n1,2'], ['control.csv', 'a,\0b\n'], ['mixed.csv', 'a,b\tc\n']] as const) {
+      await expect(files.readResearchTableHeader(await save(name, bytes))).resolves.toBeNull()
+    }
+  })
+
   it('inspects a regular local dataset without exposing its bytes, path or name', async () => {
     const privateText = 'local unpublished measurements'
     const file = await save('private dataset.NC4', privateText)

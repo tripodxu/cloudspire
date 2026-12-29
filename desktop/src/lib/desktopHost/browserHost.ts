@@ -137,6 +137,9 @@ export const browserHost: DesktopHost = {
     async readResearchFile() {
       return null
     },
+    async readResearchTableHeader() {
+      return null
+    },
     async inspectResearchDataset() {
       throw new Error('Research dataset unavailable')
     },

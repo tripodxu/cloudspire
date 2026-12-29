@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { clearResearch, useResearchChannel } from './channel'
@@ -36,6 +36,8 @@ it('protects local questions without paths from draft optimization but leaves or
   expect(plan(question, [])).toMatchObject({ type: 'local', reuse: true, innovate: false })
   expect(protectDraft(question)).toBe(true)
   expect(protectDraft('比较 React 和 Vue')).toBe(false)
+  expect(plan('只看列名，不要计算', [])).toMatchObject({ type: 'error' })
+  expect(protectDraft('只看列名，不要计算')).toBe(true)
   expect(plan('这个仓库最近有什么更新？', [])).toMatchObject({ type: 'error' })
   expect(protectDraft('这个仓库最近有什么更新？')).toBe(true)
 })
@@ -57,6 +59,9 @@ it.each([true, false])('never falls back to chat when local research is unavaila
     const text = '分析 D:\\lab\\private.csv 的字段'
     expect(plan(text, [])).toMatchObject({ type: 'error' })
     expect(protectDraft(text)).toBe(true)
+    const table = [{ path: 'D:\\lab\\private.tsv' }]
+    expect(plan('只看列名，不要计算', table)).toMatchObject({ type: 'error' })
+    expect(protectDraft('只看列名，不要计算', table)).toBe(true)
     const attachments = [{ name: 'private.h5', data: 'fixture' }]
     expect(plan('有哪些变量？', attachments)).toMatchObject({ type: 'error' })
     expect(protectDraft('有哪些变量？', attachments)).toBe(true)
@@ -64,6 +69,6 @@ it.each([true, false])('never falls back to chat when local research is unavaila
     expect(protectDraft('解释大气环流')).toBe(false)
     expect(plan('https://github.com/org/repo', [])).toBeUndefined()
   } finally {
-    useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+    act(() => useServerConnectionStore.setState({ activeMode: 'local', switching: false }))
   }
 })

@@ -10,6 +10,19 @@ import {
 } from './capabilities'
 
 describe('Electron IPC capabilities', () => {
+  it('restricts table-header requests to one local CSV or TSV in the main desktop frame', () => {
+    const channel = ELECTRON_IPC_CHANNELS.filesReadResearchTableHeader
+    expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+    expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
+    for (const file of ['/data/field.csv', 'D:\\研究 资料\\试验.TSV']) {
+      expect(validateElectronIpcPayload(channel, file)).toBe(true)
+    }
+    for (const other of ['x.csv', '/tmp/a.pdf', '/tmp/a.nc', '/tmp/a.csv.gz', '/tmp/../a.tsv',
+      'https://example.test/a.csv', '\\\\server\\share\\table.csv', ['/tmp/a.csv'], { path: '/tmp/a.tsv' }]) {
+      expect(validateElectronIpcPayload(channel, other)).toBe(false)
+    }
+  })
+
   it('allows only one explicit meteorological dataset path on the metadata channel', () => {
     const channel = ELECTRON_IPC_CHANNELS.filesInspectResearchDataset
     expect(isElectronIpcChannel(channel)).toBe(true)

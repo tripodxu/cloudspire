@@ -5,6 +5,19 @@ import { createElectronHost } from './electronHost'
 import { PUBLIC_ACCESS_CONSENT_VERSION, type WorkspaceBrowserMenuOptions } from './types'
 
 describe('electron desktop host', () => {
+  it('reads a table header via its own channel and does not fall back to the file contents', async () => {
+    const path = '/tmp/private.csv'
+    const invoke = vi.fn().mockResolvedValueOnce('a,b').mockResolvedValueOnce('a,b\n1,2')
+      .mockRejectedValueOnce(new Error('ENOENT ' + path))
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    await expect(host.files.readResearchTableHeader(path)).resolves.toBe('a,b')
+    for (const input of [path, path, '/tmp/doc.pdf', 'invalid.csv']) {
+      await expect(host.files.readResearchTableHeader(input)).resolves.toBeNull()
+    }
+    expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () =>
+      [ELECTRON_IPC_CHANNELS.filesReadResearchTableHeader, path]))
+  })
+
   it('uses a dedicated metadata channel and never forwards the local failure reason', async () => {
     const path = 'D:/本机/field.nc'
     const data = { format: 'HDF5', status: 'unsupported', dimensions: [], variables: [], time: { source: 'unknown' } }

@@ -17,6 +17,10 @@ export function isResearchFilePath(value: unknown): value is string {
   return isResearchDirectoryPath(value) && /[^\\/]\.(?:pdf|csv|tsv)$/i.test(value)
 }
 
+export function isResearchTablePath(value: unknown): value is string {
+  return isResearchFilePath(value) && /\.[ct]sv$/i.test(value)
+}
+
 // Dataset headers have their own bounded reader. Never admit these paths
 // to the PDF/table channel that transfers the entire file.
 export function isResearchDatasetPath(value: unknown): value is string {

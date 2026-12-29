@@ -1192,6 +1192,8 @@ function registerIpcHandlers() {
   const researchFiles = createResearchFiles(() => !isQuitting && getServerProfileManager().getActiveMode() === 'local')
   registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchFile, (_event, payload) =>
     researchFiles.readResearchFile(payload))
+  registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchTableHeader, (_event, payload) =>
+    researchFiles.readResearchTableHeader(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.filesInspectResearchDataset, (_event, payload) =>
     researchFiles.inspectResearchDataset(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.filesListResearchPapers, (_event, payload) =>

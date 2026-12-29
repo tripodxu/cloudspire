@@ -141,7 +141,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const waiting = request?.confirmFollow
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
-  const isDataset = !!request?.dataset || !!progress?.dataset || progress?.error === 'research.assistant.datasetError'
+  const heading = progress?.tableHeader
+  const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
+    progress?.error === 'research.assistant.datasetError'
   const Icon = isDataset ? Database : BookOpen
   const title = isDataset ? t('research.assistant.datasetTitle')
     : progress?.paperReading ? t('research.assistant.passages')
@@ -193,6 +195,15 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} />}
+      {!busy && !progress?.error && heading && <div className="min-w-0 space-y-2 text-[13px]">
+        <h3 dir="auto" className="text-sm font-semibold">{heading.name.split(/[\\/]/).pop()}</h3>
+        <ul className="flex max-h-64 flex-wrap gap-2 overflow-y-auto">
+          {heading.fields.map(field => <li key={field} className="min-w-0 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-2 py-1">
+            <bdi>{field}</bdi>
+          </li>)}
+        </ul>
+        <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
+      </div>}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>

@@ -318,14 +318,43 @@ describe('one composer for research', () => {
   })
   it('never forwards a local table when analysis or reading has been declined', () => {
     for (const enabled of [false, true]) {
-      for (const question of ['只看列名，不要计算', '禁止读取', '不要分析', '别分析', 'Do not analyse this file']) {
+      for (const question of ['禁止读取', '不要分析', '别分析', 'Do not analyse this file',
+        '只看列名，但禁止读取', '禁止打开，只看表头', '禁止读取后发给模型，只看列名', 'Do not read this file. Column names only.']) {
         expect(route(question + '\nD:\\team\\internal.csv', enabled), question).toMatchObject({ type: 'error' })
         expect(route(question, enabled, [{ path: 'D:\\team\\internal.tsv' }])).toMatchObject({ type: 'error' })
         expect(route(question, enabled, [{ name: 'internal.csv', data: 'fixture' }])).toMatchObject({ type: 'error' })
       }
-      expect(route('不要联网，只看列名', enabled, [{ path: 'D:\\team\\internal.tsv' }])).toMatchObject({
-        type: 'local', localOnly: true, samples: ['D:\\team\\internal.tsv'],
+    }
+  })
+
+  it('honours an explicit header-only request for one local table without activating full-table analysis', () => {
+    for (const enabled of [false, true]) {
+      const path = 'D:\\team\\internal file.tsv'
+      for (const question of ['只看列名，不要计算', '不要联网，只看列名', '仅查看表头', '请只列出字段名',
+        'Show only the column names, do not calculate', 'Just show the headers', 'Column names only']) {
+        const result = { type: 'local', localOnly: true, tableHeader: path, samples: [], reuse: false, sync: false }
+        expect(route(question + '\n' + path, enabled), question).toMatchObject(result)
+        expect(route(question, enabled, [{ path }]), question).toMatchObject(result)
+      }
+      expect(route('请只看 “' + path + '” 的列名，不要计算', enabled)).toMatchObject({
+        type: 'local', tableHeader: path, question: expect.not.stringContaining('team'),
       })
+      expect(route('只看表头 ./data/obs.csv', enabled)).toMatchObject({ tableHeader: cwd + '\\data\\obs.csv' })
+      expect(route('盘点字段、均值和缺测', enabled, [{ path }])).toMatchObject({ samples: [path] })
+      expect(route('只统计缺测，同时列出列名', enabled, [{ path }])).toMatchObject({ samples: [path] })
+      expect(route('统计列名', enabled, [{ path }])).not.toHaveProperty('tableHeader')
+      expect(route('只看列名，不要计算', enabled, [{ name: 'internal.csv', data: 'fixture' }])).toMatchObject({ type: 'error' })
+      for (const files of [[{ path }, { path: '/tmp/a.tsv' }], [{ path, isDirectory: true }], [{ path, data: 'fixture' }]]) {
+        expect(route('只看列名', enabled, files)).toMatchObject({ type: 'error' })
+      }
+      for (const question of ['只看列名，不要计算', '只看列名\n/tmp/a.tsv\n/tmp/b.csv', '只看列名\n/tmp/a.tsv\n/tmp/paper.pdf',
+        '只看列名\n/tmp/a.tsv\nhttps://github.com/org/name', '只看列名\n../secret.csv', '只看列名，比较两列\n/tmp/a.tsv']) {
+        expect(route(question, enabled), question).toMatchObject({ type: 'error' })
+      }
+      expect(planResearch({ text: '只看列名', workDir: cwd, enabled, attachments: [], reuse: false, pendingTable: [path] }))
+        .toMatchObject({ type: 'error' })
+      expect(planResearch({ text: '只看列名，比较两列', workDir: cwd, enabled, attachments: [], reuse: false, pendingTable: [path] }))
+        .toMatchObject({ type: 'error' })
     }
   })
 
