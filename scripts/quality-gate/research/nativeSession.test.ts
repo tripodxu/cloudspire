@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { removeTestSandbox } from '../../pr/test-environment'
 import { currentResearchRequest } from '../../../src/shared/researchRequest'
-import { loadPublicTrial, saveTrial, sshCommand } from './nativeSession'
+import { loadPublicTrial, matchesNativeSmoke, saveTrial, sshCommand } from './nativeSession'
 
 const item = (text: string) => ({
   body: Buffer.from(text).toString('base64'), sha256: createHash('sha256').update(text).digest('hex'),
@@ -75,4 +75,19 @@ test('only new matching outputs with recorded runs are saved', () => {
     expect(readFileSync(join(f.dir, 'stdout-1.txt'), 'utf8')).toBe('measured')
     expect(() => saveTrial(f.dir, frame)).toThrow()
   } finally { f.cleanup() }
+})
+
+test('offline smoke needs one linked native execution and a verified delivery in six turns', () => {
+  const evidence = {
+    successfulRuns: 1, programReadComplete: true, programRead: true,
+    filesCreated: 1, filesReadBack: 1, failed: 0, pending: 0,
+  }
+  expect(matchesNativeSmoke(evidence, 6)).toBe(true)
+  expect(matchesNativeSmoke(evidence, 5)).toBe(false)
+  expect(matchesNativeSmoke(evidence, 7)).toBe(false)
+  expect(matchesNativeSmoke(undefined, 6)).toBe(false)
+  for (const incomplete of [
+    { programReadComplete: false }, { programRead: false }, { successfulRuns: 0 }, { successfulRuns: 2 },
+    { failed: 1 }, { pending: 1 }, { filesCreated: 0 }, { filesReadBack: 0 },
+  ]) expect(matchesNativeSmoke({ ...evidence, ...incomplete }, 6)).toBe(false)
 })

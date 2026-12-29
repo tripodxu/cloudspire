@@ -46,6 +46,8 @@ class _Call:
     digest: bytes | None = None
     offset: int = 1
     limit: int | None = None
+    program_read: bool = False
+    program_hash: str | None = None
 
 
 def _whole_read(call, details, visible):
@@ -73,6 +75,31 @@ def _whole_read(call, details, visible):
     return None
 
 
+def _linked_inspection(data, program_hash):
+    # The native tool emits newest first. Match a command to the older,
+    # complete input receipt by its opaque id and the visible source digest.
+    cards = data.get("receipts")
+    if (not program_hash or data.get("status") not in ("idle", "working")
+            or data.get("truncated") is not False or not isinstance(cards, list) or len(cards) > 32):
+        return False
+    ids, commands = set(), set()
+    linked = False
+    for card in cards:
+        uid = card.get("id") if isinstance(card, dict) else None
+        if not isinstance(uid, str) or not re.fullmatch("[a-f0-9]{24}", uid) or uid in ids:
+            return False
+        ids.add(uid)
+        if card.get("state") != "ok" or card.get("usable") is not True:
+            continue
+        if card.get("tool") == "Bash" and card.get("kind") == "command" and isinstance(card.get("programRead"), str):
+            commands.add(card["programRead"])
+        if (uid in commands and card.get("tool") == "Read" and card.get("kind") == "read"
+                and card.get("complete") is True and card.get("generated") is False
+                and card.get("sourceHash") == program_hash):
+            linked = True
+    return linked
+
+
 class Policy:
     def __init__(self, reads: set[str], command: str, max_runs: int = 2):
         match = re.fullmatch(r"python -I -B (/work/input/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.py)", command)
@@ -91,6 +118,7 @@ class Policy:
         self._read_back: set[str] = set()
         self._approvals = []
         self._program_seen = self._linked = self._done = False
+        self._read_hash = self._run_hash = None
         self._executions = self._runs = 0
         self._review = "missing"
         self._session = None
@@ -166,7 +194,7 @@ class Policy:
         return {"type": "control_response", "response": {
             "subtype": "success", "request_id": rid, "response": verdict}}
 
-    def _study(self, call, text):
+    def _study(self, call, text, details):
         if call.action == "review":
             self._review = "invalid" if call.success else "error"
         if not call.success:
@@ -182,9 +210,8 @@ class Policy:
             self._review = "missing"
         if call.action == "review" and status in ("reviewed", "partial", "revise"):
             self._review = status
-        if call.action == "inspect" and status == "working" and isinstance(data.get("receipts"), list):
-            self._linked |= any(isinstance(r, dict) and isinstance(r.get("programRead"), str)
-                                and bool(re.fullmatch("[a-f0-9]{24}", r["programRead"])) for r in data["receipts"])
+        if call.action == "inspect" and data == details:
+            self._linked |= _linked_inspection(data, call.program_hash)
 
     def _result(self, block, details):
         call = self._calls.get(_id(block.get("tool_use_id")))
@@ -195,12 +222,14 @@ class Policy:
             raise ValueError("Native tool ran without approval")
         text = _text(block)
         if call.tool == "ResearchStudy":
-            self._study(call, text)
+            self._study(call, text, details)
         elif call.success and call.tool == "Read":
             digest = _whole_read(call, details, text)
             if digest is not None:
                 if call.path == self._program:
                     self._program_seen = True
+                    if call.program_read:
+                        self._read_hash = digest.hex()[:12]
                 if digest == self._saved.get(call.path):
                     self._read_back.add(call.path)
         elif call.success and call.tool == "Write":
@@ -214,10 +243,16 @@ class Policy:
         elif call.success and call.tool == "Bash":
             if details.get("backgroundTaskId") or details.get("dangerouslyDisableSandbox"):
                 raise ValueError("Unexpected execution mode")
-            call.success = (details.get("interrupted") is False and details.get("exitCode", 0) == 0
+            code = details.get("exitCode", 0)  # Foreground Bash normally omits the exit code.
+            call.success = (details.get("interrupted") is False and type(code) is int and code == 0
                             and not details.get("returnCodeInterpretation") and isinstance(details.get("stdout"), str))
             if call.success:
                 self._executions += 1
+                # Physical completion alone does not make an empty, persisted
+                # or preview-only output available for ResearchStudy.
+                if (call.program_hash and text.strip() and text.strip() == details["stdout"].strip()
+                        and not details.get("persistedOutputPath") and not details.get("isImage")):
+                    self._run_hash = call.program_hash
 
     def accept(self, row: dict) -> dict | None:
         kind = row.get("type")
@@ -247,10 +282,19 @@ class Policy:
             raise ValueError("Ambiguous native result metadata")
         for block in blocks:
             if kind == "assistant" and block.get("type") == "tool_use":
-                call = self._call(block.get("id"), block.get("name"), block.get("input") or {})
+                args = block.get("input")
+                call = self._call(block.get("id"), block.get("name"), args)
                 if call.announced:
                     raise ValueError("Repeated SDK tool announcement")
                 call.announced = True
+                # Freeze the prerequisites at announcement, not when a late
+                # result arrives after other calls in the same batch.
+                if call.tool == "Read" and isinstance(args, dict):
+                    call.program_read = args.get("file_path") == self._program
+                if call.tool == "Bash" and isinstance(args, dict) and args.get("command") == self._command:
+                    call.program_hash = self._read_hash
+                if call.action == "inspect":
+                    call.program_hash = self._run_hash
             elif kind == "user" and block.get("type") == "tool_result":
                 details = row.get("tool_use_result")
                 self._result(block, details if isinstance(details, dict) else {})

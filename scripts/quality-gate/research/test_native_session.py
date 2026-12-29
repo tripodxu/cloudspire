@@ -71,6 +71,7 @@ class SessionTests(unittest.TestCase):
         settings = {"model": "test", "maxTurns": 8, "outputCap": 4096}
         env, argv = invocation(settings, "fixture")
         self.assertEqual(env["ANTHROPIC_API_KEY"], "fixture")
+        self.assertEqual(env.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"), "1")
         self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["permissions"]["ask"],
                          ["Read", "Write", "Bash"])
         for more in ({"controls": {"LD_PRELOAD": "file"}}, {"model": "--other"},

@@ -88,7 +88,10 @@ function packet(item: Item) {
 }
 
 type Completion = {
-  type: 'done' | 'failed', stage?: string, summary: { completed?: boolean, filesCreated?: number, filesReadBack?: number, successfulRuns?: number }
+  type: 'done' | 'failed', stage?: string, summary: {
+    completed?: boolean, filesCreated?: number, filesReadBack?: number, successfulRuns?: number,
+    programReadComplete?: boolean, programRead?: boolean, failed?: number, pending?: number,
+  }
   files: Record<string, Item>, runs: Item[], answer: string
 }
 
@@ -110,20 +113,29 @@ export function saveTrial(folder: string, frame: Completion) {
   return { outputs: files.map(([name, item]) => ({ name, sha256: item.sha256 })), runs: frame.runs.map(r => r.sha256) }
 }
 
+const report = '/work/out/wiring.txt'
+const wiringActions: [string, Record<string, unknown>][] = [
+  ['Read', { file_path: '/work/input/analysis.py' }],
+  ['Bash', { command: 'python -I -B /work/input/analysis.py' }],
+  ['ResearchStudy', { action: 'inspect' }],
+  ['Write', { file_path: report, content: 'Wiring check only. No assessment.\n' }],
+  ['Read', { file_path: report }],
+]
+const smokeTurns = wiringActions.length + 1
+
+export function matchesNativeSmoke(evidence: Completion['summary'] | undefined, turns: number) {
+  return turns === smokeTurns && evidence?.successfulRuns === 1 &&
+    evidence.programReadComplete === true && evidence.programRead === true &&
+    evidence.filesCreated === 1 && evidence.filesReadBack === 1 && evidence.failed === 0 && evidence.pending === 0
+}
+
 // Use the same SDK turns and native permission prompts before spending quota.
 // This exercises the approved real program but makes no scientific assessment.
 async function wiringTarget(): Promise<StudyTarget> {
   const { startMockLlmServer } = await import('../mock-llm/server')
-  const report = '/work/out/wiring.txt'
-  const actions: [string, Record<string, unknown>][] = [
-    ['Read', { file_path: '/work/input/analysis.py' }],
-    ['Bash', { command: 'python -I -B /work/input/analysis.py' }],
-    ['Write', { file_path: report, content: 'Wiring check only. No assessment.\n' }],
-    ['Read', { file_path: report }],
-  ]
   let turn = 0
   const server = startMockLlmServer(() => {
-    const call = actions[turn++]
+    const call = wiringActions[turn++]
     return call ? { kind: 'message', stopReason: 'tool_use',
       content: [{ type: 'tool_use', id: 'check_' + turn, name: call[0], input: call[1] }] }
       : { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Wiring check only.' }] }
@@ -151,6 +163,8 @@ async function* frames(pipe: ReadableStream<Uint8Array>) {
 }
 
 async function run(remote: Remote, trial: ReturnType<typeof loadPublicTrial>, folder: string, live: boolean) {
+  const maxTurns = live ? trial.maxTurns : smokeTurns
+  expect(maxTurns <= trial.maxTurns)
   const command = sshCommand(remote)
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(?:PATH|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LANG)$/i.test(key)))
@@ -167,7 +181,7 @@ async function run(remote: Remote, trial: ReturnType<typeof loadPublicTrial>, fo
   let exit: number | undefined
   try {
     target = live ? await openStudyProvider(sandbox.home, trial.outputTokens) : await wiringTarget()
-    gateway = nativeStudyGateway(target, trial.maxTurns, control.signal, trial.outputTokens)
+    gateway = nativeStudyGateway(target, maxTurns, control.signal, trial.outputTokens)
     stage = 'ssh'
     const cli = Bun.spawn(command, { env, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: control.signal })
     const send = async (frame: unknown) => {
@@ -175,7 +189,7 @@ async function run(remote: Remote, trial: ReturnType<typeof loadPublicTrial>, fo
       await cli.stdin.flush()
     }
     try {
-      await send({ type: 'start', ...trial, model: target.model, controls: target.modelControls, outputCap: gateway.outputCap })
+      await send({ type: 'start', ...trial, maxTurns, model: target.model, controls: target.modelControls, outputCap: gateway.outputCap })
       for await (const frame of frames(cli.stdout)) {
         expect(!result)
         if (frame.type !== 'request') {
@@ -217,8 +231,7 @@ async function run(remote: Remote, trial: ReturnType<typeof loadPublicTrial>, fo
     await sandbox.cleanup()
   }
   const evidence = result?.summary
-  const wired = evidence?.successfulRuns === 1 && evidence.filesCreated === 1 &&
-    evidence.filesReadBack === 1
+  const wired = matchesNativeSmoke(evidence, gateway?.receipts.length ?? 0)
   const complete = stage === 'done' && !gateway?.blocked() && evidence?.completed && (live || wired)
   const summary = {
     mode: live ? 'live' : 'offline-smoke', manifestSha256: trial.manifestSha256, revision: remote.revision,

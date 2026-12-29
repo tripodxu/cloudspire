@@ -1,5 +1,6 @@
 """In-memory native CLI frames. No host files, commands or model calls."""
 
+import hashlib
 import json
 import unittest
 
@@ -31,6 +32,15 @@ def read_result(uid, path=SCRIPT):
     return result(uid, {"type": "text", "file": {
         "filePath": path, "content": TEXT, "startLine": 1, "numLines": 2, "totalLines": 2}},
         "     1→unpublished line\n     2→second line\n\n<system-reminder>data</system-reminder>")
+
+
+def inspection(status="idle"):
+    return {"action": "inspect", "status": status, "truncated": False, "receipts": [
+        {"id": "a" * 24, "tool": "Bash", "kind": "command", "state": "ok", "usable": True,
+         "programRead": "b" * 24},
+        {"id": "b" * 24, "tool": "Read", "kind": "read", "state": "ok", "usable": True,
+         "complete": True, "generated": False, "sourceHash": hashlib.sha256(TEXT.encode()).hexdigest()[:12]},
+    ]}
 
 
 class TestNativePolicy(unittest.TestCase):
@@ -168,6 +178,78 @@ class TestNativePolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.p.accept(request("Read", "late", file_path=SCRIPT))
 
+    def run_program(self, visible="count=1", **metadata):
+        self.p.accept(call("Read", "program", file_path=SCRIPT))
+        self.decide(True, "Read", "program", file_path=SCRIPT)
+        self.p.accept(read_result("program"))
+        self.p.accept(call("Bash", "run", command=COMMAND))
+        self.decide(True, "Bash", "run", command=COMMAND)
+        self.p.accept(result("run", {"interrupted": False, "stdout": "count=1\n", **metadata}, visible))
+
+    def inspect(self, uid, data, details=None):
+        self.p.accept(call("ResearchStudy", uid, action="inspect"))
+        self.p.accept(result(uid, data if details is None else details, json.dumps(data)))
+        return self.p.summary()["programRead"]
+
+    def test_idle_and_planned_inspections_link_a_completed_native_run(self):
+        for status in ("idle", "working"):
+            with self.subTest(status=status):
+                self.p = Policy({SCRIPT}, COMMAND)
+                self.run_program()
+                self.assertFalse(self.p.summary()["programRead"])
+                self.assertTrue(self.inspect("seen", inspection(status)))
+                self.assertNotIn("count=1", json.dumps(self.p.summary()))
+
+    def test_matching_cards_cannot_substitute_for_visible_foreground_execution(self):
+        self.assertFalse(self.inspect("before", inspection("working")))
+        self.p.accept(call("ResearchStudy", "early", action="inspect"))
+        self.run_program()
+        data = inspection("working")
+        self.p.accept(result("early", data, json.dumps(data)))
+        self.assertFalse(self.p.summary()["programRead"])
+        for extra in ({"exitCode": 1}, {"exitCode": False}, {"interrupted": True}, {"persistedOutputPath": "file"},
+                      {"visible": "different"}, {"visible": "", "stdout": ""}):
+            with self.subTest(extra=extra):
+                self.p = Policy({SCRIPT}, COMMAND)
+                self.run_program(**extra)
+                self.assertFalse(self.inspect("seen", data))
+
+    def test_program_must_be_named_and_fully_read_before_command_announcement(self):
+        for path, concurrent in [(OUTPUT, False), (SCRIPT, True)]:
+            with self.subTest(path=path):
+                self.p = Policy({SCRIPT}, COMMAND)
+                self.p.accept(call("Read", "program", file_path=path))
+                self.decide(True, "Read", "program", file_path=SCRIPT)
+                bash = call("Bash", "run", command=COMMAND)
+                if concurrent:
+                    self.p.accept(bash)
+                self.p.accept(read_result("program"))
+                if not concurrent:
+                    self.p.accept(bash)
+                self.decide(True, "Bash", "run", command=COMMAND)
+                self.p.accept(result("run", {"interrupted": False, "stdout": "measured"}, "measured"))
+                self.assertFalse(self.inspect("seen", inspection()))
+
+    def test_inspection_requires_unambiguous_confirmed_program_and_command_cards(self):
+        self.run_program()
+        self.assertFalse(self.inspect("conflict", inspection("working"), {"action": "inspect"}))
+        for n, (i, changes) in enumerate([
+            (0, {"tool": "other"}), (0, {"state": "failed"}), (0, {"usable": False}),
+            (0, {"programRead": "c" * 24}), (0, {"id": "b" * 24}), (1, {"complete": False}),
+            (1, {"generated": True}), (1, {"sourceHash": "0" * 12}), (1, {"state": "partial"}),
+        ]):
+            data = inspection("working")
+            data["receipts"][i].update(changes)
+            self.assertFalse(self.inspect(str(n), data))
+        data = inspection("working")
+        data["receipts"].append(data["receipts"][1])
+        self.assertFalse(self.inspect("duplicate", data))
+        data = inspection()
+        data["receipts"].reverse()
+        self.assertFalse(self.inspect("reordered", data))
+        self.assertFalse(self.inspect("truncated", {**inspection("working"), "truncated": True}))
+        self.assertTrue(self.inspect("confirmed", inspection()))
+
     def test_real_study_actions_and_summary_never_retain_payload(self):
         self.decide(True, "ResearchStudy", "init", action="inspect")
         self.p.accept(call("ResearchStudy", "init", action="inspect"))
@@ -184,7 +266,7 @@ class TestNativePolicy(unittest.TestCase):
         self.assertEqual(self.p.answer, "private answer")
         summary = self.p.summary()
         self.assertEqual(summary["reviewStatus"], "partial")
-        self.assertIs(summary["programRead"], True)
+        self.assertIs(summary["programRead"], False)
         for hidden in [SCRIPT, "secret-id", "private", "review-id", "unpublished", "a" * 24]:
             self.assertNotIn(hidden, json.dumps(summary))
 

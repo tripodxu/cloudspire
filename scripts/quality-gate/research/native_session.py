@@ -137,6 +137,9 @@ def invocation(spec, nonce):
         raise ValueError("Invalid model or budget")
     env = {
         "NODE_ENV": "production", "CALLER_DIR": "/work/input", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+        # TaskOutput is unavailable here. A timeout must finish the foreground
+        # attempt instead of returning a background job that cannot be polled.
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
         "ANTHROPIC_BASE_URL": "http://127.0.0.1", "ANTHROPIC_UNIX_SOCKET": "/channel/api.sock",
         "ANTHROPIC_API_KEY": nonce, "ENABLE_TOOL_SEARCH": "false", "CLOUDSPIRE_SKIP_DOTENV": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH": "1",
