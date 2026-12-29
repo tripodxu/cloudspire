@@ -109,16 +109,42 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
   }
 }
 
+type StudyRequest = {
+  model: string
+  max_tokens: number
+  tools?: { name: string }[]
+  tool_choice?: { type?: string }
+  messages?: { role?: string; content?: unknown }[]
+}
+
+// Observe the CLI wire request before provider translation. Never interpret
+// an instruction in source text or a nested tool result as a delivery flag.
+function deliveryFlags(body: StudyRequest) {
+  const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
+  let result = false, studyReminder = false, finalReminder = false
+  if (last?.role === 'user' && Array.isArray(last.content)) {
+    for (const block of last.content) {
+      if (block?.type === 'tool_result') result = true
+      if (result && block?.type === 'text' && typeof block.text === 'string' &&
+          block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
+        studyReminder = true
+        finalReminder ||= block.text.includes('Give a concise final answer now.')
+      }
+    }
+  }
+  return { forcedNoTools: body.tool_choice?.type === 'none', studyReminder, finalReminder }
+}
+
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
   const key = crypto.randomUUID()
-  const receipts: { bytes: number; maxTokens: number; status?: number }[] = []
+  const receipts: (ReturnType<typeof deliveryFlags> & { bytes: number; maxTokens: number; status: number })[] = []
   let rejected = false
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
     async fetch(request) {
       if (request.method !== 'POST' || new URL(request.url).pathname !== '/v1/messages' ||
         request.headers.get('x-api-key') !== key) return new Response(null, { status: 403 })
-      const body = await request.json() as { model: string; max_tokens: number; tools?: { name: string }[] }
+      const body = await request.json() as StudyRequest
       if (signal.aborted || receipts.length >= maxTurns || body.model !== target.model ||
         !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ||
         !Array.isArray(body.tools) || !matchesStudyTools(body.tools.map(tool => tool?.name), baseline)) {
@@ -127,7 +153,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       }
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
       const payload = JSON.stringify(body)
-      const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0 }
+      const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...deliveryFlags(body) }
       receipts.push(row)
       try {
         const res = await target.send(payload, AbortSignal.any([signal, request.signal]))

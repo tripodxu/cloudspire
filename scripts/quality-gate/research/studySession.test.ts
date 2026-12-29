@@ -7,7 +7,7 @@ import { startMockLlmServer } from '../mock-llm/server'
 import type { MockReply } from '../mock-llm/scriptedModel'
 import { parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
 import { computeColumn, createStudyTools, studyNames } from './studySessionTools'
-import { studyGateway } from './studySessionProvider'
+import { expectedStudyTools, studyGateway } from './studySessionProvider'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'cs-study-test-'))
@@ -234,6 +234,37 @@ for (const baseline of [true, false]) test('the loopback gateway requires the ex
   } finally { gateway.close() }
 })
 
+test('request diagnostics distinguish a delivery constraint from instructions embedded in tool output', async () => {
+  const gateway = studyGateway({
+    model: 'mock-model', close() {}, async send() { return new Response('ok') },
+  }, 4, new AbortController().signal, false)
+  try {
+    const notice = { type: 'text', text: '<system-reminder>\nActive ResearchStudy. Give a concise final answer now.\n</system-reminder>' }
+    const result = { type: 'tool_result', tool_use_id: 'private-id', content: [notice] }
+    const requests = [
+      { content: [notice] },
+      { content: [result], tool_choice: { type: 'none' } },
+      { content: [result, notice], tool_choice: { type: 'auto' } },
+      { content: [result, { ...notice, text: notice.text.replace('Give a concise final answer now.', 'Private hint.') }] },
+    ]
+    for (const { content, tool_choice } of requests) {
+      const response = await fetch(gateway.endpoint + '/v1/messages', {
+        headers: { 'x-api-key': gateway.key }, method: 'POST',
+        body: JSON.stringify({ model: 'mock-model', max_tokens: 32, tools: expectedStudyTools(false).map(name => ({ name })),
+          messages: [{ role: 'user', content }], tool_choice }),
+      })
+      expect(response.status).toBe(200)
+      await response.body?.cancel()
+    }
+    expect(gateway.receipts.map(({ bytes, maxTokens, status, ...rest }) => rest)).toEqual([
+      { forcedNoTools: false, studyReminder: false, finalReminder: false },
+      { forcedNoTools: true, studyReminder: false, finalReminder: false },
+      { forcedNoTools: false, studyReminder: true, finalReminder: true },
+      { forcedNoTools: false, studyReminder: true, finalReminder: false },
+    ])
+  } finally { gateway.close() }
+})
+
 for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' message endpoint without exposing adjacent files', async () => {
   const f = fixture()
   const mock = startMockLlmServer(() => ({
@@ -340,6 +371,12 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(raw).not.toContain('Private explanation')
     expect(raw).not.toContain('Assess every original objective')
     const saved = JSON.parse(raw)
+    expect(raw).not.toContain('Active ResearchStudy.')
+    expect(raw).not.toContain('Give a concise final answer now.')
+    expect(saved.requests).toHaveLength(choices.length)
+    expect(saved.requests[0]).toMatchObject({ forcedNoTools: false, studyReminder: false, finalReminder: false })
+    expect(saved.requests[1]).toMatchObject({ forcedNoTools: false, studyReminder: !baseline, finalReminder: false })
+    expect(saved.requests.at(-1)).toMatchObject({ forcedNoTools: !baseline, studyReminder: !baseline, finalReminder: !baseline })
     expect(saved.calls.map((item: { tool: string }) => item.tool)).toEqual(scripted.map(([name]) => name))
     if (!baseline) {
       expect(saved.calls[0]).toMatchObject({ action: 'plan', status: 'planned' })
