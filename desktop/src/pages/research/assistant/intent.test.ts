@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { requestsQuality, requestsTimeChange } from './tableScope'
 import { hasResearchSource, planResearch, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
@@ -507,6 +508,65 @@ describe('one composer for research', () => {
     for (const text of ['请重构数据处理函数', '帮我编辑数据字典', '对比 React 和 Vue', '调试 compare()，不要读文件', '这篇论文的研究数据是什么']) {
       expect(follow(text)).toBeUndefined()
     }
+  })
+
+  it('detects explicit row flags and incomplete endpoint comparisons without inferring a filter from a field name', () => {
+    for (const text of ['temp_QC=01', 'QC ≠ 01', 'QC=01 或 G', '仅接受质控通过记录', 'keep only QC = 01 or G', 'clear quality filter']) {
+      expect(requestsQuality(text), text).toBe(true)
+    }
+    for (const text of ['比较 temp_QC 和 temp_raw', 'QC', '只保留 10 行', 'What is a quality flag?']) {
+      expect(requestsQuality(text), text).toBe(false)
+    }
+    for (const text of ['起止时刻差值', '2023-05-01T00:00Z 到', 'change in x from 2023-05-01 to 2023-05-02']) {
+      expect(requestsTimeChange(text), text).toBe(true)
+    }
+    expect(requestsTimeChange('截至 2023-05-01T00:00Z')).toBe(false)
+  })
+
+  it('keeps explicit and incomplete quality or time selections tied to a local table', () => {
+    const path = 'D:\\weather\\hourly.tsv'
+    const attached = [{ path, name: 'hourly.tsv', data: 'private-payload' }]
+    for (const enabled of [false, true]) {
+      const follow = (text: string) => planResearch({
+        text, workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: [path],
+      })
+      for (const question of [
+        '只保留 QC 为 01', 'QC=01', '只保留 flag 为 good，比较 obs 和 sim', '清除质量筛选',
+        '只看质控合格记录', '质控码为', 'QC=', '比較 obs 和 sim，只納入品質合格的紀錄',
+        'QC ≠ 01', 'temp_QC="01"', 'temp_QC=01 或 G', '只保留 QC 为 01、G',
+        '比较 obs 和 sim\nQC="01"', 'keep only rows with Flag = Good', 'reset quality filter',
+        '品質フラグが A のみ', '품질 플래그가 A인 행만',
+        '比较 speed 从 2023-05-01T00:00Z 到 2023-05-02T00:00Z 的变化',
+        '从 2023-05-01T00:00Z 到', 'change in speed from 2023-05-01 to 2023-05-02',
+        '2023-05-01T00:00+08:00 → 2023-05-02T00:00+08:00',
+      ]) {
+        const expected = { type: 'local', localOnly: true, samples: [path], question, innovate: enabled }
+        expect(follow(question), question).toMatchObject({ ...expected, tableFollowUp: true })
+        expect(route(question, enabled, attached), question).toMatchObject(expected)
+        expect(route(path + '\n' + question, enabled), question).toMatchObject(expected)
+      }
+      for (const text of ['不要读取，QC=01', 'QC=01，禁止分析', '只看列名，QC=01', 'QC=' + 'a'.repeat(1024)]) {
+        expect(follow(text), text).toMatchObject({ type: 'error' })
+      }
+      expect(route('QC="01"', enabled, [{ name: 'hourly.csv', data: 'private-payload' }])).toMatchObject({ type: 'error' })
+      expect(follow('QC=01\nD:\\new.csv')).toMatchObject({ samples: ['D:\\new.csv'], localOnly: true })
+      for (const text of ['解释质量控制的原理', 'What does a quality flag mean?', '介绍气候变化', 'How did Git change in 2023?']) {
+        expect(follow(text), text).toEqual(enabled ? { type: 'agent' } : undefined)
+      }
+    }
+  })
+
+  it('does not attach a previous threshold or table to a new condition or an independent command', () => {
+    const samples = ['D:\\table.tsv']
+    const follow = (text: string) => planResearch({
+      text, workDir: cwd, enabled: false, reuse: false, attachments: [], pendingTrial: { samples, question: '按 20 mm 比较' },
+    })
+    const question = '从 2023-05-01T00:00Z 到 2023-05-02T00:00Z 的变化'
+    expect(follow(question)).toMatchObject({ type: 'local', localOnly: true, samples, question })
+    for (const text of ['git add flags.csv', 'git commit -m "QC=01"', 'python process.py --qc=01', '写一个脚本筛选 QC=01']) {
+      expect(follow(text), text).toBeUndefined()
+    }
+    expect(route('QC="01"', false)).toBeUndefined()
   })
 
   it('accepts a missing threshold or end time without asking for the same files again', () => {

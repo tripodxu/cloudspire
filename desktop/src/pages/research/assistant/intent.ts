@@ -1,6 +1,7 @@
 import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
+import { requestsQuality, requestsTimeChange } from './tableScope'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
 export type PaperInput = { path: string } | { identifier: string }
@@ -32,7 +33,19 @@ const ordinaryTask = /翻[译譯]|[检檢]查|修改|修[复復]|重命名|重�
 const readPrefix = /^(?:[请請]?(?:帮我|幫我)?(?:[阅閱研解通]?[读讀]取?|总结|概括|归纳|梳理|汇总|摘录|分析|调研)|(?:please\s+)?(?:read|summari[sz]e|review|analy[sz]e|study)\b)/iu
 const codingTask = /(?:写|编写|生成|实现|开发|运行|执行)(?:一个|一段|个)?(?:脚本|程序|代码|函数|命令)|\b(?:write|generate|run|implement)\s+(?:a\s+)?(?:code|script|program|function|command)\b/iu
 const chatOnly = /(?:只|仅|只想|仅限)(?:聊聊|聊天)|(?:不要|请勿|禁止|不用)(?:阅读|总结|解读)|\b(?:just chat|chat only|only chat)\b/iu
-const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*|cd|cp|mv|rm|cat|echo|ls|rg|const|let|var)\s|[\w.]+\s*=\s*["'\x60])/im
+const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*|cd|cp|mv|rm|cat|echo|ls|rg|const|let|var)\s)/im
+const assignment = /^[\w.]+\s*=\s*["'\x60]/im
+
+// A quoted literal flag such as QC="01" is also valid assignment syntax.
+// Recognize it as data only when a local table is in scope.
+function isCommand(text: string, localTable = false) {
+  if (command.test(text)) return true
+  if (!assignment.test(text)) return false
+  return !localTable || text.split('\n').some(line => {
+    const start = assignment.exec(line)
+    return start && !requestsQuality(start[0])
+  })
+}
 const paperLabel = /^(?:(?:我的|这篇|这份|这些|這篇|這份|這些)?(?:文献|文獻|论文|論文|文章|附件|PDF|文件|资料|資料|논문|papers?)\s*)?(?:所在)?(?:位置|路径|路徑|目录|目錄|文件夹|資料夾|フォルダ|폴더|folder|directory|path)?\s*(?:位于|位於|在|是|为|為|如下|is|at)?$/iu
 // A question about changes "worth watching" does not authorize a subscription.
 const follow = /^(?:[请請]?(?:帮我|幫我)?|please\s+)\s*(?:追踪|追蹤|跟踪|跟蹤|订阅|訂閱|[关關]注(?!点|度)|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b)/imu
@@ -64,6 +77,8 @@ export function isColumnPair(text: string, names: string[]) {
 
 function tableContinuation(text: string, columns: string[][] = []) {
   if (ordinaryTask.test(text) || editFile.test(text)) return false
+  // “Mean” can be the verb in a definition question, not a statistic.
+  if (/^what (?:does|do) .+ mean\s*[?？.]?$/iu.test(text)) return false
   if (measuredAmount.test(text) && /[<>≤≥]|[大小高低][于於]|\b(?:below|above|less than|greater than)\b/iu.test(text)) return true
   if (/^(?:[请請]|please\s+)?(?:(?:本[机機地])?(?:[复復]算|重算|[试試]算)|local trial|再計算|재계산)[。.!]?$/iu.test(text) ||
       /^(?:排除|剔除|去掉|忽略|exclude|omit|ignore)\s*[+−-]?\d/iu.test(text)) return true
@@ -137,14 +152,12 @@ function headerRequest(question: string) {
 
 // A data attachment without a native path must never be uploaded as chat
 // context. Resolve only a single path supplied by this turn, before reuse.
-function localDataRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean): ResearchRoute | undefined {
+function localDataRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean, table: boolean): ResearchRoute | undefined {
   const attached = attachments.some(file => hasDatasetName(file.path ?? '') || hasDatasetName(file.name ?? ''))
   const local = withoutWebLinks(commands)
   const binary = attached || datasetFile.test(local)
-  const table = /\.[ct]sv\b/i.test(local) || attachments.some(file =>
-    /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
   if (!binary && !table) return !attachments.length && headerRequest(commands) === 'header' ? problem() : undefined
-  if (command.test(commands) || codingTask.test(commands)) return attached ? problem() : undefined
+  if (isCommand(commands, table) || codingTask.test(commands)) return attached ? problem() : undefined
   if (table && headerSubject.test(text)) {
     if (text.length > 32768) return problem()
     const match = attachments.length ? null : tableLocation.exec(text)
@@ -251,7 +264,7 @@ function tableStudyContinuation(text: string) {
 // therefore applies to the supplied sources, not to a previous selection.
 export function sourceReadingScope(value: string, supplied?: 'papers' | 'github'): 'papers' | 'github' | 'both' | undefined {
   const question = trimLabel(withoutLocalDirectives(value))
-  if (!question || command.test(question) || ordinaryTask.test(question) || codingTask.test(question) ||
+  if (!question || isCommand(question) || ordinaryTask.test(question) || codingTask.test(question) ||
       chatOnly.test(question) || negative.test(question) || howToRead.test(question)) return
   const papers = paperSubject.test(question)
   const github = repositorySubject.test(question)
@@ -325,22 +338,30 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const text = raw.trim()
   if (!text && !attachments.length) return
   const commands = withoutLocalDirectives(text)
-  const data = localDataRequest(text, commands, attachments, workDir, enabled)
+  const tableAttachment = attachments.some(file =>
+    /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
+  const table = tableAttachment || /\.[ct]sv\b/i.test(withoutWebLinks(commands))
+  const data = localDataRequest(text, commands, attachments, workDir, enabled, table)
   if (data) return data
   // Only an explicit table question or trial correction can reuse the local
   // selection. Never append a new location to an old list of files.
   const samples = pendingTrial?.samples ?? pendingTable
-  if (samples?.length && !attachments.length && !fileMention.test(text) &&
-      !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text) &&
-      text.length <= 1024 && !negative.test(commands) && !command.test(text)) {
+  const previous = samples?.length && !attachments.length && !fileMention.test(text)
+  const canReuse = previous && !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text)
+  const condition = (table || previous) && (requestsQuality(commands) || requestsTimeChange(commands)) &&
+    (tableAttachment || (!command.test(commands) && !codingTask.test(commands)))
+  if (condition && ((!table && (!canReuse || text.length > 1024)) ||
+      isCommand(commands, true) || codingTask.test(commands) || chatOnly.test(commands) ||
+      negative.test(commands) || declineData.test(commands) || forbidReading.test(text))) return problem()
+  if (samples && canReuse && text.length <= 1024 && !negative.test(commands) && !isCommand(text, true)) {
     if (headerRequest(commands)) return problem()
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''
-    if ((pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
+    if (condition || (pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
         (!ordinaryTask.test(text) && tableStudyContinuation(text)) ||
         (!ordinaryTask.test(text) && requestsTrial(text))) {
-      const keep = requestsTrial(text) || date.test(text)
+      const keep = !condition && (requestsTrial(text) || date.test(text))
         ? !/MAE/i.test(text) && (amount.test(prior) && !amount.test(text) ||
           date.test(prior) && !date.test(text) && !amount.test(prior))
         : false
@@ -362,11 +383,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       (/\.pdf\b/i.test(text) && requestsSourceReading(commands)))
   // Decide before resolving locations. A pathless attachment can still carry
   // its bytes. Failing to open it must not send the payload to ordinary chat.
-  const study = !command.test(commands) && !chatOnly.test(commands) && !codingTask.test(commands) &&
+  const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
-  const tableSource = study && (/\.[ct]sv\b/i.test(commands) ||
-    attachments.some(item => /\.[ct]sv$/i.test(item.path || item.name || '')))
-  const protectedTurn = localOnly || explicitImport || tableSource ||
+  const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
+  const protectedTurn = localOnly || explicitImport || tableSource || condition ||
     (!!source && (enabled || study && studyIntent.test(commands)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(commands)
@@ -376,7 +396,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const quoted = text.search(/^\[[^\r\n\]]{1,120}\]\r?\n/m)
   const pasted = enabled && quoted !== -1 ? pastedEvidence(text.slice(quoted)) : undefined
   const prompt = pasted ? text.slice(0, quoted) + pasted.question : text
-  if ((quoted !== -1 && !pasted) || command.test(prompt) || /(?:^|\n)[ \t]*(?:\x60{3}|~{3})/.test(prompt) ||
+  if ((quoted !== -1 && !pasted) || isCommand(prompt, table) || /(?:^|\n)[ \t]*(?:\x60{3}|~{3})/.test(prompt) ||
       negative.test(pasted ? withoutLocalDirectives(prompt) : commands) || chatOnly.test(prompt)) {
     return protectedTurn || pasted || (enabled && quoted !== -1) ? problem() : undefined
   }
