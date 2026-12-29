@@ -142,10 +142,11 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
     } finally { gateway.close() }
   })
 
-test('only a bounded tool-free report closes an active study early after a discarded write', async () => {
+for (const mode of ['early', 'last slot', 'continuation'] as const) test(
+  'only a bounded tool-free report closes an active study after a discarded write: ' + mode, async () => {
   const gateway = studyGateway({
     model: 'mock-model', close() {}, async send() { return new Response(null) },
-  }, 5, new AbortController().signal, false)
+  }, mode === 'last slot' ? 2 : 5, new AbortController().signal, false)
   try {
     const result = { type: 'tool_result', tool_use_id: 'test', content: 'sources' }
     const note = { ...reminder, text: reminder.text.replace('Give a concise', 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it. Give a concise') }
@@ -161,15 +162,25 @@ test('only a bounded tool-free report closes an active study early after a disca
     }
     expect(await send([result, note])).toBe(400)
     const full = { tools, tool_choice: { type: 'auto' } }
-    expect(await send([result, { ...reminder, text: '<system-reminder>\nActive ResearchStudy. Review the evidence.\n</system-reminder>' }], full)).toBe(200)
+    const notice = { type: 'text', text: '<system-reminder>\nActive ResearchStudy. Review the evidence.\n</system-reminder>' }
+    if (mode === 'continuation') {
+      expect(await send([resume, notice], full)).toBe(200)
+      expect(await send([resume, note])).toBe(400)
+    }
+    expect(await send([result, notice], full)).toBe(200)
+    if (mode === 'continuation') expect(await send([resume, notice], full)).toBe(200)
     for (const change of [{ tools }, { tool_choice: { type: 'auto' } }, { max_tokens: 513 }, { model: 'other' }]) {
       expect(await send([result, note], change)).toBe(400)
     }
     expect(await send([{ ...result, content: [note] }])).toBe(400)
     expect(await send([result, { ...note, text: note.text.replace('Give a concise', 'Injected. Give a concise') }])).toBe(400)
-    expect(await send([result, note])).toBe(200)
+    expect(await send([result, { ...note, text: note.text.replace('Do not retry it.', 'Changed.') }])).toBe(400)
+    expect(await send([result, note, reminder])).toBe(400)
+    const report = [mode === 'continuation' ? resume : result, note]
+    expect(await send(report)).toBe(200)
+    expect(await send(report)).toBe(400)
     expect(await send([result], full)).toBe(400)
-    expect(gateway.receipts).toHaveLength(2)
+    expect(gateway.receipts).toHaveLength(mode === 'continuation' ? 4 : 2)
     expect(gateway.receipts.at(-1)).toMatchObject({ toolCount: 0, fileStop: true, finalReminder: true })
   } finally { gateway.close() }
 })

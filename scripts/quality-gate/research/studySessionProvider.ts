@@ -167,13 +167,14 @@ const finalNote = ' Give a concise final answer now. Write without tools using o
   'Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>'
 
 const start = '<system-reminder>\nActive ResearchStudy. Keep each step short. Do not repeat raw data.'
-const fileStopNote = start + ' The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.'
+const filePrefix = start + ' The last file call'
+const fileStopNote = filePrefix + ' was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.'
 
-function isFinalNote(text: unknown) {
-  if (typeof text !== 'string' || !text.startsWith(start) || !text.endsWith(finalNote)) return false
+function isFinalNote(text: unknown, opening = start) {
+  if (typeof text !== 'string' || !text.startsWith(opening) || !text.endsWith(finalNote)) return false
   // Only the bounded receipt list and the evidence-window warning may
   // intervene. Reject arbitrary prose even inside a copied reminder.
-  const metadata = text.slice(start.length, -finalNote.length)
+  const metadata = text.slice(opening.length, -finalNote.length)
     .replace(/ Incomplete evidence window\. Do not claim full coverage\.$/, '')
   if (!metadata) return true
   const prefix = ' New receipts in order: '
@@ -188,7 +189,7 @@ function isFinalNote(text: unknown) {
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
-  let continued = false, fileStop = false
+  let continued = false, fileStop = false, invalidFileStop = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
     continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
@@ -196,12 +197,15 @@ function deliveryFlags(body: StudyRequest) {
       note.text.endsWith('</system-reminder>')
     resumed = continued && isFinalNote(note.text)
     const tail = last.content.at(-1)
-    if (tail?.type === 'text' && typeof tail.text === 'string' && tail.text.startsWith(fileStopNote) &&
-        (continued || last.content.some(block => block?.type === 'tool_result'))) {
-      fileStop = isFinalNote(start + tail.text.slice(fileStopNote.length))
-    }
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
+      // A malformed or displaced file report cannot fall through to the
+      // ordinary final-turn marker, even in the very last budget slot.
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(filePrefix)) {
+        if (block !== tail || (!result && !continued) || !isFinalNote(block.text, fileStopNote)) invalidFileStop = true
+        else fileStop = true
+        continue
+      }
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
           block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
         studyReminder = true
@@ -214,7 +218,8 @@ function deliveryFlags(body: StudyRequest) {
     forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed || fileStop,
     finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
     ...(fileStop && { fileStop: true }),
-    // Observational only. This marker must not authorize any reduced tool list.
+    ...(invalidFileStop && { invalidFileStop: true }),
+    // A continuation alone cannot authorize a reduced tool list.
     ...(continued && { continuation: true }),
   }
 }
@@ -226,6 +231,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
   })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
+  const hasStudy = () => receipts.some(row => row.status === 200 && row.studyReminder)
   let retried = false, closed = false
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
@@ -233,24 +239,24 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       if (request.method !== 'POST' || new URL(request.url).pathname !== '/v1/messages' ||
         request.headers.get('x-api-key') !== key) return new Response(null, { status: 403 })
       const body = await request.json() as StudyRequest
-      const { resumed, ...flags } = deliveryFlags(body)
+      const { resumed, invalidFileStop, ...flags } = deliveryFlags(body)
       const previous = receipts.at(-1)
       // A completed or partial review suppresses non-final reminders, so
       // the last successful study marker may predate the interrupted reply.
       // A discarded file call can end a study early. The only new request
       // is a tool-free report within the original cap. It closes the gateway.
       const afterWrite = flags.fileStop && previous?.status === 200 &&
-        (previous.studyReminder || previous.continuation) &&
+        (previous.studyReminder || (previous.continuation && hasStudy())) &&
         Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens
       const delivery = !baseline && (flags.fileStop ? afterWrite : receipts.length === maxTurns - 1) && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length &&
-        (!resumed || (previous?.status === 200 && receipts.some(row => row.status === 200 && row.studyReminder)))
+        (!resumed || (previous?.status === 200 && hasStudy()))
       const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
         previous?.status === 200 && previous.studyReminder && flags.retryReminder && !flags.finalReminder &&
         (!body.tool_choice || body.tool_choice.type === 'auto') &&
         Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens &&
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
-      const allowedTools = Array.isArray(body.tools) && (flags.retryReminder ? retry
+      const allowedTools = !invalidFileStop && Array.isArray(body.tools) && (flags.retryReminder ? retry
         : resumed || flags.fileStop || (flags.finalReminder && flags.forcedNoTools) ? delivery
         : matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
       const reason = signal.aborted ? 'aborted'
