@@ -152,13 +152,15 @@ export class ResearchSession {
     }
     this.localOnly ||= request.localOnly
     if (!request.innovate && !request.samples.length) return update('ready')
-    if (!request.samples.length && !this.reusable) {
-      throw new AssistantSourceError(this.github ? 'research.github.noEventsHint' : 'research.assistant.noText')
-    }
     const trials = request.samples.length
       ? await prepareAssistantTrials(request.samples, request.question, language, signal)
       : undefined
+    // Publish the import receipt even when a scan has no text or a repository
+    // has no events. Neither case should start a model request.
     update('starting')
+    if (!trials && !this.reusable) {
+      throw new AssistantSourceError(this.github ? 'research.github.noEventsHint' : 'research.assistant.noText')
+    }
     const { client, selection } = await this.connect()
     signal.throwIfAborted()
     client.onSourceLoss(this.lost)

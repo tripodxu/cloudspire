@@ -1,0 +1,163 @@
+import '@testing-library/jest-dom'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { report, view } from '@/pages/research/brainstorm/report.fixture'
+import { useSettingsStore } from '@/stores/settingsStore'
+import { clearResearch, startResearch, useResearchChannel } from './channel'
+import { planResearch } from './intent'
+import ResearchResponse from './ResearchResponse'
+import type { BoundRun, Progress, ResearchSession } from './run'
+
+// Keep the real routing, channel and embedded report. Only the worker that
+// reads files, contacts providers and watches the session is replaced.
+const { execute, release } = vi.hoisted(() => ({
+  execute: vi.fn<ResearchSession['run']>(),
+  release: vi.fn(async () => {}),
+}))
+vi.mock('./run', () => ({
+  assistantError: (error: Error) => error.message,
+  ResearchSession: class {
+    run = execute
+    close = release
+    client = {}
+    selection = { recent: [] }
+  },
+}))
+
+const paper = 'D:\\Private studies\\rainfall.pdf'
+const loaded = { titles: ['Rainfall', 'Orography'], readable: 1, repositories: [], incomplete: false }
+
+function show(text: string, enabled = true) {
+  const request = planResearch({ text, enabled, workDir: '/project', attachments: [], reuse: false })
+  if (request?.type !== 'local') throw new Error('Expected a local research turn')
+  startResearch('chat', { request, language: 'en' })
+  return render(<ResearchResponse sessionId="chat" />)
+}
+
+function ready(result: Partial<Progress>) {
+  execute.mockImplementationOnce(async (_request, _locale, _target, update) => {
+    update({ stage: 'ready', runs: [], ...result })
+  })
+}
+
+beforeEach(() => {
+  useSettingsStore.setState({ locale: 'en' })
+})
+
+afterEach(() => {
+  cleanup()
+  clearResearch('chat')
+  execute.mockReset()
+  release.mockClear()
+})
+
+it('requires confirmation before following a repository and reports partial public coverage', async () => {
+  ready({ loaded: { titles: [], readable: 0, repositories: ['pydata/xarray'], inserted: 3, incomplete: true } })
+  show('https://github.com/pydata/xarray')
+  expect(screen.getByText('Track pydata/xarray locally and sync public activity from GitHub?')).toBeVisible()
+  expect(execute).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+
+  expect(await screen.findByText(/pydata\/xarray · 3 new events/)).toBeVisible()
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute.mock.calls[0]![0]).toMatchObject({ repositories: ['pydata/xarray'], confirmFollow: false, sync: true })
+  expect(screen.getByText(/Repository coverage is partial/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Follow' })).toBeNull()
+})
+
+it('expands the selected papers and closes a local import without exposing its paths', async () => {
+  ready({ loaded })
+  const { container } = show(paper + '\nD:\\Private studies\\terrain.pdf', false)
+  expect(await screen.findByText(/Saved to the local library/)).toBeVisible()
+  expect(screen.getByText('Rainfall')).not.toBeVisible()
+  fireEvent.click(screen.getByText('Library · Selected 2 · Readable 1'))
+  expect(screen.getByText('Rainfall')).toBeVisible()
+  expect(screen.getByText('Orography')).toBeVisible()
+  expect(container).not.toHaveTextContent('Private studies')
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(container).toBeEmptyDOMElement()
+  expect(release).toHaveBeenCalledTimes(1)
+})
+
+it('stops an active read and ignores its late progress without turning off research', async () => {
+  let finish!: () => void
+  execute.mockImplementationOnce((_request, _locale, _target, update) => new Promise<void>(resolve => {
+    update({ stage: 'reading', runs: [] })
+    finish = () => {
+      update({ stage: 'ready', loaded, runs: [] })
+      resolve()
+    }
+  }))
+  show(paper)
+  await screen.findByText(/Reading the selected files/)
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(release).toHaveBeenCalledTimes(1)
+  await act(async () => finish())
+  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.queryByText(/Library · Selected/)).toBeNull()
+  expect(useResearchChannel.getState().active).toEqual({ sessionId: 'chat', enabled: true })
+})
+
+it('keeps the source count on failure without claiming a successful import', async () => {
+  execute.mockImplementationOnce(async (_request, _locale, _target, update) => {
+    update({ stage: 'reading', runs: [], loaded: { ...loaded, readable: 0 } })
+    throw new Error('research.assistant.noText')
+  })
+  show(paper)
+  expect(await screen.findByRole('alert')).toHaveTextContent('No verifiable text is available.')
+  expect(screen.getByText('Library · Selected 2 · Readable 0')).toBeVisible()
+  expect(screen.queryByText(/Saved to the local library/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+})
+
+it('shows the hypothesis and critique inline and reveals the full record on demand', async () => {
+  ready({ model: 'Study model', runs: [{ view }] })
+  const { rerender } = show('What changed?\n' + paper)
+  expect(await screen.findByRole('heading', { name: 'Falsifiable statement' })).toBeVisible()
+  expect(screen.getByText('Study model')).toBeVisible()
+  expect(screen.getAllByText('Delay decreases')[0]).toBeVisible()
+  expect(screen.getAllByText(/Measure spikes/)[0]).toBeVisible()
+  const exportRecord = screen.getByText('Export cited record')
+  expect(exportRecord).not.toBeVisible()
+  fireEvent.click(screen.getByText('Research record · Excerpts 2 · Hypotheses 1 · Model calls 2'))
+  expect(exportRecord).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'New study' })).toBeNull()
+  rerender(<ResearchResponse sessionId="another-chat" />)
+  expect(screen.queryByText('Study model')).toBeNull()
+})
+
+const offline = {
+  ...view, budget: { ...view.budget, calls: 0, tokens: 0 },
+  usage: { ...view.usage, modelCalls: 0, modelTokens: 0, inputTokens: 0, outputTokens: 0, contextTokens: 0 },
+  report: { ...report, candidates: [] },
+}
+
+it('distinguishes an evidence-only report from generated hypotheses', async () => {
+  ready({ runs: [{ view: { ...offline, reasons: ['no-model'] } }] })
+  show(paper)
+  expect(await screen.findByText(/Excerpts 2 · Hypotheses 0 · Model calls 0/)).toBeVisible()
+  expect(screen.getAllByText(/No model was used/)[0]).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Falsifiable statement' })).toBeNull()
+})
+
+it('displays both local calculations with their own file names and outcomes', async () => {
+  function trial(label: string, totalMm: number): BoundRun {
+    return { label, view: {
+      ...offline, runId: label, workflowRunId: label,
+      report: { ...offline.report, evidence: report.evidence.slice(0, 1), localTrial: {
+        spec: { version: 1, method: 'rain-24h', endTime: '2021-07-21T00:00:00Z', threshold: 30 },
+        sourceDigest: 'a2'.repeat(32), status: totalMm >= 30 ? 'met' : 'not-met',
+        validRows: 24, expectedRows: 24, outsideRows: 0, issues: [], rain: { totalMm },
+      } },
+    } }
+  }
+  ready({ runs: [trial('north.csv', 36), trial('south.csv', 18)] })
+  show('Local trial threshold 30 mm\nD:\\data\\north.csv\nD:\\data\\south.csv', false)
+  const north = await screen.findByRole('heading', { name: 'north.csv' })
+  const south = screen.getByRole('heading', { name: 'south.csv' })
+  expect(north.parentElement).toHaveTextContent('Threshold met')
+  expect(north.parentElement).toHaveTextContent('36 mm')
+  expect(south.parentElement).toHaveTextContent('Below threshold')
+  expect(south.parentElement).toHaveTextContent('18 mm')
+  expect(screen.getAllByRole('button', { name: 'Export result' })).toHaveLength(2)
+})

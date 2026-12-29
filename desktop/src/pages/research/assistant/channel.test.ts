@@ -11,6 +11,8 @@ const target = { provider: 'Active', model: 'selected' }
 const library = vi.fn()
 const repositories = vi.fn()
 const list = vi.fn()
+const read = vi.fn()
+const poll = vi.fn()
 const create = vi.fn()
 const close = vi.fn()
 const events: string[] = []
@@ -18,7 +20,9 @@ let lose: () => void
 let selection: SelectionView
 
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
-vi.mock('@/lib/desktopHost', () => ({ getDesktopHost: () => ({ files: { listResearchPapers: list } }) }))
+vi.mock('@/lib/desktopHost', () => ({
+  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read } }),
+}))
 vi.mock('./sources', () => ({
   openAssistantPapers: (...args: unknown[]) => library(...args),
   openAssistantGitHub: (...args: unknown[]) => repositories(...args),
@@ -32,6 +36,7 @@ vi.mock('@/pages/research/brainstorm/client', () => ({
     onSourceLoss(callback: () => void) { lose = callback }
     current() { return true }
     create(input: RunInput) { return create(input) }
+    get(id: string) { return poll(id) }
     close() { return close() }
   },
   messageFor: () => 'research.brainstorm.failed',
@@ -159,6 +164,60 @@ test('clearing a running session cannot resurrect an old answer or forward it to
   await worker?.close()
   expect(active()).toEqual({ sessionId: 'next', enabled: true })
   expect(startResearch('next', turn({ reuse: true }))).toBe(false)
+})
+
+test('two samples keep their own results while a local job is pending, even with an active model', async () => {
+  const samples = ['D:\\data\\alpha.csv', 'D:\\data\\beta.csv']
+  selection.localTrialVersion = 1
+  read.mockImplementation(async (file: string) => ({
+    name: file.split('\\').pop(),
+    data: btoa('end_time,amount_mm\n2021-07-20T12:00Z,2'),
+  }))
+  create.mockResolvedValueOnce({ status: 'running', runId: 'first' })
+    .mockResolvedValueOnce({ status: 'completed', runId: 'second' })
+  poll.mockResolvedValueOnce({ status: 'completed', runId: 'first' })
+  startResearch('chat', turn({ papers: [], samples, question: '按 50 mm 比较，截至 2021-07-20T12:00Z' }))
+  await vi.waitFor(() => expect(active()?.busy).toBe(false), { timeout: 3000 })
+  expect(poll.mock.calls).toEqual([['first']])
+  expect(create.mock.calls.map(([input]) => input.budget.calls)).toEqual([0, 0])
+  expect(create.mock.calls.every(([input]) => !input.model && input.chosen.online === false)).toBe(true)
+  expect(active()?.progress).toMatchObject({
+    stage: 'ready',
+    runs: [
+      { label: 'alpha.csv', view: { runId: 'first', status: 'completed' } },
+      { label: 'beta.csv', view: { runId: 'second', status: 'completed' } },
+    ],
+  })
+  expect(active()?.worker?.reusable).toBe(false)
+  expect(library).not.toHaveBeenCalled()
+})
+
+test('stopping a pending study releases the selection and prevents later polls', async () => {
+  create.mockResolvedValueOnce({ status: 'running', runId: 'waiting' })
+  const worker = new ResearchSession('chat', vi.fn())
+  const pending = worker.run(turn().request, 'zh', target, value => {
+    if (value.runs[0]?.view.status === 'running') void worker.close()
+  })
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  await worker.close()
+  expect(poll).not.toHaveBeenCalled()
+  expect(events.slice(-2)).toEqual(['release study', 'release papers'])
+})
+
+test('an empty folder or a scan without searchable text never triggers a proposal', async () => {
+  list.mockResolvedValueOnce([])
+  startResearch('chat', turn({ papers: [], folders: ['D:\\Papers'] }))
+  await done()
+  expect(active()?.progress?.error).toBe('research.assistant.emptyFolder')
+  expect(library).not.toHaveBeenCalled()
+
+  library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
+  startResearch('chat', turn())
+  await done()
+  expect(active()?.progress).toMatchObject({
+    error: 'research.assistant.noText', loaded: { titles: ['Scan'], readable: 0 },
+  })
+  expect(create).not.toHaveBeenCalled()
 })
 
 test('stopping while resolving a folder prevents any late file import', async () => {
