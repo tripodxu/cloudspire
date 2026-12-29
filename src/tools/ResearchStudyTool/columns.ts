@@ -213,7 +213,7 @@ export function inspectTable(text: string, fill: readonly number[] = []): { rows
   return { rows, columns }
 }
 
-function parseSample(
+export function parseSample(
   text: string,
   { reference, estimate, baseline, missing: fill, keys }: Selection,
   axis?: TimeAxis,

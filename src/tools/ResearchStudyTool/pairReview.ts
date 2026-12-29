@@ -1,0 +1,170 @@
+import { columnSpec, parseSample, type scoreTable } from './columns.js'
+
+type Columns = { reference: string, estimate: string, missing?: number[], keys?: string[] }
+type Half = { count: number, mae: number, bias: number }
+type PairReview = {
+  verified: boolean
+  discrepancies: string[]
+  pairedRows: number
+  excludedRows: number
+  firstHalf?: Half
+  secondHalf?: Half
+  signRobustness?: 'positive' | 'negative' | 'zero' | 'sensitive'
+}
+
+// Every finite binary64 value is a signed integer times 2^-1074. Group its
+// 53-bit significand by exponent. Only the final merge needs wide shifts,
+// once per occupied exponent (at most 2046), never once per row.
+type Bins = Map<number, bigint>
+const bits = new DataView(new ArrayBuffer(8))
+
+function parts(value: number) {
+  bits.setFloat64(0, Math.abs(value))
+  const high = bits.getUint32(0)
+  const exponent = high >>> 20
+  const fraction = (high & 0xfffff) * 2 ** 32 + bits.getUint32(4)
+  const mantissa = exponent ? 2 ** 52 + fraction : fraction
+  return { shift: Math.max(0, exponent - 1), units: BigInt(value < 0 ? -mantissa : mantissa) }
+}
+
+function add(bins: Bins, value: number) {
+  const { shift, units } = parts(value)
+  bins.set(shift, (bins.get(shift) ?? 0n) + units)
+  return shift
+}
+
+function total(bins: Bins) {
+  let sum = 0n
+  for (const [shift, units] of bins) sum += units << BigInt(shift)
+  return sum
+}
+
+function exact(value: number) {
+  const { shift, units } = parts(value)
+  return units << BigInt(shift)
+}
+
+// Round once, after division, including at the subnormal boundary. The
+// numerator of a finite mean can exceed the binary64 range.
+function average(sum: bigint, count: number) {
+  const magnitude = sum < 0n ? -sum : sum
+  const shift = Math.max(0, (magnitude / BigInt(count)).toString(2).length - 53)
+  const denominator = BigInt(count) << BigInt(shift)
+  let significand = magnitude / denominator
+  const twice = 2n * (magnitude % denominator)
+  if (twice > denominator || (twice === denominator && significand % 2n)) significand++
+  return (sum < 0n ? -1 : 1) * Number(significand) * 2 ** (shift - 1074)
+}
+
+function partial() {
+  const positive: Bins = new Map(), negative: Bins = new Map()
+  return {
+    add(error: number) { return add(error < 0 ? negative : positive, Math.abs(error)) },
+    sums() {
+      const plus = total(positive), minus = total(negative)
+      return { signed: plus - minus, absolute: plus + minus }
+    },
+  }
+}
+
+function half(sums: { signed: bigint, absolute: bigint }, count: number): Half {
+  return { count, bias: average(sums.signed, count), mae: average(sums.absolute, count) }
+}
+
+/** Recheck raw paired errors (estimate minus reference) on the same data.
+ * The two halves follow valid input order. They are neither time windows
+ * nor independent samples. A deletion that brings a nonzero bias to zero
+ * also counts as sensitive. Calendar and three-series scores are out of scope. */
+export function reviewPairs(
+  text: string,
+  columns: Columns,
+  statistics: ReturnType<typeof scoreTable>,
+): PairReview | undefined {
+  const selected = columnSpec.safeParse(columns)
+  if (!selected.success || selected.data.baseline || statistics?.aggregate !== undefined ||
+      statistics?.baseline !== undefined || !statistics?.paired ||
+      !statistics.diagnostics?.reference || !statistics.diagnostics.estimate) return
+  let sample: ReturnType<typeof parseSample>['sample']
+  try {
+    sample = parseSample(text, selected.data).sample
+  } catch {
+    return
+  }
+
+  const n = sample.reference.length, middle = Math.floor(n / 2)
+  const first = partial(), last = partial()
+  const references: Bins = new Map(), estimates: Bins = new Map()
+  let low = Infinity, high = -Infinity, minimum = Infinity, maximum = -Infinity
+  let scaleShift = -1, scale = 0, squares = 0, correction = 0
+  for (let i = 0; i < n; i++) {
+    const x = sample.reference[i]!, y = sample.estimate[i]!
+    const error = y - x
+    if (!Number.isFinite(error)) return
+    add(references, x)
+    add(estimates, y)
+    minimum = Math.min(minimum, x)
+    maximum = Math.max(maximum, x)
+    low = Math.min(low, error)
+    high = Math.max(high, error)
+    if (error === 0) continue
+    const shift = (i < middle ? first : last).add(error)
+
+    // Sum normalized squares with Kahan compensation. A power-of-two
+    // scale keeps both very small and very large residuals representable.
+    if (shift > scaleShift) {
+      scaleShift = shift
+      const nextScale = 2 ** (shift - 1022)
+      const ratio = (scale / nextScale) ** 2
+      squares *= ratio
+      correction *= ratio
+      scale = nextScale
+    }
+    const term = (error / scale) ** 2 - correction
+    const next = squares + term
+    correction = (next - squares) - term
+    squares = next
+  }
+
+  const a = first.sums(), b = last.sums()
+  const signed = a.signed + b.signed, absolute = a.absolute + b.absolute
+  const reference = total(references), excludedRows = sample.rows - n
+  const referenceMean = average(reference, n)
+  const discrepancies: string[] = []
+  function check(field: string, ok: boolean) {
+    if (!ok) discrepancies.push(field)
+  }
+  function compare(field: string, given: number, expected: number) {
+    // No absolute tolerance floor: a tiny but representable error is not zero.
+    check(field, Number.isFinite(given) && Number.isFinite(expected) &&
+      Math.abs(given - expected) <= 16 * Number.EPSILON * Math.max(Math.abs(given), Math.abs(expected)))
+  }
+  check('column', statistics.column === selected.data.reference)
+  check('compare', statistics.paired.compare === selected.data.estimate)
+  check('rows', statistics.rows === sample.rows)
+  check('valid', statistics.valid === n)
+  check('missing', statistics.missing === excludedRows)
+  check('uniqueKeys', statistics.uniqueKeys === (selected.data.keys ? true : null))
+  check('minimum', statistics.minimum === minimum)
+  check('maximum', statistics.maximum === maximum)
+  compare('sum', statistics.sum, average(reference, 1))
+  compare('mean', statistics.mean, referenceMean)
+  compare('referenceMean', statistics.diagnostics.reference.mean, referenceMean)
+  compare('estimateMean', statistics.diagnostics.estimate.mean, average(total(estimates), n))
+  compare('maxAbsoluteError', statistics.diagnostics.estimate.maxAbsoluteError, Math.max(-low, high))
+  compare('bias', statistics.paired.biasCompareMinusColumn, average(signed, n))
+  compare('mae', statistics.paired.mae, average(absolute, n))
+  compare('rmse', statistics.paired.rmse, scale * Math.sqrt(squares / n))
+
+  const result: PairReview = { verified: !discrepancies.length, discrepancies, pairedRows: n, excludedRows }
+  if (n >= 4) {
+    result.firstHalf = half(a, middle)
+    result.secondHalf = half(b, n - middle)
+  }
+  if (n >= 2) {
+    // The smallest and largest leave-one-out sums remove the largest
+    // and smallest errors respectively. Compare in exact units before rounding.
+    result.signRobustness = absolute === 0n ? 'zero' : signed > exact(high) ? 'positive' :
+      signed < exact(low) ? 'negative' : 'sensitive'
+  }
+  return result
+}
