@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import {
   resolveResearchSelection,
-  type ResearchSource, type ResearchUnit,
+  type ResearchPage, type ResearchSource, type ResearchUnit,
 } from '../../../../shared/research.js'
 import {
   materialFingerprint, sourceFingerprint, withSources,
@@ -50,6 +50,7 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
     authorize: () => true,
     delay: undefined as Promise<void> | undefined,
     search: undefined as ResearchSource['search'],
+    overview: undefined as (() => Promise<ResearchPage>) | undefined,
   }
   function view() {
     if (++calls.requests === state.failOnRequest) throw new Error('Private owner request failed')
@@ -87,7 +88,7 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
         verify()
         try {
           return await use({
-            scopeId: state.githubScope, sourceIds: state.overrideIds ?? sourceIds, source: {
+            scopeId: state.githubScope, sourceIds: state.overrideIds ?? sourceIds, overview: state.overview, source: {
               kind: 'github',
               async search(input, signal) {
                 calls.searches++
@@ -114,6 +115,46 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
 }
 
 describe('borrow only the explicitly selected, currently owned sources', () => {
+  test('activity sampling rejects unselected anchors and is never attempted for a private grant', async () => {
+    const privateOwner = fixture(['public', 'secret'], ['secret'])
+    privateOwner.context.chosen.online = true
+    privateOwner.state.search = async () => ({ refs: [], incomplete: false })
+    privateOwner.state.overview = async () => { throw Error('Private grants cannot be sampled') }
+    const noMatch = await privateOwner.use(readers => readers.search('github', ['未匹配'], true))
+    expect(noMatch.hits).toEqual([])
+    expect(noMatch.coverage.gaps).toContain('no-match')
+
+    const offline = fixture(['public', 'secret'], ['secret'])
+    offline.state.search = async () => ({ refs: [], incomplete: false })
+    offline.state.overview = async () => ({ refs: [offline.ref('github', 'event', 'public')], incomplete: false })
+    const sampled = await offline.use(readers => readers.search('github', ['未匹配'], true))
+    expect(offline.calls.borrow).toEqual([['public']])
+    expect(offline.calls.requests).toBe(0)
+    expect(sampled.hits.map(hit => hit.ref.sourceId)).toEqual(['public'])
+    expect(sampled.coverage.gaps).toContain('offline')
+
+    for (const kind of ['github', 'paper'] as const) {
+      const owner = fixture()
+      owner.state.search = async () => ({ refs: [], incomplete: false })
+      const ref = kind === 'github' ? owner.ref('github', 'event', 'outside') : owner.ref('paper')
+      owner.state.overview = async () => ({ refs: [ref], incomplete: false })
+      await expect(owner.use(readers => readers.search('github', ['未匹配'], true))).rejects.toThrow()
+      expect(owner.calls.reads).toBe(0)
+    }
+  })
+
+  test('a bounded activity sample retains incomplete coverage and respects verification limits', async () => {
+    const owner = fixture()
+    owner.state.search = async () => ({ refs: [], incomplete: false })
+    owner.state.overview = async () => ({
+      refs: Array.from({ length: 20 }, (_, index) => owner.ref('github', 'event-' + index)), incomplete: true,
+    })
+    const result = await owner.use(readers => readers.search('github', ['新变化'], true))
+    expect(result.hits).toHaveLength(10)
+    expect(result.hits.every(hit => hit.overview)).toBeTrue()
+    expect(result.coverage).toMatchObject({ pages: 2, verified: 10, gaps: ['incomplete', 'limit'] })
+    expect(owner.calls.reads).toBe(10)
+  })
   test('optional owners are not touched when absent or not selected, and cannot turn themselves on', async () => {
     const f = fixture([])
     f.context.chosen.papers = undefined

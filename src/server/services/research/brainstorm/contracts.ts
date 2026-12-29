@@ -3,12 +3,14 @@ import {
   MAX_EVIDENCE_CHARS, researchIdSchema as id, type EvidenceLink, type EvidenceRef, type ResearchSelection,
 } from '../../../../shared/research.js'
 import { localTrialSchema, type LocalTrial, type LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
-import type { Coverage } from './sources.js'
 
 export type { LocalTrial, LocalTrialResult } from '../../../../shared/researchLocalTrial.js'
 
 const kind = z.enum(['paper', 'github', 'artifact'])
 export type Kind = z.infer<typeof kind>
+export type Gap = 'incomplete' | 'unavailable' | 'stale' | 'no-match' | 'offline' | 'limit' | 'metadata'
+export type Coverage = { kind: Kind; pages: number; verified: number; gaps: Gap[] }
+
 const papers = z.strictObject({
   revision: id,
   expectedPicks: z.array(z.strictObject({
@@ -33,13 +35,19 @@ export const runInput = z.strictObject({
   language: z.enum(['en', 'zh', 'zh-TW', 'jp', 'kr']),
   materials: z.array(material).max(12),
   chosen: z.strictObject({ papers: papers.optional(), github: github.optional(), online: z.boolean() }),
+  /** Supplement literal search with representative passages from the exact selected editions. */
+  paperOverview: z.boolean().optional(),
+  /** Supplement literal search with locally synced activity from selected public subscriptions. */
+  githubOverview: z.boolean().optional(),
   budget: z.strictObject({
     calls: z.int().min(0).max(12), tokens: z.int().min(0).max(1_048_576),
     concurrency: z.int().min(1).max(2), seconds: z.int().min(10).max(1800),
   }),
   model: permission.optional(),
   strategy: z.enum(['batch', 'dispute']),
-}).refine(({ materials, chosen, model, budget }) =>
+}).refine(({ paperOverview, chosen }) => paperOverview === undefined || !!chosen.papers)
+.refine(({ githubOverview, chosen }) => githubOverview === undefined || !!chosen.github?.sourceIds.length)
+.refine(({ materials, chosen, model, budget }) =>
   !materials.some(item => item.localTrial) || (
     materials.length === 1 && materials[0]!.text.length <= MAX_EVIDENCE_CHARS &&
     materials[0]!.text.isWellFormed() && !chosen.online && !chosen.github && !chosen.papers &&
@@ -105,6 +113,7 @@ export type Quote = {
   quote: string
   title: string
   upstream: string
+  overview?: true
 }
 export type GitHubAnchor = { host: string; repo: string; url: string; sha?: string }
 export type Original = Omit<Quote, 'upstream'> & { original: string; github?: GitHubAnchor }

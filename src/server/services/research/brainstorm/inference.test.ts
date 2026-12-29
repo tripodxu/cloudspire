@@ -19,6 +19,15 @@ function quote(text: string, sourceId: string, kind: Kind = 'artifact', upstream
 }
 
 const sources = [quote('First observation', 'a'), quote('Independent observation', 'b')]
+test('the two-stage study leaves room for reasoning and structured answers without inflating small studies', () => {
+  const large = { ...input, budget: { ...input.budget, tokens: 65_536, calls: 2 } }
+  for (const stage of ['propose', 'challenge'] as const) {
+    const { request } = packet(stage, large, sources, [])
+    expect(request.maxOutputTokens).toBeGreaterThan(2048)
+    expect(request.maxOutputTokens).toBeLessThanOrEqual(8192)
+    expect(packet(stage, input, sources, []).request.maxOutputTokens).toBeLessThanOrEqual(2048)
+  }
+})
 const rain = { version: 1, method: 'rain-24h', endTime: '2024-07-02T00:00Z', threshold: 30 } as const
 const paired = {
   version: 1, method: 'paired-mae', endTime: '2024-07-02T08:00+08:00',

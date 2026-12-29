@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { createResearchRun } from '../../../../services/research/run.js'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
-import { MAX_EVIDENCE_CHARS, type EvidenceRef, type EvidenceLink, type ResearchSelection } from '../../../../shared/research.js'
+import { MAX_EVIDENCE_CHARS, type EvidenceRef, type EvidenceLink, type ResearchPage, type ResearchSelection } from '../../../../shared/research.js'
 import { PAPER_TOOL_RESULT_BYTES } from '../../../../tools/ResearchLibraryTool/input.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import type { Operation } from './ingest.js'
 import { originalRange, PAPER_READER_PAGE_SIZE, projectionFor } from './textMatch.js'
 import { card, catalogText, matchesFilter, type CatalogFilter, type CatalogMatch, type Note, type Paper, type SourceSelection, withoutRaw } from './model.js'
 import type { PaperUnit } from './pdf.js'
+import { isSectionHeading } from './pdfLayout.js'
 import type { StoredSource } from './storage.js'
-import { createPaperSource, originalBytes, storageReader } from './source.js'
+import { createPaperSource, originalBytes, paperRef, storageReader } from './source.js'
 
 export type PaperAccess = Operation & {
   grantId: string
@@ -51,6 +52,75 @@ export function selected(op: PaperAccess, sourceId: string) {
 
 export function grantedPaperSource(op: PaperAccess) {
   return bindSource(op)
+}
+
+const overviewSections = ['abstract', 'methods', 'results', 'discussion', 'conclusion', 'experiments', 'introduction']
+
+// Headings and the language of the question need not match. Sample actual
+// paragraphs, using distributed windows for PDFs without recognized sections.
+// Only original anchors leave the owner. A consumer still has to resolve them.
+export async function paperOverview(op: PaperAccess): Promise<ResearchPage> {
+  const documents = op.picks.filter(pick => pick.sourceRevision)
+  const perDocument: EvidenceRef[][] = []
+  const limit = 12
+  let incomplete = documents.length > limit
+  for (const { sourceId } of documents.slice(0, limit)) {
+    const { attachment } = selected(op, sourceId)
+    const source = op.store.source(sourceId)
+    if (!attachment || !source || !await originalBytes(op.store, source, op.external, op.signal)) {
+      throw ApiError.notFound('Original unavailable')
+    }
+    selected(op, sourceId)
+    incomplete ||= attachment.quality !== 'text' || !!attachment.failedPages.length
+    const excerpts: EvidenceRef[] = []
+    const seen = new Set<string>()
+    function sample(rows: PaperUnit[]) {
+      let best: PaperUnit | undefined
+      let score = 0
+      for (const row of rows) {
+        if (row.section !== 'body' && !overviewSections.includes(row.section)) continue
+        const text = row.text.slice(0, 320).trim()
+        if (seen.has(text) || isSectionHeading(text) || /^(?:https?:\/\/|doi\s*:)/iu.test(text)) continue
+        const letters = text.match(/\p{L}/gu)?.length ?? 0
+        if (letters < 6) continue
+        const sentence = /[。！？]|[.!?](?:\s|$)/u.test(text)
+        if (!sentence && row.section === 'body' && row.page === 1 && row.paragraph === 1) continue
+        const value = Number(sentence) * 160 + Math.min(160, letters)
+        if (value > score) {
+          score = value
+          best = row
+        }
+      }
+      if (!best) return
+      seen.add(best.text.slice(0, 320).trim())
+      excerpts.push(paperRef({
+        kind: 'paper', sourceId, scopeId: op.store.scopeId, revision: source!.attachment.revision,
+        unitId: best.unitId, text: best.text,
+      }, [0, 1]))
+    }
+    for (const section of overviewSections) {
+      if (attachment.sections.includes(section)) sample(op.store.units(sourceId, 0, 12, section))
+    }
+    if (excerpts.length < 4) {
+      const stride = Math.ceil(attachment.count / 4)
+      for (let offset = 0; offset < attachment.count; offset += stride) {
+        sample(op.store.units(sourceId, offset, Math.min(stride, 12)))
+      }
+    }
+    perDocument.push(excerpts)
+  }
+  for (const { sourceId } of documents.slice(0, limit)) selected(op, sourceId)
+  const refs: EvidenceRef[] = []
+  // Give each selected document a turn before adding a second passage.
+  for (let round = 0; perDocument.some(rows => rows.length > round); round++) {
+    for (const rows of perDocument) {
+      const ref = rows[round]
+      if (!ref) continue
+      if (refs.length === limit) return { refs, incomplete: true }
+      refs.push(ref)
+    }
+  }
+  return { refs, incomplete }
 }
 
 function bindSource(op: PaperAccess, review?: string) {

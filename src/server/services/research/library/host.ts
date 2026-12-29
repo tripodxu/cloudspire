@@ -12,12 +12,13 @@ import { clearPaperSession, markPaperSession } from './sdk.js'
 import { fingerprint, type SourceSelection } from './model.js'
 import type { ReadExternal } from './source.js'
 import { PaperStore } from './storage.js'
-import { type PaperAccess, grantedPaperSource, reviewPicks, selectedRecord } from './reading.js'
+import { type PaperAccess, grantedPaperSource, paperOverview, reviewPicks, selectedRecord } from './reading.js'
 
 export type ScopedPaperSource = {
   scopeId: string
   sourceIds: readonly string[]
   source: ReturnType<typeof grantedPaperSource>
+  overview?: (signal: AbortSignal) => ReturnType<typeof paperOverview>
 }
 
 export type PaperWorkspace = {
@@ -339,14 +340,14 @@ export class PaperHost {
       await this.assertCurrent(sessionId, revision)
       op.check()
     }
-    const read = async <R>(cancel: AbortSignal, execute: (source: ScopedPaperSource['source'], abort: AbortSignal) => Promise<R>) => {
+    const read = async <R>(cancel: AbortSignal, execute: (access: PaperAccess) => Promise<R>) => {
       op.check()
       cancel.throwIfAborted()
       const access = await this.access(sessionId, revision, AbortSignal.any([cancel, op.signal]))
       try {
         op.check()
         if (access.store.scopeId !== scopeId) throw ApiError.forbidden('Library replaced')
-        const result = await execute(grantedPaperSource(access), access.signal)
+        const result = await execute(access)
         await check()
         access.check()
         return result
@@ -357,10 +358,14 @@ export class PaperHost {
     try {
       const output = await use({
         scopeId, sourceIds: Object.freeze(sourceIds),
+        overview: cancel => migrationMaintenance.track(read(cancel, access => {
+          reviewPicks(access, expectedPicks)
+          return paperOverview(access)
+        })),
         source: {
           kind: 'paper',
-          search: (query, cancel) => migrationMaintenance.track(read(cancel, (source, abort) => source.search(query, abort))),
-          readUnit: (key, cancel) => migrationMaintenance.track(read(cancel, (source, abort) => source.readUnit(key, abort))),
+          search: (query, cancel) => migrationMaintenance.track(read(cancel, a => grantedPaperSource(a).search(query, a.signal))),
+          readUnit: (key, cancel) => migrationMaintenance.track(read(cancel, a => grantedPaperSource(a).readUnit(key, a.signal))),
         },
       })
       await check()

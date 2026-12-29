@@ -16,8 +16,10 @@ import { paperHost } from '../library/host.js'
 import { importPaper, importSchema } from '../library/ingest.js'
 import { createSyntheticPdf } from '../library/pdfFixture.js'
 import { resolveWithAnchor } from '../library/reading.js'
+import { answer, questions } from './comparison.fixture.js'
 import type { Original, RunInput, RunView, SelectionView, SourceLoss } from './contracts.js'
 import { createBrainstormHost, desktopSources } from './host.js'
+import type { BoundModel, ModelRequest } from './inference.js'
 import { projectForSession } from './project.js'
 import { bindModel } from './provider.js'
 
@@ -67,12 +69,12 @@ function loopback() {
   }
 }
 
-async function importDocument(sessionId: string, signal: AbortSignal) {
+async function importDocument(sessionId: string, signal: AbortSignal, pages = [['Introduction'], [paperText]]) {
   const { revision } = await paperHost.select(sessionId, { ...enabled, module: 'papers' })
   paperHost.watch(sessionId, revision, signal)
   const op = await paperHost.access(sessionId, revision, signal, true)
   try {
-    const pdf = createSyntheticPdf([['Introduction'], [paperText]])
+    const pdf = createSyntheticPdf(pages)
     const data = Buffer.from(pdf).toString('base64')
     const { items: [item] } = await importPaper(op, importSchema.parse({
       requestId: 'managed', pdf: { storage: 'managed', data, name: 'study.pdf' },
@@ -85,13 +87,14 @@ async function importDocument(sessionId: string, signal: AbortSignal) {
   } finally { op.store.close() }
 }
 
-async function followRepository(sessionId: string, signal: AbortSignal) {
+async function followRepository(sessionId: string, signal: AbortSignal, mode: 'private' | 'public' = 'private') {
   const { revision, access } = await githubHost.select(sessionId, { ...enabled, module: 'github' }, () => true, signal)
   const reader = githubHost.watch(sessionId, revision, signal).getReader()
   await reader.read()
   const session = githubHost.session({ sessionId, revision, epoch: access!.epoch })
-  const { epoch } = await session.connect('github.com', 'private', signal)
-  const { id } = await session.change(signal, 'follow', { action: 'follow', target: example })
+  const { epoch } = await session.connect('github.com', mode, signal)
+  const target = mode === 'public' ? { kind: 'repository' as const, value: example.value } : example
+  const { id } = await session.change(signal, 'follow', { action: 'follow', target })
   const job = await session.wait(session.start(id, 'sync', signal).id)
   expect(job.status).toBe('done')
   expect(job.reports[0]?.complete).toBeTrue()
@@ -178,6 +181,176 @@ async function projectFixture(execute: (env: Environment) => Promise<void>) {
     removeTestSandbox(home, 'bound-study')
   }
 }
+
+function recordReview(requests: ModelRequest[]): BoundModel {
+  return {
+    id: 'mock', label: 'Synthetic', async prepare(request) {
+      return {
+        body: JSON.stringify(request), outputLimit: request.maxOutputTokens,
+        async send() {
+          requests.push(request)
+          return { text: answer(questions[0]!, request), usage: { inputTokens: 300, outputTokens: 300 } }
+        },
+      }
+    },
+  }
+}
+
+test('paper overview grounds cross-language proposals and reviews in checked passages without sending paths', () =>
+  projectFixture(async ({ sessionId, signal, wires }) => {
+    const pages = [
+      ['Abstract', 'Sampling density affects the reconstruction of wind profiles.'],
+      ['Methods', 'We compared two density levels in paired soundings.'],
+      ['Results', 'The median drift fell by 12 percent across paired flights.'],
+      ['Limitations', 'All flights took place under clear skies.'],
+      ['References', 'A bibliography entry that cannot support a claim.'],
+    ]
+    const paper = await importDocument(sessionId, signal, pages)
+    const requests: ModelRequest[] = []
+    const model = recordReview(requests)
+    const study = createBrainstormHost({
+      home: ':memory:',
+      project: async () => ({ ...await projectForSession(sessionId), model,
+        selection: resolveResearchSelection({ version: 1, papers: true, brainstorm: true }) }),
+      sources: project => desktopSources(project.selection),
+    })
+    try {
+      const { revision, papers } = await study.select(sessionId, { ...enabled, module: 'brainstorm' }, () => true, signal)
+      await study.watch({ sessionId, revision }, signal).getReader().read()
+      const api = await study.open({ sessionId, revision }, signal)
+      const input: RunInput = {
+        question: '这篇文章的方法和局限能带来哪些可检验的假设？', language: 'zh', strategy: 'batch',
+        requestId: 'literal', chosen: { papers, online: false }, materials: [],
+        budget: { calls: 2, tokens: 32000, seconds: 30, concurrency: 1 },
+        model: { id: model.id, kinds: ['paper'], allowPrivate: false },
+      }
+      const run = async (next: RunInput) => {
+        const { runId } = await api.create(next)
+        await migrationMaintenance.drain()
+        return api.get(runId)
+      }
+      const strict = await run(input)
+      expect(strict.report?.evidence).toEqual([])
+      expect(strict.reasons).toContain('no-evidence')
+      expect(requests).toHaveLength(0)
+      const studyInput = { ...input, paperOverview: true, requestId: 'overview' }
+      const result = await run(studyInput)
+      expect(result.status).toBe('completed')
+      const rows = result.report!.evidence
+      expect(rows.map(row => row.quote).sort()).toEqual(pages.slice(0, 4).map(page => page[1]!).sort())
+      expect(rows.every(row => row.overview && row.title.startsWith('论文概览 · '))).toBeTrue()
+      expect(requests.map(request => request.stage)).toEqual(['propose', 'challenge'])
+      expect(result.usage).toMatchObject({ modelCalls: 2, networkRequests: 0 })
+      expect(result.report!.candidates[0]!.critiques.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        // Review can reorder excerpts to put the proposed claims' citations first.
+        const evidence = JSON.parse(request.content).evidence
+        expect(evidence).toHaveLength(rows.length)
+        expect(evidence).toEqual(expect.arrayContaining(rows.map(row => ({
+          id: expect.stringMatching(/^E\d+$/), text: row.quote, kind: 'paper', overview: true, origins: 1,
+        }))))
+        expect(request.content).not.toContain(paper.pick.sourceId)
+        expect(request.content).not.toContain('study.pdf')
+      }
+      const op = await paperHost.access(sessionId, paper.revision, signal)
+      try {
+        for (const { ref, quote } of rows) {
+          const page = pages.findIndex(lines => lines.includes(quote)) + 1
+          expect(await resolveWithAnchor(op, ref)).toMatchObject({ status: 'verified', quote, anchor: { page } })
+          expect(await api.verify(result.runId, ref.digest)).toMatchObject({ quote, ref })
+        }
+      } finally { op.store.close() }
+      const local = await run({
+        ...studyInput, question: 'drift', requestId: 'local', model: undefined,
+        budget: { ...input.budget, calls: 0, tokens: 0 },
+      })
+      expect(local.report!.evidence[0]!.quote).toBe(pages[2]![1]!)
+      expect(local.report!.evidence[0]!.overview).toBeUndefined()
+      expect(local.report!.evidence.filter(row => row.quote === pages[2]![1])).toHaveLength(1)
+      expect(requests).toHaveLength(2)
+      expect(wires).toEqual([])
+      paperHost.revoke(sessionId)
+      await expect(api.verify(result.runId, rows[0]!.ref.digest)).rejects.toThrow()
+    } finally { study.closeAll() }
+  }))
+
+test('a public repository overview grounds a Chinese question in verified English activity and preserves paper evidence', () =>
+  projectFixture(async ({ sessionId, signal, state, wires }) => {
+    state.private = false
+    const body = 'Resampling now uses the observation timezone when grouping daily totals.'
+    state.releases = [Object.assign(release(1), { body, target_commitish: head })]
+    await importDocument(sessionId, signal)
+    const github = await followRepository(sessionId, signal, 'public')
+    const before = [state.credentials, state.requests.length]
+    const requests: ModelRequest[] = []
+    const model = recordReview(requests)
+    const study = createBrainstormHost({
+      home: ':memory:', project: async () => ({ ...await projectForSession(sessionId), model, selection }),
+      sources: project => desktopSources(project.selection),
+    })
+    try {
+      const { revision, papers } = await study.select(sessionId, { ...enabled, module: 'brainstorm' }, () => true, signal)
+      await study.watch({ sessionId, revision }, signal).getReader().read()
+      const api = await study.open({ sessionId, revision }, signal)
+      const input: RunInput = {
+        question: '这些变更会如何影响科研复现？请提出可证伪的假设和对照实验。', language: 'zh', strategy: 'batch',
+        requestId: 'literal', materials: [], chosen: { online: false, github: {
+          revision: github.revision, epoch: github.epoch, sourceIds: [github.id],
+        } },
+        budget: { calls: 2, tokens: 65536, seconds: 30, concurrency: 1 },
+        model: { id: model.id, kinds: ['github'], allowPrivate: false },
+      }
+      const run = async (next: RunInput) => {
+        const { runId } = await api.create(next)
+        await migrationMaintenance.drain()
+        return api.get(runId)
+      }
+      const strict = await run(input)
+      expect(strict.reasons).toContain('no-evidence')
+      expect(requests).toHaveLength(0)
+      await expect(api.create({ ...input, githubOverview: true })).rejects.toThrow()
+      const overview = { ...input, githubOverview: true, requestId: 'public-overview' }
+      const result = await run(overview)
+      expect(result.status).toBe('completed')
+      const rows = result.report!.evidence
+      expect(rows.length).toBeGreaterThan(0)
+      expect(rows.every(row => row.ref.sourceId === github.id && row.overview && row.title.startsWith('仓库活动概览 · '))).toBeTrue()
+      expect(result.usage).toMatchObject({ modelCalls: 2, networkRequests: 0 })
+      expect(result.report!.candidates[0]!.critiques.length).toBeGreaterThan(0)
+      expect(requests.map(request => request.stage)).toEqual(['propose', 'challenge'])
+      for (const request of requests) {
+        expect(request.system).toContain('public repository')
+        expect(request.content).not.toContain(github.id)
+        expect(request.content).not.toContain('https://github.com/')
+        expect(JSON.parse(request.content).evidence).toContainEqual(expect.objectContaining({
+          kind: 'github', overview: true, text: body, version: expect.stringMatching(/^V\d+$/),
+        }))
+      }
+      const event = rows.find(row => row.quote === body)!
+      expect(await api.verify(result.runId, event.ref.digest)).toMatchObject({
+        original: body, github: { url: 'https://github.com/Lab/Example/releases/tag/v1.1.0', sha: head },
+      })
+      const joint = await run({
+        ...overview, requestId: 'joint', chosen: { ...input.chosen, papers }, paperOverview: true,
+        model: { ...input.model!, kinds: ['paper', 'github'] },
+      })
+      expect(joint.usage.modelCalls).toBe(2)
+      expect(requests).toHaveLength(4)
+      for (const request of requests.slice(2)) {
+        expect(request.content).toContain(body)
+        expect(request.content).toContain(paperText)
+      }
+      const literal = await run({ ...overview, requestId: 'topic', question: 'timezone',
+        model: undefined, budget: { ...input.budget, calls: 0, tokens: 0 } })
+      expect(literal.report!.evidence[0]!.quote).toBe(body)
+      expect(literal.report!.evidence[0]!.overview).toBeUndefined()
+      expect(literal.report!.evidence.filter(row => row.ref.unitId === event.ref.unitId)).toHaveLength(1)
+      expect([state.credentials, state.requests.length]).toEqual(before)
+      expect(wires).toEqual([])
+      await github.session.change(signal, 'pause', { action: 'pause', subscriptionId: github.id })
+      await expect(api.verify(result.runId, event.ref.digest)).rejects.toThrow()
+    } finally { study.closeAll() }
+  }), 15_000)
 
 test('a real library and loopback GitHub share scope proofs, preserve conflict anchors and separate read/model consent', () =>
   fixture(async ({ state, before, wires, run, input, api, notice, sessionId, paper, github, model, signal }) => {

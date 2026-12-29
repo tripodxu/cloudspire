@@ -21,7 +21,8 @@ export function identify(access: Access, input: RunInput) {
     return {
       authorization: sourceFingerprint(access.ports, context),
       binding: fingerprint(materialFingerprint(access.ports, context), input.question, input.language,
-        input.materials, input.model, input.strategy, input.budget),
+        input.materials, input.model, input.strategy, input.budget,
+        ...(input.paperOverview ? ['paper-overview'] : []), ...(input.githubOverview ? ['github-overview'] : [])),
     }
   } catch { return denied() }
 }

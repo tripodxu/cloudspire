@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { commit, example, identity, issue, release, repo, syncFixture } from './github.fixture.js'
-import { agentEvents, type View } from './operations.js'
+import { agentEvents, publicActivityOverview, type View } from './operations.js'
 import { createGitHubSource } from './source.js'
 import { syncSubscription } from './sync.js'
 import { counters, GitHubConnection } from './transport.js'
@@ -108,6 +108,12 @@ test('weekly review excludes metadata before per-source and merged limits withou
     expect(review.incomplete).toBeFalse()
 
     const both = { ...selected, selected: [store.get(id), store.get(other.id)] }
+    const selectedActivity = publicActivityOverview(selected)
+    expect(selectedActivity.incomplete).toBeFalse()
+    expect(selectedActivity.refs.map(ref => ref.sourceId)).toEqual([id, id])
+    const jointActivity = publicActivityOverview(both)
+    expect(jointActivity.refs.map(ref => store.event(ref.sourceId, ref.unitId)?.kind)).toEqual(['release', 'release', 'issue'])
+    expect(jointActivity.refs[2]!.sourceId).toBe(other.id)
     const latest = await agentEvents(both, { action: 'analyze', limit: 1 })
     expect(latest.events.map(event => event.kind)).toEqual(['issue'])
     expect(latest.incomplete).toBeTrue()
@@ -197,6 +203,9 @@ test('a release title with no independent body cannot create new evidence for a 
     expect(original.events[0]?.quote).toBe('Original description')
     const bare = await agentEvents(view, { action: 'analyze', query: 'v1.4.0' })
     expect(bare.events[0]).toMatchObject({ title: 'v1.4.0', quote: release(4).body })
+    const sample = publicActivityOverview(view)
+    expect(sample.incomplete).toBeTrue()
+    expect(sample.refs).toEqual([bare.events[0]!.ref])
   } finally {
     store.close()
   }

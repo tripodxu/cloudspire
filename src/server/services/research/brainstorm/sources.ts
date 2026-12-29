@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import type { GitHubAnchor } from './contracts.js'
+import type { Coverage, Gap, GitHubAnchor } from './contracts.js'
 import { createResearchRun } from '../../../../services/research/run.js'
 import {
-  evidenceRefSchema, researchIdSchema, resolveResearchSelection,
-  type EvidenceRef, type EvidenceResolution, type ResearchSelection, type ResearchSource,
+  evidenceRefSchema, researchIdSchema, researchPageSchema, resolveResearchSelection,
+  type EvidenceRef, type EvidenceResolution, type ResearchPage, type ResearchSelection, type ResearchSource,
 } from '../../../../shared/research.js'
+import { isSectionHeading } from '../library/pdfLayout.js'
 
 type Kind = 'paper' | 'github'
 type Pick = { id: string; revision: string; sourceId: string; sourceRevision?: string }
@@ -53,6 +54,7 @@ type Access<K extends Kind = Kind> = {
   scopeId: string
   sourceIds: readonly string[]
   source: Required<ResearchSource> & { kind: K }
+  overview?(signal: AbortSignal): Promise<ResearchPage>
   locate?(ref: EvidenceRef, signal: AbortSignal): Promise<GitHubAnchor>
 }
 
@@ -75,12 +77,11 @@ export type SourcePorts = {
   }
 }
 
-export type Gap = 'incomplete' | 'unavailable' | 'stale' | 'no-match' | 'offline' | 'limit' | 'metadata'
-export type Coverage = { kind: Kind | 'artifact'; pages: number; verified: number; gaps: Gap[] }
-type SearchResult = { hits: { ref: EvidenceRef; quote: string }[]; coverage: Coverage }
+export type { Coverage, Gap } from './contracts.js'
+type SearchResult = { hits: { ref: EvidenceRef; quote: string; overview?: true }[]; coverage: Coverage }
 export type SourceReaders = {
   signal: AbortSignal
-  search(kind: Kind, queries: string[]): Promise<SearchResult>
+  search(kind: Kind, queries: string[], includeOverview?: boolean): Promise<SearchResult>
   resolve(ref: EvidenceRef): Promise<EvidenceResolution>
   original(ref: EvidenceRef): Promise<string | null>
   githubAnchor?(ref: EvidenceRef): Promise<GitHubAnchor | undefined>
@@ -181,7 +182,7 @@ function bind<K extends Kind>(access: Access<K>, grant: SourceGrant, ids: string
     access.scopeId !== grant.scopeId ||
     access.sourceIds.length !== ids.length || ids.some((id, index) => access.sourceIds[index] !== id)) deny()
   // Keep our checked IDs, never a mutable alias returned by the host.
-  return { scopeId: access.scopeId, sourceIds: ids, source: access.source, locate: access.locate }
+  return { scopeId: access.scopeId, sourceIds: ids, source: access.source, locate: access.locate, overview: access.overview }
 }
 
 function searchTerm(query: string, sourceIds: readonly string[]) {
@@ -318,7 +319,7 @@ export async function withSources<T>(
         check(signal)
         return anchor
       },
-      async search(kind, queries) {
+      async search(kind, queries, includeOverview) {
         check(signal)
         const owner = runs[kind]
         const bound = access[kind]
@@ -328,18 +329,23 @@ export async function withSources<T>(
         if (!owner || !bound?.sourceIds.length) {
           if (!missing.size) missing.add('unavailable')
         } else {
+          // Reserve one page and part of the existing 24 verifications. Literal
+          // matches stay first. Keep the automatic packet small enough for review.
+          const overview = includeOverview && (kind === 'paper' || !privateView) ? bound.overview : undefined
+          const pageLimit = overview ? 11 : 12
+          const checkLimit = overview ? 12 : 24
           const first = [...new Set(queries.map(query => query.trim()).filter(Boolean))]
             .map(query => searchTerm(query, bound.sourceIds))
           const supplements: typeof first = []
           const pending: typeof first = []
           const sampleSources = bound.sourceIds.length > 1 && !(kind === 'github' && privateView)
           const seen = new Set<string>()
-          while ((first.length || supplements.length || pending.length) && seen.size < 24) {
+          while ((first.length || supplements.length || pending.length) && seen.size < checkLimit && (!overview || hits.length < 8)) {
             const initial = first.shift()
             const term = initial ?? supplements.shift() ?? pending.shift()!
             const before = seen.size
             if (!term.refs.length) {
-              if (pages >= 12) {
+              if (pages >= pageLimit) {
                 missing.add('limit')
                 continue // Other terms may still have anchors from pages already fetched.
               }
@@ -375,8 +381,9 @@ export async function withSources<T>(
               if (seen.has(ref.digest)) continue
               seen.add(ref.digest)
               const resolved = await resolve(ref)
-              if (resolved.status === 'verified') hits.push({ ref: resolved.ref, quote: resolved.quote })
-              else missing.add(resolved.status === 'stale' ? 'stale' : 'unavailable')
+              if (resolved.status === 'verified') {
+                if (!overview || kind !== 'paper' || !isSectionHeading(resolved.quote)) hits.push({ ref: resolved.ref, quote: resolved.quote })
+              } else missing.add(resolved.status === 'stale' ? 'stale' : 'unavailable')
               break
             }
             // An empty or duplicate-only first page still needs its first
@@ -387,6 +394,25 @@ export async function withSources<T>(
           if (first.length || supplements.length ||
               pending.some(term => !term.refs.length || term.cursor || term.refs.some(ref => !seen.has(ref.digest)))) {
             missing.add('limit')
+          }
+          if (overview && !missing.has('unavailable') && !missing.has('stale')) {
+            check(signal)
+            const page = researchPageSchema.parse(await overview(signal))
+            check(signal)
+            pages++
+            if (page.incomplete) missing.add('incomplete')
+            for (const ref of kind === 'github' ? interleaveSources(page.refs) : page.refs) {
+              if (ref.kind !== kind || ref.scopeId !== bound.scopeId || !bound.sourceIds.includes(ref.sourceId)) deny()
+              if (seen.has(ref.digest) || hits.some(hit => hit.ref.sourceId === ref.sourceId && hit.ref.unitId === ref.unitId)) continue
+              if (hits.length >= 10 || seen.size >= 24) {
+                missing.add('limit')
+                break
+              }
+              seen.add(ref.digest)
+              const result = await resolve(ref)
+              if (result.status === 'verified') hits.push({ ref: result.ref, quote: result.quote, overview: true })
+              else missing.add(result.status === 'stale' ? 'stale' : 'unavailable')
+            }
           }
           if (!hits.length && !missing.size) missing.add(pages ? 'no-match' : 'unavailable')
         }

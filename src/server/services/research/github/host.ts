@@ -1,9 +1,9 @@
-import { resolveResearchSelection, type EvidenceRef } from '../../../../shared/research.js'
+import { resolveResearchSelection, type EvidenceRef, type ResearchPage } from '../../../../shared/research.js'
 import type { GitHubToolInput } from '../../../../tools/GitHubIntelligenceTool/schema.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import { reviewBudget } from './budget.js'
 import { changeSchema, hash, invalid, parse, repoName, unavailable } from './domain.js'
-import { agentEvents, githubReader, resolve, type AuthorizedSource, type View } from './operations.js'
+import { agentEvents, githubReader, publicActivityOverview, resolve, type AuthorizedSource, type View } from './operations.js'
 import { GitHubGrant, projectForSession } from './scope.js'
 import { GitHubSession, type Register } from './session.js'
 import { hostRuntime, type GitHubRuntime } from './transport.js'
@@ -13,6 +13,7 @@ export type ClientScope = { sessionId: string; revision: string; epoch: string }
 type Intent = { requestId: string; expectedRevision: string; module: 'github'; value: boolean }
 type AgentBridge = Pick<typeof import('./agent.js'), 'openGitHubAgent' | 'consumeGitHubApproval'>
 type Borrowed = AuthorizedSource & {
+  overview?(signal: AbortSignal): Promise<ResearchPage>
   locate(ref: EvidenceRef, signal: AbortSignal): Promise<{ host: string; repo: string; url: string; sha?: string }>
 }
 type Options = {
@@ -142,7 +143,9 @@ export class GitHubHost {
           !(url.pathname === '/' + event.repo || url.pathname.startsWith('/' + event.repo + '/'))) unavailable()
         return { host, repo: event.repo, url: url.href, sha: event.sha }
       })
-      return read({ scopeId: session.grant.project.scopeId, sourceIds: [...ids], source, locate }, lifetime)
+      const overview = session.state().mode === 'private' ? undefined
+        : (caller: AbortSignal) => use(caller, async view => publicActivityOverview(view))
+      return read({ scopeId: session.grant.project.scopeId, sourceIds: [...ids], source, locate, overview }, lifetime)
     })
   }
 

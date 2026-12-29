@@ -12,6 +12,28 @@ const input = {
   budget: { calls: 0, tokens: 0, seconds: 30, concurrency: 1 },
 }
 
+test('a paper overview needs an explicit selection and cannot be added to a local trial', () => {
+  const study = { ...input, materials: [{ title: 'report', text: 'Source.' }], paperOverview: true }
+  expect(runInput.safeParse(study).success).toBeFalse()
+  expect(runInput.safeParse({ ...input, paperOverview: true }).success).toBeFalse()
+  const papers = { revision: 'v', expectedPicks: [{ id: 'p', revision: 'r', sourceId: 's', sourceRevision: 't' }] }
+  const withPapers = { ...study, chosen: { online: false, papers }, materials: [] }
+  expect(runInput.parse(withPapers)).toEqual(withPapers)
+  expect(runInput.safeParse({ ...withPapers, paperOverview: 'yes' }).success).toBeFalse()
+})
+
+test('a repository overview requires nonempty selected subscriptions and cannot be added to a trial', () => {
+  const study = { ...input, materials: [{ title: 'report', text: 'Source.' }], githubOverview: true }
+  const github = { revision: 'r', epoch: 'e', sourceIds: ['selected'] }
+  const selected = { ...study, chosen: { online: false, github }, materials: [] }
+  expect(runInput.parse(selected)).toEqual(selected)
+  expect(runInput.safeParse(study).success).toBeFalse()
+  expect(runInput.safeParse({ ...input, githubOverview: true }).success).toBeFalse()
+  expect(runInput.safeParse({ ...study, chosen: { online: false, github: { ...github, sourceIds: [] } } }).success).toBeFalse()
+  expect(runInput.safeParse({ ...selected, githubOverview: 'yes' }).success).toBeFalse()
+  expect(runInput.safeParse({ ...selected, paperOverview: true }).success).toBeFalse()
+})
+
 test('a local trial requires one full verifiable material and no model or external sources', () => {
   expect(runInput.safeParse(input).success).toBeTrue()
   const cap = 'x'.repeat(MAX_EVIDENCE_CHARS)

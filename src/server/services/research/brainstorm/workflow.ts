@@ -30,6 +30,14 @@ import { evaluateLocalTrial } from './localTrial.js'
 import { RetryableModelError } from './provider.js'
 import type { Coverage, SourceReaders } from './sources.js'
 
+const overviewTitle: Record<'paper' | 'github', Record<RunInput['language'], string>> = {
+  paper: { zh: '论文概览', 'zh-TW': '論文概覽', en: 'Paper overview', jp: '論文の概要', kr: '논문 개요' },
+  github: {
+    zh: '仓库活动概览', 'zh-TW': '儲存庫活動概覽', en: 'Repository activity overview',
+    jp: 'リポジトリの活動概要', kr: '저장소 활동 개요',
+  },
+}
+
 export type WorkflowOptions = {
   runId: string
   input: RunInput
@@ -152,11 +160,13 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     if (kind === 'artifact') found.set(kind, await local.search(queries))
     else if (!readers) found.set(kind, { hits: [], coverage: { kind, pages: 0, verified: 0, gaps: ['unavailable'] } })
     else {
-      const data = await readers.search(kind, queries)
+      const data = await readers.search(kind, queries, kind === 'paper' ? input.paperOverview : input.githubOverview)
       found.set(kind, {
-        coverage: data.coverage, hits: data.hits.map(row => ({
-          ...row, ...readers.describe(row.ref),
-        })),
+        coverage: data.coverage,
+        hits: data.hits.map(row => {
+          const { title, upstream } = readers.describe(row.ref)
+          return { ...row, upstream, title: row.overview ? overviewTitle[kind][input.language] + ' · ' + title : title }
+        }),
       })
     }
     const result = found.get(kind)!

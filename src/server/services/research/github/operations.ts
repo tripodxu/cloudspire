@@ -1,5 +1,5 @@
 import { createResearchRun } from '../../../../services/research/run.js'
-import type { EvidenceRef, ResearchQuery, ResearchSource } from '../../../../shared/research.js'
+import type { EvidenceRef, ResearchPage, ResearchQuery, ResearchSource } from '../../../../shared/research.js'
 import { compareLocal, recommend, trend } from './insights.js'
 import { periods, periodEvents } from './reports.js'
 import { createGitHubSource, summarize } from './source.js'
@@ -72,6 +72,35 @@ function ambiguousReleaseBody(event: GitHubEvent) {
   const body = event.text.trim()
   return body === name || body === event.title ||
     (event.title.length >= 255 && (body.startsWith(name) || body.startsWith(event.title)))
+}
+
+// One bounded local page. Reserve space per selected subscription so a busy
+// repository cannot crowd out quieter sources. Return anchors only: the
+// borrower still has to resolve each quotation against the current grant.
+export function publicActivityOverview(view: View): ResearchPage {
+  const { store, selected, guard } = view
+  guard()
+  if (store.identity.visibility !== 'public' || !selected.length) invalid()
+  const refs: EvidenceRef[] = []
+  const pageSize = 20
+  const perSource = Math.max(1, Math.floor(pageSize / selected.length))
+  let incomplete = false
+  for (const sub of selected) {
+    guard()
+    if (refs.length >= pageSize) return { refs, incomplete: true }
+    const rows = store.events(sub.id, { limit: perSource + 1, reviewOnly: true, citableOnly: true })
+    if (!sub.lastSuccess || sub.gaps.length || rows.length > perSource) incomplete = true
+    for (const event of rows.slice(0, perSource)) {
+      if (event.subscriptionId !== sub.id || event.labels.includes('unlisted') ||
+          event.labels.includes('binary') || !event.text.trim() || ambiguousReleaseBody(event)) {
+        incomplete = true
+        continue
+      }
+      if (event.labels.includes('truncated')) incomplete = true
+      refs.push(summarize(store.identity.scopeId, event).ref)
+    }
+  }
+  return { refs, incomplete }
 }
 
 export function feed(view: View, options: {

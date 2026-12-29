@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { resolveResearchSelection } from '../../../../shared/research.js'
 import { importPaper, importSchema } from './ingest.js'
 import { createSyntheticPdf } from './pdfFixture.js'
-import { resolveWithAnchor, type PaperAccess } from './reading.js'
+import { paperOverview, resolveWithAnchor, type PaperAccess } from './reading.js'
 import { comparePapers } from './relationships.js'
 import { PaperStore } from './storage.js'
 
@@ -38,6 +38,29 @@ async function compareFixture(lines: string[], targets: string[], verify: (
     store.close()
   }
 }
+
+test('paper overview samples across unsectioned text and rejects empty headings, tables and references', async () => {
+  const body = Array.from({ length: 64 }, (_, i) => '在第' + (i + 1) + '轮独立观测中，记录了风向随气压变化的过程。')
+  await compareFixture(body, ['10.1234/other'], async (op, paper, others) => {
+    const { refs } = await paperOverview(op)
+    expect(refs.length).toBeGreaterThanOrEqual(3)
+    expect(refs.length).toBeLessThanOrEqual(8)
+    const positions = []
+    for (const ref of refs) {
+      expect(ref.sourceId).toBe(paper.sourceId)
+      const row = await resolveWithAnchor(op, ref)
+      if (row.status !== 'verified') throw Error('Unexpected unresolved sample')
+      positions.push(body.indexOf(row.quote))
+    }
+    expect(Math.min(...positions)).toBeGreaterThanOrEqual(0)
+    expect(Math.max(...positions) - Math.min(...positions)).toBeGreaterThan(30)
+    op.picks = op.picks.filter(p => others.includes(p.sourceId))
+    expect((await paperOverview(op)).refs).toEqual([])
+  })
+  await compareFixture(['摘要', '2. 方法', '表 1 降水对照数据汇总与变化量。', '结论', '参考文献', ...body], [], async op => {
+    expect((await paperOverview(op)).refs).toEqual([])
+  })
+})
 
 test('comparison keeps short inline evidence, skips bare numbered headings and marks empty sections missing', async () => {
   await compareFixture([
