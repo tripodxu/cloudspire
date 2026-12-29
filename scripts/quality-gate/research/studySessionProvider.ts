@@ -4,7 +4,7 @@ import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import { getProviderIndexPath, loadProviderIndex } from '../providerTargets'
 import { describeUserStateMutations, fingerprintUserState, realUserConfigDir } from '../sandbox'
 import { studyNames } from './studySessionTools'
-import { missingReviewNote, partialReviewNote, reportRecovery } from '../../../src/tools/ResearchStudyTool/reportNotes'
+import { missingReviewNote, partialReviewNote, reportRecovery, studyHandoff, studyRestart } from '../../../src/tools/ResearchStudyTool/reportNotes'
 
 // Use the CLI wire name here: the host must not initialize the product tool
 // registry (or the user's configuration) during a dry run.
@@ -170,6 +170,10 @@ type StudyRequest = {
 // Match only this top-level pair. A source may quote either instruction.
 const continuation = 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. ' +
   'Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.\n'
+const recoveryKinds = new Map([
+  [continuation, 'continue'], [reportRecovery + '\n', 'report'],
+  [studyRestart + '\n', 'restart'], [studyHandoff + '\n', 'handoff'],
+] as const)
 const finalNote = ' Give a concise final answer now. Write without tools using only results already obtained. ' +
   'Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>'
 
@@ -205,10 +209,11 @@ function deliveryFlags(body: StudyRequest) {
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
   let draftReminder = false
+  let recovery: ReturnType<typeof recoveryKinds.get>
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
-    continued = last.content.length === 2 && resume?.type === 'text' &&
-      (resume.text === continuation || resume.text === reportRecovery + '\n') &&
+    if (last.content.length === 2 && resume?.type === 'text') recovery = recoveryKinds.get(resume.text)
+    continued = !!recovery &&
       note?.type === 'text' && typeof note.text === 'string' && note.text.startsWith('<system-reminder>\nActive ResearchStudy.') &&
       note.text.endsWith('</system-reminder>')
     resumed = continued && isFinalNote(note.text)
@@ -249,7 +254,7 @@ function deliveryFlags(body: StudyRequest) {
     ...(fileStop && { fileStop: true }),
     ...(invalidFileStop && { invalidFileStop: true }),
     // A continuation alone cannot authorize a reduced tool list.
-    ...(continued && { continuation: true }),
+    ...(continued && { continuation: true, recovery }),
   }
 }
 

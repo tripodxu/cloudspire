@@ -161,7 +161,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
           expect(JSON.stringify(row.message.content)).not.toContain('Unconfirmed file success.')
         }
       }
-      expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : 1)
+      const attempts = retryFile === 'cutoff' ? Math.min(4, maxTurns) : 1
+      expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : attempts)
       if (retryFile === 'cutoff') {
         expect(failures).toHaveLength(1)
         expect(failures[0]).toContain('Unresolved objectives at the last review 1/1')
@@ -200,6 +201,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: 'low', override: true })
     await capture(true, 1, 'high', false, 'cutoff')
+    // Exhausting response recovery before the turn ceiling must surface
+    // the same matched review counts, without appending an extra request.
+    await capture(true, 8, 'high', false, 'cutoff')
     await capture(true, 3, 'high', false, 'review')
     await capture(true, 2, 'high', false, 'file')
     await capture(true, 2, 'high', false, 'exhausted')

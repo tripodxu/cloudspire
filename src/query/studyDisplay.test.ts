@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AssistantMessage, Message, StreamEvent } from '../types/message.js'
 import { studyPublicationFilter } from '../tools/ResearchStudyTool/publications.js'
-import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './studyDisplay.js'
+import { createStudyDeliveryGuard, createStudyDisplay, createStudyResponseTrace, guardStudyRetry } from './studyDisplay.js'
 
 const filter = (text: string) => text.replaceAll('unlocated.work', '[source omitted]')
 function frame(event: object) {
@@ -10,6 +10,30 @@ function frame(event: object) {
 const begin = (index: number, text = '') => frame({ type: 'content_block_start', index, content_block: { type: 'text', text } })
 const delta = (index: number, text: string) => frame({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } })
 const end = (index: number) => frame({ type: 'content_block_stop', index })
+
+test('a restart needs an actual output stop with only reasoning, never a hidden tool, text or context stop', () => {
+  const trace = createStudyResponseTrace()
+  const thinking = (type: string) => frame({ type: 'content_block_start', index: 0, content_block: { type } })
+  const cap = (stop_reason = 'max_tokens') => frame({ type: 'message_delta', delta: { stop_reason } })
+  for (const kind of ['thinking', 'redacted_thinking']) {
+    trace.observe(frame({ type: 'message_start' }))
+    trace.observe(thinking(kind))
+    expect(trace.interrupted).toBe(false)
+    trace.observe(cap())
+    expect(trace.interrupted).toBe(true)
+  }
+  for (const [events, reason] of [
+    [[], undefined], [[thinking('thinking')], 'model_context_window_exceeded'],
+    [[thinking('thinking'), begin(1), delta(1, 'Draft')], undefined],
+    [[thinking('tool_use'), thinking('thinking')], undefined],
+    [[thinking('thinking'), thinking('server_tool_use')], undefined],
+  ] as const) {
+    trace.observe(frame({ type: 'message_start' }))
+    for (const row of events) trace.observe(row)
+    trace.observe(cap(reason))
+    expect(trace.interrupted).toBe(false)
+  }
+})
 
 test('a bounded study waits for the tool batch before displaying claims about a write', () => {
   const text = 'unlocated.work was saved.'

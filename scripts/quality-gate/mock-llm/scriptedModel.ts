@@ -18,6 +18,7 @@
 import { researchStudyReply, studyTrigger } from './researchStudy'
 
 export type MockContentBlock =
+  | { type: 'thinking'; thinking: string; signature: string }
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
 
@@ -25,11 +26,21 @@ export type MockReply =
   | {
     kind: 'message'
     content: MockContentBlock[]
-    stopReason: 'end_turn' | 'tool_use' | 'refusal'
+    stopReason: 'end_turn' | 'tool_use' | 'refusal' | 'max_tokens'
     /** Delay between streamed text chunks; only the interrupt scenario needs it. */
     chunkDelayMs?: number
   }
   | { kind: 'error'; status: number; errorType: string; message: string }
+
+// Exercise a length stop on either side of the visible-response boundary.
+export function interruptedReply(type: 'text' | 'thinking'): MockReply {
+  return {
+    kind: 'message', stopReason: 'max_tokens',
+    content: [type === 'thinking'
+      ? { type, thinking: 'fixture', signature: '' }
+      : { type, text: 'Unfinished note' }],
+  }
+}
 
 type RequestBlock = {
   name?: string

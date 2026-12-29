@@ -116,9 +116,9 @@ import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
-import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './query/studyDisplay.js'
+import { createStudyDeliveryGuard, createStudyDisplay, createStudyResponseTrace, guardStudyRetry } from './query/studyDisplay.js'
 import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
-import { reportRecovery } from './tools/ResearchStudyTool/reportNotes.js'
+import { reportRecovery, studyHandoff, studyRestart } from './tools/ResearchStudyTool/reportNotes.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -233,6 +233,7 @@ type State = {
   toolUseContext: ToolUseContext
   autoCompactTracking: AutoCompactTrackingState | undefined
   maxOutputTokensRecoveryCount: number
+  studyReasoningCutoff?: boolean
   hasAttemptedReactiveCompact: boolean
   maxOutputTokensOverride: number | undefined
   pendingToolUseSummary: Promise<ToolUseSummaryMessage | null> | undefined
@@ -628,6 +629,7 @@ async function* queryLoop(
     let needsFollowUp = false
     let delivery = false
     let mayResumeReport = false
+    let studyResponse: ReturnType<typeof createStudyResponseTrace> | undefined
     let retryStudy: AssistantMessage | undefined
 
     queryCheckpoint('query_setup_start')
@@ -778,6 +780,7 @@ async function* queryLoop(
             maxOutputTokensRecoveryCount > 0,
           )
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
+          studyResponse = activeStudy && !retryStudy ? createStudyResponseTrace() : undefined
           const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep
           const display = filter && createStudyDisplay(filter, canDiscard)
           const sharedAttempts = toolUseContext.apiAttemptBudget
@@ -884,6 +887,7 @@ async function* queryLoop(
           })) : responseStream
           for await (const rawEvent of stream) {
             if (contextRevoked) break
+            if (rawEvent.type === 'stream_event') studyResponse?.observe(rawEvent)
             const event = guard && (rawEvent.type === 'assistant' || rawEvent.type === 'stream_event')
               ? guard.project(rawEvent) : rawEvent
             if (!event) continue
@@ -1570,8 +1574,15 @@ async function* queryLoop(
           const shortReport = mayResumeReport && !assistantMessages.some(message =>
             !message.isApiErrorMessage && message.message.content.some(block => block.type === 'text' && block.text.trim())) &&
             reviewedReportReady(messagesForQuery)
+          // A cut with no prose or actions has no visible text to continue.
+          // Keep the normal recovery budget and the existing tool boundaries.
+          const reasoningOnly = !!studyResponse?.interrupted && !needsFollowUp &&
+            assistantMessages.every(row => row.isApiErrorMessage || row.message.content.every(
+              block => block.type === 'thinking' || block.type === 'redacted_thinking',
+            ))
           const recoveryMessage = createUserMessage({
             content: shortReport ? reportRecovery :
+              reasoningOnly ? (state.studyReasoningCutoff ? studyHandoff : studyRestart) :
               `Output token limit hit. Resume directly — no apology, no recap of what you were doing. ` +
               `Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.`,
             isMeta: true,
@@ -1586,6 +1597,7 @@ async function* queryLoop(
             toolUseContext,
             autoCompactTracking: tracking,
             maxOutputTokensRecoveryCount: maxOutputTokensRecoveryCount + 1,
+            studyReasoningCutoff: reasoningOnly,
             hasAttemptedReactiveCompact,
             maxOutputTokensOverride,
             pendingToolUseSummary: undefined,
@@ -1601,7 +1613,7 @@ async function* queryLoop(
         }
 
         // Recovery exhausted — surface the withheld error now.
-        yield delivery ? withStudyCutoff(lastMessage, messagesForQuery) : lastMessage
+        yield delivery || studyResponse || mayResumeReport ? withStudyCutoff(lastMessage, messagesForQuery) : lastMessage
       }
 
       // Skip stop hooks when the last message is an API error (rate limit,

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { removeTestSandbox } from '../../pr/test-environment'
-import type { MockReply } from '../mock-llm/scriptedModel'
+import { interruptedReply, type MockReply } from '../mock-llm/scriptedModel'
 import { startMockLlmServer } from '../mock-llm/server'
 import { parseStudyArgs, runStudy } from './studySession'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
@@ -33,9 +33,8 @@ for (const cutoff of ['text', 'thinking'] as const) test(
           ],
         } },
       ] }
-      return { kind: 'message', stopReason: 'end_turn', content: [
-        { type: 'text', text: replies === 3 ? 'Unfinished note' : answer },
-      ] }
+      if (replies === 3) return interruptedReply(cutoff)
+      return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: answer }] }
     })
     try {
       mkdirSync(source)
@@ -47,15 +46,9 @@ for (const cutoff of ['text', 'thinking'] as const) test(
         model: cutoff === 'text' ? 'gpt-5.2' : 'mock-model', close() {},
         async send(body, signal) {
           if (replies === 3) recoveryText = JSON.parse(body).messages.at(-1)?.content?.[0]?.text ?? ''
-          const reply = await fetch(mock.url + '/v1/messages', {
+          return fetch(mock.url + '/v1/messages', {
             method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
           })
-          if (replies !== 3) return reply
-          let stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
-          if (cutoff === 'thinking') stream = stream
-            .replace('"type":"text","text":""', '"type":"thinking","thinking":"","signature":""')
-            .replace('"type":"text_delta","text":', '"type":"thinking_delta","thinking":')
-          return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
         },
       }))
       expect(record).toMatchObject({
@@ -71,6 +64,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       })
       expect(replies).toBe(4)
       if (cutoff === 'thinking') {
+        expect(record.requests.at(-1)?.recovery).toBe('report')
         expect(recoveryText).toContain('Start with the shortest complete answer')
         expect(recoveryText).not.toMatch(/mid-thought|No original|Obtain the source|Unfinished note/)
       } else expect(recoveryText).toContain('Resume directly')
@@ -80,6 +74,61 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       removeTestSandbox(root, 'study-final')
     }
   }, 30_000)
+
+for (const maxTurns of [4, 8]) test('reasoning-only stops restart a bounded task from receipts and preserve the last report slot: ' + maxTurns, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-study-restart-'))
+  const source = join(root, 'public')
+  const question = join(root, 'question.txt')
+  const out = join(root, 'out')
+  const requests: string[] = []
+  const answer = 'No verified calculation is available.'
+  const mock = startMockLlmServer((): MockReply => {
+    if (requests.length === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+        action: 'plan', purpose: 'analysis', deliverable: 'program',
+        objectives: [{ id: 'a', question: 'Can the result be reproduced?', test: 'Hold back one sample', alternative: 'Shared sources' }],
+      } },
+    ] }
+    if (requests.length < 4) return interruptedReply('thinking')
+    return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: answer }] }
+  })
+  try {
+    mkdirSync(source)
+    writeFileSync(question, 'Write and check a program for the range of a sample.')
+    writeFileSync(join(source, 'measurements.csv'), 'x\n1\n2')
+    const record = await runStudy(parseStudyArgs([
+      '--input', source, '--question', question, '--out', out, '--allow-live', '--max-turns', String(maxTurns),
+    ]), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        requests.push(body)
+        return fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+      },
+    }))
+    if (!('requests' in record)) throw Error('Missing study requests')
+    expect(record).toMatchObject({
+      status: 'completed', resultError: false, truncatedReplies: [2, 3],
+      evidence: { reviewStatus: 'missing', filesCreated: 0, scriptsExecuted: 0 },
+    })
+    expect(requests).toHaveLength(4)
+    const last = (i: number) => JSON.stringify(JSON.parse(requests[i]!).messages.at(-1))
+    expect(last(2)).toContain('Restart from confirmed receipts')
+    expect(last(3)).toContain('short progress report')
+    expect(record.requests.slice(2).map(request => request.recovery)).toEqual(['restart', 'handoff'])
+    for (const request of requests.slice(2)) {
+      expect(request).not.toContain('Pick up mid-thought')
+      expect(request).toContain('Can the result be reproduced?')
+    }
+    expect(record.requests.at(-1)?.forcedNoTools).toBe(maxTurns === 4)
+    expect(record.calls.map(c => c.action)).toEqual(['plan'])
+    expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
+  } finally {
+    await mock.stop()
+    removeTestSandbox(root, 'study-restart')
+  }
+}, 30_000)
 
 const resume = { type: 'text', text: 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. ' +
   'Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.\n' }

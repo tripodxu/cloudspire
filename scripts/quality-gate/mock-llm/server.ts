@@ -92,7 +92,10 @@ function streamReply(
         },
       })
       for (const [index, block] of content.entries()) {
-        if (block.type === 'text') {
+        if (block.type === 'thinking') {
+          push('content_block_start', { type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '', signature: '' } })
+          push('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: block.thinking } })
+        } else if (block.type === 'text') {
           push('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } })
           for (const piece of chunks(block.text)) {
             if (cancelled) return

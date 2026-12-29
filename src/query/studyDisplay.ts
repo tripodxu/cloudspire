@@ -2,6 +2,28 @@ import type { AssistantMessage, StreamEvent, SystemAPIErrorMessage, SystemStream
 
 type Visible = StreamEvent | AssistantMessage
 
+// Keep only the shape of the current provider reply. A tool block can
+// disappear from the UI, so observe the stream before any delivery guard.
+export function createStudyResponseTrace() {
+  let reasoning = false
+  let other = false
+  let limited = false
+  return {
+    observe({ event }: StreamEvent) {
+      if (event.type === 'message_start') {
+        reasoning = other = limited = false
+      } else if (event.type === 'content_block_start') {
+        const { type } = event.content_block
+        if (type === 'thinking' || type === 'redacted_thinking') reasoning = true
+        else other = true
+      } else if (event.type === 'message_delta' && event.delta?.stop_reason) {
+        limited = event.delta.stop_reason === 'max_tokens'
+      }
+    },
+    get interrupted() { return limited && reasoning && !other },
+  }
+}
+
 // A provider can ignore tool_choice=none. Suppress both representations
 // before the UI, transcript, streaming executor and batch executor see them.
 export function createStudyDeliveryGuard() {
