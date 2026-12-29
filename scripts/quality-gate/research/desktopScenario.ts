@@ -13,7 +13,7 @@ import {
   DESKTOP_UI_SMOKE_ATTENTION_TAB,
 } from '../desktop-smoke/deterministic'
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
-import { assistantFileName, assistantQuestion, columns, grid, ordinaryPrompt } from './desktopAssistant'
+import { assistantFileName, assistantQuestion, columns, grid, ordinaryPrompt, signalTable } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -198,6 +198,12 @@ async function permission() {
   await shot('permission-after')
 }
 
+async function submitLocal(text: string) {
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, text)
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+}
+
 // Each request names a fresh source and closes the previous result. No
 // follow-up selection, activated research module or model is needed.
 async function localInventories(response: string, off: Status, composerOff: string) {
@@ -211,9 +217,7 @@ async function localInventories(response: string, off: Status, composerOff: stri
     { kind: 'header', name: columns.name, prompt: 'Column names only', labels: columns.fields },
   ]) {
     const path = join(home!, item.name)
-    await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, item.prompt + ' "' + path + '"')
-    await step('wait', 'button[aria-label="Run"]:not(:disabled)')
-    await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+    await submitLocal(item.prompt + ' "' + path + '"')
     await wait([
       composerOff, contains(ready + ' h2', en['research.assistant.datasetTitle']), contains(ready + ' h3', item.name),
       contains(ready, en['research.assistant.datasetLocal']), '!' + contains(ready, path),
@@ -225,6 +229,45 @@ async function localInventories(response: string, off: Status, composerOff: stri
     await click(en['common.close'], ready)
     await wait('!' + one(response) + ' && ' + composerOff)
   }
+}
+
+// Keep the selection open across the two follow-ups. Check output elements,
+// not the question bubble, and require a fresh local file read on every turn.
+async function localChanges(response: string, off: Status, composerOff: string) {
+  const { translate } = await import('../../../desktop/src/i18n/catalog')
+  const ready = response + '[data-stage="ready"]'
+  const result = ready + ' section'
+  const path = join(home!, signalTable.name)
+  const unavailable = translate('en', 'research.assistant.tableNoChange')
+  const turns = [
+    { name: 'quality', text: signalTable.restricted + ' "' + path + '"', codes: ['01'], excluded: 2, checks: [
+      contains(result + ' h4', unavailable), contains(result, translate('en', 'research.assistant.tableRejected')),
+    ] },
+    { name: 'absent', text: signalTable.absent, codes: ['01'], excluded: 2, checks: [
+      contains(result + ' h4', unavailable), contains(result, translate('en', 'research.assistant.tableNoRow')),
+      '!!' + one(result + ' time[datetime=' + quote(signalTable.missingTime) + ']'),
+    ] },
+    { name: 'change', text: signalTable.expanded, codes: ['01', '1'], excluded: 1, checks: [
+      contains(result + ' h4', translate('en', 'research.assistant.tableChange', { delta: '−9' })),
+      contains(result + ' h4', translate('en', 'research.assistant.tableElapsed', { minutes: 30 })),
+      contains(result, translate('en', 'research.assistant.tableRow', { row: 4 })),
+    ] },
+  ]
+  for (const [index, turn] of turns.entries()) {
+    await submitLocal(turn.text)
+    await wait([
+      composerOff, contains(ready + ' h3', signalTable.name), contains(result + ' h4', signalTable.field),
+      '!' + contains(ready, path), '!' + contains(ready, '7314.625'),
+      all(ready + ' code') + '.map(el=>el.textContent).join(",")===' + quote(turn.codes.join(',')),
+      contains(ready, translate('en', 'research.assistant.tableExcluded', { count: turn.excluded })),
+      'window.desktopHost.files.smokeReads().filter(kind=>kind==="file").length===' + (index + 1),
+      ...turn.checks,
+    ].join(' && '))
+    await observe('assistant table ' + turn.name, off)
+    await shot('assistant-table-' + turn.name)
+  }
+  await click(translate('en', 'common.close'), ready)
+  await wait('!' + one(response) + ' && ' + composerOff)
 }
 
 // Exercise the normal composer, its native switch and the production report.
@@ -245,6 +288,7 @@ async function assistant() {
   await wait(composerOff)
   await observe('assistant default', off)
   await localInventories(response, off, composerOff)
+  await localChanges(response, off, composerOff)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked && ' + mainOnly + ' && ' +
     contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))

@@ -5,7 +5,8 @@ import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
 import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
-  assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, verifyAssistantHistory,
+  assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, signalTable,
+  verifyAssistantHistory,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
@@ -89,12 +90,43 @@ test('the assistant inventory bridge isolates the grid, header and full-file rea
   await expect(files.inspectResearchDataset(join('/elsewhere', grid.name))).rejects.toThrow()
 })
 
+test('assistant table dialogue distinguishes a rejected code, absent label and exact change in one local selection', async () => {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const folder = process.platform === 'win32' ? 'D:\\test folder' : '/test folder'
+  const path = join(folder, signalTable.name)
+  const script = assistantFiles({ path: join(folder, assistantFileName), data: 'Zml4dHVyZQ==' })
+  const files: DesktopHost['files'] = new Function('return ' + script)()
+  expect(await files.readResearchFile(path + '.csv')).toBeNull()
+  expect(await files.readResearchTableHeader(path)).toBeNull()
+  const file = await files.readResearchFile(path)
+  expect(file?.name).toBe(signalTable.name)
+  const csv = atob(file!.data)
+  const turn = (text: string, previous?: ReturnType<typeof inspectLocalTable>) => {
+    const request = planResearch({ text, workDir: folder, attachments: [], enabled: false, reuse: false,
+      pendingTable: previous ? [path] : undefined })
+    expect(request).toMatchObject({ type: 'local', localOnly: true, innovate: false, samples: [path] })
+    if (request?.type !== 'local') throw Error('Expected a local selection')
+    expect(!!request.tableFollowUp).toBe(!!previous)
+    return inspectLocalTable(csv, request.question, undefined, previous?.quality)
+  }
+  const initial = turn(signalTable.restricted + ' "' + path + '"')
+  expect(initial).toMatchObject({ quality: { allow: ['01'] }, qualityRejected: 2,
+    change: { result: { change: { status: 'unavailable', to: { status: 'qualityRejected', row: 4 } } } } })
+  const missing = turn(signalTable.absent, initial)
+  expect(missing.change?.result.change).toMatchObject({ status: 'unavailable', to: { status: 'absent' } })
+  const updated = turn(signalTable.expanded, missing)
+  expect(updated).toMatchObject({ quality: { allow: ['01', '1'] }, qualityRejected: 1,
+    change: { result: { change: { status: 'computed', delta: -9, elapsedMinutes: 30 } } } })
+})
+
 test('ordinary transcript checks reject inventory markers even outside user chat bubbles', () => {
   const rows = [
     { type: 'user', message: { content: ordinaryPrompt } },
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
   ]
-  for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields]) {
+  for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields,
+    signalTable.name, signalTable.absent, signalTable.data, '7314.625']) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
     expect(() => verifyAssistantHistory(raw)).toThrow()
   }
@@ -134,7 +166,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect(() => compromised.verifiedStages()).toThrow()
   expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
-  for (const marker of [grid.variable, columns.fields[0]!]) {
+  for (const marker of [grid.variable, columns.fields[0]!, signalTable.name, signalTable.restricted, signalTable.data, '7314.625']) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)
   }

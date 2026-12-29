@@ -11,6 +11,27 @@ export const grid = {
 }
 export const columns = { name: 'isolated-names.csv', fields: ['site_h29', 'reading_h29'] }
 
+// Distinct literal flags, a nearby accepted reading and an unobserved label.
+// Only the first turn supplies the path. The last turn changes just the rule.
+const signalField = 'signal_v71'
+const signalDay = '2016-05-09T00:'
+const change = 'change in ' + signalField + ' from ' + signalDay + '00Z to ' + signalDay
+export const signalTable = {
+  name: 'isolated-signal.csv',
+  field: signalField,
+  missingTime: signalDay + '20:00.000Z',
+  data: Buffer.from([
+    'time,' + signalField + ',QC',
+    signalDay + '00Z,14,01',
+    signalDay + '12Z,7314.625,invalid',
+    signalDay + '19Z,8,01',
+    signalDay + '30Z,5,1',
+  ].join('\n')).toString('base64'),
+  restricted: 'keep only QC = 01; ' + change + '30Z',
+  absent: change + '20Z',
+  expanded: 'keep only QC = 01 or 1; ' + change + '30Z',
+}
+
 export type AssistantFile = { path: string; data: string }
 const literal = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
 
@@ -21,8 +42,8 @@ export function assistantReader(file: AssistantFile) {
   return 'async path => path === ' + literal(file.path) + ' ? ' + literal({ name: assistantFileName, data: file.data }) + ' : null'
 }
 
-// No grid bytes or table rows exist. Record operation kinds only so a full
-// read attempted before a successful header request also fails the smoke.
+// The inventory-only files have no bytes. The separate signal fixture is
+// reread for each local comparison. Record operations, never path contents.
 export function assistantFiles(file: AssistantFile) {
   const folder = dirname(file.path)
   const units = 'hours since 2003-01-01'
@@ -39,7 +60,13 @@ export function assistantFiles(file: AssistantFile) {
     const read = ${assistantReader(file)}
     return {
       smokeReads: () => calls.slice(),
-      readResearchFile: async path => { calls.push('file'); return read(path) },
+      readResearchFile: async path => {
+        calls.push('file')
+        if (path === ${literal(join(folder, signalTable.name))}) {
+          return ${literal({ name: signalTable.name, data: signalTable.data })}
+        }
+        return read(path)
+      },
       readResearchTableHeader: async path => {
         calls.push('header')
         return path === ${literal(join(folder, columns.name))} ? ${literal(columns.fields.join(','))} : null
@@ -54,7 +81,8 @@ export function assistantFiles(file: AssistantFile) {
 }
 
 export function verifyNoInventory(raw: string) {
-  const markers = [grid.name, grid.variable, columns.name, ...columns.fields]
+  const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
+    signalTable.name, signalTable.data, signalField, signalDay, '7314.625']
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }
 
