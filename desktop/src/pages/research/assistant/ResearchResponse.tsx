@@ -51,7 +51,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
             {selected.titles.map((name, i) => <li dir="auto" key={i}>{name}</li>)}
           </ul>
         </details>}
-        {!!selected.repositories.length && <p>GitHub · {selected.repositories.join(', ')} · {
+        {!!selected.repositories.length && <p>{request?.innovate && <>{t('research.github.title')} · </>}{selected.repositories.join(', ')} · {
           selected.inserted === undefined ? t('research.github.offline') : t('research.github.notice', { count: selected.inserted })
         }</p>}
         {selected.incomplete && (selected.inserted !== undefined || !selected.repositories.length || request?.innovate) && (
