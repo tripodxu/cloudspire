@@ -490,6 +490,8 @@ test('a failed alignment forces correction before scoring and a dependent calcul
   const out = s.run(analyze)
   expect(out).toMatchObject({ status: 'computed', statistics: { valid: 2, mseSkill: -1.5 } })
   expect(out.statistics).not.toHaveProperty('pairReview')
+  expect(out.statistics).toMatchObject({ baselineReview: { scope: 'raw', verified: true, independent: false,
+    pairedRows: 2, worsened: 2, leaveOneOut: { negative: 1, undefinedCount: 1, firstChangedRow: 2 } } })
   const basis = { id: s.last(), quote: '"mseSkill":-1.5' }
   expect(s.run(review({ basis, check: { id: source, quote: 'ref,model,baseline' } }))).toMatchObject({ status: 'revise' })
   const check = s.tool('Read', { file_path: 'holdout' }, 'Another sample gave a negative skill score')
@@ -1250,4 +1252,32 @@ test('a score and its reformatted or projected input are not independent evidenc
   }
   const other = score(read('independent', 'site,ref,model\n001,2,0\n002,4,1'))
   expect(s.run(review({ basis, check: { id: other.id, metric: 'paired.mae' } }))).toMatchObject({ status: 'reviewed' })
+})
+
+test('baseline sensitivity is citable only after exact replay of the recorded raw scores', () => {
+  for (const kind of ['current', 'legacy', 'forged']) {
+    const s = session()
+    s.run(plan)
+    const source = s.tool('mcp__docs__get', { name: 'scores' }, data('scores')).id
+    const input = { action: 'analyze', objective: 'a', source, columns: {
+      reference: 'ref', estimate: 'model', baseline: 'baseline',
+    } }
+    const actual = runStudyAction(studyInput.parse(input), s.rows as Message[])
+    const stats = actual.statistics as { baselineReview?: { worsened: number } }
+    expect(stats.baselineReview?.worsened).toBe(2)
+    if (kind === 'legacy') delete stats.baselineReview
+    if (kind === 'forged') stats.baselineReview!.worsened = 0
+    s.record('ResearchStudy', input, JSON.stringify(actual), false, actual)
+    const assess = (metric: string) => s.run(review({ verdict: 'inconclusive', basis: { id: actual.id, metric },
+      limitation: 'Need a different sample.' }))
+    expect(assess('mseSkill').status).toBe(kind === 'forged' ? 'revise' : 'partial')
+    expect(assess('baselineReview.leaveOneOut.undefinedCount').status).toBe(kind === 'current' ? 'partial' : 'revise')
+    expect(assess('baselineReview.verified').status).toBe('revise')
+    if (kind === 'current') {
+      expect(s.run(review({ basis: { id: actual.id, metric: 'baselineReview.improved' },
+        check: { id: actual.id, metric: 'baselineReview.worsened' } }))).toMatchObject({
+        status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]),
+      })
+    }
+  }
 })

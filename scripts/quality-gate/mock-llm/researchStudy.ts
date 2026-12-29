@@ -203,6 +203,12 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(get('score')?.status, 'computed')
     const { rows: count, valid, missing, qualityRejected, mseSkill } = get('score').statistics
     assert.deepEqual([count, valid, missing, qualityRejected, mseSkill], [4, 2, 1, 1, -0.25])
+    const sensitivity = get('score').statistics.baselineReview
+    assert.equal(sensitivity.verified, true)
+    assert.equal(sensitivity.independent, false)
+    assert.deepEqual([sensitivity.improved, sensitivity.tied, sensitivity.worsened], [1, 0, 1])
+    assert.deepEqual(sensitivity.leaveOneOut,
+      { positive: 1, negative: 0, zero: 0, undefinedCount: 1, firstChangedRow: 1 })
     const { change, points } = get('change').statistics
     assert.deepEqual(points.p0, { row: 2, utc: '2020-10-30T00:30:00.000Z', status: 'ok', value: 4 })
     assert.deepEqual(points.p1, { utc: '2020-10-30T01:00:00.000Z', status: 'absent' })

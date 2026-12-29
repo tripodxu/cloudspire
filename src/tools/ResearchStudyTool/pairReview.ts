@@ -1,6 +1,7 @@
 import { columnSpec, parseSample, type scoreTable } from './columns.js'
 
 type Columns = Parameters<typeof scoreTable>[1]
+type Sample = ReturnType<typeof parseSample>['sample']
 type Half = { count: number, mae: number, bias: number }
 export const pairReviewRelativeTolerance = 16 * Number.EPSILON
 type PairReview = {
@@ -83,15 +84,19 @@ export function reviewPairs(
 ): PairReview | undefined {
   const selected = columnSpec.safeParse(columns)
   if (!selected.success || selected.data.baseline || statistics?.aggregate !== undefined ||
-      statistics?.baseline !== undefined || !statistics?.paired ||
-      !statistics.diagnostics?.reference || !statistics.diagnostics.estimate) return
-  let sample: ReturnType<typeof parseSample>['sample']
+      !statistics || statistics.baseline !== undefined) return
+  let sample: Sample
   try {
     sample = parseSample(text, selected.data).sample
   } catch {
     return
   }
 
+  return reviewSample(sample, selected.data, statistics)
+}
+
+function reviewSample(sample: Sample, columns: Columns, statistics: ReturnType<typeof scoreTable>): PairReview | undefined {
+  if (!statistics.paired || !statistics.diagnostics?.reference || !statistics.diagnostics.estimate) return
   const n = sample.reference.length, middle = Math.floor(n / 2)
   const first = partial(), last = partial()
   const references: Bins = new Map(), estimates: Bins = new Map()
@@ -139,13 +144,13 @@ export function reviewPairs(
     check(field, Number.isFinite(given) && Number.isFinite(expected) &&
       Math.abs(given - expected) <= pairReviewRelativeTolerance * Math.max(Math.abs(given), Math.abs(expected)))
   }
-  check('column', statistics.column === selected.data.reference)
-  check('compare', statistics.paired.compare === selected.data.estimate)
+  check('column', statistics.column === columns.reference)
+  check('compare', statistics.paired.compare === columns.estimate)
   check('rows', statistics.rows === sample.rows)
   check('valid', statistics.valid === n)
   check('missing', statistics.missing === excludedRows - (sample.qualityRejected ?? 0))
   check('qualityRejected', statistics.qualityRejected === sample.qualityRejected)
-  check('uniqueKeys', statistics.uniqueKeys === (selected.data.keys ? true : null))
+  check('uniqueKeys', statistics.uniqueKeys === (columns.keys ? true : null))
   check('minimum', statistics.minimum === minimum)
   check('maximum', statistics.maximum === maximum)
   compare('sum', statistics.sum, average(reference, 1))
@@ -169,4 +174,82 @@ export function reviewPairs(
       signed < exact(low) ? 'negative' : 'sensitive'
   }
   return result
+}
+
+// Squared errors in common units of 2^-2148. Square only the significand
+// before shifting. A direct e*e can underflow to zero or overflow to infinity.
+function squared(value: number) {
+  const { units, shift } = parts(value)
+  return units * units << BigInt(shift * 2)
+}
+
+function magnitude(n: bigint) {
+  return n < 0n ? -n : n
+}
+
+function skillSign(difference: bigint, control: bigint) {
+  return control === 0n ? 'undefined' : difference === 0n ? 'zero' : difference > 0n ? 'positive' : 'negative'
+}
+
+/** Recheck both forecasts on the *same* complete triples. Count the sign
+ * of 1 - SSE(estimate)/SSE(baseline) after removing each original row.
+ * This is a sensitivity check, not another sample or a significance test. */
+export function reviewBaseline(text: string, columns: Columns, statistics: ReturnType<typeof scoreTable>) {
+  const selected = columnSpec.safeParse(columns)
+  if (!selected.success || !selected.data.baseline || statistics?.aggregate !== undefined ||
+      !statistics?.paired || !statistics.baseline || !statistics.diagnostics?.baseline) return
+  let sample: Sample
+  try {
+    sample = parseSample(text, selected.data).sample
+  } catch {
+    return
+  }
+  const model = reviewSample(sample, selected.data, statistics)
+  const control = reviewSample({ ...sample, estimate: sample.baseline },
+    { ...selected.data, estimate: selected.data.baseline }, {
+      ...statistics, paired: statistics.baseline,
+      diagnostics: { ...statistics.diagnostics, estimate: statistics.diagnostics.baseline },
+    })
+  if (!model || !control) return
+  const discrepancies = [...model.discrepancies, ...control.discrepancies.map(key => 'baseline.' + key)]
+  function at(i: number) {
+    const reference = sample.reference[i]!
+    const baseline = squared(sample.baseline[i]! - reference)
+    return { baseline, gain: baseline - squared(sample.estimate[i]! - reference) }
+  }
+  const { pairedRows, excludedRows } = model
+  let energy = 0n, gain = 0n
+  let improved = 0, worsened = 0
+  for (let i = 0; i < pairedRows; i++) {
+    const row = at(i)
+    energy += row.baseline
+    gain += row.gain
+    if (row.gain > 0n) improved++
+    if (row.gain < 0n) worsened++
+  }
+  // Compare by cross multiplication. A near-tie in the dimensionless
+  // skill can lose precision when subtracting the ratio from one.
+  const skill = statistics.mseSkill
+  const size = magnitude(gain) > energy ? magnitude(gain) : energy
+  const correct = energy === 0n ? skill === null : typeof skill === 'number' && Number.isFinite(skill) &&
+    magnitude(exact(skill) * energy - exact(1) * gain) <= exact(pairReviewRelativeTolerance) * size
+  if (!correct) discrepancies.push('mseSkill')
+
+  const full = skillSign(gain, energy)
+  const counts = { positive: 0, negative: 0, zero: 0, undefinedCount: 0 }
+  let firstChangedRow: number | undefined
+  if (pairedRows > 1) {
+    for (let i = 0; i < pairedRows; i++) {
+      const row = at(i)
+      const sign = skillSign(gain - row.gain, energy - row.baseline)
+      if (sign === 'undefined') counts.undefinedCount++
+      else counts[sign]++
+      if (sign !== full) firstChangedRow ??= sample.ordinals[i]
+    }
+  }
+  return {
+    verified: discrepancies.length === 0, discrepancies, pairedRows, excludedRows,
+    improved, tied: pairedRows - improved - worsened, worsened, skillSign: full,
+    ...(pairedRows > 1 && { leaveOneOut: { ...counts, ...(firstChangedRow && { firstChangedRow }) } }),
+  }
 }

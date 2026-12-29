@@ -488,6 +488,35 @@ test('same-row checks keep their scope and safe diagnostics without arbitrary la
   expect(result(['positive'])).not.toHaveProperty('statistics.pairReview.signRobustness')
 })
 
+test('baseline review exposes only same-sample counts and the raw leave-one-out result', () => {
+  const summarize = (baselineReview: object, status = 'computed') => summarizeStudyResult('analyze', JSON.stringify({
+    action: 'analyze', status, statistics: {
+      pairReview: { verified: true, independent: false, scope: 'raw' },
+      baselineReview, aggregate: { rows: 2, baselineReview },
+    },
+  }))
+  const counts = { verified: true, independent: false, scope: 'raw', pairedRows: 5, excludedRows: 2,
+    improved: 3, tied: 1, worsened: 1, skillSign: 'positive' }
+  const leaveOneOut = { positive: 3, negative: 1, zero: 0, undefinedCount: 1, firstChangedRow: 4 }
+  const result = summarize({
+    ...counts, discrepancies: ['private measurement'], tolerance: 'private limit', label: 'private column',
+    leaveOneOut: { ...leaveOneOut, claim: 'private', extra: 7, leaveOneOut: { positive: 9 } },
+  })
+  expect(result).toMatchObject({ statistics: { baselineReview: { ...counts, leaveOneOut } } })
+  expect(result).toHaveProperty('statistics', {
+    pairReview: { verified: true, independent: false, scope: 'raw' }, baselineReview: { ...counts, leaveOneOut },
+    aggregate: { rows: 2 },
+  })
+  expect(summarize({ ...counts, verified: false, discrepancies: ['private'] }))
+    .toHaveProperty('statistics.baselineReview', { ...counts, verified: false })
+  expect(summarize({
+    verified: null, independent: true, scope: 'private', pairedRows: -1, excludedRows: 1.25,
+    improved: Number.MAX_SAFE_INTEGER + 1, tied: null, worsened: 'private',
+    leaveOneOut: { firstChangedRow: 0, positive: [1], negative: false, zero: { count: 1 }, undefinedCount: null },
+  })).not.toHaveProperty('statistics.baselineReview')
+  expect(summarize(counts, 'revise')).not.toHaveProperty('statistics')
+})
+
 test('only computed analyses can retain bounded numeric statistics and a short source digest', () => {
   const input = {
     action: 'analyze', status: 'computed', sourceHash: '0123456789ab'.padEnd(64, 'c'),

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { scoreTable } from './columns.js'
-import { reviewPairs } from './pairReview.js'
+import { reviewBaseline, reviewPairs } from './pairReview.js'
 
 const pair = { reference: 'x', estimate: 'y' }
 
@@ -151,4 +151,79 @@ test('checks only the original pairs when the caller explicitly omits a calendar
   expect(reviewPairs(text, pair, { ...stats, aggregate: undefined })).toMatchObject({
     verified: true, pairedRows: 12, signRobustness: 'positive',
   })
+})
+
+const triple = { ...pair, baseline: 'z' }
+
+test('the baseline recheck uses one common sample and identifies a single row that reverses MSE skill', () => {
+  const text = 'x,y,z,q\nNA,0,0,X\n1,1,NA,A\n0,0,5,A\n0,4,1,A\n0,2,2,A\n0,1,2,A'
+  const columns = { ...triple, quality: { column: 'q', allow: ['A'] } }
+  const stats = scoreTable(text, columns)
+  expect(stats.mseSkill).toBeCloseTo(13 / 34, 12)
+  expect(reviewBaseline(text, columns, stats)).toMatchObject({
+    verified: true, pairedRows: 4, excludedRows: 2, improved: 2, tied: 1, worsened: 1,
+    leaveOneOut: { positive: 3, negative: 1, zero: 0, undefinedCount: 0, firstChangedRow: 3 },
+  })
+  const altered = { ...stats, mseSkill: 0, baseline: { ...stats.baseline!, rmse: 0, compare: 'wrong' },
+    paired: { ...stats.paired!, mae: -1 } }
+  const checked = reviewBaseline(text, columns, altered)
+  expect(checked?.verified).toBe(false)
+  expect(checked?.discrepancies).toEqual(expect.arrayContaining(['mae', 'baseline.rmse', 'baseline.compare', 'mseSkill']))
+  expect(reviewBaseline(text, columns, { ...stats, mseSkill: null })?.verified).toBe(false)
+  expect(reviewBaseline(text, pair, stats)).toBeUndefined()
+  expect(reviewBaseline(text, columns, scoreTable(text, pair))).toBeUndefined()
+  const yearly = ['date,x,y,z', ...Array.from({ length: 12 }, (_, i) =>
+    '2000-' + String(i + 1).padStart(2, '0') + ',1,2,3')].join('\n')
+  const grouped = scoreTable(yearly, triple, { column: 'date', cadence: 'month', aggregate: 'year', reduction: 'mean' })
+  expect(reviewBaseline(yearly, triple, grouped)).toBeUndefined()
+  expect(reviewBaseline(yearly, triple, { ...grouped, aggregate: undefined })?.pairedRows).toBe(12)
+})
+
+test('the baseline recheck distinguishes ties and lost denominators from negative skill', () => {
+  const checked = (rows: string) => {
+    const text = 'x,y,z\n' + rows
+    return reviewBaseline(text, triple, scoreTable(text, triple))
+  }
+  expect(checked('0,0,0\n0,1,0')).toMatchObject({ verified: true,
+    leaveOneOut: { positive: 0, negative: 0, zero: 0, undefinedCount: 2 } })
+  expect(checked('0,0,0\n0,0,2')).toMatchObject({ verified: true,
+    leaveOneOut: { positive: 1, negative: 0, zero: 0, undefinedCount: 1, firstChangedRow: 2 } })
+  expect(checked('0,0,1\n0,1,0')).toMatchObject({ verified: true, improved: 1, worsened: 1,
+    leaveOneOut: { positive: 1, negative: 0, zero: 0, undefinedCount: 1, firstChangedRow: 1 } })
+  expect(checked('0,1,1\n0,-2,2')).toMatchObject({ verified: true, tied: 2,
+    leaveOneOut: { zero: 2, undefinedCount: 0 } })
+  expect(checked('0,1,1\n0,-2,2')?.leaveOneOut).not.toHaveProperty('firstChangedRow')
+  expect(checked('3,5,5')).not.toHaveProperty('leaveOneOut')
+  for (const magnitude of [Number.MIN_VALUE, 1e-199, 1e200, 5e307]) {
+    const value = String(magnitude)
+    const stats = checked('0,0,' + value + '\n0,' + value + ',0\n0,0,' + value)
+    expect(stats).toMatchObject({ verified: true, improved: 2, worsened: 1,
+      leaveOneOut: { positive: 1, zero: 2, undefinedCount: 0, firstChangedRow: 1 } })
+  }
+})
+
+test('baseline direction agrees with explicit removal and retains the unrounded sign at a near tie', () => {
+  const cases = [[0, 0], [1, 1], [0, 1], [2, 0], [1, 3], [4, 2]] as const
+  const sign = (rows: (typeof cases[number])[]) => {
+    const model = rows.reduce((total, [a]) => total + a * a, 0)
+    const control = rows.reduce((total, [, b]) => total + b * b, 0)
+    return !control ? 'undefined' : model === control ? 'zero' : model < control ? 'positive' : 'negative'
+  }
+  for (const a of cases) for (const b of cases) for (const c of cases) {
+    const rows = [a, b, c]
+    const table = 'x,y,z\n' + rows.map(([m, z]) => [0, m, z].join(',')).join('\n')
+    const result = reviewBaseline(table, triple, scoreTable(table, triple))
+    const full = sign(rows)
+    const after = rows.map((_, i) => sign(rows.filter((_, j) => i !== j)))
+    expect(result?.skillSign).toBe(full)
+    const first = after.findIndex(x => x !== full)
+    expect(result?.leaveOneOut).toEqual({ positive: after.filter(x => x === 'positive').length,
+      negative: after.filter(x => x === 'negative').length, zero: after.filter(x => x === 'zero').length,
+      undefinedCount: after.filter(x => x === 'undefined').length, ...(first >= 0 && { firstChangedRow: first + 1 }) })
+  }
+  const text = 'x,y,z\n0,1e180,1e180\n0,1,2'
+  const stats = scoreTable(text, triple)
+  expect(stats.mseSkill).toBe(0)
+  expect(reviewBaseline(text, triple, stats)).toMatchObject({ verified: true, skillSign: 'positive',
+    leaveOneOut: { zero: 1, positive: 1, firstChangedRow: 2 } })
 })

@@ -3,7 +3,7 @@ import { groundedResearchText } from '../../shared/researchProse.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
-import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
+import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
@@ -120,18 +120,23 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     }
     // Keep the recheck inside this calculation. It inherits the same source,
     // comparison validity and receipt ID, including during history replay.
-    const raw = input.columns.baseline ? undefined : reviewPairs(source.text, input.columns, { ...statistics, aggregate: undefined })
-    if (!input.columns.baseline && !raw?.verified) {
+    const recheck = input.columns.baseline ? reviewBaseline : reviewPairs
+    const raw = recheck(source.text, input.columns, { ...statistics, aggregate: undefined })
+    if (!raw?.verified) {
       const reason = raw ? 'Disagreement on ' + raw.discrepancies.join(', ') + '.' : 'Could not reproduce the raw pairs.'
       return revise('table', reason + ' Check the common rows and numerical precision before using these scores.', input.objective)
     }
     // The arithmetic tolerance is metadata, not a citable measured value.
-    const pairReview = raw && { ...raw, scope: 'raw', independent: false,
-      tolerance: 'absolute difference <= ' + pairReviewRelativeTolerance + ' times the larger magnitude' }
+    const check = { ...raw, scope: 'raw', independent: false,
+      tolerance: 'absolute difference <= ' + pairReviewRelativeTolerance + ' times the larger magnitude' +
+        (input.columns.baseline ? '. For MSE skill use max(1, absolute recomputed skill).' : '') }
     return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash,
-      statistics: pairReview ? { ...statistics, pairReview } : statistics,
+      statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
       next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
-        (raw ? ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE. Halves follow valid input order. signRobustness tests deleting one pair at a time.' : '') +
+        ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
+        (input.columns.baseline
+          ? ' Compare absolute errors on common triples. skillSign uses squared residuals before rounding the skill. A perfect baseline makes it undefined. firstChangedRow is the first raw row whose removal changes sign or availability. A small positive skill need not be meaningful. This is sensitivity, not independent evidence.'
+          : ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
         (pair && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
         ' Challenge with a distinct check and cite a numeric metric path in review.' }
   } catch (error) {
@@ -208,7 +213,16 @@ function restore(history: History, sources: StudySources) {
     if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
     const result = input.action === 'series' ? calculateSeries(input, state, entry.started) : calculate(input, state, entry.started)
     if ('settings' in result && fingerprint(result.settings) !== fingerprint(output.settings ?? null)) continue
-    if (result.status !== 'computed' || result.id !== output.id || fingerprint(result.statistics) !== fingerprint(output.statistics ?? null)) continue
+    if (result.status !== 'computed' || result.id !== output.id || !output.statistics || typeof output.statistics !== 'object') continue
+    // Older three-column receipts have no baseline recheck. Recompute all
+    // scores and match their original payload before accepting any metric.
+    // Never make a new sensitivity field citable on an old receipt.
+    let recorded: object = result.statistics
+    if ('baselineReview' in result.statistics && !Object.hasOwn(output.statistics, 'baselineReview')) {
+      const { baselineReview: _, ...legacy } = result.statistics
+      recorded = legacy
+    }
+    if (fingerprint(recorded) !== fingerprint(output.statistics)) continue
     if (sources.has(result.id) && !state.samples.has(result.id)) continue
     // Recalculation can restore validity after a correction. Re-reading the
     // same bytes or re-submitting a score cannot turn it into a new test.
@@ -221,7 +235,7 @@ function restore(history: History, sources: StudySources) {
     state.samples.set(result.id, input.action === 'series' ? bindSeries(input, state, original, entry.started)
       : { text: original.text, columns: input.columns, time: input.time?.column,
           bound: state.comparisons.get(input.objective)?.input.source === input.source })
-    const text = JSON.stringify(result.statistics)
+    const text = JSON.stringify(recorded)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),

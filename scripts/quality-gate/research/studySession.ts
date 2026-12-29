@@ -165,11 +165,12 @@ const issueLabels = new Set([
 ])
 
 const choices = {
+  skillSign: ['positive', 'negative', 'zero', 'undefined'],
   raw: ['raw'], sign: ['positive', 'negative', 'sensitive', 'zero'],
   stamp: ['start', 'end', 'instant'], comparison: ['gt', 'gte', 'lt', 'lte', 'eq'],
   change: ['computed', 'unavailable'], endpoint: ['ok', 'absent', 'missing', 'qualityRejected'],
 }
-type Projection = { [key: string]: 'number' | 'boolean' | 'utc' | keyof typeof choices | Projection }
+type Projection = { [key: string]: 'number' | 'boolean' | 'utc' | keyof typeof choices | ((value: unknown) => boolean) | Projection }
 function numbers(...keys: string[]): Projection {
   return Object.fromEntries(keys.map(key => [key, 'number'] as const))
 }
@@ -203,10 +204,22 @@ const seriesSettings: Projection = {
   stamp: 'stamp', ...numbers('stepMinutes', 'durationMinutes'), threshold: { op: 'comparison', value: 'number' },
 }
 const halfFields = numbers('count', 'mae', 'bias')
-const analysisFields: Projection = { ...statsFields, aggregate: statsFields, pairReview: {
-  ...numbers('pairedRows', 'excludedRows'), verified: 'boolean', independent: 'boolean', scope: 'raw',
-  signRobustness: 'sign', firstHalf: halfFields, secondHalf: halfFields,
-} }
+const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const analysisFields: Projection = {
+  ...statsFields, aggregate: statsFields,
+  pairReview: {
+    ...numbers('pairedRows', 'excludedRows'), verified: 'boolean', independent: 'boolean', scope: 'raw',
+    signRobustness: 'sign', firstHalf: halfFields, secondHalf: halfFields,
+  },
+  baselineReview: {
+    verified: value => typeof value === 'boolean', independent: value => value === false, scope: 'raw',
+    pairedRows: count, excludedRows: count, improved: count, tied: count, worsened: count, skillSign: 'skillSign',
+    leaveOneOut: {
+      positive: count, negative: count, zero: count, undefinedCount: count,
+      firstChangedRow: value => count(value) && value !== 0,
+    },
+  },
+}
 
 // Walk the allowlist, not the result. A connector cannot introduce new labels,
 // arbitrary arrays, column names or recursively nested aggregates.
@@ -215,7 +228,9 @@ function projectStatistics(value: unknown, fields: Projection): Record<string, u
   const out: Record<string, unknown> = {}
   for (const [key, shape] of Object.entries(fields)) {
     const item = (value as Record<string, unknown>)[key]
-    if (typeof shape === 'object') {
+    if (typeof shape === 'function') {
+      if (shape(item)) out[key] = item
+    } else if (typeof shape === 'object') {
       const child = projectStatistics(item, shape)
       if (child) out[key] = child
     } else if (shape === 'utc') {
