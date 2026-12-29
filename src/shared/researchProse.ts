@@ -7,6 +7,8 @@ const parenthetical = /\(\p{L}[\p{L}\p{M} .&'’\-]{0,80},\s*\d{4}[a-z]?\)/gu
 const narrative = /(?:[\p{L}\p{M}'’\-]{1,60}\s+(?:et al\.?|&\s*[\p{L}\p{M}'’\-]+)|\p{Lu}\.\s*\p{Lu}[\p{L}\p{M}'’\-]+|\p{Script=Han}{1,4}等人?)\s*,?\s*(?:\(\d{4}[a-z]?\)|\d{4}[a-z]?)/gu
 const quoted = /《([^《》]+)》|『([^『』]+)』|[“"«]([^”"»]+)[”"»]/gu
 
+export { parenthetical as authorYearCitation, narrative as narrativeCitation }
+
 function citationText(value: string) {
   return value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
 }

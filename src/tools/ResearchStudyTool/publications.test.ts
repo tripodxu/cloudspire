@@ -1,0 +1,167 @@
+import { expect, test } from 'bun:test'
+import type { Message } from '../../types/message.js'
+import { studyPublicationFilter } from './publications.js'
+import { runStudyAction, studyInput } from './study.js'
+
+const user = (content: string) => ({ type: 'user', uuid: 'human-' + content.length, message: { content } }) as Message
+const envelope = '<research-brainstorm-request>\nResearch Brainstorm mode.\n</research-brainstorm-request>\n\n'
+const first = { title: 'First fixture study', author: 'A. Fixture', year: 2020, doi: '10.0000/test-a' }
+const other = { title: 'Second fixture study', author: 'B. Example', year: 2021, doi: '10.0000/test-b' }
+
+function turn() {
+  const rows = [user('Compare two records.')]
+  function add(name: string, input: object, result: object, content = JSON.stringify(result)) {
+    const id = String(rows.length)
+    rows.push(...[
+      { type: 'assistant', uuid: 'a' + id, message: { content: [{ type: 'tool_use', name, input, id }] } },
+      { type: 'user', uuid: 'r' + id, sourceToolAssistantUUID: 'a' + id, toolUseResult: result, message: {
+        content: [{ type: 'tool_result', tool_use_id: id, content }],
+      } },
+    ] as Message[])
+  }
+  function run(input: object) {
+    const result = runStudyAction(studyInput.parse(input), rows)
+    add('ResearchStudy', input, result)
+    return result
+  }
+  function read(paper: typeof first, abstract = false) {
+    const quote = 'A distinct body finding in ' + paper.title + '.'
+    const text = [paper.title, paper.author, paper.year, paper.doi, abstract ? 'Abstract' : 'Results', quote].join('\n')
+    const name = paper.title + '.txt'
+    const lines = text.split('\n')
+    add('Read', { file_path: name }, {
+      type: 'text', file: { content: text, filePath: name, startLine: 1, numLines: lines.length, totalLines: lines.length },
+    }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
+    const receipts = run({ action: 'inspect' }).receipts as { id: string }[]
+    return { id: receipts[0]!.id, quote, paper }
+  }
+  const objective = { id: 'a', question: 'Do results agree?', test: 'Compare cohorts', alternative: 'Selection effects' }
+  const plan = { action: 'plan', purpose: 'literature', objectives: [objective] }
+  return { rows, add, run, read, plan, objective }
+}
+
+function reviewed(partial = false) {
+  const s = turn()
+  const objectives = partial ? [s.objective, { ...s.objective, id: 'b' }] : [s.objective]
+  s.run({ ...s.plan, objectives })
+  const basis = s.read(first)
+  const check = s.read(other)
+  const assessment = { id: 'a', verdict: 'supported', claim: 'The readings agree.', basis, check }
+  const unresolved = { id: 'b', verdict: 'blocked', claim: 'No other cohort.', limitation: 'Acquire another cohort.' }
+  const result = s.run({ action: 'review', assessments: partial ? [assessment, unresolved] : [assessment] })
+  expect(result.status).toBe(partial ? 'partial' : 'reviewed')
+  return { ...s, assessment }
+}
+
+test('only the visible main user turn or a complete explicit research envelope activates the filter', () => {
+  const s = turn()
+  for (const text of ['Discuss 10.0000/test', 'Quote ' + envelope + 'example', envelope.split('</')[0]!]) {
+    expect(studyPublicationFilter([user(text)])).toBeUndefined()
+  }
+  const explicit = [user(envelope + 'Find a source.')]
+  expect(studyPublicationFilter(explicit)?.(first.doi)).not.toContain(first.doi)
+  expect(studyPublicationFilter(explicit, 'worker')).toBeUndefined()
+  s.add('Read', s.plan, { action: 'plan', status: 'planned', objectives: ['a'] })
+  expect(studyPublicationFilter(s.rows)).toBeUndefined()
+  s.run(s.plan)
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  expect(studyPublicationFilter(s.rows, 'worker')).toBeUndefined()
+  expect(studyPublicationFilter([...s.rows, user('Switch to editing.')])).toBeUndefined()
+  expect(studyPublicationFilter([...s.rows, { type: 'scope-gap' } as unknown as Message])).toBeUndefined()
+})
+
+test('unknown references disappear before review without copying protected text or changing the surrounding findings', () => {
+  const filter = studyPublicationFilter([user(envelope + '核查出处')])!
+  for (const citation of [
+    'doi: 10.0000/test-a', 'ＤＯＩ：１０．００００／test-a', '10.\u200b0000/test-a',
+    '[Unseen work](https://doi.org/10.0000/test-a)', 'https://archive.invalid/articles/test-a',
+    'https://arxiv.org/abs/2401.00000', 'arXiv:2401.00000', '[论文](https://archive.invalid/item/123)',
+    '[《未核对的研究》](https://archive.invalid/detail)', '[Example et al. (2020)](https://archive.invalid/record)',
+    '《未核对的研究》', '(Example, 2020)', 'Fixture et al. (2020)', '测试者等（2020）',
+    'paper “Unseen publication title”',
+  ]) {
+    const out = filter('观察结果。' + citation + '。仍待复核。')
+    expect(out).toContain('观察结果。')
+    expect(out).toContain('。仍待复核。')
+    expect(out).toContain('未核验')
+    expect(out).not.toMatch(/test-a|0000|Unseen|archive\.invalid|Example|Fixture|测试者|未核对的研究/)
+    expect(filter(out)).toBe(out)
+  }
+})
+
+test('ordinary data, links, code, file paths, labels and observation periods remain byte identical', () => {
+  const filter = studyPublicationFilter([user(envelope + 'Compare two records.')])!
+  const text = [
+    'Use [source data](https://data.invalid/observations?id=1) and https://example.invalid/tools/code.',
+    'Station A (2020), 2024-03-01T18:00Z, 12:00 UTC, 1.5e2 m/s, 10.2024/3 = a ratio.',
+    '方法版本（2024），时间段（2020—2023），变量“几个字的普通标签”，将“缺测值”标为 NA。',
+    '“This is a quoted phrase” and "a simple inline description".',
+    '1. Station group (2021). Compare time series.',
+    '[paper](./files/paper.pdf) and [article](C:/work/notes.md).',
+    'C:\\work\\articles\\record.csv, ./paper/analysis.py and /work/2024/notes.txt',
+    'Use ' + '\u0060' + 'doi = "10.0000/test-a"' + '\u0060' + ' as an example literal.',
+    '~~~python', 'print("https://doi.org/10.0000/test-a")', '~~~',
+  ].join('\r\n')
+  expect(filter(text)).toBe(text)
+})
+
+test('only the same reviewed body record can authenticate a title, author-year pair and DOI', () => {
+  for (const partial of [false, true]) {
+    const { rows } = reviewed(partial)
+    const before = JSON.stringify(rows)
+    const filter = studyPublicationFilter(rows)!
+    const good = '《First fixture study》 (Fixture, 2020) [First fixture study](https://doi.org/10.0000/TEST-A).'
+    expect(filter(good)).toBe(good)
+    expect(filter('A. Fixture (2020) studied this.')).toBe('A. Fixture (2020) studied this.')
+    expect(filter('《First fixture》 (Fixture, 2021) 10.0000/test-aa')).not.toMatch(/First fixture|Fixture|test-aa/)
+    expect(filter('[First fixture study](https://doi.org/10.0000/test-b)')).not.toContain('test-b')
+    expect(filter('https://mirror.invalid/doi/10.0000/test-a')).not.toContain('mirror.invalid')
+    const mixed = filter(good + ' Also see https://doi.org/10.0000/absent.')
+    expect(mixed).toContain(good)
+    expect(mixed).not.toContain('absent')
+    expect(mixed).not.toContain('distinct body finding')
+    expect(JSON.stringify(rows)).toBe(before)
+  }
+})
+
+test('a modified source invalidates its citation without withdrawing an unrelated record', () => {
+  const s = reviewed()
+  const file = { file_path: first.title + '.txt' }
+  s.add('Write', file, { isError: true })
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+  s.add('Edit', file, { changed: true })
+  const filter = studyPublicationFilter(s.rows)!
+  expect(filter(first.doi)).not.toContain(first.doi)
+  expect(filter(other.doi)).toBe(other.doi)
+  const changed = reviewed()
+  changed.read(first, true)
+  expect(studyPublicationFilter(changed.rows)?.(first.doi)).not.toContain(first.doi)
+})
+
+test('different records cannot be spliced into one reference and standalone bibliographies do not leak an invented title', () => {
+  const filter = studyPublicationFilter(reviewed().rows)!
+  const mixed = filter('《First fixture study》 (Example, 2021), 10.0000/test-b.')
+  expect(mixed).not.toContain('Example')
+  expect(mixed).not.toContain('test-b')
+  const bibliography = filter('## References\n1. Unseen, Q. (2021). Wrong title. Journal. doi:10.0000/none\n\nNext steps.')
+  expect(bibliography).not.toMatch(/Unseen|Wrong title|0000/)
+  expect(bibliography).toContain('Next steps.')
+  const links = '[Study data](https://data.invalid/v1/download) and [code](https://code.invalid/repo).'
+  expect(filter(links)).toBe(links)
+})
+
+test('a lead, a rejected correction, a lost source and a stale review cannot authenticate a citation', () => {
+  const s = turn()
+  s.run(s.plan)
+  const link = s.read(first, true)
+  const limited = { id: 'a', claim: 'The abstract suggests an effect.', verdict: 'inconclusive',
+    basis: link, limitation: 'Retrieve full text.' }
+  expect(s.run({ action: 'review', assessments: [limited] }).status).toBe('partial')
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  const valid = reviewed()
+  const lost = valid.rows.filter(row => row.uuid !== 'r3')
+  expect(studyPublicationFilter(lost)?.(first.doi)).not.toContain(first.doi)
+  const wrong = { ...valid.assessment.basis, quote: 'Does not occur in the article.' }
+  expect(valid.run({ action: 'review', assessments: [{ ...valid.assessment, basis: wrong }] }).status).toBe('revise')
+  expect(studyPublicationFilter(valid.rows)?.(first.doi)).not.toContain(first.doi)
+})

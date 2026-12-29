@@ -113,7 +113,9 @@ import { runTools } from './services/tools/toolOrchestration.js'
 import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
+import { createStudyDisplay } from './query/studyDisplay.js'
 import { withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -753,6 +755,9 @@ async function* queryLoop(
           }
           stopWatching = projection?.watchRevocation(() => { contextRevoked = true })
           if (contextRevoked) break
+          const filter = modelTools.some(tool => tool.name === 'ResearchStudy')
+            ? studyPublicationFilter(projection?.messages ?? messagesForQuery, toolUseContext.agentId) : undefined
+          const display = filter && createStudyDisplay(filter)
           for await (const event of deps.callModel({
             messages: prependUserContext(projection?.messages ?? withStudyReminder(
               messagesForQuery, modelTools, toolUseContext.agentId, maxTurns ? maxTurns - turnCount + 1 : undefined,
@@ -824,6 +829,7 @@ async function* queryLoop(
             // We could.. but then we'd have to merge assistant messages
             // with different ids and double up on full the tool_results
             if (streamingFallbackOccured) {
+              display?.reset()
               streamingFallbackOccured = false
               // Yield tombstones for orphaned messages so they're removed from UI and transcript.
               // These partial messages (especially thinking blocks) have invalid signatures
@@ -938,7 +944,9 @@ async function* queryLoop(
               withheld = true
             }
             if (!withheld) {
-              yield yieldMessage
+              if (display && yieldMessage.type === 'stream_event') yield* display.stream(yieldMessage)
+              else if (display && yieldMessage.type === 'assistant') yield display.assistant(yieldMessage)
+              else yield yieldMessage
             }
             if (message.type === 'assistant') {
               assistantMessages.push(message)

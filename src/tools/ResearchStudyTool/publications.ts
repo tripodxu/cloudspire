@@ -1,0 +1,218 @@
+import type { Message } from '../../types/message.js'
+import { isRecallPrompt, parts } from '../../services/research/context/history.js'
+import { normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
+import { authorYearCitation, narrativeCitation } from '../../shared/researchProse.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { auditLink, studySources, type EvidenceLink } from './sources.js'
+import { studyInput } from './study.js'
+
+type Paper = NonNullable<EvidenceLink['paper']>
+type History = ReturnType<typeof collectStudyReceipts>
+const compact = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[\s\S]{0,4096}?\r?\n<\/research-brainstorm-request>\r?\n\r?\n\s*\S/u
+
+function planned(entry: History['checkpoints'][number]) {
+  const result = entry.result as { action?: string; status?: string; objectives?: unknown }
+  if (result.action !== 'plan' || result.status !== 'planned' || !Array.isArray(result.objectives)) return false
+  const parsed = studyInput.safeParse(entry.input)
+  if (!parsed.success || parsed.data.action !== 'plan') return false
+  const ids = parsed.data.objectives.map(row => row.id)
+  const output = result.objectives
+  return new Set(ids).size === ids.length && ids.length === output.length && ids.every((id, i) => id === output[i])
+}
+
+// Recheck the actual body passage, not a model-supplied title or the text
+// of a tool result. A later rejected revision supersedes an earlier review.
+function reviewedPapers(history: History, start: number): Paper[] {
+  if (history.truncated) return []
+  const entry = history.checkpoints.findLast(item => item.index > start && (item.input as { action?: string }).action !== 'inspect')
+  if (!entry) return []
+  const input = studyInput.safeParse(entry.input)
+  const result = entry.result as { action?: string; status?: string; assessments?: unknown }
+  if (!input.success || input.data.action !== 'review' || result.action !== 'review' ||
+      (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return []
+  const sources = studySources(history.receipts)
+  const papers: Paper[] = []
+  for (const row of input.data.assessments) {
+    const item = result.assessments.find(r => r?.id === row.id && r.verdict === row.verdict)
+    if (!Array.isArray(item?.links)) continue
+    for (const link of [row.basis, row.check]) {
+      if (!link?.paper || !link.quote) continue
+      const source = sources.get(link.id)
+      if (!source || source.index >= entry.index) continue
+      if (source.artifact && [...sources.values()].some(next =>
+        next.index > source.index && next.artifact === source.artifact && next.state !== 'failed' &&
+        (next.kind === 'write' || (next.complete && next.digest !== source.digest)))) continue
+      const proof = auditLink(link, sources)
+      if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
+      if (item.links.some((p: Record<string, unknown>) => p?.id === link.id && p.paper === 'located' &&
+          p.section === 'body' && p.start === proof.start && p.end === proof.end)) papers.push(link.paper)
+    }
+  }
+  return papers
+}
+
+function warning(text: string) {
+  if (/[ぁ-ヿ]/u.test(text)) return '〔出典未確認〕'
+  if (/[가-힣]/u.test(text)) return '〔미확인 문헌〕'
+  if (/[獻論驗證據]/u.test(text)) return '〔文獻未核驗〕'
+  if (/\p{Script=Han}/u.test(text)) return '〔文献未核验〕'
+  return '〔unverified citation〕'
+}
+
+const paperLabel = /(?:\b(?:paper|article|publication|study|title|doi|arxiv)\b|论文|論文|文献|文獻|논문)/iu
+const referenceLabel = /^(?:paper|article|publication|doi|arxiv|论文|論文|文献|文獻|논문)$/iu
+const bareDoi = /(?<![\d.])(?:\bdoi\s*:\s*)?10\s*\.\s*\d{4,9}(?:\.\d+)*\s*(?:\/|%2f)[^\s<>"'，。；、（）【】《》“”]+/giu
+const identifiers = /\b(?:arxiv\s*:?\s*(?:\d{4}\.\d{4,5}|[\w.-]+\/\d{7})(?:v\d+)?|pmc?id\s*:?\s*(?:pmc)?\d+)\b/giu
+const urls = /(?:https?:\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/|www\.)[^\s<>"'，。；、【】《》“”]+/giu
+const markdown = /\[([^\]\n]{1,512})\]\(\s*<?([^\s<>]+?)>?(?:\s+"[^"]*")?\s*\)/gu
+const titles = /《([^《》]+)》|『([^『』]+)』|[“"«]([^”"»]+)[”"»]/gu
+
+function sameByline(paper: Paper, fragment: string) {
+  if (!paper.author || !paper.year) return false
+  const names = compact(fragment).replace(/[()]/gu, '').replace(/,?\s*\d{4}[a-z]?$/u, '')
+    .replace(/(?:\s+et al\.?|等人?)$/iu, '')
+  const author = compact(paper.author)
+  return fragment.replace(/[()]/gu, '').endsWith(String(paper.year)) &&
+    (names === author || names === author.split(' ').at(-1))
+}
+
+function citationUrl(raw: string) {
+  if (raw.startsWith('//')) return paperUrl('https:' + raw)
+  return paperUrl(/^https?:\/\//iu.test(raw) ? raw : 'https://' + raw)
+}
+
+function isArticle(url: URL) {
+  return /(?:^|\.)(?:doi\.org|arxiv\.org)$/iu.test(url.hostname) ||
+    /\/(?:doi|articles?|papers?|journals?|publications?|preprints?|abs|10\.\d{4,9})(?:[/.]|$)/iu.test(url.pathname)
+}
+
+// Only canonical resolvers may supply a clickable identifier. A different
+// host containing an approved DOI in its path or query is not that paper.
+function matchingDoi(raw: string, paper: Paper) {
+  if (!paper.doi) return false
+  const url = /^(?:(?:https?:)?\/\/|(?:dx\.)?doi\.org\/)/iu.test(raw) ? citationUrl(raw) : undefined
+  if (url && (!/^(?:dx\.|www\.)?doi\.org$/iu.test(url.hostname) || url.port || url.search)) return false
+  const id = normalizeDoi(url?.href ?? raw.replace(/\s+/gu, '').replace(/%2f/iu, '/'))
+  return !!id && id === normalizeDoi(paper.doi)
+}
+
+type Span = { start: number; end: number; kind: string; matches?: Paper[] }
+
+function filterProse(raw: string, papers: Paper[], notice: string) {
+  // Normalize for recognition only. Rebuild with original offsets so that
+  // prose, paths, units, line endings and approved citations stay unchanged.
+  const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：（）]/gu, c => c.normalize('NFKC'))
+  const positions: number[] = []
+  const text = plain.replace(/\p{Cf}/gu, '')
+  if (text.length !== raw.length) {
+    for (const m of plain.matchAll(/[^\p{Cf}]/gu)) {
+      positions.push(m.index)
+      if (m[0].length === 2) positions.push(m.index + 1)
+    }
+  }
+  const spans: Span[] = []
+  function mark(start: number, value: string, kind: string, matches?: Paper[]) {
+    spans.push({ start, end: start + value.length, kind, matches })
+  }
+  for (const m of text.matchAll(markdown)) {
+    const label = compact(m[1]!)
+    const url = m[2]!.startsWith('//') ? citationUrl(m[2]!) : paperUrl(m[2]!)
+    if (!url) continue
+    const citation = referenceLabel.test(label) || /[《『]/u.test(label) ||
+      label.search(authorYearCitation) >= 0 || label.search(narrativeCitation) >= 0
+    if (!isArticle(url) && !citation && !papers.some(p => compact(p.title) === label)) {
+      mark(m.index, m[0], 'ordinary')
+      continue
+    }
+    const matches = papers.filter(p => matchingDoi(m[2]!, p) &&
+      (compact(p.title) === label || sameByline(p, label) || referenceLabel.test(label)))
+    mark(m.index, m[0], 'link', matches)
+  }
+  for (const pattern of [urls, bareDoi, identifiers]) {
+    for (const m of text.matchAll(pattern)) {
+      let value = m[0].replace(/[.,;:!?]+$/u, '')
+      if (value.endsWith(')') && !value.includes('(')) value = value.slice(0, -1)
+      if (pattern === urls) {
+        const url = citationUrl(value)
+        if (url && !isArticle(url)) {
+          mark(m.index, value, 'ordinary')
+          continue
+        }
+      } else if (pattern === bareDoi && /^10\.\d+\/\d+$/u.test(value) && /^\s*=/.test(text.slice(m.index + value.length))) {
+        continue
+      }
+      mark(m.index, value, 'identifier', papers.filter(p => matchingDoi(value, p)))
+    }
+  }
+  for (const pattern of [authorYearCitation, narrativeCitation]) {
+    for (const m of text.matchAll(pattern)) {
+      mark(m.index, m[0], 'author', papers.filter(p => sameByline(p, m[0])))
+    }
+  }
+  for (const m of text.matchAll(titles)) {
+    // Ordinary quotes, even long ones, are not a bibliographic reference.
+    if (m[3] && !paperLabel.test(text.slice(Math.max(0, m.index - 24), m.index)) &&
+        !spans.some(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 4)) continue
+    const title = compact((m[1] ?? m[2] ?? m[3])!)
+    mark(m.index, m[0], 'title', papers.filter(p => compact(p.title) === title))
+  }
+
+  if (!spans.length) return raw
+  let result = '', cursor = 0
+  let previous: Span | undefined
+  const offset = (index: number) => index === 0 ? 0 : positions[index] ?? (index === text.length ? raw.length : index)
+  for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (span.start < cursor) continue
+    // Adjacent fields of a single citation must refer to the same record.
+    if (previous?.matches && span.matches && previous.kind !== span.kind &&
+        /^[\s,，:：.·—-]*$/u.test(text.slice(cursor, span.start))) {
+      const candidates = previous.matches
+      span.matches = span.matches.filter(p => candidates.includes(p))
+    }
+    previous = span
+    result += raw.slice(offset(cursor), offset(span.start))
+    result += span.matches?.length === 0 ? notice : raw.slice(offset(span.start), offset(span.end))
+    cursor = span.end
+  }
+  return result + raw.slice(offset(cursor))
+}
+
+function display(text: string, papers: Paper[]) {
+  const notice = warning(text)
+  let fence = '', references = false
+  return text.split('\n').map(line => {
+    const marker = /^ {0,3}(\u0060{3,}|~{3,})/u.exec(line)?.[1]
+    if (fence) {
+      if (marker?.startsWith(fence) && !line.trim().slice(marker.length)) fence = ''
+      return line
+    }
+    if (marker) { fence = marker; return line }
+    if (/^(?: {4}|\t)/u.test(line)) return line
+    if (/^ {0,3}(?:#{1,6}\s*)?(?:references|bibliography|参考文献|參考文獻|참고문헌)\s*[:：]?\s*$/iu.test(line)) references = true
+    else if (/^ {0,3}#/.test(line)) references = false
+    const entry = /^(\s*(?:[-*]|\[\d+\]|\d+[.)])?\s*)([\p{L}\p{M}.,&'’ -]{2,100})[（(](\d{4})[）)][.,，。]\s*\S/u.exec(line)
+    if (entry && (references || entry[1]!.includes('[') || /,\s*\p{Lu}\./u.test(entry[2]!)) && !papers.some(p =>
+      p.year === Number(entry[3]) && p.author && entry[2]!.includes(compact(p.author).split(' ').at(-1)!) &&
+      compact(line).includes(compact(p.title)))) return entry[1] + notice + (line.endsWith('\r') ? '\r' : '')
+    return line.split(/(\u0060+[^\u0060]*\u0060+)/gu)
+      .map((part, i) => i % 2 ? part : filterProse(part, papers, notice)).join('')
+  }).join('\n')
+}
+
+/** Construct once per visible main-turn request. No reader, model or mutable session state. */
+export function studyPublicationFilter(rows: readonly Message[], agentId?: string): ((text: string) => string) | undefined {
+  if (agentId) return
+  const index = rows.findLastIndex(isRecallPrompt)
+  if (index < 0 || rows.length - index > 4096) return
+  const prompt = parts(rows[index]!).find(p => p.type === 'text')?.text ?? ''
+  const explicit = envelope.test(prompt)
+  if (!explicit && !rows.slice(index + 1).some(row => row.type === 'assistant' &&
+      parts(row).some(block => block.type === 'tool_use' && block.name === STUDY_TOOL_NAME))) return
+  const history = collectStudyReceipts(rows)
+  if (!history.available) return
+  const plan = history.checkpoints.find(planned)
+  if (!plan && !explicit) return
+  const papers = plan ? reviewedPapers(history, plan.index) : []
+  return text => display(text, papers)
+}

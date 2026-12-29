@@ -26,7 +26,9 @@ function response(rows: Result[], key: string) {
 export function researchStudyReply(request: MockRequest, prompt: string): MockReply {
   const rows = (request.messages ?? []).flatMap(m => m.role === 'user' && Array.isArray(m.content)
     ? m.content.filter(block => block.type === 'tool_result' && block.tool_use_id?.startsWith(prefix)) : [])
-  const done: MockReply = { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Study fixture complete' }] }
+  const done: MockReply = { kind: 'message', stopReason: 'end_turn', content: [
+    { type: 'text', text: 'Study fixture complete. See DOI: 10.5555/unverified-fixture.' },
+  ] }
   const seen = (key: string) => rows.some(row => row.tool_use_id === prefix + key)
   const call = (key: string, input: Record<string, unknown>, name = 'ResearchStudy'): MockReply => ({
     kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', id: prefix + key, name, input }],
@@ -83,6 +85,14 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
       ctx.stepTimeoutMs, 'main conversation study completes', start)
     assert.equal(end.type, 'message_complete')
+    const visible = socket.messages.slice(start).filter(msg => msg.type === 'content_delta')
+      .map(msg => String(msg.text ?? '')).join('')
+    assert.match(visible, /Study fixture complete/)
+    if (spec === 'fresh') assert.match(visible, /10\.5555\/unverified-fixture/)
+    else {
+      assert.doesNotMatch(visible, /10\.5555\/unverified-fixture/)
+      assert.match(visible, /unverified citation/)
+    }
     const rows = readResults().slice(since).filter(row => row.tool_use_id?.startsWith(prefix))
     for (const row of rows) assert.ok(!row.is_error, row.tool_use_id + ': ' + text(row).slice(0, 250))
     return rows
