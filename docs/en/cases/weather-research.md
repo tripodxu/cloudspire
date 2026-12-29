@@ -77,6 +77,12 @@ Missing and excluded counts between the endpoints cover only rows present in the
 
 **Threshold trials.** To test a 24-hour rainfall threshold or a specific MAE reduction, use the required headers and criteria in the [local calculation exercise](#practice). Each sample also has a limit of 4,096 UTF-16 code units. Threshold trials cannot apply a quality filter or custom numeric missing codes directly. Prepare the sample according to the data documentation before reselecting the file.
 
+### Check a paper alongside local measurements
+
+Send the paths to your local PDF and CSV or TSV together, one per line. You can also use a labeled paper folder. The result shows table calculations first, followed by passages with page and paragraph numbers. Keep it open to ask about another column or change a filter. If a file changes, select the sources again.
+
+The combined request stays local. Even with Research Brainstorm on, the paper overview makes no model calls. Matching numbers alone cannot establish independent support. Check the variable, units, observation window, spatial coverage and whether the paper used the same data. To use the selected model on approved public papers, start a separate request containing just those papers.
+
 ## Read the agent’s research results
 
 When available, the agent uses the read-only `ResearchStudy` tool to organize the checks. Reading files and running other analyses depend on the tools and permissions in the session. The short activity labels help you decide what to check next.
@@ -90,6 +96,8 @@ If only some objectives need revision in the current turn, the agent can replace
 When looking for the first and last samples that meet a threshold in a single series, distinguish the sampling interval from the window each value covers. For example, totals for the previous six hours recorded every hour have overlapping windows. For interval data or timestamps without a time zone, place a separate, fully readable specification in the approved project. It should document the field’s window direction and duration or time zone. The first and last qualifying samples locate observations or windows. They cannot establish the exact start and end of an event.
 
 When asking the agent to aggregate by day, month or year, use consecutive, complete Gregorian periods for each series. For hourly data, specify whether timestamps mark the start, end or instant of observation. Non-UTC timestamps also require a fixed offset for grouping. For interval data, coverage includes the start and excludes the end. For instantaneous data, it includes both the first and last observations. Day and month labels use UTC boundaries. Check the original records for duplicate times, gaps or partial periods at either end. Leave missing values unfilled. Annual averages of monthly means weight each month equally. Annual averages of daily values weight each day equally. Sum only non-overlapping amounts.
+
+When checking individual readings, ask for the original field, UTC timestamp, data row and value. The agent can check up to 12 distinct instants per column at a time. A cited point must match all three of the field, instant and value in the calculation. Missing and excluded readings cannot supply values. Two fields in the same table share a source.
 
 ### Ask for a file
 
