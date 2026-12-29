@@ -160,6 +160,25 @@ test('failed, malformed and pending attempts cannot make earlier review results 
   ])).toMatchObject({ reviewStatus: 'missing', studyAnalyses: 1, studyReviews: 0 })
 })
 
+test('same-row checks keep their scope and safe diagnostics without arbitrary labels or numeric error thresholds', () => {
+  const result = (signRobustness: unknown) => summarizeStudyResult('analyze', JSON.stringify({
+    action: 'analyze', status: 'computed', statistics: {
+      pairReview: { verified: true, independent: false, pairedRows: 7, excludedRows: 1, signRobustness,
+        scope: 'raw', firstHalf: { count: 3, label: 'private source', mae: 2, bias: -1 },
+        secondHalf: { count: 4, mae: 4, bias: 2 }, tolerance: 'private settings', discrepancies: ['private code'] },
+      aggregate: { pairReview: { verified: true }, rows: 2 },
+    },
+  }))
+  expect(result('sensitive')).toMatchObject({ statistics: {
+    pairReview: { verified: true, independent: false, pairedRows: 7, excludedRows: 1, signRobustness: 'sensitive',
+      scope: 'raw', firstHalf: { count: 3, mae: 2, bias: -1 }, secondHalf: { count: 4, mae: 4, bias: 2 } },
+  } })
+  expect(result('sensitive')).not.toHaveProperty('statistics.aggregate.pairReview')
+  expect(result('sensitive')).not.toHaveProperty('statistics.pairReview.tolerance')
+  expect(JSON.stringify(result('private direction'))).not.toContain('private')
+  expect(result(['positive'])).not.toHaveProperty('statistics.pairReview.signRobustness')
+})
+
 test('only computed analyses can retain bounded numeric statistics and a short source digest', () => {
   const input = {
     action: 'analyze', status: 'computed', sourceHash: '0123456789ab'.padEnd(64, 'c'),
@@ -507,6 +526,7 @@ for (const finalCutoff of [false, true]) test(finalCutoff
     expect(record).toMatchObject({
       status: finalCutoff ? 'failed' : 'completed', resultError: finalCutoff,
       maxTokenStops: 1, truncatedReplies: [finalCutoff ? maxTurns : 2], evidence: { reviewStatus: 'partial' },
+      truncations: [{ reply: finalCutoff ? maxTurns : 2, lastBlock: 'text' }],
     })
     expect(record).not.toHaveProperty('rejectedBy')
     if (!('requests' in record)) throw Error('Missing study requests')
@@ -572,6 +592,13 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
       expect(record.status).toBe(success ? 'completed' : 'failed')
       expect(record).not.toHaveProperty('rejectedBy')
       expect(record.truncatedReplies).toEqual(secondCut ? [2, 3] : [2])
+      expect(record).toMatchObject({
+        truncations: [
+          { reply: 2, lastBlock: scenario === 'mixed' ? 'write' : 'study' },
+          ...(secondCut ? [{ reply: 3, lastBlock: scenario === 'cutText' ? 'text' : 'study' }] : []),
+        ],
+      })
+      expect(JSON.stringify(record)).not.toContain('abandoned-input-marker')
       expect(requests).toHaveLength(success ? 4 : repair ? 3 : 2)
       expect(record.calls.map(call => call.action)).toEqual(success ? ['plan', 'review'] : ['plan'])
       expect(record.evidence).toMatchObject({ filesCreated: 0, reviewStatus: success ? 'partial' : 'missing' })

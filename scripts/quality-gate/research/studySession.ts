@@ -160,7 +160,7 @@ const issueLabels = new Set([
   'chronology', 'holdout', 'lookahead', 'split', 'statistic', 'dimension',
 ])
 
-type Projection = { [key: string]: 'number' | 'boolean' | Projection }
+type Projection = { [key: string]: 'number' | 'boolean' | 'sign' | 'raw' | Projection }
 function numbers(...keys: string[]): Projection {
   return Object.fromEntries(keys.map(key => [key, 'number'] as const))
 }
@@ -177,7 +177,11 @@ const statsFields: Projection = {
     ...numbers('negative', 'zero', 'positive', 'oppositeSigns'), minimum: extreme, maximum: extreme,
   },
 }
-const analysisFields: Projection = { ...statsFields, aggregate: statsFields }
+const halfFields = numbers('count', 'mae', 'bias')
+const analysisFields: Projection = { ...statsFields, aggregate: statsFields, pairReview: {
+  ...numbers('pairedRows', 'excludedRows'), verified: 'boolean', independent: 'boolean', scope: 'raw',
+  signRobustness: 'sign', firstHalf: halfFields, secondHalf: halfFields,
+} }
 
 // Walk the allowlist, not the result. A connector cannot introduce new labels,
 // arbitrary arrays, column names or recursively nested aggregates.
@@ -189,6 +193,9 @@ function projectStatistics(value: unknown, fields: Projection): Record<string, u
     if (typeof shape === 'object') {
       const child = projectStatistics(item, shape)
       if (child) out[key] = child
+    } else if (shape === 'raw' || shape === 'sign') {
+      const allowed = shape === 'raw' ? ['raw'] : ['positive', 'negative', 'sensitive', 'zero']
+      if (typeof item === 'string' && allowed.includes(item)) out[key] = item
     } else if (item === null || (shape === 'number' ? Number.isFinite(item) : typeof item === 'boolean')) {
       out[key] = item
     }
@@ -258,6 +265,19 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
   return { reviewStatus, studyReviews, studyAnalyses }
 }
 
+// Last block observed at the wire boundary, never a guess about the cause.
+// Neither model arguments nor user-provided tool names belong in a summary.
+function streamBlock(block?: { type?: string, name?: string }) {
+  if (block?.type === 'text') return 'text'
+  if (block?.type === 'thinking' || block?.type === 'redacted_thinking') return 'thinking'
+  if (block?.type === 'tool_use') {
+    if (block.name === nativeStudyTool) return 'study'
+    if (block.name === 'mcp__study__write') return 'write'
+    return 'other-tool'
+  }
+  return 'unknown'
+}
+
 async function runCli(home: string, prompt: string, target: StudyTarget, options: Options) {
   const directory = join(home, 'project')
   mkdirSync(directory)
@@ -291,7 +311,12 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     let answer = '', malformed = false
     let stopReason = 'no_result', resultError = false
     // Count streamed replies, not turns. Recovery may reuse the same logical turn.
-    const truncatedReplies: number[] = []
+    const truncations: { reply: number, lastBlock: string }[] = []
+    let lastBlock = 'unknown'
+    function recordLimit() {
+      if (!limitCounted) truncations.push({ reply: replies || gateway.receipts.length, lastBlock })
+      limitCounted = true
+    }
     let replies = 0, limitCounted = false
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
@@ -314,11 +339,10 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           if (frame.event?.type === 'message_start') {
             replies++
             limitCounted = false
+            lastBlock = 'unknown'
           }
-          if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens' && !limitCounted) {
-            truncatedReplies.push(replies || gateway.receipts.length)
-            limitCounted = true
-          }
+          if (frame.event?.type === 'content_block_start') lastBlock = streamBlock(frame.event.content_block)
+          if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens') recordLimit()
           continue
         }
         if (frame.type === 'system' && frame.subtype === 'init') {
@@ -367,7 +391,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           resultError = frame.is_error === true
           stopReason = ['end_turn', 'max_tokens', 'tool_use', 'stop_sequence', 'refusal', 'pause_turn', 'model_context_window_exceeded']
             .includes(frame.stop_reason) ? frame.stop_reason : 'unknown'
-          if (stopReason === 'max_tokens' && !limitCounted) truncatedReplies.push(replies || gateway.receipts.length)
+          if (stopReason === 'max_tokens') recordLimit()
           usage = frame.usage
           if (!frame.is_error && frame.subtype === 'success' && typeof frame.result === 'string') answer = frame.result
         }
@@ -378,7 +402,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
       return {
         answer, readback, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
-        maxTokenStops: truncatedReplies.length, truncatedReplies,
+        maxTokenStops: truncations.length, truncatedReplies: truncations.map(item => item.reply), truncations,
         usage, malformed, permissions: { mode: 'dontAsk', available }, calls, requests: gateway.receipts,
         ...(gateway.blocked() && { rejectedBy: gateway.rejectedBy() }),
       }
