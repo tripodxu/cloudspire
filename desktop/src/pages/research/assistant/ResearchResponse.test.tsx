@@ -4,8 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { report, view } from '@/pages/research/brainstorm/report.fixture'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { inspectTable } from '../../../../../src/tools/ResearchStudyTool/columns'
 import { clearResearch, startResearch, useResearchChannel } from './channel'
 import { planResearch } from './intent'
+import { inspectLocalTable } from './localTable'
 import ResearchResponse from './ResearchResponse'
 import type { BoundRun, Progress, ResearchSession } from './run'
 
@@ -219,6 +221,92 @@ it('shows applied missing-value codes and withholds a full-table mean when a req
   expect(screen.getByText(/requested filter/)).toBeVisible()
   expect(screen.getByText('wind')).toBeVisible()
   expect(screen.queryByText(/995/)).toBeNull()
+})
+
+const readings = [
+  'timestamp,speed,QC',
+  '2024-01-01T00:00Z,8,01',
+  '2024-01-01T01:00Z,,Good',
+  '2024-01-01T02:00Z,9876,good',
+  '2024-01-01T03:00Z,0,Good',
+].join('\n')
+const quality = 'keep only QC = 01 or Good'
+
+function showChange(from: string, to: string) {
+  const question = quality + '; change in speed from ' + from + ' to ' + to
+  ready({ tables: [{ name: 'sensor.csv', ...inspectLocalTable(readings, question) }] })
+  return show('Analyze D:\\sensor.csv', false)
+}
+
+it('keeps the original row count and shows literal quality codes with accepted-row statistics', async () => {
+  ready({ tables: [{ name: 'sensor.csv', ...inspectLocalTable(readings, quality) }] })
+  const { container } = show('Analyze D:\\sensor.csv', false)
+  expect(await screen.findByText(/4 rows · 3 columns/)).toBeVisible()
+  expect(screen.getByText('01')).toBeVisible()
+  expect(screen.getByText('Good')).toBeVisible()
+  expect(screen.getByText(/1 excluded/)).toBeVisible()
+  expect(screen.getByText(/accepted rows only/i)).toBeVisible()
+  expect(screen.getByText(/2 present, 1 missing/)).toHaveTextContent('Mean 4, range 0 to 8')
+  expect(container).not.toHaveTextContent('9876')
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('shows the UTC labels, original data rows and signed difference without implying continuous coverage', async () => {
+  const { container } = showChange('2024-01-01T01:00+01:00', '2024-01-01T03:00Z')
+  expect(await screen.findByText(/end − start/i)).toHaveTextContent('−8')
+  expect(screen.getByText(/180 min/)).toBeVisible()
+  expect(screen.getByText(/00:00:00 UTC/)).toHaveAttribute('datetime', '2024-01-01T00:00:00.000Z')
+  expect(screen.getByText(/03:00:00 UTC/)).toBeVisible()
+  expect(container).toHaveTextContent(/Data row 1.*8/)
+  expect(container).toHaveTextContent(/Data row 4.*0/)
+  expect(screen.getByText(/between endpoints/i)).toHaveTextContent(/1 missing.*1 excluded/)
+  expect(screen.getByText(/timestamp labels only/i)).toHaveTextContent(/continuity.*accumulation.*trend/i)
+  expect(container).not.toHaveTextContent(/9876|same-row comparisons/i)
+})
+
+it('distinguishes missing and rejected endpoints and never substitutes a table statistic', async () => {
+  const { container } = showChange('2024-01-01T01:00Z', '2024-01-01T02:00Z')
+  expect(await screen.findByText(/missing value/i)).toBeVisible()
+  expect(screen.getByText(/excluded by quality/i)).toBeVisible()
+  expect(screen.getByText(/difference unavailable/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/9876|end − start|Mean 4|present,/i)
+})
+
+it('identifies an absent requested UTC label without inventing its row or a replacement value', async () => {
+  const { container } = showChange('2024-01-01T00:00Z', '2024-01-01T06:30+02:00')
+  expect(await screen.findByText(/no matching row/i)).toBeVisible()
+  expect(screen.getByText(/04:30:00 UTC/)).toBeVisible()
+  expect(container).not.toHaveTextContent(/Data row [2-9]|end − start|Mean 4|present,/i)
+})
+
+it('renders a decimal change without a long binary rounding tail and keeps both original values', async () => {
+  const data = 'time,obs\n2024-02-01T00:00Z,1.1\n2024-02-01T00:01Z,1.4'
+  const question = 'change in obs from 2024-02-01T00:00Z to 2024-02-01T00:01Z'
+  ready({ tables: [{ name: 'short.csv', ...inspectLocalTable(data, question) }] })
+  const { container } = show('Analyze D:\\short.csv', false)
+  expect(await screen.findByText(/end − start/i)).toHaveTextContent('= 0.3')
+  expect(container).toHaveTextContent(/Data row 1.*1\.1.*Data row 2.*1\.4/)
+})
+
+it('keeps fractional elapsed minutes and zero differences from exactly matched labels', async () => {
+  const data = 'time,speed\n2024-02-01T00:00Z,7\n2024-02-01T00:01:30Z,7'
+  const question = 'change in speed from 2024-02-01T00:00Z to 2024-02-01T00:01:30Z'
+  ready({ tables: [{ name: 'short.csv', ...inspectLocalTable(data, question) }] })
+  show('Analyze D:\\short.csv', false)
+  expect(await screen.findByText(/end − start/i)).toHaveTextContent('= 0')
+  expect(screen.getByText(/1\.5 min/)).toBeVisible()
+  expect(screen.queryByText(/excluded/i)).toBeNull()
+})
+
+it.each([
+  ['quality', /check the quality column/i],
+  ['timeChange', /check the time and value columns/i],
+] as const)('shows actionable %s errors with column names but no unfiltered statistics', async (issue, hint) => {
+  ready({ tables: [{ name: 'sensor.csv', ...inspectTable(readings), issue }] })
+  const { container } = show('Analyze D:\\sensor.csv', false)
+  expect(await screen.findByText(hint)).toBeVisible()
+  expect(screen.getByText('speed')).toBeVisible()
+  expect(container).not.toHaveTextContent(/9876|present,|Mean |RMSE|end − start/i)
 })
 
 it('requires confirmation before following a repository and reports partial public coverage', async () => {

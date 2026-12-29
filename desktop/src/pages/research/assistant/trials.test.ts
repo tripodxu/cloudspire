@@ -28,6 +28,35 @@ afterEach(() => {
 })
 
 describe('offline research trials from a single submission', () => {
+  it('retains explicit flag codes only in the unchanged local selection, including a short recheck', async () => {
+    const raw = 'time,obs,sim,flag\n2022-02-01T08:00Z,2,1,g\n2022-02-01T08:30Z,5,15,G'
+    read.mockResolvedValue(data(raw))
+    const memory = new Map()
+    const ask = async (text: string) => (await summarizeTables([first], text, new AbortController().signal, memory))[0]!
+    expect((await ask('只保留 flag 为 G')).qualityRejected).toBe(1)
+    expect((await ask('比较 obs 和 sim')).pair?.statistics.paired?.mae).toBe(10)
+    expect((await ask('复核结果')).pair?.statistics.valid).toBe(1)
+    expect((await ask('只保留质控合格记录')).issue).toBe('quality')
+    expect((await ask('比较 obs 和 sim')).issue).toBe('quality')
+    expect((await ask('清除质量筛选，比较 obs 和 sim')).pair?.statistics.valid).toBe(2)
+    expect((await ask('obs 从 2022-02-01T08:00Z 到 2022-02-01T08:30Z 的变化')).change).toBeDefined()
+    expect((await ask('复核结果')).change?.result.change).toMatchObject({ status: 'computed', delta: 3 })
+    expect(JSON.stringify([...memory.values()])).not.toContain('5,15,G')
+    read.mockResolvedValue(data(raw.replace('15', '14')))
+    await expect(ask('复核结果')).rejects.toMatchObject({ key: 'research.brainstorm.changed' })
+  })
+
+  it('keeps the requested row set when more than one time comparison needs clarification', async () => {
+    read.mockResolvedValue(data('time,obs,sim,flag\n2022-02-01T08:00Z,2,1,g\n2022-02-01T08:30Z,5,15,G'))
+    const memory = new Map()
+    const ask = async (text: string) => (await summarizeTables([first], text, new AbortController().signal, memory))[0]!
+    const range = '从 2022-02-01T08:00Z 到 2022-02-01T08:30Z 的变化'
+    expect((await ask('只保留质控合格记录')).issue).toBe('quality')
+    expect((await ask('obs ' + range + '，sim ' + range)).issue).toBe('quality')
+    expect((await ask('obs ' + range + '，sim ' + range + '，只保留 flag 为 G')).issue).toBe('timeChange')
+    expect((await ask('obs ' + range)).change?.result.change.from.status).toBe('qualityRejected')
+  })
+
   it('prepares independent, valid zero-budget runs and preserves BOM, line endings and row order', async () => {
     const raw = '\uFEFF' + rain() + '\r\n'
     const tsv = rain().replaceAll(',', '\t').replaceAll('\t1', '\t2')

@@ -11,8 +11,9 @@ import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 
-function numberLabel(value?: number | null) {
-  return value == null ? '—' : String(Number(value.toPrecision(6)))
+function numberLabel(value?: number | null, digits = 6) {
+  if (value == null) return '—'
+  return String(Number.isSafeInteger(value) ? value : Number(value.toPrecision(digits)))
 }
 
 type PairStats = Pick<NonNullable<LocalTable['pair']>['statistics'], 'paired' | 'diagnostics' | 'ordering' | 'valid' | 'rows'>
@@ -74,9 +75,62 @@ function PairCheck({ pair }: { pair: NonNullable<LocalTable['pair']> }) {
   )
 }
 
+type LabelChange = NonNullable<LocalTable['change']>
+
+function TableChange({ comparison }: { comparison: LabelChange }) {
+  const t = useTranslation()
+  const { change } = comparison.result
+  const { interior } = change
+  function endpoint(side: 'from' | 'to') {
+    const point = change[side]
+    // The requested label already has a validated offset. An absent row has
+    // no observed time or ordinal, so show only the requested UTC instant.
+    const utc = point.status === 'absent' ? new Date(comparison[side]).toISOString() : point.utc
+    return (
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <dt className="text-xs text-[var(--color-text-secondary)]">
+          {t(side === 'from' ? 'research.assistant.tableStart' : 'research.assistant.tableEnd')}
+        </dt>
+        <dd className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+          <time dateTime={utc}>{utc.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC')}</time>
+          {point.status !== 'absent' && <span className="text-xs text-[var(--color-text-secondary)]">
+            {t('research.assistant.tableRow', { row: point.row })}
+          </span>}
+          <span className="ms-auto font-medium">{point.status === 'ok' ? point.value
+            : t(point.status === 'absent' ? 'research.assistant.tableNoRow'
+              : point.status === 'missing' ? 'research.assistant.tableMissing' : 'research.assistant.tableRejected')}</span>
+        </dd>
+      </div>
+    )
+  }
+  return (
+    <section className="min-w-0 space-y-1 tabular-nums">
+      <div className="space-y-1 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2">
+        <h4 className="flex flex-wrap items-baseline justify-between gap-x-2 font-medium">
+          <span><bdi>{comparison.value}</bdi> · <bdi>{comparison.time}</bdi></span>
+          {change.status === 'computed' ? <span>
+            {t('research.assistant.tableChange', { delta: numberLabel(change.delta, 14).replace(/^-/, '−') })}
+            <span className="text-xs font-normal text-[var(--color-text-secondary)]">
+              {' · '}{t('research.assistant.tableElapsed', { minutes: change.elapsedMinutes })}
+            </span>
+          </span> : <span>{t('research.assistant.tableNoChange')}</span>}
+        </h4>
+        <dl className="space-y-1">
+          {endpoint('from')}
+          {endpoint('to')}
+        </dl>
+      </div>
+      {interior && (interior.missing > 0 || interior.qualityRejected > 0) &&
+        <p>{t('research.assistant.tableInterior', { missing: interior.missing, rejected: interior.qualityRejected })}</p>}
+      <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.tableChangeLimit')}</p>
+    </section>
+  )
+}
+
 function TableResult({ table }: { table: LocalTable }) {
   const t = useTranslation()
-  const { pair, calendar, columns, rows, issue } = table
+  const { pair, calendar, columns, rows, issue, change, quality, qualityRejected } = table
+  const namesOnly = !!change || issue === 'quality' || issue === 'timeChange' || issue === 'unsupported'
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -87,13 +141,22 @@ function TableResult({ table }: { table: LocalTable }) {
       </div>
       {!!table.missingValues?.length &&
         <p>{t('research.assistant.tableFill', { values: table.missingValues.join(', ') })}</p>}
-      {pair && <>
+      {quality && issue !== 'quality' && <p className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
+        <bdi className="font-medium">{quality.column}</bdi>
+        <span className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.tableQuality')}</span>
+        {quality.allow.map(code => <code key={code} dir="auto" className="whitespace-pre-wrap rounded-[var(--radius-sm)] bg-[var(--color-surface-hover)] px-1.5 text-xs">{code}</code>)}
+        {qualityRejected !== undefined && <span className="text-xs tabular-nums text-[var(--color-text-secondary)]">
+          {t('research.assistant.tableExcluded', { count: qualityRejected })}
+        </span>}
+      </p>}
+      {change && !issue && <TableChange comparison={change} />}
+      {!namesOnly && pair && <>
         {calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
         {pair.automatic && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.pairAuto')}</p>}
         <PairMetrics stats={pair.statistics} reference={pair.reference} estimate={pair.estimate} />
         <PairCheck pair={pair} />
       </>}
-      {calendar && <>
+      {!namesOnly && calendar && <>
         {calendar.means.map(({ period, statistics }) => (
           <section key={period} className="space-y-1.5">
             <h4 className="font-medium">{t(period === 'year' ? 'research.assistant.annualMeans' : 'research.assistant.monthlyMeans', {
@@ -108,54 +171,59 @@ function TableResult({ table }: { table: LocalTable }) {
       </>}
       {issue && <p>{t(issue === 'ambiguous' ? 'research.assistant.tableAmbiguous'
         : issue === 'calendar' ? 'research.assistant.calendarIssue'
+        : issue === 'quality' ? 'research.assistant.tableQualityIssue'
+        : issue === 'timeChange' ? 'research.assistant.tableChangeIssue'
         : issue === 'verification' ? 'research.assistant.pairMismatch'
         : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
-      <details open={!pair && !calendar && columns.length <= 8}>
+      <details open={!pair && !calendar && !change && columns.length <= 8}>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
-          {t('research.assistant.tableColumns')}
+          {t(namesOnly ? 'research.assistant.tableNames' : quality ? 'research.assistant.tableAccepted' : 'research.assistant.tableColumns')}
         </summary>
-        <dl className="mt-1 max-h-64 space-y-2 overflow-y-auto">
+        {namesOnly ? <FieldNames fields={columns.map(c => c.name)} /> : <dl className="mt-1 max-h-64 space-y-2 overflow-y-auto">
           {columns.map(column => (
             <div key={column.name} className="flex flex-wrap justify-between gap-x-3">
               <dt dir="auto" className="font-medium">{column.name}</dt>
               <dd className="tabular-nums text-[var(--color-text-secondary)]">
                 {t('research.assistant.tableCounts', { valid: column.valid, missing: column.missing })}
-                {column.numeric && issue !== 'unsupported' && issue !== 'calendar' && ' · ' + t('research.assistant.tableRange', {
+                {column.numeric && issue !== 'calendar' && ' · ' + t('research.assistant.tableRange', {
                   mean: numberLabel(column.mean), min: numberLabel(column.min), max: numberLabel(column.max),
                 })}
               </dd>
             </div>
           ))}
-        </dl>
+        </dl>}
       </details>
     </div>
   )
 }
 
-function TableHeaderInventory({ name, fields }: NonNullable<Progress['tableHeader']>) {
-  const t = useTranslation()
-  const limit = 16
-  const labels = (items: string[]) => (
+function FieldNames({ fields }: { fields: string[] }) {
+  return (
     <ul className="flex max-h-64 min-w-0 flex-wrap gap-1.5 overflow-y-auto">
-      {items.map(field => (
+      {fields.map(field => (
         <li key={field} className="min-w-0 max-w-full rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-2 py-0.5 [overflow-wrap:anywhere]">
           <bdi>{field}</bdi>
         </li>
       ))}
     </ul>
   )
+}
+
+function TableHeaderInventory({ name, fields }: NonNullable<Progress['tableHeader']>) {
+  const t = useTranslation()
+  const limit = 16
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
         <h3 dir="auto" className="min-w-0 max-w-full text-sm font-semibold">{name.split(/[\\/]/).pop()}</h3>
         <Badge size="sm">{t('research.assistant.tableHeaderCount', { count: fields.length })}</Badge>
       </div>
-      {labels(fields.slice(0, limit))}
+      <FieldNames fields={fields.slice(0, limit)} />
       {fields.length > limit && <details className="min-w-0 space-y-2">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t('research.assistant.tableHeaderMore')} · {fields.length - limit}
         </summary>
-        {labels(fields.slice(limit))}
+        <FieldNames fields={fields.slice(limit)} />
       </details>}
       <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
     </div>
@@ -232,7 +300,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
-        <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>
+        {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&
+          <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">

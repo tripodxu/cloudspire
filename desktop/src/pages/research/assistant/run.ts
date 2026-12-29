@@ -9,6 +9,7 @@ import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from '
 import { tableHeaderFields } from './tableHeader'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
 import { requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
+import { requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
@@ -176,13 +177,13 @@ export class ResearchSession {
           request.samples.some(path => !this.tables.has(path))) changed()
     } else this.tables.clear()
     const trial = request.samples.length && requestsTrial(request.question)
-    // The trial protocol cannot represent a numeric missing code. Keep the
-    // local rule visible until it is cleared, never score an unfiltered trial.
-    if (request.samples.length && (!trial || [...this.tables.values()].some(row => row.missingValues?.length))) {
+    // A threshold trial cannot apply row filters, endpoint comparisons or
+    // numeric fill codes. Keep those rules available for a corrected follow-up.
+    if (request.samples.length && (!trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
+        [...this.tables.values()].some(row => row.missingValues?.length || row.quality))) {
       update('reading')
-      const tables = await summarizeTables(request.samples, trial ? '' : request.question, signal, this.tables)
+      const tables = await summarizeTables(request.samples, request.question, signal, this.tables)
       signal.throwIfAborted()
-      if (trial) for (const table of tables) table.issue = 'unsupported'
       return report({ stage: 'ready', runs, tables })
     }
     if (request.reuse && !this.reusable) changed()

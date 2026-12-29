@@ -522,6 +522,30 @@ describe('ChatInput file mentions', () => {
       expect(useResearchChannel.getState().active).toBeUndefined()
     })
 
+    it('keeps an attached table with a quoted quality condition and incomplete follow-up out of chat', async () => {
+      const path = 'D:\\private\\station.tsv'
+      const text = 'Compare obs and sim\nQC="01"'
+      render(<ChatInput compact />)
+      act(() => useChatStore.getState().queueComposerPrefill(sessionId, {
+        text, attachments: [{ type: 'file', name: 'station.tsv', path, data: 'cHJpdmF0ZQ==' }],
+      }))
+      await waitFor(() => expect(getComposerText()).toBe(text))
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({ samples: [path], localOnly: true, question: text })
+      act(() => useResearchChannel.setState(({ active }) => ({
+        active: active && { ...active, busy: false, progress: { stage: 'ready', runs: [], tables: [
+          { name: 'station.tsv', rows: 1, columns: [] },
+        ] } },
+      })))
+      setComposerText('只看质控合格记录')
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(2))
+      expect(mocks.researchRun.mock.calls[1]?.[0]).toMatchObject({ samples: [path], tableFollowUp: true, localOnly: true })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('binds a study request to a dropped table without sending its path, bytes or follow-up to ordinary chat', async () => {
       const path = 'D:\\private\\field.csv'
       const text = '先提出假设，然后执行、复核并交付报告'

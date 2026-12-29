@@ -1,6 +1,7 @@
 import { ensureLocaleLoaded, translate, type TranslationKey } from '@/i18n/catalog'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { inspectLocalTable, type LocalTableSummary } from './localTable'
+import type { QualitySelection } from './tableConditions'
 import { rainBoundary } from './intent'
 import { localTrialBudget } from '@/pages/research/brainstorm/localTrialBudget'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
@@ -87,9 +88,11 @@ function uniqueEndTime(text: string) {
   return times.get(ends[0]!)!
 }
 
-// Owned by a single open table session. Never retain original rows, the
-// question, or a provider-bound input. Re-read the bytes for every turn.
-export type TableMemory = Map<string, { digest: string; missingValues?: number[]; comparison?: string }>
+// Keep only the active comparison and its rules inside this local session.
+// Re-read the original rows and check their digest on every turn.
+export type TableMemory = Map<string, {
+  digest: string; missingValues?: number[]; quality?: QualitySelection; comparison?: string
+}>
 
 // Resolve a short recheck inside the same byte-verified session. An explicit
 // change of fields, filter, direction or scale must be parsed from scratch.
@@ -139,10 +142,11 @@ export async function summarizeTables(paths: string[], question: string, signal:
     try {
       const stored = memory?.get(path)
       const goal = stored?.comparison && repeatComparison.test(question.trim()) ? stored.comparison : question
-      const summary = inspectLocalTable(text, goal, stored?.missingValues)
+      const summary = inspectLocalTable(text, goal, stored?.missingValues, stored?.quality)
       tables.push({ name, ...summary })
       next.set(path, { digest, missingValues: summary.missingValues?.slice(),
-        comparison: summary.pair || summary.calendar ? goal : undefined })
+        quality: summary.issue === 'quality' ? 'unresolved' : summary.quality && structuredClone(summary.quality),
+        comparison: summary.pair || summary.calendar || summary.change ? goal : undefined })
     } catch {
       throw new AssistantTrialError('research.assistant.tableFormat')
     }

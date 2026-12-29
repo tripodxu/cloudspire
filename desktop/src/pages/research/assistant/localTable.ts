@@ -1,8 +1,10 @@
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
-import { inspectTable, scoreTable } from '../../../../../src/tools/ResearchStudyTool/columns'
+import { inspectTable, scoreTable, table, type ColumnQuality } from '../../../../../src/tools/ResearchStudyTool/columns'
+import { compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/series'
+import { exactChange, tableConditions, type QualitySelection } from './tableConditions'
 import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
-import { isColumnPair } from './intent'
+import { isColumnPair, requestsTrial } from './intent'
 
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
@@ -14,7 +16,9 @@ type Summary = Inventory & {
     timeColumn: string, cadence: CalendarCadence
     means: { period: CalendarPeriod, statistics: NonNullable<ReturnType<typeof scoreTable>['aggregate']> }[]
   }
-  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification'
+  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification' | 'quality' | 'timeChange'
+  quality?: ColumnQuality
+  change?: { time: string, value: string, from: string, to: string, result: ReturnType<typeof compareSeriesLabels> }
   missingValues?: number[]
 }
 
@@ -184,7 +188,7 @@ function initialCheck(columns: Inventory['columns'], request: string): Compariso
 }
 
 function verifiedPair(
-  text: string, columns: Comparison & { missing?: number[], keys?: string[] }, statistics: ReturnType<typeof scoreTable>,
+  text: string, columns: Comparison & { missing?: number[], keys?: string[], quality?: ColumnQuality }, statistics: ReturnType<typeof scoreTable>,
 ) {
   const review = reviewPairs(text, columns, statistics)
   if (!review?.verified) return
@@ -197,7 +201,7 @@ function calendarComparison(
   const unsupported: Summary = { ...inventory, issue: 'calendar' }
   if (!axis) return unsupported
   const means: NonNullable<Summary['calendar']>['means'] = []
-  const selected = { ...pair, missing: inventory.missingValues, keys: [axis.column] }
+  const selected = { ...pair, missing: inventory.missingValues, quality: inventory.quality, keys: [axis.column] }
   const originalMonths = axis.cadence === 'month' && periods.includes('month')
   let original: Summary['pair']
   try {
@@ -225,26 +229,52 @@ function calendarComparison(
 
 /** Pair by row unless calendar means were explicitly requested. The reference
  * fixes the subtraction order, not the scientific status of either series. */
-export function inspectLocalTable(text: string, question: string, previous: readonly number[] = []): Summary {
-  const normalized = fold(question)
+export function inspectLocalTable(
+  text: string, question: string, previous: readonly number[] = [], priorQuality?: QualitySelection,
+): Summary {
+  const { fields } = table(text)
+  const scope = tableConditions(question, fields, priorQuality)
+  const { quality } = scope
+  const normalized = fold(scope.question)
   const calendar = !!calendarRequest(normalized)
   const parsed = sampleRequest(normalized, previous, calendar)
   const missingValues = parsed?.missingValues ?? [...previous]
-  const inventory: Summary = inspectTable(text, missingValues)
+  const inventory: Summary = inspectTable(text, missingValues, quality)
+  if (quality) inventory.quality = quality
   if (missingValues.length) inventory.missingValues = missingValues
+  if (scope.issue) return { ...inventory, issue: scope.issue }
+  if (quality && (timeField.test(fold(quality.column)) || calendarField.test(fold(quality.column)) ||
+      identifier.test(fold(quality.column)))) return { ...inventory, issue: 'quality' }
+  if (requestsTrial(question)) return { ...inventory, issue: 'unsupported' }
+  const inputs = inventory.columns.filter(c => c.name !== quality?.column)
+  if (scope.change) {
+    const fail: Summary = { ...inventory, issue: 'timeChange' }
+    if (!parsed || parsed.question.trim()) return fail
+    const labels = inputs.filter(c => timeField.test(fold(c.name)) || /^iso[_ -]time$/i.test(c.name))
+    const selected = exactChange(scope.change, inputs.map(c => c.name))
+    if (!selected || labels.length !== 1 || labels[0]!.name === selected.value) return fail
+    const time = labels[0]!.name
+    const { value, from, to } = selected
+    try {
+      const result = compareSeriesLabels(text, { time, value, missing: missingValues, quality, change: { from, to } })
+      return { ...inventory, change: { time, ...selected, result } }
+    } catch {
+      return fail
+    }
+  }
   if (!parsed) return { ...inventory, issue: calendar ? 'calendar' : 'unsupported' }
   const request = parsed.question
-  const names = inventory.columns.map(c => c.name)
+  const names = inputs.map(c => c.name)
   const operation = compare.exec(request) ?? /[减減]去?|\bminus\b/.exec(request)
   const expression = request.replace(/^(?:[请請])?(?:本[机機地])?(?:[计計]算|[复復]算|重算|求|compute|calculate)\s*[:：]?\s*/u, '')
   const bare = isColumnPair(request, names) || isColumnPair(expression.replace(/[-−]/u, ','), names)
   if (operation && negate.test(request.slice(0, operation.index))) return inventory
-  const automatic = !operation && !bare && !calendar ? initialCheck(inventory.columns, request) : undefined
+  const automatic = !operation && !bare && !calendar ? initialCheck(inputs, request) : undefined
   if (automatic === 'ambiguous') return { ...inventory, issue: automatic }
   if (!operation && !bare && !calendar && !automatic) return inventory
   const axis = calendar ? calendarAxis(text, names, names.filter(name => timeField.test(fold(name)) || calendarField.test(fold(name)))) : undefined
   const selected = automatic ? { ...automatic, periods: undefined }
-    : selectPair(inventory.columns.filter(c => c.name !== axis?.column), request, calendar)
+    : selectPair(inputs.filter(c => c.name !== axis?.column), request, calendar)
   if (typeof selected === 'string') {
     return { ...inventory, issue: calendar && (!axis || selected !== 'ambiguous') ? 'calendar' : selected }
   }
@@ -261,7 +291,7 @@ export function inspectLocalTable(text: string, question: string, previous: read
   const keys = time ? [time] : inventory.columns.filter(({ name }) => calendarField.test(fold(name)))
   if (keys.some(key => key.missing)) return { ...inventory, issue: 'invalid' }
   try {
-    const columns = { ...pair, missing: missingValues, keys: keys.length ? keys.map(k => k.name) : undefined }
+    const columns = { ...pair, missing: missingValues, quality, keys: keys.length ? keys.map(k => k.name) : undefined }
     const result = verifiedPair(text, columns, scoreTable(text, columns))
     if (!result) return { ...inventory, issue: 'verification' }
     return { ...inventory, pair: { ...result, ...(automatic && { automatic: true as const }) } }

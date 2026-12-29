@@ -452,6 +452,33 @@ test('ordinary comparisons mentioning measurement limits and unspecific local re
   expect((await localTurn('本机复算'))?.rows).toBe(3)
 })
 
+test('a local table keeps quality rules across a change and blocks an incompatible threshold until reset', async () => {
+  const text = 'time,obs,sim,QC,station_id\n2022-03-01T00:00Z,1,2,01,secret-x\n2022-03-01T01:00Z,4,1,1,secret-x'
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(text) })
+  const ask = 'obs 从 2022-03-01T00:00Z 到 2022-03-01T01:00Z 的变化'
+  const summary = await localTurn(tablePath + '\n比较 obs 和 sim\nQC="01"')
+  expect(summary?.pair?.statistics).toMatchObject({ valid: 1, qualityRejected: 1 })
+  expect((await localTurn(ask))?.change?.result.change).toMatchObject({
+    status: 'unavailable', from: { value: 1 }, to: { status: 'qualityRejected' },
+  })
+  expect((await localTurn('按 250 mm 比较'))).toMatchObject({ issue: 'unsupported', qualityRejected: 1 })
+  await localTurn('清除质量筛选')
+  expect((await localTurn(ask))?.change?.result.change).toMatchObject({ status: 'computed', delta: 3 })
+  expect((await localTurn('复核结果'))?.change?.result.change).toMatchObject({ status: 'computed', delta: 3 })
+  expect(create).not.toHaveBeenCalled()
+  expect(active()?.worker?.client).toBeUndefined()
+})
+
+test('a combined threshold and quality request cannot start a trial or bypass the active mask', async () => {
+  const text = 'time,obs,sim,QC\n2022-03-01T00:00Z,1,2,01\n2022-03-01T01:00Z,4,1,1'
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(text) })
+  const table = await localTurn(tablePath + '\n只保留 QC 为 01，按 250 mm 比较')
+  expect(table).toMatchObject({ issue: 'unsupported', qualityRejected: 1 })
+  expect(table?.pair).toBeUndefined()
+  expect((await localTurn('比较 obs 和 sim'))?.pair?.statistics.valid).toBe(1)
+  expect(create).not.toHaveBeenCalled()
+})
+
 test('a trial cannot silently bypass an active table missing code', async () => {
   read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
   await localTurn(tablePath + '\n缺测值为 -999')

@@ -4,6 +4,91 @@ import { inspectLocalTable } from './localTable'
 const sample = 'date,station_id,reference,estimate\n2021-06-01,12,0,2\n2021-06-02,12,NA,3\n2021-06-03,12,4,5\n2021-06-04,12,9,'
 const three = 'time\talpha\tbeta\talpha_2\n0\t1\t4\t8\n1\t2\t5\t9'
 
+describe('local observation quality and exact time labels', () => {
+  const lines = [
+    'time,obs,sim,QC',
+    '2022-03-01T00:00Z,3,4,01',
+    '2022-03-01T00:20Z,100,1,1',
+    '2022-03-01T01:00Z,5,7,G',
+    '2022-03-01T01:30Z,6,6,g',
+  ]
+  const text = lines.join('\n')
+  it('preserves flag spelling and applies the same selection to ranges, means and paired checks', () => {
+    for (const ask of [
+      '只保留 QC 为 01、G，比较 obs 和 sim',
+      '比较 obs 和 sim\nQC=01 或 G',
+      'compare obs and sim, keep only QC = 01 or G',
+      'QC=01,G, compare obs and sim',
+      '比较 obs 和 sim，QC="01", "G"',
+    ]) {
+      const result = inspectLocalTable(text, ask)
+      expect(result.issue, ask).toBeUndefined()
+      expect(result).toMatchObject({
+        quality: { column: 'QC', allow: ['01', 'G'] }, rows: 4, qualityRejected: 2,
+        pair: { reference: 'obs', estimate: 'sim', statistics: { valid: 2, missing: 0, paired: { mae: 1.5 } },
+          review: { pairedRows: 2, excludedRows: 2, verified: true } },
+      })
+      expect(result.columns[1]).toMatchObject({ valid: 2, missing: 0, min: 3, max: 5, mean: 4 })
+      expect(result.columns[3]?.numeric).toBe(false)
+    }
+    const initial = inspectLocalTable(text, '只保留 QC 为 01')
+    expect(initial.qualityRejected).toBe(3)
+    expect(initial.pair).toBeUndefined()
+    expect(inspectLocalTable(text, '只保留 QC 为 ０１').qualityRejected).toBe(4)
+    const bad = text.replace('100,1,1', 'error,bad,1')
+    expect(inspectLocalTable(bad, 'QC=G，计算 MAE').pair?.statistics.valid).toBe(1)
+  })
+  it('refuses to ignore an unknown, contradictory or under-specified quality request', () => {
+    for (const ask of [
+      '比较 obs 和 sim，仅纳入质控合格记录', '只保留 flag 为 A，比较 obs 和 sim',
+      '比较 obs 和 sim，QC=01，QC=G', '只保留 QC 为 01 且 obs > 5，比较 obs 和 sim',
+      '比较 obs 和 sim，QC=01，清除质量筛选', '比较 obs 和 sim，QC=',
+      '比较 obs 和 sim，QC ≠ 01', '只保留 QC 为 NA，比较 obs 和 sim',
+      '比较 obs 和 sim，QC=01 或', '比较 obs 和 sim，QC=01 或 01',
+    ]) {
+      const result = inspectLocalTable(text, ask)
+      expect(result.issue, ask).toBe('quality')
+      expect(result.pair, ask).toBeUndefined()
+      expect(result.change, ask).toBeUndefined()
+    }
+    expect(inspectLocalTable(text, '只保留 QC 为 01，年度平均比较 obs 和 sim').calendar).toBeUndefined()
+  })
+  it('matches a single requested variable at exact instants and leaves missing endpoints unfilled', () => {
+    for (const ask of [
+      '比较 obs 从 2022-03-01T00:00Z 到 2022-03-01T01:00Z 的变化',
+      'change in obs from 2022-03-01T00:00Z to 2022-03-01T09:00+08:00',
+    ]) {
+      const result = inspectLocalTable(text, ask)
+      expect(result.issue, ask).toBeUndefined()
+      expect(result.pair).toBeUndefined()
+      expect(result.change).toMatchObject({ value: 'obs', time: 'time', result: { change: {
+        status: 'computed', from: { row: 1, value: 3 }, to: { row: 3, value: 5 }, elapsedMinutes: 60, delta: 2,
+      } } })
+    }
+    const ask = 'obs 从 2022-03-01T00:00Z 到 2022-03-01T00:20Z 的变化'
+    const filtered = inspectLocalTable(text, 'QC=01，' + ask)
+    expect(filtered.change?.result.change).toMatchObject({ status: 'unavailable', to: { status: 'qualityRejected' } })
+    expect(filtered.change?.result.change).not.toHaveProperty('delta')
+    expect(inspectLocalTable(text, ask.replace('00:20Z', '00:21Z')).change?.result.change)
+      .toMatchObject({ status: 'unavailable', to: { status: 'absent' } })
+    expect(inspectLocalTable(text, '缺测码为 100，' + ask).change?.result.change)
+      .toMatchObject({ status: 'unavailable', to: { status: 'missing' } })
+  })
+  it('does not infer a time zone or return a paired score for an ambiguous time question', () => {
+    const ask = '比较 obs 从 2022-03-01T00:00Z 到 2022-03-01T01:00Z 的变化'
+    for (const [table, question] of [
+      [text.replaceAll('Z,', ','), ask], [text, ask.replace('00:00Z', '00:00')],
+      [text, ask.replace('obs', 'obs 和 sim')], [text, ask.replace('比较', '不要比较')],
+      [text, ask + '，按站点分组'], [text, ask.replace('的变化', '的累计量')],
+    ] as const) {
+      const result = inspectLocalTable(table, question)
+      expect(result.issue, question).toBeTruthy()
+      expect(result.pair).toBeUndefined()
+      expect(result.change).toBeUndefined()
+    }
+  })
+})
+
 describe('an on-device consistency check with a known column direction', () => {
   const input = 'time,sim,obs\np,6,1\nq,1,3\nr,2,4\ns,3,1'
   it('tests whether an individual pair changes the bias direction and reports input-order halves', () => {
