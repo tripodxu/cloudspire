@@ -706,6 +706,61 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
   }, 30_000,
 )
 
+for (const behavior of ['report', 'another-write'] as const) test(
+  'a truncated standalone file call permits only one tool-free study delivery: ' + behavior, async () => {
+    const f = fixture()
+    const requests: string[] = []
+    const write = { type: 'tool_use' as const, name: 'mcp__study__write', id: 'pending',
+      input: { name: 'unfinished.py', text: 'never written or carried into the final request' } }
+    const mock = startMockLlmServer((): MockReply => {
+      if (requests.length === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+        { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+          action: 'plan', purpose: 'analysis', deliverable: 'program', objectives: [
+            { id: 'a', question: 'How stable?', test: 'Held-out observations', alternative: 'Shared data' },
+          ],
+        } },
+      ] }
+      if (requests.length === 2 || behavior === 'another-write') {
+        return { kind: 'message', stopReason: 'tool_use', content: [write] }
+      }
+      return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'No program was saved or run.' }] }
+    })
+    try {
+      const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--drafts', '--max-turns', '5']), async () => ({
+        model: 'mock-model', close() {},
+        async send(body, signal) {
+          requests.push(body)
+          const reply = await fetch(mock.url + '/v1/messages', {
+            method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+          })
+          if (requests.length !== 2) return reply
+          const stream = (await reply.text()).replace('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"')
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+        },
+      }))
+      expect(requests).toHaveLength(3)
+      expect(record).not.toHaveProperty('rejectedBy')
+      expect(record).toMatchObject({
+        status: behavior === 'report' ? 'completed' : 'failed',
+        evidence: { filesCreated: 0, draftParts: 0, scriptsExecuted: 0, reviewStatus: 'missing' },
+        truncations: [{ reply: 2, lastBlock: 'write' }], output: [], tools: [],
+      })
+      if (!('requests' in record)) throw Error('Missing requests')
+      expect(record.calls.map(call => call.tool)).toEqual(['ResearchStudy'])
+      expect(record.requests[2]).toMatchObject({ forcedNoTools: true, finalReminder: true, fileStop: true, toolCount: 0 })
+      const last = JSON.parse(requests[2]!)
+      expect(last.tools).toEqual([])
+      expect(last.max_tokens).toBe(JSON.parse(requests[1]!).max_tokens)
+      expect(requests[2]).toContain('last file call was truncated and discarded')
+      expect(requests[2]).not.toMatch(/unfinished\.py|never written or carried|Resume directly/)
+      expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe(behavior === 'report' ? 'No program was saved or run.' : '')
+    } finally {
+      await mock.stop()
+      f.cleanup()
+    }
+  }, 30_000,
+)
+
 test('an endpoint ignoring a research delivery turn cannot launch another tool or claim a successful answer', async () => {
   const f = fixture()
   let calls = 0

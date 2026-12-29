@@ -161,8 +161,10 @@ const continuation = 'Output token limit hit. Resume directly — no apology, no
 const finalNote = ' Give a concise final answer now. Write without tools using only results already obtained. ' +
   'Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>'
 
+const start = '<system-reminder>\nActive ResearchStudy. Keep each step short. Do not repeat raw data.'
+const fileStopNote = start + ' The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.'
+
 function isFinalNote(text: unknown) {
-  const start = '<system-reminder>\nActive ResearchStudy. Keep each step short. Do not repeat raw data.'
   if (typeof text !== 'string' || !text.startsWith(start) || !text.endsWith(finalNote)) return false
   // Only the bounded receipt list and the evidence-window warning may
   // intervene. Reject arbitrary prose even inside a copied reminder.
@@ -181,13 +183,18 @@ function isFinalNote(text: unknown) {
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
-  let continued = false
+  let continued = false, fileStop = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
     continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
       note?.type === 'text' && typeof note.text === 'string' && note.text.startsWith('<system-reminder>\nActive ResearchStudy.') &&
       note.text.endsWith('</system-reminder>')
     resumed = continued && isFinalNote(note.text)
+    const tail = last.content.at(-1)
+    if (tail?.type === 'text' && typeof tail.text === 'string' && tail.text.startsWith(fileStopNote) &&
+        (continued || last.content.some(block => block?.type === 'tool_result'))) {
+      fileStop = isFinalNote(start + tail.text.slice(fileStopNote.length))
+    }
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
@@ -199,8 +206,9 @@ function deliveryFlags(body: StudyRequest) {
     }
   }
   return {
-    forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed,
-    finalReminder: finalReminder || resumed, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
+    forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed || fileStop,
+    finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
+    ...(fileStop && { fileStop: true }),
     // Observational only. This marker must not authorize any reduced tool list.
     ...(continued && { continuation: true }),
   }
@@ -213,7 +221,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
   })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
-  let retried = false
+  let retried = false, closed = false
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
     async fetch(request) {
@@ -224,7 +232,12 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       const previous = receipts.at(-1)
       // A completed or partial review suppresses non-final reminders, so
       // the last successful study marker may predate the interrupted reply.
-      const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
+      // A discarded file call can end a study early. The only new request
+      // is a tool-free report within the original cap. It closes the gateway.
+      const afterWrite = flags.fileStop && previous?.status === 200 &&
+        (previous.studyReminder || previous.continuation) &&
+        Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens
+      const delivery = !baseline && (flags.fileStop ? afterWrite : receipts.length === maxTurns - 1) && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length &&
         (!resumed || (previous?.status === 200 && receipts.some(row => row.status === 200 && row.studyReminder)))
       const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
@@ -233,10 +246,10 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
         Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens &&
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
       const allowedTools = Array.isArray(body.tools) && (flags.retryReminder ? retry
-        : resumed || (flags.finalReminder && flags.forcedNoTools) ? delivery
+        : resumed || flags.fileStop || (flags.finalReminder && flags.forcedNoTools) ? delivery
         : matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
       const reason = signal.aborted ? 'aborted'
-        : receipts.length >= maxTurns ? 'budget'
+        : closed || receipts.length >= maxTurns ? 'budget'
         : body.model !== target.model ? 'model'
         : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ? 'output'
         : !allowedTools ? 'tools' : undefined
@@ -256,6 +269,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
         ...(delivery ? { deliveryControls: controls } : { requestControls: controls }),
         ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
       if (retry) retried = true
+      if (delivery) closed = true
       receipts.push(row)
       try {
         const res = await target.send(payload, AbortSignal.any([signal, request.signal]), observe)

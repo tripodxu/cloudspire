@@ -4,9 +4,18 @@ import { resolve } from 'node:path'
 import { collectStudyReceipts } from './receipts.js'
 import { stageSection } from './sections.js'
 import type { Message } from '../../types/message.js'
-import { studyBudget, withStudyReminder } from './progress.js'
+import { studyBudget, studyDeliveryFailure, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
+
+test('a blocked early report identifies the discarded call without claiming the study ran out of turns', () => {
+  const rows = [{ ...user, message: { content: '请把复核过程写成程序' } }] as Message[]
+  expect(studyDeliveryFailure(rows, true)).toContain('写入请求被截断，未执行')
+  expect(studyDeliveryFailure(rows, true)).not.toContain('上限')
+  expect(studyDeliveryFailure(rows)).toContain('上限')
+  expect(studyDeliveryFailure([user] as Message[], true)).toContain('interrupted file write')
+})
+
 const pair = (id: string, tool: string, input: object, text: string) => [
   { uuid: 'a' + id, type: 'assistant', message: { content: [{ type: 'tool_use', id, name: tool, input }] } },
   { uuid: 'r' + id, type: 'user', sourceToolAssistantUUID: 'a' + id, message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] } },

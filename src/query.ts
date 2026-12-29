@@ -102,7 +102,7 @@ import {
   tokenCountWithEstimation,
 } from './utils/tokens.js'
 import { getOutputLimitRetryBudget } from './services/api/outputBudget.js'
-import { getDiscardedStudyToolLimit } from './services/api/streamResponseBoundary.js'
+import { getDiscardedStudyToolLimit, getDiscardedStudyWrite } from './services/api/streamResponseBoundary.js'
 import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
 import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
 import { executeStopFailureHooks } from './utils/hooks.js'
@@ -769,23 +769,29 @@ async function* queryLoop(
             : modelTools.some(tool => tool.name === 'ResearchLibrary')
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
           const display = filter && createStudyDisplay(filter)
-          const remaining = nextStudyBudget(turnCount)
+          const discardedWrite = retryStudy && getDiscardedStudyWrite(retryStudy)
+          const budget = nextStudyBudget(turnCount)
+          const remaining = discardedWrite ? 1 : budget
           const requestMessages = projection?.messages ?? withStudyReminder(
-            messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy,
+            messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy && !discardedWrite, !!discardedWrite,
           )
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
           const sharedAttempts = toolUseContext.apiAttemptBudget
           const retryTool = retryStudy && activeStudy && remaining && remaining >= 2 &&
             (!sharedAttempts || sharedAttempts.remaining >= 2)
             ? nativeStudyTool(modelTools) : undefined
-          if (retryStudy && !retryTool) {
+          // Never offer an interrupted file operation again. From the last
+          // checkpoint we can only report, once, without any tools.
+          const closeFile = discardedWrite && activeStudy && budget !== undefined &&
+            (!sharedAttempts || sharedAttempts.remaining >= 1)
+          if (retryStudy && !retryTool && !closeFile) {
             yield retryStudy
             void executeStopFailureHooks(retryStudy, toolUseContext)
             return { reason: 'completed' }
           }
           // As with context projection, reserve a single physical attempt across
           // every transport layer. Keep a separate slot for the final answer.
-          if (retryTool && sharedAttempts) sharedAttempts.remaining--
+          if (retryStudy && sharedAttempts) sharedAttempts.remaining--
           let interrupted: AssistantMessage | undefined
           // A tool result from the last permitted call has no subsequent
           // turn in which to answer. Only an active main study reserves it.
@@ -821,7 +827,7 @@ async function* queryLoop(
               toolChoice: delivery ? { type: 'none' } : undefined,
               isNonInteractiveSession:
                 toolUseContext.options.isNonInteractiveSession,
-              fallbackModel: retryTool ? undefined : fallbackModel,
+              fallbackModel: retryStudy ? undefined : fallbackModel,
               onStreamingFallback: () => {
                 streamingFallbackOccured = true
                 guard?.reset()
@@ -832,7 +838,8 @@ async function* queryLoop(
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
               hasAppendSystemPrompt:
                 !!toolUseContext.options.appendSystemPrompt,
-              maxOutputTokensOverride: retryStudy ? getDiscardedStudyToolLimit(retryStudy) : maxOutputTokensOverride,
+              maxOutputTokensOverride: retryStudy
+                ? discardedWrite?.limit ?? getDiscardedStudyToolLimit(retryStudy) : maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
               mcpTools: delivery || retryTool ? [] : appState.mcp.tools,
               hasPendingMcpServers: appState.mcp.clients.some(
@@ -844,8 +851,8 @@ async function* queryLoop(
               effortValueOverridesEnv: lowEffort ? true : scopedEffort,
               advisorModel: delivery || retryTool ? undefined : appState.advisorModel,
               skipCacheWrite,
-              ...((projection || retryTool) && { disableNonStreamingFallback: true }),
-              apiAttemptBudget: retryTool ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,
+              ...((projection || retryStudy) && { disableNonStreamingFallback: true }),
+              apiAttemptBudget: retryStudy ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,
               agentId: toolUseContext.agentId,
               addNotification: toolUseContext.addNotification,
               ...(params.taskBudget && {
@@ -993,13 +1000,17 @@ async function* queryLoop(
             ) {
               withheld = true
             }
-            if (message.type === 'assistant' && getDiscardedStudyToolLimit(message) && !replacedStudyStep &&
-                activeStudy && remaining !== undefined && remaining >= 3 && !needsFollowUp &&
-                (!sharedAttempts || sharedAttempts.remaining >= 2) &&
+            if (message.type === 'assistant' && message.isApiErrorMessage && !replacedStudyStep &&
+                activeStudy && remaining !== undefined && remaining >= 2 && !needsFollowUp &&
                 (maxOutputTokensOverride === undefined || maxOutputTokensOverride === params.maxOutputTokensOverride) &&
                 nativeStudyTool(modelTools)) {
-              interrupted = message
-              withheld = true
+              const file = getDiscardedStudyWrite(message)
+              const spare = sharedAttempts?.remaining ?? remaining - 1
+              if ((file && spare >= 1 && modelTools.some(tool => tool.name === file.name)) ||
+                  (getDiscardedStudyToolLimit(message) && remaining >= 3 && spare >= 2)) {
+                interrupted = message
+                withheld = true
+              }
             }
             if (isWithheldMaxOutputTokens(message) ||
                 (retryStudy && message.type === 'assistant' && message.isApiErrorMessage)) {
@@ -1051,8 +1062,8 @@ async function* queryLoop(
             }
           }
           if (display && !contextRevoked) yield* display.finish()
-          // Ask for a new step from the previous checkpoint. Drop the entire
-          // failed response, never appending a partial tool call or prose.
+          // Start a restricted step or a tool-free report from the previous
+          // checkpoint. Never append a partial tool call or its prose.
           if (interrupted && !contextRevoked && !toolUseContext.abortController.signal.aborted &&
               !needsFollowUp && assistantMessages.at(-1) === interrupted) {
             for (const message of assistantMessages) {
@@ -1065,9 +1076,9 @@ async function* queryLoop(
             continue
           }
           if (guard?.blocked && !contextRevoked && !toolUseContext.abortController.signal.aborted) {
-            const failure = createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery) })
+            const failure = createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery, !!discardedWrite) })
             assistantMessages.push(failure)
-            yield failure
+            if (!retryStudy) yield failure
           }
           queryCheckpoint('query_api_streaming_end')
           if (projection) {

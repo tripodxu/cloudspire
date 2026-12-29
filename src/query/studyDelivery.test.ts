@@ -52,7 +52,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     ] })
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
     async function capture(active: boolean, maxTurns: number, effort: EffortValue | undefined,
-      override = false, retryFile = false) {
+      override = false, retryFile?: 'review' | 'file' | 'exhausted') {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
       const context = {
@@ -63,6 +63,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
           mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
           agentDefinitions: { activeAgents: [], allAgents: [] },
         },
+        ...((retryFile === 'file' || retryFile === 'exhausted') && { apiAttemptBudget: { remaining: retryFile === 'file' ? 1 : 0 } }),
         abortController: new AbortController(), readFileState: new Map(),
         getAppState: () => state, setAppState: update => { state = update(state) },
         setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
@@ -79,7 +80,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             calls.push({ thinkingConfig, tools: tools.length, toolChoice: options.toolChoice, effort: options.effortValue,
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
             if (retryFile && calls.length === 1) {
-              const block = { type: 'tool_use' as const, id: 'abandoned', name: ResearchStudyTool.name, input: { action: 'inspect' } }
+              const block = { type: 'tool_use' as const, id: 'abandoned',
+                name: retryFile === 'review' ? ResearchStudyTool.name : FileWriteTool.name, input: { action: 'inspect' } }
               const abandoned = createAssistantMessage({ content: [block] })
               const buffer = new StreamAssistantCommitBuffer<typeof abandoned>({ deferToolUseCommit: true })
               buffer.add(abandoned, 'tool_use')
@@ -89,7 +91,13 @@ test('study delivery preserves a final tool-free answer, user settings and scope
               yield createOutputLimitErrorMessage({
                 stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: commit.truncatedToolUse, commit,
               })
-            } else if (retryFile && calls.length === 2) {
+            } else if (retryFile === 'file' && calls.length === 2) {
+              expect(tools).toEqual([])
+              expect(options.apiAttemptBudget?.remaining).toBe(1)
+              expect(options.disableNonStreamingFallback).toBe(true)
+              expect(options.fallbackModel).toBeUndefined()
+              yield createAssistantMessage({ content: 'No file was saved.' })
+            } else if (retryFile === 'review' && calls.length === 2) {
               expect(tools).toEqual([ResearchStudyTool])
               expect(options.apiAttemptBudget?.remaining).toBe(1)
               yield createAssistantMessage({ content: [
@@ -102,8 +110,13 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       }
       const run = query(params)
       while (!(await run.next()).done) { /* drain injected responses */ }
-      expect(calls).toHaveLength(retryFile ? 3 : 1)
-      if (retryFile) {
+      expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : 1)
+      if (retryFile === 'file') {
+        expect(context.apiAttemptBudget?.remaining).toBe(0)
+        expect(calls[1]).toMatchObject({ tools: 0, maxTokens: 512, toolChoice: { type: 'none' },
+          thinkingConfig: { type: 'disabled' } })
+      }
+      if (retryFile === 'review') {
         expect(calls[0]).toMatchObject({ tools: 3, thinkingConfig: thinking })
         expect(calls[1]).toMatchObject({ tools: 1, maxTokens: 512 })
         expect(calls[2]).toMatchObject({ tools: 0, toolChoice: { type: 'none' }, thinkingConfig: { type: 'disabled' } })
@@ -126,7 +139,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: undefined, override: false })
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: 'low', override: true })
-    await capture(true, 3, 'high', false, true)
+    await capture(true, 3, 'high', false, 'review')
+    await capture(true, 2, 'high', false, 'file')
+    await capture(true, 2, 'high', false, 'exhausted')
   } finally {
     process.chdir(cwd)
     bootstrap.setCwdState(before[0])

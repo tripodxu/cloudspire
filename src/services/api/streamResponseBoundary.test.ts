@@ -6,6 +6,7 @@ import {
   commitOutputLimitResponse,
   createOutputLimitErrorMessage,
   getDiscardedStudyToolLimit,
+  getDiscardedStudyWrite,
 } from './streamResponseBoundary.js'
 
 function assistant(uuid: string): AssistantMessage {
@@ -123,6 +124,19 @@ describe('stream response boundary', () => {
     expect(JSON.stringify(good)).not.toContain('abandoned-input-marker')
     expect(getDiscardedStudyToolLimit(JSON.parse(JSON.stringify(good.error)))).toBeUndefined()
     const open = { ...explicit, missing: true }
+    const connector = { ...write, name: 'mcp__workspace__write' }
+    for (const result of [limited([write], explicit), limited([text, write], open), limited([connector], explicit)]) {
+      expect(getDiscardedStudyWrite(result.error)).toMatchObject({ limit: 8192 })
+      expect(getDiscardedStudyToolLimit(result.error)).toBeUndefined()
+      expect(getDiscardedStudyWrite(JSON.parse(JSON.stringify(result.error)))).toBeUndefined()
+      expect(JSON.stringify(result)).not.toContain('abandoned-input-marker')
+    }
+    for (const item of [
+      good, limited([write]), limited([write], { source: 'default' }), limited([write, study], explicit),
+      limited([study, write], open), limited([write, connector], explicit), limited([{ ...write, name: 'Bash' }], explicit),
+      limited([write], { ...explicit, context: true }), limited([write], { ...explicit, committed: true }),
+      limited([write], { ...explicit, retryBudget: 16000 }),
+    ]) expect(getDiscardedStudyWrite(item.error)).toBeUndefined()
     for (const { error, commit } of [
       limited([write], { missing: true }),
       limited([study], open),

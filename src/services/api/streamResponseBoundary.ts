@@ -24,33 +24,50 @@ type LimitCommit = {
 
 // A discarded input is never replayable. Only the exact in-memory error can
 // authorize asking for a fresh, smaller study step, never a transcript copy.
-const discardedStudies = new WeakSet<LimitCommit>()
+type Discarded = { kind: 'study' } | { kind: 'file'; name: string }
+const discardedStudies = new WeakMap<LimitCommit, Discarded>()
 const studyErrors = new WeakMap<object, number>()
+const fileErrors = new WeakMap<object, { name: string; limit: number }>()
 export function getDiscardedStudyToolLimit(error: object) {
   return studyErrors.get(error)
 }
 
-function studyOnly({ source, blocks, completed, messages }: LimitStream) {
-  if (source !== 'explicit' || blocks.length !== completed.size || messages.length !== blocks.length) return false
-  const ids = new Set<string>()
+// This marker only permits a tool-free report. It never authorizes a write.
+export function getDiscardedStudyWrite(error: object) {
+  return fileErrors.get(error)
+}
+
+function discardedOperation({ source, blocks, completed, messages }: LimitStream): Discarded | undefined {
+  if (source !== 'explicit' || messages.length !== completed.size || completed.size > blocks.length) return
+  const ids = new Map<string, string>()
   const prose = (type: string) => type === 'text' || type === 'thinking' || type === 'redacted_thinking'
+  let file: string | undefined
   for (const [index, block] of blocks.entries()) {
-    if (!block || !completed.has(index)) return false
-    if (prose(block.type)) continue
-    if (block.type !== 'tool_use' || block.name !== 'ResearchStudy' ||
-        typeof block.id !== 'string' || !block.id || ids.has(block.id)) return false
-    ids.add(block.id)
+    if (!block) return
+    if (prose(block.type) && completed.has(index)) continue
+    if (block.type !== 'tool_use' || typeof block.id !== 'string' || !block.id || ids.has(block.id) || file) return
+    if (block.name !== 'ResearchStudy') {
+      if (ids.size || typeof block.name !== 'string' ||
+          !(block.name === 'Write' || /^mcp__[\w.-]+__write$/.test(block.name))) return
+      file = block.name
+    }
+    // The sole open write may be reported as discarded. A read-only
+    // replacement still needs a fully closed all-ResearchStudy response.
+    if (!completed.has(index)) {
+      if (!file || index !== blocks.length - 1 || completed.size !== index) return
+    } else ids.set(block.id, block.name)
   }
-  if (!ids.size) return false
+  if (!file && !ids.size) return
   // Compare the assembled messages too. A repeated or replaced stream index
   // cannot make an earlier foreign tool disappear from the pending batch.
   for (const row of messages) {
     const [block] = row.message.content
-    if (row.isApiErrorMessage || row.message.content.length !== 1 || !block) return false
+    if (row.isApiErrorMessage || row.message.content.length !== 1 || !block) return
     if (prose(block.type)) continue
-    if (block.type !== 'tool_use' || block.name !== 'ResearchStudy' || !ids.delete(block.id)) return false
+    if (block.type !== 'tool_use' || ids.get(block.id) !== block.name || !ids.delete(block.id)) return
   }
-  return !ids.size
+  if (ids.size) return
+  return file ? { kind: 'file', name: file } : { kind: 'study' }
 }
 
 export function commitOutputLimitResponse(
@@ -70,8 +87,8 @@ export function commitOutputLimitResponse(
     block?.type === 'tool_use' && !stream.completed.has(index),
   ) ?? false
   const truncatedToolUse = openToolUse || buffer.hasPendingToolUse()
-  const discarded = stopReason === 'max_tokens' && truncatedToolUse && !openToolUse &&
-    !buffer.hasCommitted() && stream && studyOnly(stream)
+  const discarded = stopReason === 'max_tokens' && truncatedToolUse && !buffer.hasCommitted() && stream
+    ? discardedOperation(stream) : undefined
   const commit = {
     messages: truncatedToolUse
       ? buffer.flushWithoutToolUse()
@@ -79,7 +96,7 @@ export function commitOutputLimitResponse(
     truncatedToolUse,
     ...(openToolUse && { openToolUse }),
   }
-  if (discarded) discardedStudies.add(commit)
+  if (discarded) discardedStudies.set(commit, discarded)
   return commit
 }
 
@@ -111,9 +128,11 @@ export function createOutputLimitErrorMessage({
     ...(!truncatedToolUse || canRetry ? { apiError: 'max_output_tokens' } : undefined),
     error: 'max_output_tokens',
   })
-  if (commit && discardedStudies.delete(commit) && truncatedToolUse && stopReason === 'max_tokens' &&
+  const discarded = commit && discardedStudies.get(commit)
+  if (commit && discardedStudies.delete(commit) && discarded && truncatedToolUse && stopReason === 'max_tokens' &&
       !canRetry && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0) {
-    studyErrors.set(message, maxOutputTokens)
+    if (discarded.kind === 'file') fileErrors.set(message, { name: discarded.name, limit: maxOutputTokens })
+    else studyErrors.set(message, maxOutputTokens)
   }
   return canRetry ? markOutputLimitRetryBudget(message, retryBudget) : message
 }

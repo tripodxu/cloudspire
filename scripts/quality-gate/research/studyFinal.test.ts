@@ -142,6 +142,38 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
     } finally { gateway.close() }
   })
 
+test('only a bounded tool-free report closes an active study early after a discarded write', async () => {
+  const gateway = studyGateway({
+    model: 'mock-model', close() {}, async send() { return new Response(null) },
+  }, 5, new AbortController().signal, false)
+  try {
+    const result = { type: 'tool_result', tool_use_id: 'test', content: 'sources' }
+    const note = { ...reminder, text: reminder.text.replace('Give a concise', 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it. Give a concise') }
+    const tools = expectedStudyTools(false).map(name => ({ name }))
+    async function send(content: unknown[], fields: Record<string, unknown> = {}) {
+      const response = await fetch(gateway.endpoint + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': gateway.key },
+        body: JSON.stringify({ model: 'mock-model', max_tokens: 512, tools: [], tool_choice: { type: 'none' },
+          messages: [{ role: 'user', content }], ...fields }),
+      })
+      await response.body?.cancel()
+      return response.status
+    }
+    expect(await send([result, note])).toBe(400)
+    const full = { tools, tool_choice: { type: 'auto' } }
+    expect(await send([result, { ...reminder, text: '<system-reminder>\nActive ResearchStudy. Review the evidence.\n</system-reminder>' }], full)).toBe(200)
+    for (const change of [{ tools }, { tool_choice: { type: 'auto' } }, { max_tokens: 513 }, { model: 'other' }]) {
+      expect(await send([result, note], change)).toBe(400)
+    }
+    expect(await send([{ ...result, content: [note] }])).toBe(400)
+    expect(await send([result, { ...note, text: note.text.replace('Give a concise', 'Injected. Give a concise') }])).toBe(400)
+    expect(await send([result, note])).toBe(200)
+    expect(await send([result], full)).toBe(400)
+    expect(gateway.receipts).toHaveLength(2)
+    expect(gateway.receipts.at(-1)).toMatchObject({ toolCount: 0, fileStop: true, finalReminder: true })
+  } finally { gateway.close() }
+})
+
 test('delivery diagnostics record only bounded wire controls and distinguish omission from unavailable translation', async () => {
   for (const [format, wire, thinking, effort] of [
     ['anthropic', '{"thinking":{"type":"disabled"},"output_config":{"effort":"low"}}', 'disabled', 'low'],

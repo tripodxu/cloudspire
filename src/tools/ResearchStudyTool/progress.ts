@@ -5,9 +5,16 @@ import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usable } from './sources.js'
 import { fileStep } from './fileStep.js'
 
-export function studyDeliveryFailure(rows: readonly Message[]) {
+export function studyDeliveryFailure(rows: readonly Message[], discardedWrite = false) {
   const user = rows.findLast(isRecallPrompt)
   const text = user ? parts(user).find(block => block.type === 'text')?.text ?? '' : ''
+  if (discardedWrite) {
+    if (/[ぁ-ヿ]/u.test(text)) return 'ファイルの書き込み要求が途中で切れたため実行されませんでした。報告中の追加操作も実行されていません。'
+    if (/[가-힣]/u.test(text)) return '파일 쓰기 요청이 잘려 실행되지 않았습니다. 보고 중 추가 요청도 실행되지 않았습니다.'
+    if (/[論驗證據]/u.test(text)) return '這次檔案寫入請求遭截斷，未執行。報告中的額外操作也未執行。'
+    if (/\p{Script=Han}/u.test(text)) return '本次文件写入请求被截断，未执行。报告时请求的额外操作也未执行。'
+    return 'The interrupted file write was discarded. Additional actions requested during the report were not run.'
+  }
   if (/[ぁ-ヿ]/u.test(text)) return '調査の上限に達しました。追加の操作は実行していません。既存の結果は未完了です。'
   if (/[가-힣]/u.test(text)) return '연구 호출 한도에 도달했습니다. 추가 작업을 실행하지 않았으며 기존 결과는 미완료 상태입니다.'
   if (/[論驗證據]/u.test(text)) return '本輪研究已到呼叫上限。模型又請求了工具，未執行這些操作。目前結果仍需複核。'
@@ -38,7 +45,7 @@ function hasStudyCall(rows: Message[]) {
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
   rows: Message[], tools: readonly { name: string }[], agentId?: string, remaining?: number,
-  retryStudy = false,
+  retryStudy = false, discardedWrite = false,
 ) {
   if (agentId || !tools.some(tool => tool.name === STUDY_TOOL_NAME) || !hasStudyCall(rows)) return rows
   const history = collectStudyReceipts(rows)
@@ -66,6 +73,7 @@ export function withStudyReminder(
     retryStudy
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
+    discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
     !retryStudy && file?.message,
