@@ -1,5 +1,6 @@
 import { PublicAccessManager, readPublicAccessControlResponse } from './services/publicAccess'
 import { createAttachmentPreviewDataUrl } from './services/attachmentPreview'
+import { createResearchFiles } from './services/researchFiles'
 import { HostTunnelManager } from './services/hostTunnel'
 import { createPublicAccessDiagnosticWriter } from './services/publicAccessDiagnostics'
 import { configureP2PSessionPermissions, P2P_PARTITION, p2pEndpointUrl, p2pHostWanted, P2PTerminator } from './services/p2pTerminator'
@@ -1188,6 +1189,11 @@ function registerIpcHandlers() {
   registerHandler(ELECTRON_IPC_CHANNELS.appGetVersion, () => app.getVersion())
   registerHandler(ELECTRON_IPC_CHANNELS.filesReadImagePreview, (_event, payload) =>
     createAttachmentPreviewDataUrl(payload as string))
+  const researchFiles = createResearchFiles(() => !isQuitting && getServerProfileManager().getActiveMode() === 'local')
+  registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchFile, (_event, payload) =>
+    researchFiles.readResearchFile(payload))
+  registerHandler(ELECTRON_IPC_CHANNELS.filesListResearchPapers, (_event, payload) =>
+    researchFiles.listResearchPapers(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState, async () => (await getIdlePowerService()).getState())
   registerHandler(ELECTRON_IPC_CHANNELS.powerConfigureIdleAction, async (_event, payload) => (await getIdlePowerService()).configure(payload as IdlePowerSettings))
   registerHandler(ELECTRON_IPC_CHANNELS.powerCancelIdleAction, async () => { (await getIdlePowerService()).cancel() })

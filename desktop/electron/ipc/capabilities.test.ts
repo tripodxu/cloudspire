@@ -10,6 +10,33 @@ import {
 } from './capabilities'
 
 describe('Electron IPC capabilities', () => {
+  it('accepts only explicit research paths in the main desktop frame', () => {
+    const read = ELECTRON_IPC_CHANNELS.filesReadResearchFile
+    const list = ELECTRON_IPC_CHANNELS.filesListResearchPapers
+    for (const channel of [read, list]) {
+      expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+      expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
+      for (const path of [
+        null, {}, 'paper.pdf', '../sample.csv', 'file:///tmp/x.pdf', 'https://example.org/x.pdf',
+        '//machine/share/paper.pdf', '\\\\machine\\share\\paper.pdf', '\\\\?\\C:\\paper.pdf',
+        '\\\\.\\pipe\\paper.pdf', 'C:paper.pdf', '\\data\\paper.pdf', 'C:\\x:paper.pdf',
+        'D:\\temp\\..\\file.pdf', 'D:\\temp.\\file.pdf', 'C:\\NUL.pdf', 'C:\\COM1.csv',
+        'C:\\CON \\file.pdf', '/dev/fd/paper.pdf', '/proc/self/fd/1.pdf',
+        '/x/\u0000.pdf', '/x/\n.pdf', '/' + 'x'.repeat(32_768) + '.pdf',
+      ]) expect(validateElectronIpcPayload(channel, path)).toBe(false)
+    }
+    for (const path of ['E:\\气象 论文\\7.20.PDF', 'D:/计算/雨量.csv', '/tmp/研究 文件.tsv']) {
+      expect(validateElectronIpcPayload(read, path)).toBe(true)
+    }
+    for (const path of ['C:\\folder', 'C:\\folder\\', '/data/气象 研究/']) {
+      expect(validateElectronIpcPayload(list, path)).toBe(true)
+      expect(validateElectronIpcPayload(read, path)).toBe(false)
+    }
+    for (const path of ['/tmp/a.pdf.exe', '/tmp/notes.txt', '/tmp/.pdf', '/tmp/data.csv/']) {
+      expect(validateElectronIpcPayload(read, path)).toBe(false)
+    }
+  })
+
   it('allows only an optional WeChat target for adapter restart', () => {
     const channel = ELECTRON_IPC_CHANNELS.adaptersRestartSidecar
     expect(validateElectronIpcPayload(channel, undefined)).toBe(true)

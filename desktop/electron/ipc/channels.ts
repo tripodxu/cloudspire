@@ -25,6 +25,8 @@ export const ELECTRON_IPC_CHANNELS = {
   hostTunnelSetKeepAwake: 'desktop:host-tunnel:set-keep-awake',
   appGetVersion: 'desktop:app:get-version',
   filesReadImagePreview: 'desktop:files:read-image-preview',
+  filesReadResearchFile: 'desktop:files:read-research-file',
+  filesListResearchPapers: 'desktop:files:list-research-papers',
   powerSetPreventSleepWhileRunning: 'desktop:power:set-prevent-sleep-while-running',
   powerGetIdleActionState: 'desktop:power:get-idle-action-state',
   powerConfigureIdleAction: 'desktop:power:configure-idle-action',

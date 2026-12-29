@@ -134,6 +134,12 @@ export const browserHost: DesktopHost = {
     async readImagePreview() {
       return null
     },
+    async readResearchFile() {
+      return null
+    },
+    async listResearchPapers() {
+      return null
+    },
   },
   events: {
     async listen() {

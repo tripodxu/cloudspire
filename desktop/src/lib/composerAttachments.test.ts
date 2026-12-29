@@ -89,8 +89,8 @@ describe('composer attachment payloads', () => {
       kind: 'electron',
       isDesktop: true,
       files: {
+        ...browserHost.files,
         getPathForFile: file => nativePaths.get(file) ?? '',
-        readImagePreview: async () => null,
       },
     }
 
@@ -120,8 +120,8 @@ describe('composer attachment payloads', () => {
       kind: 'electron',
       isDesktop: true,
       files: {
+        ...browserHost.files,
         getPathForFile: file => nativePaths.get(file) ?? '',
-        readImagePreview: async () => null,
       },
     }
 

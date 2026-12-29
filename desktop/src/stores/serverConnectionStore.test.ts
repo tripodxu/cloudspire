@@ -106,8 +106,8 @@ describe('useServerConnectionStore & remote workspace isolation', () => {
       kind: 'electron',
       isDesktop: true,
       files: {
+        ...browserHost.files,
         getPathForFile: () => '/Users/local/Desktop/diagram.png',
-        readImagePreview: async () => null,
       },
       serverProfiles: {
         ...browserHost.serverProfiles,

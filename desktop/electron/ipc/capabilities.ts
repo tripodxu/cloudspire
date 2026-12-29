@@ -9,6 +9,7 @@ import {
   isServerProfileSwitchInput,
 } from '../../src/lib/desktopHost/serverProfileConfiguration'
 import { ELECTRON_IPC_CHANNELS, type ElectronIpcChannel } from './channels'
+import { isResearchDirectoryPath, isResearchFilePath } from './researchPaths'
 
 type Validator = (payload: unknown) => boolean
 
@@ -455,6 +456,8 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.localSyncCancelOAuthRelay]: localSyncCancelOAuthRelay,
   [ELECTRON_IPC_CHANNELS.appGetVersion]: noPayload,
   [ELECTRON_IPC_CHANNELS.filesReadImagePreview]: localImagePathPayload,
+  [ELECTRON_IPC_CHANNELS.filesReadResearchFile]: isResearchFilePath,
+  [ELECTRON_IPC_CHANNELS.filesListResearchPapers]: isResearchDirectoryPath,
   [ELECTRON_IPC_CHANNELS.powerSetPreventSleepWhileRunning]: booleanPayload,
   [ELECTRON_IPC_CHANNELS.powerGetIdleActionState]: noPayload,
   [ELECTRON_IPC_CHANNELS.powerConfigureIdleAction]: isIdlePowerSettings,

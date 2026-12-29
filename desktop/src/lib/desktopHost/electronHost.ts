@@ -144,6 +144,8 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
         return typeof legacyPath === 'string' ? legacyPath : ''
       },
       readImagePreview: filePath => invoke(ELECTRON_IPC_CHANNELS.filesReadImagePreview, filePath),
+      readResearchFile: path => invoke<{ name: string; data: string } | null>(ELECTRON_IPC_CHANNELS.filesReadResearchFile, path).catch(() => null),
+      listResearchPapers: path => invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchPapers, path).catch(() => null),
     },
     events: {
       listen: (_eventName, handler) => subscribe(ELECTRON_EVENT_CHANNELS.event, handler),

@@ -5,6 +5,22 @@ import { createElectronHost } from './electronHost'
 import { PUBLIC_ACCESS_CONSENT_VERSION, type WorkspaceBrowserMenuOptions } from './types'
 
 describe('electron desktop host', () => {
+  it('passes explicit paths to separate research channels and drops invalid requests before IPC', async () => {
+    const folder = 'E:\\项目资料\\论文 2021'
+    const path = folder + '\\郑州 7·20.pdf'
+    const file = { name: '郑州 7·20.pdf', data: 'JVBERi0xLjcK' }
+    const invoke = vi.fn().mockResolvedValueOnce([path]).mockResolvedValueOnce(file)
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    await expect(host.files.listResearchPapers(folder)).resolves.toEqual([path])
+    await expect(host.files.readResearchFile(path)).resolves.toEqual(file)
+    await expect(host.files.readResearchFile('report.txt')).resolves.toBeNull()
+    await expect(host.files.listResearchPapers('\\\\network\\share')).resolves.toBeNull()
+    expect(invoke.mock.calls).toEqual([
+      [ELECTRON_IPC_CHANNELS.filesListResearchPapers, folder],
+      [ELECTRON_IPC_CHANNELS.filesReadResearchFile, path],
+    ])
+  })
+
   it('only exposes validated configuration, status and cancellation for idle power actions', async () => {
     const invoke = vi.fn().mockResolvedValue(undefined)
     const subscribe = vi.fn()

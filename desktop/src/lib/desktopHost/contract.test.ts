@@ -9,6 +9,11 @@ import {
 } from './index'
 
 describe('desktop host contract', () => {
+  it('cannot read or list local research material from a browser tab', async () => {
+    await expect(browserHost.files.readResearchFile('/tmp/real.pdf')).resolves.toBeNull()
+    await expect(browserHost.files.listResearchPapers('/tmp')).resolves.toBeNull()
+  })
+
   it('keeps browser fallback explicit for non-desktop runtimes', () => {
     expect(browserHost.kind).toBe('browser')
     expect(browserHost.isDesktop).toBe(false)

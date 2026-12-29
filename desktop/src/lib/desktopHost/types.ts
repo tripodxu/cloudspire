@@ -834,6 +834,10 @@ export type DesktopHost = {
     getPathForFile(file: File): string
     /** Reads a local image and returns a small data-URL thumbnail, or null. */
     readImagePreview(filePath: string): Promise<string | null>
+    /** Explicit local PDF, CSV or TSV from a user submission. Data is bare base64. */
+    readResearchFile(absolutePath: string): Promise<{ name: string; data: string } | null>
+    /** One level, sorted. A 65th path lets the caller report the 64-file import limit. */
+    listResearchPapers(absoluteDirectory: string): Promise<string[] | null>
   }
   events: {
     listen<T>(eventName: string, handler: (payload: T) => void): Promise<DesktopHostUnlisten>
