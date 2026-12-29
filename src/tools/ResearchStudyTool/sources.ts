@@ -12,7 +12,10 @@ const paper = z.strictObject({
   year: z.int().min(1000).max(9999).optional(),
 }).describe('Exact title plus DOI or author and year from the same original document header. Omit guesses.')
 export const evidenceLink = z.strictObject({
-  id: receiptId, quote: z.string().trim().min(6).max(640).describe('Unique verbatim passage, or exact substring of the statistic or executed output'),
+  id: receiptId,
+  quote: z.string().trim().min(6).max(640).optional().describe('Unique verbatim passage or execution output'),
+  metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
+    .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
   paper: paper.optional(),
 })
 export type EvidenceLink = z.infer<typeof evidenceLink>
@@ -20,6 +23,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   kind: StudyReceipt['kind'] | 'calculation'
   parentDigest?: string
   objective?: string
+  sourceHash?: string
 }
 export type StudySources = Map<string, StudySource>
 
@@ -34,13 +38,17 @@ function source(row: StudyReceipt): StudySource {
   // WebFetch often applies an LLM to markup. The output may help find a paper
   // but a quotation must come from readable original text.
   if (row.tool === 'WebFetch') return { ...row, kind: 'discovery' }
+  if (row.tool === 'Read' && row.complete && !row.generated && row.state === 'ok') {
+    return { ...row, sourceHash: createHash('sha256').update(row.text).digest('hex').slice(0, 12) }
+  }
   if (row.state !== 'ok' || row.kind !== 'other' || !row.tool.startsWith('mcp__')) return row
   try {
     const parsed = document.safeParse(JSON.parse(row.text))
     if (parsed.success) {
       const { text, name, sha256 } = parsed.data
       if (createHash('sha256').update(text).digest('hex') === sha256) {
-        return { ...row, text, kind: 'read', complete: true, digest: fingerprint(text), artifact: fingerprint(['document', name]) }
+        return { ...row, text, kind: 'read', complete: true, digest: fingerprint(text),
+          sourceHash: sha256.slice(0, 12), artifact: fingerprint(['document', name]) }
       }
     }
   } catch { /* Most tool results are not source documents. */ }
@@ -84,7 +92,7 @@ function hasTitle(header: string, title: string) {
   })
 }
 
-function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number) {
+function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number): 'body' | 'abstract' | false {
   const preamble = text.slice(0, Math.min(3600, start))
   const marker = preamble.matchAll(heading).next().value
   if (!marker) return false
@@ -120,20 +128,40 @@ export function samePaper(a: EvidenceLink, b: EvidenceLink) {
     compact(a.paper.title).toLowerCase() === compact(b.paper.title).toLowerCase()
 }
 
-export function auditLink(link: EvidenceLink, sources: StudySources) {
+type Passage = {
+  id: string, start?: number, end?: number, metric?: string, value?: number,
+  paper?: 'located', section?: 'body' | 'abstract',
+}
+type LinkResult = (Passage & { error?: never }) | { error: string, code: 'source' | 'quote' | 'identity' }
+
+function metricValue(item: StudySource, metric: string) {
+  let result: unknown = JSON.parse(item.text)
+  for (const key of metric.split('.')) {
+    if (!result || typeof result !== 'object' || !Object.hasOwn(result, key)) return
+    result = (result as Record<string, unknown>)[key]
+  }
+  if (typeof result === 'number' && Number.isFinite(result)) return result
+}
+
+export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
-  if (!item || !usable(item)) return { error: 'Read original text or run the check successfully, then inspect its receipt.' }
+  if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
+  if (link.metric && !link.quote && !link.paper && item.kind === 'calculation') {
+    const value = metricValue(item, link.metric)
+    if (value !== undefined) return { id: item.id, metric: link.metric, value }
+  }
+  if (!link.quote || link.metric) return { code: 'quote', error: 'Use one exact passage or one finite numeric path from the calculated statistics.' }
   const start = item.text.indexOf(link.quote)
   if (start < 0 || item.text.indexOf(link.quote, start + 1) !== -1 || !/[\p{L}\p{N}]/u.test(link.quote)) {
-    return { error: 'Choose a unique exact passage from the stated receipt. Do not paraphrase or quote a search snippet.' }
+    return { code: 'quote', error: 'Choose a unique exact passage from the stated receipt. Do not paraphrase or quote a search snippet.' }
   }
   if (clipped(item.text, start, start + link.quote.length) ||
       (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
-    return { error: 'Quote the full signed value with its metric, including precision and exponent.' }
+    return { code: 'quote', error: 'Quote the full signed value with its metric, including precision and exponent.' }
   }
   const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start)
   if (link.paper && !section) {
-    return { error: 'Recover matching title and identifier from the original header and a passage outside the bibliography, or omit the paper.' }
+    return { code: 'identity', error: 'Recover matching title and identifier from the original header and a passage outside the bibliography, or omit the paper.' }
   }
   return { id: item.id, start, end: start + link.quote.length, ...(section && { paper: 'located' as const, section }) }
 }

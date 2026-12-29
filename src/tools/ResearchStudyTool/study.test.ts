@@ -185,6 +185,32 @@ test('no accidental verification of observed number prefixes or slices of genera
   expect(s.run({ ...review({ basis, check }), deliveries: [{ write, read }] })).toMatchObject({ status: 'revise' })
 })
 
+test('metric references recover full precision and reject nulls, invalid paths and text masquerading as measurements', () => {
+  const s = session()
+  s.run(plan)
+  const body = ['month,x,y', ...Array.from({ length: 12 }, (_, i) =>
+    '2020-' + String(i + 1).padStart(2, '0') + ',1,' + (i + 1))].join('\n')
+  const source = s.tool('mcp__docs__get', { name: 'series.csv' }, data('series.csv', body)).id
+  const hash = createHash('sha256').update(body).digest('hex').slice(0, 12)
+  expect(s.inspect()).toMatchObject({ receipts: [{ id: source, sourceHash: hash }] })
+  const analysis = { action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' },
+    time: { column: 'month', cadence: 'month', aggregate: 'year', reduction: 'mean' } }
+  const score = s.run(analysis)
+  expect(score).toMatchObject({ status: 'computed', sourceHash: hash, statistics: {
+    valid: 12, aggregate: { valid: 1, paired: { mae: 5.5 } },
+  } })
+  const basis = { id: score.id, metric: 'aggregate.paired.mae' }
+  const check = s.tool('Read', { file_path: 'new' }, 'An additional verification source')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed', assessments: [{
+    links: [{ metric: 'aggregate.paired.mae', value: 5.5 }, { id: check.id }],
+  }] })
+  for (const metric of ['column', 'aggregate.diagnostics.estimate.pearson', 'new.value', 'constructor', 'valueOf']) {
+    expect(s.run(review({ basis: { ...basis, metric }, check }))).toMatchObject({ status: 'revise' })
+  }
+  expect(s.run(review({ basis: { id: source, metric: 'valid' }, check }))).toMatchObject({ status: 'revise' })
+  expect(s.run({ ...analysis, columns: { reference: 'x', estimate: 'x' } })).toMatchObject({ issues: [{ code: 'table' }] })
+})
+
 test('non-empirical tasks cannot erase unresolved comparisons or print arbitrary citations in limitations', () => {
   const s = session()
   s.run({ ...plan, purpose: 'design' })

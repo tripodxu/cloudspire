@@ -25,7 +25,8 @@ export function withStudyReminder(
   const { status } = latest.result as { status?: string }
   if (status === 'reviewed' || status === 'partial') return rows
   const recent = [...studySources(receipts.filter(r => r.index > latest.index).slice(-8)).values()]
-    .map(row => row.id + ' ' + row.kind + ' ' + (usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state))
+    .map(row => [row.id, row.kind, row.sourceHash, usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
+      .filter(Boolean).join(' '))
   const text = [
     'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
@@ -33,6 +34,7 @@ export function withStudyReminder(
     (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
+    remaining && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Distinguish any unreviewed results and outstanding gaps.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',
   ].filter(Boolean).join(' ')

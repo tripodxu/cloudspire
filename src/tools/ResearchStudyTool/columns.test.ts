@@ -91,6 +91,34 @@ test('correlation is centered, bounded, scale invariant and undefined for a cons
   expect(scaled.reference.populationStdDev / 1e280).toBeCloseTo(Math.sqrt(2 / 3), 14)
 })
 
+test('keeps signed extremes tied to data row numbers including gaps, not the filtered sample order', () => {
+  const stats = scoreTable('x,y\n1,NA\n10,2\n-5,1\n0,0', { reference: 'x', estimate: 'y' })
+  expect(stats.differences).toEqual({
+    direction: 'estimate - reference', negative: 1, zero: 1, positive: 1, oppositeSigns: 1,
+    minimum: { value: -8, row: 2 }, maximum: { value: 6, row: 3 },
+  })
+})
+
+test('recomputes paired errors on complete coarser samples rather than averaging individual errors', () => {
+  const columns = { reference: 'flux', estimate: 'test', baseline: 'control', keys: ['time'] }
+  const series = ['time,flux,test,control', ...Array.from({ length: 48 }, (_, i) => {
+    const day = Math.floor(i / 24) + 1, hour = i % 24
+    return '2024-04-0' + day + 'T' + String(hour).padStart(2, '0') + ':00Z,' + [day, day + (i % 2 ? -1 : 1), 0].join(',')
+  })].join('\n')
+  const axis = { cadence: 'hour', aggregate: 'day', reduction: 'mean', column: 'time', stamp: 'start' } as const
+  const out = scoreTable(series, columns, axis)
+  expect(out.paired?.mae).toBe(1)
+  expect(out.aggregate).toMatchObject({
+    valid: 2, paired: { mae: 0, rmse: 0 }, mseSkill: 1,
+    diagnostics: { reference: { mean: 1.5 }, estimate: { mean: 1.5, pearson: 1 } },
+    first: '2024-04-01', last: '2024-04-02',
+  })
+  expect(scoreTable(series, columns, { ...axis, reduction: 'sum' }).aggregate?.mean).toBe(36)
+  expect(() => scoreTable(series.replace('1,2,0', 'NA,2,0'), columns, axis)).toThrow(/missing/i)
+  expect(() => scoreTable(series, columns, { ...axis, column: 'absent' })).toThrow(/time/i)
+  expect(() => scoreTable(series, columns, { ...axis, column: 'test' })).toThrow(/time/i)
+})
+
 test('single-column statistics handle scientific notation, cancellation and gaps', () => {
   expect(computeColumn('\ufeffobs,val\n1e16,3\n1,2\n-1e16,1\nnull,0', 'obs')).toEqual({
     column: 'obs', rows: 4, valid: 3, missing: 1, minimum: -1e16, maximum: 1e16, sum: 1, mean: 1 / 3,

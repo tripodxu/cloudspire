@@ -3,6 +3,7 @@ import { groundedResearchText } from '../../shared/researchProse.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable } from './columns.js'
+import { timeAxisSpec } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
@@ -17,7 +18,7 @@ const plan = z.strictObject({
   })).min(1).max(8),
 })
 const compare = z.strictObject({ action: z.literal('compare'), objective, comparison: measurementSpec })
-const analyze = z.strictObject({ action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec })
+const analyze = z.strictObject({ action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec, time: timeAxisSpec.optional() })
 const review = z.strictObject({
   action: z.literal('review'),
   assessments: z.array(z.strictObject({
@@ -41,8 +42,10 @@ type State = {
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
 }
-type Issue = { objective?: string, advice: string }
-const revise = (advice: string) => ({ status: 'revise' as const, issues: [{ advice }] })
+type IssueCode = 'plan' | 'objective' | 'alignment' | 'coverage' | 'table' | 'source' | 'quote' | 'identity' |
+  'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation'
+type Issue = { code: IssueCode, objective?: string, advice: string }
+const revise = (code: IssueCode, advice: string) => ({ status: 'revise' as const, issues: [{ code, advice }] })
 
 function unique(input: Plan) {
   return new Set(input.objectives.map(row => row.id)).size === input.objectives.length
@@ -63,22 +66,26 @@ function alignment(state: State, id: string) {
 
 function calculate(input: z.infer<typeof analyze>, state: State) {
   const issue = alignment(state, input.objective)
-  if (issue) return revise(issue)
+  if (issue) return revise('alignment', issue)
   const source = state.sources.get(input.source)
   if (!source || !usable(source) || source.kind !== 'read' || !source.complete) {
-    return revise('Use inspect to select an intact original CSV/TSV read, not a range, generated file, search or command.')
+    return revise('source', 'Use inspect to select an intact original CSV/TSV read, not a range, generated file, search or command.')
   }
   try {
-    const statistics = scoreTable(source.text, input.columns)
     const pair = state.comparisons.get(input.objective)?.input.comparison
+    if (input.time?.reduction === 'sum' && pair &&
+        (pair.left.statistic !== 'accumulation' || pair.right.statistic !== 'accumulation')) {
+      return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
+    }
+    const statistics = scoreTable(source.text, input.columns, input.time)
     if (pair && (pair.left.coverage?.expected !== statistics.rows || pair.right.coverage?.expected !== statistics.rows ||
         pair.left.coverage?.valid !== statistics.valid || pair.right.coverage?.valid !== statistics.valid)) {
-      return revise('Measured row counts disagree with declared coverage. Reconcile gaps on a common sample and compare again.')
+      return revise('coverage', 'Measured row counts disagree with declared coverage. Reconcile gaps on a common sample. Check the requested source hash and scope, then compare again.')
     }
-    return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), statistics,
-      next: 'Inspect exclusions, key uniqueness and support, then challenge with an independent check. Statistics do not establish causality.' }
+    return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash, statistics,
+      next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions. Challenge with a distinct check and cite a numeric metric path in review.' }
   } catch (error) {
-    return revise(error instanceof Error ? error.message : 'Inspect numeric columns and missing values.')
+    return revise('table', error instanceof Error ? error.message : 'Inspect numeric columns and missing values.')
   }
 }
 
@@ -127,46 +134,46 @@ function execution(row: StudySource, since: number) {
 }
 
 function assess(row: Assessment, state: State, issues: Issue[]) {
-  const warn = (advice: string) => issues.push({ objective: row.id, advice })
+  const warn = (code: IssueCode, advice: string) => issues.push({ objective: row.id, code, advice })
   const decisive = row.verdict === 'supported' || row.verdict === 'refuted'
   const evidence = [row.basis, row.check]
   const prose = [row.claim, row.change ?? '', row.limitation ?? '']
   if (!groundedResearchText(prose, () => evidence.flatMap(link => link?.paper ? [link.paper.title] : []))) {
-    warn('Remove unsupported bibliographic claims and inline identifiers. Put original paper details on the corresponding evidence link.')
+    warn('citation', 'Remove unsupported bibliographic claims and inline identifiers. Put original paper details on the corresponding evidence link.')
   }
   const links = evidence.flatMap(link => {
     if (!link) return []
     const proof = auditLink(link, state.sources)
-    if (proof.error) { warn(proof.error); return [] }
+    if ('code' in proof) { warn(proof.code, proof.error); return [] }
     const item = state.sources.get(link.id)!
     if (item.kind === 'calculation' && (item.objective !== row.id ||
         item.index <= (state.comparisons.get(row.id)?.index ?? state.index))) {
-      warn('Recompute this objective on its aligned sample. A score for another objective or earlier comparison cannot be substituted.')
+      warn('objective', 'Recompute this objective on its aligned sample. A score for another objective or earlier comparison cannot be substituted.')
     }
-    if (decisive && proof.section === 'abstract') warn('Locate evidence in the body of the paper. An abstract alone is a lead.')
+    if (decisive && proof.section === 'abstract') warn('identity', 'Locate evidence in the body of the paper. An abstract alone is a lead.')
     return [proof]
   })
   if (!decisive) {
-    if (!row.limitation) warn('Name the missing evidence or uncertainty and the next discriminating check.')
+    if (!row.limitation) warn('limitation', 'Name the missing evidence or uncertainty and the next discriminating check.')
   } else {
     const a = row.basis && state.sources.get(row.basis.id)
     const b = row.check && state.sources.get(row.check.id)
     if (!a || !b || !distinct(a, b) || (row.basis && row.check && samePaper(row.basis, row.check))) {
-      warn('Provide both primary evidence and a different cross-check. A copy or rescoring the same input is not independent.')
+      warn('dependent', 'Provide both primary evidence and a different cross-check. A copy or rescoring the same input is not independent.')
     }
     if (state.plan.purpose === 'literature' && (!row.basis?.paper || !row.check?.paper)) {
-      warn('Locate each paper in original text with title and identifier before citing findings.')
+      warn('identity', 'Locate each paper in original text with title and identifier before citing findings.')
     }
     const issue = alignment(state, row.id)
-    if (issue) warn(issue)
+    if (issue) warn('alignment', issue)
     const since = state.comparisons.get(row.id)?.index ?? state.index
     if (state.plan.purpose === 'analysis' && ![a, b].some(item => item && execution(item, since))) {
-      warn('Run the analysis after planning and alignment, or report the specific blocker. A saved script is not a run.')
+      warn('execution', 'Run the analysis after planning and alignment, or report the specific blocker. A saved script is not a run.')
     }
     const earlier = state.verdicts.get(row.id)
     if (earlier && earlier.verdict !== row.verdict && (!row.change || ![a, b].some(item =>
       item && (state.plan.purpose === 'analysis' ? execution(item, earlier.index) : item.started > earlier.index)))) {
-      warn('Explain what changed and repeat the test with new evidence before reversing the verdict.')
+      warn('reversal', 'Explain what changed and repeat the test with new evidence before reversing the verdict.')
     }
   }
   return { id: row.id, verdict: row.verdict, links }
@@ -176,13 +183,13 @@ function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boo
   const ids = new Set(input.assessments.map(item => item.id))
   if (ids.size !== input.assessments.length || ids.size !== state.plan.objectives.length ||
       !state.plan.objectives.every(item => ids.has(item.id))) {
-    return revise('Assess every original objective exactly once, including negative and missing results.')
+    return revise('objective', 'Assess every original objective exactly once, including negative and missing results.')
   }
   const issues: Issue[] = []
   const assessments = input.assessments.map(row => assess(row, state, issues))
   const blocked = assessments.filter(item => item.verdict === 'blocked').length
   const partial = assessments.some(item => item.verdict === 'inconclusive' || item.verdict === 'blocked')
-  if (truncated && !partial) issues.push({ advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
+  if (truncated && !partial) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
   const artifacts = new Set<string>()
   for (const item of input.deliveries ?? []) {
     const write = state.sources.get(item.write)
@@ -190,7 +197,7 @@ function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boo
     if (write?.kind !== 'write' || write.state !== 'ok' || !write.artifact || read?.kind !== 'read' ||
         !read.complete || read.state !== 'ok' || read.artifact !== write.artifact || read.started <= write.index ||
         [...state.sources.values()].some(row => row.kind === 'write' && row.state !== 'failed' && row.artifact === write.artifact && row.index > write.index)) {
-      issues.push({ advice: 'Read the complete deliverable after its last successful write, in a separate call.' })
+      issues.push({ code: 'delivery', advice: 'Read the complete deliverable after its last successful write, in a separate call.' })
     } else artifacts.add(write.artifact)
   }
   if (issues.length) return { status: 'revise', issues, blocked }
@@ -211,19 +218,19 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usable(row),
-        ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated }),
+        ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
       })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
   }
   if (input.action === 'plan') {
     if (!unique(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
-      return { action, ...revise('Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
+      return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
       next: 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
   }
-  if (!state) return { action, ...revise('Start by recording one plan with stable objective IDs.') }
+  if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'review') return { action, ...reviewStudy(input, state, history.truncated) }
-  if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('Use the objective ID from plan.') }
+  if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
   if (input.action === 'compare') return { action, ...compareMeasurements(input.comparison) }
   return { action, ...calculate(input, state) }
 }
