@@ -56,9 +56,16 @@ export function hasResearchSource(text: string) {
     /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text
 }
 
+// Only a complete description of where the papers are is a label. An
+// instruction to move files or a question about a directory stays in chat.
+const paperLocation = /^(?:我的|[这這](?:些|[几幾]?[篇份]))?(?:文[献獻]|[论論]文|文章|附件|PDF|[资資]料)\s*(?:都|就|全都|也)?(?:存放|放|保存|存)?在了?(?:[这這](?:里|裡|[个個](?:文件夹|資料夾|目[录錄])))?$/iu
+const englishLocation = /^(?:(?:my|the|these)\s+)?(?:papers?|pdfs?|articles?)\s+(?:is|are)\s+(?:(?:stored|located|saved)\s+)?(?:in|at|under)(?:\s+(?:this|the)\s+(?:folder|directory))?$/i
+const libraryOnly = /^(?:请|請)?(?:帮我|幫我)?(?:入[库庫]|(?:存入|加入|添加到?)文[献獻][库庫])$/u
+
 function isPaperLabel(value: string) {
   const label = trimLabel(withoutLocalDirectives(value).replace(/\s+/g, ' ').trim().replace(importPrefix, ''))
-  return paperLabel.test(label.replace(/\s*(?:也|并|和|及|以及|、|\band)$/i, ''))
+  const caption = label.replace(/\s*(?:也|并|和|以及|及|、|\band)$/i, '')
+  return paperLabel.test(caption) || paperLocation.test(caption) || englishLocation.test(caption) || libraryOnly.test(caption)
 }
 
 function relativeFile(line: string) {
@@ -196,7 +203,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       const prefix = trimLabel(line.slice(0, folder.index))
       const path = folder[1]!.trim()
       if ((isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
-          !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$]/.test(path) && !fileMention.test(path)) {
+          !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         addFile(path, true)
         const suffix = trimLabel(line.slice(folder.index + folder[0].length))
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()

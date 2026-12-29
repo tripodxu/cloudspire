@@ -48,6 +48,29 @@ describe('one composer for research', () => {
     expect(route('请导入这篇论文：docs/paper.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\docs\\paper.pdf' }] })
     expect(route('帮我导入这篇论文', false, [{ path }])).toMatchObject({ papers: [{ path }] })
   })
+  it('treats conversational descriptions of a paper location as a source, not a question', () => {
+    const folder = 'D:\\观测资料\\长江流域'
+    const path = folder + '\\Paper A.pdf'
+    for (const enabled of [false, true]) {
+      for (const prefix of ['我的文献都在 ', '这几篇论文放在了 ', '文献就在这个文件夹：', '論文都放在這個資料夾：',
+        'My papers are in ', 'The PDFs are located in this folder: ']) {
+        expect(route(prefix + folder, enabled)).toMatchObject({
+          type: 'local', innovate: enabled, folders: [folder], question: '',
+        })
+      }
+      expect(route('我的论文都在 ' + path + ' 和 E:\\资料\\B.pdf', enabled)).toMatchObject({
+        type: 'local', question: '', papers: [{ path }, { path: 'E:\\资料\\B.pdf' }],
+      })
+      expect(route(path + '，帮我入库', enabled)).toMatchObject({ type: 'local', question: '', papers: [{ path }] })
+    }
+    expect(route('我的文献都放在了 ' + folder + '，比较两种估计方法')).toMatchObject({
+      folders: [folder], question: '比较两种估计方法',
+    })
+    expect(route('这些论文放在 ' + folder + ' 是否合适？', false)).toBeUndefined()
+    expect(route('把下载的文献放在 ' + folder, false)).toBeUndefined()
+    expect(route('我想了解放在 ' + folder + ' 的资料', false)).toBeUndefined()
+    expect(route('我的文献都在 ' + folder + '，不要读取', true)).toMatchObject({ type: 'error' })
+  })
   it('keeps normal writing and coding requests out of the library with the switch off', () => {
     const path = 'D:\\论文\\a.pdf'
     for (const text of ['翻译这篇论文', '检查论文的引文', '帮我修改摘要', '修复读取论文的逻辑', 'Translate the paper']) {
