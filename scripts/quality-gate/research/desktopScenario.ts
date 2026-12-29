@@ -13,7 +13,9 @@ import {
   DESKTOP_UI_SMOKE_ATTENTION_TAB,
 } from '../desktop-smoke/deterministic'
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
-import { assistantFileName, assistantQuestion, columns, grid, ordinaryPrompt, signalTable } from './desktopAssistant'
+import {
+  assistantFileName, assistantQuestion, columns, draftExcerpt, grid, ordinaryPrompt, paperTableQuestion, signalTable,
+} from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -199,7 +201,11 @@ async function permission() {
 }
 
 async function submitLocal(text: string) {
-  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, text)
+  // A plain Enter submits. Keep paths on separate lines in the same editor.
+  for (const [index, line] of text.split('\n').entries()) {
+    if (index) await step('press', 'Shift+Enter')
+    await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, line)
+  }
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
 }
@@ -270,10 +276,42 @@ async function localChanges(response: string, off: Status, composerOff: string) 
   await wait('!' + one(response) + ' && ' + composerOff)
 }
 
+// The provider only admits the previous proposal and critique, then the
+// ordinary title. Neither of these local turns has a model allowance.
+async function localPaperComparison(response: string, off: Status, composerOff: string) {
+  const { translate } = await import('../../../desktop/src/i18n/catalog')
+  const ready = response + '[data-stage="ready"]'
+  const result = ready + ' section h4'
+  const location = translate('en', 'research.library.reader.location', { page: 1, paragraph: 2 })
+  const turns = [
+    { name: 'joint', text: paperTableQuestion(pdf!, join(home!, signalTable.name)), delta: '−9', minutes: 30 },
+    { name: 'joint-follow-up', text: signalTable.earlier, delta: '−6', minutes: 19 },
+  ]
+  for (const { name, text, delta, minutes } of turns) {
+    await submitLocal(text)
+    await wait([
+      composerOff, contains(ready + ' h2', translate('en', 'research.assistant.tablePapers')),
+      contains(ready, translate('en', 'research.assistant.tablePapersLimit')),
+      contains(ready + ' h3', signalTable.name), contains(result, signalTable.field),
+      contains(result, translate('en', 'research.assistant.tableChange', { delta })),
+      contains(result, translate('en', 'research.assistant.tableElapsed', { minutes })),
+      all(ready + ' code') + '.map(el=>el.textContent).join(",")==="01,1"',
+      all(ready + ' figure') + '.some(el=>el.querySelector("figcaption")?.innerText.includes(' + quote(location) +
+        ') && el.querySelector("blockquote")?.innerText.includes(' + quote(draftExcerpt) + '))',
+      '!' + one(ready + ' [data-testid="research-assistant-details"]'),
+      '!' + contains(ready, home!), '!' + contains(ready, '7314.625'),
+    ].join(' && '))
+    await observe('assistant ' + name, { ...off, papers: true })
+    await shot('assistant-' + name)
+  }
+  await click(translate('en', 'common.close'), ready)
+  await wait('!' + one(response) + ' && ' + composerOff)
+  await observe('assistant joint closed', off)
+}
+
 // Exercise the normal composer, its native switch and the production report.
 // No form values, research endpoints, grants or store mutations are injected.
 async function assistant() {
-  const { draftExcerpt } = await import('./desktopDraft')
   const off = { papers: false, github: false, brainstorm: false }
   const active = { ...off, papers: true, brainstorm: true }
   const switches = all('[role="switch"]') + '.filter(el=>el.getClientRects().length && ' +
@@ -320,11 +358,13 @@ async function assistant() {
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
   await observe('assistant disabled', off)
+  await localPaperComparison(response, off, composerOff)
   await step('type', editor, ordinaryPrompt)
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait(contains('body', 'Echo: ' + ordinaryPrompt) + ' && ' +
-    contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName))
+    contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName) +
+    ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt))
   await observe('ordinary conversation', off)
   await shot('assistant-back-to-chat')
 }
@@ -352,7 +392,7 @@ const visibleTrialRow = (selector: string) => '!!' + one(selector) + ' && ' + al
   'el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})'
 
 async function openTrialDraft(study: string) {
-  const { draftQuestion, draftExcerpt } = await import('./desktopDraft')
+  const { draftQuestion } = await import('./desktopDraft')
   const source = study + ' section[aria-label] '
   const field = study + ' textarea[required]'
   await wait('!!' + one(field) + ' && !!' + one(study + ' input[max="12"]:enabled'))

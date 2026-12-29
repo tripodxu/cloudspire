@@ -4,6 +4,7 @@ import type { ResearchDatasetMetadata } from '../../../desktop/src/lib/desktopHo
 
 export const assistantFileName = 'outside project study.pdf'
 export const assistantQuestion = 'Can this rainfall event reach 35 mm in 24 hours?'
+export const draftExcerpt = 'A rainfall event may extend across the full day. Check every hourly interval before adding amounts.'
 export const ordinaryPrompt = 'Reply to this ordinary message.'
 export const grid = {
   name: 'isolated-grid.nc', variable: 'reading_g17',
@@ -30,6 +31,11 @@ export const signalTable = {
   restricted: 'keep only QC = 01; ' + change + '30Z',
   absent: change + '20Z',
   expanded: 'keep only QC = 01 or 1; ' + change + '30Z',
+  earlier: change + '19Z',
+}
+
+export function paperTableQuestion(pdf: string, table: string) {
+  return [signalTable.expanded, '"' + pdf + '"', '"' + table + '"'].join('\n')
 }
 
 export type AssistantFile = { path: string; data: string }
@@ -91,7 +97,8 @@ export function verifyNoInventory(raw: string) {
 export function verifyAssistantHistory(raw: string) {
   const records = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
   verifyNoInventory(raw)
-  assert.ok(!raw.includes(assistantFileName), 'Research path leaked to the ordinary transcript')
+  assert.ok([assistantFileName, assistantQuestion, draftExcerpt].every(marker => !raw.includes(marker)),
+    'Research material leaked to the ordinary transcript')
   assert.deepEqual(records.filter(row => row.type === 'user').map(row => row.message.content), [ordinaryPrompt])
   assert.ok(records.some(row => row.type === 'assistant' &&
     row.message.content?.some((block: { text?: string }) => block.text === 'Echo: ' + ordinaryPrompt)))

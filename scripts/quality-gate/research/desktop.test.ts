@@ -5,7 +5,7 @@ import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
 import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
-  assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, signalTable,
+  assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
   verifyAssistantHistory,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
@@ -120,13 +120,38 @@ test('assistant table dialogue distinguishes a rejected code, absent label and e
     change: { result: { change: { status: 'computed', delta: -9, elapsedMinutes: 30 } } } })
 })
 
-test('ordinary transcript checks reject inventory markers even outside user chat bubbles', () => {
+test.each(['D:\\test folder\\', '/test folder/'])('local joint question in %s retains the filter on a new endpoint without resending paths', async folder => {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const pdf = folder + assistantFileName
+  const path = folder + signalTable.name
+  const options = { enabled: false, attachments: [], workDir: folder + 'project' }
+  const first = planResearch({ ...options, text: paperTableQuestion(pdf, path), reuse: false })
+  const local = { type: 'local', localOnly: true, innovate: false, sync: false, samples: [path] }
+  expect(first).toMatchObject({ ...local, papers: [{ path: pdf }] })
+  if (first?.type !== 'local') throw Error('Expected a local paper and table')
+  const csv = atob(signalTable.data)
+  const table = inspectLocalTable(csv, first.question)
+  expect(table.change?.result.change).toMatchObject({ status: 'computed', delta: -9, elapsedMinutes: 30 })
+  const follow = planResearch({
+    ...options, text: signalTable.earlier, reuse: true, loaded: { readable: 1, repositories: [] },
+    pendingTable: first.samples, pendingColumns: [table.columns.map(column => column.name)],
+  })
+  expect(follow).toMatchObject({ ...local, papers: [], tableFollowUp: true })
+  if (follow?.type !== 'local') throw Error('Expected a local follow-up')
+  expect(inspectLocalTable(csv, follow.question, undefined, table.quality)).toMatchObject({
+    quality: { allow: ['01', '1'] }, qualityRejected: 1,
+    change: { result: { change: { status: 'computed', delta: -6, elapsedMinutes: 19 } } },
+  })
+})
+
+test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
   const rows = [
     { type: 'user', message: { content: ordinaryPrompt } },
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
   ]
   for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields,
-    signalTable.name, signalTable.absent, signalTable.data, '7314.625']) {
+    signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
     expect(() => verifyAssistantHistory(raw)).toThrow()
   }

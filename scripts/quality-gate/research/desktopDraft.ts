@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText'
-import { assistantFileName, assistantQuestion, ordinaryPrompt, verifyNoInventory } from './desktopAssistant'
+import { assistantFileName, assistantQuestion, draftExcerpt, ordinaryPrompt, verifyNoInventory } from './desktopAssistant'
 
+export { draftExcerpt }
 export const draftQuestion = 'Can the synthetic rainfall event reach the specified total?\n' +
   'Local trial: 24-hour rainfall ≥ 35 mm; end 2024-07-02T00:00Z'
-export const draftExcerpt = 'A rainfall event may extend across the full day. Check every hourly interval before adding amounts.'
 
 const citations = [{ id: 'E1', relation: 'background' }]
 const design = {

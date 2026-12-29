@@ -20,7 +20,7 @@ No arguments only shows this text. --self-test parses fixture code without start
 --trial checks one synthetic 24-hour rainfall, missing-row correction, verification and in-memory export.
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
---assistant checks local NetCDF, table headers, filtered endpoint changes, the chat switch, a PDF, critique and ordinary chat isolation.
+--assistant checks local NetCDF, table headers, filtered endpoint changes, PDF critique, a joint paper and table follow-up with the switch off, and ordinary chat isolation.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
 The integrated run clicks the ordinary Write permission and traces two local sources.
 Only --full --only appearance starts the separate locale/theme/viewport and keyboard matrix.
