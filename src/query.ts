@@ -620,6 +620,7 @@ async function* queryLoop(
     // loop-exit signal. If false after streaming, we're done (modulo stop-hook retry).
     const toolUseBlocks: ToolUseBlock[] = []
     let needsFollowUp = false
+    let delivery = false
 
     queryCheckpoint('query_setup_start')
     const useStreamingToolExecution = config.gates.streamingToolExecution
@@ -768,7 +769,7 @@ async function* queryLoop(
           )
           // A tool result from the last permitted call has no subsequent
           // turn in which to answer. Only an active main study reserves it.
-          const delivery = !projection && remaining === 1 && requestMessages !== messagesForQuery
+          delivery = !projection && remaining === 1 && requestMessages !== messagesForQuery
           const guard = delivery ? createStudyDeliveryGuard() : undefined
           for await (const rawEvent of deps.callModel({
             messages: prependUserContext(requestMessages, userContext),
@@ -1450,7 +1451,9 @@ async function* queryLoop(
         // Only the actual capped request can authorize a clean replay. The
         // API layer records a larger, model-bounded budget for native routes;
         // transformed/omitted or explicit budgets use ordinary continuation.
-        const retryBudget = getOutputLimitRetryBudget(lastMessage)
+        // Both replay and continuation spend another request even when they
+        // reuse a logical turn. A capped study has spent its last one on delivery.
+        const retryBudget = delivery ? undefined : getOutputLimitRetryBudget(lastMessage)
         if (retryBudget !== undefined && maxOutputTokensOverride === undefined) {
           logEvent('tengu_max_tokens_escalate', {
             escalatedTo: retryBudget,
@@ -1471,7 +1474,7 @@ async function* queryLoop(
           continue
         }
 
-        if (maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
+        if (!delivery && maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
           const recoveryMessage = createUserMessage({
             content:
               `Output token limit hit. Resume directly — no apology, no recap of what you were doing. ` +

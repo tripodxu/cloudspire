@@ -169,6 +169,7 @@ const extreme = numbers('row', 'value')
 const statsFields: Projection = {
   ...numbers('rows', 'valid', 'missing', 'minimum', 'maximum', 'sum', 'mean', 'mseSkill'),
   uniqueKeys: 'boolean', paired: errors, baseline: errors,
+  ordering: numbers('concordant', 'discordant', 'tiedReference', 'tiedEstimate', 'tiedBoth', 'pairs'),
   diagnostics: { reference: numbers('mean', 'populationStdDev'), estimate: diagnostic, baseline: diagnostic },
   differences: {
     ...numbers('negative', 'zero', 'positive', 'oppositeSigns'), minimum: extreme, maximum: extreme,
@@ -287,7 +288,9 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     const timeout = setTimeout(() => { control.abort(); cli.kill() }, options.seconds * 1000)
     let answer = '', malformed = false
     let stopReason = 'no_result', resultError = false
-    let maxTokenStops = 0, limitCounted = false
+    // Count streamed replies, not turns. Recovery may reuse the same logical turn.
+    const truncatedReplies: number[] = []
+    let replies = 0, limitCounted = false
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
     const calls: StudyCall[] = []
@@ -305,9 +308,12 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         // The completed assistant block precedes message_delta. A later retry
         // can succeed, so the final result alone hides earlier truncations.
         if (frame.type === 'stream_event') {
-          if (frame.event?.type === 'message_start') limitCounted = false
+          if (frame.event?.type === 'message_start') {
+            replies++
+            limitCounted = false
+          }
           if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens' && !limitCounted) {
-            maxTokenStops++
+            truncatedReplies.push(replies || gateway.receipts.length)
             limitCounted = true
           }
           continue
@@ -356,7 +362,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           resultError = frame.is_error === true
           stopReason = ['end_turn', 'max_tokens', 'tool_use', 'stop_sequence', 'refusal', 'pause_turn', 'model_context_window_exceeded']
             .includes(frame.stop_reason) ? frame.stop_reason : 'unknown'
-          if (stopReason === 'max_tokens' && !limitCounted) maxTokenStops++
+          if (stopReason === 'max_tokens' && !limitCounted) truncatedReplies.push(replies || gateway.receipts.length)
           usage = frame.usage
           if (!frame.is_error && frame.subtype === 'success' && typeof frame.result === 'string') answer = frame.result
         }
@@ -366,8 +372,10 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         !malformed && exit === 0 && answer.trim() && matchesStudyTools(available, options.baseline) &&
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
       return {
-        answer, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason, maxTokenStops,
+        answer, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        maxTokenStops: truncatedReplies.length, truncatedReplies,
         usage, malformed, permissions: { mode: 'dontAsk', available }, calls, requests: gateway.receipts,
+        ...(gateway.blocked() && { rejectedBy: gateway.rejectedBy() }),
       }
     } finally {
       clearTimeout(timeout)

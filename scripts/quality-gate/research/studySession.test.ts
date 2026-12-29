@@ -176,7 +176,13 @@ test('only computed analyses can retain bounded numeric statistics and a short s
         negative: 2, zero: 0, positive: 1, oppositeSigns: 1,
         minimum: { row: 2, value: -9, text: 'private row' }, maximum: { row: 3, value: 2 },
       },
-      aggregate: { rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 }, aggregate: { rows: 50 } },
+      ordering: { concordant: 1, discordant: 1, tiedReference: 0, tiedEstimate: 1, tiedBoth: 0, pairs: 3,
+        label: 'private ranking', unknown: 121 },
+      aggregate: {
+        rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 }, aggregate: { rows: 50 },
+        ordering: { concordant: 0, discordant: 0, tiedReference: 0, tiedEstimate: 0, tiedBoth: 1, pairs: 1,
+          label: 'private aggregation', unknown: 903 },
+      },
     },
   }
   const result = summarizeStudyResult('analyze', JSON.stringify(input))
@@ -193,10 +199,16 @@ test('only computed analyses can retain bounded numeric statistics and a short s
         negative: 2, zero: 0, positive: 1, oppositeSigns: 1,
         minimum: { row: 2, value: -9 }, maximum: { row: 3, value: 2 },
       },
-      aggregate: { rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 } },
+      ordering: { concordant: 1, discordant: 1, tiedReference: 0, tiedEstimate: 1, tiedBoth: 0, pairs: 3 },
+      aggregate: {
+        rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 },
+        ordering: { concordant: 0, discordant: 0, tiedReference: 0, tiedEstimate: 0, tiedBoth: 1, pairs: 1 },
+      },
     },
   })
-  const unsafe = JSON.stringify({ ...input, sourceHash: '0123456789ab-private', statistics: { mean: 'private' } })
+  const unsafe = JSON.stringify({ ...input, sourceHash: '0123456789ab-private', statistics: {
+    mean: 'private', ordering: { concordant: 'private ranking' }, aggregate: { ordering: { pairs: 'private count' } },
+  } })
   expect(summarizeStudyResult('analyze', unsafe)).not.toHaveProperty('sourceHash')
   expect(JSON.stringify(summarizeStudyResult('analyze', unsafe))).not.toContain('private')
   expect(summarizeStudyResult('analyze', JSON.stringify({ ...input, status: 'revise' }))).not.toHaveProperty('statistics')
@@ -231,6 +243,7 @@ for (const baseline of [true, false]) test('the loopback gateway requires the ex
     expect(attempts).toBe(1)
     expect(gateway.receipts[0]?.status).toBe(200)
     expect(gateway.blocked()).toBe(true)
+    expect(gateway.rejectedBy()).toEqual(['model', 'output', 'tools', 'budget'])
   } finally { gateway.close() }
 })
 
@@ -416,7 +429,10 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   }
 }, 60_000)
 
-test('a capped research session reserves its last request for delivery even after an output recovery', async () => {
+for (const finalCutoff of [false, true]) test(finalCutoff
+  ? 'a truncated final study answer keeps the output limit error without requesting another turn'
+  : 'a capped research session reserves its last request for delivery even after an output recovery', async () => {
+  const maxTurns = finalCutoff ? 3 : 4
   const f = fixture()
   let replies = 0
   const mock = startMockLlmServer((): MockReply => {
@@ -428,7 +444,7 @@ test('a capped research session reserves its last request for delivery even afte
         ],
       } },
     ] }
-    if (replies === 3) return { kind: 'message', stopReason: 'tool_use', content: [
+    if (replies === maxTurns - 1) return { kind: 'message', stopReason: 'tool_use', content: [
       { type: 'tool_use', name: 'ResearchStudy', id: 'review', input: {
         action: 'review', assessments: [
           { id: 'e', verdict: 'blocked', claim: 'No original.', limitation: 'Acquire the source.' },
@@ -438,21 +454,29 @@ test('a capped research session reserves its last request for delivery even afte
     return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'The result remains unconfirmed.' }] }
   })
   try {
-    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '4']), async () => ({
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', String(maxTurns)]), async () => ({
       model: 'mock-model', close() {},
       async send(body, signal) {
         const reply = await fetch(mock.url + '/v1/messages', {
           method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
         })
-        if (replies !== 2) return reply
+        if (replies !== (finalCutoff ? maxTurns : 2)) return reply
         const stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
         return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
       },
     }))
-    expect(record).toMatchObject({ status: 'completed', maxTokenStops: 1, evidence: { reviewStatus: 'partial' } })
-    expect(record.requests).toHaveLength(4)
-    expect(record.requests.slice(0, 3).every(row => !row.forcedNoTools)).toBe(true)
-    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true })
+    // The gateway refuses excess requests locally, so counting upstream
+    // replies alone would miss an attempted recovery after the final turn.
+    expect(record).toMatchObject({
+      status: finalCutoff ? 'failed' : 'completed', resultError: finalCutoff,
+      maxTokenStops: 1, truncatedReplies: [finalCutoff ? maxTurns : 2], evidence: { reviewStatus: 'partial' },
+    })
+    expect(record).not.toHaveProperty('rejectedBy')
+    if (!('requests' in record)) throw Error('Missing study requests')
+    expect(record.requests).toHaveLength(maxTurns)
+    expect(record.requests.slice(0, -1).every(row => !row.forcedNoTools)).toBe(true)
+    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
+    if (finalCutoff) expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe('')
   } finally {
     await mock.stop()
     f.cleanup()

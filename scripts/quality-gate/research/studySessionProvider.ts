@@ -138,7 +138,8 @@ function deliveryFlags(body: StudyRequest) {
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
   const key = crypto.randomUUID()
   const receipts: (ReturnType<typeof deliveryFlags> & { bytes: number; maxTokens: number; status: number })[] = []
-  let rejected = false
+  // Keep no model-supplied values, request fragments or server errors in diagnostics.
+  const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
     async fetch(request) {
@@ -148,10 +149,14 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       const flags = deliveryFlags(body)
       const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length
-      if (signal.aborted || receipts.length >= maxTurns || body.model !== target.model ||
-        !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ||
-        !Array.isArray(body.tools) || (!delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))) {
-        rejected = true
+      const reason = signal.aborted ? 'aborted'
+        : receipts.length >= maxTurns ? 'budget'
+        : body.model !== target.model ? 'model'
+        : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ? 'output'
+        : !Array.isArray(body.tools) || (!delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
+          ? 'tools' : undefined
+      if (reason) {
+        rejected.add(reason)
         return new Response(null, { status: 400 })
       }
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
@@ -168,5 +173,8 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       return new Response(null, { status: 400 })
     },
   })
-  return { key, endpoint: server.url.origin, receipts, blocked: () => rejected, close: () => server.stop(true) }
+  return {
+    key, endpoint: server.url.origin, receipts, blocked: () => rejected.size > 0,
+    rejectedBy: () => [...rejected], close: () => server.stop(true),
+  }
 }

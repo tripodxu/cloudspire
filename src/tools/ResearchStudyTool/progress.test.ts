@@ -22,6 +22,8 @@ test('the last two bounded requests preserve a review and answer even after a pa
   expect(reminder(active, 2)).toContain('last opportunity')
   expect(reminder(active, 1)).toContain('final answer')
   expect(reminder(done, 1)).toContain('final answer')
+  expect(reminder(done, 1)).not.toContain('separate calls')
+  expect(reminder(done, 1)).toContain('without tools')
   expect(withStudyReminder(done, tools, undefined, 4)).toBe(done)
   const plain = [user] as Message[]
   expect(withStudyReminder(plain, tools, undefined, 1)).toBe(plain)
