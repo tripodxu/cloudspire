@@ -472,6 +472,64 @@ describe('one composer for research', () => {
     }
   })
 
+  it('accepts a research question explicitly about the supplied papers and observations without requiring a metric', () => {
+    const folder = '/project/literature', table = '/project/observations.csv'
+    for (const enabled of [false, true]) {
+      for (const question of [
+        '结合论文和观测，为什么夜间风速偏高？',
+        '这些文献能否解释观测中的日变化？',
+        'Can the papers explain the pattern in the measurements?',
+        'Is the literature consistent with the observations?',
+        'Why do the observations disagree with the published studies?',
+      ]) {
+        const text = ['文献目录：' + folder, table, question].join('\n')
+        expect(route(text, enabled), question).toMatchObject({
+          type: 'local', localOnly: true, reuse: false, folders: [folder], samples: [table], question, innovate: enabled,
+        })
+        const follow = planResearch({
+          text: question, enabled, workDir: cwd, attachments: [], pendingTable: [table], reuse: true,
+          loaded: { readable: 1, repositories: [] },
+        })
+        expect(follow, question).toMatchObject({
+          type: 'local', tableFollowUp: true, localOnly: true, reuse: false, samples: [table], question,
+        })
+      }
+    }
+  })
+
+  it('keeps observation-specific questions local even without an innovation or a paper selection', () => {
+    const samples = ['/project/measurements.tsv']
+    for (const enabled of [false, true]) {
+      const follow = (text: string) => planResearch({
+        text, enabled, workDir: cwd, attachments: [], pendingTable: samples, reuse: false,
+      })
+      for (const question of [
+        '刚才观测里站号 X17 的 31.2 ℃ 为什么偏高？', '上述观测能否支持这个解释？',
+        '這批觀測的異常集中在哪裡？', '这些测量值为何偏高？',
+        'Why is station X17 unusual in the observations above?', 'Why do these measurements diverge at night?',
+        '请检查刚才的观测是否异常', 'Can you check these measurements for anomalies?',
+        '这些数据能否支持原来的假设？', 'Why are these data skewed?',
+      ]) expect(follow(question), question).toMatchObject({
+        type: 'local', localOnly: true, tableFollowUp: true, samples, question, papers: [], folders: [], sync: false,
+      })
+      for (const text of ['为什么夜间风速偏高？', '什么是观测数据？', '刚才提到的观测仪器怎么校准？',
+        '这篇论文的研究数据是什么？', 'Explain what these studies say about measurement methods.',
+        '这些观测仪器是如何校准的？', 'How do these measurement methods work?',
+        '这些数据结构有哪些区别？', '上面的数据库要怎么连接？', 'How do these data structures work?']) {
+        expect(follow(text), text).toEqual(enabled ? { type: 'agent' } : undefined)
+      }
+      for (const text of ['不要读取刚才的观测，为什么夜间偏高？', '这批观测为何偏高？\n../private.csv',
+        '刚才观测为何偏高？\nD:\\private\\raw.dat', 'Why are these measurements high? https://example.org/a']) {
+        expect(follow(text), text).toMatchObject({ type: 'error' })
+      }
+      const fresh = follow('刚才观测为何偏高？\n/tmp/replacement.csv')
+      expect(fresh).toMatchObject({ type: 'local', samples: ['/tmp/replacement.csv'] })
+      expect(fresh).not.toHaveProperty('tableFollowUp')
+      expect(follow('/clear')).toBeUndefined()
+      expect(follow('写一个脚本解释刚才观测中的异常')?.type).not.toBe('local')
+    }
+  })
+
   it('treats complete POSIX research file lines with spaces in the first directory as literal paths', () => {
     const question = 'keep only QC = 01 or 1; change in sensor from 2016-05-09T00:00Z to 2016-05-09T00:30Z'
     for (const enabled of [false, true]) {

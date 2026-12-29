@@ -79,6 +79,7 @@ const tableQuestion = /分析|盘点|盤點|概览|概覽|字段|欄位|列名|�
 
 const tableMetric = /缺[测測失]|均[值方]|平均|[误誤]差|偏差|[两兩这這哪各几幾]列|这[张份个]表|這[張份個]表|[栏欄]位|行[数數]|列名|[该該此]表|欠損|결측|평균|오차|\b(?:columns?|rows?|missing|mean|bias|mae|rmse|pearson|this table|the table)\b/iu
 const editFile = /修改|重命名|[编編][辑輯]|翻[译譯]|翻訳|번역|\b(?:translate|modify|edit|rename|refactor)\b/iu
+const repairTask = /修[复復]|重构|调试|\b(?:fix|debug)\b/iu
 const measuredAmount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)/iu
 const normalized = (value: string) => value.normalize('NFKC').trim().toLowerCase()
 
@@ -194,7 +195,7 @@ function localDataRequest(text: string, commands: string, attachments: ComposerS
   }
   if (negative.test(commands) || declineData.test(commands)) return problem()
   if (!binary) return
-  if (editFile.test(commands) || buildFailure.test(commands) || /修[复復]|重构|调试|\b(?:fix|debug)\b/iu.test(commands)) {
+  if (editFile.test(commands) || buildFailure.test(commands) || repairTask.test(commands)) {
     return attached ? problem() : undefined
   }
   if (commands.length > 32768 || table || attachments.length > 1 || chatOnly.test(commands) ||
@@ -267,6 +268,21 @@ const studyIntent = /假[设設]|[证證][据據]|反[证證]|[复復][核驗验
 const tableSubject = /(?:[数數][据據]|[观觀][测測]|[结結]果|[记記][录錄]|[样樣]本|表格|表中|附件|[资資]料)|\b(?:tables?|data(?:sets?)?|observations?|samples?|measurements?|values?|results?|files?)\b/iu
 const studyCommand = /^(?:[请請]|[帮幫]我|[继繼][续續]|[接然]后|先|再|please\s+)*(?:(?:提出|生成|[检檢][验驗]|[验驗][证證]|[证證][伪偽])(?:一个|[几幾]个|可[检檢][验驗]的?)?假[设設]|[复復][核驗验](?:一下)?(?:[结結]果)?(?:$|[，。,.！!])|(?:formulate|propose|test|verify|falsify)\s+(?:(?:a|the|testable)\s+)*hypothes[ie]s\b)/iu
 
+// A reference must point at the observations themselves. A paper alone
+// or a general question about measurement methods does not select a table.
+const observation = /[观觀][测測](?![仪儀]器|方法|技[术術]|[设設][备備])|[实實][测測]|[测測]量值|表格|表[里裡中]|[数數][据據]集|観測値|관측값|\b(?:observations?|measurements?|readings?|datasets?|tables?)\b(?!\s+(?:methods?|instruments?|equipment|techniques?)\b)/iu
+const dataValues = /[数數][据據](?![结結][构構]|[库庫]|[类類]型)|\bdata\b(?!\s+(?:structures?|types?|bases?)\b)/iu
+const questionCue = /[?？]|[为為]何|[为為]什[么麼]|怎[么麼]|如何|是否|能否|解[释釋]|原因|成因|[异異]常|[规規]律|差[异異]|\b(?:why|how|explain|whether|account for|disagree|patterns?|anomal\w*)\b/iu
+function jointObservationQuestion(text: string) {
+  return (paperSubject.test(text) || /\bliterature\b/iu.test(text)) && observation.test(text) && questionCue.test(text)
+}
+
+function observationReference(text: string) {
+  if (!observation.test(text) && !dataValues.test(text)) return false
+  return /(?:[刚剛]才|[刚剛]{2}|上述|上面|之前|已[选選]中?|[这這那](?:批|次|份|些|[组組]|[张張]))的?\s*(?:[观觀][测測]|[实實][测測]|[测測]量值|[数數][据據]|表格|表[里裡中])/u.test(text) ||
+    /\b(?:(?:these|those|this|that|selected|previous|earlier|above)\s+(?:observations?|measurements?|readings?|data(?:sets?)?|tables?)|(?:observations?|measurements?|readings?|data(?:sets?)?|tables?)\s+above)\b/iu.test(text)
+}
+
 // With both kinds of source, bare paths select a local inventory. A task
 // must also identify table work. A generic reading request is ambiguous.
 function jointTableQuestion(text: string) {
@@ -277,7 +293,8 @@ function jointTableQuestion(text: string) {
       /[脚腳]本|代[码碼]|程[序式]|\b(?:scripts?|python\d*|powershell|github)\b|\b(?:doi|arxiv)\s*[:：]/iu.test(question)) return false
   const subject = question.replace(readPrefix, '')
   return tableQuestion.test(subject) || tableMetric.test(question) || requestsQuality(question) ||
-    requestsTimeChange(question) || ((subject !== question || studyIntent.test(question)) && tableSubject.test(subject))
+    requestsTimeChange(question) || jointObservationQuestion(question) ||
+    ((subject !== question || studyIntent.test(question)) && tableSubject.test(subject))
 }
 
 function tableStudyContinuation(text: string) {
@@ -381,8 +398,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const samples = pendingTrial?.samples ?? pendingTable
   const previous = samples?.length && !attachments.length && !fileMention.test(text)
   const canReuse = previous && !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text)
-  const condition = (table || previous) && (requestsQuality(commands) || requestsTimeChange(commands)) &&
-    (tableAttachment || (!hasCommand(commands) && !codingTask.test(commands)))
+  const observationTurn = previous && !pendingTrial && !isCommand(commands, true) &&
+    !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
+    (observationReference(commands) || (reuse && jointObservationQuestion(commands)))
+  const condition = observationTurn || ((table || previous) && (requestsQuality(commands) || requestsTimeChange(commands)) &&
+    (tableAttachment || (!hasCommand(commands) && !codingTask.test(commands))))
   if (condition && ((!table && (!canReuse || text.length > 1024)) ||
       isCommand(commands, true) || codingTask.test(commands) || chatOnly.test(commands) ||
       negative.test(commands) || declineData.test(commands) || forbidReading.test(text))) return problem()
