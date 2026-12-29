@@ -24,6 +24,9 @@ export type ResearchRoute = ResearchRequest | { type: 'agent' } | { type: 'error
 const importPaper = /入库|入庫|导入|匯入|(?:加入|添加到?|保存到?)文[献獻][库庫]|取り込|가져오|\b(?:import|add to (?:the |my )?library)\b/iu
 const importPrefix = /^(?:(?:请|請)?(?:帮我|幫我)?(?:导入|匯入)|(?:please\s+)?import\b)\s*/iu
 const ordinaryTask = /翻[译譯]|[检檢]查|修改|修[复復]|重命名|重构|调试|[编編][辑輯]|翻訳|번역|\b(?:translate|check|modify|fix|edit|rename|debug|refactor)\b/iu
+const readPrefix = /^(?:[请請]?(?:帮我|幫我)?(?:[阅閱研解通]?[读讀]取?|总结|概括|归纳|梳理|分析|调研)|(?:please\s+)?(?:read|summari[sz]e|review|analy[sz]e|study)\b)/iu
+const codingTask = /(?:写|编写|生成|实现|开发|运行|执行)(?:一个|一段|个)?(?:脚本|程序|代码|函数|命令)|\b(?:write|generate|run|implement)\s+(?:a\s+)?(?:code|script|program|function|command)\b/iu
+const chatOnly = /(?:只|仅|只想|仅限)(?:聊聊|聊天)|(?:不要|请勿|禁止|不用)(?:阅读|总结|解读)|\b(?:just chat|chat only|only chat)\b/iu
 const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*|cd|cp|mv|rm|cat|echo|ls|rg|const|let|var)\s|[\w.]+\s*=\s*["'\x60])/im
 const paperLabel = /^(?:(?:我的|这篇|这份|这些|這篇|這份|這些)?(?:文献|文獻|论文|論文|文章|附件|PDF|文件|资料|資料|논문|papers?)\s*)?(?:所在)?(?:位置|路径|路徑|目录|目錄|文件夹|資料夾|フォルダ|폴더|folder|directory|path)?\s*(?:位于|位於|在|是|为|為|如下|is|at)?$/iu
 const follow = /追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b/iu
@@ -121,8 +124,18 @@ function isPaperLabel(value: string) {
   return paperLabel.test(caption) || paperLocation.test(caption) || englishLocation.test(caption) || libraryOnly.test(caption)
 }
 
+function requestsReading(value: string) {
+  const question = trimLabel(withoutLocalDirectives(value))
+  return readPrefix.test(question) && !ordinaryTask.test(question) && !codingTask.test(question)
+}
+
 function relativeFile(line: string) {
   if (!endsInFile.test(line) || ordinaryTask.test(line)) return
+  const remainder = line.replace(readPrefix, '')
+  if (remainder !== line && /^[\s:：]/u.test(remainder)) {
+    const argument = remainder.replace(/^[\s:：]+@?/u, '')
+    return /\.pdf$/i.test(argument) && !/[\s:：?*"<>|]/u.test(argument) ? argument : undefined
+  }
   const label = /^([^:：]+)[:：]\s*(.+)$/.exec(line)
   const value = (label && isPaperLabel(label[1]!) ? label[2]! : line.replace(importPrefix, '')).replace(/^@/, '')
   if (/[:：?*"<>|]|^(?:请|帮我|麻烦|阅读|分析|总结|对比|比较|read\b|explain\b|summari[sz]e\b)/iu.test(value)) return
@@ -189,7 +202,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const source = attachments.length || fileMention.test(text) ||
     pathMarker.test(slash ? text.slice(1) : text)
   const explicitImport = !!source && !ordinaryTask.test(commands) && !negative.test(commands) &&
-    (importPaper.test(commands) || trialAction.test(text))
+    !chatOnly.test(commands) && (importPaper.test(commands) || trialAction.test(text) ||
+      (/\.pdf\b/i.test(text) && requestsReading(commands)))
   const protectedTurn = localOnly || explicitImport || (enabled && !!source)
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   if (!enabled && !source && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
@@ -199,7 +213,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const pasted = enabled && quoted !== -1 ? pastedEvidence(text.slice(quoted)) : undefined
   const prompt = pasted ? text.slice(0, quoted) + pasted.question : text
   if ((quoted !== -1 && !pasted) || command.test(prompt) || /(?:^|\n)[ \t]*(?:\x60{3}|~{3})/.test(prompt) ||
-      negative.test(pasted ? withoutLocalDirectives(prompt) : commands)) {
+      negative.test(pasted ? withoutLocalDirectives(prompt) : commands) || chatOnly.test(prompt)) {
     return protectedTurn || pasted || (enabled && quoted !== -1) ? problem() : undefined
   }
   const request: ResearchRequest = {
@@ -217,6 +231,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
 
   const seen = new Set<string>()
   let invalid = false
+  let unresolvedLink = false
+  function addRepo(value: string) {
+    const repo = value.replace(/\.git$/i, '')
+    if (!/^(?!-)[a-z\d-]{1,100}(?<!-)\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(repo)) invalid = true
+    else if (request.repositories.length <= 8 &&
+        !request.repositories.some(item => item.toLowerCase() === repo.toLowerCase())) request.repositories.push(repo)
+    return ' '
+  }
   function addFile(rawPath: string, folder = false) {
     const path = location(rawPath.trim(), workDir)
     if (!path) { invalid = true; return }
@@ -238,10 +260,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     let line = original.trim()
     if (!line) continue
     if (line.length > 32768) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
-    // A URL query or fragment can itself contain a plausible local path.
-    for (const [url] of line.matchAll(/(?:https?|file):\/\/[^\s，。；]+/gi)) {
-      if (pathMarker.test(url) || /["'\x60][^"'\x60]+\.(?:pdf|csv|tsv)/i.test(url)) return protectedTurn ? problem() : undefined
-    }
+    // Resolve complete URLs before inspecting local paths or bare identifiers.
+    // Never follow a repository embedded in another link or widen a subpage.
+    line = line.replace(/(?:[a-z][a-z\d+.-]{1,20}:\/\/|(?:www\.)?github\.com\/)[^\s，。；、]+/gi, (raw: string) => {
+      if (pathMarker.test(raw) || /["'\x60][^"'\x60]+\.(?:pdf|csv|tsv)/i.test(raw)) invalid = true
+      const url = raw.replace(/[.,;）)\]”’>]+$/gu, '')
+      const repo = /^https:\/\/github\.com\/([a-z0-9-]+\/[\w.-]+)\/?$/i.exec(url)
+      if (repo) return addRepo(repo[1]!)
+      if (/^https?:\/\/(?:dx\.)?doi\.org\/10\.\d{4,9}\/[-._;()/:a-z0-9]+$/i.test(url) ||
+          /^https?:\/\/arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(?:v\d+)?(?:\.pdf)?$/i.test(url)) return raw
+      unresolvedLink = true
+      return ' '
+    })
     // Strip a location before extracting any DOI or repository embedded in its filename.
     line = line.replace(/@?["“‘'\x60]([^"“”‘’'\x60\r\n]+?\.(?:pdf|csv|tsv))["”’'\x60]/giu, (_, value: string) => {
       if (/^https?:/i.test(value)) return _
@@ -276,15 +306,6 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       request.papers.push({ identifier: 'arXiv:' + id })
       return ' '
     })
-    const addRepo = (value: string) => {
-      const repo = value.replace(/\.git$/i, '')
-      if (repo.split('/').some(part => !part || part === '.' || part === '..')) invalid = true
-      else if (request.repositories.length <= 8 &&
-          !request.repositories.some(item => item.toLowerCase() === repo.toLowerCase())) request.repositories.push(repo)
-      return ' '
-    }
-    line = line.replace(/https:\/\/github\.com\/([a-z0-9-]+\/[\w.-]+)\/?(?=$|[\s，。；、,;）)])/gi,
-      (_, value: string) => addRepo(value))
     // A tracking verb alone also describes source files and dates. Require
     // the GitHub label next to a shorthand repository name.
     line = line.replace(/(?<![a-z0-9_.-])github(?:\s*(?:仓库|倉庫|repo|repository))?[\s:：]+([a-z0-9-]+\/[\w.-]+)(?=$|[\s，。；、,;])/gi,
@@ -302,15 +323,24 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasSamples = request.samples.length > 0
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
+  const wantsReading = requestsReading(request.question)
+  const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
+  if ((hasGitHub || unresolvedLink) && !hasPapers && !hasSamples && !pasted &&
+      (ordinaryTask.test(request.question) || codingTask.test(request.question))) return protectedTurn ? problem() : undefined
+  if (unresolvedLink) {
+    if (localOnly || explicitImport || hasPapers || hasSamples || hasGitHub || pasted ||
+        (enabled && (reuse || unresolvedPath)) || (wantsReading && /\bgithub\.com\//i.test(prompt))) return problem()
+    return enabled ? { type: 'agent' } : undefined
+  }
   if (hasSamples) request.localOnly = true
   if (hasSamples && request.question.length > 1024) return problem('research.brainstorm.invalid')
   const wantsTable = hasSamples && !editFile.test(request.question) &&
     (trialAction.test(prompt) || !request.question || localOnly || tableQuestion.test(request.question) ||
       measuredAmount.test(request.question) || requestsTrial(request.question))
-  if (!enabled && !wantsTable && (ordinaryTask.test(request.question) ||
-      (!wantsLibrary && !(hasGitHub && (!request.question || wantsFollow))))) return protectedTurn ? problem() : undefined
-  if (invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, '')) ||
-      (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
+  const prepareSources = wantsLibrary || (hasGitHub && (!request.question || wantsFollow)) ||
+    (wantsReading && (hasGitHub || request.papers.some(paper => 'path' in paper)))
+  if (!enabled && !wantsTable && (ordinaryTask.test(request.question) || !prepareSources)) return protectedTurn ? problem() : undefined
+  if (unresolvedPath || (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
   if (request.papers.length > 64 || request.folders.length > 4 || request.repositories.length > 8 || request.samples.length > 4) {
     return problem('research.assistant.limit')
   }
@@ -321,7 +351,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   if (request.question.length > 1024) return problem('research.brainstorm.invalid')
   request.confirmFollow = hasGitHub && !wantsFollow
-  request.sync = hasGitHub && !localOnly && (enabled || sync.test(request.question))
+  // A request to read a repository with innovation off is not permission to sync.
+  request.sync = hasGitHub && !localOnly && (enabled || ((wantsFollow || wantsLibrary) && sync.test(request.question)))
   // A command names the sources. Keep any separate research question verbatim.
   if (hasGitHub) request.question = fragments.filter(line => !repositoryCommand.test(line)).join('\n').trim()
   return request

@@ -82,6 +82,24 @@ describe('one composer for research', () => {
       expect(route(text, false)).toBeUndefined()
     }
   })
+  it('prepares an explicitly requested local PDF without starting innovation', () => {
+    const path = 'D:\\docs\\a.pdf'
+    for (const text of ['请总结 ' + path + ' 的方法', '阅读 “' + path + '”', 'Please summarize ' + path]) {
+      expect(route(text, false, [], true)).toMatchObject({
+        type: 'local', innovate: false, reuse: false, papers: [{ path }], sync: false,
+      })
+    }
+    expect(route('请阅读 docs/a.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\docs\\a.pdf' }] })
+    expect(route('读书笔记.pdf', false)).toMatchObject({ papers: [{ path: cwd + '\\读书笔记.pdf' }] })
+    expect(route('只讨论方法，不要编造结论 ' + path)).toMatchObject({ papers: [{ path }] })
+    expect(route('概括本文的方法', false, [{ path }])).toMatchObject({ innovate: false, papers: [{ path }] })
+    expect(route('不要上传，请总结 ' + path, false)).toMatchObject({ type: 'local', localOnly: true })
+    expect(route('请阅读 ../private.pdf', false)).toMatchObject({ type: 'error' })
+    for (const text of ['只聊天，分析', '请修改并总结', '请编写脚本阅读', 'Explain how to read', '不要阅读']) {
+      expect(route(text + ' ' + path, false)).toBeUndefined()
+    }
+    expect(route('只聊天，不上传，分析 ' + path, false)).toMatchObject({ type: 'error' })
+  })
   it('keeps compound privacy instructions local, including requests on dropped files and follow-ups', () => {
     const path = 'D:\\研究\\新论文.pdf'
     for (const text of ['仅本机处理，不上传，也不要联网', '仅在本地处理，不调用模型', '不要把附件发给模型',
@@ -146,6 +164,35 @@ describe('one composer for research', () => {
       expect(route(text)).toEqual({ type: 'agent' })
     }
     expect(route('跟踪 GitHub pydata/xarray 并对比 2024/08')).toMatchObject({ repositories: ['pydata/xarray'] })
+  })
+  it('requires confirmation without inferring public sync from a repository question', () => {
+    const url = 'https://github.com/org/project.git/'
+    for (const question of ['请分析 ' + url, 'Review ' + url, '请总结 ' + url + ' 的方法']) {
+      expect(route(question, false, [], true)).toMatchObject({
+        type: 'local', innovate: false, repositories: ['org/project'], reuse: false,
+        sync: false, confirmFollow: true,
+      })
+    }
+    expect(route('分析 ' + url + '，不联网', false)).toMatchObject({ localOnly: true, sync: false })
+    expect(route('https://github.com/org/project.', false)).toMatchObject({ repositories: ['org/project'] })
+    for (const message of ['请修复并分析', '只聊天，分析', '请分析并重构', 'Write code to analyze']) {
+      expect(route(message + ' ' + url, false, [], true)).toBeUndefined()
+    }
+  })
+  it('never treats a new unresolved link as a follow-up on earlier documents', () => {
+    for (const url of ['https://github.com/org/repo/issues/123', 'https://github.com/org/repo/tree/main',
+      'github.com/org/repo/issues/123', 'ftp://other.example/new',
+      'https://github.com.evil.test/org/repo', 'https://other.example/a.pdf',
+      'https://other.example/?u=https://github.com/org/repo', 'https://other.example/a',
+      'https://github.com/org/repo?token=value', 'https://github.com/org/repo\nhttps://other.example/a']) {
+      expect(route('分析 ' + url, true, [], true)).toMatchObject({ type: 'error' })
+    }
+    expect(route('分析 https://github.com/org/repo', true, [], true)).toMatchObject({
+      type: 'local', reuse: false, repositories: ['org/repo'], confirmFollow: true,
+    })
+    expect(route('只聊天，分析 https://github.com/org/repo', true, [], true)).toBeUndefined()
+    expect(route('修复 https://github.com/org/repo/issues/123', false)).toBeUndefined()
+    expect(route('分析 https://other.example/a 和 D:\\private\\raw.nc')).toMatchObject({ type: 'error' })
   })
   it('keeps scientific constraints in the question while respecting negative actions', () => {
     const path = 'D:\\私有\\rain.pdf'
