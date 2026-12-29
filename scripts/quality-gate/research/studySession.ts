@@ -174,7 +174,7 @@ const errors = numbers('biasCompareMinusColumn', 'mae', 'rmse')
 const diagnostic = numbers('mean', 'populationStdDev', 'pearson', 'maxAbsoluteError')
 const extreme = numbers('row', 'value')
 const statsFields: Projection = {
-  ...numbers('rows', 'valid', 'missing', 'minimum', 'maximum', 'sum', 'mean', 'mseSkill'),
+  ...numbers('rows', 'valid', 'missing', 'qualityRejected', 'minimum', 'maximum', 'sum', 'mean', 'mseSkill'),
   uniqueKeys: 'boolean', paired: errors, baseline: errors,
   ordering: numbers('concordant', 'discordant', 'tiedReference', 'tiedEstimate', 'tiedBoth', 'pairs'),
   diagnostics: { reference: numbers('mean', 'populationStdDev'), estimate: diagnostic, baseline: diagnostic },
@@ -186,7 +186,7 @@ const point: Projection = { row: 'number', utc: 'utc', start: 'utc', end: 'utc' 
 const matchedPoint: Projection = { ...point, value: 'number' }
 const seriesExtreme = { ...numbers('count', 'value'), first: point, last: point }
 const seriesFields: Projection = {
-  ...numbers('rows', 'valid', 'missing', 'gaps', 'missingSteps'),
+  ...numbers('rows', 'valid', 'missing', 'qualityRejected', 'gaps', 'missingSteps'),
   first: point, last: point, min: seriesExtreme, max: seriesExtreme,
   threshold: { ...numbers('matches', 'equal'), first: matchedPoint, last: matchedPoint },
 }

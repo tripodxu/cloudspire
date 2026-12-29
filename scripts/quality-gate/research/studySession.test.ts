@@ -165,6 +165,16 @@ test('failed, malformed and pending attempts cannot make earlier review results 
   ])).toMatchObject({ reviewStatus: 'missing', studyAnalyses: 1, studyReviews: 0 })
 })
 
+test('a review keeps quality exclusions separate from missing measurements and withholds source flags', () => {
+  for (const action of ['series', 'analyze']) {
+    const result = summarizeStudyResult(action, JSON.stringify({ action, status: 'computed',
+      statistics: { rows: 7, valid: 4, missing: 1, qualityRejected: 2, quality: { column: 'private', allow: ['private'] } },
+    }))
+    expect(result).toMatchObject({ statistics: { rows: 7, valid: 4, missing: 1, qualityRejected: 2 } })
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+})
+
 test('series summaries retain measured values, canonical times and fixed method fields, but omit all source prose', () => {
   const instant = '2022-06-08T08:30:00.000Z'
   const data = { action: 'series', status: 'computed', settings: { stamp: 'end', durationMinutes: 90, stepMinutes: 60,
