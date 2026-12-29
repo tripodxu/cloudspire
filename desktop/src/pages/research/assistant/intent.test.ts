@@ -308,6 +308,21 @@ describe('one composer for research', () => {
     })
     expect(route('[摘要]\n原文\n[其他]\n未完成的请求')).toMatchObject({ type: 'error' })
   })
+  it('keeps an absolute source file followed by a task out of the paper-folder route', () => {
+    for (const text of [
+      '/tmp/cart.js fix this file', '/tmp/cart.js fix the total', '/Users/alice/spec.md implement in parallel',
+      '/Users/alice/spec.md review', '/tmp/analysis.py investigate', 'C:\\my source\\cart.ts review',
+      '/tmp/plan.md review',
+    ]) expect(route(text, false), text).toBeUndefined()
+    for (const path of ['/Users/Shared.org projects/Papers', '/tmp/July 2022']) {
+      expect(route(path, false)).toMatchObject({ type: 'local', folders: [path] })
+    }
+    const folder = '/tmp/Shared.org papers'
+    for (const text of ['"' + folder + '"', '文献目录：' + folder]) {
+      expect(route(text, false)).toMatchObject({ type: 'local', folders: [folder] })
+    }
+  })
+
   it('keeps unrelated coding, slash commands and quoted examples on their existing route', () => {
     expect(route('请检查 docs/manual.pdf 的链接', false)).toBeUndefined()
     expect(route('修复解析 C:\\temp\\weather.pdf 的逻辑', false)).toBeUndefined()

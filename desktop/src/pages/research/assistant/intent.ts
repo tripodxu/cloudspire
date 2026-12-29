@@ -484,7 +484,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
         suffix = path.slice(comma + 2).trim()
         path = path.slice(0, comma).trim()
       }
-      if ((isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
+      // The unquoted capture permits spaces in folder names. Do not turn
+      // a source file followed by an instruction into an implicit library.
+      const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+      const filePrompt = !prefix && folder[0] === folder[1] && /\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
+      if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
