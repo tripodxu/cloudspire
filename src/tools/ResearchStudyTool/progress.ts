@@ -59,7 +59,7 @@ export function withStudyReminder(
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    remaining !== 1 && repeated && 'Do not repeat the same review. Retain only verified links. Mark unresolved tests inconclusive or blocked with specific limitations, then deliver. If a check still fails, disclose the failure.',
+    remaining !== 1 && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
     remaining !== 1 && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',

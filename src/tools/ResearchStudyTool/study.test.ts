@@ -142,6 +142,61 @@ test('only a later matching read can check a written deliverable, and later edit
   expect(s.run(input(read))).toMatchObject({ status: 'revise' })
 })
 
+test('one correction identifies both an invalid metric and the wrong or superseded calculation', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const source = s.tool('mcp__docs__get', { name: 'input.csv' }, data('input.csv')).id
+  const analyze = { action: 'analyze', source, objective: 'a', columns: { reference: 'ref', estimate: 'model' } }
+  const first = s.run(analyze)
+  const second = s.run({ ...analyze, objective: 'b' })
+  const open = { verdict: 'inconclusive', claim: 'Unclear', limitation: 'Missing independent check.' }
+  const reviewBoth = (basis?: object) => s.run({ action: 'review', assessments: [
+    { ...open, id: 'a', basis: { id: first.id, metric: 'paired.mae' } },
+    { ...open, id: 'b', ...(basis ? { basis } : { verdict: 'blocked' }) },
+  ] })
+  const invalid = { id: first.id, metric: 'private.invalid' }
+  const mixed = reviewBoth(invalid)
+  expect(mixed).toMatchObject({ status: 'revise', issues: expect.arrayContaining([
+    expect.objectContaining({ code: 'quote', objective: 'b', link: 'basis' }),
+    expect.objectContaining({ code: 'objective', objective: 'b', link: 'basis', advice: expect.stringContaining('another objective') }),
+  ]) })
+  expect(JSON.stringify(mixed)).not.toContain(invalid.metric)
+  expect(JSON.stringify(mixed)).not.toContain('ref,model')
+  expect(mixed.repairs).toMatchObject([{ objective: 'b', calculations: [
+    { id: second.id, metrics: expect.arrayContaining(['paired.rmse', 'ordering.discordant']) },
+  ] }])
+  expect(JSON.stringify(mixed.repairs)).not.toContain(String(first.id))
+  expect(JSON.stringify(mixed.repairs)).not.toContain('baseline.mae')
+  expect(reviewBoth({ id: second.id, metric: 'paired.rmse' })).toMatchObject({ status: 'partial' })
+
+  s.run({ ...compare(), objective: 'b', source })
+  const stale = reviewBoth({ ...invalid, id: second.id })
+  expect(stale).toMatchObject({ status: 'revise', issues: expect.arrayContaining([
+    expect.objectContaining({ code: 'quote' }),
+    expect.objectContaining({ code: 'objective', advice: expect.stringContaining('superseded') }),
+  ]), repairs: [{ objective: 'b', calculations: [] }] })
+  expect(reviewBoth({ id: second.id, metric: 'paired.rmse' })).toMatchObject({ status: 'revise' })
+  expect(reviewBoth()).toMatchObject({ status: 'partial', blocked: 1 })
+})
+
+test('calculation repairs list only finite paths for the actual temporal scale', () => {
+  const s = session()
+  s.run(plan)
+  const rows = Array.from({ length: 12 }, (_, i) => '2001-' + String(i + 1).padStart(2, '0') + ',10,' + i)
+  const body = 't,observation,estimate\n' + rows.join('\n')
+  const source = s.tool('mcp__docs__get', { name: 'test.csv' }, data('test.csv', body)).id
+  const score = s.run({ action: 'analyze', source, objective: 'a', columns: { reference: 'observation', estimate: 'estimate', keys: ['t'] },
+    time: { column: 't', cadence: 'month', aggregate: 'year', reduction: 'mean' } })
+  expect(score).toMatchObject({ status: 'computed' })
+  const bad = s.run(review({ verdict: 'inconclusive', limitation: 'One cycle only.',
+    basis: { id: score.id, metric: 'aggregate.diagnostics.estimate.pearson' } }))
+  expect(bad).toMatchObject({ status: 'revise', repairs: [{ objective: 'a', calculations: [
+    { id: score.id, metrics: expect.arrayContaining(['paired.mae', 'aggregate.paired.mae', 'aggregate.ordering.discordant']) },
+  ] }] })
+  expect(JSON.stringify(bad.repairs)).not.toContain('pearson')
+  expect(JSON.stringify(bad.repairs)).not.toContain('uniqueKeys')
+})
+
 test('calculated evidence is scoped to one objective and a repeated calculation cannot reverse a verdict', () => {
   const s = session()
   s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })

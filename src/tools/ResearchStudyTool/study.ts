@@ -197,13 +197,17 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
   const links = evidence.flatMap((link, index) => {
     if (!link) return []
     const role = index ? 'check' : 'basis'
+    const item = state.sources.get(link.id)
+    if (item?.kind === 'calculation') {
+      if (item.objective !== row.id) {
+        warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
+      } else if (state.samples.get(item.id)?.expired) {
+        warn('objective', 'A subsequent comparison superseded this calculation. Reconcile the comparison and analyze this sample again.', role)
+      }
+    }
+    // A bad metric and a stale or misplaced receipt are independent errors.
     const proof = auditLink(link, state.sources)
     if ('code' in proof) { warn(proof.code, proof.error, role); return [] }
-    const item = state.sources.get(link.id)!
-    if (item.kind === 'calculation' && (item.objective !== row.id ||
-        state.samples.get(item.id)?.expired)) {
-      warn('objective', 'Recompute this objective on its aligned sample. A score for another objective or earlier comparison cannot be substituted.', role)
-    }
     if (decisive && proof.section === 'abstract') warn('identity', 'Locate evidence in the body of the paper. An abstract alone is a lead.', role)
     return [proof]
   })
@@ -233,6 +237,45 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
   return { id: row.id, verdict: row.verdict, links }
 }
 
+// Recovery is a projection of successful calculations reconstructed above.
+// Exclude arbitrary tool strings, null diagnostics and superseded scores.
+function numericPaths(item: StudySource) {
+  const paths: string[] = []
+  function visit(value: unknown, path: string) {
+    if (typeof value === 'number' && Number.isFinite(value)) paths.push(path)
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [key, child] of Object.entries(value)) visit(child, path ? path + '.' + key : key)
+    }
+  }
+  visit(JSON.parse(item.text), '')
+  return paths
+}
+
+function reviewRepairs(state: State, issues: Issue[]) {
+  if (state.plan.purpose !== 'analysis') return []
+  const objectives = new Set(issues.flatMap(issue =>
+    issue.objective && issue.link && ['objective', 'quote', 'source'].includes(issue.code) ? [issue.objective] : []))
+  if (!objectives.size) return []
+  const results = [...state.sources.values()].filter(item =>
+    item.kind === 'calculation' && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
+    .sort((a, b) => b.index - a.index)
+  // The full tool response must stay below the transport's 20k character
+  // limit even when an entire multi-objective review has to be revised.
+  let budget = Math.min(7500, 16_000 - JSON.stringify(issues).length)
+  if (budget <= 0) return []
+  return [...objectives].map(objective => {
+    const candidates = alignment(state, objective) ? [] : results.filter(item => item.objective === objective)
+    const calculations = candidates.slice(0, 2).map(item => {
+      const metrics = numericPaths(item)
+      const size = JSON.stringify(metrics).length
+      const hint = size <= budget ? { metrics } : {}
+      if (size <= budget) budget -= size
+      return { id: item.id, sourceHash: item.sourceHash, ...hint }
+    })
+    return { objective, calculations }
+  })
+}
+
 function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boolean) {
   const ids = new Set(input.assessments.map(item => item.id))
   if (ids.size !== input.assessments.length || ids.size !== state.plan.objectives.length ||
@@ -254,7 +297,11 @@ function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boo
       issues.push({ code: 'delivery', advice: 'Read the complete deliverable after its last successful write, in a separate call.' })
     } else artifacts.add(write.artifact)
   }
-  if (issues.length) return { status: 'revise', issues, blocked }
+  if (issues.length) {
+    const repairs = reviewRepairs(state, issues)
+    return { status: 'revise', issues, blocked, ...(repairs.length > 0 && { repairs,
+      next: 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.' }) }
+  }
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
     next: 'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
