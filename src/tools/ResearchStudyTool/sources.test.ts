@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { auditLink, studySources, type EvidenceLink } from './sources.js'
+import { auditLink, evidenceLink, passage, studySources, type EvidenceLink } from './sources.js'
 import { createHash } from 'node:crypto'
 import type { StudyReceipt } from './receipts.js'
 
@@ -88,6 +88,79 @@ const result = ['Results', quote]
 const related = ['Another fixture record', 'X. Example', '2022', 'doi: 10.0000/another']
 const section = (lines: string[], changes: Partial<typeof paper> = {}, excerpt = quote) =>
   audit({ paper: { ...paper, ...changes }, quote: excerpt }, file(lines.join('\n')))
+
+test('duplicate and clipped quotes report bounded original coordinates without exposing the source', () => {
+  const repeated = 'sample label'
+  const body = [...header, 'Results', '   sample   label', '📄 sample label', repeated].join('\r\n')
+  const duplicate = audit({ quote: repeated }, file(body))
+  expect(duplicate).toMatchObject({ code: 'quote' })
+  expect(duplicate.error).toContain('more than once')
+  expect(duplicate.error).toContain('6:4–6:17')
+  expect(duplicate.error).toContain('7:4–7:15')
+  expect(duplicate.error).not.toContain('8:1')
+  expect(duplicate.error).not.toContain(repeated)
+  expect(passage(body, repeated, true)).toBeUndefined()
+
+  const numeric = [...header, 'Results', 'Δ −12.4e-5 units']
+  const clipped = section(numeric, {}, '12.4e-5 units')
+  expect(clipped).toMatchObject({ code: 'quote' })
+  expect(clipped.error).toContain('cuts through a number')
+  expect(clipped.error).toContain('6:4–6:16')
+  expect(clipped.error).toContain('exponent')
+  expect(clipped.error).not.toContain('12.4')
+  expect(section(numeric, {}, '−12.4e-5 units')).toMatchObject({ section: 'body' })
+})
+
+test('two unique exact ends can point to a passage to reread but never repair a word or change evidence', () => {
+  const excerpt = 'Workers found stable soundproofing in older rooms.'
+  const broken = 'Workers found stable sound-\r\n  proofing in older rooms.'
+  const article = [...header, 'Results', broken].join('\r\n')
+  const issue = audit({ quote: excerpt }, file(article))
+  expect(issue).toMatchObject({ code: 'quote' })
+  expect(issue.error).toContain('No exact match')
+  expect(issue.error).toContain('hyphens')
+  expect(issue.error).toContain('6:1–7:26')
+  expect(issue.error).not.toContain('Workers')
+  expect(issue.error).not.toContain(paper.title)
+  expect(passage(article, excerpt, true)).toBeUndefined()
+  expect(audit({ quote: 'proofing in older rooms.' }, file(article))).toMatchObject({ section: 'body' })
+  const missing = audit({ quote: 'unrelated assertion from a different paper' }, file(article))
+  expect(missing.error).toContain('No exact match')
+  expect(missing.error).not.toMatch(/\d+:\d+/)
+})
+
+test('no guessed location for an ambiguous, cross-boundary, incomplete or untrusted source', () => {
+  const split = 'The specimen changed during transport.'
+  const original = [...header, 'Results', split].join('\n')
+  const row = file(original)
+  const changed = { quote: split.replace('changed', 'survived') }
+  expect(audit(changed, row).error).toContain('6:1–6:' + split.length)
+  for (const input of [
+    { ...row, complete: false }, { ...row, generated: true }, { ...row, kind: 'command' as const },
+    { ...row, state: 'partial' as const }, file(original, 'WebFetch'), file(original, 'Unknown'),
+    file(original.replace('Results', 'Abstract')), file(original.replace('Results', 'References')),
+    file(original.replace('changed', '\n\n')), file(original.replace('changed', '\f')),
+    file(original.replace('changed', 'x'.repeat(2000))), file(original + '\nThe specimen elsewhere'),
+    file(original + ' '.repeat(128 * 1024)),
+  ]) {
+    const issue = audit(changed, input)
+    expect(issue).toHaveProperty('error')
+    expect(issue.error).not.toMatch(/\d+:\d+/)
+  }
+  expect(audit({ ...changed, paper: { ...paper, year: 2000 } }, row).error).not.toMatch(/\d+:\d+/)
+})
+
+test('quote length validation names both bounds without echoing the rejected text', () => {
+  for (const value of ['tiny', 'private'.repeat(100)]) {
+    const result = evidenceLink.safeParse({ ...link, quote: value })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      const message = result.error.issues[0]!.message
+      expect(message).toMatch(/6.*640/)
+      expect(message).not.toContain(value)
+    }
+  }
+})
 
 test('multiple works or identifiers in one header cannot lend each other metadata', () => {
   const linked = [...header, 'Associated data DOI: 10.0000/another', ...result]
@@ -221,6 +294,8 @@ test('a self-contained text response must match its digest and cannot masquerade
     return { ...file(JSON.stringify({ ...doc, ...change }), tool), kind: 'other' as const, artifact: undefined }
   }
   expect(audit({}, envelope({}))).toMatchObject({ paper: 'located' })
+  const text = [...header, 'Results', quote, quote].join('\n')
+  expect(audit({}, envelope({ text, sha256: sha(text) })).error).toContain('6:1–6:' + quote.length)
   for (const change of [{ sha256: sha('') }, { text: raw + ' ' }, { next: 1200 }, { offset: 4 }, { name: '' }]) {
     expect(audit({}, envelope(change))).toHaveProperty('error')
   }

@@ -11,9 +11,10 @@ const paper = z.strictObject({
   author: z.string().trim().min(2).max(200).optional(),
   year: z.int().min(1000).max(9999).optional(),
 }).describe('Exact title plus DOI or author and year from the same original document header. Omit guesses.')
+const quoteLength = 'Use a unique verbatim passage of 6 to 640 characters after trimming.'
 export const evidenceLink = z.strictObject({
   id: receiptId,
-  quote: z.string().trim().min(6).max(640).optional().describe('Unique verbatim passage or execution output'),
+  quote: z.string().trim().min(6, quoteLength).max(640, quoteLength).optional().describe('Unique verbatim passage or execution output'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
     .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
   paper: paper.optional(),
@@ -291,7 +292,7 @@ function metricValue(item: StudySource, metric: string) {
 // A line wrap is layout, not a change to the printed words. Keep blank
 // lines and page boundaries significant. Map back to the original offsets
 // for clipping checks, section boundaries and reproducing the quotation.
-export function passage(text: string, quote: string, paper: boolean) {
+function passageSearch(text: string, quote: string, paper: boolean) {
   const gaps = /[ \t\r\n\u00a0]+/gu
   const space = (gap: string) => /\n[^\n]*\n/u.test(gap) ? '\n\n' : ' '
   const edits: { at: number, removed: number }[] = []
@@ -305,10 +306,55 @@ export function passage(text: string, quote: string, paper: boolean) {
     return replacement
   }) : text
   const key = paper ? quote.replace(gaps, space) : quote
-  const start = printed.indexOf(key)
-  if (start < 0 || printed.indexOf(key, start + 1) !== -1) return
   const raw = (i: number) => i + (edits.findLast(change => change.at <= i)?.removed ?? 0)
-  return { start: raw(start), end: raw(start + key.length) }
+  function find(term: string) {
+    const first = printed.indexOf(term)
+    if (first < 0) return []
+    const next = printed.indexOf(term, first + 1)
+    return (next < 0 ? [first] : [first, next]).map(i => ({ start: raw(i), end: raw(i + term.length) }))
+  }
+  return { key, find, matches: find(key) }
+}
+
+export function passage(text: string, quote: string, paper: boolean) {
+  const { matches } = passageSearch(text, quote, paper)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+// Coordinates refer to the decoded receipt, never to inferred PDF pages.
+// Only a complete original can supply hints. A pair of exact ends can guide
+// rereading a small region, but can never be returned as a passage.
+function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnType<typeof passageSearch>) {
+  if (item.kind !== 'read' || !item.complete || !item.sourceHash || item.text.length > 128 * 1024) return ''
+  const { text } = item
+  const { key, find, matches } = search
+  let ranges = matches
+  if (!matches.length) {
+    if (!paper || key.length < 24) return ''
+    const ends = [key.slice(0, 12), key.slice(-12)] as const
+    if (ends.some(end => /\p{Cs}/u.test(end) || end.replace(/[^\p{L}]/gu, '').length < 6)) return ''
+    const [a, extraA] = find(ends[0])
+    const [b, extraB] = find(ends[1])
+    if (!a || !b || extraA || extraB || a.end > b.start || b.end - a.start > 2 * key.length) return ''
+    ranges = [{ start: a.start, end: b.end }]
+  }
+  function point(offset: number) {
+    let line = 1, first = 0
+    for (const br of text.matchAll(/\r\n?|\n/g)) {
+      if (br.index >= offset) break
+      first = br.index + br[0].length
+      line++
+    }
+    return `${line}:${offset - first + 1}`
+  }
+  const bounds = ranges.flatMap(({ start, end }) => {
+    if (/\f|\n[^\S\n]*\n/u.test(text.slice(start, end).replace(/\r\n?/g, '\n'))) return []
+    if (paper && locatePaper(paper, text, start, end) !== 'body') return []
+    return [`${point(start)}–${point(end - 1)}`]
+  })
+  if (!bounds.length) return ''
+  return ` Reread receipt line:column (1-based UTF-16, inclusive) ${bounds.join(', ')}.` +
+    (matches.length ? '' : ' Only the two ends were located.')
 }
 
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
@@ -320,14 +366,21 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
     if (value !== undefined) return { id: item.id, metric: link.metric, value }
   }
   if (!link.quote || link.metric) return { code: 'quote', error: 'Use one exact passage or one finite numeric path from the calculated statistics.' }
-  const match = passage(item.text, link.quote, !!link.paper && item.kind === 'read')
-  if (!match || !/[\p{L}\p{N}]/u.test(link.quote)) {
-    return { code: 'quote', error: 'Copy a short, unique verbatim phrase from one printed line of this receipt. Retain case, signs and hyphens. Omit ellipses, paraphrases and search snippets.' }
+  if (!/[\p{L}\p{N}]/u.test(link.quote)) return { code: 'quote', error: 'Include words or numbers from the original passage.' }
+  const search = passageSearch(item.text, link.quote, !!link.paper && item.kind === 'read')
+  const [match, repeated] = search.matches
+  if (!match || repeated) {
+    const reason = repeated
+      ? 'This phrase occurs more than once. Extend it with unique adjacent words.'
+      : 'No exact match. Copy a unique verbatim phrase from one printed line. Retain case, signs and hyphens. Avoid joining split words.'
+    return { code: 'quote', error: reason + reread(item, link.paper, search) }
   }
   const { start, end } = match
-  if (clipped(item.text, start, end) ||
-      (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
-    return { code: 'quote', error: 'Quote the full signed value with its metric, including precision and exponent.' }
+  const cut = clipped(item.text, start, end)
+  if (cut || (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
+    const reason = cut ? 'A quote boundary cuts through a number. ' : ''
+    return { code: 'quote', error: reason + 'Quote the full signed value with its metric, including precision and exponent.' +
+      reread(item, link.paper, search) }
   }
   const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start, end)
   if (link.paper && !section) {
