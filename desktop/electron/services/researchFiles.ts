@@ -104,15 +104,19 @@ export function createResearchFiles(local: () => boolean) {
         if (!isResearchTablePath(absolutePath)) return null
         const file = path.normalize(absolutePath)
         if (!await localDirectory(path.dirname(file))) return null
-        return withCheckedFile(file, MAX_TABLE_BYTES, async (source, size) => {
+        return withCheckedFile(file, Number.MAX_SAFE_INTEGER, async (source, size) => {
           // A buffered stream can read ahead into records. For explicit
           // header-only requests stop on the first CR or LF, even in CRLF.
-          const bytes = Buffer.alloc(size)
+          // Probe one byte past a full-length header to distinguish its
+          // terminator from an overlong field. Never allocate for the table.
+          const bytes = Buffer.alloc(MAX_TABLE_BYTES + 1)
+          const limit = Math.min(size, bytes.length)
           let end = 0
-          for (; end < size; end++) {
+          for (; end < limit; end++) {
             if (!local() || (await source.read(bytes, end, 1, end)).bytesRead !== 1) return null
             if (bytes[end] === 13 || bytes[end] === 10) break
           }
+          if (end > MAX_TABLE_BYTES) return null
           const tsv = /\.tsv$/i.test(file)
           const header = decodeTable(bytes.subarray(0, end), tsv ? '\t' : ',')
           return !tsv && header?.includes('\t') ? null : header

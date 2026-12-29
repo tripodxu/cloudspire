@@ -44,13 +44,56 @@ describe('local research file bridge', () => {
     await expect(files.readResearchTableHeader(await save('b.csv', 'a,b\n1,2\n'))).resolves.toBe('a,b')
   })
 
+  it('admits a short header in a large file but never opens the same file for a full table read', async () => {
+    const file = await save('large.tsv', 'time\tvalue\n')
+    // Report the largest safe size on both identities without creating a large file.
+    const info = await fs.lstat(file, { bigint: true })
+    info.size = BigInt(Number.MAX_SAFE_INTEGER)
+    const nativeLstat = fs.lstat
+    const nativeOpen = fs.open
+    vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => args[0] === file ? info : nativeLstat(...args))
+    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await nativeOpen(...args)
+      vi.spyOn(handle, 'stat').mockResolvedValue(info)
+      return handle
+    })
+    await expect(files.readResearchFile(file)).resolves.toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    await expect(files.readResearchTableHeader(file)).resolves.toBe('time\tvalue')
+    info.size++
+    await expect(files.readResearchTableHeader(file)).resolves.toBeNull()
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('limits a UTF-8 header to 12 KiB plus one terminator probe, without returning truncated labels', async () => {
+    const max = 12 * 1024
+    const first = '列,' + 'x'.repeat(max - 4)
+    const nativeOpen = fs.open
+    for (const tail of ['', '\n1,2', '\r\n1,2', 'x\n1,2', '时\n1,2']) {
+      const data = Buffer.from(first + tail)
+      const file = await save('limit.csv', data)
+      let end = 0
+      vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+        const handle = await nativeOpen(...args)
+        // Keep the 12k one-byte reads in memory; the descriptor and stats are real.
+        return Object.assign(handle, {
+          async read(buffer: Buffer, offset: number, length: number, position: number) {
+            end = position + length
+            return { buffer, bytesRead: data.copy(buffer, offset, position, end) }
+          },
+        })
+      })
+      const valid = !tail || /^[\r\n]/.test(tail)
+      await expect(files.readResearchTableHeader(file)).resolves.toBe(valid ? first : null)
+      expect(end).toBe(Math.min(max + 1, data.length))
+    }
+  })
+
   it('keeps header access local, bounded to tables, and rejects undecodable or mismatched headings', async () => {
-    const large = await save('large.csv', 'x,y\n')
-    await fs.truncate(large, 12 * 1024 + 1)
     const linked = await save('linked.csv', 'x,y\n')
     await fs.link(linked, path.join(directory, 'alias.csv'))
     const open = vi.spyOn(fs, 'open')
-    for (const input of [large, linked, null, await save('paper.pdf', pdf), await save('a.nc', 'x,y')]) {
+    for (const input of [linked, null, await save('paper.pdf', pdf), await save('a.nc', 'x,y')]) {
       await expect(files.readResearchTableHeader(input)).resolves.toBeNull()
     }
     const file = await save('x.csv', 'a,b\n')
@@ -62,6 +105,28 @@ describe('local research file bridge', () => {
       ['empty.csv', '\n1,2'], ['control.csv', 'a,\0b\n'], ['mixed.csv', 'a,b\tc\n']] as const) {
       await expect(files.readResearchTableHeader(await save(name, bytes))).resolves.toBeNull()
     }
+  })
+
+  it('stops a header in progress and drops queued reads when the local profile is lost', async () => {
+    const file = await save('fields.csv', 'a,b\n1,2')
+    const nativeOpen = fs.open
+    let reads = 0
+    const open = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await nativeOpen(...args)
+      const read = handle.read.bind(handle)
+      return Object.assign(handle, {
+        async read(buffer: Buffer, offset: number, length: number, position: number) {
+          reads++
+          local = false
+          return read(buffer, offset, length, position)
+        },
+      })
+    })
+    const first = files.readResearchTableHeader(file)
+    const queued = files.readResearchTableHeader(file)
+    await expect(Promise.all([first, queued])).resolves.toEqual([null, null])
+    expect(reads).toBe(1)
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('inspects a regular local dataset without exposing its bytes, path or name', async () => {
