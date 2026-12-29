@@ -1,8 +1,64 @@
 import { expect, test } from 'bun:test'
-import { computeColumn, scoreTable } from './columns.js'
+import { computeColumn, inspectTable, scoreTable } from './columns.js'
 
 const daily = 'site\tdate\tobs\test\tbase\nX\t1\t0\t1\t2\nY\t1\t5\t3\t5\nY\t2\t-999\t0\t2\nY\t3\t2\tNA\t1\nX\t2\t2\t8\t\n'
 const columns = { reference: 'obs', estimate: 'est', baseline: 'base', keys: ['site', 'date'], missing: [-999] }
+
+test('inspects each column independently while preserving order, zeroes and every missing marker', () => {
+  const input = '\uFEFF site \tday\tmeasure\tblank\r\nA\t1\t0\t \r\nB\t2\t NA \tn/A\r\nA\t3\t-.5e+1\tNaN\r\nB\t4\tNULL\t\r\n'
+  expect(inspectTable(input)).toEqual({
+    rows: 4, columns: [
+      { name: 'site', valid: 4, missing: 0, numeric: false },
+      { name: 'day', valid: 4, missing: 0, numeric: true, min: 1, max: 4, mean: 2.5 },
+      { name: 'measure', valid: 2, missing: 2, numeric: true, min: -5, max: 0, mean: -2.5 },
+      { name: 'blank', valid: 0, missing: 4, numeric: false },
+    ],
+  })
+})
+
+test('single rows, all-text tables and undocumented sentinels keep their observed meaning', () => {
+  expect(inspectTable('time,code,unit\n2019-01-02,-999,K')).toEqual({
+    rows: 1, columns: [
+      { name: 'time', valid: 1, missing: 0, numeric: false },
+      { name: 'code', valid: 1, missing: 0, numeric: true, min: -999, max: -999, mean: -999 },
+      { name: 'unit', valid: 1, missing: 0, numeric: false },
+    ],
+  })
+  expect(inspectTable('label\nblue\nNA\ngreen').columns).toEqual([
+    { name: 'label', valid: 2, missing: 1, numeric: false },
+  ])
+})
+
+test('never scores just the numeric subset of a mixed column or rounds an invalid observation to zero', () => {
+  for (const raw of ['3mm', '-Infinity', '1e400', '1e-999', '+', '0x20', '2.4.5']) {
+    const text = 'a,b\n1,2\n' + raw + ',3\n,4\n9,5'
+    expect(inspectTable(text).columns).toEqual([
+      { name: 'a', valid: 3, missing: 1, numeric: false },
+      { name: 'b', valid: 4, missing: 0, numeric: true, min: 2, max: 5, mean: 3.5 },
+    ])
+    expect(() => computeColumn(text, 'a')).toThrow('Expected finite decimal observations')
+  }
+})
+
+test('a finite mean survives cancellation and overflow of the unrequested column sum', () => {
+  const { columns } = inspectTable('a,b,c\n1e16,1e308,+.5\n1,1e308,1.\n-1e16,NA,0e-999')
+  expect(columns.map(column => column.mean)).toEqual([1 / 3, 1e308, 0.5])
+  for (const value of [Number.MAX_VALUE, -Number.MAX_VALUE, 1e-300]) {
+    const constant = inspectTable('v\n' + Array(5).fill(value).join('\n'))
+    expect(constant.columns[0]?.mean).toBe(value)
+  }
+})
+
+test('rejects malformed tables and missing rows without disclosing source data', () => {
+  for (const text of ['', ' ,x\n1,2', 'x, x\n1,2', 'x,y\n1,"2"']) {
+    expect(() => inspectTable(text)).toThrow(/unquoted.*unique headers/)
+  }
+  expect(() => inspectTable('x,y\n')).toThrow(/data rows/)
+  for (const row of ['x,y\n1,2\r3', 'x,y\n1,\0']) {
+    expect(() => inspectTable(row)).toThrow(/line endings/)
+  }
+  expect(() => inspectTable('x,y\nprivate-value\n')).toThrow(/^Inconsistent table width$/)
+})
 
 test('fair paired errors use one common mask, preserve zeros and report every exclusion', () => {
   const result = scoreTable(daily, columns)

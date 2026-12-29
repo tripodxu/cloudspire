@@ -88,7 +88,7 @@ export function groupTimeAxis(axis: TimeAxis, labels: readonly string[]) {
       groups.push([])
     }
     if (!groups.length) throw Error('Incomplete first calendar period. Supply all source samples.')
-    groups.at(-1)!.push(index)
+    groups[groups.length - 1]!.push(index)
     previous = start
   }
   if (!boundary(nextStart(previous!, cadence), aggregate)) {

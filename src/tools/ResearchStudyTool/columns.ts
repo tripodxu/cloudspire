@@ -85,22 +85,79 @@ function missing(value: string) {
   return !value || /^(?:NA|N\/A|null|NaN)$/i.test(value)
 }
 
-// Intentionally strict. Quoted CSV, mixed sentinels or unequal support
-// require upstream decoding/alignment with the user's approved tools.
+function decimal(raw: string) {
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) return null
+  const value = Number(raw)
+  if (!Number.isFinite(value) || (value === 0 && /^[^eE]*[1-9]/.test(raw))) return null
+  return value
+}
+
+// Quoted CSV and ambiguous headers require upstream decoding.
+function table(text: string, selected: string[] = []) {
+  const [header, ...records] = text.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/)
+  const delimiter = header?.includes('\t') ? '\t' : ','
+  const fields = header?.split(delimiter).map(value => value.trim()) ?? []
+  if (text.includes('"') || fields.includes('') || new Set(fields).size !== fields.length ||
+      new Set(selected).size !== selected.length || selected.some(key => !fields.includes(key))) {
+    throw Error('Need unquoted CSV/TSV with unique headers and distinct matching columns')
+  }
+  function cells(row: string) {
+    const values = row.split(delimiter)
+    if (values.length !== fields.length) throw Error('Inconsistent table width')
+    return values
+  }
+  return { fields, records, cells }
+}
+
+type ColumnProfile = {
+  name: string, valid: number, missing: number, numeric: boolean,
+  min?: number, max?: number, mean?: number,
+}
+
+/** Count non-missing cells independently. A mixed column has no numeric
+ * summary. Never infer a sentinel, unit, time axis or role from a heading. */
+export function inspectTable(text: string): { rows: number, columns: ColumnProfile[] } {
+  if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain text with LF or CRLF line endings')
+  const { fields, records, cells } = table(text)
+  if (!records.length) throw Error('Expected data rows after the header')
+  const profiles = fields.map(name => ({
+    name, valid: 0, numeric: true, min: Infinity, max: -Infinity, sum: accumulator(),
+  }))
+  for (const row of records) {
+    for (const [index, cell] of cells(row).entries()) {
+      const raw = cell.trim()
+      if (missing(raw)) continue
+      const column = profiles[index]!
+      column.valid++
+      if (!column.numeric) continue
+      const value = decimal(raw)
+      if (value === null) {
+        column.numeric = false
+        continue
+      }
+      column.min = Math.min(column.min, value)
+      column.max = Math.max(column.max, value)
+      column.sum.add(value)
+    }
+  }
+  const rows = records.length
+  const columns = profiles.map(({ name, valid, numeric, min, max, sum }) => {
+    const counts = { name, valid, missing: rows - valid }
+    if (!numeric || valid === 0) return { ...counts, numeric: false }
+    // Rounding after rescaling can put a mean one ULP outside the column.
+    const mean = Math.max(min, Math.min(max, sum.value(valid)))
+    return { ...counts, numeric: true, min, max, mean }
+  })
+  return { rows, columns }
+}
+
 function parseSample(
   text: string,
   { reference, estimate, baseline, missing: fill, keys }: Selection,
   axis?: TimeAxis,
 ) {
-  const [header, ...records] = text.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/)
-  const delimiter = header?.includes('\t') ? '\t' : ','
-  const fields = header?.split(delimiter).map(value => value.trim()) ?? []
   const names = [reference, ...estimate ? [estimate] : [], ...baseline ? [baseline] : []]
-  const selected = [...names, ...keys ?? []]
-  if (text.includes('"') || fields.includes('') || new Set(fields).size !== fields.length ||
-      new Set(selected).size !== selected.length || selected.some(key => !fields.includes(key))) {
-    throw Error('Need unquoted CSV/TSV with unique headers and distinct matching columns')
-  }
+  const { fields, records, cells } = table(text, [...names, ...keys ?? []])
   const timeIndex = axis ? fields.indexOf(axis.column) : -1
   if (axis && (timeIndex < 0 || names.includes(axis.column))) throw Error('Select an independent time column')
   const indices = names.map(key => fields.indexOf(key))
@@ -109,8 +166,7 @@ function parseSample(
   const sample: Sample = { reference: [], estimate: [], baseline: [], ordinals: [], rows: records.length }
   const timestamps: string[] = []
   for (const [index, row] of records.entries()) {
-    const values = row.split(delimiter)
-    if (values.length !== fields.length) throw Error('Inconsistent table width')
+    const values = cells(row)
     if (axis) timestamps.push(values[timeIndex]!.trim())
     if (keyIndices) {
       const key = keyIndices.map(index => values[index]!.trim())
@@ -121,11 +177,8 @@ function parseSample(
     const numbers = indices.map(index => {
       const raw = values[index]!.trim()
       if (missing(raw)) return null
-      const value = Number(raw)
-      if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) || !Number.isFinite(value) ||
-          (value === 0 && /^[^eE]*[1-9]/.test(raw))) {
-        throw Error('Expected finite decimal observations')
-      }
+      const value = decimal(raw)
+      if (value === null) throw Error('Expected finite decimal observations')
       return fill?.includes(value) ? null : value
     })
     if (numbers.includes(null)) {
@@ -246,5 +299,5 @@ export function scoreTable(text: string, columns: Columns, time?: TimeAxis) {
     baseline: selected.baseline ? reduce(sample.baseline) : [],
     ordinals: groups.map((_, index) => index + 1), rows: groups.length,
   }, selected)
-  return { ...stats, aggregate: { ...aggregate, first: labels[0], last: labels.at(-1), interval, reduction } }
+  return { ...stats, aggregate: { ...aggregate, first: labels[0], last: labels[labels.length - 1], interval, reduction } }
 }
