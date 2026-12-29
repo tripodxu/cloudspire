@@ -96,6 +96,24 @@ it('requires confirmation before following a repository and reports partial publ
   expect(screen.queryByRole('button', { name: 'Follow' })).toBeNull()
 })
 
+it('distinguishes raw rows from equally weighted calendar means and shows rank disagreements', async () => {
+  const { inspectLocalTable } = await import('./localTable')
+  const csv = ['month,x,y', ...Array.from({ length: 24 }, (_, i) =>
+    [String(2019 + Math.floor(i / 12)) + '-' + String(1 + i % 12).padStart(2, '0'),
+      i < 12 ? 1 : 2, i < 12 ? 2 : 1].join(','))].join('\n')
+  const valid = inspectLocalTable(csv, '比较两列逐月和年均')
+  const missing = inspectLocalTable(csv.slice(0, csv.lastIndexOf('\n')), 'Compare annual means')
+  ready({ tables: [{ name: 'continuous.csv', ...valid }, { name: 'gap.csv', ...missing }] })
+  show('Compare annual means\nD:\\continuous.csv\nD:\\gap.csv', false)
+  expect(await screen.findByText(/Annual means/)).toHaveTextContent('2019')
+  expect(screen.getByText(/2019.*2020/)).toBeVisible()
+  expect(screen.getByText(/equal weight per month/i)).toBeVisible()
+  expect(screen.getByText(/1 reversed out of 1 ·/i)).toBeVisible()
+  expect(screen.getAllByText('RMSE')).toHaveLength(2)
+  expect(screen.getByText(/complete calendar/i)).toBeVisible()
+  expect(screen.queryByText(/1\.47826/)).toBeNull()
+})
+
 it('compares local excerpts by section with original page locations and explicit gaps', async () => {
   ready({ loaded, paperReading: { incomplete: true, papers: [
     { title: 'First edition', items: [

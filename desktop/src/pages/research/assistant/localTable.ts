@@ -1,12 +1,17 @@
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { inspectTable, scoreTable } from '../../../../../src/tools/ResearchStudyTool/columns'
+import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
 import { isColumnPair } from './intent'
 
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
 type Summary = Inventory & {
   pair?: Comparison & { statistics: ReturnType<typeof scoreTable> }
-  issue?: 'ambiguous' | 'invalid' | 'unsupported'
+  calendar?: Comparison & {
+    timeColumn: string, cadence: CalendarCadence
+    means: { period: CalendarPeriod, statistics: NonNullable<ReturnType<typeof scoreTable>['aggregate']> }[]
+  }
+  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar'
   missingValues?: number[]
 }
 
@@ -47,7 +52,7 @@ const selection = [
   /\b(?:(?:first|last)\s+\d+|(?:for|at)\s+(?:station|site)\b|(?:station|site|sensor|region|id)\s*[:=])/,
 ]
 
-function sampleRequest(question: string, previous: readonly number[]) {
+function sampleRequest(question: string, previous: readonly number[], calendar: boolean) {
   const clauses: string[] = []
   const missingValues = new Set<number>()
   let change: 'replace' | 'clear' | undefined
@@ -60,7 +65,8 @@ function sampleRequest(question: string, previous: readonly number[]) {
     }
     const codes = fillBefore.exec(clause)?.[1] ?? fillAfter.exec(clause)?.[1]
     if (!codes) {
-      if (selection.some(rule => rule.test(clause))) return
+      const filter = calendar ? calendarRequest(clause)?.question ?? clause : clause
+      if (selection.some(rule => rule.test(filter))) return
       clauses.push(clause)
       continue
     }
@@ -80,7 +86,8 @@ function sampleRequest(question: string, previous: readonly number[]) {
 
 // Only literal headers can select fields. Resolve longer names first so that
 // e.g. a corrected series and its uncorrected prefix remain distinct.
-function selectPair(columns: Inventory['columns'], question: string): Comparison | NonNullable<Summary['issue']> {
+function selectPair(columns: Inventory['columns'], question: string, calendar: boolean):
+  (Comparison & { periods?: CalendarPeriod[] }) | NonNullable<Summary['issue']> {
   const fields = columns.map(column => ({ ...column, token: fold(column.name) }))
   if (new Set(fields.map(field => field.token)).size !== fields.length) return 'ambiguous'
   const data = fields.filter(({ token }) => !timeField.test(token) && !calendarField.test(token) && !identifier.test(token))
@@ -108,11 +115,21 @@ function selectPair(columns: Inventory['columns'], question: string): Comparison
 
   if (named.size > 2 || references.size > 1) return 'ambiguous'
   otherText += question.slice(lastEnd)
-  if (named.size < 2) {
+  // A literal header can itself be "annual" or "mean". Only the remaining
+  // words can ask for a transform, never the names of the selected fields.
+  const requested = calendar ? calendarRequest(otherText) : undefined
+  if (requested?.unsupported) return 'calendar'
+  if (requested) otherText = requested.question
+  if (named.size < 2 || requested) {
     const rest = references.size
       ? otherText.replace(/以?\s*作?[为為](?:[参參]考|基[准準]|真值|[准準])|\b(?:using|as (?:the )?(?:reference|baseline|ground truth))\b/gu, '')
       : otherText
-    if (!genericComparison(rest)) return 'ambiguous'
+    if (requested) {
+      // Reject residual modifiers even with two exact headers. Otherwise a
+      // weighted, filtered or rolling request could look like a valid mean.
+      const comparison = rest.replace(/\b(?:of|for|against|relative to|versus|vs|minus)\b|相[对對][于於]?|[减減]去?|−/gu, ' ')
+      if (!genericComparison(comparison)) return 'calendar'
+    } else if (!genericComparison(rest)) return 'ambiguous'
   }
   // After resolving literal headers (e.g. T2m), unexplained numbers may
   // describe years, row limits, stations or thresholds. Do not ignore them.
@@ -124,7 +141,7 @@ function selectPair(columns: Inventory['columns'], question: string): Comparison
   if (pair.length > 2) return 'ambiguous'
   if (pair.length < 2 || data.some(field => pair.includes(field.name) && !field.numeric)) return 'invalid'
   const reference = [...references][0] ?? pair[0]!
-  return { reference, estimate: pair[0] === reference ? pair[1]! : pair[0]! }
+  return { reference, estimate: pair[0] === reference ? pair[1]! : pair[0]!, periods: requested?.periods }
 }
 
 // scoreTable checks literal key uniqueness and missing values. Additionally
@@ -145,22 +162,60 @@ function repeatedInstant(text: string, index: number) {
   return false
 }
 
-/** Pair by row only. The reference fixes the subtraction order, not the
- * scientific status, units or comparability of either series. */
+function calendarComparison(
+  text: string, inventory: Summary, pair: Comparison, periods: CalendarPeriod[], axis: ReturnType<typeof calendarAxis>,
+): Summary {
+  const unsupported: Summary = { ...inventory, issue: 'calendar' }
+  if (!axis) return unsupported
+  const means: NonNullable<Summary['calendar']>['means'] = []
+  const selected = { ...pair, missing: inventory.missingValues, keys: [axis.column] }
+  const originalMonths = axis.cadence === 'month' && periods.includes('month')
+  let original: Summary['pair']
+  try {
+    for (const period of periods) {
+      if (period === axis.cadence) continue
+      // Each requested scale uses the original rows. Annual means of daily
+      // observations must not weight February as heavily as a 31-day month.
+      const result = scoreTable(text, selected, { ...axis, aggregate: period, reduction: 'mean' })
+      if (!result.aggregate) return unsupported
+      means.push({ period, statistics: result.aggregate })
+      if (originalMonths) original = { ...pair, statistics: { ...result, aggregate: undefined } }
+    }
+  } catch {
+    return unsupported
+  }
+  if (!means.length) return unsupported
+  return {
+    ...inventory, ...(original && { pair: original }),
+    calendar: { ...pair, timeColumn: axis.column, cadence: axis.cadence, means },
+  }
+}
+
+/** Pair by row unless calendar means were explicitly requested. The reference
+ * fixes the subtraction order, not the scientific status of either series. */
 export function inspectLocalTable(text: string, question: string, previous: readonly number[] = []): Summary {
-  const parsed = sampleRequest(fold(question), previous)
+  const normalized = fold(question)
+  const calendar = !!calendarRequest(normalized)
+  const parsed = sampleRequest(normalized, previous, calendar)
   const missingValues = parsed?.missingValues ?? [...previous]
   const inventory: Summary = inspectTable(text, missingValues)
   if (missingValues.length) inventory.missingValues = missingValues
-  if (!parsed) return { ...inventory, issue: 'unsupported' }
+  if (!parsed) return { ...inventory, issue: calendar ? 'calendar' : 'unsupported' }
   const request = parsed.question
   const names = inventory.columns.map(c => c.name)
   const operation = compare.exec(request) ?? /[减減]去?|\bminus\b/.exec(request)
   const expression = request.replace(/^(?:[请請])?(?:本[机機地])?(?:[计計]算|[复復]算|重算|求|compute|calculate)\s*[:：]?\s*/u, '')
   const bare = isColumnPair(request, names) || isColumnPair(expression.replace(/[-−]/u, ','), names)
-  if ((!operation && !bare) || (operation && negate.test(request.slice(0, operation.index)))) return inventory
-  const pair = selectPair(inventory.columns, request)
-  if (typeof pair === 'string') return { ...inventory, issue: pair }
+  if (operation && negate.test(request.slice(0, operation.index))) return inventory
+  if (!operation && !bare && !calendar) return inventory
+  const axis = calendar ? calendarAxis(text, names, names.filter(name => timeField.test(fold(name)) || calendarField.test(fold(name)))) : undefined
+  const selected = selectPair(inventory.columns.filter(c => c.name !== axis?.column), request, calendar)
+  if (typeof selected === 'string') {
+    return { ...inventory, issue: calendar && (!axis || selected !== 'ambiguous') ? 'calendar' : selected }
+  }
+  const { periods, ...pair } = selected
+  if (periods) return calendarComparison(text, inventory, pair, periods, axis)
+  if (!operation && !bare) return inventory
 
   const times = inventory.columns.filter(({ name }) => timeField.test(fold(name)))
   if (times.length > 1) return { ...inventory, issue: 'ambiguous' }

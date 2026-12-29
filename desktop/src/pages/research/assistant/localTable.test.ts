@@ -4,6 +4,120 @@ import { inspectLocalTable } from './localTable'
 const sample = 'date,station_id,reference,estimate\n2021-06-01,12,0,2\n2021-06-02,12,NA,3\n2021-06-03,12,4,5\n2021-06-04,12,9,'
 const three = 'time\talpha\tbeta\talpha_2\n0\t1\t4\t8\n1\t2\t5\t9'
 
+describe('calendar means on a complete local time axis', () => {
+  const months = Array.from({ length: 24 }, (_, i) => {
+    const month = String(i % 12 + 1).padStart(2, '0')
+    return (i < 12 ? '2021-' : '2022-') + month + (i < 12 ? (i % 2 ? ',3,0' : ',-1,0') : ',5,2')
+  })
+  const monthly = ['period,y,x', ...months].join('\n')
+  const days = Array.from({ length: 366 }, (_, i) =>
+    new Date(Date.UTC(2024, 0, i + 1)).toISOString().slice(0, 10) + (i < 31 ? '\t0\t1' : '\t0\t0'))
+  const daily = ['日期\tleft\tright', ...days].join('\r\n')
+
+  it.each(['以 x 为参考，比较 x 与 y 的年均值', '比较 y 与 x 的逐年均值，以 x 为基准',
+    'Compare the annual means of y against x', 'Compare yearly averages of y and x using x as the reference',
+    '以 x 为参考，按年计算两列平均值'])('scores complete years rather than reporting monthly errors for %s', question => {
+    const out = inspectLocalTable(monthly, question)
+    expect(out.issue).toBeUndefined()
+    expect(out.pair).toBeUndefined()
+    expect(out.calendar).toMatchObject({
+      reference: 'x', estimate: 'y', timeColumn: 'period', cadence: 'month',
+      means: [{ period: 'year', statistics: {
+        valid: 2, first: '2021', last: '2022', mean: 1, reduction: 'mean',
+        paired: { biasCompareMinusColumn: 2, mae: 2, rmse: Math.sqrt(5) },
+        diagnostics: { estimate: { mean: 3, pearson: 1 } },
+      } }],
+    })
+  })
+
+  it.each(['比较两列逐月和逐年均值', '比较两列的月均值、年均值', 'Compare monthly and annual means',
+    'Compare the monthly averages and annual means of left and right'])('weights source days directly at both scales for %s', question => {
+    const out = inspectLocalTable(daily, question)
+    expect(out.pair).toBeUndefined()
+    expect(out.calendar).toMatchObject({
+      reference: 'left', estimate: 'right', timeColumn: '日期', cadence: 'day',
+      means: [
+        { period: 'month', statistics: { first: '2024-01', last: '2024-12', valid: 12 } },
+        { period: 'year', statistics: { first: '2024', last: '2024', valid: 1 } },
+      ],
+    })
+    expect(out.calendar?.means[0]?.statistics.paired?.mae).toBeCloseTo(1 / 12, 12)
+    expect(out.calendar?.means[1]?.statistics.paired?.mae).toBeCloseTo(31 / 366, 12)
+    expect(JSON.stringify(out.calendar)).not.toContain('2024-01-01')
+  })
+
+  it('accepts a single complete leap month and explicitly separates supplied months from yearly means', () => {
+    const february = ['when\tfirst\tsecond', ...days.slice(31, 60)].join('\n')
+    expect(inspectLocalTable(february, 'Compare monthly averages').calendar?.means).toMatchObject([
+      { period: 'month', statistics: { valid: 1, first: '2024-02', last: '2024-02' } },
+    ])
+    const both = inspectLocalTable(monthly, '比较两列逐月和年均')
+    expect(both.calendar?.means).toMatchObject([{ period: 'year', statistics: { valid: 2 } }])
+    expect(both.pair?.statistics.valid).toBe(24)
+    expect(both.pair?.statistics.aggregate).toBeUndefined()
+    const raw = inspectLocalTable(monthly, '比较 y 与 x')
+    expect(raw.calendar).toBeUndefined()
+    expect(raw.pair?.statistics.valid).toBe(24)
+  })
+
+  it('resolves literal headers before interpreting calendar terminology', () => {
+    const raw = 'monthly,annual\n3,4\n4,6'
+    for (const question of ['monthly annual', 'compare monthly and annual']) {
+      expect(inspectLocalTable(raw, question).pair?.statistics.valid).toBe(2)
+    }
+    const renamed = monthly.replace('period,y,x', 'period,mean,other')
+    const out = inspectLocalTable(renamed, 'Compare annual averages of mean against other')
+    expect(out.calendar).toMatchObject({ reference: 'other', estimate: 'mean', means: [{ period: 'year' }] })
+  })
+
+  it('respects declared missing codes and never scores a reduced calendar on the remaining observations', () => {
+    for (const out of [
+      inspectLocalTable(monthly, '缺测值为 -1，比较 x 和 y 年均值'),
+      inspectLocalTable(monthly, '比较 x 和 y 年均值', [-1]),
+    ]) {
+      expect(out.missingValues).toEqual([-1])
+      expect(out.columns[1]?.missing).toBe(6)
+      expect(out.issue).toBe('calendar')
+      expect(out.pair ?? out.calendar).toBeUndefined()
+    }
+    expect(inspectLocalTable(monthly, '清除缺测码，比较两列年均值', [-1]).calendar).toBeDefined()
+  })
+
+  it('rejects incomplete, ambiguous, malformed or unsupported calendars atomically', () => {
+    for (const text of [
+      ['period,y,x', ...months.slice(1)].join('\n'),
+      ['period,y,x', ...months.slice(0, -1)].join('\n'),
+      monthly.replace('2021-03', '2021-04'), monthly.replace('2021-03', '2021-13'),
+      monthly.replace('2021-03', '2021-03-01'), monthly.replace('2021-03,-1', '2021-03,NA'),
+      monthly.replace('2021-03', '2021-03-01T00:00:00Z'),
+      ['date,valid_time,y,x', ...months.map(row => row.slice(0, 7) + ',' + row)].join('\n'),
+      'x,y\n1,2', 'year,month,x,y\n2023,1,1,2',
+    ]) {
+      const out = inspectLocalTable(text, '比较 x 和 y 的年均值')
+      expect(out.issue, text.slice(0, 55)).toBe('calendar')
+      expect(out.pair ?? out.calendar).toBeUndefined()
+    }
+    for (const table of [daily.replace('2024-02-29\t0\t0\r\n', ''), daily.split('\r\n').slice(0, 61).join('\n')]) {
+      const out = inspectLocalTable(table, '比较两列逐月和逐年均值')
+      expect(out.issue).toBe('calendar')
+      expect(out.pair ?? out.calendar).toBeUndefined()
+    }
+  })
+
+  it.each(['比较 x 和 y 的加权年均值', '比较 x 和 y 的年累计', '比较 x 和 y 的年均值，筛选 x > 0',
+    '比较 x 和 y，按站点分组算年均值', '比较 x 和 y 的逐年平均值和中位数',
+    'compare weighted annual means of x and y', 'compare annual totals of x and y',
+    'compare annual means of x and y for 2021', 'compare rolling annual means of x and y',
+    'compare annual means of x and y in winter', 'compare quarterly means of x and y',
+    '比较 x 和 y 的年度 RMSE', '比较 x 和 y 的年平均绝对误差', 'compare annual mean bias of x and y',
+    'compare daily means of x and y'])(
+    'does not replace an unsupported calendar operation with a raw comparison in %s', question => {
+      const out = inspectLocalTable(monthly, question)
+      expect(out.issue).toBe('calendar')
+      expect(out.pair ?? out.calendar).toBeUndefined()
+    })
+})
+
 describe('local table inventory and row-wise descriptive comparisons', () => {
   it('checks repeated calendar keys, including separate year and month labels', () => {
     const compare = (table: string) => inspectLocalTable(table, 'a − b')

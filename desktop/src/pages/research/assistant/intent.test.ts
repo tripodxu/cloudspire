@@ -309,6 +309,10 @@ describe('one composer for research', () => {
         text, workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: samples,
       })
       expect(follow('以 obs 为参考，计算 sim 的 RMSE')).toMatchObject({ type: 'local', samples, localOnly: true })
+      for (const q of ['比较年均', '对比月均', 'Compare annual averages', 'Compare monthly and yearly means']) {
+        expect(follow(q)).toMatchObject({ type: 'local', samples, localOnly: true, tableFollowUp: true })
+      }
+      expect(follow('解释年均风速在气候学中的用途')).toEqual(enabled ? { type: 'agent' } : undefined)
       expect(follow('D:\\other.tsv\n盘点缺测')).toMatchObject({ samples: ['D:\\other.tsv'] })
       expect(follow('解释一下海陆风')).toEqual(enabled ? { type: 'agent' } : undefined)
     }

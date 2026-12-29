@@ -12,15 +12,36 @@ function numberLabel(value?: number | null) {
   return value == null ? '—' : String(Number(value.toPrecision(6)))
 }
 
-function TableResult({ table }: { table: LocalTable }) {
+type PairStats = Pick<NonNullable<LocalTable['pair']>['statistics'], 'paired' | 'diagnostics' | 'ordering' | 'valid' | 'rows'>
+function PairMetrics({ stats, reference, estimate }: { stats: PairStats, reference: string, estimate: string }) {
   const t = useTranslation()
-  const { pair, columns, rows, issue } = table
-  const stats = pair?.statistics
-  const metrics = stats?.paired && [
+  if (!stats.paired) return null
+  const { ordering } = stats
+  const metrics = [
     [t('research.assistant.tableBias'), stats.paired.biasCompareMinusColumn],
     ['MAE', stats.paired.mae], ['RMSE', stats.paired.rmse],
     [t('research.assistant.tableCorrelation'), stats.diagnostics.estimate.pearson],
   ] as const
+  return <>
+    <p><bdi>{estimate}</bdi> − <bdi>{reference}</bdi> · {t('research.assistant.tablePairs', { valid: stats.valid, rows: stats.rows })}</p>
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 @[26rem]:grid-cols-4">
+      {metrics.map(([label, value]) => (
+        <div key={label}>
+          <dt className="text-xs text-[var(--color-text-secondary)]">{label}</dt>
+          <dd className="font-medium tabular-nums">{numberLabel(value)}</dd>
+        </div>
+      ))}
+    </dl>
+    {ordering.pairs > 0 && <p className="text-xs tabular-nums text-[var(--color-text-secondary)]">
+      {t('research.assistant.ranking', { flipped: ordering.discordant, pairs: ordering.pairs,
+        tied: ordering.tiedReference + ordering.tiedEstimate + ordering.tiedBoth })}
+    </p>}
+  </>
+}
+
+function TableResult({ table }: { table: LocalTable }) {
+  const t = useTranslation()
+  const { pair, calendar, columns, rows, issue } = table
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -31,20 +52,27 @@ function TableResult({ table }: { table: LocalTable }) {
       </div>
       {!!table.missingValues?.length &&
         <p>{t('research.assistant.tableFill', { values: table.missingValues.join(', ') })}</p>}
-      {pair && stats && metrics && <>
-        <p><bdi>{pair.estimate}</bdi> − <bdi>{pair.reference}</bdi> · {t('research.assistant.tablePairs', { valid: stats.valid, rows })}</p>
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 @[26rem]:grid-cols-4">
-          {metrics.map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-xs text-[var(--color-text-secondary)]">{label}</dt>
-              <dd className="font-medium tabular-nums">{numberLabel(value)}</dd>
-            </div>
-          ))}
-        </dl>
+      {pair && <>
+        {calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
+        <PairMetrics stats={pair.statistics} reference={pair.reference} estimate={pair.estimate} />
+      </>}
+      {calendar && <>
+        {calendar.means.map(({ period, statistics }) => (
+          <section key={period} className="space-y-1.5">
+            <h4 className="font-medium">{t(period === 'year' ? 'research.assistant.annualMeans' : 'research.assistant.monthlyMeans', {
+              first: statistics.first!, last: statistics.last!,
+            })}</h4>
+            <PairMetrics stats={statistics} reference={calendar.reference} estimate={calendar.estimate} />
+          </section>
+        ))}
+        <p className="text-xs text-[var(--color-text-secondary)]">
+          {t(calendar.cadence === 'day' ? 'research.assistant.equalDays' : 'research.assistant.equalMonths', { time: calendar.timeColumn })}
+        </p>
       </>}
       {issue && <p>{t(issue === 'ambiguous' ? 'research.assistant.tableAmbiguous'
+        : issue === 'calendar' ? 'research.assistant.calendarIssue'
         : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
-      <details open={!pair && columns.length <= 8}>
+      <details open={!pair && !calendar && columns.length <= 8}>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t('research.assistant.tableColumns')}
         </summary>
@@ -54,7 +82,7 @@ function TableResult({ table }: { table: LocalTable }) {
               <dt dir="auto" className="font-medium">{column.name}</dt>
               <dd className="tabular-nums text-[var(--color-text-secondary)]">
                 {t('research.assistant.tableCounts', { valid: column.valid, missing: column.missing })}
-                {column.numeric && issue !== 'unsupported' && ' · ' + t('research.assistant.tableRange', {
+                {column.numeric && issue !== 'unsupported' && issue !== 'calendar' && ' · ' + t('research.assistant.tableRange', {
                   mean: numberLabel(column.mean), min: numberLabel(column.min), max: numberLabel(column.max),
                 })}
               </dd>

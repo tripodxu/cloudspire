@@ -64,6 +64,7 @@ function tableContinuation(text: string, columns: string[][] = []) {
       /^(?:排除|剔除|去掉|忽略|exclude|omit|ignore)\s*[+−-]?\d/iu.test(text)) return true
   const fields = text.replace(/^(?:[请請])?(?:本[机機地])?(?:[复復]算|重算)\s*[:：]?\s*/u, '')
   if (columns.some(names => isColumnPair(fields, names)) || tableMetric.test(text)) return true
+  if (/^(?:请|請|帮我|幫我|please\s+)?(?:比较|比較|对比|對比|compare\b|contrast\b).{0,65}?(?:[月年](?:平均|均)|\b(?:monthly|yearly|annual) (?:averages?|means?)\b)/iu.test(fields)) return true
   if (!tableQuestion.test(text)) return false
   const words = new Set(normalized(text).split(/[^\p{L}\p{N}._-]+/u))
   return columns.some(names => names.some(name => words.has(normalized(name))))
