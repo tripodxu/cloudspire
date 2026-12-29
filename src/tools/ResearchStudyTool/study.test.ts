@@ -235,6 +235,50 @@ test('multiple objectives can explicitly share alignment for exactly one origina
   expect(s.run({ action: 'inspect' })).toMatchObject({ pendingComparisons: ['c'] })
 })
 
+test('independently aligned tables support one objective without stale scores or a false reversal', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const original = s.tool('mcp__docs__get', { name: 'one' }, data('one')).id
+  const separate = s.tool('mcp__docs__get', { name: 'two' }, data('two', text.replace('1,2,1', '7,9,6').replace('3,6,1', '2,8,9'))).id
+  const score = (source: string, right = {}) => s.run({
+    action: 'analyze', objective: 'a', source, comparison: compare(right).comparison,
+    columns: { reference: 'ref', estimate: 'model' },
+  })
+  const first = score(original), second = score(separate)
+  const proof = { basis: { id: first.id, metric: 'paired.rmse' }, check: { id: second.id, metric: 'paired.rmse' } }
+  expect(s.run(review(proof))).toMatchObject({ status: 'reviewed' })
+  const receipts = () => s.inspect().receipts.filter((r: { id: string }) => [first.id, second.id].includes(r.id))
+  expect(receipts()).toMatchObject([
+    { id: second.id, objective: 'a', sourceHash: second.sourceHash, usable: true },
+    { id: first.id, objective: 'a', sourceHash: first.sourceHash, usable: true },
+  ])
+  expect(score(original, { unit: 'K' }).status).toBe('revise')
+  expect(receipts()).toMatchObject([{ usable: true }, { usable: false }])
+  // A further valid check on a different table cannot clear the failed one.
+  score(separate)
+  expect(s.run(review(proof))).toMatchObject({ status: 'revise' })
+  expect(score(original).id).toBe(first.id)
+  expect(s.run(review(proof))).toMatchObject({ status: 'reviewed' })
+  expect(s.run(review({ ...proof, verdict: 'supported', change: 'Repeated identically' })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'reversal' }] })
+  const copy = s.tool('mcp__docs__get', { name: 'copy' }, data('copy')).id
+  const replay = score(copy)
+  expect(s.run(review({ ...proof, basis: { ...proof.basis, id: replay.id }, verdict: 'supported', change: 'Read again' })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'reversal' }] })
+  s.run(compare())
+  expect(receipts()).toMatchObject([{ usable: false }, { usable: false }])
+})
+
+test('a failed paired check identifies the broken link without echoing its text', () => {
+  const s = session()
+  s.run(plan)
+  const basis = s.tool('Bash', { command: 'compute' }, 'A measurement was completed')
+  const check = s.tool('Read', { file_path: 'independent' }, 'This observation is different')
+  const result = s.run(review({ basis, check: { ...check, quote: 'Private fabricated quotation' } }))
+  expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'check' }] })
+  expect(JSON.stringify(result)).not.toContain('Private')
+})
+
 test('a single aligned calculation and its review use the same metadata and actual coverage', () => {
   const s = session()
   s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })

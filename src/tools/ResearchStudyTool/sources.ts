@@ -298,7 +298,7 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (!link.quote || link.metric) return { code: 'quote', error: 'Use one exact passage or one finite numeric path from the calculated statistics.' }
   const match = passage(item.text, link.quote, !!link.paper && item.kind === 'read')
   if (!match || !/[\p{L}\p{N}]/u.test(link.quote)) {
-    return { code: 'quote', error: 'Choose a unique exact passage from the stated receipt. Do not paraphrase or quote a search snippet.' }
+    return { code: 'quote', error: 'Copy a short, unique verbatim phrase from one printed line of this receipt. Retain case, signs and hyphens. Omit ellipses, paraphrases and search snippets.' }
   }
   const { start, end } = match
   if (clipped(item.text, start, end) ||
