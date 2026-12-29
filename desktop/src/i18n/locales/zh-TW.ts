@@ -709,6 +709,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.assistant.datasetTimeIncomplete': "時間座標不完整或包含無效值。",
   'research.assistant.datasetTimeLimit': "時間軸超過本機核驗上限，未計算極值。",
   'research.assistant.tableTitle': "本機表格分析",
+  'research.assistant.tablePapers': "表格結果與論文原文",
+  'research.assistant.tablePapersLimit': "本機計算與論文原文僅供對照，結果吻合也不足以證明已完成獨立驗證。",
   'research.assistant.tableFormat': "請使用 UTF-8 編碼、不含引號的簡單 CSV 或 TSV 檔案。欄名不得重複，每列欄數須與標題列一致。",
   'research.assistant.tableHeaderCount': "{count} 欄",
   'research.assistant.tableHeaderMore': "其餘欄名",

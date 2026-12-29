@@ -82,6 +82,7 @@ function waitForProgress(signal: AbortSignal) {
 export class ResearchSession {
   private readonly controller = new AbortController()
   private readonly tables: TableMemory = new Map()
+  private paperOverview?: BoundRun
   private release?: Promise<void>
   private papers?: Papers
   private github?: GitHub
@@ -105,6 +106,7 @@ export class ResearchSession {
     if (!this.release) {
       this.controller.abort()
       this.tables.clear()
+      this.paperOverview = undefined
       this.release = this.dispose()
     }
     return this.release
@@ -144,9 +146,12 @@ export class ResearchSession {
   async run(request: ResearchRequest, language: Locale, target: ResearchTarget | undefined, report: (value: Progress) => void) {
     const signal = this.controller.signal
     const runs: BoundRun[] = []
+    let tables: LocalTable[] | undefined
+    let paperReading: PaperReading | undefined
     const update = (stage: Progress['stage'], model?: string) => {
       signal.throwIfAborted()
-      report({ stage, loaded: this.loaded, runs: [...runs], model })
+      report({ stage, loaded: this.loaded, runs: [...runs], model,
+        ...(stage === 'ready' && tables && { tables, paperReading }) })
     }
     signal.throwIfAborted()
     const inventory = request.dataset ?? request.tableHeader
@@ -172,22 +177,30 @@ export class ResearchSession {
       signal.throwIfAborted()
       return report({ stage: 'ready', runs, dataset: { name, metadata } })
     }
+    const selectsPapers = !!(request.papers.length || request.folders.length)
+    if (request.samples.length && (request.sync || request.reuse || request.confirmFollow ||
+        request.repositories.length || request.materials.length || (selectsPapers && !request.localOnly) ||
+        request.papers.some(item => 'identifier' in item))) changed()
     if (request.tableFollowUp) {
-      if (!this.tables.size || this.tables.size !== request.samples.length ||
+      if (selectsPapers || !this.tables.size || this.tables.size !== request.samples.length ||
           request.samples.some(path => !this.tables.has(path))) changed()
-    } else this.tables.clear()
+    } else {
+      this.tables.clear()
+      this.paperOverview = undefined
+    }
+    const joint = selectsPapers || (request.tableFollowUp && !!this.papers)
     const trial = request.samples.length && requestsTrial(request.question)
     // A threshold trial cannot apply row filters, endpoint comparisons or
     // numeric fill codes. Keep those rules available for a corrected follow-up.
-    if (request.samples.length && (!trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
+    if (request.samples.length && (joint || !trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
         [...this.tables.values()].some(row => row.missingValues?.length || row.quality))) {
       update('reading')
-      const tables = await summarizeTables(request.samples, request.question, signal, this.tables)
+      tables = await summarizeTables(request.samples, request.question, signal, this.tables)
       signal.throwIfAborted()
-      return report({ stage: 'ready', runs, tables })
+      if (!joint) return report({ stage: 'ready', runs, tables })
     }
     if (request.reuse && !this.reusable) changed()
-    if (!request.reuse) {
+    if (!request.reuse && !request.tableFollowUp) {
       update('reading')
       const papers = await resolvePapers(request, signal)
       signal.throwIfAborted()
@@ -209,6 +222,19 @@ export class ResearchSession {
       this.excerpts = request.materials
     }
     this.localOnly ||= request.localOnly
+    if (tables) {
+      // Recheck the selected editions on every table turn. Never reinterpret
+      // a local table as model input or as confirmation of a paper's claim.
+      if (!this.papers) changed()
+      paperReading = await this.papers.readEvidence()
+      signal.throwIfAborted()
+      if (!request.innovate || !this.papers.readable) return update('ready')
+      if (this.paperOverview) {
+        if (!this.client?.current(this.paperOverview.view.runId)) changed()
+        runs.push(this.paperOverview)
+        return update('ready')
+      }
+    }
     if ((!request.innovate || request.implicitReading === 'github') && !request.samples.length) {
       const scope = request.implicitReading ?? sourceReadingScope(request.question)
       if (!scope) return update('ready')
@@ -219,7 +245,7 @@ export class ResearchSession {
       signal.throwIfAborted()
       return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading })
     }
-    const trials = request.samples.length
+    const trials = request.samples.length && !tables
       ? await prepareAssistantTrials(request.samples, request.question, language, signal, request.tableFollowUp ? this.tables : undefined)
       : undefined
     // Publish the import receipt even when a scan has no text or a repository
@@ -235,6 +261,8 @@ export class ResearchSession {
     if (trials && selection.localTrialVersion !== 1) changed()
     const inputs = trials ?? [prepareStudy({
       ...request, materials: this.excerpts, localOnly: this.localOnly,
+      // A mixed question can itself contain private field names and values.
+      ...(tables && { question: '' }),
     }, language, selection, this.papers, this.github, target,
     t(this.papers?.readable && this.github?.ids.length ? 'research.assistant.mixedQuestion'
       : this.papers?.readable ? 'research.assistant.paperQuestion' : 'research.assistant.repoQuestion'))]
@@ -255,6 +283,7 @@ export class ResearchSession {
       runs.push({ view, model: input.model, label: trials ? input.materials[0]?.title : undefined })
       if (view.status !== 'completed') break
     }
+    if (tables && runs[0]?.view.status === 'completed') this.paperOverview = runs[0]
     update('ready', label)
   }
 }

@@ -709,6 +709,8 @@ export const jp: Record<TranslationKey, string> = {
   'research.assistant.datasetTimeIncomplete': "時間座標に欠損または無効な値があります。",
   'research.assistant.datasetTimeLimit': "時間軸が端末内の検証上限を超えたため、最小値と最大値は算出していません。",
   'research.assistant.tableTitle': "端末内での表の分析",
+  'research.assistant.tablePapers': "表の計算結果と論文の原文",
+  'research.assistant.tablePapersLimit': "端末での計算結果と原文は照合用に併記しており、一致するだけでは独立した検証になりません。",
   'research.assistant.tableFormat': "引用符のない UTF-8 の簡単な CSV または TSV を使用してください。列名は重複を避け、各行の列数を見出し行と揃えてください。",
   'research.assistant.tableHeaderCount': "{count} 列",
   'research.assistant.tableHeaderMore': "その他の列名",

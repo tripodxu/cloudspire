@@ -709,6 +709,8 @@ export const kr: Record<TranslationKey, string> = {
   'research.assistant.datasetTimeIncomplete': "시간 좌표가 불완전하거나 잘못된 값이 있습니다.",
   'research.assistant.datasetTimeLimit': "시간축이 이 기기의 확인 한도를 초과하여 최솟값과 최댓값을 계산하지 않았습니다.",
   'research.assistant.tableTitle': "기기 내 표 분석",
+  'research.assistant.tablePapers': "표 계산 결과와 논문 원문",
+  'research.assistant.tablePapersLimit': "기기에서 계산한 결과와 원문을 대조용으로 함께 표시하며, 결과가 일치해도 독립적으로 검증되었다고 볼 수 없습니다.",
   'research.assistant.tableFormat': "따옴표가 없는 간단한 UTF-8 CSV 또는 TSV 파일을 사용하세요. 열 이름은 중복되지 않아야 하며 각 행의 열 수는 머리글과 같아야 합니다.",
   'research.assistant.tableHeaderCount': "열 {count}개",
   'research.assistant.tableHeaderMore': "나머지 열 이름",

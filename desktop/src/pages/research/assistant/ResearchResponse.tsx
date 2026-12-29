@@ -242,10 +242,12 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
   const heading = progress?.tableHeader
+  const combined = !!progress?.paperReading && !!progress.tables?.length
   const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
     progress?.error === 'research.assistant.datasetError'
   const Icon = isDataset ? Database : BookOpen
   const title = isDataset ? t('research.assistant.datasetTitle')
+    : combined ? t('research.assistant.tablePapers')
     : progress?.paperReading ? t('research.assistant.passages')
     : progress?.repositoryReading ? t('research.github.title')
     : progress?.tables ? t('research.assistant.tableTitle')
@@ -296,13 +298,14 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} />}
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} />}
-      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
-      {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
         {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
+      {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}
+      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
+      {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">
           {run.label && <h3 className="text-sm font-semibold">{run.label}</h3>}

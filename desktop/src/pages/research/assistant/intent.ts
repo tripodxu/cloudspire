@@ -253,6 +253,19 @@ const studyIntent = /假[设設]|[证證][据據]|反[证證]|[复復][核驗验
 const tableSubject = /(?:[数數][据據]|[观觀][测測]|[结結]果|[记記][录錄]|[样樣]本|表格|表中|附件|[资資]料)|\b(?:tables?|data(?:sets?)?|observations?|samples?|measurements?|values?|results?|files?)\b/iu
 const studyCommand = /^(?:[请請]|[帮幫]我|[继繼][续續]|[接然]后|先|再|please\s+)*(?:(?:提出|生成|[检檢][验驗]|[验驗][证證]|[证證][伪偽])(?:一个|[几幾]个|可[检檢][验驗]的?)?假[设設]|[复復][核驗验](?:一下)?(?:[结結]果)?(?:$|[，。,.！!])|(?:formulate|propose|test|verify|falsify)\s+(?:(?:a|the|testable)\s+)*hypothes[ie]s\b)/iu
 
+// With both kinds of source, bare paths select a local inventory. A task
+// must also identify table work. A generic reading request is ambiguous.
+function jointTableQuestion(text: string) {
+  const question = trimLabel(withoutLocalDirectives(text))
+  if (!question) return true
+  if (headerSubject.test(question) || forbidReading.test(text) || declineData.test(question) ||
+      editFile.test(question) || codingTask.test(question) || requestsTrial(question) ||
+      /[脚腳]本|代[码碼]|程[序式]|\b(?:scripts?|python\d*|powershell|github)\b|\b(?:doi|arxiv)\s*[:：]/iu.test(question)) return false
+  const subject = question.replace(readPrefix, '')
+  return tableQuestion.test(subject) || tableMetric.test(question) || requestsQuality(question) ||
+    requestsTimeChange(question) || ((subject !== question || studyIntent.test(question)) && tableSubject.test(subject))
+}
+
 function tableStudyContinuation(text: string) {
   if (paperSubject.test(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
   if (studyCommand.test(text)) return true
@@ -340,9 +353,15 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const commands = withoutLocalDirectives(text)
   const tableAttachment = attachments.some(file =>
     /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
-  const table = tableAttachment || /\.[ct]sv\b/i.test(withoutWebLinks(commands))
+  const localText = withoutWebLinks(commands)
+  const table = tableAttachment || /\.[ct]sv\b/i.test(localText)
+  // Guard the original submission even if a pathless attachment or a
+  // conflicting command prevents the later source parser from resolving it.
+  const mixedInput = table && (/\.pdf\b/i.test(text) || paperSubject.test(commands) || localText !== commands ||
+    /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[[^\r\n\]]{1,120}\]\r?\n/imu.test(commands) ||
+    attachments.some(file => file.isDirectory || /\.pdf$/i.test(file.path ?? '') || /\.pdf$/i.test(file.name ?? '')))
   const data = localDataRequest(text, commands, attachments, workDir, enabled, table)
-  if (data) return data
+  if (data) return mixedInput ? problem() : data
   // Only an explicit table question or trial correction can reuse the local
   // selection. Never append a new location to an old list of files.
   const samples = pendingTrial?.samples ?? pendingTable
@@ -386,7 +405,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
-  const protectedTurn = localOnly || explicitImport || tableSource || condition ||
+  const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput ||
     (!!source && (enabled || study && studyIntent.test(commands)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(commands)
@@ -416,6 +435,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const seen = new Set<string>()
   let invalid = false
   let unresolvedLink = false
+  let implicitFolder = false
   function addRepo(value: string) {
     const repo = value.replace(/\.git$/i, '')
     if (!/^(?!-)[a-z\d-]{1,100}(?<!-)\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(repo)) invalid = true
@@ -490,6 +510,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       const filePrompt = !prefix && folder[0] === folder[1] && /\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
+        if (!paperSubject.test(prefix) && !importPaper.test(prefix)) implicitFolder = true
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
       }
@@ -516,6 +537,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasPapers = request.papers.length + request.folders.length > 0
   const hasGitHub = request.repositories.length > 0
   const hasSamples = request.samples.length > 0
+  if (mixedInput && !hasSamples) return problem()
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
   const paperFiles = request.folders.length > 0 || request.papers.some(paper => 'path' in paper)
@@ -535,15 +557,21 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
         (enabled && (reuse || unresolvedPath)) || (wantsReading && /\bgithub\.com\//i.test(prompt))) return problem()
     return enabled ? { type: 'agent' } : undefined
   }
-  if (hasSamples) request.localOnly = true
-  if (hasSamples && request.question.length > 1024) return problem('research.brainstorm.invalid')
+  if (hasSamples) {
+    request.localOnly = true
+    if (request.question.length > 1024) return problem('research.brainstorm.invalid')
+    if (hasGitHub || pasted || request.papers.some(paper => 'identifier' in paper)) return problem()
+    if (hasPapers && (implicitFolder || !jointTableQuestion(request.question) ||
+        attachments.some(file => !file.path || !absolute.test(file.path) ||
+          (file.isDirectory && endsInFile.test(file.path))))) return problem()
+  }
   const wantsTable = hasSamples && !editFile.test(request.question) &&
     (trialAction.test(prompt) || !request.question || localOnly || tableSource || tableQuestion.test(request.question) ||
       measuredAmount.test(request.question) || requestsTrial(request.question))
   const prepareSources = wantsLibrary || followUp || (hasGitHub && (!request.question || wantsFollow)) ||
     request.implicitReading || (wantsReading && (hasGitHub || paperFiles))
   if (!enabled && !wantsTable && (ordinaryTask.test(request.question) || !prepareSources)) return protectedTurn ? problem() : undefined
-  if (unresolvedPath || (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
+  if (unresolvedPath) return problem()
   if (request.papers.length > 64 || request.folders.length > 4 || request.repositories.length > 8 || request.samples.length > 4) {
     return problem('research.assistant.limit')
   }

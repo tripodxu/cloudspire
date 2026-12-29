@@ -707,6 +707,8 @@ export const en = {
   'research.assistant.datasetTimeIncomplete': "The time coordinates are incomplete or invalid.",
   'research.assistant.datasetTimeLimit': "The time axis exceeds the local verification limit. No extrema were calculated.",
   'research.assistant.tableTitle': "Local table analysis",
+  'research.assistant.tablePapers': "Table results and paper excerpts",
+  'research.assistant.tablePapersLimit': "These results and excerpts are shown for comparison only, since agreement alone cannot establish independent verification.",
   'research.assistant.tableFormat': "Use a simple UTF-8 CSV or TSV file without quotes. Column names must be unique and every row must have the same number of fields as the header.",
   'research.assistant.tableHeaderCount': "{count} columns",
   'research.assistant.tableHeaderMore': "More columns",

@@ -383,6 +383,73 @@ test('a general table is summarized before any model or server connection, with 
 const tablePath = 'D:\\one\\private.csv'
 const privateRows = 'time,obs,sim\nsecret-a,10,12\nsecret-b,-999,2\nsecret-c,0,3'
 
+test.each([false, true])('keeps a paper and a table together through local rechecks (innovation %s)', async innovate => {
+  const paperReading = { incomplete: false, papers: [{ title: 'Paper', items: [{ text: 'A passage', page: 2 }] }] }
+  const readEvidence = vi.fn(async () => paperReading)
+  const release = vi.fn()
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: release })
+  const csv = 'obs,sim,QC,station\n1,2,01,secret-a\n4,0,1,secret-b'
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(csv) })
+  const options = { enabled: innovate, workDir: '', attachments: [] }
+  const begin = planResearch({ ...options, reuse: false, text: [path, tablePath, 'QC=01，比较 obs 和 sim'].join('\n') })
+  if (begin?.type !== 'local') throw Error('The paper and table selection was not local')
+  expect(startResearch('chat', turn(begin))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({
+    loaded: { readable: 1 }, paperReading, tables: [{ qualityRejected: 1, pair: { statistics: { valid: 1 } } }],
+  })
+  const worker = active()?.worker
+  const follow = async (question: string) => {
+    const route = planResearch({ ...options, text: question, reuse: true, loaded: active()?.progress?.loaded,
+      pendingTable: active()?.turn?.request.samples,
+      pendingColumns: active()?.progress?.tables?.map(t => t.columns.map(c => c.name)) })
+    if (route?.type !== 'local' || !route.tableFollowUp) throw Error('The table lost its local selection')
+    expect(startResearch('chat', turn(route))).toBe(true)
+    await done()
+    return active()?.progress
+  }
+  expect(await follow('复核结果')).toMatchObject({ paperReading, tables: [{ pair: { statistics: { valid: 1 } } }] })
+  expect(await follow('按 250 mm 比较')).toMatchObject({ paperReading, tables: [{ issue: 'unsupported' }] })
+  const final = await follow('清除质量筛选，比较 obs 和 sim')
+  expect(final).toMatchObject({ paperReading, tables: [{ pair: { statistics: { valid: 2 } } }] })
+  expect(final?.runs).toHaveLength(innovate ? 1 : 0)
+  expect(library).toHaveBeenCalledTimes(1)
+  expect(readEvidence).toHaveBeenCalledTimes(4)
+  expect(read).toHaveBeenCalledTimes(4)
+  expect(create).toHaveBeenCalledTimes(innovate ? 1 : 0)
+  if (innovate) {
+    const request = create.mock.calls[0]![0]
+    expect(request).toMatchObject({ chosen: { online: false, papers: selection.papers },
+      question: 'research.assistant.paperQuestion', materials: [], budget: { calls: 0, tokens: 0 } })
+    expect(request.model).toBeUndefined()
+  }
+  expect(JSON.stringify(create.mock.calls)).not.toMatch(/secret-|private\.csv|QC|250 mm|obs|sim/)
+  expect(JSON.stringify(active()?.progress)).not.toContain('secret-')
+  expect(active()?.worker).toBe(worker)
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(csv.replace('4,0', '4,3')) })
+  const lost = await follow('复核结果')
+  expect(lost?.error).toBe('research.brainstorm.changed')
+  expect(lost?.paperReading).toBeUndefined()
+  expect(lost?.tables).toBeUndefined()
+  expect(lost?.runs).toEqual([])
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+})
+
+test('invalid joint inputs fail before paper import, lookup or any model call', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa('invalid') })
+  for (const extra of [{ localOnly: false }, { repositories: ['org/x'] }, { sync: true },
+    { papers: [{ identifier: 'doi:10.1234/example' }] }, {}]) {
+    startResearch('chat', turn({ samples: [tablePath], localOnly: true, ...extra }))
+    await done()
+    expect(active()?.progress?.error).toBeDefined()
+    expect(active()?.progress?.tables).toBeUndefined()
+  }
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(library).not.toHaveBeenCalled()
+  expect(repositories).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
 async function localTurn(text: string, session = 'chat') {
   const prior = active()
   const tables = prior?.sessionId === session ? prior.progress?.tables : undefined

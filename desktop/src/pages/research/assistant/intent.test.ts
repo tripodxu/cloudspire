@@ -443,6 +443,66 @@ describe('one composer for research', () => {
     expect(route('请阅读', true, [{ path: 'D:\\weather.csv' }, { path: 'D:\\paper.pdf' }])).toMatchObject({ type: 'error' })
     expect(route('', true, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
   })
+  it('keeps a local reading and up to four tables in one offline request without reusing previous sources', () => {
+    const pdf = 'D:\\study files\\article.pdf'
+    const folder = 'D:\\study files\\papers'
+    const samples = ['D:\\data\\daily.csv', 'D:\\data\\hourly.tsv', 'D:\\data\\part3.csv', 'D:\\data\\part4.tsv']
+    const papers = [{ path: pdf }]
+    for (const enabled of [false, true]) {
+      const expected = {
+        type: 'local', innovate: enabled, reuse: false, localOnly: true, sync: false, confirmFollow: false,
+        papers, folders: [], samples: [samples[0]], repositories: [], materials: [], question: '',
+      }
+      expect(route(pdf + '\n' + samples[0], enabled, [], true)).toEqual(expected)
+      expect(route('文献目录：' + folder + '\n' + samples[0], enabled)).toEqual({ ...expected, papers: [], folders: [folder] })
+      expect(route('/data/raw.tsv\n/articles/source.pdf', enabled)).toEqual({
+        ...expected, samples: ['/data/raw.tsv'], papers: [{ path: '/articles/source.pdf' }],
+      })
+      const attached = [{ path: samples[0], data: 'private-bytes' }, { path: pdf }, { path: folder, isDirectory: true }]
+      for (const question of ['比较 obs 和 sim', 'Compare forecast against obs', 'QC="01"', '只保留 QC 为 01、G，比较 obs 和 sim',
+        'obs 从 2021-02-01T00:00Z 到 2021-02-01T01:00Z 的变化', '结合论文复核表格数据']) {
+        expect(route(question, enabled, attached), question).toEqual({ ...expected, folders: [folder], question })
+        expect(route([pdf, ...samples, question].join('\n'), enabled), question).toEqual({ ...expected, samples, question })
+      }
+      expect(route('盘点字段\n' + samples[0], enabled, [{ path: pdf }])).toEqual({ ...expected, question: '盘点字段' })
+      const fromPrevious = planResearch({
+        text: pdf + '\n' + samples[0], enabled, workDir: cwd, attachments: [], pendingTable: ['D:\\prior.csv'], reuse: true,
+      })
+      expect(fromPrevious).toEqual(expected)
+    }
+  })
+
+  it('never widens a mixed table request to remote, pasted, ambiguous or unapproved sources', () => {
+    const pdf = '/papers/article.pdf', table = '/data/obs.csv'
+    const files = [{ path: pdf }, { path: table }]
+    for (const enabled of [false, true]) {
+      for (const question of [
+        '请阅读', '阅读这篇论文', 'Summarize the paper', '请分析论文', '只看列名', '只读表头，不要计算',
+        '不要读论文，比较 obs 和 sim', '禁止分析',
+        '按 250 mm 比较', '写一个脚本比较 obs 和 sim', '用 Python 脚本比较 obs 和 sim', 'python run.py', '只聊天',
+        '比较 obs 和 sim\nhttps://github.com/org/repo', '比较 obs 和 sim\nhttps://example.org/data',
+        '比较 obs 和 sim\n[摘录]\nprivate\n[问题]\n比较 obs 和 sim', '比较 obs 和 sim\narXiv:2301.12345',
+        '比较 obs 和 sim\n10.1234/example', '比较 obs 和 sim\nGitHub org/repo', '比较 obs 和 sim\n../paper.pdf',
+      ]) {
+        expect(route(question, enabled, files), question).toMatchObject({ type: 'error' })
+        expect(route([pdf, table, question].join('\n'), enabled), question).toMatchObject({ type: 'error' })
+      }
+      for (const extra of [[{ name: 'private.pdf', data: 'private' }, { path: table }],
+        [{ path: pdf }, { name: 'table.csv', data: 'private' }], [{ path: pdf }, { path: 'relative.csv' }]]) {
+        expect(route('比较 obs 和 sim', enabled, extra)).toMatchObject({ type: 'error' })
+      }
+      for (const attachment of [{ path: table, isDirectory: true }, { name: 'obs.csv', path: '/papers/other.pdf' }]) {
+        expect(route('', enabled, [{ path: pdf }, attachment])).toMatchObject({ type: 'error' })
+      }
+      expect(route('python run.py\nhttps://example.org/items', enabled, [{ path: table }])).toMatchObject({ type: 'error' })
+      expect(route('python run.py\n10.1234/example', enabled, [{ path: table }])).toMatchObject({ type: 'error' })
+      expect(route(table + '\n/unspecified/folder', enabled)).toMatchObject({ type: 'error' })
+      expect(route(pdf + '\n只看列名', enabled, [{ path: table }])).toMatchObject({ type: 'error' })
+      expect(route('比较 obs 和 sim', enabled, [...files, ...[1, 2, 3, 4].map(i => ({ path: '/tmp/' + i + '.csv' }))]))
+        .toMatchObject({ type: 'error', key: 'research.assistant.limit' })
+    }
+  })
+
   it('routes weather samples to a separate offline operation and accepts natural language as the next turn', () => {
     expect(route('按 250 mm 比较\nE:\\obs\\one.csv\nE:\\obs\\two.tsv')).toMatchObject({
       type: 'local', samples: ['E:\\obs\\one.csv', 'E:\\obs\\two.tsv'], question: '按 250 mm 比较',

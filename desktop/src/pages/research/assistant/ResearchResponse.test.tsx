@@ -200,6 +200,7 @@ it('shows the subtraction direction, sample support and limitations locally befo
   ] })
   show('Compare obs and sim\nD:\\a.csv\nD:\\b.csv', false)
   expect(await screen.findByRole('heading', { name: 'a.csv' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Local table analysis' })).toBeVisible()
   expect(screen.getByText(/2 of 3/)).toHaveTextContent('sim − obs')
   expect(screen.getByText('RMSE')).toBeVisible()
   expect(screen.getByText(/name the two columns/i)).toBeVisible()
@@ -354,6 +355,7 @@ it('compares local excerpts by section with original page locations and explicit
   ] } })
   const { container } = show('Compare these papers\n' + paper, false)
   expect(await screen.findByText('Daily rainfall totals')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Selected passages' })).toBeVisible()
   expect(screen.getByText('Hourly station records')).toBeVisible()
   expect(screen.getByText(/Page 3 · ¶ 2/)).toBeVisible()
   expect(screen.getByText(/OCR · check original/)).toBeVisible()
@@ -447,6 +449,31 @@ const offline = {
   usage: { ...view.usage, modelCalls: 0, modelTokens: 0, inputTokens: 0, outputTokens: 0, contextTokens: 0 },
   report: { ...report, candidates: [] },
 }
+
+it.each([false, true])('shows local table results before cited paper passages without inferring independence (innovation %s)', async enabled => {
+  const text = 'The measured speed fell by eight units.'
+  const table = inspectLocalTable(readings, quality + '; change in speed from 2024-01-01T00:00Z to 2024-01-01T03:00Z')
+  ready({
+    loaded: { ...loaded, titles: ['Sensor measurements'] },
+    tables: [{ name: 'sensor.csv', ...table }],
+    paperReading: { incomplete: false, papers: [{ title: 'Sensor measurements',
+      items: [{ text, section: 'results', page: 7, paragraph: 3, ocr: false }] }] },
+    runs: enabled ? [{ view: { ...offline, reasons: ['no-model'] } }] : [],
+  })
+  const { container } = show(paper, enabled)
+  expect(await screen.findByRole('heading', { name: 'Table results and paper excerpts' })).toBeVisible()
+  const calculation = screen.getByText(/end − start/i)
+  expect(calculation).toHaveTextContent('−8')
+  const passage = screen.getByText(text)
+  expect(passage).toBeVisible()
+  expect(passage.closest('figure')).toHaveTextContent('Page 7 · ¶ 3')
+  expect(calculation.compareDocumentPosition(passage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByText(/agreement alone cannot establish independent verification/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/Private studies|Saved to the local library/)
+  expect(screen.queryByRole('textbox')).toBeNull()
+  if (enabled) expect(screen.getByText(/Excerpts 2 · Hypotheses 0 · Model calls 0/)).toBeVisible()
+  else expect(screen.getAllByRole('button')).toHaveLength(1)
+})
 
 it('distinguishes an evidence-only report from generated hypotheses', async () => {
   ready({ runs: [{ view: { ...offline, reasons: ['no-model'] } }] })
