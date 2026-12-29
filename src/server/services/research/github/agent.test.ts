@@ -4,6 +4,7 @@ import fs, { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../../../../scripts/pr/test-environment.js'
+import { resetSettingsCache } from '../../../../utils/settings/settingsCache.js'
 import type { ServerMessage } from '../../../ws/events.js'
 
 async function eventually(predicate: () => boolean, label: string) {
@@ -17,9 +18,11 @@ async function eventually(predicate: () => boolean, label: string) {
 test('GitHub opens only a local, isolated, consent-bound side conversation and drains on revocation', async () => {
   const original = { ...process.env }
   const home = await mkdtemp(join(tmpdir(), 'github-agent-'))
+  const managed = join(home, 'managed')
   const local = 'fixture-desktop'
   const cli = join(import.meta.dir, '../../../__tests__/fixtures/mock-sdk-cli.ts')
   const environment = createSandboxedTestEnvironment(home, {
+    USER_TYPE: 'ant', CLAUDE_CODE_MANAGED_SETTINGS_PATH: managed,
     CLAUDE_CLI_PATH: cli, CLOUDSPIRE_LOCAL_ACCESS_TOKEN: local,
     GITHUB_TOKEN: 'fixture-github', GH_TOKEN: 'fixture-gh', CLAUDE_DANGEROUS_MODE: '1',
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1',
@@ -32,7 +35,20 @@ test('GitHub opens only a local, isolated, consent-bound side conversation and d
   let upstream: ReturnType<typeof Bun.serve> | undefined
   let shutdown: (() => Promise<void>) | undefined
   let restore: (() => void) | undefined
+  let clearPolicy: (() => void) | undefined
   try {
+    // HOME does not redirect machine policy. Both managed paths are memoized
+    // separately and must resolve inside the fixture before the server starts.
+    const { getManagedFilePath, getManagedSettingsDropInDir } = await import('../../../../utils/settings/managedPath.js')
+    clearPolicy = () => {
+      getManagedFilePath.cache.clear?.()
+      getManagedSettingsDropInDir.cache.clear?.()
+      resetSettingsCache()
+    }
+    clearPolicy()
+    expect(getManagedFilePath()).toBe(managed)
+    expect(getManagedSettingsDropInDir()).toBe(join(managed, 'managed-settings.d'))
+    await mkdir(managed)
     const project = join(home, 'parent')
     await mkdir(join(project, '.claude'), { recursive: true })
     await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({
@@ -79,6 +95,17 @@ test('GitHub opens only a local, isolated, consent-bound side conversation and d
     const parent = (await response.json() as { sessionId: string }).sessionId
     await expect(agent.openGitHubAgent('side-other', cancel.signal)).rejects.toThrow()
     await expect(agent.openGitHubAgent(parent, AbortSignal.abort())).rejects.toThrow()
+
+    const { getSettingsForSource } = await import('../../../../utils/settings/settings.js')
+    const policy = join(managed, 'managed-settings.json')
+    await writeFile(policy, JSON.stringify({ env: { FIXTURE_POLICY: 'restricted' } }))
+    resetSettingsCache()
+    expect(getSettingsForSource('policySettings')?.env?.FIXTURE_POLICY).toBe('restricted')
+    await expect(agent.openGitHubAgent(parent, cancel.signal)).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' })
+    await writeFile(policy, '{}')
+    resetSettingsCache()
+    expect(getSettingsForSource('policySettings')).toBeNull()
+
     let renewals = 0
     const side = await agent.openGitHubAgent(parent, cancel.signal, async signal => {
       signal.throwIfAborted()
@@ -255,6 +282,7 @@ test('GitHub opens only a local, isolated, consent-bound side conversation and d
     await shutdown?.()
     server?.stop(true)
     upstream?.stop(true)
+    clearPolicy?.()
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, original)
     removeTestSandbox(home, 'github-agent')
