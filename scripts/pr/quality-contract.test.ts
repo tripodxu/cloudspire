@@ -42,7 +42,9 @@ function discoverSelfAuthoredAgentDocs(rootDir: string): string[] {
     const absDir = relativeDir ? resolve(rootDir, relativeDir) : rootDir
     for (const entry of readdirSync(absDir, { withFileTypes: true })) {
       const rel = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
-      if (rel === 'native/agent-desktop') continue
+      // Linked checkouts contain independent copies of the same docs. Their
+      // package scripts and links are relative to their own repository roots.
+      if (rel === 'native/agent-desktop' || rel === '.superpowers/worktrees') continue
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
         if (SKIP_SCAN_DIRS.has(entry.name)) continue
@@ -370,6 +372,7 @@ describe('feature quality contract', () => {
     expect(docs).toContain('.agents/workflows/issue-router.md')
     expect(docs).toContain('.agents/skills/release-announcement/SKILL.md')
     expect(docs).not.toContain('native/agent-desktop/AGENTS.md')
+    expect(docs.filter(doc => doc.startsWith('.superpowers/worktrees/'))).toEqual([])
 
     const stale = docs.flatMap((doc) =>
       findStaleAgentDocReferences(doc, readFileSync(resolve(rootDir, doc), 'utf8'), rootDir),
