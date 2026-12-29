@@ -129,10 +129,40 @@ it('keeps a limited folder inventory beside paper excerpts and isolates an unrea
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
+it('lets each dataset expand independently and leaves a format failure visible', () => {
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: false, progress: {
+      stage: 'ready', runs: [], folder: { more: false, entries: [
+        { kind: 'dataset', name: '/private/one.nc', metadata: inventory },
+        { kind: 'dataset', name: '/private/two.nc', metadata: {
+          ...inventory, status: 'partial', variables: [{ name: 'probe', dimensions: [], type: 'int' }],
+        } },
+        { kind: 'dataset', name: '/private/problem.nc', metadata: { ...inventory, status: 'invalid' } },
+      ] },
+    },
+  } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  const summaries = container.querySelectorAll('details > summary')
+  const second = Array.from(summaries).find(node => node.textContent?.includes('two.nc'))!
+  expect(second).toBeVisible()
+  expect(second).toHaveTextContent(/variables.*1.*partial inventory/i)
+  expect(screen.getByText('probe')).not.toBeVisible()
+  expect(screen.getByText(/damaged or incomplete/i)).toBeVisible()
+  fireEvent.click(second)
+  expect(screen.getByText('probe')).toBeVisible()
+  expect(screen.getByText('reading_0')).not.toBeVisible()
+  fireEvent.click(second)
+  expect(screen.getByText('probe')).not.toBeVisible()
+  expect(container).not.toHaveTextContent('private')
+})
+
 it.each([false, true])('focuses a folder lookup on the same local snapshot without reading rows (innovation %s)', enabled => {
   const fields = Array.from({ length: 20 }, (_, i) => 'field_' + i)
   const progress: Progress = { stage: 'ready', runs: [], folder: { more: false, entries: [
     { kind: 'table', name: '/private/header.csv', fields },
+    { kind: 'dataset', name: '/private/other.nc', metadata: {
+      ...inventory, variables: [{ name: 'other_sensor', dimensions: [], type: 'float' }],
+    } },
     { kind: 'dataset', name: 'D:\\private\\source.nc', metadata: inventory },
   ] } }
   useResearchChannel.setState({ active: { sessionId: 'chat', enabled, progress } })
@@ -149,6 +179,7 @@ it.each([false, true])('focuses a folder lookup on the same local snapshot witho
   } }))
   expect(screen.getByText('field_19')).toBeVisible()
   expect(screen.getByText('reading_8')).toBeVisible()
+  expect(screen.getByText('other_sensor')).not.toBeVisible()
   expect(screen.getByText('reading_8').closest('li')).toHaveTextContent(/time × sensor.*V/)
   expect(screen.getByText(/cannot confirm measurement values/i)).toBeVisible()
   expect(screen.queryByText(/first 4 data files/i)).toBeNull()

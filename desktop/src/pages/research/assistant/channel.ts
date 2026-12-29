@@ -53,17 +53,24 @@ export function startResearch(sessionId: string, turn: Turn) {
     // this follow-up to a worker or reopen a table to read its rows.
     if (active?.sessionId !== sessionId || !active.worker || active.worker.closed ||
         active.progress?.stage !== 'ready' || active.progress.error ||
-        !(active.progress.dataset || active.progress.tableHeader) || !request.localOnly ||
+        !(active.progress.dataset || active.progress.tableHeader || active.progress.folder) || !request.localOnly ||
         request.reuse || request.sync || request.confirmFollow || request.tableFollowUp ||
-        request.dataset || request.tableHeader || request.samples.length || request.papers.length ||
+        request.dataset || request.tableHeader || request.folderScope || request.samples.length || request.papers.length ||
         request.folders.length || request.repositories.length || request.materials.length) return false
     useResearchChannel.setState({ active: { ...active, turn } })
     return true
   }
   const previous = (request.reuse || request.tableFollowUp) && active?.sessionId === sessionId ? active.worker : undefined
   if (request.reuse && !previous?.reusable) return false
-  if (request.tableFollowUp && (!previous || previous.closed || !request.localOnly ||
-      !request.samples.length || !active?.progress?.tables?.length)) return false
+  if (request.tableFollowUp) {
+    if (!previous || previous.closed || !request.localOnly || !request.samples.length || active?.progress?.stage !== 'ready' ||
+        active.progress.error) return false
+    if (!active.progress.tables?.length) {
+      const paths = previous.folderTables
+      if (!active.progress.folder || !paths || request.samples.length !== paths.length ||
+          request.samples.some((path, index) => path !== paths[index])) return false
+    }
+  }
   if (!previous && active) clearResearch(active.sessionId)
   useResearchChannel.setState({ active: {
     sessionId, enabled: request.innovate, turn, worker: previous, busy: !request.confirmFollow,
@@ -104,7 +111,12 @@ async function dispatch(sessionId: string, turn: Turn) {
     } catch (error) {
       if (current()?.turn !== turn) return
       const loaded = current()?.progress?.loaded
-      patch({ busy: false, worker: undefined, progress: { stage: 'ready', runs: [], loaded, error: assistantError(error) } })
+      const key = assistantError(error)
+      const paths = key === 'research.assistant.trialNeeds' && worker?.folderTables
+      const retry = paths ? { ...turn, request: {
+        ...turn.request, folders: [], folderScope: undefined, samples: paths, localOnly: true,
+      } } : turn
+      patch({ busy: false, worker: undefined, turn: retry, progress: { stage: 'ready', runs: [], loaded, error: key } })
       release(worker)
     }
   } catch {

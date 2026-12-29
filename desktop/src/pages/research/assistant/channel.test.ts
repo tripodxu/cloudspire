@@ -175,6 +175,42 @@ test('never derives statistics from a truncated selection, traverses subdirector
   for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
 })
 
+test('calculates only on the same complete table selection after the inventory', async () => {
+  const file = '/private/obs.csv'
+  listData.mockResolvedValueOnce([file])
+  readHeader.mockResolvedValue('time,obs')
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('time,obs\na,4\nb,6') })
+  expect(startResearch('chat', turn({
+    folderScope: 'data', localOnly: true, folders: ['/private'], papers: [],
+  }))).toBe(true)
+  await done()
+  expect(active()?.worker?.folderTables).toEqual([file])
+  expect(read).not.toHaveBeenCalled()
+  const calculate = (sample: string) => turn({
+    samples: [sample], tableFollowUp: true, papers: [], localOnly: true, question: '统计 obs 的均值',
+  })
+  expect(startResearch('chat', calculate('/private/other.csv'))).toBe(false)
+  expect(startResearch('chat', calculate(file))).toBe(true)
+  await done()
+  expect(active()?.progress?.tables).toHaveLength(1)
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
+  expect(listData).toHaveBeenCalledOnce()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('an empty implicit location distinguishes no supported files from an explicit paper or data folder', async () => {
+  listData.mockResolvedValue([])
+  list.mockResolvedValue([])
+  for (const [folderScope, issue] of [[undefined, 'emptyFolder'], ['data', 'emptyDataFolder'], ['auto', 'emptySourceFolder']] as const) {
+    expect(startResearch('chat', turn({ folderScope, papers: [], folders: ['/private'], localOnly: true }))).toBe(true)
+    await done()
+    expect(active()?.progress?.error).toBe('research.assistant.' + issue)
+  }
+  expect(listData).toHaveBeenCalledTimes(2)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(create).not.toHaveBeenCalled()
+})
+
 test.each([true, false])('only reads literal column names, without statistics, a trial or a model (%s)', async enabled => {
   const file = 'D:\\private\\records.tsv'
   const request = planResearch({ text: '只看列名，不要计算', attachments: [{ path: file }], workDir: '', enabled, reuse: false })

@@ -6,9 +6,9 @@ import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
-import { tableHeaderFields } from './tableHeader'
+import { listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
-import { requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
+import { requestsFolderRows, requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
 import { requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import type { RepositoryReading } from './repositoryReading'
@@ -33,6 +33,7 @@ export type Progress = {
   loaded?: Loaded
   runs: BoundRun[]
   tables?: LocalTable[]
+  folder?: FolderInventory
   tableHeader?: { name: string; fields: string[] }
   dataset?: { name: string; metadata: ResearchDatasetMetadata }
   paperReading?: PaperReading
@@ -47,14 +48,17 @@ export function assistantError(error: unknown) {
 }
 function changed(): never { throw new AssistantSourceError('research.brainstorm.changed') }
 
-async function resolvePapers(request: ResearchRequest, signal: AbortSignal) {
+async function resolvePapers(request: ResearchRequest, signal: AbortSignal, dataAvailable = false) {
   const papers = [...request.papers]
   const paths = new Set(papers.flatMap(item => 'path' in item ? [item.path] : []))
   for (const folder of request.folders) {
     signal.throwIfAborted()
     const files = await getDesktopHost().files.listResearchPapers(folder)
     signal.throwIfAborted()
-    if (!files?.length) throw new AssistantSourceError('research.assistant.emptyFolder')
+    if (!files || (!files.length && !dataAvailable)) {
+      throw new AssistantSourceError(request.folderScope === 'auto'
+        ? 'research.assistant.emptySourceFolder' : 'research.assistant.emptyFolder')
+    }
     for (const path of files) {
       if (paths.has(path)) continue
       paths.add(path)
@@ -89,10 +93,14 @@ export class ResearchSession {
   private loaded?: Loaded
   private excerpts: RunInput['materials'] = []
   private localOnly = false
+  private folderSelection?: string[]
   client?: BrainstormClient
   selection?: SelectionView
   constructor(private readonly id: string, private readonly onLost: () => void) {}
 
+  // Keep paths out of rendered progress. A follow-up uses the selected
+  // files, never a fresh enumeration of a directory that may have changed.
+  get folderTables() { return this.folderSelection?.slice() }
   get closed() { return this.controller.signal.aborted }
   get reusable() { return !this.closed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
 
@@ -105,6 +113,7 @@ export class ResearchSession {
   close() {
     if (!this.release) {
       this.controller.abort()
+      this.folderSelection = undefined
       this.tables.clear()
       this.paperOverview = undefined
       this.release = this.dispose()
@@ -147,40 +156,57 @@ export class ResearchSession {
     const signal = this.controller.signal
     const runs: BoundRun[] = []
     let tables: LocalTable[] | undefined
+    let folder: FolderInventory | undefined
     let paperReading: PaperReading | undefined
     const update = (stage: Progress['stage'], model?: string) => {
       signal.throwIfAborted()
       report({ stage, loaded: this.loaded, runs: [...runs], model,
+        ...(stage === 'ready' && folder && { folder }),
         ...(stage === 'ready' && tables && { tables, paperReading }) })
     }
     signal.throwIfAborted()
     const inventory = request.dataset ?? request.tableHeader
     if (inventory) {
-      if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.papers.length ||
+      if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.folderScope || request.papers.length ||
           (request.dataset && request.tableHeader) ||
           request.samples.length || request.folders.length || request.repositories.length || request.materials.length) changed()
-      const name = inventory.split(/[\\/]/).at(-1)
-      if (!name) changed()
       update('reading')
-      if (request.tableHeader) {
-        if (!/\.[ct]sv$/i.test(name)) changed()
-        const header = await getDesktopHost().files.readResearchTableHeader(inventory).catch(() => null)
-        signal.throwIfAborted()
-        if (!header) throw new AssistantSourceError('research.assistant.datasetError')
-        const fields = tableHeaderFields(header, /\.tsv$/i.test(name) ? '\t' : ',')
-        if (!fields) throw new AssistantSourceError('research.assistant.tableHeaderFormat')
-        return report({ stage: 'ready', runs, tableHeader: { name, fields } })
-      }
-      const metadata = await getDesktopHost().files.inspectResearchDataset(inventory).catch(() => {
-        throw new AssistantSourceError('research.assistant.datasetError')
-      })
+      const item = await readInventory(inventory, !!request.tableHeader, signal)
       signal.throwIfAborted()
-      return report({ stage: 'ready', runs, dataset: { name, metadata } })
+      return report({ stage: 'ready', runs, ...item })
+    }
+    if (request.folderScope) {
+      if (request.folders.length !== 1 || request.reuse || request.sync || request.confirmFollow ||
+          request.inventoryFollowUp || request.tableFollowUp || request.samples.length || request.papers.length ||
+          request.repositories.length || request.materials.length || (request.folderScope === 'data' && !request.localOnly)) changed()
+      update('reading')
+      const { paths, more, tablesOnly } = await listFolderData(request.folders[0]!, signal)
+      const papers = request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : []
+      signal.throwIfAborted()
+      if (!paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
+      request = { ...request, papers, folders: [], folderScope: undefined, localOnly: !!paths.length || request.localOnly }
+      // A directory is an inventory, not permission to load every table.
+      // A calculation needs an explicit request and the entire selection.
+      if (paths.length && tablesOnly && !papers.length && requestsFolderRows(request.question)) {
+        if (more) throw new AssistantSourceError('research.assistant.limit')
+        this.folderSelection = paths
+        request.samples = paths
+      } else if (paths.length) {
+        folder = await readFolder(paths, more, signal)
+        signal.throwIfAborted()
+        if (!papers.length && !more && folder.entries.every(item => item.kind === 'table')) this.folderSelection = paths
+        if (!papers.length) return update('ready')
+      }
     }
     const selectsPapers = !!(request.papers.length || request.folders.length)
     if (request.samples.length && (request.sync || request.reuse || request.confirmFollow ||
         request.repositories.length || request.materials.length || (selectsPapers && !request.localOnly) ||
         request.papers.some(item => 'identifier' in item))) changed()
+    if (request.tableFollowUp && this.folderSelection && !this.tables.size) {
+      if (selectsPapers || !request.localOnly || request.samples.length !== this.folderSelection.length ||
+          request.samples.some((path, index) => path !== this.folderSelection?.[index])) changed()
+      request = { ...request, tableFollowUp: undefined }
+    }
     if (request.tableFollowUp) {
       if (selectsPapers || !this.tables.size || this.tables.size !== request.samples.length ||
           request.samples.some(path => !this.tables.has(path))) changed()
@@ -243,7 +269,7 @@ export class ResearchSession {
       signal.throwIfAborted()
       const repositoryReading = scope !== 'papers' ? await this.github?.readEvidence() : undefined
       signal.throwIfAborted()
-      return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading })
+      return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading, ...(folder && { folder }) })
     }
     const trials = request.samples.length && !tables
       ? await prepareAssistantTrials(request.samples, request.question, language, signal, request.tableFollowUp ? this.tables : undefined)

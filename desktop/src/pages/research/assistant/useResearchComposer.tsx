@@ -11,7 +11,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
-import { hasResearchSource, planResearch, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, planResearch, requestsFolderRows, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 
 type Options = {
@@ -69,11 +69,15 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   }, [sessionId, available, scope, visible])
 
   const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
-  const pendingTable = slot?.progress?.tables?.length ? slot.turn?.request.samples : undefined
+  const folder = slot?.progress?.folder
+  const pendingTable = slot?.progress?.tables?.length ? slot.worker?.folderTables ?? slot.turn?.request.samples : undefined
   const metadata = slot?.progress?.dataset?.metadata
   const pendingInventory = metadata
     ? [...metadata.variables, ...metadata.dimensions].map(item => item.name)
-    : slot?.progress?.tableHeader?.fields
+    : slot?.progress?.tableHeader?.fields ?? folder?.entries.flatMap(item => item.kind === 'table' ? item.fields
+      : item.kind === 'dataset' ? [...item.metadata.variables, ...item.metadata.dimensions].map(field => field.name) : [])
+  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && !hasResearchSource(text) &&
+    (!!slot?.worker?.folderTables || inventoryQuestion(text, pendingInventory ?? []))
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
     if (!available || !visible) {
@@ -87,6 +91,16 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       }
       return
     }
+    if (!attachments.length && asksForRows(text)) {
+      const paths = slot?.worker?.folderTables
+      if (!paths || folder?.more) return { type: 'error', key: folder?.more
+        ? 'research.assistant.limit' : 'research.assistant.pathError' } as const
+      const route = planResearch({ text, attachments: paths.map(path => ({ path })), workDir, enabled, reuse: false })
+      if (route?.type === 'local' && route.localOnly && route.samples.length === paths.length) {
+        return { ...route, tableFollowUp: true as const }
+      }
+      return { type: 'error', key: 'research.assistant.pathError' } as const
+    }
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
@@ -96,7 +110,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
     const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
-    if (pendingTrial || pendingTable || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
+    if (pendingTrial || pendingTable || (!attachments.length && asksForRows(message)) || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
     return enabled || !!plan(message, attachments)
   }
@@ -105,7 +119,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     if (!available || !visible || useTabStore.getState().activeTabId !== id ||
         useServerConnectionStore.getState().activeProfileId !== profile ||
         useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
-    if (request.inventoryFollowUp && slot?.progress !== useResearchChannel.getState().active?.progress) return false
+    if ((request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== useResearchChannel.getState().active?.progress) return false
     const bound = useSessionRuntimeStore.getState().selections[id]
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
@@ -135,7 +149,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const placeholder = !available || !visible ? undefined
     : pendingTable ? t('research.assistant.tableFollowup')
     : pendingTrial ? t('research.assistant.trialFollowup')
-    : slot?.progress?.dataset || slot?.progress?.tableHeader ? t('research.assistant.nextSource')
+    : slot?.progress?.dataset || slot?.progress?.tableHeader || folder ? t('research.assistant.nextSource')
     : reuse ? t('research.assistant.followup')
     : enabled ? t('research.assistant.placeholder') : undefined
   return { busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder, plan, protectDraft, submit }

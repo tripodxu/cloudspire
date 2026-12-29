@@ -210,9 +210,11 @@ function FieldNames({ fields }: { fields: string[] }) {
   )
 }
 
-function TableHeaderInventory({ name, fields, question }: NonNullable<Progress['tableHeader']> & { question?: string }) {
+function TableHeaderInventory({ name, fields, question, compact }: NonNullable<Progress['tableHeader']> & {
+  question?: string, compact?: boolean
+}) {
   const t = useTranslation()
-  const { shown, rest } = inventoryGroups(fields, 16, fields, question)
+  const { shown, rest } = inventoryGroups(fields, compact ? 6 : 16, fields, question)
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -226,8 +228,58 @@ function TableHeaderInventory({ name, fields, question }: NonNullable<Progress['
         </summary>
         <FieldNames fields={rest} />
       </details>}
-      <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
+      {!compact && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>}
     </div>
+  )
+}
+
+function FolderInventory({ folder, question }: { folder: NonNullable<Progress['folder']>, question?: string }) {
+  const t = useTranslation()
+  const { entries, more } = folder
+  const compact = entries.filter(entry => entry.kind === 'dataset').length > 1
+  const matches = compact && question ? entries.filter(entry => {
+    if (entry.kind === 'unavailable') return false
+    const names = entry.kind === 'table' ? entry.fields
+      : [...entry.metadata.dimensions, ...entry.metadata.variables].map(field => field.name)
+    return inventoryGroups(names, 0, names, question).shown.length > 0
+  }) : []
+  return (
+    <section className="min-w-0 space-y-2 text-[13px] leading-5">
+      <div className="text-xs text-[var(--color-text-secondary)]">
+        <p>{t('research.assistant.folderScope')}</p>
+        {more && <p>{t('research.assistant.folderMore')}</p>}
+      </div>
+      <div className="divide-y divide-[var(--color-border-separator)]">
+        {entries.map((entry, index) => {
+          const name = entry.name.split(/[\\/]/).pop()
+          if (entry.kind === 'unavailable') return (
+            <div key={index} className="flex flex-wrap items-baseline justify-between gap-x-2 py-2">
+              <h3 dir="auto" className="text-sm font-semibold">{name}</h3>
+              <span className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.folderUnavailable')}</span>
+            </div>
+          )
+          if (entry.kind === 'table') return <div key={index} className="py-2">
+            <TableHeaderInventory {...entry} question={question} compact />
+          </div>
+          const { format, status, variables } = entry.metadata
+          const dataset = <DatasetInventory {...entry} question={question} />
+          const focused = question && (!matches.length || matches.includes(entry))
+          if (!compact || focused || (status !== 'ok' && status !== 'partial')) {
+            return <div key={index} className="py-2">{dataset}</div>
+          }
+          return <details key={index} className="space-y-2 py-2">
+            <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+              <bdi className="font-medium">{name}</bdi>
+              <span className="text-xs text-[var(--color-text-secondary)]">
+                {' · '}{format === 'unknown' ? t('research.assistant.datasetFormatUnknown') : format} · {t('research.assistant.datasetVariables')} · {variables.length}
+                {status === 'partial' && <> · {t('research.assistant.datasetPartial')}</>}
+              </span>
+            </summary>
+            {dataset}
+          </details>
+        })}
+      </div>
+    </section>
   )
 }
 
@@ -243,9 +295,13 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
   const heading = progress?.tableHeader
+  const folder = progress?.folder
+  const headersOnly = !!heading || folder?.entries.every(entry => entry.kind === 'table')
   const lookup = request?.inventoryFollowUp ? request.question : undefined
   const combined = !!progress?.paperReading && !!progress.tables?.length
   const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
+    !!folder || (busy && request?.folderScope === 'data') ||
+    progress?.error === 'research.assistant.emptyDataFolder' || progress?.error === 'research.assistant.emptySourceFolder' ||
     progress?.error === 'research.assistant.datasetError'
   const Icon = isDataset ? Database : BookOpen
   const title = isDataset ? t('research.assistant.datasetTitle')
@@ -299,16 +355,18 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
       {!busy && !progress?.error && lookup && <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">
-        {t(heading ? 'research.assistant.headerSnapshot' : 'research.assistant.inventorySnapshot')}
+        {t(headersOnly ? 'research.assistant.headerSnapshot' : 'research.assistant.inventorySnapshot')}
       </p>}
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} question={lookup} />}
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
+      {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
         {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
       {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}
+      {!busy && folder && progress?.paperReading && <h3 className="text-sm font-semibold">{t('research.assistant.passages')}</h3>}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (

@@ -48,6 +48,34 @@ it('uses the same composer to suggest another source after an inventory and rest
   expect(result.current.placeholder).toBeUndefined()
 })
 
+it.each([false, true])('keeps folder inventory questions local and uses only the listed tables for a calculation (%s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const files = ['/project/observations/a.csv', '/project/observations/b.tsv']
+  const worker = { reusable: false, closed: false, folderTables: files, close: async () => {} } as ResearchSession
+  act(() => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder: {
+      entries: [{ kind: 'table', name: 'a.csv', fields: ['obs_322'] },
+        { kind: 'table', name: 'b.tsv', fields: ['temp_321'] }], more: false,
+    } },
+  } }))
+  expect(result.current.placeholder).toBe(t('research.assistant.nextSource'))
+  expect(result.current.plan('temp_321 的单位是什么？', [])).toMatchObject({
+    type: 'local', inventoryFollowUp: true, samples: [], localOnly: true,
+  })
+  expect(result.current.plan('统计 obs_322 的均值', [])).toMatchObject({
+    type: 'local', tableFollowUp: true, samples: files, folders: [], localOnly: true,
+  })
+  expect(result.current.protectDraft('统计 obs_322 的均值')).toBe(true)
+  expect(result.current.plan('只看列名，不要计算', [])).not.toMatchObject({ samples: files })
+  expect(result.current.plan('请盘点 /project/new.nc 的变量', [])).toMatchObject({ dataset: '/project/new.nc' })
+  expect(result.current.plan('Explain a front', [])).toEqual(enabled ? { type: 'agent' } : undefined)
+  act(() => clearResearch('chat'))
+  expect(result.current.protectDraft('统计 obs_322 的均值')).toBe(false)
+})
+
 it.each([false, true])('keeps explicit inventory follow-ups in the local panel until it closes (innovation %s)', enabled => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const { result } = renderHook(() => useResearchComposer({
