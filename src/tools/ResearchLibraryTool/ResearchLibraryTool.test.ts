@@ -213,6 +213,63 @@ test('authenticated loopback sends the tool id only for writes and never interpr
   expect(calls[2]?.body.requestId).toMatch(/^[a-f0-9]{64}$/)
 })
 
+test('only bibliography text supplied in this human turn can reach the import bridge', async () => {
+  const first = '@article{one,title={First supplied record},doi={10.1234/one}}'
+  const other = '@article{two,title={A second supplied record},doi={10.1234/two}}'
+  const added = '@article{three,title={Unsupplied record},doi={10.1234/three}}'
+  const user = (content: unknown, extra = {}) => ({ type: 'user', uuid: 'human', message: { content }, ...extra })
+  function transcript(...messages: unknown[]) {
+    context.messages = messages as ToolUseContext['messages']
+  }
+  const submit = (input: string, format: 'bibtex' | 'identifier' | 'auto' | 'ris' | 'zotero' = 'auto') =>
+    call({ action: 'import', input, format })
+  transcript(user(added), user('请导入以下记录：' + first + '\r\n\r\n\t' + other),
+    { type: 'assistant', uuid: 'bot', message: { content: added } },
+    user([{ type: 'tool_result', tool_use_id: 'r', content: added }]))
+  const validate = (input: string) => tool.validateInput?.({ action: 'import', input, format: 'auto' }, context)
+  expect(await validate(added)).toMatchObject({ result: false })
+  expect(await validate(first)).toMatchObject({ result: true })
+  await expect(submit(added)).rejects.toThrow(/supplied/i)
+  await expect(submit(first + '\n' + added, 'bibtex')).rejects.toThrow(/supplied/i)
+  await expect(submit(first.replace('First supplied record', 'Changed title'))).rejects.toThrow(/supplied/i)
+  await expect(submit('10.1234/on', 'identifier')).rejects.toThrow(/supplied/i)
+  expect(calls).toHaveLength(0)
+  await submit(first + '\n' + other, 'bibtex')
+  expect(calls[0]?.body).toMatchObject({ action: 'import', input: first + '\n' + other, requestId: 'toolu_one' })
+  transcript(user('Import 10.1234/one, 10.1234/two.'))
+  expect(await validate('10.1234/one\n10.1234/two')).toMatchObject({ result: true })
+  transcript(user([{ type: 'text', text: '请导入 10.1234/one，另加 10.1234/two。' }]))
+  await submit('10.1234/one\n10.1234/two', 'identifier')
+  transcript(user('Import https://example.invalid/item?edition=two and 10.1234/one;part-2'))
+  await expect(submit('https://example.invalid/item')).rejects.toThrow(/supplied/i)
+  await expect(submit('10.1234/one')).rejects.toThrow(/supplied/i)
+  const ris = 'TY  - JOUR\nTI  - Original record\nER  -'
+  const zotero = '[{"title":"Original record","DOI":"10.1234/one"}]'
+  for (const [value, format] of [[ris, 'ris'], [zotero, 'zotero']] as const) {
+    transcript(user('Import these records.\n' + value + '\n'))
+    await expect(submit(value.replace('Original', 'Invented'), format)).rejects.toThrow(/supplied/i)
+    await submit(value, format)
+  }
+  expect(calls).toHaveLength(4)
+  for (const extra of [
+    { isCompactSummary: true }, { isMeta: true }, { isSynthetic: true }, { agentId: 'other' },
+    { sourceToolUseID: 'tool' }, { isVirtual: true }, { sourceToolAssistantUUID: 'bot' }, { origin: { kind: 'agent' } },
+  ]) {
+    transcript(user(added, extra))
+    await expect(submit(added)).rejects.toThrow(/supplied/i)
+  }
+  transcript(user(added), { type: 'system', subtype: 'compact_boundary' })
+  await expect(submit(added)).rejects.toThrow(/supplied/i)
+  expect(calls).toHaveLength(4)
+})
+
+test('note validation suggests how to repair a citation without returning host diagnostics', async () => {
+  respond = () => new Response('private diagnostic', { status: 400 })
+  const failure = call(note)
+  await expect(failure).rejects.toThrow(/citation/i)
+  await expect(failure).rejects.not.toThrow(/private/i)
+})
+
 test('no redirect, oversized body, private error or late result survives the bridge', async () => {
   for (const [response, message] of [
     [Response.redirect(server.url.origin + '/elsewhere'), ''],

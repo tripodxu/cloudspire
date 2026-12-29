@@ -2,10 +2,13 @@ import { getPaperBridge } from './gate.js'
 import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from './input.js'
 
 /** Bound the actual bytes even when there is no Content-Length header. */
-async function readPayload(response: Response): Promise<Record<string, unknown>> {
+async function readPayload(response: Response, action: PaperToolRequest['action']): Promise<Record<string, unknown>> {
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {})
-    throw new Error('ResearchLibrary failed (' + response.status + ')')
+    const hint = action === 'note' && response.status === 400
+      ? '. Check citation details and quoted text against each linked edition, or omit unverified citations.'
+      : ''
+    throw new Error('ResearchLibrary failed (' + response.status + ')' + hint)
   }
   const chunks = []
   let total = 0
@@ -55,7 +58,7 @@ export function createPaperClient(signal: AbortSignal) {
       signal: deadline,
     }
     const response = await fetch(bridge.endpoint + '/api/research/papers/tool', options)
-    const data = await readPayload(response)
+    const data = await readPayload(response, input.action)
     check()
     return data
   }

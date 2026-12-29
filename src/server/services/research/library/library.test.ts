@@ -296,6 +296,70 @@ test('an Agent cannot expand its selected catalog by guessing IDs or importing a
   await expect(run({ action: 'catalog' })).rejects.toThrow()
 })
 
+test('an agent cannot borrow a verified anchor for a different title, author, year or identifier', async () => {
+  using l = library()
+  const first = await l.add('one', '@article{one,title={Measured intervals},author={A. Rivera},year={2021},doi={10.1234/one}}',
+    createSyntheticPdf([['Methods', 'We measured full intervals for comparison.']]))
+  const other = await l.add('two', '@article{two,title={Independent sample},year={2022},doi={10.1234/two}}')
+  const [sourceId] = l.pick(first, other)
+  const { ref } = (await readSection(l.op, { sourceId: sourceId!, page: 1, offset: 1, limit: 1 })).records[0]!
+  const claim = {
+    action: 'note' as const, id: first.id, expectedRevision: first.revision, kind: 'claim' as const, requestId: 'note',
+    links: [{ claimId: 'a', relation: 'supports' as const, ref }],
+  }
+  const save = (text: string) => executePaperTool(l.op, paperToolRequestSchema.parse({ ...claim, text }))
+  for (const text of [
+    '《Unrelated report》 10.1234/unrelated', '《Independent sample》', '《Measured intervals》 10.1234/two',
+    'Rivera (2022) reported a difference.', '(Invented, 2021)', 'https://other.invalid/paper/10.1234/one',
+    '[A different title](https://doi.org/10.1234/one)', '10.1234/one-extra',
+  ]) await expect(save(text)).rejects.toThrow(/citation/i)
+  expect(l.store.require(first.id).notes).toHaveLength(0)
+  const text = '《Measured intervals》 (Rivera, 2021) https://doi.org/10.1234/ONE. “We measured full intervals for comparison.”'
+  await save(text)
+  expect(l.store.require(first.id).notes).toMatchObject([{ author: 'agent', text }])
+})
+
+test('a note can cite two linked papers separately but cannot swap their titles, DOI or quotes', async () => {
+  using l = library()
+  const first = await l.add('a', '@article{a,title={Observed phases},doi={10.1234/a}}',
+    createSyntheticPdf([['Methods', 'We measured a full interval.']]))
+  const other = await l.add('b', '@article{b,title={Other phases},doi={10.1234/b}}',
+    createSyntheticPdf([['Methods', 'We measured a shorter interval.']]))
+  const links = []
+  for (const sourceId of l.pick(first, other)) {
+    const { ref } = (await readSection(l.op, { sourceId, page: 1, offset: 1, limit: 1 })).records[0]!
+    links.push({ claimId: 'phases', relation: 'supports' as const, ref })
+  }
+  const note = { action: 'note' as const, kind: 'claim' as const, id: first.id, expectedRevision: first.revision,
+    requestId: 'comparison', links }
+  const save = (text: string) => executePaperTool(l.op, paperToolRequestSchema.parse({ ...note, text }))
+  for (const text of [
+    '《Observed phases》 10.1234/b', '《Other phases》 “We measured a full interval.”',
+    '《Invented. Title》 10.1234/a', '[Invented. Title](https://doi.org/10.1234/b)',
+    '《Observed phases》 “We measured a full interval. Unsupported sentence.”',
+  ]) await expect(save(text)).rejects.toThrow(/citation/i)
+  const text = '《Observed phases》 10.1234/a，见“a full interval.”；《Other phases》 10.1234/b'
+  await save(text)
+  expect(l.store.require(first.id).notes).toMatchObject([{ author: 'agent', text }])
+})
+
+test('manual notes stay user-owned and ordinary agent notes and matching locators remain usable', async () => {
+  using l = library()
+  const paper = await l.add('first', '@article{a,title={A reference title},doi={10.1234/a},arxiv={2401.00001v2}}')
+  l.pick(paper)
+  const input = { action: 'note' as const, id: paper.id, expectedRevision: paper.revision, kind: 'note' as const,
+    requestId: 'note', text: 'Check 《Unknown source》 and 10.1234/b' }
+  await expect(executePaperTool(l.op, input)).rejects.toThrow(/citation/i)
+  await expect(executePaperTool(l.op, { ...input, text: 'arXiv:2401.00001v1' })).rejects.toThrow(/citation/i)
+  const manual = await addNote(l.op, input, 'user')
+  const stored = l.store.require(paper.id)
+  expect(stored.notes[0]).toMatchObject({ author: 'user', text: input.text })
+  l.pick(stored)
+  const text = 'Repeat phase “B” (2022). [A reference title](https://doi.org/10.1234/a) arXiv:2401.00001v2'
+  await executePaperTool(l.op, { ...input, expectedRevision: manual.revision, requestId: 'next', text })
+  expect(l.store.require(paper.id).notes[1]).toMatchObject({ author: 'agent', text })
+})
+
 test('restoring after emptying the same project restores its merge history exactly once, including undo', async () => {
   using l = library()
   const first = await l.add('a', '10.1234/example1')

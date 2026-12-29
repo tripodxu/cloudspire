@@ -7,6 +7,7 @@ import { ApiError } from '../../../middleware/errorHandler.js'
 import type { Operation } from './ingest.js'
 import { originalRange, PAPER_READER_PAGE_SIZE, projectionFor } from './textMatch.js'
 import { card, catalogText, matchesFilter, type CatalogFilter, type CatalogMatch, type Note, type Paper, type SourceSelection, withoutRaw } from './model.js'
+import { groundedNote } from './noteCitations.js'
 import type { PaperUnit } from './pdf.js'
 import { isSectionHeading } from './pdfLayout.js'
 import type { StoredSource } from './storage.js'
@@ -461,23 +462,26 @@ function evidenceReview(op: PaperAccess) {
   return {
     run, check,
     async verified(link: EvidenceLink) {
-      const valid = link.ref.kind === 'paper' && (await run.resolve('papers', link.ref)).status === 'verified'
+      const result = link.ref.kind === 'paper' ? await run.resolve('papers', link.ref) : undefined
       check()
-      return valid
+      return result?.status === 'verified' ? result : undefined
     },
   }
 }
 
 async function verifyLinks(op: PaperAccess, links: EvidenceLink[]) {
   const review = evidenceReview(op)
-  const sources = new Set<string>()
+  const sources = new Map<string, string[]>()
   for (const link of links) {
-    if (!await review.verified(link)) throw ApiError.conflict('Evidence no longer available')
-    sources.add(link.ref.sourceId)
+    const result = await review.verified(link)
+    if (!result) throw ApiError.conflict('Evidence no longer available')
+    const excerpts = sources.get(link.ref.sourceId) ?? []
+    excerpts.push(result.quote)
+    sources.set(link.ref.sourceId, excerpts)
   }
   return () => {
     review.check()
-    for (const source of sources) selected(op, source)
+    return [...sources].map(([source, excerpts]) => ({ citation: selected(op, source).paper.citation, excerpts }))
   }
 }
 
@@ -520,7 +524,13 @@ export async function addNote(op: PaperAccess, input: {
   const check = await verifyLinks(op, links)
   return op.store.receipt(op.actor, input.requestId, ['note', input], () => {
     const paper = op.store.require(input.id, input.expectedRevision)
-    check()
+    const evidence = check()
+    if (author === 'agent') {
+      if (!evidence.length) evidence.push({ citation: paper.citation, excerpts: [] })
+      if (!groundedNote(input.text, evidence)) {
+        throw ApiError.badRequest('Check each citation against one linked paper and its exact passages, or omit it.')
+      }
+    }
     const note: Note = {
       id: randomUUID(), text: input.text, author, kind: input.kind, links, createdAt: new Date().toISOString(),
     }
