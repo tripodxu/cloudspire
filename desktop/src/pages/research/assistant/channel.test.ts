@@ -12,6 +12,7 @@ const target = { provider: 'Active', model: 'selected' }
 const library = vi.fn()
 const repositories = vi.fn()
 const list = vi.fn()
+const listData = vi.fn()
 const read = vi.fn()
 const readHeader = vi.fn()
 const inspect = vi.fn()
@@ -26,7 +27,7 @@ let selection: SelectionView
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
   getDesktopHost: () => ({ files: {
-    listResearchPapers: list, readResearchFile: read, readResearchTableHeader: readHeader, inspectResearchDataset: inspect,
+    listResearchPapers: list, listResearchData: listData, readResearchFile: read, readResearchTableHeader: readHeader, inspectResearchDataset: inspect,
   }, shell: { open } }),
 }))
 vi.mock('./sources', () => ({
@@ -90,6 +91,88 @@ afterEach(async () => {
   await worker?.close()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+})
+
+test.each([false, true])('inventories a data directory locally and follows up only on the current headers (%s)', async innovate => {
+  const root = 'D:\\private'
+  const req = turn({ folders: [root], folderScope: 'data', localOnly: true, papers: [], innovate })
+  listData.mockResolvedValue([root + '\\a.tsv', root + '\\b.nc', root + '\\c.csv'])
+  readHeader.mockResolvedValueOnce('time\tobs').mockResolvedValueOnce(null)
+  inspect.mockResolvedValue({ format: 'CDF-1', status: 'ok', dimensions: [], variables: [] })
+  expect(startResearch('chat', req)).toBe(true)
+  await done()
+  const progress = active()?.progress
+  expect(progress).toMatchObject({ stage: 'ready', runs: [], folder: {
+    more: false,
+    entries: [
+      { name: 'a.tsv', kind: 'table', fields: ['time', 'obs'] },
+      { name: 'b.nc', kind: 'dataset', metadata: { format: 'CDF-1' } },
+      { name: 'c.csv', kind: 'unavailable' },
+    ],
+  } })
+  expect(JSON.stringify(progress)).not.toContain('private')
+  expect(startResearch('chat', turn({
+    question: '有 obs 列吗？', inventoryFollowUp: true, papers: [], localOnly: true,
+  }))).toBe(true)
+  expect(active()?.progress).toBe(progress)
+  expect(listData).toHaveBeenCalledExactlyOnceWith(root)
+  expect(readHeader).toHaveBeenCalledTimes(2)
+  expect(inspect).toHaveBeenCalledOnce()
+  expect(active()?.worker?.folderTables).toBeUndefined()
+  for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
+})
+
+test('a bare directory with papers and data keeps the inventory and the paper study on device', async () => {
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue(['D:\\Papers\\private.csv'])
+  readHeader.mockResolvedValue('time,station_secret')
+  expect(startResearch('chat', turn({ folderScope: 'auto', folders: ['D:\\Papers'], papers: [] }))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({ stage: 'ready', loaded: { readable: 1 },
+    folder: { entries: [{ kind: 'table', name: 'private.csv', fields: ['time', 'station_secret'] }] },
+  })
+  expect(library).toHaveBeenCalledTimes(1)
+  expect(read).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0]![0].model).toBeUndefined()
+  expect(JSON.stringify(create.mock.calls)).not.toMatch(/station_secret|private\.csv/)
+})
+
+test('a directory containing only tables enters the existing local calculation on explicit request', async () => {
+  const paths = ['D:\\private\\data.csv']
+  listData.mockResolvedValue(paths)
+  read.mockResolvedValue({ name: 'data.csv', data: btoa('time,obs\na,10\nb,14') })
+  expect(startResearch('chat', turn({
+    folderScope: 'data', folders: ['D:\\private'], papers: [], question: '统计均值', localOnly: true,
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.tables).toHaveLength(1)
+  expect(active()?.worker?.folderTables).toEqual(paths)
+  expect(read).toHaveBeenCalledOnce()
+  for (const fn of [list, readHeader, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
+})
+
+test('never derives statistics from a truncated selection, traverses subdirectories or reads after closure', async () => {
+  const request = () => turn({ folders: ['/private'], folderScope: 'data', localOnly: true, papers: [] })
+  listData.mockResolvedValue([1, 2, 3, 4, 5].map(i => '/private/' + i + '.csv'))
+  readHeader.mockResolvedValue('station,temp')
+  expect(startResearch('chat', request())).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.more).toBe(true)
+  expect(active()?.worker?.folderTables).toBeUndefined()
+  expect(readHeader).toHaveBeenCalledTimes(4)
+  listData.mockResolvedValueOnce(['/private/other/x.csv'])
+  expect(startResearch('chat', request())).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBeTruthy()
+  listData.mockImplementationOnce(async () => {
+    clearResearch('chat')
+    return ['/private/x.csv']
+  })
+  expect(startResearch('chat', request())).toBe(true)
+  await vi.waitFor(() => expect(active()).toBeUndefined())
+  expect(readHeader).toHaveBeenCalledTimes(4)
+  for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
 })
 
 test.each([true, false])('only reads literal column names, without statistics, a trial or a model (%s)', async enabled => {

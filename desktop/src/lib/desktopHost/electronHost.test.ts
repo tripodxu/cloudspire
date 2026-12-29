@@ -49,6 +49,21 @@ describe('electron desktop host', () => {
     ])
   })
 
+  it('lists a data directory only on the dedicated local channel and suppresses IPC errors', async () => {
+    const folder = 'D:/本机/数据'
+    const paths = [folder + '/a.csv', folder + '/b.nc']
+    const invoke = vi.fn().mockResolvedValueOnce(paths)
+      .mockRejectedValueOnce(new Error('EACCES ' + folder))
+      .mockImplementationOnce(() => { throw new Error('ENOENT ' + folder) })
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    await expect(host.files.listResearchData(folder)).resolves.toEqual(paths)
+    for (const input of [folder, folder, 'relative', '//remote/share', '/x/../sensitive']) {
+      await expect(host.files.listResearchData(input)).resolves.toBeNull()
+    }
+    expect(invoke.mock.calls).toEqual(Array.from({ length: 3 }, () =>
+      [ELECTRON_IPC_CHANNELS.filesListResearchData, folder]))
+  })
+
   it('only exposes validated configuration, status and cancellation for idle power actions', async () => {
     const invoke = vi.fn().mockResolvedValue(undefined)
     const subscribe = vi.fn()

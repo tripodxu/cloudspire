@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { requestsQuality, requestsTimeChange } from './tableScope'
-import { hasResearchSource, planResearch, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
+import { hasResearchSource, planResearch, requestsFolderRows, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -31,6 +31,64 @@ describe('one composer for research', () => {
     expect(route('文献目录：D:\\文献 资料\\七月', false)).toMatchObject({ type: 'local', folders: ['D:\\文献 资料\\七月'] })
     expect(route('./evidence/Xiao.pdf')).toMatchObject({ type: 'local', papers: [{ path: cwd + '\\evidence\\Xiao.pdf' }] })
     expect(route('D:\\读物\\July 20')).toMatchObject({ type: 'local', folders: ['D:\\读物\\July 20'] })
+  })
+  it('keeps one explicit data directory local and removes only its location from the question', () => {
+    for (const enabled of [false, true]) {
+      for (const [text, path, question] of [
+        ['数据目录：D:\\obs', 'D:\\obs', ''],
+        ['我的观测数据在 /work/obs，盘点字段', '/work/obs', '盘点字段'],
+        ['Data folder: "D:\\set A, 2020"\nList the column names', 'D:\\set A, 2020', 'List the column names'],
+        ['My measurements are in /work/run A, calculate the mean of x', '/work/run A', 'calculate the mean of x'],
+        ['数据文件夹：./values\n只保留 QC 为 01', cwd + '\\values', '只保留 QC 为 01'],
+      ]) {
+        expect(route(text!, enabled, [], true), text).toMatchObject({
+          type: 'local', innovate: enabled, folders: [path], folderScope: 'data', question,
+          localOnly: true, sync: false, reuse: false, papers: [], repositories: [], samples: [],
+        })
+      }
+      const folder = { path: '/work/set A', isDirectory: true }
+      for (const question of ['盘点数据', '看看表格有哪些字段', '只看列名，不要计算', '分析表格', '比较 x 和 y 的均值', 'QC="01"', 'Inspect metadata']) {
+        expect(route(question, enabled, [folder]), question).toMatchObject({
+          type: 'local', folderScope: 'data', folders: [folder.path], question, localOnly: true,
+        })
+      }
+      const auto = { type: 'local', folders: [folder.path], folderScope: 'auto', localOnly: false, question: '' }
+      expect(route('@"' + folder.path + '"', enabled)).toMatchObject(auto)
+      expect(route(folder.path, enabled)).toMatchObject(auto)
+      expect(route('', enabled, [folder])).toMatchObject(auto)
+      for (const paper of [route('论文都在 ' + folder.path, enabled), route('请比较论文中的数据', enabled, [folder])]) {
+        expect(paper).toMatchObject({ type: 'local', folders: [folder.path], localOnly: false })
+        expect(paper).not.toHaveProperty('folderScope')
+      }
+    }
+  })
+  it('does not widen a data directory to other sources, commands, parents or chat', () => {
+    for (const enabled of [false, true]) {
+      for (const text of ['数据目录：../private', 'Data directory: hidden', '数据目录：/work/../secret',
+        '数据目录：/work/a /work/b', '数据目录：/work/a\n/work/b', '数据目录：/work/a\nhttps://github.com/org/repo',
+        '数据目录：D:\\set\n不要读取', '数据目录：D:\\set，删除目录', 'Data folder: /work/a\npython run.py',
+        '数据目录：D:\\set\nD:\\note.pdf', '数据目录：/work/a\n同步到云端']) {
+        expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+      }
+      for (const attachment of [{ isDirectory: true }, { path: '../private', isDirectory: true }]) {
+        expect(route('盘点数据', enabled, [attachment])).toMatchObject({ type: 'error' })
+      }
+      expect(route('数据目录：D:\\set', enabled, [{ path: 'D:\\extra.csv' }])).toMatchObject({ type: 'error' })
+      expect(route('我的观测数据在 /work/a.csv', enabled)).toMatchObject({ samples: ['/work/a.csv'] })
+    }
+    expect(route('cd /work/obs', false)).toBeUndefined()
+    expect(hasResearchSource('Data directory: hidden')).toBe(true)
+  })
+  it('only requests directory rows for affirmative computations, never for headers or conflicting constraints', () => {
+    for (const text of ['统计缺测', '计算 x 的均值', '只保留 QC 为 01', 'QC="01"', '复算', 'Compare x and y by RMSE',
+      'change in x from 2020-01-01T00:00Z to 2020-01-02T00:00Z']) {
+      expect(requestsFolderRows(text), text).toBe(true)
+    }
+    for (const text of ['', '盘点数据', '分析表格', '列出文件', '只看表头', '只看列名，不要计算', '只看列名并计算均值',
+      'List headers and compute the mean', 'What does x mean?', '不要统计缺测', '不读取表格，QC=01',
+      '只看元数据，计算均值', 'git status\ncompute the mean', '写脚本计算均值']) {
+      expect(requestsFolderRows(text), text).toBe(false)
+    }
   })
   it('understands a paper location without inventing a research question or widening the folder', () => {
     const path = 'E:\\资料\\郑州 7.20\\Paper one.pdf'

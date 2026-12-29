@@ -98,6 +98,67 @@ it.each([true, false])('shows the focused inventory field and the limits of a lo
   expect(execute).toHaveBeenCalledTimes(1)
 })
 
+it('keeps a limited folder inventory beside paper excerpts and isolates an unreadable file', () => {
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: false, progress: {
+      stage: 'ready', runs: [], folder: { more: true, entries: [
+        { kind: 'table', name: 'D:\\private\\sensor.csv', fields: ['time', 'speed'] },
+        { kind: 'unavailable', name: '/private/broken.tsv' },
+        { kind: 'dataset', name: '/private/series.nc', metadata: inventory },
+        { kind: 'table', name: '/private/control.tsv', fields: ['station', 'period', 'value'] },
+      ] },
+      paperReading: { incomplete: false, papers: [{ title: 'Methods', items: [
+        { text: 'Sensor placement', section: 'methods', page: 3, paragraph: 2, ocr: false },
+      ] }] },
+    },
+  } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByRole('heading', { name: 'Local dataset inventory' })).toBeVisible()
+  expect(screen.getByText(/first 4 data files/i)).toHaveTextContent(/incomplete/i)
+  expect(screen.getByText(/top-level data files/i)).toHaveTextContent(/column names/i)
+  expect(screen.getByRole('heading', { name: 'sensor.csv' })).toBeVisible()
+  expect(screen.getByText('speed')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'broken.tsv' }).parentElement).toHaveTextContent(/unavailable/i)
+  expect(screen.getByRole('heading', { name: 'series.nc' })).toBeVisible()
+  expect(screen.getByText('reading_0')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'control.tsv' })).toBeVisible()
+  expect(screen.getByText('3 columns')).toBeVisible()
+  expect(screen.getByText('Sensor placement').closest('figure')).toHaveTextContent('Page 3 · ¶ 2')
+  expect(container).not.toHaveTextContent(/private|RMSE|MAE|mean |Saved to the local library/i)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it.each([false, true])('focuses a folder lookup on the same local snapshot without reading rows (innovation %s)', enabled => {
+  const fields = Array.from({ length: 20 }, (_, i) => 'field_' + i)
+  const progress: Progress = { stage: 'ready', runs: [], folder: { more: false, entries: [
+    { kind: 'table', name: '/private/header.csv', fields },
+    { kind: 'dataset', name: 'D:\\private\\source.nc', metadata: inventory },
+  ] } }
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled, progress } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByText('field_19')).not.toBeVisible()
+  expect(screen.getByText('reading_8')).not.toBeVisible()
+  const request = planResearch({
+    text: 'Compare the units of field_19 and reading_8', enabled, workDir: '/project',
+    attachments: [], reuse: false, pendingInventory: [...fields, 'reading_8'],
+  })
+  if (request?.type !== 'local' || !request.inventoryFollowUp) throw new Error('Expected an inventory follow-up')
+  act(() => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled, progress, turn: { request, language: 'en' },
+  } }))
+  expect(screen.getByText('field_19')).toBeVisible()
+  expect(screen.getByText('reading_8')).toBeVisible()
+  expect(screen.getByText('reading_8').closest('li')).toHaveTextContent(/time × sensor.*V/)
+  expect(screen.getByText(/cannot confirm measurement values/i)).toBeVisible()
+  expect(screen.queryByText(/first 4 data files/i)).toBeNull()
+  expect(screen.getByText('field_0')).not.toBeVisible()
+  fireEvent.click(screen.getByText(/more columns/i))
+  expect(screen.getByText('field_0')).toBeVisible()
+  expect(container).not.toHaveTextContent('private')
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('shows all labels and the column count for a small header without paths or row statistics', async () => {
   ready({ tableHeader: { name: 'data.csv', fields: ['observed', 'predicted', '站号'] } })
   const { container } = show('Only show the column names\nD:\\private\\data.csv', false)

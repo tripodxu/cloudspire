@@ -57,10 +57,12 @@ describe('local research file bridge', () => {
       vi.spyOn(handle, 'stat').mockResolvedValue(info)
       return handle
     })
+    await expect(files.listResearchData(directory)).resolves.toEqual([file])
     await expect(files.readResearchFile(file)).resolves.toBeNull()
     expect(open).not.toHaveBeenCalled()
     await expect(files.readResearchTableHeader(file)).resolves.toBe('time\tvalue')
     info.size++
+    await expect(files.listResearchData(directory)).resolves.toEqual([])
     await expect(files.readResearchTableHeader(file)).resolves.toBeNull()
     expect(open).toHaveBeenCalledTimes(1)
   })
@@ -301,6 +303,70 @@ describe('local research file bridge', () => {
     const open = vi.spyOn(fs, 'open')
     await expect(files.listResearchPapers(directory + path.sep)).resolves.toEqual(expected.sort().slice(0, 65))
     expect(open.mock.calls.every(([file]) => /\.pdf$/i.test(String(file)))).toBe(true)
+  })
+
+  it('lists only five sorted top-level data paths, without opening even the first record or grid', async () => {
+    const names = ['风场.grib2', '温度.NC4', 'e 1.csv', 'd.TSV', 'c.h5', 'b.nc', 'a.grb']
+    const candidates: string[] = []
+    for (const name of names) candidates.push(await save(name, Buffer.from([0xff])))
+    await save('00.pdf', pdf)
+    await save('00.txt', 'x,y')
+    await save('00.csv.exe', 'x,y')
+    await save('00.csv', '')
+    await fs.mkdir(path.join(directory, '00.hdf'))
+    await save('00.hdf/hidden.csv', 'x,y')
+    const open = vi.spyOn(fs, 'open')
+    const read = vi.spyOn(fs, 'readFile')
+    const inspect = vi.spyOn(header, 'inspectResearchDatasetHeader')
+    await expect(files.listResearchData(directory + path.sep)).resolves.toEqual(candidates.sort().slice(0, 5))
+    expect(open).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(inspect).not.toHaveBeenCalled()
+  })
+
+  it('rejects linked data directories and skips hard links without revealing nested names', async () => {
+    const folder = path.join(directory, 'private')
+    const alias = path.join(directory, 'alias')
+    await fs.mkdir(folder)
+    const nested = await save('private/hidden.nc', 'x')
+    await fs.symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    await fs.link(nested, path.join(directory, 'alias.nc'))
+    if (process.platform !== 'win32') await fs.symlink(nested, path.join(directory, 'link.csv'))
+    await expect(files.listResearchData(alias)).resolves.toBeNull()
+    await expect(files.listResearchData(directory)).resolves.toEqual([])
+    await expect(files.listResearchData(folder)).resolves.toEqual([])
+    await expect(files.listResearchData('relative')).resolves.toBeNull()
+    await expect(files.listResearchData(folder + path.sep + '..')).resolves.toBeNull()
+    await expect(files.listResearchData(nested)).resolves.toBeNull()
+  })
+
+  it('drops stale path results if the selected directory was replaced during enumeration', async () => {
+    const original = path.join(directory, 'original')
+    const selected = path.join(directory, 'selected')
+    await fs.mkdir(selected)
+    await save('selected/data.tsv', 'a\tb')
+    const opendir = fs.opendir
+    vi.spyOn(fs, 'opendir').mockImplementationOnce(async (...args) => {
+      await fs.rename(selected, original)
+      await fs.mkdir(selected)
+      await save('selected/other.csv', 'a,b')
+      return opendir(...args)
+    })
+    await expect(files.listResearchData(selected)).resolves.toBeNull()
+  })
+
+  it('does not release data paths after a profile switch while listing or waiting in the queue', async () => {
+    await save('data.csv', 'a,b')
+    const opendir = fs.opendir
+    const list = vi.spyOn(fs, 'opendir').mockImplementationOnce(async (...args) => {
+      const result = await opendir(...args)
+      local = false
+      return result
+    })
+    await expect(Promise.all([files.listResearchData(directory), files.listResearchData(directory)]))
+      .resolves.toEqual([null, null])
+    await expect(files.listResearchData(directory)).resolves.toBeNull()
+    expect(list).toHaveBeenCalledTimes(1)
   })
 
   it('keeps files local, including a profile change during an outstanding read', async () => {

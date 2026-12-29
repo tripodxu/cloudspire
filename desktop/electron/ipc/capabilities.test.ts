@@ -46,7 +46,8 @@ describe('Electron IPC capabilities', () => {
   it('accepts only explicit research paths in the main desktop frame', () => {
     const read = ELECTRON_IPC_CHANNELS.filesReadResearchFile
     const list = ELECTRON_IPC_CHANNELS.filesListResearchPapers
-    for (const channel of [read, list]) {
+    const data = ELECTRON_IPC_CHANNELS.filesListResearchData
+    for (const channel of [read, list, data]) {
       expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
       expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
       for (const path of [
@@ -63,6 +64,7 @@ describe('Electron IPC capabilities', () => {
     }
     for (const path of ['C:\\folder', 'C:\\folder\\', '/data/气象 研究/']) {
       expect(validateElectronIpcPayload(list, path)).toBe(true)
+      expect(validateElectronIpcPayload(data, path)).toBe(true)
       expect(validateElectronIpcPayload(read, path)).toBe(false)
     }
     for (const path of ['/tmp/a.pdf.exe', '/tmp/notes.txt', '/tmp/.pdf', '/tmp/data.csv/']) {
