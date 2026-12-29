@@ -304,7 +304,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
       {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}
-      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
+      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">

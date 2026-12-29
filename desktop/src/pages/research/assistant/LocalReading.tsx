@@ -2,32 +2,59 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { useTranslation } from '@/i18n'
 import type { PaperReading } from './paperReading'
+import { passageMatcher } from './passageMatch'
 import type { RepositoryReading } from './repositoryReading'
 import type { ResearchSession } from './run'
 
 const sections = ['abstract', 'methods', 'experiments', 'results', 'discussion', 'conclusion', 'introduction', 'body'] as const
 
-export function OriginalPassages({ reading }: { reading: PaperReading }) {
+export function OriginalPassages({ reading, question }: { reading: PaperReading, question?: string }) {
   const t = useTranslation()
+  const match = passageMatcher(question)
+  const all = sections.flatMap(section => reading.papers.flatMap(({ title, items }) => items
+    .filter(item => item.section === section)
+    .map(item => ({ ...item, title, section, hit: match?.(item.text) }))))
+  const hits = all.filter(row => row.hit).sort((a, b) => b.hit!.score - a.hit!.score)
+  const rest = all.length - hits.length
+
+  function quote(item: typeof all[number], index: number) {
+    const range = item.hit?.range
+    return <figure className="space-y-1 border-s-2 border-[var(--color-border-strong)] ps-3" key={index}>
+      <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--color-text-secondary)]">
+        {reading.papers.length > 1 && <bdi className="font-medium text-[var(--color-text-primary)]">{item.title}</bdi>}
+        {range && <span>{t(`research.library.reader.${item.section}`)}</span>}
+        <span>{t('research.library.reader.location', { page: item.page, paragraph: item.paragraph })}</span>
+        {item.ocr && <span>{t('research.library.reader.ocr')}</span>}
+      </figcaption>
+      <blockquote dir="auto" className="whitespace-pre-wrap">{range ? <>
+        {item.text.slice(0, range[0])}
+        <mark className="bg-[var(--color-search-highlight)] text-[var(--color-text-primary)]">{item.text.slice(...range)}</mark>
+        {item.text.slice(range[1])}
+      </> : item.text}</blockquote>
+    </figure>
+  }
+
+  const remaining = sections.map(section => {
+    const items = all.filter(item => !item.hit && item.section === section)
+    if (!items.length) return null
+    return <section key={section} className="space-y-1.5">
+      <h3 className="font-semibold">{t(`research.library.reader.${section}`)}</h3>
+      {items.map(quote)}
+    </section>
+  })
   return <div className="min-w-0 space-y-3 text-[13px] leading-5">
-    <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.passageHint')}</p>
-    {sections.map(section => {
-      const matches = reading.papers.flatMap(({ title, items }) => items
-        .filter(item => item.section === section)
-        .map(item => ({ ...item, title })))
-      if (!matches.length) return null
-      return <section key={section} className="space-y-1.5">
-        <h3 className="font-semibold">{t(`research.library.reader.${section}`)}</h3>
-        {matches.map((item, index) => <figure className="space-y-1 border-s-2 border-[var(--color-border-strong)] ps-3" key={index}>
-          <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--color-text-secondary)]">
-            {reading.papers.length > 1 && <bdi className="font-medium text-[var(--color-text-primary)]">{item.title}</bdi>}
-            <span>{t('research.library.reader.location', { page: item.page, paragraph: item.paragraph })}</span>
-            {item.ocr && <span>{t('research.library.reader.ocr')}</span>}
-          </figcaption>
-          <blockquote dir="auto" className="whitespace-pre-wrap">{item.text}</blockquote>
-        </figure>)}
-      </section>
-    })}
+    <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length
+      ? 'research.assistant.passageNoMatch' : 'research.assistant.passageHint')}</p>
+    {!!hits.length && <section className="space-y-1.5">
+      <h3 className="font-semibold">{t('research.assistant.passageMatches')}</h3>
+      {hits.map(quote)}
+    </section>}
+    {hits.length && rest ? <details className="space-y-3">
+      <summary className="cursor-pointer text-[var(--color-text-secondary)] focus-visible:outline-[var(--color-border-focus)]">
+        {t('research.assistant.passageOthers', { count: rest })}
+      </summary>
+      {remaining}
+    </details> : remaining}
     {reading.papers.filter(p => !p.items.length).map((paper, index) =>
       <p key={index}><bdi>{paper.title}</bdi> · {t('research.assistant.noPassage')}</p>)}
     {reading.incomplete && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.passagesPartial')}</p>}

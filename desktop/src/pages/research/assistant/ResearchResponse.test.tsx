@@ -475,6 +475,19 @@ it.each([false, true])('shows local table results before cited paper passages wi
   else expect(screen.getAllByRole('button')).toHaveLength(1)
 })
 
+it('uses the current question for local passage matching across a paper and a table', async () => {
+  const reading = { incomplete: false, papers: [{ title: 'Sensor measurements',
+    items: [{ text: 'The anemometer moved twice.', section: 'methods', page: 9, paragraph: 2, ocr: false }] }] }
+  ready({ loaded, paperReading: reading, tables: [{ name: 'sensor.csv', ...inspectLocalTable(readings, '') }] })
+  const { container } = show([paper, 'D:\\Private studies\\sensor.csv',
+    'Do the papers explain these observations near the "anemometer"?'].join('\n'))
+  expect(await screen.findByText('Excerpts matching your terms')).toBeVisible()
+  expect(container.querySelector('figure')).toHaveTextContent('Page 9 · ¶ 2')
+  expect(container.querySelector('figure')).toHaveTextContent('The anemometer moved twice.')
+  expect(container).toHaveTextContent(/processed locally without a model/i)
+  expect(container).not.toHaveTextContent('Private studies')
+})
+
 it('distinguishes an evidence-only report from generated hypotheses', async () => {
   ready({ runs: [{ view: { ...offline, reasons: ['no-model'] } }] })
   show(paper)
