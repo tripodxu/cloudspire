@@ -94,6 +94,89 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   expect(s.run(review).status).toBe('revise')
 })
 
+test('a repair can explicitly reuse only the verified side of the same paper comparison', () => {
+  for (const link of ['basis', 'check'] as const) {
+    const s = turn()
+    s.run(s.plan)
+    const basis = s.read(first), check = s.read(other)
+    const bad = link === 'basis' ? 'check' : 'basis'
+    const row = { id: 'a', verdict: 'supported', claim: 'Both report an effect.', basis, check }
+    const fail = s.run({ action: 'review', assessments: [
+      { ...row, [bad]: { ...row[bad], quote: 'A fabricated quotation.' } },
+    ] })
+    expect(fail).toMatchObject({ status: 'revise', repair: { keep: [], replace: ['a'], reuse: [{ id: 'a', link }] } })
+    expect(JSON.stringify(fail)).not.toMatch(/10\.0000|fixture|fabricated|body finding/i)
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+    const resume = (fail.repair as { id: string }).id
+    const edit = { ...row, [link]: undefined, reuse: link }
+    const revised = s.run({ action: 'review', resume, assessments: [edit] })
+    expect(revised).toMatchObject({ status: 'reviewed', assessments: [
+      { id: 'a', links: [{ id: basis.id, section: 'body' }, { id: check.id, section: 'body' }] },
+    ] })
+    const filter = studyPublicationFilter(s.rows)!
+    expect(filter(first.doi)).toBe(first.doi)
+    expect(filter(other.doi)).toBe(other.doi)
+  }
+})
+
+test('unavailable or conflicting paper reuse cannot import evidence or bypass a changed original', () => {
+  for (const kind of ['unticketed', 'both', 'wrong', 'changed', 'cross', 'denied']) {
+    const s = turn()
+    s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })
+    const basis = s.read(first), check = s.read(other)
+    const row = { id: 'a', verdict: 'inconclusive', claim: 'Only one study.', limitation: 'No independent result.' }
+    const bad = { ...check, quote: 'A fabricated quotation.' }
+    const retry = s.run({ action: 'review', assessments: [
+      { ...row, basis, check: bad }, { ...row, id: 'b', basis: bad },
+    ] })
+    expect(retry).toMatchObject({ repair: { reuse: [{ id: 'a', link: 'basis' }] } })
+    const resume = (retry.repair as { id: string }).id
+    if (kind === 'changed') s.read({ ...first, doi: '10.0000/different' })
+    if (kind === 'denied') s.add('ResearchStudy', { action: 'review' }, { status: 'failed' })
+    const patch = { ...row, id: kind === 'cross' ? 'b' : 'a', reuse: kind === 'wrong' ? 'check' : 'basis',
+      ...(kind === 'both' && { basis }) }
+    const otherRow = { ...row, id: kind === 'cross' ? 'a' : 'b', verdict: 'blocked' }
+    const attempt = s.run({ action: 'review', ...(kind !== 'unticketed' && { resume }), assessments: [patch, otherRow] })
+    expect(attempt.status).toBe('revise')
+    expect(attempt).toMatchObject(kind === 'changed' ? { issues: [{ code: 'source' }] } : { restart: { reason: 'resume' } })
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  }
+})
+
+test('a review with no valid side to preserve requires a fresh review without a ticket', () => {
+  const s = turn()
+  s.run(s.plan)
+  const basis = s.read(first)
+  const fail = s.run({ action: 'review', assessments: [
+    { id: 'a', verdict: 'inconclusive', claim: 'Original not found.', limitation: 'Verify the words.',
+      basis: { ...basis, quote: 'A fabricated quotation.' } },
+  ] })
+  expect(fail.repair).toBeUndefined()
+  expect(fail.next).toContain('without resume')
+})
+
+test('an older whole-row repair ticket still replays without granting access to individual links', () => {
+  for (const requestSide of [false, true]) {
+    const s = turn()
+    s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })
+    const basis = s.read(first), check = s.read(other)
+    const original = { id: 'a', verdict: 'supported', claim: 'Two reports.', basis, check }
+    const request = { action: 'review', assessments: [
+      { ...original, check: { ...check, quote: 'Not in the paper.' } },
+      { id: 'b', verdict: 'blocked', claim: 'No measurements.', limitation: 'Need a field test.' },
+    ] }
+    const issue = runStudyAction(studyInput.parse(request), s.rows)
+    const { id } = issue.repair as { id: string }
+    const repair = { id, keep: ['b'], replace: ['a'],
+      next: 'Send one short review with resume set to this id and complete replacements for the flagged assessments only. Leave deliveries out. Every row will be rechecked.' }
+    s.add('ResearchStudy', request, { ...issue, repair })
+    const result = s.run({ action: 'review', resume: id,
+      assessments: [requestSide ? { ...original, basis: undefined, reuse: 'basis' } : original] })
+    expect(result.status).toBe(requestSide ? 'revise' : 'partial')
+    if (!requestSide) expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+  }
+})
+
 test('a short revision retains only actually revalidated sources for the completed assessment set', () => {
   const s = turn()
   s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })
