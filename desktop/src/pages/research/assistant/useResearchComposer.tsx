@@ -123,8 +123,13 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       <span>{target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
     </div>
   )
-  const placeholder = pendingTable ? t('research.assistant.tableFollowup')
-    : pendingTrial ? t('research.assistant.trialFollowup') :
-    enabled ? t(slot?.worker?.reusable ? 'research.assistant.followup' : 'research.assistant.placeholder') : undefined
+  // An inventory retains no records to analyze. Only a reusable selection
+  // or an active table can accept a follow-up without another path.
+  const placeholder = !available || !visible ? undefined
+    : pendingTable ? t('research.assistant.tableFollowup')
+    : pendingTrial ? t('research.assistant.trialFollowup')
+    : slot?.progress?.dataset || slot?.progress?.tableHeader ? t('research.assistant.nextSource')
+    : reuse ? t('research.assistant.followup')
+    : enabled ? t('research.assistant.placeholder') : undefined
   return { busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder, plan, protectDraft, submit }
 }

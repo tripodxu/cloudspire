@@ -162,7 +162,7 @@ export class ResearchSession {
         signal.throwIfAborted()
         if (!header) throw new AssistantSourceError('research.assistant.datasetError')
         const fields = tableHeaderFields(header, /\.tsv$/i.test(name) ? '\t' : ',')
-        if (!fields) throw new AssistantSourceError('research.assistant.tableFormat')
+        if (!fields) throw new AssistantSourceError('research.assistant.tableHeaderFormat')
         return report({ stage: 'ready', runs, tableHeader: { name, fields } })
       }
       const metadata = await getDesktopHost().files.inspectResearchDataset(inventory).catch(() => {

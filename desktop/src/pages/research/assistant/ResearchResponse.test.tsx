@@ -72,13 +72,40 @@ function showDataset(metadata: ResearchDatasetMetadata) {
   return render(<ResearchResponse sessionId="chat" />)
 }
 
-it('shows only the requested column labels, without a path, counts or analysis controls', async () => {
+it('shows all labels and the column count for a small header without paths or row statistics', async () => {
   ready({ tableHeader: { name: 'data.csv', fields: ['observed', 'predicted', '站号'] } })
   const { container } = show('Only show the column names\nD:\\private\\data.csv', false)
   expect(await screen.findByRole('heading', { name: 'data.csv' })).toBeVisible()
   expect(screen.getAllByRole('listitem').map(row => row.textContent)).toEqual(['observed', 'predicted', '站号'])
   expect(screen.getByText(/nothing was uploaded/i)).toBeVisible()
-  expect(container).not.toHaveTextContent(/private|missing|average|rows|MAE|RMSE|\d/i)
+  expect(screen.getByText('3 columns')).toBeVisible()
+  expect(container.querySelector('details')).toBeNull()
+  expect(container).not.toHaveTextContent(/private|missing|average|rows|MAE|RMSE/i)
+})
+
+it('preserves the order of a wide header while expanding and collapsing the remaining labels in place', async () => {
+  const fields = Array.from({ length: 174 }, (_, index) => 'field_' + (index + 1))
+  fields[15] = 'very_long_label_'.repeat(32)
+  fields[16] = '温度, "A"'
+  ready({ tableHeader: { name: 'D:\\private\\instruments.csv', fields } })
+  const { container } = show('Only show the column names\nD:\\private\\instruments.csv')
+  expect(await screen.findByRole('heading', { name: 'instruments.csv' })).toBeVisible()
+  expect(screen.getByText('174 columns')).toBeVisible()
+  const more = screen.getByText(/more columns.*158/i)
+  expect(more.tagName).toBe('SUMMARY')
+  expect(screen.getByText(fields[15]!)).toBeVisible()
+  expect(screen.getByText(fields[16]!)).not.toBeVisible()
+  expect(screen.getByText(fields[173]!)).not.toBeVisible()
+  fireEvent.click(more)
+  expect(screen.getAllByRole('listitem').map(label => label.textContent)).toEqual(fields)
+  expect(screen.getByText(fields[16]!)).toBeVisible()
+  expect(screen.getByText(fields[173]!)).toBeVisible()
+  fireEvent.click(more)
+  expect(screen.getByText(fields[16]!)).not.toBeVisible()
+  expect(screen.getByText(fields[15]!)).toBeVisible()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(container).not.toHaveTextContent(/private|missing|average|rows|MAE|RMSE/i)
+  expect(execute).toHaveBeenCalledTimes(1)
 })
 
 it('shows dataset coordinate extrema, dimensions and collapsible variable units without exposing the local path', () => {

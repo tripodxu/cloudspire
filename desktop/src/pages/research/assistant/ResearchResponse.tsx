@@ -1,10 +1,12 @@
 import { BookOpen, Database, X } from 'lucide-react'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
 import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
 import { clearResearch, confirmFollow, useResearchChannel } from './channel'
+import type { Progress } from './run'
 import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
@@ -130,6 +132,36 @@ function TableResult({ table }: { table: LocalTable }) {
   )
 }
 
+function TableHeaderInventory({ name, fields }: NonNullable<Progress['tableHeader']>) {
+  const t = useTranslation()
+  const limit = 16
+  const labels = (items: string[]) => (
+    <ul className="flex max-h-64 min-w-0 flex-wrap gap-1.5 overflow-y-auto">
+      {items.map(field => (
+        <li key={field} className="min-w-0 max-w-full rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-2 py-0.5 [overflow-wrap:anywhere]">
+          <bdi>{field}</bdi>
+        </li>
+      ))}
+    </ul>
+  )
+  return (
+    <div className="min-w-0 space-y-2 text-[13px] leading-5">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <h3 dir="auto" className="min-w-0 max-w-full text-sm font-semibold">{name.split(/[\\/]/).pop()}</h3>
+        <Badge size="sm">{t('research.assistant.tableHeaderCount', { count: fields.length })}</Badge>
+      </div>
+      {labels(fields.slice(0, limit))}
+      {fields.length > limit && <details className="min-w-0 space-y-2">
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.assistant.tableHeaderMore')} · {fields.length - limit}
+        </summary>
+        {labels(fields.slice(limit))}
+      </details>}
+      <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
+    </div>
+  )
+}
+
 export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
   const slot = useResearchChannel(s => s.active?.sessionId === sessionId ? s.active : undefined)
@@ -195,15 +227,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} />}
-      {!busy && !progress?.error && heading && <div className="min-w-0 space-y-2 text-[13px]">
-        <h3 dir="auto" className="text-sm font-semibold">{heading.name.split(/[\\/]/).pop()}</h3>
-        <ul className="flex max-h-64 flex-wrap gap-2 overflow-y-auto">
-          {heading.fields.map(field => <li key={field} className="min-w-0 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-2 py-1">
-            <bdi>{field}</bdi>
-          </li>)}
-        </ul>
-        <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
-      </div>}
+      {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} />}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>

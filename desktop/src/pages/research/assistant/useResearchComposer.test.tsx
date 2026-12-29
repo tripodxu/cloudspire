@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { t } from '@/i18n'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { clearResearch, useResearchChannel } from './channel'
 import type { ResearchSession } from './run'
@@ -30,8 +31,26 @@ function composer(readable: number, repositories: string[]) {
   })).result.current
 }
 
+it('uses the same composer to suggest another source after an inventory and restores ordinary chat on close', () => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  expect(result.current.placeholder).toBeUndefined()
+  act(() => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: false,
+    worker: { reusable: false, close: async () => {} } as ResearchSession,
+    progress: { stage: 'ready', runs: [], tableHeader: { name: 'data.csv', fields: ['a', 'b'] } },
+  } }))
+  expect(result.current.placeholder).toBe(t('research.assistant.nextSource'))
+  expect(result.current.plan('Explain a front', [])).toBeUndefined()
+  act(() => { clearResearch('chat') })
+  expect(result.current.placeholder).toBeUndefined()
+})
+
 it('protects local questions without paths from draft optimization but leaves ordinary drafts alone', () => {
-  const { plan, protectDraft } = composer(2, [])
+  const { plan, protectDraft, placeholder } = composer(2, [])
+  expect(placeholder).toBe(t('research.assistant.followup'))
   const question = '对比刚才两篇论文的方法'
   expect(plan(question, [])).toMatchObject({ type: 'local', reuse: true, innovate: false })
   expect(protectDraft(question)).toBe(true)

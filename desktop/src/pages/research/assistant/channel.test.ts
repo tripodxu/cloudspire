@@ -147,7 +147,8 @@ test('does not retry a malformed or unavailable heading as a normal table or mod
     else readHeader.mockResolvedValueOnce(header)
     expect(startResearch('chat', turn({ papers: [], localOnly: true, tableHeader: 'D:\\private\\data.csv' }))).toBe(true)
     await done()
-    expect(active()?.progress?.error).toBeDefined()
+    expect(active()?.progress?.error).toBe(typeof header === 'string'
+      ? 'research.assistant.tableHeaderFormat' : 'research.assistant.datasetError')
     expect(JSON.stringify(active()?.progress)).not.toContain('private')
   }
   readHeader.mockResolvedValueOnce('a,b\tc')
