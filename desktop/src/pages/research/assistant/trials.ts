@@ -54,6 +54,13 @@ function pairedParameters(question: string) {
 }
 
 function trialParameters(question: string) {
+  // The trial protocol has no numeric exclusion field. Do not silently
+  // score the original rows if the request changes their eligibility.
+  const before = /(?:缺[测測失](?:值|[码碼])?|排除|剔除|去掉|忽略|跳[过過]|\b(?:missing(?: codes?| values?)?|exclude|omit|ignore|skip)\b)\s*(?:[改设設]?[为為]|[是:=：]|is|are)?\s*[+−-]?\.?\d/iu
+  const after = /\d\s*(?:是|[为為]|表示|代表|当作|作[为為]|is|as)\s*(?:缺[测測失]|missing)/iu
+  if (before.test(question) || after.test(question)) {
+    throw new AssistantTrialError('research.assistant.tableUnsupported')
+  }
   if (/MAE/i.test(question)) return pairedParameters(question)
   const times = Array.from(question.matchAll(/\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)(?![\w:+-])/g))
   const specified = /截至|截止|\bend(?:ing)?\b|終了|종료|\d{4}-\d\d-\d\dT/i.test(question)

@@ -5,6 +5,16 @@ const sample = 'date,station_id,reference,estimate\n2021-06-01,12,0,2\n2021-06-0
 const three = 'time\talpha\tbeta\talpha_2\n0\t1\t4\t8\n1\t2\t5\t9'
 
 describe('local table inventory and row-wise descriptive comparisons', () => {
+  it('checks repeated calendar keys, including separate year and month labels', () => {
+    const compare = (table: string) => inspectLocalTable(table, 'a − b')
+    const months = 'month,a,b\n2021-09,1,2\n2021-09,3,4'
+    expect(compare(months)).toMatchObject({ issue: 'invalid' })
+    expect(compare('year,month,a,b\n2021,9,1,2\n2021,9,1,2')).toMatchObject({ issue: 'invalid' })
+    expect(compare('year,month,a,b\n2020,9,1,2\n2021,9,3,4').pair?.statistics.valid).toBe(2)
+    expect(compare('year,month,a,b\n2020,9,1,2\n2021,NA,3,4')).toMatchObject({ issue: 'invalid' })
+    expect(compare('year,month,day,a,b\n2020,9,1,1,2\n2020,9,2,3,4').pair?.statistics.valid).toBe(2)
+  })
+
   it.each(['', '先盘点字段、缺测及均值', '只看相关资料', '不要计算误差，查看字段', 'Do not compare the columns'])(
     'keeps inventory independent of model or pairing requests for "%s"', question => {
       const summary = inspectLocalTable(sample, question)

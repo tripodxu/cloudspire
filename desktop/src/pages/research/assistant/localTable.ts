@@ -13,7 +13,8 @@ type Summary = Inventory & {
 const compare = /比[较較]|[对對]比|比[对對]|[误誤]差|偏差|差值|差[异異]|相[关關](?:性|系[数數]|(?=$|[?。!,]))|(?:是否|哪些列)相[关關]|相関|비교|오차|상관|\b(?:compar(?:e|ing|ison)|errors?|bias|mae|rmse|mse|pearson|correlat\w*|differences?|versus|vs|against)\b/
 const negate = /(?:不(?:要|用|必)?|[无無]需|禁止|避免|跳[过過]|切勿|别)\s*(?:再|[进進]行|[计計]算|做|算|分析|[显顯]示)?\s*$|\b(?:not|don['’]t|without|avoid|skip|no|never)\s*(?:(?:(?:comput|calculat)(?:e|ing)|(?:show|do)(?:ing)?)\s+)?(?:the\s+)?$/
 const timeField = /^(?:(?:(?:valid|end|start|issue|observation)[_ -]?)?(?:time|date|datetime|timestamp)(?:[_ -]?utc)?|(?:有效|起[报報]|[观觀][测測])?(?:日期|[时時][间間刻])|일시)$/
-const identifier = /^(?:id|(?:station|site|sensor|sample|row)(?:[_ -]?(?:id|code|no|number))?|lat(?:itude)?|lon(?:gitude)?|year|month|day|hour|站[号號点點]?|站[点點]?[编編][号號]|[经經]度|[纬緯]度|年|月|日)$/
+const calendarField = /^(?:year|month|day|hour|年|月|日|小时|小時)$/
+const identifier = /^(?:id|(?:station|site|sensor|sample|row)(?:[_ -]?(?:id|code|no|number))?|lat(?:itude)?|lon(?:gitude)?|站[号號点點]?|站[点點]?[编編][号號]|[经經]度|[纬緯]度)$/
 const beforeReference = /(?:相[对對比较較][于於]?|(?:[参參]考(?:列)?|基[准準])[为為是:=]|\bagainst|\brelative to|\b(?:baseline|reference)(?: column)?(?: is|[:=]))$/
 const afterReference = /(?:作?[为為](?:[参參]考|基[准準]|真值|[准準])|\bas (?:the )?(?:reference|baseline|ground truth)\b)/
 const against = /\b(?:against|relative to)\b|相[对對](?:[于於]|\s+(?=\S))/
@@ -82,7 +83,7 @@ function sampleRequest(question: string, previous: readonly number[]) {
 function selectPair(columns: Inventory['columns'], question: string): Comparison | NonNullable<Summary['issue']> {
   const fields = columns.map(column => ({ ...column, token: fold(column.name) }))
   if (new Set(fields.map(field => field.token)).size !== fields.length) return 'ambiguous'
-  const data = fields.filter(({ token }) => !timeField.test(token) && !identifier.test(token))
+  const data = fields.filter(({ token }) => !timeField.test(token) && !calendarField.test(token) && !identifier.test(token))
   const ordered = [...data].sort((a, b) => b.token.length - a.token.length)
   const named = new Set<string>()
   const references = new Set<string>()
@@ -165,8 +166,12 @@ export function inspectLocalTable(text: string, question: string, previous: read
   if (times.length > 1) return { ...inventory, issue: 'ambiguous' }
   const time = times[0]
   if (time && repeatedInstant(text, inventory.columns.indexOf(time))) return { ...inventory, issue: 'invalid' }
+  // Without a timestamp, e.g. year/month/day must identify the row
+  // together. Do not silently count duplicate calendar labels as replicates.
+  const keys = time ? [time] : inventory.columns.filter(({ name }) => calendarField.test(fold(name)))
+  if (keys.some(key => key.missing)) return { ...inventory, issue: 'invalid' }
   try {
-    const statistics = scoreTable(text, { ...pair, missing: missingValues, keys: time ? [time.name] : undefined })
+    const statistics = scoreTable(text, { ...pair, missing: missingValues, keys: keys.length ? keys.map(k => k.name) : undefined })
     return { ...inventory, pair: { ...pair, statistics } }
   } catch {
     return { ...inventory, issue: 'invalid' }

@@ -87,6 +87,15 @@ describe('offline research trials from a single submission', () => {
     ]) await expect(prepare(text)).rejects.toMatchObject(needs)
   })
 
+  it('does not execute a threshold test whose sample depends on unsupported numeric exclusions', async () => {
+    for (const question of [
+      '缺测码为 1，按 20 mm 比较', '排除 1，24 小时累计降水量 ≥ 20 mm',
+      'Missing code is 1. Use threshold 20 mm', '本机复算，按 20 mm 比较，1 表示缺测',
+    ]) await expect(prepare(question)).rejects.toBeInstanceOf(AssistantTrialError)
+    expect(read).not.toHaveBeenCalled()
+    await expect(prepare('检查缺测，按 20 mm 比较')).resolves.toHaveLength(1)
+  })
+
   it('accepts explicit paired MAE declarations and leaves units and cadence to the evaluator', async () => {
     const table = 'issue_time,valid_time,unit,obs,baseline,candidate\n' +
       '2024-07-01T06:00Z,2024-07-01T18:00Z,K,280,283,281\n2024-07-01T12:00Z,2024-07-02T00:00Z,K,283,285,284'
