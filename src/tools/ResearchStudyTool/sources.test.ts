@@ -43,6 +43,26 @@ test('wrapped hyphenated titles and affiliation marks do not obscure verified na
   expect(verified('Researcher', title, front.map(line => line.replace('Researcher1,2', 'Researcher1a')))).toHaveProperty('error')
 })
 
+test('only paper line wrapping can vary and offsets always locate the actual unique passage', () => {
+  const printing = 'The second   estimate exceeded\r\n    the instrument\u00a0uncertainty.'
+  const body = raw.replace('Abstract', 'Results').replace(quote, printing)
+  const index = body.indexOf(printing)
+  expect(audit({}, file(body))).toMatchObject({ start: index, end: index + printing.length, section: 'body' })
+  expect(audit({ quote: printing }, file(body))).toMatchObject({ start: index, end: index + printing.length })
+  expect(audit({ quote: 'exceeded the instrument' }, file(body))).toMatchObject({
+    start: body.indexOf('exceeded'), end: body.indexOf('instrument') + 'instrument'.length,
+  })
+  expect(audit({ paper: undefined }, file(body))).toMatchObject({ code: 'quote' })
+  for (const differentlyPrinted of [printing.replace('\r\n', '\n\n'), printing.replace('\r\n', '\f'),
+    printing.replace('exceeded', 'did not exceed'), printing.replace('second', 'Second'),
+    printing.replace('estimate', 'esti-\nmate'), printing + '\n' + quote]) {
+    expect(audit({}, file(body.replace(printing, differentlyPrinted)))).toMatchObject({ code: 'quote' })
+  }
+  const negative = body.replace(printing, 'A shift of −12.2\n   degrees.')
+  expect(audit({ quote: '12.2 degrees.' }, file(negative))).toMatchObject({ code: 'quote' })
+  expect(audit({ quote: '−12.2 degrees.' }, file(negative))).toMatchObject({ section: 'body' })
+})
+
 test('a wrapped publication licence can precede the title without a blank line', () => {
   const rights = ['© Authors 2021. Distributed under', 'an open access licence.']
   const article = ['Journal of instrumentation', paper.doi, ...rights,

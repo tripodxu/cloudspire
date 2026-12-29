@@ -258,6 +258,29 @@ function metricValue(item: StudySource, metric: string) {
   if (typeof result === 'number' && Number.isFinite(result)) return result
 }
 
+// A line wrap is layout, not a change to the printed words. Keep blank
+// lines and page boundaries significant. Map back to the original offsets
+// for clipping checks, section boundaries and reproducing the quotation.
+function passage(text: string, quote: string, paper: boolean) {
+  const gaps = /[ \t\r\n\u00a0]+/gu
+  const space = (gap: string) => /\n[^\n]*\n/u.test(gap) ? '\n\n' : ' '
+  const edits: { at: number, removed: number }[] = []
+  let removed = 0
+  const printed = paper ? text.replace(gaps, (gap, index: number) => {
+    const replacement = space(gap)
+    if (replacement.length !== gap.length) {
+      removed += gap.length - replacement.length
+      edits.push({ at: index + gap.length - removed, removed })
+    }
+    return replacement
+  }) : text
+  const key = paper ? quote.replace(gaps, space) : quote
+  const start = printed.indexOf(key)
+  if (start < 0 || printed.indexOf(key, start + 1) !== -1) return
+  const raw = (i: number) => i + (edits.findLast(change => change.at <= i)?.removed ?? 0)
+  return { start: raw(start), end: raw(start + key.length) }
+}
+
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
@@ -266,11 +289,11 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
     if (value !== undefined) return { id: item.id, metric: link.metric, value }
   }
   if (!link.quote || link.metric) return { code: 'quote', error: 'Use one exact passage or one finite numeric path from the calculated statistics.' }
-  const start = item.text.indexOf(link.quote)
-  if (start < 0 || item.text.indexOf(link.quote, start + 1) !== -1 || !/[\p{L}\p{N}]/u.test(link.quote)) {
+  const match = passage(item.text, link.quote, !!link.paper && item.kind === 'read')
+  if (!match || !/[\p{L}\p{N}]/u.test(link.quote)) {
     return { code: 'quote', error: 'Choose a unique exact passage from the stated receipt. Do not paraphrase or quote a search snippet.' }
   }
-  const end = start + link.quote.length
+  const { start, end } = match
   if (clipped(item.text, start, end) ||
       (item.kind === 'calculation' && !/"\w+":-?\d/u.test(link.quote))) {
     return { code: 'quote', error: 'Quote the full signed value with its metric, including precision and exponent.' }
