@@ -38,21 +38,29 @@ export function verifiedStudyPlan(entry: History['checkpoints'][number]) {
   return new Set(ids).size === ids.length && ids.length === output.length && ids.every((id, i) => id === output[i])
 }
 
-// Recheck the actual body passage, not a model-supplied title or the text
-// of a tool result. A later rejected revision supersedes an earlier review.
-function reviewedPapers(history: History, start: number): Paper[] {
-  if (history.truncated || history.reviewPending !== undefined) return []
+// A later rejected revision supersedes an earlier review. Resolve any
+// retained assessments against the history visible when the review began.
+export function currentStudyReview(history: History, start: number) {
+  if (history.truncated || history.reviewPending !== undefined) return
   const entry = history.checkpoints.findLast(item => item.index > start &&
     !['inspect', 'stage'].includes(String((item.input as { action?: string }).action)))
-  if (!entry) return []
+  if (!entry) return
   const input = getStudyInput().safeParse(entry.input)
-  const result = entry.result as { action?: string; status?: string; assessments?: unknown }
+  const result = entry.result as { action?: string; status?: string; assessments?: unknown; blocked?: unknown }
   if (!input.success || input.data.action !== 'review' || result.action !== 'review' ||
-      (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return []
+      (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return
   const { fullReview } = require('./review.js') as typeof import('./review.js')
   const complete = fullReview(history, input.data, entry.started)
-  if (!complete) return []
-  return linkedPapers(complete.assessments, result.assessments, studySources(history.receipts), entry.started)
+  if (!complete) return
+  return { started: entry.started, claims: complete.assessments, results: result.assessments as AssessmentProof[],
+    status: result.status, blocked: result.blocked }
+}
+
+// Recheck each body passage against the original before using it in the answer.
+function reviewedPapers(history: History, start: number): Paper[] {
+  const result = currentStudyReview(history, start)
+  if (!result) return []
+  return linkedPapers(result.claims, result.results, studySources(history.receipts), result.started)
 }
 
 type Assessment = { id: string, verdict: string, basis?: EvidenceLink, check?: EvidenceLink }

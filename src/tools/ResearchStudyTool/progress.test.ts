@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { collectStudyReceipts } from './receipts.js'
 import { stageSection } from './sections.js'
-import type { Message } from '../../types/message.js'
+import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance } from '../../shared/researchRequest.js'
-import { studyBudget, studyDeliveryFailure, withStudyPlanning, withStudyReminder } from './progress.js'
+import { studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
 
@@ -44,6 +44,38 @@ function denied(id: string, tool: string, input: object) {
   const failed = { ...result, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'private refusal' }] } }
   return [call, failed] as Message[]
 }
+
+test('a capped delivery preserves the API failure and reports only verified progress, never the answer or plan text', () => {
+  const error = { type: 'assistant', isApiErrorMessage: true, uuid: 'limit', error: 'max_output_tokens',
+    apiError: 'max_output_tokens', message: { content: [{ type: 'text', text: 'API Error: limit' }] } } as unknown as AssistantMessage
+  const question = { ...user, message: { content: '请复核记录' } }
+  const assessment = { id: 'a', verdict: 'blocked', claim: 'Private reason.', limitation: 'Private sample.' }
+  const args = { action: 'review', assessments: [assessment] }
+  const checked = { action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 'a', verdict: 'blocked', links: [] }] }
+  const rows = [question, ...planned, ...read, ...pair('review', 'ResearchStudy', args, JSON.stringify(checked))] as Message[]
+  const annotated = withStudyCutoff(error, rows)
+  expect(annotated).toMatchObject({ uuid: 'limit', isApiErrorMessage: true, error: 'max_output_tokens', apiError: 'max_output_tokens' })
+  expect(JSON.stringify(annotated)).toContain('API Error: limit')
+  expect(JSON.stringify(annotated)).toContain('1 项中有 1 项仍待核实')
+  expect(JSON.stringify(annotated)).not.toMatch(/private|instrument|cross-validation/i)
+  expect(JSON.stringify(error)).not.toContain('报告')
+  expect(withStudyCutoff(error, [question, ...read] as Message[])).toBe(error)
+  expect(withStudyCutoff(error, [...rows, { ...user, uuid: 'later' }] as Message[])).toBe(error)
+  const prior = rows.slice(0, -2)
+  for (const extra of [
+    denied('new', 'ResearchStudy', args),
+    pair('bad', 'ResearchStudy', args, JSON.stringify({ ...checked, blocked: 0 })),
+    pair('mixed', 'ResearchStudy', args, JSON.stringify({ ...checked, assessments: [{ id: 'b', verdict: 'blocked' }] })),
+    pair('same', 'ResearchStudy', args, JSON.stringify({ ...checked, assessments: [...checked.assessments, ...checked.assessments] })),
+  ]) {
+    const stale = JSON.stringify(withStudyCutoff(error, [...rows, ...extra] as Message[]))
+    expect(stale).not.toContain('仍待核实')
+    expect(stale).toContain('复核状态未确认')
+    expect(stale).not.toMatch(/private/i)
+  }
+  expect(JSON.stringify(withStudyCutoff(error, prior))).toContain('复核状态未确认')
+  expect(JSON.stringify(withStudyCutoff(error, [user, ...rows.slice(1)] as Message[]))).toContain('Unresolved objectives at the last review 1/1')
+})
 
 test('a pending file keeps the restricted retry alive after review without requesting a write or another review', () => {
   for (const status of ['partial', 'reviewed']) {

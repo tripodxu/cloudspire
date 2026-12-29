@@ -53,14 +53,18 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       { type: 'tool_result', tool_use_id: 'plan', content: '{"action":"plan","status":"planned","objectives":["a"]}' },
     ] })
     const review = createAssistantMessage({ content: [
-      { type: 'tool_use', id: 'review', name: ResearchStudyTool.name, input: { action: 'review' } },
+      { type: 'tool_use', id: 'review', name: ResearchStudyTool.name, input: {
+        action: 'review', assessments: [{ id: 'a', verdict: 'blocked', claim: 'Private draft', limitation: 'Insufficient evidence' }],
+      } },
     ] })
     const partial = createUserMessage({ sourceToolAssistantUUID: review.uuid, content: [
-      { type: 'tool_result', tool_use_id: 'review', content: '{"action":"review","status":"partial"}' },
+      { type: 'tool_result', tool_use_id: 'review', content: JSON.stringify({
+        action: 'review', status: 'partial', assessments: [{ id: 'a', verdict: 'blocked', links: [] }], blocked: 1,
+      }) },
     ] })
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
     async function capture(active: boolean | 'inventory', maxTurns: number, effort: EffortValue | undefined,
-      override = false, retryFile?: 'review' | 'file' | 'exhausted') {
+      override = false, retryFile?: 'review' | 'file' | 'exhausted' | 'cutoff') {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
       const context = {
@@ -91,6 +95,10 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             if (preparation) expect(JSON.stringify(messages.at(-1))).not.toContain('private-catalog')
             calls.push({ thinkingConfig, tools: tools.length, toolChoice: options.toolChoice, effort: options.effortValue,
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
+            if (retryFile === 'cutoff') {
+              yield createOutputLimitErrorMessage({ stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: false })
+              return
+            }
             if (retryFile && calls.length === 1) {
               const block = { type: 'tool_use' as const, id: 'abandoned',
                 name: retryFile === 'review' ? ResearchStudyTool.name : FileWriteTool.name, input: { action: 'inspect' } }
@@ -122,12 +130,19 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         },
       }
       const run = query(params)
+      const failures: string[] = []
       for await (const row of run) {
+        if (row.type === 'assistant' && row.isApiErrorMessage) failures.push(JSON.stringify(row.message.content))
         if (row.type === 'assistant' && retryFile === 'file') {
           expect(JSON.stringify(row.message.content)).not.toContain('Unconfirmed file success.')
         }
       }
       expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : 1)
+      if (retryFile === 'cutoff') {
+        expect(failures).toHaveLength(1)
+        expect(failures[0]).toContain('Unresolved objectives at the last review 1/1')
+        expect(failures[0]).not.toMatch(/Private draft|Insufficient evidence/)
+      }
       if (retryFile === 'file') {
         expect(context.apiAttemptBudget?.remaining).toBe(0)
         expect(calls[1]).toMatchObject({ tools: 0, maxTokens: 512, toolChoice: { type: 'none' },
@@ -158,6 +173,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: undefined, override: false })
     delete process.env.CLAUDE_CODE_EFFORT_LEVEL
     expect(await capture(true, 1, undefined)).toEqual({ ...final, effort: 'low', override: true })
+    await capture(true, 1, 'high', false, 'cutoff')
     await capture(true, 3, 'high', false, 'review')
     await capture(true, 2, 'high', false, 'file')
     await capture(true, 2, 'high', false, 'exhausted')

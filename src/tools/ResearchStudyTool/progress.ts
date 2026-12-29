@@ -1,10 +1,46 @@
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { currentResearchRequest } from '../../shared/researchRequest.js'
-import type { Message } from '../../types/message.js'
+import type { AssistantMessage, Message } from '../../types/message.js'
+import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
+
+// Keep the upstream error and terminal state. Only matched plan/review
+// counts may accompany it. Never replay prose from a truncated response.
+export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
+  const block = error.message.content[0]
+  if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
+      error.message.content.length !== 1 || block?.type !== 'text') return error
+  const history = collectStudyReceipts(rows)
+  const plan = history.available && history.checkpoints.find(verifiedStudyPlan)
+  if (!plan) return error
+  const ids = (plan.result as { objectives: string[] }).objectives
+  const review = currentStudyReview(history, plan.index)
+  let unresolved: number | undefined
+  if (review && review.started > plan.index && review.results.length === ids.length &&
+      review.claims.length === ids.length && ids.every(id => review.claims.some(row =>
+        row.id === id && review.results.some(check => check?.id === id && row.verdict === check.verdict)))) {
+    const blocked = review.claims.filter(row => row.verdict === 'blocked').length
+    const missing = blocked + review.claims.filter(row => row.verdict === 'inconclusive').length
+    if (review.blocked === blocked && review.status === (missing ? 'partial' : 'reviewed')) unresolved = missing
+  }
+  const user = rows.findLast(isRecallPrompt)
+  const text = user ? parts(user).find(part => part.type === 'text')?.text ?? '' : ''
+  const n = ids.length
+  const notice = /[ぁ-ヿ]/u.test(text)
+    ? '最終報告は途中で切れました。' + (unresolved === undefined ? '確認状況は不明です。' : `${n} 項目のうち ${unresolved} 項目が未解決です。`)
+    : /[가-힣]/u.test(text)
+    ? '최종 보고서가 중간에 잘렸습니다. ' + (unresolved === undefined ? '검토 상태를 확인할 수 없습니다.' : `${n}개 항목 중 ${unresolved}개가 미해결 상태입니다.`)
+    : /[論驗證據]/u.test(text)
+    ? '最終報告已截斷。' + (unresolved === undefined ? '複核狀態未確認。' : `最近一次複核的 ${n} 項中有 ${unresolved} 項仍待核實。`)
+    : /\p{Script=Han}/u.test(text)
+    ? '最终报告已截断。' + (unresolved === undefined ? '复核状态未确认。' : `最近一次复核的 ${n} 项中有 ${unresolved} 项仍待核实。`)
+    : 'The final report was cut off. ' + (unresolved === undefined
+      ? 'Review status could not be confirmed.' : `Unresolved objectives at the last review ${unresolved}/${n}.`)
+  return { ...error, message: { ...error.message, content: [{ ...block, text: block.text + '\n\n' + notice }] } }
+}
 
 export function studyDeliveryFailure(rows: readonly Message[], discardedWrite = false) {
   const user = rows.findLast(isRecallPrompt)

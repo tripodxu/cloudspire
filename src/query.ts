@@ -117,7 +117,7 @@ import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './query/studyDisplay.js'
-import { studyBudget, studyDeliveryFailure, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -1595,7 +1595,7 @@ async function* queryLoop(
         }
 
         // Recovery exhausted — surface the withheld error now.
-        yield lastMessage
+        yield delivery ? withStudyCutoff(lastMessage, messagesForQuery) : lastMessage
       }
 
       // Skip stop hooks when the last message is an API error (rate limit,
