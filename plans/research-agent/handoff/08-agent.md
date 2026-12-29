@@ -1,6 +1,6 @@
 # Cloudspire 1.01 · 科研 Agent 优化与验收
 
-本阶段之后补做的 Windows 打包、完整 `verify` 与气象样本复算见 [09 验收报告](09-windows-verification.md)。
+本阶段之后补做的 Windows 打包、完整 `verify` 与气象样本复算见 [09 验收报告](09-windows-verification.md)。 此后的单输入框与科研复核进展见 [11 气象研究实施记录](11-weather-agent.md)。
 
 截至 2026-12-28，集成分支为 `main`。07 的范围、五项独立开关、版本显示、普通用户体验、原始 01～06 对照和性能树取舍见 [07 交接](07-integration.md)。本轮基线为 `86fa9de`，目标和基线反例见 [08 优化方案](../08-agent-optimization.md)。此轮延续现有 Agent、资料库、研究面板、工具和会话权限。
 
