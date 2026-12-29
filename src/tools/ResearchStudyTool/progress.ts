@@ -14,6 +14,16 @@ export function studyDeliveryFailure(rows: readonly Message[]) {
   return 'The study reached its turn limit. The model requested more tools during delivery. Those actions were not run. Treat existing results as incomplete.'
 }
 
+// Output recovery reuses a logical turn but spends another provider
+// request. This budget affects only reminders for active main studies.
+export function studyBudget(maxTurns: number | undefined) {
+  let requests = 0
+  return (turn: number) => {
+    requests = Math.max(requests + 1, turn)
+    return maxTurns ? Math.max(1, maxTurns - requests + 1) : undefined
+  }
+}
+
 function hasStudyCall(rows: Message[]) {
   for (let i = rows.length - 1; i >= 0 && rows.length - i <= 4096; i--) {
     const row = rows[i]!
@@ -37,16 +47,23 @@ export function withStudyReminder(
   const recent = [...studySources(receipts.filter(r => r.index > latest.index).slice(-8)).values()]
     .map(row => [row.id, row.kind, row.sourceHash, usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
       .filter(Boolean).join(' '))
+  const previous = checkpoints.at(-2)
+  const repeated = !recent.length && [previous, latest].every(entry => {
+    const result = entry?.result as { action?: string, status?: string } | undefined
+    return result?.action === 'review' && result.status === 'revise'
+  })
   const text = [
     'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
+    remaining !== 1 && repeated && 'Do not repeat the same review. Retain only verified links. Mark unresolved tests inconclusive or blocked with specific limitations, then deliver. If a check still fails, disclose the failure.',
+    remaining !== 1 && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Use only results already obtained. Distinguish measured results, outstanding gaps and the latest review status. Never imply a failed or missing review passed.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
+      : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',
   ].filter(Boolean).join(' ')
   return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + text + '\n</system-reminder>' })]

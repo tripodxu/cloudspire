@@ -412,6 +412,49 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   }
 }, 60_000)
 
+test('a capped research session reserves its last request for delivery even after an output recovery', async () => {
+  const f = fixture()
+  let replies = 0
+  const mock = startMockLlmServer((): MockReply => {
+    replies++
+    if (replies === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+        action: 'plan', purpose: 'literature', objectives: [
+          { id: 'e', question: 'Is this reproducible?', test: 'Look for independent evidence', alternative: 'Shared evidence' },
+        ],
+      } },
+    ] }
+    if (replies === 3) return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', name: 'ResearchStudy', id: 'review', input: {
+        action: 'review', assessments: [
+          { id: 'e', verdict: 'blocked', claim: 'No original.', limitation: 'Acquire the source.' },
+        ],
+      } },
+    ] }
+    return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'The result remains unconfirmed.' }] }
+  })
+  try {
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '4']), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        const reply = await fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+        if (replies !== 2) return reply
+        const stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
+        return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+      },
+    }))
+    expect(record).toMatchObject({ status: 'completed', maxTokenStops: 1, evidence: { reviewStatus: 'partial' } })
+    expect(record.requests).toHaveLength(4)
+    expect(record.requests.slice(0, 3).every(row => !row.forcedNoTools)).toBe(true)
+    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true })
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 test('an endpoint ignoring a research delivery turn cannot launch another tool or claim a successful answer', async () => {
   const f = fixture()
   let calls = 0

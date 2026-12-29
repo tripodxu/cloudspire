@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Message } from '../../types/message.js'
-import { withStudyReminder } from './progress.js'
+import { studyBudget, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
 const pair = (id: string, tool: string, input: object, text: string) => [
@@ -48,6 +48,35 @@ test('only receipt metadata reaches the temporary reminder, including a real tur
   expect(last).toContain('2')
   expect(JSON.stringify(active)).toEqual(before)
   expect(JSON.stringify(withStudyReminder(active, tools, undefined, 1).at(-1))).toContain('final')
+})
+
+test('successive failed reviews spend the next request on a qualified answer or a specific fix', () => {
+  const revise = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status: 'revise', issues: [{ code: 'execution', advice: 'private wording should stay out' }],
+  }))
+  const progress = [...active, ...revise('1'), ...revise('2')] as Message[]
+  const reminder = (rows: Message[], remaining?: number) =>
+    JSON.stringify(withStudyReminder(rows, tools, undefined, remaining).at(-1))
+  expect(reminder(progress)).toContain('Do not repeat the same review')
+  expect(reminder(progress, 2)).toContain('inconclusive')
+  expect(reminder(progress, 2)).not.toContain('private wording')
+  expect(reminder(progress, 1)).toContain('final answer')
+  expect(reminder(progress, 1)).not.toContain('Call review')
+  expect(reminder([...progress, ...pair('new', 'Read', { file_path: 'fresh' }, '1\tnew result')] as Message[]))
+    .not.toContain('Do not repeat the same review')
+})
+
+test('a completed study can use its remaining delivery slot after a recovery reuses a turn', () => {
+  const done = [...active, ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status: 'reviewed',
+  }))] as Message[]
+  const next = studyBudget(4)
+  expect(withStudyReminder(done, tools, undefined, next(1))).toBe(done)
+  expect(withStudyReminder(done, tools, undefined, next(2))).toBe(done)
+  expect(withStudyReminder(done, tools, undefined, next(2))).toBe(done)
+  expect(JSON.stringify(withStudyReminder(done, tools, undefined, next(3)).at(-1))).toContain('final answer')
+  expect(studyBudget(undefined)(1)).toBeUndefined()
+  expect(studyBudget(4)(4)).toBe(1)
 })
 
 test('remediation is temporary and a completed or explicitly limited review ends reminders', () => {

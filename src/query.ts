@@ -114,7 +114,7 @@ import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay } from './query/studyDisplay.js'
-import { studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { studyBudget, studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -329,6 +329,7 @@ async function* queryLoop(
   // A provider limit read from a prompt-too-long error, remembered once the
   // compacted retry it led to is accepted (see promptTooLongRecovery.ts).
   let pendingProviderContextLimit: { model: string, limit: number } | undefined
+  const nextStudyBudget = studyBudget(maxTurns)
 
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
@@ -758,7 +759,7 @@ async function* queryLoop(
           const filter = modelTools.some(tool => tool.name === 'ResearchStudy')
             ? studyPublicationFilter(projection?.messages ?? messagesForQuery, toolUseContext.agentId) : undefined
           const display = filter && createStudyDisplay(filter)
-          const remaining = maxTurns ? maxTurns - turnCount + 1 : undefined
+          const remaining = nextStudyBudget(turnCount)
           const requestMessages = projection?.messages ?? withStudyReminder(
             messagesForQuery, modelTools, toolUseContext.agentId, remaining,
           )

@@ -11,7 +11,8 @@ import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, ty
 const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
 const note = z.string().trim().min(2).max(600)
 const plan = z.strictObject({
-  action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design']),
+  action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
+    .describe('literature: assess published evidence. analysis: run tests on data. design: propose a protocol.'),
   objectives: z.array(z.strictObject({
     id: objective, question: note, test: note, alternative: note,
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
@@ -205,7 +206,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (issue) warn('alignment', issue)
     const since = state.comparisons.get(row.id)?.index ?? state.index
     if (state.plan.purpose === 'analysis' && ![a, b].some(item => item && execution(item, since))) {
-      warn('execution', 'Run the analysis after planning and alignment, or report the specific blocker. A saved script is not a run.')
+      warn('execution', 'For an analysis, run the test after planning and alignment. Papers and saved scripts are not your own run. Without execution use inconclusive with a basis and limitation, or blocked with a limitation.')
     }
     const earlier = state.verdicts.get(row.id)
     if (earlier && earlier.verdict !== row.verdict && (!row.change || ![a, b].some(item =>
@@ -264,7 +265,9 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
-      next: 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
+      next: input.purpose === 'literature'
+        ? 'Read original papers. Use inspect for receipt IDs. Attach a short, unique body quote and header metadata on each paper link. A quotation establishes what was reported, not independent confirmation.'
+        : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'review') return { action, ...reviewStudy(input, state, history.truncated) }
