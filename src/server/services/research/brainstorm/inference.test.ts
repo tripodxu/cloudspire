@@ -584,6 +584,98 @@ test('proposal fields cannot carry transient evidence aliases into the next stag
   expect(report.candidates.map(item => item.original)).toEqual(['Use ERA5 in area E-2'])
 })
 
+test('a valid evidence ID cannot carry an invented locator in a proposal or its plan', () => {
+  const data = packet('propose', input, sources, [])
+  for (const locator of [
+    'https：／／fixture.invalid/record', 'https://fixture.invalid/paper', 'www.fixture.invalid/record',
+    '[paper](//fixture.invalid/record)', 'archive.invalid/article/record',
+    'ＤＯＩ：１０．００００／fixture', '10.0000.2/fixture', 'doi: 10.0000 %2Ffixture',
+    '10.\u200b0000/fixture', 'arXiv 2401.00000', 'PMID: 00000000',
+  ]) {
+    const report = compareWork(input, [], sources, [])
+    const unsafe = draft('Compare the treatments', 0)
+    unsafe.plan.data = locator
+    const safe = draft('Compare the controls', 1)
+    expect(applyResponse(JSON.stringify({ candidates: [unsafe, safe] }), data, report, input)).toBeTrue()
+    expect(report.candidates.map(c => c.original)).toEqual([safe.statement])
+    expect(report.gaps.at(-1)).toContain('已选')
+    expect(JSON.stringify(report)).not.toContain(locator)
+    expect(packet('challenge', input, sources, report.candidates).request.content).not.toContain(locator)
+  }
+})
+
+test('only the cited visible passage can anchor an attributed title or author-year citation', () => {
+  const visible = [
+    quote('CompoundFixture et al., 2023a is mentioned only for contrast.', 'a', 'paper'),
+    quote('《测试记录甲》 / Fixture et al. (2024) / (Example, 2021) / “A Synthetic Record”', 'b', 'paper'),
+  ]
+  const hidden = quote('《未授权记录》', 'private', 'paper')
+  const report = compareWork(input, [], [...visible, hidden], [])
+  const data = packet('propose', input, visible, [])
+  const before = report.gaps.length
+  for (const reference of [
+    '《测试记录甲》', 'Fixture et al. (2024)', '(Example, 2021)', '“A Synthetic Record”',
+  ]) {
+    const wrong = draft('No match', 0)
+    wrong.difference = reference
+    const matching = draft('Check the cited excerpt', 1)
+    matching.difference = reference
+    expect(applyResponse(JSON.stringify({ candidates: [wrong, matching] }), data, report, input)).toBeTrue()
+  }
+  for (const reference of [
+    '《未授权记录》', '《private title》', '测试者等（2022）', '(Example, 2020)',
+    'Fixture et al., 2023', 'CompoundFixture et al., 2023', 'F. Example (2020)',
+  ]) {
+    expect(applyResponse(JSON.stringify({ candidates: [draft(reference, 0)] }), data, report, input)).toBeFalse()
+  }
+  expect(report.candidates).toHaveLength(4)
+  // A fragment of a title is not the title of another work.
+  expect(applyResponse(JSON.stringify({ candidates: [draft('《测试记录》', 1)] }), data, report, input)).toBeFalse()
+  expect(report.candidates.every(c => c.links.length === 1 && c.links[0]!.ref.sourceId === 'b')).toBeTrue()
+  expect(report.gaps).toHaveLength(before + 1)
+  expect(report.gaps.at(-1)).toContain('正文')
+  expect(data.request.content).not.toContain('private title')
+  expect(data.request.content).not.toContain(hidden.quote)
+})
+
+test('an unanchored citation cannot create a dispute, change support or enter the second review', () => {
+  const report = propose(['Estimate retention'])
+  const item = report.candidates[0]!
+  const before = report.gaps.length
+  for (const stage of ['challenge', 'dispute'] as const) {
+    item.disputed = stage === 'dispute'
+    const check = packet(stage, input, sources, [item])
+    const unsafe = {
+      id: item.id, verdict: 'challenge', reason: 'E2: (Example, 2020)',
+      citations: [{ id: 'E2', relation: 'contradicts' }],
+    }
+    const safe = {
+      id: item.id, verdict: 'plausible', reason: 'E1: test a longer window.',
+      citations: [{ id: 'E1', relation: 'supports' }],
+    }
+    expect(applyResponse(JSON.stringify({ reviews: [unsafe, safe] }), check, report, input)).toBeTrue()
+    expect(item.disputed).toBe(stage === 'dispute')
+    expect(item.links).toHaveLength(1)
+    expect(check.request.content).not.toContain('Example')
+  }
+  expect(item.critiques).toEqual(['[1]: test a longer window.', '[1]: test a longer window.'])
+  expect(report.gaps).toHaveLength(before + 1)
+  expect(JSON.stringify(report)).not.toContain('Example')
+})
+
+test('a date, a method edition or a quoted variable is not a bibliographic attribution', () => {
+  const controls = [
+    'Compare station A (2021) to station B (2024).',
+    'Benchmark v2 (2023) vs v3 (2024).',
+    'Observed period (2018–2022), then test in 2023.',
+    '验证方法（2024）在观测期（2021—2023）的性能。',
+    'Use "control" and “treatment” at 3.1E2 units.',
+    'Report a range [0.2, 0.8] (95% interval).',
+  ]
+  const report = proposals(controls.map(value => draft(value, 0)))
+  expect(report.candidates.map(c => c.original)).toEqual(controls)
+})
+
 test('large deliveries preserve counterevidence, source types and independent origins within the same cap', () => {
   const long = Array.from({ length: 44 }, (_, i) => quote('Result ' + i, 'mirror.' + i, 'artifact', 'one'))
   const tail = [

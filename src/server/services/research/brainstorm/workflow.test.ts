@@ -133,6 +133,32 @@ test('review aliases stay on the original passage when the VM reprioritizes evid
   expect(view.usage).toMatchObject({ modelCalls: 3, networkRequests: 0, reservedTokens: 0 })
 })
 
+test('unverified bibliography is dropped before review without another model call or lookup', async () => {
+  const calls: ModelRequest[] = []
+  const view = await executeBrainstorm({
+    ...options,
+    model: { id: 'm', label: 'review', async prepare(request) {
+      return { body: JSON.stringify(request), outputLimit: request.maxOutputTokens, async send() {
+        calls.push(request)
+        const clean = JSON.parse(answer(sample, request))
+        if (request.stage === 'propose') {
+          const unsafe = { ...clean.candidates[0], statement: 'See (Fixture, 2024).' }
+          clean.candidates = [unsafe, clean.candidates[0]]
+        }
+        return { text: JSON.stringify(clean), usage: { inputTokens: 100, outputTokens: 100 } }
+      } }
+    } },
+  })
+  expect(calls.map(r => r.stage)).toEqual(['propose', 'challenge'])
+  expect(JSON.parse(calls[1]!.content).candidates).toHaveLength(1)
+  expect(calls[1]!.content).not.toContain('Fixture, 2024')
+  expect(view.status).toBe('completed')
+  expect(view.usage).toMatchObject({ modelCalls: 2, networkRequests: 0, reservedTokens: 0 })
+  expect(view.report!.candidates).toHaveLength(1)
+  expect(view.report!.gaps.at(-1)).toContain('selected sources')
+  expect(JSON.stringify(view.report)).not.toContain('Fixture, 2024')
+})
+
 test('a name cannot activate a user script and the normal workflow switch gates the VM', async () => {
   await expect(executeBrainstorm({ ...options, definition: { ...brainstormDefinition, source: 'inline' } })).rejects.toThrow()
   const before = process.env.CLAUDE_CODE_DISABLE_WORKFLOWS
