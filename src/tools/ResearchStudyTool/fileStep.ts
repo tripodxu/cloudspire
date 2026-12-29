@@ -149,9 +149,15 @@ function runStep(
   }
 }
 
-export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test, including units, exclusions and a check. Aim for about 35 lines. Leave other tests for later turns.'
+const metricScope = 'source, variable, operation, unit, sample extent, time window, exclusions and valid count or denominator'
+const metricLabels = 'Give each metric a unique label with its ' + metricScope + '.'
+export const resultCheck = 'Trace each output label to its calculation. Check the ' + metricScope +
+  '. Leave missing details unknown. A threshold pass alone gives no exact count. Do not infer a bound when bias direction is unknown.'
 
-const shrinkProgram = 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call.'
+export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test and a check. ' +
+  metricLabels + ' Aim for about 35 lines. Leave other tests for later turns.'
+
+const shrinkProgram = 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call. ' + metricLabels
 
 type StudyTool = Pick<Tool, 'name' | 'inputJSONSchema'>
 
@@ -223,7 +229,7 @@ export function fileStep(
       row.index > plan.index && (row.input as { action?: string }).action === 'review')) return
     return { message: 'Readback checks file contents only. If another test is still required and the user permits separate files, ' +
       'save one short standalone program for the next uncovered objective, then read it back. Otherwise review all objectives now. Do not infer coverage from the file count.' +
-      (recovering ? ' ' + shrinkProgram : '') }
+      ' ' + (recovering ? shrinkProgram : metricLabels) }
   }
   if (status === 'failed') return {
     blocked: true,
@@ -248,7 +254,7 @@ export function fileStep(
     if (route) return {
       message: 'Only if requested and permitted, focus on one objective. For a nontrivial script, use ' + route +
         ' for one short first part now and stop. Start with loading and an input check. Use a second part for the test and control. ' +
-        'Keep each part small. Save, read back, review and report in separate turns. A draft is unsaved. No code dump in chat.',
+        metricLabels + ' Keep each part small. Save, read back, review and report in separate turns. A draft is unsaved. No code dump in chat.',
     }
   }
   if (goal === 'program') return {
@@ -257,5 +263,6 @@ export function fileStep(
   }
   return { message: (remaining && remaining <= 5 ? 'Stop expanding the analysis. ' : '') +
     'If the user requested a file and writing is permitted, save the smallest useful file' +
-    ' as soon as its inputs are clear. Prefer one short write, then a separate readback. Reserve time for review and the final answer.' }
+    ' as soon as its inputs are clear. Prefer one short write, then a separate readback. Reserve time for review and the final answer.' +
+    (goal === 'document' ? ' ' + resultCheck : '') }
 }

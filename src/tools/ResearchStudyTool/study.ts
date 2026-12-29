@@ -7,7 +7,7 @@ import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
-import { programStep } from './fileStep.js'
+import { programStep, resultCheck } from './fileStep.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { fullReview, note, objective, review, reviewRepair } from './review.js'
@@ -397,8 +397,10 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     return { status: 'revise', issues, blocked, ...(repair && { repair }), ...(repairs.length > 0 && { repairs,
       next: 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.' }) }
   }
+  const citesRun = assessments.some(row => row.links.some(link => state.sources.get(link.id)?.programRead))
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
-    next: 'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
+    next: (citesRun ? resultCheck + ' ' : '') +
+      'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 
 export function runStudyAction(input: StudyAction, messages: readonly Message[], agentId?: string): Record<string, unknown> {
@@ -429,7 +431,8 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
       ...(input.deliverable && { delivery: input.deliverable === 'program'
         ? programStep + ' Save only when authorized. Verify by a separate read. A saved program has not yet run.'
-        : 'Keep the requested file small and complete. Use the permitted writer, verify by a separate read, then review. A draft is unsaved. Report missing outputs and unexecuted code.' }),
+        : (input.deliverable === 'document' ? resultCheck + ' ' : '') +
+          'Keep the requested file small and complete. Use the permitted writer, verify by a separate read, then review. A draft is unsaved. Report missing outputs and unexecuted code.' }),
       next: input.deliverable === 'program'
         ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
         : input.purpose === 'literature'

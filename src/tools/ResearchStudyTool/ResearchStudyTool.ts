@@ -1,6 +1,7 @@
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { nativeWriter } from '../../query/studyWriter.js'
 import { flattenActionUnionSchema } from '../ScheduledTaskTool/schema.js'
+import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
 import { baseStudyInput, runStudyAction, studyInput } from './study.js'
 
@@ -11,6 +12,7 @@ const guidance = `Coordinate research in this conversation. Fill fields yourself
 For one observed variable over time use series. Distinguish the row label, sampling interval and observation window. For timestamps without offsets supply the documented fixed zone and zoneProof. For window start or end also give durationMinutes and windowProof. Quote the original field definitions. If unknown, describe label values only. For a quantitative change use series.change with exact from and to ISO instants including offsets. Check endpoint status, elapsedMinutes and interior gaps. Never substitute another row or treat category codes as magnitudes. Do not infer event onset from the first match.
 To verify individual readings use series.at with up to 12 distinct instants per value column. Check the original data row and status before writing conclusions. For a point use its calculation id and observation {column, utc, value} instead of metric or quote. Different fields of one table are not independent evidence.
 For a program test, first read the entire script. If execution was requested and permitted, invoke it directly using an absolute path and literal arguments. Wait for a successful result, then inspect. A command needs programRead for a decisive analysis. This links a run to a prior script read, not to independent data or scientific validity. To compare two runs, read separate original inputs first and pass their absolute paths. After edits recheck and rerun. Keep unsupported commands as context only.
+Before citing script results or writing a report, check each number. ${resultCheck}
 4. Review every objective in one short call. If given repair.id, set resume to it and send only the flagged replacements. For other calculations use the result id and metric path inside statistics. For a paper use the original read id, a short unique verbatim body quote and paper with exact title, DOI and verified author/year when present. Keep bibliographic details out of claim. Other evidence needs id and exact quote. Supported/refuted require independent basis and check. One source can document what it reports, not independently confirm it: use inconclusive with basis and limitation. Use blocked with limitation for missing tests. Correct and rerun before reversing a decision.
 5. Report measured facts, inferences, limits and reproducible steps with source locations. Never invent citations, expose receipt IDs or call an incomplete review proof.`
 

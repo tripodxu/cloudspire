@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import type { Message } from '../../types/message.js'
 import { studyInput, runStudyAction } from './study.js'
 import { ResearchStudyTool } from './ResearchStudyTool.js'
+import { fileStep } from './fileStep.js'
+import { collectStudyReceipts } from './receipts.js'
 
 const plan = { action: 'plan', purpose: 'analysis', objectives: [
   { id: 'a', question: 'Is this transferable?', test: 'Test held-out data', alternative: 'Temporal leakage' },
@@ -79,6 +81,56 @@ test('one bounded main-turn scope, ordinary provider schema and no raw content, 
   expect(JSON.stringify(s.inspect())).not.toContain('private')
   s.rows.push({ type: 'user', uuid: 'next', message: { content: 'A different question' } })
   expect(s.inspect()).toMatchObject({ status: 'idle', receipts: [] })
+})
+
+test('numeric guidance follows a requested file up to writing, leaving readback, refusals and delivery intact', () => {
+  const hint = (s: ReturnType<typeof session>, remaining = 4) => {
+    const history = collectStudyReceipts(s.rows as Message[])
+    return fileStep(history, [{ name: 'Read' }, { name: 'Write' }],
+      { remaining, recovering: false, discardedWrite: false })?.message
+  }
+  const chat = session()
+  expect(chat.run(plan).delivery).toBeUndefined()
+  expect(hint(chat)).toBeUndefined()
+
+  const script = session()
+  const planned = script.run({ ...plan, deliverable: 'program' })
+  for (const prompt of [planned.delivery, hint(script)]) {
+    expect(prompt).toMatch(/unique label/i)
+    expect(prompt).toMatch(/source.+variable.+operation.+unit.+sample.+window.+denominator/i)
+  }
+  expect(hint(script, 1)).toBeUndefined()
+  script.record('Write', { file_path: '/private/example.py', content: 'pass' }, 'Denied', true)
+  expect(hint(script)).toContain('Do not repeat')
+  expect(hint(script)).not.toMatch(/unique label|private/)
+
+  const report = session()
+  const output = report.run({ ...plan, deliverable: 'document' })
+  for (const prompt of [output.delivery, hint(report)]) {
+    expect(prompt).toMatch(/threshold.+exact count/i)
+    expect(prompt).toMatch(/bound.+bias direction/i)
+  }
+  report.record('Write', { file_path: '/private/report.md', content: 'Pending' }, 'Saved')
+  expect(hint(report)).toContain('Read back')
+  expect(hint(report)).not.toMatch(/threshold|private/)
+})
+
+test('a linked program prompts a check of metric definitions without attributing counts to a pass flag', async () => {
+  const s = session()
+  s.run(plan)
+  const basis = s.calculate('screen_pass=True, accepted=3/4')
+  const check = s.tool('Read', { file_path: '/private/other' }, 'Independent observation')
+  const result = s.run(review({ basis, check }))
+  expect(result.status).toBe('reviewed')
+  for (const prompt of [await ResearchStudyTool.prompt(), result.next]) {
+    expect(prompt).toMatch(/trace.+label.+calculation/i)
+    expect(prompt).toMatch(/threshold.+exact count/i)
+    expect(prompt).toMatch(/bound.+bias direction/i)
+    expect(prompt).not.toMatch(/screen_pass|3\/4|private\/other/)
+  }
+  const unlinked = s.run(review({ verdict: 'inconclusive', basis: check, limitation: 'Missing a repeat.' }))
+  expect(unlinked.status).toBe('partial')
+  expect(unlinked.next).not.toMatch(/threshold.+exact count/i)
 })
 
 test('analysis distinguishes completed commands from direct runs of an inspected program', () => {
