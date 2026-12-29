@@ -299,6 +299,36 @@ describe('one composer for research', () => {
     expect(route('变化可能来自哪里？', true, [], true)).toMatchObject({ type: 'local', reuse: true })
     expect(route('调研东亚极端降水')).toEqual({ type: 'agent' })
   })
+  it('keeps research goals with the selected table across the import and later turns', () => {
+    const path = 'D:\\private\\field.tsv'
+    const study = '先提出假设，然后执行、复核并交付报告'
+    const file = { name: 'field.tsv', path, data: 'private-payload' }
+    for (const enabled of [true, false]) {
+      for (const text of [study, '找出可能的解释', 'Check the raw values', 'Propose a testable hypothesis and look for counterevidence']) {
+        const expected = { type: 'local', samples: [path], question: text, localOnly: true, innovate: enabled }
+        expect(route(text, enabled, [file]), text).toMatchObject(expected)
+        expect(route(text + '\n' + path, enabled), text).toMatchObject(expected)
+      }
+      const follow = (text: string) => planResearch({
+        text, workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: [path],
+      })
+      for (const text of [study, '基于刚才的数据提出假设并复核', '研究这份数据的稳定性',
+        '复核上面的结果', 'Test the hypothesis using these observations', 'Review the results above']) {
+        expect(follow(text), text).toMatchObject({ type: 'local', samples: [path], question: text, tableFollowUp: true, localOnly: true })
+      }
+      for (const text of ['什么是零假设？', '写一个复核代码的脚本', '解释这篇论文提出的假设', 'Review this repository',
+        '对比这套理论和其他假设', 'What is a testable hypothesis?']) {
+        expect(follow(text)?.type, text).not.toBe('local')
+      }
+      expect(route(study, enabled, [{ name: 'field.csv', data: 'private-payload' }])).toMatchObject({ type: 'error' })
+      expect(route(study + '\n../field.tsv', enabled)).toMatchObject({ type: 'error' })
+      expect(route(study + '\nD:\\obs\\fields.nc', enabled)).toMatchObject({ type: 'error' })
+      expect(route(study, enabled, [{ path: 'D:\\docs\\study.pdf' }])).toMatchObject({
+        type: 'local', innovate: enabled, papers: [{ path: 'D:\\docs\\study.pdf' }],
+      })
+    }
+  })
+
   it('keeps table summaries and corrections on device independently of innovation mode', () => {
     const samples = ['D:\\climate\\data.csv']
     for (const enabled of [true, false]) {

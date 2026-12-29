@@ -522,6 +522,31 @@ describe('ChatInput file mentions', () => {
       expect(useResearchChannel.getState().active).toBeUndefined()
     })
 
+    it('binds a study request to a dropped table without sending its path, bytes or follow-up to ordinary chat', async () => {
+      const path = 'D:\\private\\field.csv'
+      const text = '先提出假设，然后执行、复核并交付报告'
+      render(<ChatInput compact />)
+      act(() => useChatStore.getState().queueComposerPrefill(sessionId, {
+        text, attachments: [{ type: 'file', name: 'field.csv', path, data: 'aWQsdmFsdWUKMSwyCg==' }],
+      }))
+      await waitFor(() => expect(getComposerText()).toBe(text))
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({ question: text, innovate: false, localOnly: true, samples: [path] })
+      act(() => useResearchChannel.setState(({ active }) => ({
+        active: active && { ...active, busy: false, progress: { stage: 'ready', runs: [], tables: [
+          { name: 'field.csv', rows: 1, columns: [] },
+        ] } },
+      })))
+      setComposerText('复核上面的结果')
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(2))
+      expect(mocks.researchRun.mock.calls[1]?.[0]).toMatchObject({ samples: [path], tableFollowUp: true, localOnly: true })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('keeps a local table and its comparison follow-up out of the chat transport and history', async () => {
       const path = 'D:\\private\\measurements.csv'
       render(<ChatInput compact />)

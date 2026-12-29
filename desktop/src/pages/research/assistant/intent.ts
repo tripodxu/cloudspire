@@ -136,6 +136,19 @@ const readingTopic = /方法|数据|证据|摘要|结果|结论|发现|讲了|�
 const howToRead = /(?:怎么|如何)(?:使用|通过)?(?:阅读|读取|总结|分析|对比|比较|更新|拉取|同步)|\bhow (?:to|can i|do i) (?:read|summari[sz]e|analy[sz]e|compare|update|pull|sync)\b/iu
 const buildFailure = /(?:构建|编译|安装|运行)(?:报错|失败)|\b(?:build|compiler?|install|runtime) (?:failures?|errors?|failed)\b/iu
 
+// A selected file can be the subject of a study even when the user never
+// names a column, statistic or threshold. Do not require a domain keyword.
+const studyIntent = /假[设設]|[证證][据據]|反[证證]|[复復][核驗验]|[验驗][证證]|[检檢][验驗]|研究|科[研學学]|替代解[释釋]|交付|[报報]告|\b(?:hypothes[ie]s|counterevidence|falsif\w*|research|study|replicate|reproduce|verify|validate|alternative explanations?|deliverables?|report)\b/iu
+const tableSubject = /(?:[数數][据據]|[观觀][测測]|[结結]果|[记記][录錄]|[样樣]本|表格|表中|附件|[资資]料)|\b(?:tables?|data(?:sets?)?|observations?|samples?|measurements?|values?|results?|files?)\b/iu
+const studyCommand = /^(?:[请請]|[帮幫]我|[继繼][续續]|[接然]后|先|再|please\s+)*(?:(?:提出|生成|[检檢][验驗]|[验驗][证證]|[证證][伪偽])(?:一个|[几幾]个|可[检檢][验驗]的?)?假[设設]|[复復][核驗验](?:一下)?(?:[结結]果)?(?:$|[，。,.！!])|(?:formulate|propose|test|verify|falsify)\s+(?:(?:a|the|testable)\s+)*hypothes[ie]s\b)/iu
+
+function tableStudyContinuation(text: string) {
+  if (paperSubject.test(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
+  if (studyCommand.test(text)) return true
+  return tableSubject.test(text) && (selectedSubject.test(text) || /\babove\b/iu.test(text)) &&
+    (studyIntent.test(text) || /\b(?:test|review|assess|evaluate)\b/iu.test(text))
+}
+
 // The question has already had literal locations removed. A bare "compare"
 // therefore applies to the supplied sources, not to a previous selection.
 export function sourceReadingScope(value: string): 'papers' | 'github' | 'both' | undefined {
@@ -150,7 +163,7 @@ export function sourceReadingScope(value: string): 'papers' | 'github' | 'both' 
   const remainder = question.replace(compare, '')
   const comparing = remainder !== question && (!remainder || readingTopic.test(remainder))
   const ask = /什么|哪些|如何|有何|哪里|[?？]|\b(?:what|which|how|where)\b/iu
-  if (!readPrefix.test(question) && !comparing &&
+  if (!readPrefix.test(question) && !comparing && !studyIntent.test(question) &&
       !(subject && (readingAction.test(question) || (ask.test(question) && readingTopic.test(question))))) return
   return papers === github ? 'both' : papers ? 'papers' : 'github'
 }
@@ -219,6 +232,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''
     if ((pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
+        (!ordinaryTask.test(text) && tableStudyContinuation(text)) ||
         (!ordinaryTask.test(text) && requestsTrial(text))) {
       const keep = requestsTrial(text) || date.test(text)
         ? !/MAE/i.test(text) && (amount.test(prior) && !amount.test(text) ||
@@ -241,7 +255,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const explicitImport = !!source && !ordinaryTask.test(commands) && !negative.test(commands) &&
     !chatOnly.test(commands) && (importPaper.test(commands) || trialAction.test(text) ||
       (/\.pdf\b/i.test(text) && requestsSourceReading(commands)))
-  const protectedTurn = localOnly || explicitImport || (enabled && !!source)
+  // Decide before resolving locations. A pathless attachment can still carry
+  // its bytes. Failing to open it must not send the payload to ordinary chat.
+  const study = !command.test(commands) && !chatOnly.test(commands) && !codingTask.test(commands) &&
+    !editFile.test(commands) && !negative.test(commands)
+  const tableSource = study && (/\.[ct]sv\b/i.test(commands) ||
+    attachments.some(item => /\.[ct]sv$/i.test(item.path || item.name || '')))
+  const protectedTurn = localOnly || explicitImport || tableSource ||
+    (!!source && (enabled || study && studyIntent.test(commands)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(commands)
   if (!enabled && !source && !followUp && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
@@ -374,7 +395,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (hasSamples) request.localOnly = true
   if (hasSamples && request.question.length > 1024) return problem('research.brainstorm.invalid')
   const wantsTable = hasSamples && !editFile.test(request.question) &&
-    (trialAction.test(prompt) || !request.question || localOnly || tableQuestion.test(request.question) ||
+    (trialAction.test(prompt) || !request.question || localOnly || tableSource || tableQuestion.test(request.question) ||
       measuredAmount.test(request.question) || requestsTrial(request.question))
   const prepareSources = wantsLibrary || followUp || (hasGitHub && (!request.question || wantsFollow)) ||
     (wantsReading && (hasGitHub || request.papers.some(paper => 'path' in paper)))
