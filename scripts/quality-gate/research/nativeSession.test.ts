@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { removeTestSandbox } from '../../pr/test-environment'
 import { currentResearchRequest } from '../../../src/shared/researchRequest'
-import { loadPublicTrial, matchesNativeSmoke, saveTrial, sshCommand } from './nativeSession'
+import { loadPublicTrial, matchesNativeSmoke, nativeSshEnvironment, saveTrial, sshCommand } from './nativeSession'
 
 const item = (text: string) => ({
   body: Buffer.from(text).toString('base64'), sha256: createHash('sha256').update(text).digest('hex'),
@@ -43,6 +43,17 @@ test('only approved inputs enter the standard one-box request and modified progr
     writeFileSync(join(f.dir, 'analysis.py'), 'print(2)')
     expect(() => loadPublicTrial(f.path)).toThrow()
   } finally { f.cleanup() }
+})
+
+test('Windows OpenSSH retains ProgramData in its local process without inheriting provider or project settings', () => {
+  for (const key of ['ProgramData', 'PROGRAMDATA']) {
+    const os = { Path: 'bin', SystemRoot: 'root', [key]: 'system-data', USERPROFILE: 'profile' }
+    const env = nativeSshEnvironment({
+      ...os, ANTHROPIC_API_KEY: 'provider', OPENAI_API_KEY: 'other', HTTPS_PROXY: 'unrelated',
+      CLAUDE_CONFIG_DIR: 'project', SSH_ASKPASS: 'helper', PROGRAMDATA_OVERRIDE: 'unrelated',
+    })
+    expect(env).toEqual(os)
+  }
 })
 
 test('only literal remote labels can select a pinned revision and resource-limited worker', () => {

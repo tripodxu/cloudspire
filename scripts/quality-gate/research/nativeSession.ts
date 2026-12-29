@@ -162,12 +162,18 @@ async function* frames(pipe: ReadableStream<Uint8Array>) {
   expect(!rest)
 }
 
+// Windows OpenSSH needs ProgramData to locate its system configuration,
+// even for a local `ssh -G` preflight. This environment stays on the client.
+export function nativeSshEnvironment(source: Record<string, string | undefined>) {
+  return Object.fromEntries(Object.entries(source).filter(([key]) =>
+    /^(?:PATH|SYSTEMROOT|WINDIR|PROGRAMDATA|TEMP|TMP|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LANG)$/i.test(key)))
+}
+
 async function run(remote: Remote, trial: ReturnType<typeof loadPublicTrial>, folder: string, live: boolean) {
   const maxTurns = live ? trial.maxTurns : smokeTurns
   expect(maxTurns <= trial.maxTurns)
   const command = sshCommand(remote)
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(?:PATH|SYSTEMROOT|WINDIR|TEMP|TMP|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LANG)$/i.test(key)))
+  const env = nativeSshEnvironment(process.env)
   mkdirSync(folder, { mode: 0o700 })
   const sandbox = createStudySandbox()
   const started = Date.now()
