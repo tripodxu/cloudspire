@@ -123,8 +123,13 @@ const titles = /《([^《》]+)》|『([^『』]+)』|[“"«「]([^”"»」]+)
 const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?|said|reads?|quoted?|according to)|原[文句话話]|引[文句]|写道|寫道|报[告道]|報[告導]|(?<!名)[称稱]|原文中提到|원문|原文には)\s*(?:为|為|是|如[下]?|as)?\s*[:：,，]?\s*$/iu
 // In a literature answer a short surname and year may introduce a quoted
 // passage via a page label. A station name and year alone remain ordinary data.
-const quoteLocator = String.raw`[\s*,，_]*(?:[Pp]{1,2}\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*[页頁])[\s,，:>*_]*`
+const pageNumber = String.raw`\d+(?:[ \t]*[-–—][ \t]*\d+)?`
+const pageLabel = String.raw`(?:[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
+const quoteLocator = String.raw`[\s*,，_]*${pageLabel}[\s,，:>*_]*`
 const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
+const notePage = new RegExp(String.raw`^([,，;；][ \t]*)(${pageLabel})[ \t]*$`, 'u')
+const beforeQuote = new RegExp(String.raw`(?:^|[\s,，*_])(${pageLabel})[\s,，:>*_]*$`, 'u')
+const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t]*)?(${pageLabel})(?=[ \t]*(?:$|[)；;。!?！？]|\.(?!\d)))`, 'u')
 const shortPageCitation = new RegExp(
   String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
 )
@@ -139,6 +144,11 @@ function directQuotation(nearby: string, phrase: string) {
 function quoteWarning(notice: string) {
   return notice.replace('citation', 'quotation').replace('文献', '引文').replace('文獻', '引文')
     .replace('出典', '引用').replace('문헌', '인용문')
+}
+
+function pageWarning(notice: string) {
+  return notice.replace('citation', 'page').replace('文献', '页码').replace('文獻', '頁碼')
+    .replace('出典', 'ページ').replace('문헌', '페이지')
 }
 
 function sameByline(paper: Paper, fragment: string) {
@@ -197,8 +207,13 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     }
   }
   const spans: Span[] = []
+  const pages = new Map<Span, { start: number, end: number, matches: Paper[] }>()
+  const changes: { start: number, end: number, replacement: string }[] = []
+  const unverifiedPage = pageWarning(notice)
   function mark(start: number, value: string, kind: string, matches?: Paper[]) {
-    spans.push({ start, end: start + value.length, kind, matches })
+    const span = { start, end: start + value.length, kind, matches }
+    spans.push(span)
+    return span
   }
   const bylines = [authorYearCitation, narrativeCitation, reportingCitation]
   if (literature) bylines.push(shortPageCitation)
@@ -218,9 +233,18 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       for (const m of sample.matchAll(pattern)) {
         if (m.index + m[0].length !== prefix.length) continue
         const from = start + m.index
-        const safe = /^[,，;；][\p{L}\p{M}\p{N}§. ,，:：–—\-]{1,96}$/u.test(note[2]!) &&
-          !/\d{4}|(?:doi|arxiv|pmc?id)\b/iu.test(note[2]!)
-        mark(from, text.slice(from, end), 'author', safe ? papers.filter(p => sameByline(p, m[0])) : [])
+        const safe = note[2]!.slice(1).trim() === unverifiedPage ||
+          (/^[,，;；][\p{L}\p{M}\p{N}§. ,，:：–—\-]{1,96}$/u.test(note[2]!) &&
+           !/\d{4}|(?:doi|arxiv|pmc?id)\b/iu.test(note[2]!))
+        const records = papers.filter(p => sameByline(p, m[0]))
+        const byline = mark(from, text.slice(from, end), 'author', safe ? records : [])
+        // Resolve four-digit locators separately from a second year only
+        // when the citation actually introduces or follows a quotation.
+        const page = literature && note[2]!.length <= 96 && notePage.exec(note[2]!)
+        if (page) {
+          const start = note.index + note[1]!.length + page[1]!.length
+          pages.set(byline, { start, end: start + page[2]!.length, matches: records })
+        }
       }
     }
   }
@@ -271,6 +295,18 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     const trailing = literature && (m[3] || m[5]) ? spans.find(s => s.kind === 'author' &&
       s.start >= end && s.start - end <= 8 && text[s.start] === '(' && /^[ \t*_]*$/u.test(text.slice(end, s.start))) : undefined
     const markQuote = () => {
+      if (literature) {
+        const leading = spans.findLast(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 48 &&
+          (adjacentFields(text.slice(s.end, m.index)) || attribution.test(text.slice(s.end, m.index))))
+        for (const author of [leading, trailing]) {
+          if (!author) continue
+          const page = pages.get(author)
+          if (!page) continue
+          author.matches = page.matches
+          pages.delete(author)
+          changes.push({ start: page.start, end: page.end, replacement: unverifiedPage })
+        }
+      }
       const matches = (trailing?.matches ?? papers).filter(p => p.locates(phrase))
       if (trailing) trailing.matches = matches
       mark(m.index, m[0], 'quote', matches)
@@ -299,7 +335,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
   }
 
   if (!spans.length) return raw
-  let result = '', cursor = 0
+  let cursor = 0
   let previous: Span | undefined
   const offset = (index: number) => index === 0 ? 0 : positions[index] ?? (index === text.length ? raw.length : index)
   for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
@@ -313,11 +349,28 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       span.matches = span.matches.filter(p => candidates.includes(p))
     }
     previous = span
-    result += raw.slice(offset(cursor), offset(span.start))
-    result += span.matches?.length === 0
-      ? span.kind === 'quote' ? quoteWarning(notice) : notice
-      : raw.slice(offset(span.start), offset(span.end))
+    if (span.matches?.length === 0) {
+      changes.push({ start: span.start, end: span.end, replacement: span.kind === 'quote' ? quoteWarning(notice) : notice })
+    } else if (literature && span.kind === 'quote') {
+      // A verified quote has text offsets, not a printed page. Only mark
+      // attached locators after resolving the byline against the same paper.
+      const from = Math.max(0, span.start - 96)
+      for (const [base, match] of [[from, beforeQuote.exec(text.slice(from, span.start))],
+        [span.end, afterQuote.exec(text.slice(span.end, span.end + 96))]] as const) {
+        if (!match) continue
+        const start = base + match.index + match[0].indexOf(match[1]!)
+        changes.push({ start, end: start + match[1]!.length, replacement: unverifiedPage })
+      }
+    }
     cursor = span.end
+  }
+  // A rejected attribution takes precedence over a locator inside it.
+  let result = ''
+  cursor = 0
+  for (const change of changes.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (change.start < cursor) continue
+    result += raw.slice(offset(cursor), offset(change.start)) + change.replacement
+    cursor = change.end
   }
   return result + raw.slice(offset(cursor))
 }

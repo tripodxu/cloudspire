@@ -81,7 +81,8 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   publish('print("10.0000/not_a_paper")', '/private/example.py')
   publish(valid)
   expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
-  for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote)]) {
+  for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote),
+    '“' + basis.quote + '” (Fixture, 2020, p. 99)']) {
     publish(bad)
     const rejected = s.run(review)
     expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
@@ -439,7 +440,7 @@ test('a trailing parenthetical attribution must match the quoted body in the sam
   const checked = studyPublicationFilter(rows)!
   for (const tail of [' (Fixture, 2020)', '（Fixture, 2020, p. 6）', ' (Fixture et al., 2020)']) {
     const valid = '“' + assessment.basis.quote + '”' + tail
-    expect(checked(valid)).toBe(valid)
+    expect(checked(valid)).toBe(valid.replace('p. 6', '〔unverified page〕'))
     const wrong = checked('“' + assessment.check.quote + '”' + tail)
     expect(wrong).not.toMatch(/Second fixture study|Fixture|2020|p\. 6/u)
     expect(wrong).toMatch(/quotation|引文/u)
@@ -453,12 +454,46 @@ test('a trailing parenthetical attribution must match the quoted body in the sam
   expect(checked(list)).toBe(['- 〔unverified citations omitted〕', evidence, '- 〔unverified citations omitted〕'].join('\n'))
 })
 
+test('unverified pages neither authorize a locator nor erase the verified quotation and byline', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const quote = '“' + assessment.basis.quote + '”'
+  for (const locator of ['p. 999', 'p. 1234', 'pp. 1234–1235', '第 1234 页']) {
+    const notice = locator.includes('页') ? '〔页码未核验〕' : '〔unverified page〕'
+    for (const text of [
+      quote + ' (Fixture, 2020, ' + locator + ')',
+      'Fixture et al. (2020, ' + locator + ') reported ' + quote,
+      'Fixture et al. (2020), ' + locator + ': ' + quote,
+      quote + ' (' + locator + ')',
+      quote + ', ' + locator + '.',
+    ]) {
+      const shown = checked(text)
+      expect(shown).toBe(text.replace(locator, notice))
+      expect(checked(shown)).toBe(shown)
+    }
+  }
+  const withPage = quote + ' (Fixture, 2020, p. 1234), DOI: '
+  expect(checked(withPage + first.doi)).toBe(withPage.replace('p. 1234', '〔unverified page〕') + first.doi)
+  expect(checked(withPage + other.doi)).not.toContain(other.doi)
+  for (const bad of ['Fixture, 2020, 2021', 'Fixture, 2020, p. 1234, 2021',
+    'Fixture, 2020, p. 12, DOI: ' + other.doi, 'Example, 2021, p. 1234', 'Fixture, 2019, p. 999']) {
+    const shown = checked(quote + ' (' + bad + ')')
+    expect(shown).not.toContain(assessment.basis.quote)
+    expect(shown).not.toMatch(/2021|2019|test-b|1234|999/u)
+  }
+  for (const text of [quote + ' (1200–1400 m)', quote + ' (2019–2020)', quote + ' (p. 0.05)',
+    quote + ' p. 12–15 mm', 'The range was 1000–1234. ' + quote,
+    quote + '，第 2 至 4 组的组间差为 0.12。', 'See p. 1234 for instructions.', 'Method label “ABC” (p. 2)']) {
+    expect(checked(text)).toBe(text)
+  }
+})
+
 test('a formatted page attribution binds the quotation to that paper, including in a blockquote', () => {
   const { rows, assessment } = reviewed(true)
   const checked = studyPublicationFilter(rows)!
   for (const locator of ['Fixture et al. (2020), p. 8: ', 'Fixture 2020，p. 8：  \n  > ', 'Fixture 2020，第 8 页：']) {
     const valid = locator + '“' + assessment.basis.quote + '”'
-    expect(checked(valid)).toBe(valid)
+    expect(checked(valid)).toBe(valid.replace(/p\. 8|第 8 页/u, locator.includes('页') ? '〔页码未核验〕' : '〔unverified page〕'))
     const wrong = checked(locator + '“' + assessment.check.quote + '”')
     expect(wrong).not.toContain(assessment.check.quote)
     expect(wrong).toMatch(/quotation|引文/)
@@ -476,7 +511,7 @@ test('Markdown code marks around cited words do not turn a fabricated or swapped
     ['Fixture et al. (2020) wrote: \x60', '\x60'],
   ]) {
     const valid = open + assessment.basis.quote + close
-    expect(checked(valid)).toBe(valid)
+    expect(checked(valid)).toBe(valid.replace('p. 8', '〔unverified page〕'))
     for (const falseQuote of [assessment.check.quote, 'A quite different result.', assessment.basis.quote.replace('distinct', 'dis-tinct')]) {
       const result = checked(open + falseQuote + close)
       expect(result).not.toContain(falseQuote)
