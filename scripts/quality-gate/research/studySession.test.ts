@@ -207,6 +207,18 @@ test('failed tool diagnostics distinguish malformed inputs, refusals and rejecte
   expect(summarizeStudyResult('review', rejected)).not.toHaveProperty('failure')
 })
 
+test('review diagnostic distinguishes a rejected resume from missing objectives without logging IDs or prose', () => {
+  for (const reason of ['resume', 'objectives', 'private prose']) {
+    const result = summarizeStudyResult('review', JSON.stringify({
+      action: 'review', status: 'revise', issues: [{ code: 'objective' }],
+      restart: { reason, required: ['private identifier'] },
+    }))
+    if (reason === 'private prose') expect(result).not.toHaveProperty('restartReason')
+    else expect(result).toMatchObject({ restartReason: reason })
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+})
+
 test('only fixed issue codes survive, including repeated diagnoses and an unknown code with private content', () => {
   const result = summarizeStudyResult('review', JSON.stringify({
     action: 'review', status: 'revise', statistics: { mean: 100 }, sourceHash: 'abcde1234567',

@@ -359,7 +359,9 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
+    const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
+      ...((restartReason === 'resume' || restartReason === 'objectives') && { restartReason }),
       ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),
       blocked: result.blocked ?? 0, receiptCount: result.receipts?.length ?? 0 }
   } catch { return empty }
