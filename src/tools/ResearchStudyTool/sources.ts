@@ -108,9 +108,12 @@ function titleRange(lines: string[], title: string) {
     if (!line || (!/^#{1,6}\s+/.test(line) && prev && !afterMasthead(prev))) continue
     let joined = ''
     for (let j = i; j < i + 8 && lines[j]; j++) {
-      joined = joined ? joined + ' ' + lines[j]! : lines[j]!.replace(/^#{1,6}\s+/, '')
+      // PDF line breaks can add a space after a retained hyphen. Do not
+      // remove the hyphen or change whitespace inside either printed line.
+      const space = joined.endsWith('-') && !title.startsWith(joined + ' ') ? '' : ' '
+      joined = joined ? joined + space + lines[j]! : lines[j]!.replace(/^#{1,6}\s+/, '')
       if (joined === title) return { start: i, end: j + 1 }
-      if (!title.startsWith(joined + ' ')) break
+      if (!title.startsWith(joined + ' ') && !(joined.endsWith('-') && title.startsWith(joined))) break
     }
   }
 }
@@ -125,7 +128,11 @@ function hasByline(lines: string[], author: string) {
     if (!next || !/[,，、;&]$/u.test(line)) break
     line += ' ' + next
   }
-  return hasField(line, compact(author))
+  // Extractors often flatten affiliation superscripts into the author's
+  // surname. Require a repeated pattern across names for plain digits.
+  const marker = /(?<=\p{L})[1-9]\d?(?:,[1-9]\d?)*(?=\s*(?:$|[,，、;&*†]|\band\b))/gu
+  const byline = (line.match(marker)?.length ?? 0) > 1 ? line.replace(marker, '') : line
+  return hasField(byline.replace(/(?<=\p{L})[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s*(?:$|[,，、;&*†]|\band\b))/gu, ''), compact(author))
 }
 
 function hasYear(lines: string[], year: number) {

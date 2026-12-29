@@ -25,6 +25,24 @@ test('identifies a located passage without certifying the paper or exposing any 
   expect(audit({ paper: { ...paper, doi: undefined } })).toEqual(actual)
 })
 
+test('wrapped hyphenated titles and affiliation marks do not obscure verified names or permit approximate matches', () => {
+  const title = 'Testing temperature-dependent residuals'
+  const front = ['Hydrology bulletin 2021', paper.doi, '', 'Testing temperature-', 'dependent residuals', '',
+    paper.author + '1,2, Other Name2 and Another Author3', 'Published 2021', 'Results', quote]
+  const verified = (author: string, name = title, rows = front) => audit({ paper: { ...paper, title: name, author } }, file(rows.join('\n')))
+  expect(verified(paper.author)).toMatchObject({ section: 'body' })
+  expect(verified('Other Name')).toMatchObject({ section: 'body' })
+  expect(verified('Another Author')).toMatchObject({ section: 'body' })
+  expect(verified(paper.author, title.replace('-', '- '))).toMatchObject({ section: 'body' })
+  for (const name of [title.replace('-', ''), title.slice(0, -1), 'dependent residuals']) {
+    expect(verified('Researcher', name)).toHaveProperty('error')
+  }
+  for (const author of ['Research', 'Researche', 'Researcher1', 'Name2', 'Name3']) {
+    expect(verified(author)).toHaveProperty('error')
+  }
+  expect(verified('Researcher', title, front.map(line => line.replace('Researcher1,2', 'Researcher1a')))).toHaveProperty('error')
+})
+
 test('rejects a near title, foreign DOI, suffix collision, conflated authors, dates and unresolved metadata', () => {
   for (const change of [
     { title: 'surface fluxes' }, { title: 'Other work' }, { doi: '10.1234/wrong' }, { doi: '10.1234/study.0' },
