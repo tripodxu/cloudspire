@@ -11,6 +11,7 @@ export const grid = {
   start: '2003-01-01T00:00:00.000Z', end: '2003-01-01T12:00:00.000Z',
 }
 export const columns = { name: 'isolated-names.csv', fields: ['site_h29', 'reading_h29'] }
+export const headerQuestion = 'Which measurement units were declared for ' + columns.fields[1] + '?'
 
 // Distinct literal flags, a nearby accepted reading and an unobserved label.
 // Only the first turn supplies the path. The last turn changes just the rule.
@@ -100,6 +101,13 @@ export function verifyNoInventory(raw: string) {
   const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
+}
+
+// Require a positive control. An empty response cannot demonstrate that
+// the isolated composer's history was checked in the right session.
+export function verifyAssistantPrompts(entries: readonly { display: string }[]) {
+  assert.ok(Array.isArray(entries) && entries.length > 0 && entries.every(item => item.display === ordinaryPrompt),
+    'Expected only the ordinary chat prompt in this fixture session')
 }
 
 // Check the ordinary SDK's received prompts, independent of what the chat

@@ -15,7 +15,7 @@ import {
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
 import {
   assistantFileName, assistantQuestion, columns, draftExcerpt, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  paperTerms, paperTermsFollowUp, paperTermsQuestion,
+  headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantPrompts,
 } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
@@ -211,12 +211,13 @@ async function submitLocal(text: string) {
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
 }
 
-// Each request names a fresh source and closes the previous result. No
-// follow-up selection, activated research module or model is needed.
+// One dataset inspection, one header read and one follow-up on that
+// snapshot. The last question must not reopen the source or read rows.
 async function localInventories(response: string, off: Status, composerOff: string) {
   const { en } = await import('../../../desktop/src/i18n/locales/en')
   const ready = response + '[data-stage="ready"]'
   const calls = 'window.desktopHost.files.smokeReads()'
+  const reads = calls + '.join(",")==="dataset,header"'
   for (const item of [
     { kind: 'dataset', name: grid.name, prompt: 'Inspect', labels: [
       'CDF-2', grid.variable, grid.start, grid.end, en['research.assistant.datasetContinuity'],
@@ -233,9 +234,25 @@ async function localInventories(response: string, off: Status, composerOff: stri
     ].join(' && '))
     await observe('assistant local ' + item.kind, off)
     await shot('assistant-' + item.kind)
+    if (item.kind === 'header') {
+      const labels = all(ready + ' li bdi')
+      const visible = labels + '.filter(el=>!el.closest("details:not([open])") && el.getClientRects().length).map(el=>el.textContent)'
+      await wait(reads + ' && ' + visible + '.join(",")===' + quote(columns.fields.join(',')))
+      await submitLocal(headerQuestion)
+      await wait([
+        composerOff, reads, contains(ready, headerQuestion), contains(ready + ' h3', item.name),
+        contains(ready, en['research.assistant.headerSnapshot']), '!' + contains(ready, path),
+        visible + '.join(",")===' + quote(columns.fields[1]!),
+        contains(ready + ' details:not([open]) summary', en['research.assistant.tableHeaderMore']),
+        labels + '.some(el=>el.closest("details") && el.textContent===' + quote(columns.fields[0]!) + ')',
+      ].join(' && '))
+      await observe('assistant local header follow-up', off)
+      await shot('assistant-header-follow-up')
+    }
     await click(en['common.close'], ready)
     await wait('!' + one(response) + ' && ' + composerOff)
   }
+  await wait(reads)
 }
 
 // Keep the selection open across the two follow-ups. Check output elements,
@@ -391,8 +408,14 @@ async function assistant() {
   await wait(contains('body', 'Echo: ' + ordinaryPrompt) + ' && ' +
     contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
-    ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
+    ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)
+  const history = await fetch(base + '/api/sessions/prompt-history?sessionOnly=1&sessionId=' + id, {
+    headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
+    redirect: 'error', signal: AbortSignal.timeout(3000),
+  })
+  assert.equal(history.status, 200, 'Assistant prompt history read')
+  verifyAssistantPrompts((await history.json() as { entries: { display: string }[] }).entries)
   await shot('assistant-back-to-chat')
 }
 

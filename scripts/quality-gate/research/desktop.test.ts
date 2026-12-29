@@ -6,7 +6,7 @@ import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
   assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory,
+  headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory, verifyAssistantPrompts,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
@@ -88,6 +88,21 @@ test('the assistant inventory bridge isolates the grid, header and full-file rea
   expect(await files.readResearchTableHeader(table + '.csv')).toBeNull()
   await expect(files.inspectResearchDataset(table)).rejects.toThrow()
   await expect(files.inspectResearchDataset(join('/elsewhere', grid.name))).rejects.toThrow()
+})
+
+test('the header follow-up focuses the second column without a new source or a full read', async () => {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { inventoryGroups } = await import('../../../desktop/src/pages/research/assistant/inventoryScope.js')
+  const options = { enabled: false, reuse: false, workDir: '/sandbox', attachments: [], text: headerQuestion }
+  expect(planResearch(options)).toBeUndefined()
+  const request = planResearch({ ...options, pendingInventory: columns.fields })
+  expect(request).toMatchObject({
+    type: 'local', localOnly: true, inventoryFollowUp: true, question: headerQuestion, samples: [], reuse: false,
+  })
+  expect(request).not.toHaveProperty('tableHeader')
+  const { shown, rest } = inventoryGroups(columns.fields, 16, columns.fields, headerQuestion)
+  expect(shown).toEqual([columns.fields[1]!])
+  expect(rest).toEqual([columns.fields[0]!])
 })
 
 test('assistant table dialogue distinguishes a rejected code, absent label and exact change in one local selection', async () => {
@@ -178,12 +193,19 @@ test.each(['D:\\test folder\\', '/test folder/'])('local question in %s matches 
   expect(match!(draftExcerpt)).toBeUndefined()
 })
 
+test('the ordinary input must reach prompt history without any inventory turns', () => {
+  const ordinary = { display: ordinaryPrompt }
+  expect(() => verifyAssistantPrompts([ordinary])).not.toThrow()
+  expect(() => verifyAssistantPrompts([])).toThrow()
+  expect(() => verifyAssistantPrompts([ordinary, { display: headerQuestion }])).toThrow()
+})
+
 test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
   const rows = [
     { type: 'user', message: { content: ordinaryPrompt } },
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
   ]
-  for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields,
+  for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields, headerQuestion,
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
@@ -225,7 +247,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect(() => compromised.verifiedStages()).toThrow()
   expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
-  for (const marker of [grid.variable, columns.fields[0]!, signalTable.name, signalTable.restricted, signalTable.data,
+  for (const marker of [grid.variable, columns.fields[0]!, headerQuestion, signalTable.name, signalTable.restricted, signalTable.data,
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)
