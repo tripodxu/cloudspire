@@ -2795,6 +2795,11 @@ async function* queryModel(
               });
               throw new Error("Message not found");
             }
+            // A late block stop must not turn an already discarded call into
+            // a new executable assistant row when the stream is flushed.
+            if (contentBlock.type === "tool_use" &&
+                (handledStopReasons.has("max_tokens") ||
+                 handledStopReasons.has("model_context_window_exceeded"))) continue;
             if (contentBlock.type === "tool_use" || contentBlock.type === "server_tool_use") {
               if (completedToolUseIds.has(contentBlock.id)) continue;
               completedToolUseIds.add(contentBlock.id);
@@ -2880,9 +2885,10 @@ async function* queryModel(
             const outputLimitCommit = commitOutputLimitResponse(
               assistantCommitBuffer,
               isNewStopReason ? stopReason : null,
-              explicitStudyRequest ? {
-                source: 'explicit', blocks: contentBlocks, completed: completedBlockIndexes, messages: newMessages,
-              } : undefined,
+              {
+                source: explicitStudyRequest ? 'explicit' : undefined,
+                blocks: contentBlocks, completed: completedBlockIndexes, messages: newMessages,
+              },
             );
             if (outputLimitCommit) {
               for (const committedMessage of outputLimitCommit.messages) {

@@ -7,10 +7,13 @@ import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environ
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { QueryParams } from '../../query.js'
 
-// The first response dies after its tool call already completed in the stream.
-// The re-sent request must run that tool exactly once, through the real query
-// loop and tool executor, never from the failed attempt.
-const scenarios = ['chat-error-after-finish', 'anthropic-eof-after-tool', 'chat-truncated-mid-tool'] as const
+// Exercise the real query loop and tool executor at two distinct boundaries.
+// Transport failures may be re-sent. A length stop with a still-open local
+// tool must never look like ordinary prose that can be continued.
+const scenarios = [
+  'chat-error-after-finish', 'anthropic-eof-after-tool', 'chat-truncated-mid-tool',
+  'anthropic-limit-open-tool', 'anthropic-limit-late-close',
+] as const
 type Scenario = typeof scenarios[number]
 const resultPrefix = 'STREAM_RETRY_TOOL_RESULT:'
 const childScenario = process.env.CLOUDSPIRE_STREAM_RETRY_TOOL_SCENARIO
@@ -20,6 +23,11 @@ const childScenario = process.env.CLOUDSPIRE_STREAM_RETRY_TOOL_SCENARIO
 // production import runs in a fresh child.
 async function runScenario(root: string, scenario: Scenario) {
   ;(globalThis as typeof globalThis & { MACRO?: { BUILD_TIME: string } }).MACRO = { BUILD_TIME: '' }
+  // Prime the memoized machine policy path inside this disposable child.
+  // Restore normal external runtime behavior before loading the query graph.
+  const { getManagedFilePath } = await import('../../utils/settings/managedPath.js')
+  expect(getManagedFilePath()).toBe(join(root, 'managed'))
+  delete process.env.USER_TYPE
   const { randomUUID } = await import('node:crypto')
   const { writeFile } = await import('node:fs/promises')
   const { z } = await import('zod')
@@ -62,13 +70,20 @@ async function runScenario(root: string, scenario: Scenario) {
   const chatDone = { id: 'chatcmpl-fixture', model: 'fixture-model', choices: [{ index: 0, delta: { content: 'complete' }, finish_reason: 'stop' }] }
   const event = (type: string, fields: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`
-  const anthropicToolWithoutStop = event('message_start', { message: {
+  const lengthStop = scenario.startsWith('anthropic-limit-')
+  const anthropicTool = event('message_start', { message: {
     id: 'msg_fixture', type: 'message', role: 'assistant', model: 'fixture-model',
     content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 },
   } })
     + event('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'call_fixture', name: 'FixtureWrite', input: {} } })
-    + event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: args } })
-    + event('content_block_stop', { index: 0 })
+    + event('content_block_delta', { index: 0, delta: {
+      type: 'input_json_delta', partial_json: scenario === 'anthropic-limit-open-tool' ? args.slice(0, -2) : args,
+    } })
+    + (lengthStop ? event('message_delta', {
+      delta: { stop_reason: 'max_tokens', stop_sequence: null }, usage: { output_tokens: 8192 },
+    }) : '')
+    + (scenario === 'anthropic-limit-open-tool' ? '' : event('content_block_stop', { index: 0 }))
+    + (lengthStop ? event('message_stop', {}) : '')
 
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     await request.json()
@@ -80,7 +95,7 @@ async function runScenario(root: string, scenario: Scenario) {
         ? proxied([chatToolCall, chatFinish], reset)
         : scenario === 'chat-truncated-mid-tool'
           ? proxied([chatToolCall])
-          : anthropicToolWithoutStop
+          : anthropicTool
     } else if (requests === 2) {
       body = proxied([chatToolCall, chatFinish])
     } else {
@@ -117,16 +132,19 @@ async function runScenario(root: string, scenario: Scenario) {
     systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
     canUseTool: async (_tool, value) => ({ behavior: 'allow', updatedInput: value }),
     toolUseContext, querySource: 'sdk', maxTurns: 3,
+    ...(lengthStop ? { maxOutputTokensOverride: 8192 } : {}),
     deps: { callModel, microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID },
   }
+  let terminalLimit = false
   try {
     for await (const message of query(params)) {
       if (message.type !== 'assistant') continue
+      if (message.isApiErrorMessage && message.error === 'max_output_tokens' && !message.apiError) terminalLimit = true
       for (const block of message.message.content) {
         if (block.type === 'tool_use') committedToolIds.push(block.id)
       }
     }
-    return { executions, requests, committedToolIds }
+    return { executions, requests, committedToolIds, terminalLimit }
   } finally {
     toolUseContext.abortController.abort()
     server.stop(true)
@@ -135,7 +153,9 @@ async function runScenario(root: string, scenario: Scenario) {
 
 for (const scenario of scenarios) {
   if (childScenario && childScenario !== scenario) continue
-  test(`a re-sent stream runs its tool exactly once: ${scenario}`, async () => {
+  const lengthStop = scenario.startsWith('anthropic-limit-')
+  const behavior = lengthStop ? 'no continuation or execution for an open tool' : 'a re-sent stream runs its tool exactly once'
+  test(`${behavior}: ${scenario}`, async () => {
     if (childScenario) {
       const result = await runScenario(process.env.HOME!, scenario)
       console.log(resultPrefix + JSON.stringify(result))
@@ -147,6 +167,8 @@ for (const scenario of scenarios) {
       env: createSandboxedTestEnvironment(root, {
         CLOUDSPIRE_STREAM_RETRY_TOOL_SCENARIO: scenario,
         NODE_ENV: 'production',
+        USER_TYPE: 'ant',
+        CLAUDE_CODE_MANAGED_SETTINGS_PATH: join(root, 'managed'),
         CLAUDE_CODE_SIMPLE: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
         CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
@@ -167,6 +189,11 @@ for (const scenario of scenarios) {
       const resultLine = stdout.split('\n').find(line => line.startsWith(resultPrefix))
       expect(resultLine, stdout + stderr).toBeDefined()
       const result = JSON.parse(resultLine!.slice(resultPrefix.length))
+      if (lengthStop) {
+        expect(result).toEqual({ requests: 1, committedToolIds: [], executions: 0, terminalLimit: true })
+        await expect(readFile(join(root, `${scenario}.txt`), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+        return
+      }
       // Request 1 dies, request 2 is the re-send, request 3 carries the tool result.
       expect(result.requests).toBe(3)
       expect(result.committedToolIds).toEqual(['call_fixture'])

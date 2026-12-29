@@ -98,14 +98,15 @@ describe('stream response boundary', () => {
         buffer.add(assistant('already sent'), 'text')
         buffer.flush()
       }
-      const messages = blocks.map((block, index) => {
+      // The provider only materializes a row after content_block_stop.
+      const closed = options.missing ? blocks.slice(0, -1) : blocks
+      const messages = closed.map((block, index) => {
         const row = assistant(String(index))
         row.message.content = [block] as AssistantMessage['message']['content']
         buffer.add(row, block.type)
         return row
       })
-      const completed = new Set(blocks.map((_, index) => index))
-      if (options.missing) completed.delete(blocks.length - 1)
+      const completed = new Set(closed.map((_, index) => index))
       const stopReason = options.context ? 'model_context_window_exceeded' : 'max_tokens'
       const commit = commitOutputLimitResponse(buffer, stopReason, { source: options.source, blocks, completed, messages })!
       const error = createOutputLimitErrorMessage({
@@ -121,6 +122,25 @@ describe('stream response boundary', () => {
     expect(good.commit.messages.map(row => row.uuid)).toEqual(['0'])
     expect(JSON.stringify(good)).not.toContain('abandoned-input-marker')
     expect(getDiscardedStudyToolLimit(JSON.parse(JSON.stringify(good.error)))).toBeUndefined()
+    const open = { ...explicit, missing: true }
+    for (const { error, commit } of [
+      limited([write], { missing: true }),
+      limited([study], open),
+      limited([study, { ...study, id: 'open' }], open),
+      limited([study, write], open),
+      limited([study, write], { ...open, retryBudget: 32_000 }),
+      limited([write], { missing: true, context: true }),
+    ]) {
+      expect(commit.truncatedToolUse).toBe(true)
+      expect(commit.messages).toEqual([])
+      expect(error.apiError).toBeUndefined()
+      expect(getOutputLimitRetryBudget(error)).toBeUndefined()
+      expect(getDiscardedStudyToolLimit(error)).toBeUndefined()
+      expect(JSON.stringify(error)).not.toContain('abandoned-input-marker')
+    }
+    const prose = limited([text], open)
+    expect(prose.commit.truncatedToolUse).toBe(false)
+    expect(prose.error.apiError).toBe('max_output_tokens')
     for (const blocked of [
       limited([study]), limited([study], { source: 'default' }), limited([study], { ...explicit, context: true }),
       limited([study], { ...explicit, committed: true }), limited([study], { ...explicit, missing: true }),

@@ -10,13 +10,17 @@ export type OutputLimitStopReason = Extract<
   'max_tokens' | 'model_context_window_exceeded'
 >
 
-type StudyStream = {
+type LimitStream = {
   source?: 'default' | 'explicit'
   blocks: readonly { type: string; name?: unknown; id?: unknown }[]
   completed: ReadonlySet<number>
   messages: readonly AssistantMessage[]
 }
-type LimitCommit = { messages: AssistantMessage[]; truncatedToolUse: boolean }
+type LimitCommit = {
+  messages: AssistantMessage[]
+  truncatedToolUse: boolean
+  openToolUse?: boolean
+}
 
 // A discarded input is never replayable. Only the exact in-memory error can
 // authorize asking for a fresh, smaller study step, never a transcript copy.
@@ -26,7 +30,7 @@ export function getDiscardedStudyToolLimit(error: object) {
   return studyErrors.get(error)
 }
 
-function studyOnly({ source, blocks, completed, messages }: StudyStream) {
+function studyOnly({ source, blocks, completed, messages }: LimitStream) {
   if (source !== 'explicit' || blocks.length !== completed.size || messages.length !== blocks.length) return false
   const ids = new Set<string>()
   const prose = (type: string) => type === 'text' || type === 'thinking' || type === 'redacted_thinking'
@@ -52,7 +56,7 @@ function studyOnly({ source, blocks, completed, messages }: StudyStream) {
 export function commitOutputLimitResponse(
   buffer: StreamAssistantCommitBuffer<AssistantMessage>,
   stopReason: BetaStopReason | null,
-  stream?: StudyStream,
+  stream?: LimitStream,
 ): LimitCommit | null {
   if (
     stopReason !== 'max_tokens' &&
@@ -60,13 +64,20 @@ export function commitOutputLimitResponse(
   ) {
     return null
   }
-  const truncatedToolUse = buffer.hasPendingToolUse()
-  const discarded = stopReason === 'max_tokens' && truncatedToolUse && !buffer.hasCommitted() && stream && studyOnly(stream)
+  // Only content_block_stop adds a row to the commit buffer. A local call
+  // still open at a length stop cannot be treated as prose or a complete batch.
+  const openToolUse = stream?.blocks.some((block, index) =>
+    block?.type === 'tool_use' && !stream.completed.has(index),
+  ) ?? false
+  const truncatedToolUse = openToolUse || buffer.hasPendingToolUse()
+  const discarded = stopReason === 'max_tokens' && truncatedToolUse && !openToolUse &&
+    !buffer.hasCommitted() && stream && studyOnly(stream)
   const commit = {
     messages: truncatedToolUse
       ? buffer.flushWithoutToolUse()
       : buffer.flush(),
     truncatedToolUse,
+    ...(openToolUse && { openToolUse }),
   }
   if (discarded) discardedStudies.add(commit)
   return commit
@@ -85,7 +96,8 @@ export function createOutputLimitErrorMessage({
   retryBudget?: number
   commit?: LimitCommit
 }): AssistantMessage {
-  const canRetry = stopReason === 'max_tokens' && retryBudget !== undefined && retryBudget > maxOutputTokens
+  const canRetry = !commit?.openToolUse && stopReason === 'max_tokens' &&
+    retryBudget !== undefined && retryBudget > maxOutputTokens
   const content = stopReason === 'max_tokens'
     ? truncatedToolUse
       ? `${API_ERROR_MESSAGE_PREFIX}: The model's tool call was truncated at an upstream length limit, so it was not executed. Retry with a larger supported output budget or split the operation into smaller tool calls.`
