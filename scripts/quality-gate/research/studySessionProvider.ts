@@ -208,6 +208,10 @@ function deliveryFlags(body: StudyRequest) {
       note?.type === 'text' && typeof note.text === 'string' && note.text.startsWith('<system-reminder>\nActive ResearchStudy.') &&
       note.text.endsWith('</system-reminder>')
     resumed = continued && isFinalNote(note.text)
+    // Observe a draft prompt on a plain continuation too. It cannot
+    // authorize a tool change or establish a prior successful study.
+    const draftHint = 'for one short first part now and stop.'
+    draftReminder = continued && note.text.includes(draftHint)
     const tail = last.content.at(-1)
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
@@ -227,7 +231,7 @@ function deliveryFlags(body: StudyRequest) {
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
           block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
         studyReminder = true
-        draftReminder ||= block === tail && block.text.includes('for one short first part now and stop.')
+        draftReminder ||= block === tail && block.text.includes(draftHint)
         finalReminder ||= block.text.includes('Give a concise final answer now.')
         retryReminder ||= block.text.startsWith('<system-reminder>\nActive ResearchStudy. The previous ResearchStudy call was truncated.')
       }

@@ -166,7 +166,9 @@ for (const mode of ['early', 'last slot', 'continuation'] as const) test(
     const full = { tools, tool_choice: { type: 'auto' } }
     const notice = { type: 'text', text: '<system-reminder>\nActive ResearchStudy. Review the evidence.\n</system-reminder>' }
     if (mode === 'continuation') {
-      expect(await send([resume, notice], full)).toBe(200)
+      const draft = { ...notice, text: notice.text.replace('Review the evidence.', 'Use the writer for one short first part now and stop.') }
+      expect(await send([resume, draft], full)).toBe(200)
+      expect(gateway.receipts.at(-1)).toMatchObject({ continuation: true, draftReminder: true, studyReminder: false })
       expect(await send([resume, note])).toBe(400)
     }
     expect(await send([result, notice], full)).toBe(200)
