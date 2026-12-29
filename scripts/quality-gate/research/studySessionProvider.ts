@@ -61,7 +61,7 @@ export type StudyTarget = {
 
 // Only invoked by the opt-in command. The real provider credentials never
 // enter the CLI environment, MCP, tool output, summaries or the model context.
-export async function openStudyProvider(home: string): Promise<StudyTarget> {
+export async function openStudyProvider(home: string, outputTokens = 8192): Promise<StudyTarget> {
   const config = realUserConfigDir()
   const before = fingerprintUserState(config)
   const { activeId } = loadProviderIndex(config)
@@ -90,7 +90,7 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
     // auth, image settings and other models in the parent process.
     const modelControls = studyModelControls(model, buildProviderManagedEnv(provider))
     const { outputBudget } = await import('../../../src/server/services/providerTextCompletion')
-    const outputCap = outputBudget({ provider, modelId: model, maxTokens: 8192 })
+    const outputCap = outputBudget({ provider, modelId: model, maxTokens: outputTokens })
     if (!Number.isSafeInteger(outputCap) || outputCap < 1) throw Error('Invalid provider output limit')
     const rule = resolveModelApiRule(getPresetModelApiFormats(provider.presetId), model)
     const format = rule?.apiFormat ?? resolveProviderApiFormat(provider)
@@ -227,7 +227,20 @@ function deliveryFlags(body: StudyRequest) {
   }
 }
 
-export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
+// Longer individual responses must fit inside the original maximum study
+// budget. The default trial and each provider's own ceiling remain unchanged.
+export function studyOutputLimit(turns: number, tokens: number) {
+  if (!Number.isSafeInteger(turns) || turns < 1 || turns > 24 ||
+      !Number.isSafeInteger(tokens) || tokens < 1 || tokens > 16384 || turns * tokens > 24 * 8192) {
+    throw Error('Invalid study budget. Limit the product of --max-turns and --output-tokens to 196608.')
+  }
+  return tokens
+}
+
+export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean, outputTokens = 8192) {
+  const limit = studyOutputLimit(maxTurns, outputTokens)
+  const outputCap = Math.min(target.outputCap ?? limit, limit)
+  if (!Number.isSafeInteger(outputCap) || outputCap < 1) throw Error('Invalid provider output limit')
   const key = crypto.randomUUID()
   const receipts: (ReturnType<typeof deliveryFlags> & {
     bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls; requestControls?: DeliveryControls
@@ -250,14 +263,14 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       // is a tool-free report within the original cap. It closes the gateway.
       const afterWrite = flags.fileStop && previous?.status === 200 &&
         (previous.studyReminder || (previous.continuation && hasStudy())) &&
-        Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens
+        Math.min(body.max_tokens, outputCap) <= previous.maxTokens
       const delivery = !baseline && (flags.fileStop ? afterWrite : receipts.length === maxTurns - 1) && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length &&
         (!resumed || (previous?.status === 200 && hasStudy()))
       const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
         previous?.status === 200 && previous.studyReminder && flags.retryReminder && !flags.finalReminder &&
         (!body.tool_choice || body.tool_choice.type === 'auto') &&
-        Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens &&
+        Math.min(body.max_tokens, outputCap) <= previous.maxTokens &&
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
       const allowedTools = !invalidFileStop && Array.isArray(body.tools) && (flags.retryReminder ? retry
         : resumed || flags.fileStop || (flags.finalReminder && flags.forcedNoTools) ? delivery
@@ -265,13 +278,13 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       const reason = signal.aborted ? 'aborted'
         : closed || receipts.length >= maxTurns ? 'budget'
         : body.model !== target.model ? 'model'
-        : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ? 'output'
+        : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > limit ? 'output'
         : !allowedTools ? 'tools' : undefined
       if (reason) {
         rejected.add(reason)
         return new Response(null, { status: 400 })
       }
-      body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
+      body.max_tokens = Math.min(body.max_tokens, outputCap)
       const payload = JSON.stringify(body)
       const controls: DeliveryControls = { cli: wireControls('anthropic', body) }
       const observe: ObserveWire = (format, wire) => {
@@ -295,7 +308,7 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
     },
   })
   return {
-    key, endpoint: server.url.origin, receipts, blocked: () => rejected.size > 0,
+    key, endpoint: server.url.origin, receipts, outputCap, blocked: () => rejected.size > 0,
     rejectedBy: () => [...rejected], close: () => server.stop(true),
   }
 }

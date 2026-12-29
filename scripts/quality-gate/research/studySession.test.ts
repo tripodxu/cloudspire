@@ -21,6 +21,59 @@ function fixture() {
   return { root, source, question, out, args, cleanup: () => removeTestSandbox(root, 'study-test') }
 }
 
+test('a study can trade turns for output space within the combined budget, including dry runs', async () => {
+  const f = fixture()
+  try {
+    expect(parseStudyArgs(f.args).outputTokens).toBe(8192)
+    const options = parseStudyArgs([...f.args, '--max-turns', '8', '--output-tokens', '12288'])
+    const dry = await runStudy(options)
+    expect(dry).toMatchObject({ status: 'dry-run', maxTurns: 8, maxOutputTokens: 12288 })
+    expect(existsSync(f.out)).toBe(false)
+    for (const [turns, cap] of [['1', '16385'], ['13', '16384'], ['24', '8193'], ['5', '0'], ['4', '1e4']] as const) {
+      expect(() => parseStudyArgs([...f.args, '--max-turns', turns, '--output-tokens', cap])).toThrow()
+    }
+  } finally { f.cleanup() }
+})
+
+test('the study gateway enforces the explicit output budget and the lower provider limit', async () => {
+  const gateway = studyGateway({
+    model: 'mock-model', outputCap: 10000, close() {},
+    async send(body) { return new Response(String(JSON.parse(body).max_tokens)) },
+  }, 8, new AbortController().signal, false, 12288)
+  try {
+    const request = (tokens: number) => fetch(gateway.endpoint + '/v1/messages', {
+      method: 'POST', headers: { 'x-api-key': gateway.key },
+      body: JSON.stringify({ model: 'mock-model', max_tokens: tokens,
+        tools: expectedStudyTools(false).map(name => ({ name })) }),
+    })
+    expect((await request(12289)).status).toBe(400)
+    expect(await (await request(12288)).text()).toBe('10000')
+    expect(await (await request(7000)).text()).toBe('7000')
+    expect(gateway.receipts.map(row => row.maxTokens)).toEqual([10000, 7000])
+  } finally { gateway.close() }
+})
+
+test('a larger per-turn budget reaches the isolated CLI only up to the selected model limit', async () => {
+  const f = fixture()
+  const mock = startMockLlmServer((): MockReply => ({ kind: 'message', stopReason: 'end_turn',
+    content: [{ type: 'text', text: 'No measurement available.' }] }))
+  try {
+    const args = [...f.args, '--allow-live', '--max-turns', '8', '--output-tokens', '12288']
+    const result = await runStudy(parseStudyArgs(args), async (_home, tokens) => {
+      expect(tokens).toBe(12288)
+      return { model: 'mock-model', outputCap: 11264, close() {},
+        send: (body, signal) => fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        }),
+      }
+    })
+    expect(result).toMatchObject({ status: 'completed', maxOutputTokens: 12288, requests: [{ maxTokens: 11264 }] })
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 test('a dry run never contacts a provider or creates output and both modes see the same inputs', async () => {
   const f = fixture()
   try {

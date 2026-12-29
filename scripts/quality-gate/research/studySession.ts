@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
-  expectedStudyTools, matchesStudyTools, nativeStudyTool, openStudyProvider, studyGateway, type StudyTarget,
+  expectedStudyTools, matchesStudyTools, nativeStudyTool, openStudyProvider, studyGateway, studyOutputLimit, type StudyTarget,
 } from './studySessionProvider'
 import { digest, validName, type StudySource } from './studySessionTools'
 import { createReadbackTrace } from './studyReadback'
@@ -17,7 +17,7 @@ import { createStudySandbox } from './studySandbox'
 
 const root = resolve(import.meta.dir, '../../..')
 const usage = [
-  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--drafts] [--max-turns 10] [--seconds 480] [--allow-live]',
+  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--drafts] [--max-turns 10] [--output-tokens 8192] [--seconds 480] [--allow-live]',
   'Both modes use the current CLI. --baseline compares frozen 7b043fd guidance and four study tools against current guidance with the additional read-only ResearchStudy tool.',
 ].join('\n')
 // Freeze the prior research-on contract, not the tested questions or answers.
@@ -34,7 +34,7 @@ const baseline = [
 export function parseStudyArgs(args: string[]) {
   const options = new Map<string, string>()
   const flags = ['--allow-live', '--baseline', '--drafts']
-  const values = ['--input', '--question', '--out', '--max-turns', '--seconds', '--brief', '--deliverables', '--review']
+  const values = ['--input', '--question', '--out', '--max-turns', '--output-tokens', '--seconds', '--brief', '--deliverables', '--review']
   for (let i = 0; i < args.length; i++) {
     const name = args[i]!
     if (options.has(name) || !flags.includes(name) && !values.includes(name)) throw Error(usage)
@@ -52,13 +52,15 @@ export function parseStudyArgs(args: string[]) {
     if (!value || /^[\\/]{2}/.test(value)) throw Error(usage)
     return resolve(value)
   }
+  const maxTurns = bound('--max-turns', 10, 24)
+  const outputTokens = studyOutputLimit(maxTurns, bound('--output-tokens', 8192, 16384))
   return {
     input: path('--input'), question: path('--question'), out: path('--out'),
     brief: options.has('--brief') ? path('--brief') : undefined,
     deliverables: options.get('--deliverables') ?? '',
     review: options.has('--review') ? path('--review') : undefined,
     baseline: options.has('--baseline'), live: options.has('--allow-live'), drafts: options.has('--drafts'),
-    maxTurns: bound('--max-turns', 10, 24), seconds: bound('--seconds', 480, 1800),
+    maxTurns, outputTokens, seconds: bound('--seconds', 480, 1800),
   }
 }
 type Options = ReturnType<typeof parseStudyArgs>
@@ -356,7 +358,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
   const directory = join(home, 'project')
   mkdirSync(directory)
   const control = new AbortController()
-  const gateway = studyGateway(target, options.maxTurns, control.signal, options.baseline)
+  const gateway = studyGateway(target, options.maxTurns, control.signal, options.baseline, options.outputTokens)
   const expected = expectedStudyTools(options.baseline)
   const started = Date.now()
   try {
@@ -371,7 +373,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       CLOUDSPIRE_SKIP_DOTENV: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
       DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(target.outputCap ?? 8192), CLAUDE_CODE_MANAGED_SETTINGS_PATH: join(home, 'managed'),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(gateway.outputCap), CLAUDE_CODE_MANAGED_SETTINGS_PATH: join(home, 'managed'),
       BUN_CONFIG_AUTO_INSTALL: 'disable', BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(home, 'transpiler'),
       GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0',
     })
@@ -503,11 +505,11 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
   }
 }
 
-export async function runStudy(options: Options, activate: (home: string) => Promise<StudyTarget> = openStudyProvider) {
+export async function runStudy(options: Options, activate: (home: string, outputTokens: number) => Promise<StudyTarget> = openStudyProvider) {
   const data = prepareStudy(options)
   const prompt = studyPrompt(data, options.baseline)
   const manifest = {
-    mode: options.baseline ? '7b043fd' : 'current', maxTurns: options.maxTurns, deadlineSeconds: options.seconds,
+    mode: options.baseline ? '7b043fd' : 'current', maxTurns: options.maxTurns, maxOutputTokens: options.outputTokens, deadlineSeconds: options.seconds,
     comparison: { design: 'guidance-and-tool-ablation', runtime: 'current',
       guidance: options.baseline ? '7b043fd' : 'current', tools: expectedStudyTools(options.baseline),
       ...(options.drafts && { drafts: true }) },
@@ -522,7 +524,7 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
     mkdirSync(generated)
     writeFileSync(join(home, 'sources.json'), JSON.stringify(data.sources), { flag: 'wx' })
     writeFileSync(join(options.out, 'prompt.txt'), prompt, { flag: 'wx' })
-    const target = await activate(join(home, 'provider'))
+    const target = await activate(join(home, 'provider'), options.outputTokens)
     let result
     try { result = await runCli(home, prompt, target, options) } finally { target.close() }
     const { answer, readback, ...record } = result
