@@ -270,6 +270,128 @@ class TestNativePolicy(unittest.TestCase):
         for hidden in [SCRIPT, "secret-id", "private", "review-id", "unpublished", "a" * 24]:
             self.assertNotIn(hidden, json.dumps(summary))
 
+    def test_rehearsal_distinguishes_review_start_readback_and_verdicts(self):
+        self.decide(True, "Write", "save", file_path=OUTPUT, content=TEXT)
+        self.p.accept(result("save", {"type": "create", "filePath": OUTPUT, "content": TEXT}, "created"))
+        self.p.accept(call("ResearchStudy", "before", action="review"))
+        self.decide(True, "Read", "check", file_path=OUTPUT)
+        self.p.accept(read_result("check", OUTPUT))
+        data = {"action": "review", "status": "revise", "issues": [{"advice": TEXT}], "blocked": 1}
+        self.p.accept(result("before", data, json.dumps(data)))
+        self.p.accept(call("ResearchStudy", "after", action="review"))
+        pending = self.p.summary()["operations"][-1]
+        self.assertEqual(pending["status"], "pending")
+        self.assertNotIn("finished", pending)
+        data = {"action": "review", "status": "partial", "readBack": 1, "blocked": 1,
+                "assessments": [{"verdict": v, "claim": TEXT}
+                                for v in ("supported", "blocked", "inconclusive", "inconclusive")]}
+        self.p.accept(result("after", data, json.dumps(data)))
+        saved, before, read, after = self.p.summary()["operations"]
+        self.assertEqual([r["operation"] for r in (saved, before, read, after)],
+                         ["write", "review", "readback", "review"])
+        self.assertEqual([saved["status"], read["status"]], ["created", "verified"])
+        self.assertLess(before["started"], read["finished"])
+        self.assertGreater(before["finished"], read["finished"])
+        self.assertGreater(after["started"], read["finished"])
+        self.assertEqual((before["status"], before["issueCount"]), ("revise", 1))
+        self.assertEqual((after["status"], after["readBack"], after["blocked"]), ("partial", 1, 1))
+        self.assertEqual(after["verdicts"], {"supported": 1, "blocked": 1, "inconclusive": 2})
+        self.assertEqual(pending["status"], "pending")
+        self.assertNotIn(TEXT, json.dumps(self.p.summary()))
+
+    def test_operation_diagnostics_never_relay_untrusted_labels_or_messages(self):
+        self.p.accept(call("ResearchStudy", "bad", action="review"))
+        self.p.accept(result("bad", {}, "<tool_use_error>InputValidationError: " + TEXT + "</tool_use_error>", True))
+        self.decide(False, "Read", "unknown", file_path=OUTPUT)
+        self.p.accept(result("unknown", {}, TEXT, True))
+        self.p.accept(call("ResearchStudy", "failure", action="review"))
+        self.p.accept(result("failure", {}, TEXT, True))
+        for i, data in enumerate([
+            {"action": TEXT, "status": TEXT},
+            {"action": "compare", "status": TEXT},
+            {"action": "review", "status": "partial", "blocked": True, "readBack": TEXT,
+             "assessments": [{"verdict": TEXT}], "issues": TEXT},
+        ]):
+            self.p.accept(call("ResearchStudy", str(i), action=data["action"]))
+            self.p.accept(result(str(i), data, json.dumps(data)))
+        log = self.p.summary()["operations"]
+        self.assertEqual([r["failure"] for r in log[:3]], ["schema", "denied", "unknown"])
+        self.assertEqual([r["status"] for r in log[:3]], ["error"] * 3)
+        self.assertEqual(log[3]["operation"], "unknown")
+        self.assertEqual(log[4]["status"], "invalid")
+        self.assertNotIn("blocked", log[-1])
+        self.assertNotIn("readBack", log[-1])
+        for hidden in ("unpublished", OUTPUT, "tool_use_error", "advice"):
+            self.assertNotIn(hidden, json.dumps(self.p.summary()))
+
+    def test_second_run_needs_its_own_later_inspection_of_the_latest_command(self):
+        self.run_program()
+        self.assertTrue(self.inspect("first", inspection()))
+        self.p.accept(call("ResearchStudy", "late", action="inspect"))
+        self.p.accept(call("Bash", "rerun", command=COMMAND))
+        self.decide(True, "Bash", "rerun", command=COMMAND)
+        self.assertFalse(self.p.summary()["programRead"])
+        self.p.accept(result("rerun", {"interrupted": False, "stdout": "new"}, "new"))
+        old = inspection()
+        self.p.accept(result("late", old, json.dumps(old)))
+        self.assertFalse(self.p.summary()["programRead"])
+        self.assertFalse(self.inspect("stale-page", old))
+        data = inspection()
+        data["receipts"].insert(0, {**data["receipts"][0], "id": "c" * 24, "usable": False})
+        self.assertFalse(self.inspect("latest-not-linked", data))
+        data["receipts"][0]["usable"] = True
+        self.assertTrue(self.inspect("latest-linked", data))
+        log = self.p.summary()["operations"]
+        self.assertEqual([r["run"] for r in log if r["tool"] == "Bash"], [1, 2])
+        self.assertEqual([r["run"] for r in log if r.get("programRead")], [1, 2])
+
+    def test_failed_rerun_does_not_keep_a_previous_inspection(self):
+        self.run_program()
+        self.assertTrue(self.inspect("linked", inspection()))
+        self.p.accept(call("Bash", "again", command=COMMAND))
+        self.decide(True, "Bash", "again", command=COMMAND)
+        self.p.accept(result("again", {"interrupted": True, "stdout": TEXT}, TEXT))
+        self.assertFalse(self.inspect("stale", inspection()))
+        summary = self.p.summary()
+        self.assertEqual(summary["successfulRuns"], 1)
+        self.assertEqual(summary["operations"][-2]["failure"], "execution")
+
+    def test_out_of_order_program_completions_cannot_relabel_an_older_command(self):
+        self.p.accept(call("Read", "program", file_path=SCRIPT))
+        self.decide(True, "Read", "program", file_path=SCRIPT)
+        self.p.accept(read_result("program"))
+        for uid in ("first", "second"):
+            self.p.accept(call("Bash", uid, command=COMMAND))
+            self.decide(True, "Bash", uid, command=COMMAND)
+        for uid in ("second", "first"):
+            self.p.accept(result(uid, {"interrupted": False, "stdout": uid}, uid))
+        cards = inspection()
+        cards["receipts"].insert(1, {**cards["receipts"][0], "id": "c" * 24})
+        self.assertFalse(self.inspect("visible", cards))
+        self.assertEqual(self.p.summary()["successfulRuns"], 2)
+
+    def test_diagnostics_distinguish_partial_or_changed_readback_and_keep_only_bounded_history(self):
+        for i in range(257):
+            self.p.accept(call("ResearchStudy", str(i), action="inspect"))
+        self.decide(True, "Write", "save", file_path=OUTPUT, content=TEXT)
+        self.p.accept(result("save", {"type": "create", "filePath": OUTPUT, "content": TEXT}, "ok"))
+        for uid in ("partial", "changed"):
+            self.decide(True, "Read", uid, file_path=OUTPUT)
+            frame = read_result(uid, OUTPUT)
+            if uid == "partial":
+                frame["tool_use_result"]["file"]["totalLines"] = 3
+            else:
+                frame["tool_use_result"]["file"]["content"] = TEXT.replace("line", "test")
+                block = frame["message"]["content"][0]
+                block["content"] = block["content"].replace("line", "test")
+            self.p.accept(frame)
+        summary = self.p.summary()
+        self.assertTrue(summary["operationsTruncated"])
+        self.assertEqual(len(summary["operations"]), 256)
+        self.assertEqual(summary["filesReadBack"], 0)
+        self.assertEqual([r["status"] for r in summary["operations"][-2:]], ["partial", "mismatch"])
+        self.assertEqual(summary["pending"], 257)
+
 
 if __name__ == "__main__":
     unittest.main()

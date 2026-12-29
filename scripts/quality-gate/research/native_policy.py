@@ -13,7 +13,16 @@ from dataclasses import dataclass
 
 
 TOOLS = ("Read", "Write", "Bash", "ResearchStudy")
-ACTIONS = ("inspect", "plan", "compare", "series", "analyze", "review", "stage")
+STATUSES = {
+    "inspect": ("idle", "working"),
+    "plan": ("planned", "revise"),
+    "compare": ("compatible", "conditional", "incompatible", "incomplete", "revise"),
+    "series": ("computed", "revise"),
+    "analyze": ("computed", "revise"),
+    "review": ("reviewed", "partial", "revise"),
+    "stage": ("staged", "revise"),
+}
+VERDICTS = ("supported", "refuted", "inconclusive", "blocked")
 OUTPUT = re.compile(r"/work/out/[^\W_][\w .()+-]{0,115}\.(?:md|txt|csv|tsv|py)")
 NUMBERED = re.compile(r"^ *(\d+)[→\t](.*)$")
 
@@ -38,7 +47,8 @@ def _text(block):
 @dataclass
 class _Call:
     tool: str
-    action: str = ""
+    action: str
+    event: dict
     announced: bool = False
     approved: bool | None = None
     success: bool | None = None
@@ -48,6 +58,7 @@ class _Call:
     limit: int | None = None
     program_read: bool = False
     program_hash: str | None = None
+    commands: int = 0
 
 
 def _whole_read(call, details, visible):
@@ -75,29 +86,33 @@ def _whole_read(call, details, visible):
     return None
 
 
-def _linked_inspection(data, program_hash):
+def _linked_inspection(data, program_hash, commands):
     # The native tool emits newest first. Match a command to the older,
     # complete input receipt by its opaque id and the visible source digest.
     cards = data.get("receipts")
     if (not program_hash or data.get("status") not in ("idle", "working")
             or data.get("truncated") is not False or not isinstance(cards, list) or len(cards) > 32):
         return False
-    ids, commands = set(), set()
+    ids = set()
+    count, expected = 0, None
     linked = False
     for card in cards:
         uid = card.get("id") if isinstance(card, dict) else None
         if not isinstance(uid, str) or not re.fullmatch("[a-f0-9]{24}", uid) or uid in ids:
             return False
         ids.add(uid)
+        if card.get("tool") == "Bash":
+            count += 1
         if card.get("state") != "ok" or card.get("usable") is not True:
             continue
-        if card.get("tool") == "Bash" and card.get("kind") == "command" and isinstance(card.get("programRead"), str):
-            commands.add(card["programRead"])
-        if (uid in commands and card.get("tool") == "Read" and card.get("kind") == "read"
+        if count == 1 and card.get("tool") == "Bash" and card.get("kind") == "command":
+            expected = card.get("programRead")
+        if (uid == expected and card.get("tool") == "Read" and card.get("kind") == "read"
                 and card.get("complete") is True and card.get("generated") is False
                 and card.get("sourceHash") == program_hash):
             linked = True
-    return linked
+    # A page from before a rerun can contain the very same source hash.
+    return linked and count == commands
 
 
 class Policy:
@@ -112,6 +127,7 @@ class Policy:
         self._reads = frozenset(reads)
         self._program, self._command, self._limit = match[1], command, max_runs
         self._calls: dict[str, _Call] = {}
+        self._sequence = 0
         self._requests: set[str] = set()
         self._reserved: set[str] = set()
         self._saved: dict[str, bytes] = {}
@@ -127,8 +143,15 @@ class Policy:
     def _call(self, uid, name, args):
         name = name if name in TOOLS else "unknown"
         action = args.get("action") if name == "ResearchStudy" and isinstance(args, dict) else None
-        action = action if action in ACTIONS else ""
-        call = self._calls.setdefault(_id(uid), _Call(name, action))
+        action = action if isinstance(action, str) and action in STATUSES else ""
+        call = self._calls.get(_id(uid))
+        if call is None:
+            # Either the permission request or announcement can arrive first.
+            # Use one clock for starts and receipts, including overlapping calls.
+            self._sequence += 1
+            operation = action or ("unknown" if name == "ResearchStudy" else name.lower())
+            call = self._calls[uid] = _Call(name, action, {
+                "started": self._sequence, "tool": name, "operation": operation, "status": "pending"})
         if call.tool != name or call.action != action or call.success is not None:
             raise ValueError("Conflicting SDK tool use")
         return call
@@ -145,6 +168,8 @@ class Policy:
                     or type(args.get("timeout", 1)) is not int or args.get("timeout", 1) < 1):
                 return False
             self._runs += 1  # Reserve before replying, including parallel or failed calls.
+            call.event["run"] = self._runs
+            self._run_hash, self._linked = None, False
             return True
         path = args.get("file_path")
         if not isinstance(path, str):
@@ -157,6 +182,10 @@ class Policy:
                     or "limit" in args and (type(limit) is not int or limit < 1)):
                 return False
             call.path, call.offset, call.limit = path, offset, limit
+            if path == self._program:
+                call.event["operation"] = "readProgram"
+            elif path in self._saved:
+                call.event["operation"] = "readback"
             return True
         if call.tool == "Write":
             text = args.get("content")
@@ -206,32 +235,57 @@ class Policy:
         if not isinstance(data, dict) or data.get("action") != call.action:
             return
         status = data.get("status")
+        if not call.action or (status != "unavailable" and status not in STATUSES[call.action]) or data != details:
+            return
+        call.event["status"] = status
+        if isinstance(data.get("issues"), list):
+            call.event["issueCount"] = len(data["issues"])
+        if call.action == "review":
+            for key in ("blocked", "readBack"):
+                if type(data.get(key)) is int and 0 <= data[key] <= 256:
+                    call.event[key] = data[key]
+            rows = data.get("assessments")
+            if isinstance(rows, list) and rows and all(isinstance(r, dict) and r.get("verdict") in VERDICTS for r in rows):
+                call.event["verdicts"] = dict(Counter(r["verdict"] for r in rows))
         if call.action == "plan" and status == "planned":
             self._review = "missing"
         if call.action == "review" and status in ("reviewed", "partial", "revise"):
             self._review = status
-        if call.action == "inspect" and data == details:
-            self._linked |= _linked_inspection(data, call.program_hash)
+        if call.action == "inspect":
+            linked = (call.event.get("run") == self._runs
+                      and _linked_inspection(data, call.program_hash, call.commands))
+            call.event["programRead"] = linked
+            self._linked |= linked
 
     def _result(self, block, details):
         call = self._calls.get(_id(block.get("tool_use_id")))
         if call is None or call.success is not None:
             raise ValueError("Unmatched SDK result")
+        self._sequence += 1
+        call.event.update(finished=self._sequence, status="invalid")
         call.success = block.get("is_error", False) is False and details.get("isError", False) is False
         if call.success and (call.approved is False or call.approved is None and call.tool != "ResearchStudy"):
             raise ValueError("Native tool ran without approval")
+        # Inspection cards follow completion order. If an older attempt
+        # finishes last, its card cannot stand for the newest approved run.
+        if call.tool == "Bash" and call.approved:
+            self._run_hash = None
         text = _text(block)
         if call.tool == "ResearchStudy":
             self._study(call, text, details)
         elif call.success and call.tool == "Read":
             digest = _whole_read(call, details, text)
+            call.event["status"] = "partial" if digest is None else "complete"
             if digest is not None:
                 if call.path == self._program:
                     self._program_seen = True
                     if call.program_read:
                         self._read_hash = digest.hex()[:12]
-                if digest == self._saved.get(call.path):
-                    self._read_back.add(call.path)
+                if call.path in self._saved:
+                    call.event["status"] = "mismatch"
+                    if digest == self._saved[call.path]:
+                        self._read_back.add(call.path)
+                        call.event["status"] = "verified"
         elif call.success and call.tool == "Write":
             if (details.get("type") != "create" or details.get("originalFile") is not None
                     or details.get("filePath") != call.path or not isinstance(details.get("content"), str)
@@ -240,6 +294,7 @@ class Policy:
             # readFileInRange strips one BOM and one CR at each line end.
             visible = re.sub(r"\r(?=\n|\Z)", "", details["content"].removeprefix("\ufeff"))
             self._saved[call.path] = _digest(visible)
+            call.event["status"] = "created"
         elif call.success and call.tool == "Bash":
             if details.get("backgroundTaskId") or details.get("dangerouslyDisableSandbox"):
                 raise ValueError("Unexpected execution mode")
@@ -248,11 +303,23 @@ class Policy:
                             and not details.get("returnCodeInterpretation") and isinstance(details.get("stdout"), str))
             if call.success:
                 self._executions += 1
+                call.event["status"] = "completed"
                 # Physical completion alone does not make an empty, persisted
                 # or preview-only output available for ResearchStudy.
-                if (call.program_hash and text.strip() and text.strip() == details["stdout"].strip()
+                if (call.event["run"] == self._runs and call.program_hash
+                        and text.strip() and text.strip() == details["stdout"].strip()
                         and not details.get("persistedOutputPath") and not details.get("isImage")):
                     self._run_hash = call.program_hash
+        if not call.success:
+            # Only protocol envelopes and explicit gate decisions are labels.
+            failure = "unknown"
+            if call.approved is False:
+                failure = "denied"
+            elif text.startswith("<tool_use_error>InputValidationError: ") and text.endswith("</tool_use_error>"):
+                failure = "schema"
+            elif call.tool == "Bash" and call.approved:
+                failure = "execution"
+            call.event.update(status="error", failure=failure)
 
     def accept(self, row: dict) -> dict | None:
         kind = row.get("type")
@@ -293,8 +360,11 @@ class Policy:
                     call.program_read = args.get("file_path") == self._program
                 if call.tool == "Bash" and isinstance(args, dict) and args.get("command") == self._command:
                     call.program_hash = self._read_hash
-                if call.action == "inspect":
+                if call.action == "inspect" and args.get("offset", 0) == 0 and self._run_hash:
                     call.program_hash = self._run_hash
+                    call.event["run"] = self._runs
+                    call.commands = sum(c.tool == "Bash" and c.announced and c.success is not None
+                                        for c in self._calls.values())
             elif kind == "user" and block.get("type") == "tool_result":
                 details = row.get("tool_use_result")
                 self._result(block, details if isinstance(details, dict) else {})
@@ -305,6 +375,8 @@ class Policy:
         return {
             "tools": dict(Counter(c.tool for c in calls)),
             "successes": dict(Counter(c.tool for c in calls if c.success)),
+            "operations": [dict(c.event) for c in calls[-256:]],
+            **({"operationsTruncated": True} if len(calls) > 256 else {}),
             "failed": sum(c.success is False for c in calls),
             "pending": sum(c.success is None for c in calls),
             "approvals": list(self._approvals),
