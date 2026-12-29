@@ -15,6 +15,7 @@ import type {
   BetaRequestDocumentBlock,
   BetaStopReason,
   BetaToolChoiceAuto,
+  BetaToolChoiceNone,
   BetaToolChoiceTool,
   BetaToolResultBlockParam,
   BetaToolUnion,
@@ -792,7 +793,7 @@ export type Options = {
   openAITurnState?: OpenAICodexTurnState;
   getToolPermissionContext: () => Promise<ToolPermissionContext>;
   model: string;
-  toolChoice?: BetaToolChoiceTool | BetaToolChoiceAuto | undefined;
+  toolChoice?: BetaToolChoiceTool | BetaToolChoiceAuto | BetaToolChoiceNone | undefined;
   isNonInteractiveSession: boolean;
   extraToolSchemas?: BetaToolUnion[];
   maxOutputTokensOverride?: number;

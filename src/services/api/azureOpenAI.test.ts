@@ -1,10 +1,18 @@
 ﻿import { expect, test } from "bun:test"
 import {
+  azureToolChoice,
   buildAzureOpenAIInput,
   parseAzureOpenAIResponse,
   resolveAzureOpenAIEndpoint,
   resolveAzureOpenAIDeployment,
 } from "./azureOpenAI.js"
+
+test("Azure preserves a final response without further tool calls even with history and declared tools", () => {
+  expect(azureToolChoice({ type: 'none' }, 3)).toBe('none')
+  expect(azureToolChoice({ type: 'none' }, 0)).toBeUndefined()
+  expect(azureToolChoice(undefined, 3)).toBe('auto')
+  expect(azureToolChoice({ type: 'tool', name: 'Read' }, 3)).toEqual({ type: 'function', name: 'Read' })
+})
 
 test("resolveAzureOpenAIEndpoint appends responses path and api-version", () => {
   const prevBase = process.env.AZURE_OPENAI_BASE_URL

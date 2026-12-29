@@ -758,10 +758,15 @@ async function* queryLoop(
           const filter = modelTools.some(tool => tool.name === 'ResearchStudy')
             ? studyPublicationFilter(projection?.messages ?? messagesForQuery, toolUseContext.agentId) : undefined
           const display = filter && createStudyDisplay(filter)
+          const remaining = maxTurns ? maxTurns - turnCount + 1 : undefined
+          const requestMessages = projection?.messages ?? withStudyReminder(
+            messagesForQuery, modelTools, toolUseContext.agentId, remaining,
+          )
+          // A tool result from the last permitted call has no subsequent
+          // turn in which to answer. Only an active main study reserves it.
+          const delivery = !projection && remaining === 1 && requestMessages !== messagesForQuery
           for await (const event of deps.callModel({
-            messages: prependUserContext(projection?.messages ?? withStudyReminder(
-              messagesForQuery, modelTools, toolUseContext.agentId, maxTurns ? maxTurns - turnCount + 1 : undefined,
-            ), userContext),
+            messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: modelTools,
@@ -775,7 +780,7 @@ async function* queryLoop(
               ...(config.gates.fastModeEnabled && {
                 fastMode: appState.fastMode,
               }),
-              toolChoice: undefined,
+              toolChoice: delivery ? { type: 'none' } : undefined,
               isNonInteractiveSession:
                 toolUseContext.options.isNonInteractiveSession,
               fallbackModel,

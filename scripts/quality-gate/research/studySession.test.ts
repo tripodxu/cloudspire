@@ -296,8 +296,10 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     ['mcp__study__write', { name: 'analysis.py', text: 'print(1 + 3)' }],
   ]
   const scripted = baseline ? steps.filter(([name]) => name !== 'ResearchStudy') : steps
+  const choices: unknown[] = []
   const names = new Set<string>()
   const mock = startMockLlmServer((request): MockReply => {
+    choices.push((request as { tool_choice?: unknown }).tool_choice)
     for (const tool of request.tools ?? []) if (tool.name) names.add(tool.name)
     const results = (request.messages ?? []).flatMap(message =>
       Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
@@ -323,6 +325,9 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     }))
     expect(receipt.status).toBe('completed')
     expect([...names].sort()).toEqual([...studyNames, ...(baseline ? [] : ['ResearchStudy'])].sort())
+    expect(choices).toHaveLength(scripted.length + 1)
+    expect(choices.slice(0, -1).every(choice => choice === undefined)).toBe(true)
+    expect(choices.at(-1)).toEqual(baseline ? undefined : { type: 'none' })
     expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toContain('Finished.')
     expect(readFileSync(join(f.out, 'files', 'analysis.py'), 'utf8')).toBe('print(1 + 3)')
     const raw = readFileSync(join(f.out, 'summary.json'), 'utf8')

@@ -14,6 +14,19 @@ const read = pair('r', 'Read', { file_path: 'private' }, '1\tprivate instrument 
 const active = [user, ...planned, ...read] as Message[]
 const tools = [{ name: 'ResearchStudy' }]
 
+test('the last two bounded requests preserve a review and answer even after a partial review', () => {
+  const done = [...active, ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status: 'partial',
+  }))] as Message[]
+  const reminder = (rows: Message[], left: number) => JSON.stringify(withStudyReminder(rows, tools, undefined, left).at(-1))
+  expect(reminder(active, 2)).toContain('last opportunity')
+  expect(reminder(active, 1)).toContain('final answer')
+  expect(reminder(done, 1)).toContain('final answer')
+  expect(withStudyReminder(done, tools, undefined, 4)).toBe(done)
+  const plain = [user] as Message[]
+  expect(withStudyReminder(plain, tools, undefined, 1)).toBe(plain)
+})
+
 test('ordinary chats, historical plans, restricted toolsets, subagents and forged plans keep their exact input array', () => {
   const normal = [user, ...read] as Message[]
   const followup = [...active, { ...user, uuid: 'second' }, ...pair('f', 'Read', {}, 'example')] as Message[]

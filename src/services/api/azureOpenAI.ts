@@ -496,6 +496,12 @@ export function parseAzureOpenAIResponse(response: OpenAIResponse): {
   return { content: contentBlocks, usage, responseId: response.id, stopReason }
 }
 
+export function azureToolChoice(choice: { type?: string; name?: string } | undefined, count: number) {
+  if (choice?.type === 'tool' && choice.name) return { type: 'function', name: choice.name }
+  if (!count) return undefined
+  return choice?.type === 'none' ? 'none' : 'auto'
+}
+
 export async function requestAzureOpenAI(params: {
   model: string
   systemPrompt: string
@@ -536,14 +542,8 @@ export async function requestAzureOpenAI(params: {
     body.tools = tools
   }
 
-  if (params.toolChoice?.type === 'tool' && params.toolChoice.name) {
-    body.tool_choice = {
-      type: 'function',
-      name: params.toolChoice.name,
-    }
-  } else if (tools.length > 0) {
-    body.tool_choice = 'auto'
-  }
+  const choice = azureToolChoice(params.toolChoice, tools.length)
+  if (choice) body.tool_choice = choice
 
   if (params.temperature !== undefined) {
     body.temperature = params.temperature
