@@ -288,10 +288,16 @@ test('real MCP stdio keeps the same four tools and logs hash-bound receipts with
     const writer = advertised.tools.find(t => t.name === 'write')!
     expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['name', 'text'])
     expect(writer.inputSchema.required?.sort()).toEqual(['name', 'text'])
+    expect(writer.inputSchema.additionalProperties).toBe(false)
     expect(writer.description).toMatch(/simple filename.*output\/.*128 KiB.*readAs.*next.*null/i)
     expect(writer.description).toContain('No overwriting or execution')
     expect(writer.description).not.toContain('stage:true')
     const text = 'untrusted report text'
+    for (const extra of [{ stage: true }, { source: 'review/same.csv', edits: [] }, { commit: 'd'.repeat(24) }]) {
+      const denied = await client.callTool({ name: 'write', arguments: { name: 'unintended.md', text, ...extra } })
+      expect(denied.isError).toBe(true)
+      expect(readdirSync(f.directory)).toEqual([])
+    }
     for (const name of ['', 'hidden'.repeat(28) + '.md']) {
       const denied = await client.callTool({ name: 'write', arguments: { name, text } })
       expect(denied.isError).toBe(true)
@@ -395,10 +401,141 @@ test('summarize logs one-based column positions and direction without changing m
   }
 })
 
+test('review drafts require a continuous full read of the named immutable context in this session', () => {
+  const f = fixture()
+  try {
+    const text = '甲'.repeat(11999) + '🔬' + 'b'.repeat(12000) + 'old ending'
+    const source = { name: 'review/script.py', text, sha256: digest(text), bytes: Buffer.byteLength(text) }
+    const sources = [...f.sources, source, { ...source, name: 'review/twin.py' }]
+    const tools = createStudyTools(sources, f.directory, true)
+    const name = 'script.py'
+    const edits = [{ old_string: 'old ending', new_string: 'changed' }]
+    const stage = () => tools.revise(name, source.name, edits)
+    const rejected = () => expect(stage).toThrow(/read.*review\//i)
+    rejected()
+    tools.read(source.name, 12001)
+    rejected()
+    const first = tools.read(source.name, 0)
+    expect(first.next).toBe(11999)
+    tools.read(source.name, 24001)
+    rejected()
+    tools.read(source.name, 0)
+    tools.read(source.name, 1)
+    tools.read(source.name, first.next!)
+    tools.read(source.name, 23999)
+    rejected()
+    tools.read(source.name, 0)
+    const middle = tools.read(source.name, first.next!)
+    expect(middle.next).toBe(23999)
+    rejected()
+    expect(tools.read(source.name, middle.next!)).toMatchObject({ next: null, kind: 'context' })
+    expect(() => tools.revise(name, 'review/twin.py', edits)).toThrow()
+    expect(() => createStudyTools(sources, f.directory, true).revise(name, source.name, edits)).toThrow()
+    expect(() => tools.revise('../script.py', source.name, edits)).toThrow()
+    expect(() => tools.revise(name, source.name, [{ old_string: '甲', new_string: 'ambiguous' }])).toThrow()
+    const draft = stage()
+    const updated = text.replace('old ending', 'changed')
+    expect(draft).toEqual({ kind: 'draft', id: expect.stringMatching(/^[a-f0-9]{24}$/),
+      saved: false, parts: 1, bytes: Buffer.byteLength(updated) })
+    expect(readdirSync(f.directory)).toEqual([])
+    expect(() => tools.write(name, 'collision')).toThrow()
+    expect(() => tools.read('output/' + name, 0)).toThrow()
+    expect(stage).toThrow()
+    for (let i = 0; i < 11; i++) tools.write('copy' + i + '.txt', 'x')
+    expect(() => tools.revise('extra.py', source.name, edits)).toThrow(/12 files/i)
+    const saved = tools.commit(name, draft.id)
+    expect(saved).toMatchObject({ sha256: digest(updated), executed: false })
+    expect(readFileSync(join(f.directory, name), 'utf8')).toBe(updated)
+    expect(source.text).toBe(text)
+  } finally { f.cleanup() }
+})
+
+test('review drafts fail closed on changed or ambiguous snapshots and cannot use inputs or outputs', () => {
+  const f = fixture()
+  try {
+    const source = { ...f.sources[1]! }
+    const edits = [{ old_string: 'a,b', new_string: 'x,y' }]
+    const name = 'new.csv'
+    const tools = createStudyTools([f.sources[0]!, source], f.directory, true)
+    const output = tools.write('same.csv', source.text)
+    for (const origin of [f.sources[0]!.name, output.readAs]) {
+      tools.read(origin, 0)
+      expect(() => tools.revise(name, origin, edits)).toThrow()
+    }
+    for (const group of [[source, { ...source }], [{ ...source, sha256: digest('not this') }],
+      [{ ...source, bytes: 1 }], [{ ...source, name: 'review/../private.csv' }]]) {
+      const invalid = createStudyTools(group, f.directory, true)
+      invalid.read(group[0]!.name, 0)
+      expect(() => invalid.revise(name, group[0]!.name, edits)).toThrow()
+    }
+    f.tools.read(source.name, 0)
+    expect(() => f.tools.revise(name, source.name, edits)).toThrow()
+    tools.read(source.name, 0)
+    source.text = source.text.replace('1,1', '1,8')
+    expect(() => tools.revise(name, source.name, edits)).toThrow()
+    source.sha256 = digest(source.text)
+    tools.read(source.name, 0)
+    expect(() => tools.revise(name, source.name, edits)).toThrow()
+    expect(readdirSync(f.directory)).toEqual(['same.csv'])
+  } finally { f.cleanup() }
+})
+
+test('MCP review drafts accept only isolated replacements, keep them private and require commit before readback', async () => {
+  const f = fixture()
+  const client = new Client({ name: 'offline-revisions', version: '1' })
+  try {
+    const source = 'review/notes.py', name = 'revised.py'
+    const text = '# private original\nraise SystemExit(1)\n'
+    const edits = [{ old_string: 'private original', new_string: 'private revision' }]
+    const revised = text.replace('private original', 'private revision')
+    f.sources.push({ name: source, text, bytes: Buffer.byteLength(text), sha256: digest(text) })
+    await connect(client, f, ['--drafts'])
+    const writer = (await client.listTools()).tools.find(t => t.name === 'write')!
+    expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['after', 'commit', 'edits', 'name', 'source', 'stage', 'text'])
+    expect(writer.inputSchema.required).toEqual(['name'])
+    expect(writer.description).toMatch(/review\/.*old_string.*new_string/i)
+    const write = (args: object) => client.callTool({ name: 'write', arguments: { name, ...args } })
+    const request = { stage: true, source, edits }
+    expect((await write(request)).isError).toBe(true)
+    const read = (name: string) => client.callTool({ name: 'read', arguments: { name } })
+    expect((await read(source)).isError).toBe(false)
+    for (const args of [
+      { ...request, text: 'extra content' }, { ...request, after: 'a'.repeat(24) },
+      { ...request, commit: 'b'.repeat(24) }, { source, edits }, { stage: true, edits }, { stage: true, source },
+      { ...request, edits: [] }, { ...request, edits: [{ ...edits[0], extra: 'private' }] },
+      { ...request, edits: [{ old_string: 'not in source', new_string: 'unexpected' }] },
+    ]) expect((await write(args)).isError).toBe(true)
+    const parse = async (result: Awaited<ReturnType<typeof write>>) => {
+      expect(result.isError).toBe(false)
+      return JSON.parse((result.content as { text: string }[])[0]!.text)
+    }
+    const draft = await parse(await write(request))
+    expect(draft).toMatchObject({ kind: 'draft', saved: false, bytes: Buffer.byteLength(revised) })
+    expect((await read('output/' + name)).isError).toBe(true)
+    expect(readdirSync(f.directory)).toEqual([])
+    const saved = await parse(await write({ commit: draft.id }))
+    expect(saved).toMatchObject({ kind: 'output', executed: false, sha256: digest(revised) })
+    const page = await parse(await read(saved.readAs))
+    expect(page).toMatchObject({ outputText: revised, next: null, executed: false, sha256: digest(revised) })
+    expect(page).not.toHaveProperty('text')
+    const log = readFileSync(join(f.root, 'tools.jsonl'), 'utf8')
+    for (const hidden of [draft.id, 'private original', 'private revision', 'not in source', 'extra content', 'old_string', 'new_string']) {
+      expect(log).not.toContain(hidden)
+    }
+    const rows = log.trim().split('\n').map(line => JSON.parse(line))
+    expect(rows.filter(row => row.tool === 'write' && row.status === 'ok').map(row => row.result)).toEqual([
+      { kind: 'draft', parts: 1, bytes: draft.bytes, saved: false }, saved,
+    ])
+  } finally {
+    try { await client.close() } finally { f.cleanup() }
+  }
+})
+
 test('MCP draft mode rejects mixed writes and logs neither draft content nor chain tokens', async () => {
   const f = fixture()
   const client = new Client({ name: 'offline-drafts', version: '1' })
   try {
+    f.sources = f.sources.filter(item => item.name.startsWith('input/'))
     await connect(client, f, ['--drafts'])
     const advertised = await client.listTools()
     expect(advertised.tools.map(t => 'mcp__study__' + t.name).sort()).toEqual([...studyNames].sort())
@@ -406,8 +543,11 @@ test('MCP draft mode rejects mixed writes and logs neither draft content nor cha
     expect(Object.keys(writer.inputSchema.properties!).sort()).toEqual(['after', 'commit', 'name', 'stage', 'text'])
     expect(writer.inputSchema.required).toEqual(['name'])
     expect(writer.description).toMatch(/simple filename.*output\/.*readAs.*stage:true/i)
+    expect(writer.description).not.toContain('review/')
     const name = 'result.md', a = 'private beginning\n', b = 'private ending'
     const write = (args: object) => client.callTool({ name: 'write', arguments: { name, ...args } })
+    expect((await write({ text: a, source: 'review/same.csv', edits: [] })).isError).toBe(true)
+    expect(readdirSync(f.directory)).toEqual([])
     async function success(args: object) {
       const response = await write(args)
       expect(response.isError).toBe(false)

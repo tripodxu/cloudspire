@@ -8,7 +8,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { computeColumn, table } from '../../../src/tools/ResearchStudyTool/columns.js'
-import { advanceDraft, type Draft } from '../../../src/tools/ResearchStudyTool/drafts.js'
+import { advanceDraft, reviseDraft, type Draft } from '../../../src/tools/ResearchStudyTool/drafts.js'
 
 export { computeColumn }
 
@@ -109,6 +109,30 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
     if (!source) throw Error('Choose a listed input')
     return source
   }
+  // Bind each read to the selected in-memory snapshot, never to a path
+  // provided by the model. Identical files under other names have no credit.
+  const reviews = new Map<string, { sha256: string, next?: number | null }>()
+  function intact(source: StudySource) {
+    const { text, bytes, sha256, name } = source
+    return text.length <= 131072 && bytes <= 131072 && bytes === Buffer.byteLength(text) &&
+      !!text.trim() && text.isWellFormed() && !text.includes('\0') && digest(text) === sha256 &&
+      sources.filter(item => item.name === name).length === 1
+  }
+  if (scope) for (const source of sources) {
+    if (contextual(source.name) && validName(source.name.slice('review/'.length)) && intact(source)) {
+      reviews.set(source.name, { sha256: source.sha256 })
+    }
+  }
+  function reviewSnapshot(source: StudySource) {
+    const snapshot = reviews.get(source.name)
+    if (!snapshot) return
+    if (source.sha256 === snapshot.sha256 && intact(source)) return snapshot
+    reviews.delete(source.name)
+  }
+  function rememberDraft(name: string, draft: Draft) {
+    drafts.set(name, draft)
+    return { kind: 'draft' as const, id: draft.id, parts: draft.parts, bytes: draft.bytes, saved: false }
+  }
   function checkName(name: string, ownDraft = false) {
     if (!validName(name)) throw new FileIssue(filenameRule)
     if (outputs.has('output/' + name)) throw new FileIssue(occupied)
@@ -147,6 +171,7 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
     return { kind: 'output' as const, name, readAs, bytes, characters, sha256, executed: false }
   }
   return {
+    canRevise: reviews.size > 0,
     list() { return catalog },
     read(name: string, offset: number): StudyRead {
       if (name.startsWith('output/')) {
@@ -159,7 +184,12 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
           offset, length: text.length, next, executed: false, outputText: text }
       }
       const source = find(name)
+      const snapshot = reviewSnapshot(source)
+      // A gap or overlapping page invalidates an incomplete traversal.
+      // After a complete read, revisiting an unchanged excerpt is harmless.
+      if (snapshot && snapshot.next !== null && offset !== snapshot.next) snapshot.next = undefined
       const { text, next } = page(source.text, offset)
+      if (snapshot && snapshot.next !== null && (offset === 0 || offset === snapshot.next)) snapshot.next = next
       // Preserve the content for debugging, without presenting a prior
       // report, program or execution log as an independently observed input.
       if (contextual(name)) return { kind: 'context', name, sha256: source.sha256, offset, next, contextText: text }
@@ -188,8 +218,18 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
         if (previous && previous.bytes + bytes > 131_072) throw new FileIssue(tooLarge)
         throw new FileIssue('Draft continuity could not be verified. Do not commit this draft.')
       }
-      drafts.set(name, draft)
-      return { kind: 'draft' as const, id: draft.id, parts: draft.parts, bytes: draft.bytes, saved: false }
+      return rememberDraft(name, draft)
+    },
+    revise(name: string, source: string, edits: Parameters<typeof reviseDraft>[3]) {
+      const prior = sources.find(item => item.name === source)
+      if (!scope || !prior || reviewSnapshot(prior)?.next !== null) {
+        throw new FileIssue('Read one listed review/ text up to 128 KiB from offset 0 through next:null before revising it.')
+      }
+      checkName(name)
+      if (lstatSync(target(name), { throwIfNoEntry: false })) throw new FileIssue(occupied)
+      const draft = reviseDraft(scope, name, prior.text, edits)
+      if (!draft) throw new FileIssue('Use 1–12 unique non-overlapping exact replacements in the original, at most 8192 UTF-8 bytes combined. Keep the revised file nonblank and within 128 KiB.')
+      return rememberDraft(name, draft)
     },
     commit(name: string, id: string) {
       if (!validName(name)) throw new FileIssue(filenameRule)
@@ -268,15 +308,31 @@ async function serve(directory: string, allowDrafts: boolean) {
   const filename = z.string().min(1, filenameRule).max(160, filenameRule)
   const text = z.string().min(1, nonblank).max(131072, tooLarge)
   if (!allowDrafts) {
-    server.tool('write', description, { name: filename, text },
+    // Dropping an unexpected stage flag would turn a draft into a saved file.
+    server.registerTool('write', { description, inputSchema: z.strictObject({ name: filename, text }) },
       async input => perform('write', () => tools.write(input.name, input.text)))
   } else {
     const id = z.string().regex(/^[a-f0-9]{24}$/)
+    const parts = z.strictObject({ name: filename, text: text.optional(), stage: z.literal(true).optional(), after: id.optional(), commit: id.optional() })
+    const revision = parts.extend({
+      source: name.optional(),
+      edits: z.array(z.strictObject({ old_string: z.string().min(1).max(8192), new_string: z.string().max(8192) }))
+        .min(1).max(12).optional(),
+    })
+    const instructions = tools.canRevise
+      ? ' To revise a review/ file, first read it from 0 through next:null. Send only a new name, stage:true, source (exact review/ name) and edits (1–12 unique non-overlapping old_string/new_string replacements in the original, 8192 UTF-8 bytes total). Commit the returned draft separately.'
+      : ''
     server.registerTool('write', {
-      description: description + ' Use name and text for a short file. For a long file start with a small part using name, stage:true and text. Send just one part per turn (8192 UTF-8 bytes max, 32 parts). Append with the same name, stage:true, text and after set to the previous id. Include separators in text. Drafts are unsaved. When complete, send only name and commit set to the latest id. Never print draft ids.',
-      inputSchema: z.strictObject({ name: filename, text: text.optional(), stage: z.literal(true).optional(), after: id.optional(), commit: id.optional() }),
-    }, async input => perform('write', () => {
-      if (input.commit !== undefined) {
+      description: description + ' Use name and text for a short file. For a long file start with a small part using name, stage:true and text. Send just one part per turn (8192 UTF-8 bytes max, 32 parts). Append with the same name, stage:true, text and after set to the previous id. Include separators in text. Drafts are unsaved. When complete, send only name and commit set to the latest id. Never print draft ids.' + instructions,
+      inputSchema: tools.canRevise ? revision : parts,
+    }, async (input: z.infer<typeof revision>) => perform('write', () => {
+      if (input.source !== undefined || input.edits !== undefined) {
+        if (input.stage === true && input.source !== undefined && input.edits !== undefined &&
+            input.text === undefined && input.after === undefined && input.commit === undefined) {
+          return tools.revise(input.name, input.source, input.edits)
+        }
+        throw new FileIssue('For a revision send only name, stage:true, source and edits.')
+      } else if (input.commit !== undefined) {
         if (input.text === undefined && input.after === undefined && input.stage === undefined) {
           return tools.commit(input.name, input.commit)
         }
