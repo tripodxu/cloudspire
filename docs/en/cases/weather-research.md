@@ -31,7 +31,7 @@ Under **Time coordinate extrema**, you’ll see the earliest and latest timestam
 
 ## Analyze a local table in the same chat box {#local-tables}
 
-In **Standard mode** in the local desktop app, you can list column names, inspect a small table or compare two columns of paired values. These operations run locally without calling a model. Research Brainstorm can stay off.
+In **Standard mode** in the local desktop app, you can list column names, inspect a small table, filter by quality code, compare two columns or check the change between two timestamps. These table operations run locally by default without calling a model. Research Brainstorm can stay off.
 
 **Column names only.** Save `pairs.csv` from the [calculation exercise](#practice) in your current project’s root folder and send both lines together. You can substitute the path to your own local CSV or TSV file.
 
@@ -51,11 +51,31 @@ Check the subtraction order and number of paired rows first. Here the mean diffe
 
 - **Whole-table calculations.** Send up to four files at a time, each up to 12 KiB in total. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Send papers and GitHub links separately.
 - **Missing data.** Blanks, `NA`, `N/A`, `null` and `NaN` count as missing. Numeric codes count as values by default. If the data documentation assigns `-999` to missing observations throughout the table, try “Missing code is -999, compare forecast and obs”. Retain genuine zeros. Check the inventory if the column names are ambiguous, either column contains text or no valid rows overlap.
-- **Time and units.** Local comparisons pair values by row. Missing or duplicate entries in a recognized time key stop pairing. Check the stations, issue and valid times, date range and units yourself. Equal row counts can hide shifts. The app does not align rows or convert units automatically.
+- **Time and units.** Two-column comparisons pair values by row. Missing or duplicate entries in a recognized time key stop pairing. Check the stations, issue and valid times, date range and units yourself. Equal row counts can hide shifts. The app does not align rows or convert units automatically.
 
 Follow up with `forecast − obs` in the same session. The agent rereads the files, checks their contents and retains the declared missing codes. Specify new codes to replace them, or type “clear missing codes”. Set the codes again after reselecting files, closing the results or switching sessions. If a file changes, reselect it and check the rules. Prepare the relevant sample first for subsets by year, station or value range and for column-specific codes.
 
-To test a 24-hour rainfall threshold or a specific MAE reduction, use the required headers and criteria in the [local calculation exercise](#practice). Each threshold trial sample also has a limit of 4,096 UTF-16 code units. Handle custom numeric missing codes according to the data documentation before selecting the file for a threshold trial.
+### Filter by quality code before comparing
+
+If the data documentation accepts both `01` and `G` in the `QC` column, follow up on the small table in the same box. Substitute your actual column names and accepted codes. The app has no default list of valid codes.
+
+> compare obs and sim, keep only QC = 01 or G
+
+Check the allowed codes and excluded row count first. The app distinguishes `01` from `1` and `G` from `g`. It counts rows with blank or unlisted flags as excluded. Column summaries and paired comparisons both check for missing values within the accepted rows.
+
+If the app asks you to check the quality column and allowed codes, consult the header and documentation, then resend the full condition as above. Keep the result open to reuse the filter on the same table. Type “clear quality filter” to remove it.
+
+### Check the change between two timestamps
+
+Use a table with one recognizable time column, such as `time`. Include `Z` or an explicit UTC offset in both the table and your question. Send a separate message with your value column and exact start and end times.
+
+> change in obs from 2022-03-01T00:00Z to 2022-03-01T09:00+08:00
+
+Table timestamps must increase strictly in UTC. Use the UTC times and data row numbers to check the original records. Row numbers exclude the header. The result shows elapsed minutes and the end value minus the start value only when both endpoints are valid. If you see **Difference unavailable**, check for an unmatched time, a missing value or a row excluded by the quality filter. Correct any mistyped time and ask again. The app never substitutes a nearby record or interpolates.
+
+Missing and excluded counts between the endpoints cover only rows present in the table. Two valid endpoints cannot establish continuous coverage, an accumulated total or a trend.
+
+**Threshold trials.** To test a 24-hour rainfall threshold or a specific MAE reduction, use the required headers and criteria in the [local calculation exercise](#practice). Each sample also has a limit of 4,096 UTF-16 code units. Threshold trials cannot apply a quality filter or custom numeric missing codes directly. Prepare the sample according to the data documentation before reselecting the file.
 
 ## Read the agent’s research results
 
