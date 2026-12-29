@@ -14,6 +14,8 @@ export type ResearchRequest = {
   samples: string[]
   /** A short question bound to the existing, in-memory table selection. */
   tableFollowUp?: true
+  /** Subject omitted from the question but unambiguous in this turn's locations. */
+  implicitReading?: 'papers' | 'github'
   materials: RunInput['materials']
   sync: boolean
   confirmFollow: boolean
@@ -171,7 +173,7 @@ function tableStudyContinuation(text: string) {
 
 // The question has already had literal locations removed. A bare "compare"
 // therefore applies to the supplied sources, not to a previous selection.
-export function sourceReadingScope(value: string): 'papers' | 'github' | 'both' | undefined {
+export function sourceReadingScope(value: string, supplied?: 'papers' | 'github'): 'papers' | 'github' | 'both' | undefined {
   const question = trimLabel(withoutLocalDirectives(value))
   if (!question || command.test(question) || ordinaryTask.test(question) || codingTask.test(question) ||
       chatOnly.test(question) || negative.test(question) || howToRead.test(question)) return
@@ -184,7 +186,11 @@ export function sourceReadingScope(value: string): 'papers' | 'github' | 'both' 
   const comparing = remainder !== question && (!remainder || readingTopic.test(remainder))
   const ask = /什么|哪些|如何|有何|哪里|[?？]|\b(?:what|which|how|where)\b/iu
   if (!readPrefix.test(question) && !comparing && !studyIntent.test(question) &&
-      !(subject && (readingAction.test(question) || (ask.test(question) && readingTopic.test(question))))) return
+      !(subject && (readingAction.test(question) || (ask.test(question) && readingTopic.test(question))))) {
+    if (!supplied || subject || !ask.test(question) || buildFailure.test(question)) return
+    const activity = /更新|[变變][更化动動]|改了|[发發]布|\b(?:updates?|changes?|changed|releases?|new)\b/iu
+    return (supplied === 'github' ? activity : readingTopic).test(question) ? supplied : undefined
+  }
   return papers === github ? 'both' : papers ? 'papers' : 'github'
 }
 
@@ -371,11 +377,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       ?? /@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\/(?!\/)|\.[\\/]))[^"”’'\x60<>|:，。；;]+)(?=$|[，。；])/i.exec(line)
     if (folder) {
       const prefix = trimLabel(line.slice(0, folder.index))
-      const path = folder[1]!.trim()
+      let path = folder[1]!.trim()
+      let suffix = trimLabel(line.slice(folder.index + folder[0].length))
+      // A comma is legal inside a folder name. Only split an unquoted
+      // location when the following clause is itself a reading request.
+      const comma = !suffix && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
+      if (comma > 0 && sourceReadingScope(path.slice(comma + 2), 'papers')) {
+        suffix = path.slice(comma + 2).trim()
+        path = path.slice(0, comma).trim()
+      }
       if ((isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         addFile(path, true)
-        const suffix = trimLabel(line.slice(folder.index + folder[0].length))
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
       }
     }
@@ -403,7 +416,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasSamples = request.samples.length > 0
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
+  const paperFiles = request.folders.length > 0 || request.papers.some(paper => 'path' in paper)
+  const supplied = hasGitHub && !hasPapers ? 'github' : paperFiles && !hasGitHub ? 'papers' : undefined
   const wantsReading = requestsSourceReading(request.question)
+  if (!wantsReading && !wantsFollow && !hasSamples && !pasted && supplied &&
+      sourceReadingScope(request.question, supplied) === supplied) {
+    request.implicitReading = supplied
+    if (supplied === 'github') request.localOnly = true
+  }
   const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
   if ((hasGitHub || unresolvedLink) && !hasPapers && !hasSamples && !pasted &&
       (ordinaryTask.test(request.question) || codingTask.test(request.question) ||
@@ -419,7 +439,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     (trialAction.test(prompt) || !request.question || localOnly || tableSource || tableQuestion.test(request.question) ||
       measuredAmount.test(request.question) || requestsTrial(request.question))
   const prepareSources = wantsLibrary || followUp || (hasGitHub && (!request.question || wantsFollow)) ||
-    (wantsReading && (hasGitHub || request.papers.some(paper => 'path' in paper)))
+    request.implicitReading || (wantsReading && (hasGitHub || paperFiles))
   if (!enabled && !wantsTable && (ordinaryTask.test(request.question) || !prepareSources)) return protectedTurn ? problem() : undefined
   if (unresolvedPath || (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
   if (request.papers.length > 64 || request.folders.length > 4 || request.repositories.length > 8 || request.samples.length > 4) {
@@ -437,8 +457,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   if (request.question.length > 1024) return problem('research.brainstorm.invalid')
   request.confirmFollow = hasGitHub && !wantsFollow
-  // A request to read a repository with innovation off is not permission to sync.
-  request.sync = hasGitHub && !localOnly && (enabled || ((wantsFollow || wantsLibrary) && sync.test(request.question)))
+  // An inferred activity question can only use local events after confirmation.
+  request.sync = hasGitHub && !request.localOnly && (enabled || ((wantsFollow || wantsLibrary) && sync.test(request.question)))
   // A command names the sources. Keep any separate research question verbatim.
   if (hasGitHub) request.question = fragments.filter(line => !repositoryCommand.test(line)).join('\n').trim()
   return request

@@ -181,8 +181,8 @@ export class ResearchSession {
       this.excerpts = request.materials
     }
     this.localOnly ||= request.localOnly
-    if (!request.innovate && !request.samples.length) {
-      const scope = sourceReadingScope(request.question)
+    if ((!request.innovate || request.implicitReading === 'github') && !request.samples.length) {
+      const scope = request.implicitReading ?? sourceReadingScope(request.question)
       if (!scope) return update('ready')
       update('reading')
       const paperReading = scope !== 'github' ? await this.papers?.readEvidence() : undefined

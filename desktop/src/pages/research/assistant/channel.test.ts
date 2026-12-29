@@ -119,6 +119,44 @@ test('a folder and a repository are resolved before selection, then a question r
   expect(startResearch('chat', turn({ reuse: true }))).toBe(false)
 })
 
+test('a directory question resolves its local PDFs and displays the original reading without another turn', async () => {
+  const folder = 'D:\\Papers'
+  const route = planResearch({ text: '论文都在 ' + folder + '，请比较方法', enabled: false, workDir: '', attachments: [], reuse: false })
+  if (route?.type !== 'local') throw Error('A paper directory reached ordinary chat')
+  const passages = { incomplete: true, papers: [{ title: 'Paper', items: [] }] }
+  list.mockResolvedValueOnce([path])
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence: async () => passages, close: vi.fn() })
+  expect(startResearch('chat', turn(route))).toBe(true)
+  await done()
+  expect(list).toHaveBeenCalledWith(folder)
+  expect(library.mock.calls[0]![1]).toEqual([{ path }])
+  expect(active()?.progress?.paperReading).toEqual(passages)
+  expect(repositories).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test.each([false, true])('implicit repository updates require confirmation and only read local activity (innovation %s)', async enabled => {
+  const route = planResearch({
+    text: 'https://github.com/org/x What changed?', enabled, workDir: '', attachments: [], reuse: false,
+  })
+  if (route?.type !== 'local') throw Error('A repository question reached ordinary chat')
+  const rows = [{ name: 'org/x', incomplete: true, items: [] }]
+  const readEvidence = vi.fn(async () => rows)
+  repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], readEvidence, close: vi.fn() })
+  expect(startResearch('chat', turn(route))).toBe(true)
+  expect(active()?.enabled).toBe(enabled)
+  expect(active()?.turn?.request.confirmFollow).toBe(true)
+  expect(repositories).not.toHaveBeenCalled()
+  confirmFollow('chat')
+  await done()
+  expect(repositories).toHaveBeenCalledTimes(1)
+  expect(repositories.mock.calls[0]!.slice(0, 3)).toEqual(['chat', ['org/x'], false])
+  expect(readEvidence).toHaveBeenCalledTimes(1)
+  expect(active()?.progress?.repositoryReading).toEqual(rows)
+  expect(create).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+})
+
 test('an explicit reading request uses the active local evidence without a model or a second import', async () => {
   const papers = { incomplete: false, papers: [{ title: 'Paper', items: [
     { text: 'Precipitation was recorded daily.', section: 'methods', page: 2, paragraph: 3, ocr: false },

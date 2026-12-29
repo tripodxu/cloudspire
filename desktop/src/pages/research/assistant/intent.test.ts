@@ -100,6 +100,27 @@ describe('one composer for research', () => {
     }
     expect(route('只聊天，不上传，分析 ' + path, false)).toMatchObject({ type: 'error' })
   })
+  it('uses a stated paper directory as the subject of a reading question without inventing PDF access for identifiers', () => {
+    const folder = 'D:\\lab\\papers'
+    for (const [text, question] of [
+      ['论文都在 ' + folder + '，请比较方法', '请比较方法'],
+      ['My papers are in ' + folder + ', please compare the methods', 'please compare the methods'],
+      ['Paper folder: "' + folder + '"\nWhat are the findings?', 'What are the findings?'],
+      ['文献在 ' + folder + '，结论有哪些差异？', '结论有哪些差异？'],
+    ]) {
+      expect(route(text!, false), text).toMatchObject({
+        type: 'local', innovate: false, folders: [folder], papers: [], question, reuse: false,
+      })
+    }
+    expect(route('方法有何不同？', false, [{ path: folder, isDirectory: true }])).toMatchObject({
+      type: 'local', folders: [folder], question: '方法有何不同？',
+    })
+    expect(route('My papers are in "D:\\lab\\notes, 2020"', false)).toMatchObject({ folders: ['D:\\lab\\notes, 2020'] })
+    expect(route('What are the findings?', false)).toBeUndefined()
+    expect(route('What are the findings?\ndoi:10.1234/example', false)).toBeUndefined()
+    expect(route('请重命名 ' + folder, false)).toBeUndefined()
+  })
+
   it('distinguishes source questions from adding a source, syncing it or doing other work', () => {
     for (const text of ['总结这篇论文', '比较两篇的方法', '请对比已读文献的结论', 'Compare the selected papers',
       '这篇论文主要讲了什么？', 'What does this paper say?']) {
@@ -229,6 +250,23 @@ describe('one composer for research', () => {
     }
     expect(route('请分析 ' + url + ' 的构建报错', false, [], true)).toBeUndefined()
   })
+  it('keeps implicit activity questions on the named repository offline pending confirmation', () => {
+    const url = 'https://github.com/org/project'
+    for (const question of ['有哪些更新？', '最近改了什么？', 'What changed recently?', "What's new?", 'Which updates affect imports?']) {
+      for (const enabled of [false, true]) {
+        expect(route(url + ' ' + question, enabled, [], true), question).toMatchObject({
+          type: 'local', innovate: enabled, repositories: ['org/project'], question, localOnly: true,
+          sync: false, confirmFollow: true, reuse: false,
+        })
+      }
+      expect(route(question, false)).toBeUndefined()
+    }
+    for (const other of ['How do I update this?', '怎么更新？', 'Compare React and Vue', 'What changed in the build error?', '请不要订阅']) {
+      expect(route(url + ' ' + other, false), other).toBeUndefined()
+    }
+    expect(route('https://github.com/org/project/issues/1 What changed?', false)).not.toMatchObject({ type: 'local' })
+  })
+
   it('never treats a new unresolved link as a follow-up on earlier documents', () => {
     for (const url of ['https://github.com/org/repo/issues/123', 'https://github.com/org/repo/tree/main',
       'github.com/org/repo/issues/123', 'ftp://other.example/new',
