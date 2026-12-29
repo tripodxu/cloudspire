@@ -123,6 +123,82 @@ test('fair paired errors use one common mask, preserve zeros and report every ex
   })
 })
 
+const pairedColumns = { reference: 'x', estimate: 'y' }
+
+test('ordering detects reversals despite high correlation and respects the common valid sample', () => {
+  const scores = scoreTable('x,y\n0,0\n1,2\n2,1\n1000,1000', pairedColumns)
+  expect(scores.diagnostics.estimate.pearson).toBeGreaterThan(0.999)
+  expect(scores.ordering).toEqual({
+    pairs: 6, concordant: 5, discordant: 1, tiedReference: 0, tiedEstimate: 0, tiedBoth: 0,
+  })
+  expect(scoreTable(daily, columns).ordering).toMatchObject({ pairs: 1, concordant: 1 })
+  expect(scoreTable(daily, { ...columns, baseline: undefined }).ordering).toMatchObject({
+    pairs: 3, concordant: 2, discordant: 1,
+  })
+  expect(scoreTable('x,y\n0,NA\n0,0', pairedColumns).ordering).toEqual({
+    pairs: 0, concordant: 0, discordant: 0, tiedReference: 0, tiedEstimate: 0, tiedBoth: 0,
+  })
+})
+
+test('ordering separates both-sided and one-sided ties, signed zeros and tiny reversed values', () => {
+  expect(scoreTable('x,y\n0,0\n-0,0\n0,1\n1,0\n1,2', pairedColumns).ordering).toEqual({
+    pairs: 10, concordant: 3, discordant: 1, tiedReference: 3, tiedEstimate: 2, tiedBoth: 1,
+  })
+  expect(scoreTable('x,y\n0,0\n-0,0\n0,-0', pairedColumns).ordering).toMatchObject({
+    pairs: 3, tiedBoth: 3, tiedReference: 0, tiedEstimate: 0,
+  })
+  expect(scoreTable('x,y\n-3e-280,3e-280\n-1e-280,1e-280\n0,0\n1e-280,-1e-280', pairedColumns).ordering)
+    .toMatchObject({ pairs: 6, discordant: 6 })
+})
+
+test('roundoff ties are local to each pair, without transitive chaining or an absolute floor', () => {
+  const near = [1, 1 + 6 * Number.EPSILON, 1 + 12 * Number.EPSILON]
+  const data = 'x,y\n' + near.map((value, i) => [value, -i].join(',')).reverse().join('\n')
+  expect(scoreTable(data, pairedColumns).ordering).toMatchObject({ pairs: 3, tiedReference: 2, discordant: 1 })
+  expect(scoreTable(data, { reference: 'y', estimate: 'x' }).ordering)
+    .toMatchObject({ pairs: 3, tiedEstimate: 2, discordant: 1 })
+})
+
+test('ordering is recomputed on calendar buckets and tolerates rounding of equal decimal totals', () => {
+  const data = ['date,x,y', ...Array.from({ length: 24 }, (_, i) => {
+    const date = (i < 12 ? '2023-' : '2024-') + String(i % 12 + 1).padStart(2, '0')
+    return [date, i === 0 ? 0.1 : i === 1 ? 0.2 : i === 12 ? 0.3 : 0, i < 12 ? 0 : 1].join(',')
+  })].join('\n')
+  for (const reduction of ['sum', 'mean'] as const) {
+    const result = scoreTable(data, pairedColumns, { column: 'date', cadence: 'month', aggregate: 'year', reduction })
+    expect(result.ordering.pairs).toBe(276)
+    expect(result.aggregate?.ordering).toEqual({
+      pairs: 1, concordant: 0, discordant: 0, tiedReference: 1, tiedEstimate: 0, tiedBoth: 0,
+    })
+  }
+})
+
+test('ordering agrees with direct pair enumeration on unsorted samples with overlapping tie windows', () => {
+  function direction(a: number, b: number) {
+    return Math.abs(a - b) <= 8 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b)) ? 0 : Math.sign(a - b)
+  }
+  const values = [-1e100, -1 - 12 * Number.EPSILON, -1 - 6 * Number.EPSILON, -1,
+    -1e-90, 0, 1e-90, 0.3, 0.1 + 0.2, 1e100]
+  const rows = values.flatMap(x => values.map(y => [x, y] as const))
+  const sample = rows.map((_, i) => rows[(37 * i + 11) % rows.length]!).slice(0, 83)
+  sample.push(sample[3]!, sample[3]!, sample[17]!)
+  const expected = { pairs: 0, concordant: 0, discordant: 0, tiedReference: 0, tiedEstimate: 0, tiedBoth: 0 }
+  for (const [i, [x, y]] of sample.entries()) {
+    for (let j = 0; j < i; j++) {
+      const [a, b] = sample[j]!
+      const dx = direction(x, a), dy = direction(y, b)
+      expected.pairs++
+      if (!dx && !dy) expected.tiedBoth++
+      else if (!dx) expected.tiedReference++
+      else if (!dy) expected.tiedEstimate++
+      else if (dx === dy) expected.concordant++
+      else expected.discordant++
+    }
+  }
+  const text = 'x,y\n' + sample.map(row => row.join(',')).join('\n')
+  expect(scoreTable(text, pairedColumns).ordering).toEqual(expected)
+})
+
 test('rejects duplicates including excluded rows, ambiguous axes, corrupt values and zero overlap', () => {
   for (const table of [daily + 'Y\t2\t2\t6\t5\n', daily.replace('Y\t3', '\t3'),
     daily.replace('obs', 'base'), daily.replace('est', 'unknown'), daily.replace('\t2\n', '\t2\t3\n'),

@@ -320,6 +320,57 @@ function signedDifferences(sample: Sample) {
     positive, oppositeSigns, minimum, maximum }
 }
 
+// Only absorb rounding noise at the pair's own scale. An absolute floor
+// would erase genuine order near zero. Close pairs need not be transitive.
+function tied(a: number, b: number) {
+  return Math.abs(a - b) <= 8 * Number.EPSILON * Math.max(Math.abs(a), Math.abs(b))
+}
+
+// Classify all unordered row pairs in O(n log n) time and O(n) space.
+// Sort strictly, then find each value's own tie interval with moving bounds.
+function ordering({ reference, estimate }: Sample) {
+  const n = reference.length
+  const pairs = n * (n - 1) / 2
+  const rows = Array.from(estimate.keys()).sort((a, b) => estimate[a]! - estimate[b]!)
+  const rank = new Uint32Array(n), lower = new Uint32Array(n), upper = new Uint32Array(n)
+  let left = 0, right = 0, estimateTies = 0
+  for (const [i, row] of rows.entries()) {
+    const value = estimate[row]!
+    while (left < i && !tied(estimate[rows[left]!]!, value)) left++
+    while (right < n && tied(estimate[rows[right]!]!, value)) right++
+    rank[row] = i
+    lower[row] = left
+    upper[row] = right
+    estimateTies += i - left
+  }
+
+  // The Fenwick tree holds estimate ranks of rows whose references are
+  // strictly smaller than the current one. Prefix counts exclude the end.
+  rows.sort((a, b) => reference[a]! - reference[b]!)
+  const tree = new Uint32Array(n + 1)
+  function prefix(end: number) {
+    let count = 0
+    for (let k = end; k > 0; k -= k & -k) count += tree[k]!
+    return count
+  }
+  let smaller = 0, concordant = 0, discordant = 0, tiedEstimate = 0
+  for (const [i, row] of rows.entries()) {
+    while (smaller < i && !tied(reference[rows[smaller]!]!, reference[row]!)) {
+      const position = rank[rows[smaller]!]! + 1
+      for (let k = position; k <= n; k += k & -k) tree[k] = tree[k]! + 1
+      smaller++
+    }
+    const below = prefix(lower[row]!), through = prefix(upper[row]!)
+    concordant += below
+    discordant += smaller - through
+    tiedEstimate += through - below
+  }
+  // Estimate ties not encountered in the strict-reference sweep tie both.
+  const tiedBoth = estimateTies - tiedEstimate
+  const tiedReference = pairs - concordant - discordant - estimateTies
+  return { concordant, discordant, tiedReference, tiedEstimate, tiedBoth, pairs }
+}
+
 function score(sample: Sample, columns: Columns) {
   const { stats, ...comparison } = summarize(sample, columns)
   const reference = distribution(sample.reference)
@@ -335,7 +386,7 @@ function score(sample: Sample, columns: Columns) {
     const pearson = values.length < 2 || !norm ? null : Math.max(-1, Math.min(1, product.value() / norm))
     return { ...series.stats, pearson, maxAbsoluteError }
   }
-  return { ...stats, ...comparison, differences: signedDifferences(sample), diagnostics: {
+  return { ...stats, ...comparison, differences: signedDifferences(sample), ordering: ordering(sample), diagnostics: {
     reference: reference.stats, estimate: compare(sample.estimate),
     ...(columns.baseline && { baseline: compare(sample.baseline) }),
   } }
