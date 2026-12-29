@@ -176,7 +176,8 @@ type ColumnProfile = {
 
 /** Count non-missing cells independently. A mixed column has no numeric
  * summary. Never infer a sentinel, unit, time axis or role from a heading. */
-export function inspectTable(text: string): { rows: number, columns: ColumnProfile[] } {
+export function inspectTable(text: string, fill: readonly number[] = []): { rows: number, columns: ColumnProfile[] } {
+  const markers = columnSpec.shape.missing.parse(fill) ?? []
   if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain text with LF or CRLF line endings')
   const { fields, records, cells } = table(text)
   if (!records.length) throw Error('Expected data rows after the header')
@@ -188,9 +189,10 @@ export function inspectTable(text: string): { rows: number, columns: ColumnProfi
       const raw = cell.trim()
       if (missing(raw)) continue
       const column = profiles[index]!
+      const value = decimal(raw)
+      if (value !== null && markers.includes(value)) continue
       column.valid++
       if (!column.numeric) continue
-      const value = decimal(raw)
       if (value === null) {
         column.numeric = false
         continue

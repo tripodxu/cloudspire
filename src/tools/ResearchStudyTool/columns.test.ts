@@ -95,6 +95,22 @@ test('rejects malformed tables and missing rows without disclosing source data',
   expect(() => inspectTable('x,y\nprivate-value\n')).toThrow(/^Inconsistent table width$/)
 })
 
+test('a declared numeric fill value is applied consistently to inventory and paired calculations', () => {
+  const rows = 'station,obs,sim\nS1,1,2\nS2,-9999.0,7\nS3,0,0\nS4,NA,-9.999e3'
+  const fill = [-9999]
+  expect(inspectTable(rows).columns[1]).toMatchObject({ valid: 3, missing: 1, min: -9999 })
+  const table = inspectTable(rows, fill)
+  expect(table.columns).toMatchObject([
+    { name: 'station', valid: 4, missing: 0, numeric: false },
+    { name: 'obs', valid: 2, missing: 2, min: 0, max: 1, mean: 0.5 },
+    { name: 'sim', valid: 3, missing: 1, min: 0, max: 7, mean: 3 },
+  ])
+  const result = scoreTable(rows, { reference: 'obs', estimate: 'sim', missing: fill })
+  expect(result).toMatchObject({ valid: 2, missing: 2, paired: { mae: 0.5 } })
+  expect(() => inspectTable(rows, [Infinity])).toThrow()
+  expect(() => inspectTable(rows, Array(17).fill(1))).toThrow()
+})
+
 test('fair paired errors use one common mask, preserve zeros and report every exclusion', () => {
   const result = scoreTable(daily, columns)
   expect(result).toMatchObject({ rows: 5, valid: 2, missing: 3, minimum: 0, maximum: 5, sum: 5, mean: 2.5,
