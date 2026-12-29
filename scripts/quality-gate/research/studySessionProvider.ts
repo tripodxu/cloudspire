@@ -145,15 +145,19 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       if (request.method !== 'POST' || new URL(request.url).pathname !== '/v1/messages' ||
         request.headers.get('x-api-key') !== key) return new Response(null, { status: 403 })
       const body = await request.json() as StudyRequest
+      const flags = deliveryFlags(body)
+      const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
+        flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length
       if (signal.aborted || receipts.length >= maxTurns || body.model !== target.model ||
         !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ||
-        !Array.isArray(body.tools) || !matchesStudyTools(body.tools.map(tool => tool?.name), baseline)) {
+        !Array.isArray(body.tools) || (!delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))) {
         rejected = true
         return new Response(null, { status: 400 })
       }
       body.max_tokens = Math.min(body.max_tokens, target.outputCap ?? 8192)
       const payload = JSON.stringify(body)
-      const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...deliveryFlags(body) }
+      const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
+        ...(delivery && { toolCount: 0 }) }
       receipts.push(row)
       try {
         const res = await target.send(payload, AbortSignal.any([signal, request.signal]))

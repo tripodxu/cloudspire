@@ -16,6 +16,11 @@ test('an ignored no-tools directive cannot leak arguments into the stream or lau
   expect(guard.project(frame({ type: 'content_block_start', index: 2, content_block: tool }))).toBeUndefined()
   expect(guard.project(frame({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: 'private' } }))).toBeUndefined()
   expect(guard.project(end(2))).toBeUndefined()
+  // A streamed action can be dropped by the API assembler. It cannot
+  // count as a successful empty answer, even without a final tool row.
+  expect(guard.blocked).toBe(true)
+  guard.reset()
+  expect(guard.blocked).toBe(false)
   const partial = { type: 'assistant', message: { content: [{ type: 'text', text: 'Partial' }, tool] } } as AssistantMessage
   const visible = guard.project(partial)
   expect(JSON.stringify(visible)).not.toContain('private')

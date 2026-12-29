@@ -771,7 +771,9 @@ async function* queryLoop(
             messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
-            tools: modelTools,
+            // A few compatible endpoints select tools even with choice=none.
+            // Retain prior tool results but offer no new actions on delivery.
+            tools: delivery ? [] : modelTools,
             signal: projection?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {
@@ -798,7 +800,7 @@ async function* queryLoop(
                 !!toolUseContext.options.appendSystemPrompt,
               maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
-              mcpTools: appState.mcp.tools,
+              mcpTools: delivery ? [] : appState.mcp.tools,
               hasPendingMcpServers: appState.mcp.clients.some(
                 c => c.type === 'pending',
               ),

@@ -21,6 +21,7 @@ export function createStudyDeliveryGuard() {
     }
     const { event } = row
     if (event.type === 'content_block_start' && event.content_block.type === 'tool_use') {
+      blocked = true
       hidden.add(event.index)
       return
     }

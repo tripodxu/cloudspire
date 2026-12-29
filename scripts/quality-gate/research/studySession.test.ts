@@ -328,9 +328,11 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
   ]
   const scripted = baseline ? steps.filter(([name]) => name !== 'ResearchStudy') : steps
   const choices: unknown[] = []
+  const activeTools: number[] = []
   const names = new Set<string>()
   const mock = startMockLlmServer((request): MockReply => {
     choices.push((request as { tool_choice?: unknown }).tool_choice)
+    activeTools.push(request.tools?.length ?? 0)
     for (const tool of request.tools ?? []) if (tool.name) names.add(tool.name)
     const results = (request.messages ?? []).flatMap(message =>
       Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
@@ -359,6 +361,8 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(choices).toHaveLength(scripted.length + 1)
     expect(choices.slice(0, -1).every(choice => choice === undefined)).toBe(true)
     expect(choices.at(-1)).toEqual(baseline ? undefined : { type: 'none' })
+    expect(activeTools.slice(0, -1).every(n => n === expectedStudyTools(baseline).length)).toBe(true)
+    expect(activeTools.at(-1)).toBe(baseline ? expectedStudyTools(true).length : 0)
     expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toContain('Finished.')
     expect(readFileSync(join(f.out, 'files', 'analysis.py'), 'utf8')).toBe('print(1 + 3)')
     const raw = readFileSync(join(f.out, 'summary.json'), 'utf8')
@@ -478,7 +482,7 @@ test('an endpoint ignoring a research delivery turn cannot launch another tool o
       }),
     }))
     expect(calls).toBe(2)
-    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true })
+    expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
     expect(record.evidence).toMatchObject({ filesCreated: 0, reviewStatus: 'missing' })
     expect(record).toMatchObject({ status: 'failed', resultError: true, malformed: false })
     expect(record.calls.map(item => item.tool)).toEqual(['ResearchStudy'])
