@@ -110,7 +110,7 @@ const bareDoi = /(?<![\d.])(?:\bdoi\s*:\s*)?10\s*\.\s*\d{4,9}(?:\.\d+)*\s*(?:\/|
 const identifiers = /\b(?:arxiv\s*:?\s*(?:\d{4}\.\d{4,5}|[\w.-]+\/\d{7})(?:v\d+)?|pmc?id\s*:?\s*(?:pmc)?\d+)\b/giu
 const urls = /(?:https?:\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/|www\.)[^\s<>"'，。；、（）【】《》“”]+/giu
 const markdown = /\[([^\]\n]{1,512})\]\(\s*<?([^\s<>]+?)>?(?:\s+"[^"]*")?\s*\)/gu
-const titles = /《([^《》]+)》|『([^『』]+)』|[“"«「]([^”"»」]+)[”"»」]/gu
+const titles = /《([^《》]+)》|『([^『』]+)』|[“"«「]([^”"»」]+)[”"»」]|(?<!\x60)(\x60+)([^\x60\n]+)\4(?!\x60)/gu
 const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?|said|reads?|quoted?|according to)|原[文句话話]|引[文句]|写道|寫道|报[告道]|報[告導]|(?<!名)[称稱]|原文中提到|원문|原文には)\s*(?:为|為|是|如[下]?|as)?\s*[:：,，]?\s*$/iu
 // In a literature answer a short surname and year may introduce a quoted
 // passage via a page label. A station name and year alone remain ordinary data.
@@ -250,9 +250,16 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     }
   }
   for (const m of text.matchAll(titles)) {
-    const phrase = (m[1] ?? m[2] ?? m[3])!
+    // Quotation marks and paired Markdown delimiters are presentation.
+    // Preserve interior punctuation, hyphens, numbers and mathematical signs.
+    const words = (m[1] ?? m[2] ?? m[3] ?? m[5])!
+    const phrase = /^(\x60+)([^\x60\n]+)\1$/u.exec(words)?.[2] ?? words
     const title = compact(phrase)
     const nearby = text.slice(Math.max(0, m.index - 48), m.index)
+    if (m[5]) {
+      if (literature && attribution.test(nearby)) mark(m.index, m[0], 'quote', papers.filter(p => p.locates(phrase)))
+      continue
+    }
     const titleMatches = papers.filter(p => compact(p.title) === title)
     if (m[3] && !titleMatches.length) {
       const nearAuthor = spans.some(s => s.kind === 'author' && s.end <= m.index &&
@@ -387,9 +394,11 @@ function display(text: string, papers: Paper[], literature: boolean) {
       continue
     }
     if (entry) flush()
-    for (const [i, part] of line.split(/(\u0060+[^\u0060]*\u0060+)/gu).entries()) {
+    const parts = line.split(/(\x60+[^\x60]*\x60+)/gu)
+    for (const [i, part] of parts.entries()) {
       // Backticks around a bare DOI are common in Markdown bibliographies.
-      if (i % 2 && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)
+      const quoted = /[“"«「《『]\s*$/u.test(paragraph) && /^\s*[”"»」》』]/u.test(parts[i + 1] ?? '')
+      if (i % 2 && !quoted && !(literature && attribution.test(paragraph)) && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)
       else paragraph += part
     }
   }

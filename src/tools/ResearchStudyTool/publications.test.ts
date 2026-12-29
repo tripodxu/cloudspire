@@ -327,6 +327,30 @@ test('a formatted page attribution binds the quotation to that paper, including 
   expect(checked(separate)).toBe(separate)
 })
 
+test('Markdown code marks around cited words do not turn a fabricated or swapped quotation into literal code', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  for (const [open, close] of [
+    ['Fixture et al. (2020) reported “\x60', '\x60”'],
+    ['Fixture et al. (2020), p. 8: 「\x60\x60', '\x60\x60」'],
+    ['Fixture et al. (2020) wrote: \x60', '\x60'],
+  ]) {
+    const valid = open + assessment.basis.quote + close
+    expect(checked(valid)).toBe(valid)
+    for (const falseQuote of [assessment.check.quote, 'A quite different result.', assessment.basis.quote.replace('distinct', 'dis-tinct')]) {
+      const result = checked(open + falseQuote + close)
+      expect(result).not.toContain(falseQuote)
+      expect(result).toMatch(/quotation|引文/)
+      expect(checked(result)).toBe(result)
+    }
+  }
+  const real = '原文：“\x60' + assessment.basis.quote + '\x60”。'
+  expect(checked(real)).toBe(real)
+  expect(checked('原文：“\x60This is not in either original paper.\x60”')).not.toContain('either original')
+  const literal = 'Use \x60print("units")\x60 to inspect \x60input/record.csv\x60.\n\n\x60\x60\x60py\nprint("code is outside prose")\n\x60\x60\x60'
+  expect(checked(literal)).toBe(literal)
+})
+
 test('a literature answer can quote the located body, without substituting rewritten or mismatched text', () => {
   const { rows, assessment } = reviewed()
   const checked = studyPublicationFilter(rows)!
