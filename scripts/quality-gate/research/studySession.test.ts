@@ -371,6 +371,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     }] }],
     ['mcp__study__summarize', { name: 'input/数据.csv', column: 'obs', compare: 'estimate' }],
     ['mcp__study__write', { name: 'analysis.py', text: 'print(1 + 3)' }],
+    ['mcp__study__read', { name: 'output/analysis.py' }],
   ]
   const scripted = baseline ? steps.filter(([name]) => name !== 'ResearchStudy') : steps
   const choices: unknown[] = []
@@ -395,7 +396,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     ] } : { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Finished.' }] }
   })
   try {
-    const args = [...f.args, '--allow-live', '--max-turns', '9', ...(baseline ? ['--baseline'] : [])]
+    const args = [...f.args, '--allow-live', '--max-turns', '10', ...(baseline ? ['--baseline'] : [])]
     const receipt = await runStudy(parseStudyArgs(args), async () => ({
       model: 'mock-model', close() {},
       send: (body, signal) => fetch(mock.url + '/v1/messages', {
@@ -445,8 +446,11 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
       expect(saved.calls[5]).toMatchObject({ action: 'review', status: 'partial', blocked: 1 })
     }
     expect(saved.permissions.available).toEqual([...names].sort())
-    expect(saved.tools.map((event: { tool: string }) => event.tool)).toEqual(['read', 'summarize', 'write'])
+    expect(saved.tools.map((event: { tool: string }) => event.tool)).toEqual(['read', 'summarize', 'write', 'read'])
     expect(saved.output[0].sha256).toHaveLength(64)
+    expect(saved.output[0]).toMatchObject({ readBack: true })
+    expect(saved.evidence.outputsReadBack).toBe(1)
+    expect(saved.tools[3].result).not.toHaveProperty('outputText')
     expect(saved.evidence).toMatchObject({
       sourcesConsulted: ['input/数据.csv'], statisticsComputed: baseline ? 1 : 2,
       mcpSummaries: 1, studyAnalyses: baseline ? 0 : 1, filesCreated: 1, scriptsExecuted: 0, failedCalls: 0,
