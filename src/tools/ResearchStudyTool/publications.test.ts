@@ -24,9 +24,9 @@ function turn() {
     add('ResearchStudy', input, result)
     return result
   }
-  function read(paper: typeof first, abstract = false) {
+  function read(paper: typeof first, abstract = false, date = String(paper.year)) {
     const quote = 'A distinct body finding in ' + paper.title + '.'
-    const text = [paper.title, paper.author, paper.year, paper.doi, abstract ? 'Abstract' : 'Results', quote].join('\n')
+    const text = [paper.title, paper.author, date, paper.doi, abstract ? 'Abstract' : 'Results', quote].join('\n')
     const name = paper.title + '.txt'
     const lines = text.split('\n')
     add('Read', { file_path: name }, {
@@ -249,6 +249,83 @@ test('mixed-script author-year references still require one located byline and y
   const missing = turn()
   missing.run(missing.plan)
   expect(studyPublicationFilter(missing.rows)!('**Fixture 等（2020）**')).not.toContain('Fixture')
+})
+
+test('a located DOI can verify names from an unambiguous byline and year without trusting prose', () => {
+  const s = turn()
+  s.run(s.plan)
+  const read = s.read({ ...first, author: 'Alice Fixture, Bonnie Reader and Carol Example' })
+  const basis = { ...read, paper: { title: first.title, doi: first.doi } }
+  const review = s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive',
+    claim: 'A single result.', basis, limitation: 'No independent repeat.' }] })
+  expect(review.status).toBe('partial')
+  const filter = studyPublicationFilter(s.rows)!
+  for (const text of ['Fixture 等（2020）', '(Fixture et al., 2020)', 'A. Fixture (2020)', 'Alice Fixture (2020) reported a change.',
+    'Fixture et al. (2020, p. 4)', 'Fixture 等（2020，§2）', 'Fixture 等（2020）原文：“' + read.quote + '”',
+    '[Fixture et al. (2020, p. 4)](https://doi.org/' + first.doi + ')']) {
+    expect(filter(text)).toBe(text)
+  }
+  for (const text of ['Reader 等（2020）', 'B. Fixture (2020)', 'Absent 等（2020，§2）',
+    'Fixture et al. (2019, p. 4)', 'Fixture 等（2019，摘要）', 'Fixture (2019, §2) reported a change.',
+    '[Fixture 等（2019，§2）](https://example.invalid/file)']) {
+    expect(filter(text)).toMatch(/未核验|unverified/u)
+  }
+})
+
+test('a heading, an institution and a year in a title are not a guessed publication byline', () => {
+  for (const author of ['Center for Digital Studies', 'Digital Studies, Central University', 'Amy Studies and Brian Studies']) {
+    const s = turn()
+    s.run(s.plan)
+    const title = 'Patterns observed in 2016'
+    const read = s.read({ ...first, title, author })
+    const basis = { ...read, paper: { title, doi: first.doi } }
+    expect(s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive', basis,
+      claim: 'One record only.', limitation: 'No replication.' }] }).status).toBe('partial')
+    const filter = studyPublicationFilter(s.rows)!
+    expect(filter('Studies et al. (2020)')).not.toContain('Studies')
+    expect(filter('Fixture et al. (2016)')).not.toContain('Fixture')
+    expect(filter(first.doi)).toBe(first.doi)
+  }
+})
+
+test('a DOI alone cannot turn a date of receipt or a year in a title into a publication year', () => {
+  for (const date of ['Received: 2018', 'Print preview 2018-02-02', 'Page 2018', 'Published: 2020\nPublished: 2021',
+    'Received: 2018\nPublished: 2020']) {
+    const s = turn()
+    s.run(s.plan)
+    const title = 'Outcomes observed in 2016'
+    const read = s.read({ ...first, title, author: 'Alice Fixture and Bonnie Reader' }, false, date)
+    const basis = { ...read, paper: { title, doi: first.doi } }
+    expect(s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive', basis,
+      claim: 'A single article.', limitation: 'No other sample.' }] }).status).toBe('partial')
+    const filter = studyPublicationFilter(s.rows)!
+    for (const year of [2016, 2018, 2020, 2021]) {
+      const citation = 'Fixture et al. (' + year + ')'
+      expect(filter(citation) === citation).toBe(year === 2020 && date.endsWith('2020'))
+    }
+  }
+})
+
+test('short labels survive near a citation while attributed quotations and adjacent fields stay bound', () => {
+  const { rows, assessment } = reviewed()
+  const filter = studyPublicationFilter(rows)!
+  for (const text of [
+    'Fixture 等（2020）将“ABC”设为组名。', 'Fixture 等（2020）的“2·3”级别。', '该论文的变量“z”用于比较。',
+    'The paper uses “Δt” as an interval.', 'Fixture 等（2020）中“finding in First”可定位。',
+    'Fixture 等（2020，§2）报告：“' + assessment.basis.quote + '”',
+    'Figure A (2020, 2021) compares two time windows.', '方法版本（2019，§2）。',
+  ]) expect(filter(text)).toBe(text)
+  for (const text of [
+    'Fixture 等（2020，§2）报告：“' + assessment.check.quote + '”',
+    '**Fixture 等（2020）**报告：“' + assessment.check.quote + '”',
+    'Fixture et al. (2020, p. 4) reported “' + assessment.check.quote + '”',
+    'Fixture 等（2020）报告：“ABC”。', 'paper “ABC”',
+    '“' + first.title + '” DOI: ' + other.doi, 'paper “' + assessment.basis.quote + '”',
+  ]) {
+    const safe = filter(text)
+    expect(safe).toMatch(/未核验|unverified/u)
+    expect(safe).not.toMatch(/Second fixture study|ABC|test-b/u)
+  }
 })
 
 test('single author narrative claims cannot change a known year or invent an author', () => {

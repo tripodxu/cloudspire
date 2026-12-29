@@ -139,11 +139,11 @@ function titleRange(lines: string[], title: string) {
   }
 }
 
-function hasByline(lines: string[], author: string) {
+function bylineText(lines: string[]) {
   // Restrict the match to the byline, including wrapped author lists.
   // A name in an affiliation or a later citation does not establish authorship.
   const i = lines.findIndex(line => /\p{L}/u.test(line.replace(identifier, '').replace(/^doi\s*[:：]?/iu, '')))
-  if (i < 0) return false
+  if (i < 0) return ''
   let line = lines[i]!
   for (const next of lines.slice(i + 1, i + 8)) {
     if (!next || !/[,，、;&]$/u.test(line)) break
@@ -153,10 +153,10 @@ function hasByline(lines: string[], author: string) {
   // surname. Require a repeated pattern across names for plain digits.
   const marker = /(?<=\p{L})[1-9]\d?(?:,[1-9]\d?)*(?=\s*(?:$|[,，、;&*†]|\band\b))/gu
   const byline = (line.match(marker)?.length ?? 0) > 1 ? line.replace(marker, '') : line
-  return hasField(byline.replace(/(?<=\p{L})[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s*(?:$|[,，、;&*†]|\band\b))/gu, ''), compact(author))
+  return byline.replace(/(?<=\p{L})[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s*(?:$|[,，、;&*†]|\band\b))/gu, '')
 }
 
-function hasYear(lines: string[], year: number) {
+function publicationYear(lines: string[]) {
   const explicit = new Set<number>(), possible = new Set<number>()
   for (const line of lines) {
     const metadata = line.replace(identifier, '')
@@ -167,7 +167,11 @@ function hasYear(lines: string[], year: number) {
     }
   }
   const years = explicit.size ? explicit : possible
-  return years.size === 1 && years.has(year)
+  const year = years.size === 1 ? years.values().next().value : undefined
+  // A requested year can be checked against a journal line. When the review
+  // omitted it, never promote a page number or a datestamp to a new byline.
+  const printed = explicit.size > 0 || lines.some(line => /^(?:\d{4}|\(\d{4}\))$/u.test(line))
+  return { year, printed }
 }
 
 // Look for a distinct title / byline / year at a document boundary, even
@@ -204,10 +208,13 @@ export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQu
   const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
   const doi = headerDoi(metadata)
   if (doi.ambiguous || (input.doi ? !doi.own || normalizeDoi(input.doi) !== doi.own : !input.author || !input.year)) return false
-  if (input.author && !hasByline(lines.slice(range.end), input.author)) return false
-  if (input.year && !hasYear(metadata, input.year)) return false
+  const byline = bylineText(lines.slice(range.end))
+  const date = publicationYear(metadata)
+  if (input.author && !hasField(byline, compact(input.author))) return false
+  if (input.year && input.year !== date.year) return false
+  const year = input.year ?? (date.printed ? date.year : undefined)
 
-  return { title, layout, first, sections, doi }
+  return { title, layout, first, sections, doi, byline, year }
 }
 
 function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
