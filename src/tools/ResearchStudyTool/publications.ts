@@ -100,10 +100,17 @@ const introducesTitle = new RegExp(paperLabel.source + '\\s*[:：]?\\s*$', 'iu')
 const referenceLabel = /^(?:paper|article|publication|doi|arxiv|论文|論文|文献|文獻|논문)$/iu
 const bareDoi = /(?<![\d.])(?:\bdoi\s*:\s*)?10\s*\.\s*\d{4,9}(?:\.\d+)*\s*(?:\/|%2f)[^\s<>"'，。；、（）【】《》“”]+/giu
 const identifiers = /\b(?:arxiv\s*:?\s*(?:\d{4}\.\d{4,5}|[\w.-]+\/\d{7})(?:v\d+)?|pmc?id\s*:?\s*(?:pmc)?\d+)\b/giu
-const urls = /(?:https?:\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/|www\.)[^\s<>"'，。；、【】《》“”]+/giu
+const urls = /(?:https?:\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/|www\.)[^\s<>"'，。；、（）【】《》“”]+/giu
 const markdown = /\[([^\]\n]{1,512})\]\(\s*<?([^\s<>]+?)>?(?:\s+"[^"]*")?\s*\)/gu
 const titles = /《([^《》]+)》|『([^『』]+)』|[“"«「]([^”"»」]+)[”"»」]/gu
 const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?|said|reads?|quoted?|according to)|原[文句话話]|引[文句]|写道|寫道|报[告道]|報[告導]|(?<!名)[称稱]|原文中提到|원문|原文には)\s*(?:为|為|是|如[下]?|as)?\s*[:：,，]?\s*$/iu
+// In a literature answer a short surname and year may introduce a quoted
+// passage via a page label. A station name and year alone remain ordinary data.
+const quoteLocator = String.raw`[\s*,，_]*(?:[Pp]{1,2}\.\s*\d+(?:[-–]\d+)?|第\s*\d+\s*[页頁])[\s,，:>*_]*`
+const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
+const shortPageCitation = new RegExp(
+  String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
+)
 
 function directQuotation(nearby: string, phrase: string) {
   if (attribution.test(nearby)) return true
@@ -161,9 +168,11 @@ function adjacentFields(gap: string) {
 function filterProse(raw: string, papers: Paper[], notice: string, literature = false) {
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
-  const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：（）]/gu, c => c.normalize('NFKC'))
+  const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：]/gu, c => c.normalize('NFKC'))
   const positions: number[] = []
-  const text = plain.replace(/\p{Cf}/gu, '')
+  const identifiersText = plain.replace(/\p{Cf}/gu, '')
+  // Keep full-width parenthetical commentary out of bare DOI and URL suffixes.
+  const text = identifiersText.replace(/[（）]/gu, c => c.normalize('NFKC'))
   if (text.length !== raw.length) {
     for (const m of plain.matchAll(/[^\p{Cf}]/gu)) {
       positions.push(m.index)
@@ -175,6 +184,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     spans.push({ start, end: start + value.length, kind, matches })
   }
   const bylines = [authorYearCitation, narrativeCitation, reportingCitation]
+  if (literature) bylines.push(shortPageCitation)
   for (const pattern of bylines) {
     for (const m of text.matchAll(pattern)) {
       mark(m.index, m[0], 'author', papers.filter(p => sameByline(p, m[0])))
@@ -214,7 +224,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     mark(m.index, m[0], 'link', matches)
   }
   for (const pattern of [urls, bareDoi, identifiers]) {
-    for (const m of text.matchAll(pattern)) {
+    for (const m of identifiersText.matchAll(pattern)) {
       let value = m[0].replace(/[.,;:!?]+$/u, '')
       const wrap = text.slice(Math.max(0, m.index - 3), m.index).match(/(?:\u0060{1,3}|\*{1,3})$/u)?.[0]
       if (wrap && value.endsWith(wrap)) value = value.slice(0, -wrap.length)
@@ -237,7 +247,8 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     const nearby = text.slice(Math.max(0, m.index - 48), m.index)
     const titleMatches = papers.filter(p => compact(p.title) === title)
     if (m[3] && !titleMatches.length) {
-      const nearAuthor = spans.some(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 4)
+      const nearAuthor = spans.some(s => s.kind === 'author' && s.end <= m.index &&
+        (m.index - s.end <= 4 || (m.index - s.end <= 96 && pageAttribution.test(text.slice(s.end, m.index)))))
       const literal = literature && directQuotation(nearby, phrase)
       if (!literal && !nearAuthor && !paperLabel.test(nearby.slice(-24))) continue
       // A short variable following an author or a mention of a paper need
@@ -261,7 +272,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     if (span.start < cursor) continue
     // Adjacent fields of a single citation must refer to the same record.
     const gap = text.slice(cursor, span.start)
-    const linkedQuote = span.kind === 'quote' && ((previous?.kind === 'author' && gap.length <= 4) ||
+    const linkedQuote = span.kind === 'quote' && ((previous?.kind === 'author' && (gap.length <= 4 || (gap.length <= 96 && pageAttribution.test(gap)))) ||
       (gap.length < 48 && attribution.test(gap)))
     if (previous?.matches && span.matches && previous.kind !== span.kind && (adjacentFields(gap) || linkedQuote)) {
       const candidates = previous.matches
@@ -317,7 +328,7 @@ function startsReference(line: string, inList: boolean) {
   const plain = line.slice(item?.length ?? 0).replace(/[*_\u0060]/gu, '').trim()
   if (inList && (item || /\d{4}|[《『]/u.test(plain))) return true
   if (item?.includes('[') && /\b\d{4}\b/u.test(plain)) return true
-  if (bylineEntry.test(plain) && /,\s*\p{Lu}\./u.test(plain)) return true
+  if (bylineEntry.test(plain) && (/,\s*\p{Lu}\./u.test(plain) || (item && plain.search(bareDoi) >= 0))) return true
   // Consecutive Markdown cells in the same bibliographic row are one
   // record even if an unverified journal name interrupts the fields.
   return referenceTable.test(plain) && (plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0) &&

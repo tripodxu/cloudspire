@@ -229,6 +229,50 @@ test('a bibliographic item is one record even across mixed Markdown and unanchor
   expect(unknown(item)).not.toMatch(/Fixture|Unchecked|test-a|First fixture study/)
 })
 
+test('verified DOI boundaries preserve full-width commentary without allowing citation substitution', () => {
+  const checked = studyPublicationFilter(reviewed(true).rows)!
+  for (const id of [first.doi, 'https://doi.org/' + first.doi]) {
+    const comment = '复核 ' + id + '（下称 Fixture 2020），抄录原文。'
+    expect(checked(comment)).toBe(comment)
+    expect(checked('请核对 ' + id + '（另见 10.0000/unknown）')).not.toContain('unknown')
+    expect(checked('请核对 ' + id + '-wrong（来源）')).not.toContain(first.doi)
+    expect(checked('《Second fixture study》 ' + id + '（另名）')).not.toContain(first.doi)
+    expect(checked('[DOI](https://doi.org/' + first.doi + '（错误）)')).not.toContain(first.doi)
+  }
+})
+
+test('bulleted author-year articles use a single verified record even without a References heading', () => {
+  const checked = studyPublicationFilter(reviewed().rows)!
+  const source = '- Fixture et al. (2020), *First fixture study*, Unverified Journal, 22, 120–124, ' +
+    'https://doi.org/' + first.doi + '（下称 Fixture 2020）。'
+  const item = checked(source)
+  expect(item).toContain(first.doi)
+  expect(item).toContain(first.title)
+  expect(item).not.toContain('Unverified Journal')
+  expect(checked(item)).toBe(item)
+  for (const bad of [
+    source.replace(first.title, 'Invented result'),
+    source.replace(first.doi, other.doi),
+    source.replace('Fixture et al.', 'Example et al.'),
+  ]) expect(checked(bad)).not.toMatch(/Invented|Journal|test-[ab]/u)
+  const finding = '- Fixture et al. (2020) reported a maximum of 45 mm at one station.'
+  expect(checked(finding)).toBe(finding)
+})
+
+test('a formatted page attribution binds the quotation to that paper, including in a blockquote', () => {
+  const { rows, assessment } = reviewed(true)
+  const checked = studyPublicationFilter(rows)!
+  for (const locator of ['Fixture et al. (2020), p. 8: ', 'Fixture 2020，p. 8：  \n  > ', 'Fixture 2020，第 8 页：']) {
+    const valid = locator + '“' + assessment.basis.quote + '”'
+    expect(checked(valid)).toBe(valid)
+    const wrong = checked(locator + '“' + assessment.check.quote + '”')
+    expect(wrong).not.toContain(assessment.check.quote)
+    expect(wrong).toMatch(/quotation|引文/)
+  }
+  const separate = 'Fixture et al. (2020) found no trend.\n\n“' + assessment.check.quote + '”'
+  expect(checked(separate)).toBe(separate)
+})
+
 test('a literature answer can quote the located body, without substituting rewritten or mismatched text', () => {
   const { rows, assessment } = reviewed()
   const checked = studyPublicationFilter(rows)!
