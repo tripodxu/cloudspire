@@ -174,9 +174,12 @@ const checkedFileStopNote = fileStopNote + ' An earlier file was saved and read 
 
 function isFinalNote(text: unknown, opening = start) {
   if (typeof text !== 'string' || !text.startsWith(opening) || !text.endsWith(finalNote)) return false
-  // Only the bounded receipt list and the evidence-window warning may
-  // intervene. Reject arbitrary prose even inside a copied reminder.
-  const metadata = text.slice(opening.length, -finalNote.length)
+  // Only the fixed file status, bounded receipt list and evidence-window
+  // warning may intervene. Reject arbitrary prose inside a copied reminder.
+  const unverified = ' Report the unverified file status explicitly. Separate saving, complete readback and execution.'
+  const prefixEnd = opening === start && text.startsWith(unverified, start.length)
+    ? start.length + unverified.length : opening.length
+  const metadata = text.slice(prefixEnd, -finalNote.length)
     .replace(/ Incomplete evidence window\. Do not claim full coverage\.$/, '')
   if (!metadata) return true
   const prefix = ' New receipts in order: '

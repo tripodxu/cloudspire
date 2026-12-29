@@ -74,7 +74,7 @@ export function withStudyReminder(
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
-    discardedWrite && remaining === 1 && file?.message,
+    remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
     !retryStudy && remaining !== 1 && file?.message,

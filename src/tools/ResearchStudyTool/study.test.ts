@@ -462,12 +462,57 @@ test('nested pair metrics respect the repair budget across a full plan', () => {
   expect(JSON.stringify(result).length).toBeLessThan(ResearchStudyTool.maxResultSizeChars)
 })
 
+test('review finds current verified native files without asking for delivery ids or counting duplicate reads', () => {
+  const s = session()
+  const read = (filePath: string, content: string) => s.record('Read', { file_path: filePath }, '1\t' + content,
+    false, { type: 'text', file: { filePath, startLine: 1, numLines: 1, totalLines: 1, content } })
+  const save = (path: string, content: string) => s.record('Write', { file_path: path, content }, 'Created a file')
+  const result = (count: number) => {
+    const response = s.run(review({ verdict: 'blocked', limitation: 'Missing a held-out sample.' }))
+    expect(response).toMatchObject({ status: 'partial', blocked: 1, readBack: count })
+    expect(JSON.stringify(response)).not.toContain('secret')
+  }
+  save('older', 'secret before plan')
+  read('older', 'secret before plan')
+  s.run({ ...plan, deliverable: 'document' })
+  save('secret', 'first version')
+  result(0)
+  read('secret', 'first version')
+  read('secret', 'first version')
+  result(1)
+  save('another', 'second version')
+  read('another', 'second version')
+  result(2)
+  read('secret', 'external change')
+  result(1)
+  save('another', 'corrected version')
+  result(0)
+  read('another', 'corrected version')
+  result(1)
+})
+
+test('a same-path replacement or missing write content cannot verify a native delivery', () => {
+  for (const supplied of [{ content: 'original file' }, {}]) {
+    const s = session()
+    s.run({ ...plan, deliverable: 'document' })
+    const write = s.tool('Write', { file_path: 'report', ...supplied }, 'Created a file').id
+    const body = 'private replacement'
+    s.record('Read', { file_path: 'report' }, '1\t' + body, false, { type: 'text',
+      file: { filePath: 'report', startLine: 1, numLines: 1, totalLines: 1, content: body } })
+    const read = s.last()
+    const result = s.run({ ...review({ verdict: 'blocked', limitation: 'Another season is required' }),
+      deliveries: [{ write, read }] })
+    expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'delivery' }] })
+    expect(JSON.stringify(result)).not.toMatch(/private replacement|original file/)
+  }
+})
+
 test('only a later matching read can check a written deliverable, and later edits invalidate it', () => {
   const s = session()
   s.run(plan)
   const basis = s.tool('Bash', { command: 'estimate' }, 'Model error = 1')
   const check = s.tool('Read', { file_path: 'second' }, 'Independent test')
-  const write = s.tool('Write', { file_path: 'report' }, 'Created a file').id
+  const write = s.tool('Write', { file_path: 'report', content: 'Validation report' }, 'Created a file').id
   const input = (read: string) => ({ ...review({ basis, check }), deliveries: [{ write, read }] })
   expect(s.run(input(check.id))).toMatchObject({ status: 'revise' })
   s.record('Read', { file_path: 'report' }, '1\tValidation report', false, { type: 'text',

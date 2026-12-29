@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { fingerprint } from '../../services/research/context/history.js'
-import type { collectStudyReceipts, StudyReceipt } from './receipts.js'
+import { type collectStudyReceipts, type StudyReceipt, verifiedReadBack } from './receipts.js'
 
 type History = ReturnType<typeof collectStudyReceipts>
 type FileStep = { message: string, blocked?: boolean }
@@ -51,7 +51,7 @@ function failedRead(row: StudyReceipt, pending: Pending) {
 }
 
 function artifactStatus(history: History, plan: number, writers: Set<string>) {
-  const native = new Map<string, number>()
+  const native = new Map<string, { write: StudyReceipt, state: 'read' | 'checked' | 'mismatch' }>()
   const pending = new Map<string, Pending>()
   const drafts = new Map<string, number>()
   // Count distinct completed targets only to pace suggestions. A file
@@ -61,11 +61,15 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
     if (row.started <= plan) continue
     if (row.kind === 'write' && row.artifact) {
       if (row.state !== 'ok') return 'failed'
-      native.set(row.artifact, row.index)
+      native.set(row.artifact, { write: row, state: 'read' })
       targets.add(row.artifact)
-    } else if (row.kind === 'read' && row.artifact && row.started > (native.get(row.artifact) ?? Infinity)) {
+    } else if (row.kind === 'read' && row.artifact) {
+      const entry = native.get(row.artifact)
+      if (!entry || row.started <= entry.write.index) continue
       if (row.state === 'failed') return 'failed'
-      if (row.complete && row.state === 'ok') native.delete(row.artifact)
+      if (row.complete && row.state === 'ok') {
+        entry.state = verifiedReadBack(entry.write, row) ? 'checked' : 'mismatch'
+      }
     } else if (writers.has(row.tool)) {
       if (row.state !== 'ok') return 'failed'
       const output = page(row)
@@ -95,7 +99,9 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
       if (output && readBack(output, row, data)) pending.delete(key)
     }
   }
-  if (native.size || pending.size) return 'read'
+  const files = [...native.values()]
+  if (files.some(file => file.state === 'mismatch')) return 'mismatch'
+  if (pending.size || files.some(file => file.state === 'read')) return 'read'
   const { currentDrafts } = require('./sections.js') as typeof import('./sections.js')
   if (drafts.size || currentDrafts(history, plan).size) return 'draft'
   return { checked: targets.size }
@@ -111,10 +117,11 @@ export function fileStep(
   history: History, tools: readonly { name: string }[],
   { remaining, recovering, discardedWrite }: { remaining?: number, recovering: boolean, discardedWrite: boolean },
 ): FileStep | undefined {
-  if ((remaining === 1 && !discardedWrite) || history.truncated || !history.available) return
+  if (history.truncated || !history.available) return
   const plan = history.checkpoints.find(item => (item.result as { status?: string }).status === 'planned')
   const goal = (plan?.input as { deliverable?: unknown } | undefined)?.deliverable
-  if (!plan || (goal !== 'program' && goal !== 'document' && goal !== 'data' && goal !== 'figure')) return
+  if (!plan) return
+  const declared = goal === 'program' || goal === 'document' || goal === 'data' || goal === 'figure'
   const { verifiedStudyPlan } = require('./publications.js') as typeof import('./publications.js')
   if (!verifiedStudyPlan(plan)) return
   const names = new Set(tools.map(tool => tool.name))
@@ -125,10 +132,20 @@ export function fileStep(
   if (remaining === 1) {
     // An interrupted write has no receipt. Only an earlier complete pair
     // can justify this statement. Never echo a filename or tool output.
-    if (typeof status === 'object' && status.checked) return {
+    if (!discardedWrite && (status === 'read' || status === 'mismatch' || status === 'draft' || status === 'failed')) {
+      return { message: 'Report the unverified file status explicitly. Separate saving, complete readback and execution.' }
+    }
+    if (discardedWrite && typeof status === 'object' && status.checked) return {
       message: 'An earlier file was saved and read back in full. Report that separately. Only the later write was discarded. Readback does not prove execution.',
     }
     return
+  }
+  // A plan may omit a requested file. Only an actual save can prompt
+  // a read in that case. Never infer permission to initiate a new write.
+  if (!declared && status !== 'read' && status !== 'mismatch') return
+  if (status === 'mismatch') return {
+    blocked: true,
+    message: 'The saved contents could not be verified. Disclose the discrepancy. Do not assume a matching path proves delivery.',
   }
   if (typeof status === 'object' && status.checked) {
     if (goal !== 'program' || (remaining !== undefined && remaining < 4)) return

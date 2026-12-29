@@ -1,8 +1,12 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Message } from '../../types/message.js'
 import { addLineNumbers } from '../../utils/file.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
-import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { readFileInRange } from '../../utils/readFileInRange.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
 
 const prompt = (uuid = 'prompt') => ({ type: 'user', uuid, message: { content: 'Check the source.' } })
 const call = (id: string, name = 'Read', input: unknown = { file_path: '/input.txt' }) => ({
@@ -69,6 +73,65 @@ test('artifact handles bind exact paths and order overlapping reads by start, no
   expect(JSON.stringify(report)).not.toContain('do not return my request')
   expect(JSON.stringify(report)).not.toContain('/input.txt')
   expect(JSON.stringify(rows)).toBe(before)
+})
+
+function readResult(content: string, filePath = '/input.txt') {
+  const numLines = content.split('\n').length
+  const file = { filePath, content, startLine: 1, numLines, totalLines: numLines }
+  return result('read', addLineNumbers(file), { type: 'text', file })
+}
+
+test('native Write verification follows the actual UTF-8 Read view without losing spaces or final lines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'study-readback-'))
+  try {
+    const filePath = join(root, 'report.txt')
+    const content = '\uFEFF数据 🧪\r\n\tβ  \r\n\r\n'
+    writeFileSync(filePath, content, 'utf8')
+    const decoded = await readFileInRange(filePath)
+    expect(decoded.content).toBe('数据 🧪\n\tβ  \n\n')
+    const rows = [prompt(), call('write', 'Write', { file_path: filePath, content }),
+      result('write', 'Saved', { type: 'create', filePath, content }), call('read', 'Read', { file_path: filePath })]
+    const [write, read] = collect(...rows, readResult(decoded.content, filePath)).receipts
+    expect(verifiedReadBack(write!, read!)).toBe(true)
+    expect(JSON.stringify(write)).not.toContain('数据')
+    expect(verifiedReadBack(write!, { ...read!, digest: 'conflict' })).toBe(false)
+    for (const changed of ['数据 🧪\n\tβ  \n', '数据 🧪\n\tβ\n\n', '数据 🧪\n\tβ  \n\n\n', 'changed']) {
+      const [saved, different] = collect(...rows, readResult(changed, filePath)).receipts
+      expect(verifiedReadBack(saved!, different!)).toBe(false)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('readback requires an intact visible write in the same turn, with no conflict or intervening change', () => {
+  const content = 'Saved results'
+  const input = { file_path: '/input.txt', content }
+  const write = call('write', 'Write', input)
+  const ok = result('write', 'Saved')
+  const read = call('read')
+  const full = readResult(content)
+  const check = (...rows: unknown[]) => {
+    const receipts = collect(prompt(), ...rows).receipts
+    return verifiedReadBack(receipts[0]!, receipts.at(-1)!)
+  }
+  expect(check(write, ok, read, full)).toBe(true)
+  expect(check(call('write', 'Write'), ok, read, full)).toBe(false)
+  expect(check(call('write', 'Edit', input), ok, read, full)).toBe(false)
+  expect(check(call('write', 'Write', { ...input, file_path: '/other' }), ok, read, full)).toBe(false)
+  expect(check(write, result('write', 'Saved', { filePath: '/input.txt', content: 'modified' }), read, full)).toBe(false)
+  expect(check(write, result('write', 'Saved', { filePath: '/other', content }), read, full)).toBe(false)
+  expect(check(write, result('write', 'denied', undefined, true), read, full)).toBe(false)
+  expect(check(write, read, ok, full)).toBe(false)
+  expect(check(write, ok, read, result('read', '1\tSaved results'))).toBe(false)
+  expect(check(write, ok, call('edit', 'Edit'), result('edit', 'Changed'), read, full)).toBe(false)
+  expect(check(write, ok, call('edit', 'Edit'), result('edit', 'denied', undefined, true), read, full)).toBe(true)
+  const [old, latest, readBack] = collect(prompt(), write, ok,
+    call('new', 'Write', input), result('new', 'Saved'), read, full).receipts
+  expect(verifiedReadBack(old!, readBack!)).toBe(false)
+  expect(verifiedReadBack(latest!, readBack!)).toBe(true)
+  const other = collect(prompt('different'), write, ok, read, full).receipts.at(-1)!
+  expect(verifiedReadBack(old!, other)).toBe(false)
 })
 
 test('only full, contiguous visible Read content can be treated as a complete table', () => {

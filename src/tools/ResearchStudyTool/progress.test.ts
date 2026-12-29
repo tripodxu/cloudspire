@@ -103,7 +103,7 @@ test('reading one saved file does not retire a separate unsaved draft', () => {
   const filePath = resolve('private-two')
   const [call, result] = pair('checked', 'Read', { file_path: filePath }, '1\tone')
   const file = { filePath, startLine: 1, numLines: 1, totalLines: 1, content: 'one' }
-  rows.push(...pair('w', 'Write', { file_path: filePath }, 'Saved') as Message[])
+  rows.push(...pair('w', 'Write', { file_path: filePath, content: 'one' }, 'Saved') as Message[])
   expect(note(rows, 4)).toContain('Read back')
   rows.push(call as Message, { ...result, toolUseResult: { type: 'text', file } } as Message)
   expect(note(rows, 3)).toContain('unsaved')
@@ -133,6 +133,40 @@ test('connector draft uncertainty survives an unrelated save and complete readba
   expect(note(unrelated, 4, [...connector, other, otherRead])).toContain('unsaved')
 })
 
+test('a verified plan without a file goal can report an actual save without soliciting a new write', () => {
+  const target = { file_path: '/private/output', content: 'original file' }
+  const rows = [...active, ...pair('w', 'Write', target, 'Saved')] as Message[]
+  expect(note(active, 4)).not.toMatch(/Read back|smallest runnable|save the/i)
+  expect(note(rows, 3)).toContain('Read back')
+  expect(note(rows, 3)).not.toMatch(/original file|private|save the|write now/i)
+  expect(note(rows, 1)).toContain('unverified')
+  expect(note(rows, 1)).not.toMatch(/Read back|original file|private/)
+  expect(note(rows, 3, tools)).not.toContain('Read back')
+  const body = 'private replacement'
+  const [call, result] = pair('changed', 'Read', { file_path: target.file_path }, '1\t' + body)
+  const file = { filePath: target.file_path, startLine: 1, numLines: 1, totalLines: 1, content: body }
+  rows.push(call as Message, { ...result, toolUseResult: { type: 'text', file } } as Message)
+  expect(note(rows, 3)).toContain('could not be verified')
+  expect(note(rows, 3)).not.toMatch(/Read back|private|replacement|original file/)
+  expect(note(rows, 1)).not.toContain('read back in full')
+})
+
+test('an acknowledged connector save with no declared file goal still requires a later, complete read', () => {
+  const name = 'output/private.py'
+  const outputText = 'private contents'
+  const sha256 = createHash('sha256').update(outputText).digest('hex')
+  const write = { kind: 'output', readAs: name, sha256, executed: false }
+  const rows = [...active, ...pair('w', 'mcp__store__write', {}, JSON.stringify(write))] as Message[]
+  expect(note(rows, 3, connector)).toContain('Read back')
+  expect(note(rows, 1, connector)).toContain('unverified')
+  expect(note(rows, 1, connector)).not.toMatch(/Read back|private|contents|write now/)
+  rows.push(...pair('savedRead', 'mcp__store__read', { name }, JSON.stringify({
+    kind: 'output', name, sha256, outputText, executed: false, offset: 0, next: null,
+  })) as Message[])
+  expect(note(rows, 3, connector)).toContain('Call review')
+  expect(note(rows, 1, connector)).not.toContain('unverified')
+})
+
 test('only an explicit file plan with a writer reserves the save and readback turns', () => {
   const source = 'question from input asking for a script'
   const rows = (deliverable?: string) => [user, ...pair('k', 'ResearchStudy', {
@@ -156,7 +190,7 @@ test('only an explicit file plan with a writer reserves the save and readback tu
     JSON.stringify({ action: 'review', status: 'partial' }))] as Message[]
   expect(hint(reviewed)).toContain('smallest runnable')
   expect(hint(reviewed)).not.toContain('Call review')
-  const written = [...reviewed, ...pair('w', 'Write', { file_path: '/private/program.py' }, 'Success')] as Message[]
+  const written = [...reviewed, ...pair('w', 'Write', { file_path: '/private/program.py', content: 'print(1)' }, 'Success')] as Message[]
   expect(hint(written, all, 2)).toContain('Read back')
   expect(hint(written, all, 2)).not.toContain('private')
   function readOutput(filePath: string) {

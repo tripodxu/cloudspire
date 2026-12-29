@@ -184,6 +184,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const review = get('review')
     assert.equal(review?.status, 'partial')
     assert.equal(review.blocked, 1)
+    assert.equal(review.readBack, 1, 'The approved Write and independent full Read should verify one file')
     const [fit, transfer] = review.assessments
     assert.deepEqual([fit.id, fit.verdict, transfer.id, transfer.verdict], ['fit', 'refuted', 'transfer', 'blocked'])
     assert.deepEqual(fit.links.map((link: { id: string }) => link.id), [get('score').id, get('holdout').id])

@@ -81,7 +81,7 @@ const reminder = { type: 'text', text: '<system-reminder>\nActive ResearchStudy.
   'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. ' +
   'State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>' }
 
-for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed request'] as const) test(
+for (const mode of ['active', 'receipts', 'unverified', 'no study', 'baseline', 'failed request'] as const) test(
   'resuming delivery preserves the gateway limits for ' + mode, async () => {
     const baseline = mode === 'baseline'
     let sent = 0
@@ -99,7 +99,8 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
       const withReceipts = { ...reminder, text: reminder.text.replace('Give a concise',
         'New receipts in order: abcdef012345abcdef012345 read abcdef012345 usable. ' +
         'Incomplete evidence window. Do not claim full coverage. Give a concise') }
-      const recovery = [resume, mode === 'receipts' ? withReceipts : reminder]
+      const withoutReadback = { ...withReceipts, text: withReceipts.text.replace('New receipts', 'Report the unverified file status explicitly. Separate saving, complete readback and execution. New receipts') }
+      const recovery = [resume, mode === 'receipts' ? withReceipts : mode === 'unverified' ? withoutReadback : reminder]
       async function send(content: unknown[], changes: Record<string, unknown> = {}, role = 'user') {
         const response = await fetch(gateway.endpoint + '/v1/messages', {
           method: 'POST', headers: { 'x-api-key': gateway.key },
@@ -114,7 +115,7 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
       expect(await send(mode === 'no study' ? [result] : [result, notice], regular)).toBe(200)
       expect(await send(recovery)).toBe(400)
       expect(await send([result], regular)).toBe(status)
-      if (mode !== 'active' && mode !== 'receipts') {
+      if (mode !== 'active' && mode !== 'receipts' && mode !== 'unverified') {
         expect(await send(recovery)).toBe(400)
         expect(gateway.receipts).toHaveLength(2)
         return
@@ -125,6 +126,7 @@ for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed reques
         [resume, { ...reminder, text: reminder.text + 'untrusted' }],
         [resume, { ...reminder, text: reminder.text.replace('Give a concise', 'Unknown instruction. Give a concise') }],
         [resume, { ...withReceipts, text: withReceipts.text.replace('abcdef012345', 'injected') }],
+        [resume, { ...withoutReadback, text: withoutReadback.text.replace('unverified', 'verified') }],
       ]) expect(await send(invalid)).toBe(400)
       expect(await send(recovery, {}, 'assistant')).toBe(400)
       for (const change of [

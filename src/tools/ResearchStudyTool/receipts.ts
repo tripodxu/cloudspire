@@ -20,8 +20,18 @@ export type StudyReceipt = {
   complete?: boolean
   /** A matching built-in write started before this read finished in this turn. */
   generated?: boolean
+  /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
+  writtenDigest?: string
+  writtenBy?: string
   /** Local exact-match material only. Never serialize this field into tool output. */
   text: string
+}
+
+export function verifiedReadBack(write: StudyReceipt, read: StudyReceipt): boolean {
+  return write.tool === 'Write' && write.kind === 'write' && write.state === 'ok' && !!write.artifact &&
+    read.tool === 'Read' && read.kind === 'read' && read.state === 'ok' && read.complete === true &&
+    read.artifact === write.artifact && read.started > write.index && read.writtenBy === write.id &&
+    !!write.writtenDigest && write.writtenDigest === read.digest && read.digest === fingerprint(read.text)
 }
 
 type StudyHistory = {
@@ -102,6 +112,20 @@ function artifactKey(tool: string, input: Record<string, unknown>) {
   if (['Read', 'Write', 'Edit'].includes(tool) && typeof path === 'string' && path.trim()) {
     return fingerprint(['file', path])
   }
+}
+
+// Use only the request visible in this turn. The native result can contradict
+// it (for example after a hook), never supply missing text or an Edit's postimage.
+function writtenDigest(input: Record<string, unknown>, metadata: unknown) {
+  const { content } = input
+  if (typeof content !== 'string' || !content.isWellFormed() || content.includes('\0') || 'study_draft' in input) return
+  if (metadata != null && (!record(metadata) ||
+      ('type' in metadata && metadata.type !== 'create' && metadata.type !== 'update') ||
+      ('filePath' in metadata && metadata.filePath !== input.file_path) ||
+      ('content' in metadata && metadata.content !== content))) return
+  // Match readFileInRange: one UTF-8 BOM and one CR at each line end are
+  // invisible to Read. Preserve every other character, including the final LF.
+  return fingerprint(content.replace(/^\uFEFF/, '').replace(/\r(?=\n|$)/g, ''))
 }
 
 function readText(text: string, details: Record<string, unknown>, input: Record<string, unknown>) {
@@ -226,7 +250,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   history.available = true
   history.turnScope = fingerprint(['study', prompt])
   const launches = new Map<string, Launch | null>()
-  const writes = new Map<string, number>()
+  const writes = new Map<string, { first: number, latest: StudyReceipt }>()
   let remaining = maxTurnChars
   for (const pair of pairs) {
     const { call, block, index, metadata } = pair
@@ -269,15 +293,22 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     const result = classify(pair, call.input, text, launches)
     const digest = fingerprint(result.text)
     const artifact = artifactKey(call.tool, call.input)
-    if (artifact && result.kind === 'write' && result.state !== 'failed') {
-      writes.set(artifact, Math.min(writes.get(artifact) ?? Infinity, call.started))
-    }
     const id = fingerprint([prompt, call.uuid, call.id, pair.uuid, result.requestDigest, digest, result.state]).slice(0, 24)
-    history.receipts.push({ id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) })
+    const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
+    const prior = artifact ? writes.get(artifact) : undefined
+    if (artifact && result.kind === 'write' && result.state !== 'failed') {
+      if (call.tool === 'Write' && result.state === 'ok' && (!prior || prior.latest.index < call.started)) {
+        receipt.writtenDigest = writtenDigest(call.input, metadata)
+      }
+      writes.set(artifact, { first: Math.min(prior?.first ?? Infinity, call.started), latest: receipt })
+    } else if (call.tool === 'Read' && prior && prior.latest.index < call.started && prior.latest.writtenDigest) {
+      receipt.writtenBy = prior.latest.id
+    }
+    history.receipts.push(receipt)
   }
   for (const receipt of history.receipts) {
     if (receipt.tool === 'Read') {
-      receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact) ?? Infinity) < receipt.index
+      receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact)?.first ?? Infinity) < receipt.index
     }
   }
   return history

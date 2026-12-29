@@ -6,7 +6,7 @@ import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './c
 import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
-import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
 import { programStep } from './fileStep.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
@@ -352,15 +352,25 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   const blocked = assessments.filter(item => item.verdict === 'blocked').length
   const partial = assessments.some(item => item.verdict === 'inconclusive' || item.verdict === 'blocked')
   if (history.truncated && assessments.some(item => item.verdict === 'supported' || item.verdict === 'refuted')) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
-  const artifacts = new Set<string>()
+  // Count only matching native writes and later reads from this plan. An
+  // omitted deliveries array must not hide a successful read or infer that
+  // every requested artifact exists. An explicit list is checked verbatim.
+  const checked = new Map<string, string>()
+  if (!history.truncated) {
+    const writes = new Map(history.receipts.filter(row => row.kind === 'write' && row.started > state.index)
+      .map(row => [row.id, row]))
+    for (const read of history.receipts) {
+      const write = read.writtenBy && writes.get(read.writtenBy)
+      if (write && verifiedReadBack(write, read) && !state.sources.get(read.id)?.superseded) {
+        checked.set(read.id, write.id)
+      }
+    }
+  }
+  const artifacts = new Set(input.deliveries ? [] : checked.values())
   for (const item of input.deliveries ?? []) {
-    const write = state.sources.get(item.write)
-    const read = state.sources.get(item.read)
-    if (write?.kind !== 'write' || write.state !== 'ok' || !write.artifact || read?.kind !== 'read' ||
-        !read.complete || read.superseded || read.state !== 'ok' || read.artifact !== write.artifact || read.started <= write.index ||
-        [...state.sources.values()].some(row => row.kind === 'write' && row.state !== 'failed' && row.artifact === write.artifact && row.index > write.index)) {
-      issues.push({ code: 'delivery', advice: 'Read the complete deliverable after its last successful write, in a separate call.' })
-    } else artifacts.add(write.artifact)
+    if (checked.get(item.read) !== item.write) {
+      issues.push({ code: 'delivery', advice: 'Verify the complete file after its last Write, in a separate Read. Its text must match the saved content.' })
+    } else artifacts.add(item.write)
   }
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)
