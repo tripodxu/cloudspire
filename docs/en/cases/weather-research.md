@@ -42,6 +42,12 @@ Show only the column names, do not calculate
 
 The example lists `issue_time`, `valid_time` and the other column names. Specify one file per request. Even for a large table, this reads only the first line and skips data rows and statistics. The UTF-8 header can be up to **12 KiB**, including any byte order mark (BOM) and excluding the line ending. Use at least two unique, nonempty column names. For this header-only request, standard double-quoted fields are supported on a single line.
 
+Keep the inventory or header open and ask a follow-up in the same box. Replace `valid_time` with a field from the result.
+
+> What units does this file declare for valid_time?
+
+Matching fields appear first. Expand the list for the others. This follow-up uses the current inventory without reopening the file or calling the model. A CSV header lists names only, so it cannot confirm units, actual values or missing observations. Send the path again to refresh the inventory after the file changes.
+
 1. **Inspect the entire small table.** Send the actual CSV or TSV file path by itself in a new message. Expand **Columns and missing values** for counts of present and missing values per column. A column shows a mean and range if at least one value is present and all present values are finite numbers.
 2. **Compare two columns.** Keep the result open and follow up in the same box. Replace the names below with the actual column headings. You can omit the path in a follow-up or send the question and path on separate lines in the first message.
 
