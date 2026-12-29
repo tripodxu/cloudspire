@@ -459,6 +459,27 @@ test('a repair ticket asks for just the faulty rows, without echoing identifiers
   expect(note(1)).not.toContain('repair.id')
 })
 
+test('a failed or missing review supersedes earlier completion and repair reminders until a valid review', () => {
+  const review = (id: string, status: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status, ...(status === 'revise' && { repair: { id: 'f'.repeat(24) } }),
+  }))
+  for (const status of ['reviewed', 'partial', 'revise']) {
+    const before = [...active, ...review('old', status)] as Message[]
+    const failure = denied('new', 'ResearchStudy', { action: 'review', claim: 'private' })
+    for (const attempt of [failure, failure.slice(0, 1)]) {
+      const rows = [...before, ...attempt]
+      const reminder = note(rows, 2)
+      expect(reminder).toContain('latest review failed or is missing')
+      expect(reminder).toContain('Review all objectives')
+      expect(reminder).not.toMatch(/resume|repair\.id|private|flagged replacement|ffffffff/)
+      expect(note(rows, 1)).toBe(note(before, 1))
+      expect(note(rows, 1)).toContain('Never imply a failed or missing review passed.')
+      expect(note([...rows, ...review('repair', 'revise')] as Message[], 3)).toContain('repair.id')
+      expect(note([...rows, ...review('done', 'partial')] as Message[], 3)).toBe('')
+    }
+  }
+})
+
 test('successive failed reviews spend the next request on a qualified answer or a specific fix', () => {
   const revise = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
     action: 'review', status: 'revise', issues: [{ code: 'execution', advice: 'private wording should stay out' }],

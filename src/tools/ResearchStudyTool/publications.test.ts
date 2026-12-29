@@ -40,6 +40,60 @@ function turn() {
   return { rows, add, run, read, plan, objective }
 }
 
+test('a failed or incomplete later review withdraws citations until a fresh review succeeds', () => {
+  for (const kind of ['missing', 'invalid', 'mismatch', 'failed']) {
+    const s = turn()
+    s.run(s.plan)
+    const basis = s.read(first)
+    const check = { action: 'review', assessments: [
+      { id: 'a', verdict: 'inconclusive', claim: 'One result.', basis, limitation: 'No replication.' },
+    ] }
+    expect(s.run(check).status).toBe('partial')
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+    s.add('ResearchStudy', check, { action: 'review', status: 'partial' },
+      kind === 'mismatch' ? '{"action":"review","status":"reviewed"}' : 'incomplete')
+    if (kind === 'missing') s.rows.pop()
+    if (kind === 'failed') {
+      const msg = s.rows.at(-1) as unknown as { message: { content: { is_error?: boolean }[] } }
+      msg.message.content[0]!.is_error = true
+    }
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+    expect(s.run(check).status).toBe('partial')
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+  }
+})
+
+test('a read-back report cannot pass review with a made-up DOI, a swapped quotation or a source that was replaced', () => {
+  const s = turn()
+  s.run({ ...s.plan, deliverable: 'document' })
+  const basis = s.read(first)
+  const check = s.read(other)
+  const review = { action: 'review', assessments: [
+    { id: 'a', verdict: 'supported', claim: 'Both report findings.', basis, check },
+  ] }
+  function publish(content: string, path = '/private/report.md') {
+    s.add('Write', { file_path: path, content }, { filePath: path, content, type: 'create' }, 'Saved.')
+    const lines = content.split('\n')
+    s.add('Read', { file_path: path }, { type: 'text', file: { filePath: path, startLine: 1,
+      numLines: lines.length, totalLines: lines.length, content } }, lines.map((v, i) => (i + 1) + '\t' + v).join('\n'))
+  }
+  const valid = 'Fixture (2020) reports “' + basis.quote + '”\n\nDOI: ' + first.doi
+  publish('print("10.0000/not_a_paper")', '/private/example.py')
+  publish(valid)
+  expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
+  for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote)]) {
+    publish(bad)
+    const rejected = s.run(review)
+    expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+    expect(JSON.stringify(rejected)).not.toMatch(/unknown|private|Fixture|0000\//)
+    expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  }
+  publish(valid)
+  expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
+  s.read({ ...first, doi: '10.0000/new-edition' })
+  expect(s.run(review).status).toBe('revise')
+})
+
 test('a short revision retains only actually revalidated sources for the completed assessment set', () => {
   const s = turn()
   s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })

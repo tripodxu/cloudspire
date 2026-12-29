@@ -250,7 +250,7 @@ test('shell descriptions, timeouts and wrapper choice do not establish an indepe
 
 test('only successful, parseable and source-bound self calls become independent checkpoints', () => {
   const input = { action: 'review', ids: ['a'] }
-  const data = { status: 'ok', review: 'recorded' }
+  const data = { action: 'review', status: 'reviewed' }
   const rows = [prompt(), call('a', STUDY_TOOL_NAME, input), result('a', JSON.stringify(data), data),
     call('b', STUDY_TOOL_NAME), result('b', JSON.stringify(data), undefined, true),
     call('c', STUDY_TOOL_NAME), result('c', 'not json'),
@@ -260,7 +260,65 @@ test('only successful, parseable and source-bound self calls become independent 
   expect(report.checkpoints).toEqual([{ input, result: data, started: 1, index: 2 }])
   input.ids.push('changed')
   data.status = 'changed'
-  expect(report.checkpoints[0]).toMatchObject({ input: { ids: ['a'] }, result: { status: 'ok' } })
+  expect(report.checkpoints[0]).toMatchObject({ input: { ids: ['a'] }, result: { status: 'reviewed' } })
+})
+
+test('a missing or unverifiable review remains pending without manufacturing a checkpoint', () => {
+  const invoke = (id: string) => call(id, STUDY_TOOL_NAME, { action: 'review', claim: 'private failure' })
+  const value = JSON.stringify({ action: 'review', status: 'reviewed' })
+  const rows = [prompt(), call('initial', STUDY_TOOL_NAME, { action: 'review' }), result('initial', value)]
+  const original = collect(...rows).checkpoints
+  expect(original).toHaveLength(1)
+  for (const attempt of [
+    [invoke('b')],
+    [invoke('b'), result('b', value, undefined, true)],
+    [invoke('b'), result('b', value, { action: 'review', status: 'revise' })],
+    [invoke('b'), result('b', value.slice(0, -1))],
+    [invoke('b'), result('b', ' '.repeat(128 * 1024) + value)],
+    [invoke('b'), result('b', '{"action":"inspect","status":"reviewed"}')],
+    [invoke('b'), result('b', '{"action":"review","status":"unavailable"}')],
+    [invoke('b'), { ...result('b', value), sourceToolAssistantUUID: 'call-initial' }],
+    [invoke('b'), result('b', value), result('b', 'private', undefined, true)],
+    [invoke('b'), invoke('b'), result('b', value)],
+    [result('b', value), invoke('b')],
+  ]) {
+    const history = collect(...rows, ...attempt)
+    expect(history.reviewPending).toBe(rows.length + attempt.findLastIndex(row => row.type === 'assistant'))
+    expect(history.checkpoints).toEqual(original)
+    expect(JSON.stringify(history)).not.toContain('private failure')
+  }
+})
+
+test('review pending follows request order, survives a sibling success and clears on a later valid review', () => {
+  const invoke = (id: string) => call(id, STUDY_TOOL_NAME, { action: 'review' })
+  const done = (id: string, status = 'reviewed') => result(id, JSON.stringify({ action: 'review', status }))
+  const rows = [prompt(), invoke('a'), invoke('b'), result('b', 'error', undefined, true), done('a')]
+  expect(collect(...rows).reviewPending).toBe(2)
+  const batch = { ...invoke('a'), message: { content: [...invoke('a').message.content, ...invoke('b').message.content] } }
+  expect(collect(prompt(), batch, done('a')).reviewPending).toBe(1)
+  for (const status of ['revise', 'reviewed', 'partial']) {
+    expect(collect(...rows, invoke('c'), done('c', status)).reviewPending).toBeUndefined()
+    expect(collect(prompt(), invoke('a'), invoke('b'), done('b', status), result('a', 'error', undefined, true))
+      .reviewPending).toBeUndefined()
+  }
+  expect(collect(...rows, prompt('new')).reviewPending).toBeUndefined()
+  expect(collect(prompt(), { ...invoke('a'), isSidechain: true }, call('b', 'Other', { action: 'review' }))
+    .reviewPending).toBeUndefined()
+  expect(collectStudyReceipts(rows as Message[], 'child').reviewPending).toBeUndefined()
+})
+
+test('only a native text report Write gets an internal document marker', () => {
+  const report = (name: string, file_path: unknown) => collect(prompt(),
+    call('w', name, { file_path, content: 'report' }), result('w', 'saved')).receipts[0]!
+  for (const file of ['private.md', 'private.MARKDOWN', 'private.Txt']) {
+    const receipt = report('Write', file)
+    expect(receipt.document).toBe(true)
+    expect(JSON.stringify(receipt)).not.toContain('private')
+  }
+  for (const tool of ['Read', 'Edit', 'mcp__store__write']) expect(report(tool, 'private.md').document).toBeUndefined()
+  for (const file of ['a.md.py', 'a.csv', 'filemd', 'a.txt/other', null, ['a.md']]) {
+    expect(report('Write', file).document).toBeUndefined()
+  }
 })
 
 test('cleared outputs, notices, non-text contents and oversized results cannot prove an exact claim', () => {

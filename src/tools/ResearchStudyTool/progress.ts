@@ -79,12 +79,13 @@ export function withStudyReminder(
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
   const { status, action, repair } = latest.result as { status?: string, action?: string, repair?: { id?: unknown } }
-  const canRepair = status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
+  const pending = history.reviewPending !== undefined
+  const canRepair = !pending && status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
     /^[a-f0-9]{24}$/.test(repair.id)
   // The query loop uses array identity to keep a study active. A restricted
   // retry must retain a pending file goal without offering file operations.
   const file = fileStep(history, tools, { remaining, recovering, discardedWrite })
-  const reviewed = status === 'reviewed' || status === 'partial'
+  const reviewed = !pending && action === 'review' && (status === 'reviewed' || status === 'partial')
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
   // A checked script may predate an inspection or review. Resolve the full
@@ -96,7 +97,7 @@ export function withStudyReminder(
         .filter(Boolean).join(' ')
     })
   const previous = checkpoints.at(-2)
-  const repeated = !recent.length && [previous, latest].every(entry => {
+  const repeated = !pending && !recent.length && [previous, latest].every(entry => {
     const result = entry?.result as { action?: string, status?: string } | undefined
     return result?.action === 'review' && result.status === 'revise'
   })
@@ -108,9 +109,10 @@ export function withStudyReminder(
     remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
+    pending && remaining !== 1 && 'The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets. Any new review must cover all objectives.',
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
-    review && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
+    review && !pending && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       (file?.blocked ? 'Qualify the result or mark blocked.' : 'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.'),
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',

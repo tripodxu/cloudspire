@@ -26,6 +26,8 @@ export type StudyReceipt = {
   /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
   writtenDigest?: string
   writtenBy?: string
+  /** Native text report. Internal only; never expose the file name. */
+  document?: true
   /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
   program?: string
   programOutput?: boolean
@@ -49,6 +51,8 @@ type StudyHistory = {
   receipts: StudyReceipt[]
   library?: { input: Record<string, unknown>, result?: Record<string, unknown> }[]
   truncated: boolean
+  /** Start row of the latest review batch if any of its results cannot be verified. */
+  reviewPending?: number
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
 }
 type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
@@ -289,6 +293,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   const seen = new Set<string>()
   const invalid = new Set<string>()
   const pairs: Pair[] = []
+  let lastReview: { started: number, missing: number } | undefined
   for (let index = start + 1; index < rows.length; index++) {
     const row = rows[index]!
     if ((row.type !== 'assistant' && row.type !== 'user') || !visible(row) || !row.uuid) continue
@@ -296,6 +301,12 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     for (const block of blocks) {
       const use = row.type === 'assistant' && block.type === 'tool_use'
       if (!use && !(row.type === 'user' && block.type === 'tool_result')) continue
+      // Count requests before pairing. A late result from an older review or
+      // a sibling in the same batch cannot stand in for a missing response.
+      if (use && block.name === STUDY_TOOL_NAME && record(block.input) && block.input.action === 'review') {
+        if (lastReview?.started === index) lastReview.missing++
+        else lastReview = { started: index, missing: 1 }
+      }
       const id = use ? block.id : block.tool_use_id
       if (typeof id !== 'string' || !id.trim() || id.length > 512) continue
       if (use) {
@@ -351,6 +362,11 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
       try {
         const result: unknown = JSON.parse(text)
         if (!record(result) || (metadata !== undefined && fingerprint(metadata) !== fingerprint(result))) continue
+        if (call.input.action === 'review' || result.action === 'review') {
+          if (call.input.action !== 'review' || result.action !== 'review' ||
+              (result.status !== 'reviewed' && result.status !== 'partial' && result.status !== 'revise')) continue
+          if (lastReview?.started === call.started) lastReview.missing--
+        }
         history.checkpoints.push({ input: JSON.parse(request), result, started: call.started, index })
       } catch { /* A partial or malformed checkpoint is not evidence. */ }
       continue
@@ -362,6 +378,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
     if (artifact && (result.kind === 'read' || result.kind === 'write') && typeof call.input.file_path === 'string') {
       receipt.fileKey = dependencyKey(call.input.file_path)
+      if (call.tool === 'Write' && /\.(?:md|markdown|txt)$/i.test(call.input.file_path)) receipt.document = true
     }
     const prior = artifact ? writes.get(artifact) : undefined
     if (artifact && range && changed(versions, artifact, range)) receipt.versionChanged = true
@@ -376,6 +393,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     }
     history.receipts.push(receipt)
   }
+  if (lastReview?.missing) history.reviewPending = lastReview.started
   for (const receipt of history.receipts) {
     if (receipt.tool === 'Read') {
       receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact)?.first ?? Infinity) < receipt.index

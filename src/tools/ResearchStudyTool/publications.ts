@@ -41,7 +41,7 @@ export function verifiedStudyPlan(entry: History['checkpoints'][number]) {
 // Recheck the actual body passage, not a model-supplied title or the text
 // of a tool result. A later rejected revision supersedes an earlier review.
 function reviewedPapers(history: History, start: number): Paper[] {
-  if (history.truncated) return []
+  if (history.truncated || history.reviewPending !== undefined) return []
   const entry = history.checkpoints.findLast(item => item.index > start &&
     !['inspect', 'stage'].includes(String((item.input as { action?: string }).action)))
   if (!entry) return []
@@ -49,18 +49,26 @@ function reviewedPapers(history: History, start: number): Paper[] {
   const result = entry.result as { action?: string; status?: string; assessments?: unknown }
   if (!input.success || input.data.action !== 'review' || result.action !== 'review' ||
       (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return []
-  const sources = studySources(history.receipts)
-  const papers: Paper[] = []
   const { fullReview } = require('./review.js') as typeof import('./review.js')
   const complete = fullReview(history, input.data, entry.started)
   if (!complete) return []
-  for (const row of complete.assessments) {
-    const item = result.assessments.find(r => r?.id === row.id && r.verdict === row.verdict)
+  return linkedPapers(complete.assessments, result.assessments, studySources(history.receipts), entry.started)
+}
+
+type Assessment = { id: string, verdict: string, basis?: EvidenceLink, check?: EvidenceLink }
+type AssessmentProof = { id: string, verdict: string, links?: unknown }
+
+function linkedPapers(
+  claims: Assessment[], results: AssessmentProof[], sources: ReturnType<typeof studySources>, before: number,
+): Paper[] {
+  const papers: Paper[] = []
+  for (const row of claims) {
+    const item = results.find(r => r?.id === row.id && r.verdict === row.verdict)
     if (!Array.isArray(item?.links)) continue
     for (const link of [row.basis, row.check]) {
       if (!link?.paper || !link.quote) continue
       const source = sources.get(link.id)
-      if (!source || source.index >= entry.index) continue
+      if (!source || source.index >= before) continue
       const proof = auditLink(link, sources)
       if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
       if (item.links.some((p: Record<string, unknown>) => p?.id === link.id && p.paper === 'located' &&
@@ -387,6 +395,17 @@ function display(text: string, papers: Paper[], literature: boolean) {
   }
   flush()
   return output.join('')
+}
+
+// Apply the same citation checks to the exact read-back text before
+// accepting a native report. Never rewrite the saved file or publish its text.
+export function checkReportCitations(
+  documents: Iterable<string>, claims: Assessment[], results: AssessmentProof[],
+  sources: ReturnType<typeof studySources>, literature: boolean,
+) {
+  const papers = linkedPapers(claims, results, sources, Infinity)
+  for (const text of documents) if (display(text, papers, literature) !== text) return false
+  return true
 }
 
 export function libraryPublicationFilter(rows: readonly Message[], agentId?: string) {

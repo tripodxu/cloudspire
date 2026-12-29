@@ -8,6 +8,7 @@ import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
+import { checkReportCitations } from './publications.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { fullReview, note, objective, review, reviewRepair } from './review.js'
@@ -375,6 +376,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   // omitted deliveries array must not hide a successful read or infer that
   // every requested artifact exists. An explicit list is checked verbatim.
   const checked = new Map<string, string>()
+  const reports = new Map<string, string>()
   if (!history.truncated) {
     const writes = new Map(history.receipts.filter(row => row.kind === 'write' && row.started > state.index)
       .map(row => [row.id, row]))
@@ -382,6 +384,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       const write = read.writtenBy && writes.get(read.writtenBy)
       if (write && verifiedReadBack(write, read) && !state.sources.get(read.id)?.superseded) {
         checked.set(read.id, write.id)
+        if (write.document) reports.set(write.id, read.text)
       }
     }
   }
@@ -390,6 +393,13 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     if (checked.get(item.read) !== item.write) {
       issues.push({ code: 'delivery', advice: 'Verify the complete file after its last Write, in a separate Read. Its text must match the saved content.' })
     } else artifacts.add(item.write)
+  }
+  // A correct review of the source articles must not clear an unrelated
+  // citation in a saved report. The artifact remains untouched for repair.
+  const documents = [...reports].filter(([write]) => artifacts.has(write)).map(([, text]) => text)
+  if (!issues.length && documents.length &&
+      !checkReportCitations(documents, input.assessments, assessments, state.sources, state.plan.purpose === 'literature')) {
+    issues.push({ code: 'citation', advice: 'A saved report contains an unverified citation or quotation. Match it to an original body passage in this review, or correct the report if permitted and read it back. Otherwise disclose the unresolved file.' })
   }
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)
