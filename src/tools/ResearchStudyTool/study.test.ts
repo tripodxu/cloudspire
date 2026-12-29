@@ -38,7 +38,21 @@ function session() {
     record(name, input, quote, failed)
     return { id: last(), quote }
   }
-  return { rows, record, run, inspect, last, tool }
+  const readScript = (filePath: string, content: string) => {
+    record('Read', { file_path: filePath }, '1\t' + content, false, { type: 'text',
+      file: { filePath, startLine: 1, numLines: 1, totalLines: 1, content } })
+    return last()
+  }
+  const command = (value: string, quote: string, details = {}) => {
+    record('Bash', { command: value }, quote, false, { interrupted: false, stdout: quote, stderr: '', ...details })
+    return { id: last(), quote }
+  }
+  const calculate = (quote: string, name = 'estimate') => {
+    const file = '/analysis/' + name + '.py'
+    readScript(file, 'from analysis import ' + name + ' as method; method()')
+    return command('python3 ' + file, quote)
+  }
+  return { rows, record, run, inspect, last, tool, readScript, command, calculate }
 }
 
 test('one bounded main-turn scope, ordinary provider schema and no raw content, even on a failed inspection', () => {
@@ -67,9 +81,79 @@ test('one bounded main-turn scope, ordinary provider schema and no raw content, 
   expect(s.inspect()).toMatchObject({ status: 'idle', receipts: [] })
 })
 
+test('analysis distinguishes completed commands from direct runs of an inspected program', () => {
+  const s = session()
+  s.run({ ...plan, deliverable: 'program' })
+  const check = s.tool('Read', { file_path: '/data/sensor' }, 'Independent instrument record')
+  const path = '/private/assessment.py'
+  const line = 'python3 -I -B ' + path
+  const content = 'from evaluation import calculate; calculate()'
+  const early = s.command(line, 'Too early to match a file')
+  s.record('Write', { file_path: path, content }, 'Created a file')
+  const unread = s.command(line, 'File never checked')
+  s.readScript(path, 'different contents')
+  const mismatch = s.command(line, 'Text differs from the saved program')
+  const script = s.readScript(path, content)
+  const unlinked = [
+    s.command('pwd', 'A directory'),
+    s.command('echo outcome', 'A positive result'),
+    s.command('python3 /other/assessment.py', 'A different program'),
+    s.command(line, 'Inconsistent result', { stdout: 'different output' }),
+    s.tool('Bash', { command: line }, 'Missing completion metadata'),
+    early, unread, mismatch,
+  ]
+  for (const basis of unlinked) {
+    const result = s.run(review({ basis, check }))
+    expect(result).toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'execution' })]) })
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+  const basis = s.command(line, 'Measured score = 0.41')
+  const inspection = s.inspect()
+  expect(inspection.receipts[0]).toMatchObject({ id: basis.id, programRead: script })
+  expect(JSON.stringify(inspection)).not.toMatch(/private|evaluation|python3|assessment\.py/)
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  const repeated = s.command(line + ' --test', 'A second result of 0.5')
+  expect(s.run(review({ basis, check: repeated }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  expect(s.run(review({ basis, check: unlinked[1] }))).toMatchObject({ status: 'revise' })
+  s.record('Write', { file_path: path, content: 'corrected()' }, 'Replaced the program')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+  expect(JSON.stringify(s.inspect())).not.toContain('programRead')
+  s.readScript(path, 'corrected()')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+  const corrected = s.command(line, 'New result is 0.35')
+  expect(s.run(review({ basis: corrected, check }))).toMatchObject({ status: 'reviewed' })
+})
+
+test('a background analysis needs a successful output for the original launch, prior read and unchanged script', () => {
+  const s = session()
+  s.run(plan)
+  const path = '/analysis/run.py'
+  const check = s.tool('Read', { file_path: '/sensor' }, 'Independent instrument record')
+  const launch = (job: string) => {
+    s.record('Bash', { command: 'python3 ' + path, run_in_background: true }, 'started', false,
+      { backgroundTaskId: job, interrupted: false })
+    return { id: s.last(), quote: 'started' }
+  }
+  const poll = (job: string, exitCode = 0, output = 'score = 0.5') => {
+    s.record('TaskOutput', { task_id: job }, '<output>\nscore = 0.5\n</output>', false,
+      { retrieval_status: 'success', task: { task_id: job, task_type: 'local_bash', status: 'completed', output, exitCode } })
+    return { id: s.last(), quote: 'score = 0.5' }
+  }
+  launch('early')
+  const read = s.readScript(path, 'from estimation import score')
+  for (const basis of [poll('early'), launch('running'), launch('failed'), poll('failed', 2), launch('mismatch'), poll('mismatch', 0, 'other')]) {
+    expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+  }
+  const basis = poll('running')
+  expect(s.inspect().receipts[0]).toMatchObject({ programRead: read })
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  s.readScript(path, 'from updated import score')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+})
+
 test('execution cannot be replaced by a script, a stale result, a failed job, a second read or an identical rerun', () => {
   const s = session()
-  const before = s.tool('Bash', { command: 'old' }, 'old run before planning')
+  const before = s.calculate('old run before planning', 'old')
   s.run(plan)
   const check = s.tool('Read', { file_path: 'independent' }, 'Independent instrument record')
   for (const basis of [before, check,
@@ -79,9 +163,9 @@ test('execution cannot be replaced by a script, a stale result, a failed job, a 
     s.tool('Write', { file_path: 'file' }, 'Code saved to file')]) {
     expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
   }
-  const basis = s.tool('Bash', { command: 'test' }, 'paired error was 2.3')
-  for (const other of [s.tool('Bash', { command: 'test' }, 'different output'),
-    s.tool('PowerShell', { command: 'different' }, basis.quote)]) {
+  const basis = s.calculate('paired error was 2.3')
+  for (const other of [s.command('python3 /analysis/estimate.py', 'different output'),
+    s.calculate(basis.quote, 'different')]) {
     expect(s.run(review({ basis, check: other }))).toMatchObject({ status: 'revise' })
   }
   const out = s.run(review({ basis, check }))
@@ -89,7 +173,7 @@ test('execution cannot be replaced by a script, a stale result, a failed job, a 
   expect(JSON.stringify(out)).not.toContain(check.quote)
   expect(s.run(review({ basis, check, verdict: 'supported' }))).toMatchObject({ status: 'revise' })
   expect(s.run(review({ basis, check, verdict: 'supported', change: 'Reinterpreted' }))).toMatchObject({ status: 'revise' })
-  const repeat = s.tool('Bash', { command: 'corrected' }, 'Recomputed on common mask')
+  const repeat = s.calculate('Recomputed on common mask', 'corrected')
   expect(s.run(review({ basis: repeat, check, verdict: 'supported', change: 'Rebuilt mask' }))).toMatchObject({ status: 'reviewed' })
 })
 
@@ -150,7 +234,7 @@ test('a timestamped inventory distinguishes the documented measurement window, o
   }
   const circular = s.run(review({ basis, check: input.windowProof }))
   expect(circular).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }, { code: 'reversal' }] })
-  const independent = s.tool('Bash', { command: 'check independent sample' }, 'A separate sensor recorded no matches.')
+  const independent = s.calculate('A separate sensor recorded no matches.', 'new_sensor')
   expect(s.run(review({ basis, check: independent, change: 'Checked another sensor with complete coverage.' })))
     .toMatchObject({ status: 'reviewed' })
   const corrected = s.run({ ...input, series: { ...series, stamp: 'instant', durationMinutes: undefined }, windowProof: undefined })
@@ -510,7 +594,7 @@ test('a same-path replacement or missing write content cannot verify a native de
 test('only a later matching read can check a written deliverable, and later edits invalidate it', () => {
   const s = session()
   s.run(plan)
-  const basis = s.tool('Bash', { command: 'estimate' }, 'Model error = 1')
+  const basis = s.calculate('Model error = 1')
   const check = s.tool('Read', { file_path: 'second' }, 'Independent test')
   const write = s.tool('Write', { file_path: 'report', content: 'Validation report' }, 'Created a file').id
   const input = (read: string) => ({ ...review({ basis, check }), deliveries: [{ write, read }] })
@@ -624,7 +708,7 @@ test('distinct files for one paper, including a changed version label, cannot ac
 test('no accidental verification of observed number prefixes or slices of generated output', () => {
   const s = session()
   s.run(plan)
-  const basis = s.tool('Bash', { command: 'compute' }, 'Measured bias: -12.3456')
+  const basis = s.calculate('Measured bias: -12.3456')
   const check = s.tool('Read', { file_path: 'second' }, 'Independent test')
   for (const quote of ['Measured bias: -1', 'Measured bias: -12', '12.3456']) {
     expect(s.run(review({ basis: { ...basis, quote }, check }))).toMatchObject({ status: 'revise' })
@@ -714,7 +798,7 @@ test('independently aligned tables support one objective without stale scores or
 test('a failed paired check identifies the broken link without echoing its text', () => {
   const s = session()
   s.run(plan)
-  const basis = s.tool('Bash', { command: 'compute' }, 'A measurement was completed')
+  const basis = s.calculate('A measurement was completed')
   const check = s.tool('Read', { file_path: 'independent' }, 'This observation is different')
   const result = s.run(review({ basis, check: { ...check, quote: 'Private fabricated quotation' } }))
   expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'check' }] })

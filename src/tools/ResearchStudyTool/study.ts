@@ -242,7 +242,7 @@ function distinct(a: StudySource, b: StudySource, state: State) {
 }
 
 function execution(row: StudySource, since: number) {
-  return (row.kind === 'calculation' || row.kind === 'command') && row.started > since
+  return (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead)) && row.started > since
 }
 
 function assess(row: Assessment, state: State, issues: Issue[]) {
@@ -285,8 +285,11 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const issue = alignment(state, row.id)
     if (issue) warn('alignment', issue)
     const since = state.comparisons.get(row.id)?.index ?? state.index
-    if (state.plan.purpose === 'analysis' && ![a, b].some(item => item && execution(item, item.kind === 'calculation' ? state.index : since))) {
-      warn('execution', 'For an analysis, run the test after planning and alignment. Papers and saved scripts are not your own run. Without execution use inconclusive with a basis and limitation, or blocked with a limitation.')
+    if (state.plan.purpose === 'analysis') {
+      const unlinked = [a, b].some(item => item?.kind === 'command' && !execution(item, since))
+      if (unlinked || ![a, b].some(item => item && execution(item, item.kind === 'calculation' ? state.index : since))) {
+        warn('execution', 'Use an in-tool calculation or a completed run linked to a prior full program Read after planning and alignment. Ordinary command output cannot verify an analysis. Without a run use inconclusive with a basis and limitation, or blocked with a limitation.')
+      }
     }
     const earlier = state.verdicts.get(row.id)
     if (earlier && earlier.verdict !== row.verdict && (!row.change || ![a, b].some(item =>
@@ -399,6 +402,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       receipts: items.slice(offset, offset + 32).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usable(row) && !state?.samples.get(row.id)?.expired,
         ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
+        ...(row.programRead && { programRead: row.programRead }),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
       })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
   }

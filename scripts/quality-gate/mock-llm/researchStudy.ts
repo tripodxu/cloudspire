@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LiveContext } from '../agent-flow/live'
@@ -8,6 +9,13 @@ export const studyTrigger = 'MOCK_RESEARCH_STUDY '
 const prefix = 'toolu_study_'
 const intro = 'Protocol  \n'
 const limits = 'One independent split. Transfer remains untested.\n'
+const program = 'console.log("study-check:" + (6 * 7))'
+const windows = process.platform === 'win32'
+const shell = windows ? 'PowerShell' : 'Bash'
+const location = windows ? '(Get-Location).Path' : 'pwd'
+// Only the owner of the disposable workspace supplies a command. Never
+// construct one from a prompt, a tool result or a generated file.
+const programs = new Map<string, { path: string, command: string }>()
 type Result = { tool_use_id?: string; is_error?: boolean; content?: unknown }
 type Receipt = { id: string; tool: string; usable: boolean; complete?: boolean }
 
@@ -102,6 +110,15 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     }
     if (!seen('readBack')) return call('readBack', { file_path: destination }, 'Read')
   }
+  const fixture = programs.get(spec)
+  if (fixture) {
+    const read = rows.find(row => row.tool_use_id === prefix + 'program')
+    if (!read) return call('program', { file_path: fixture.path }, 'Read')
+    if (text(read).split(/\n+<system-reminder>/u, 1)[0]!.replace(/^ *1[\t→]/, '') !== program) return done
+    if (!seen('location')) return call('location', { command: location }, shell)
+    if (!seen('run')) return call('run', { command: fixture.command }, shell)
+    if (!seen('commands')) return call('commands', { action: 'inspect' })
+  }
   if (!seen('misquote')) return review('misquote', { id: holdout.id, quote: basis.quote })
   if (!seen('review')) return review('review', { id: holdout.id, quote: '"mseSkill":' + holdout.statistics.mseSkill })
   return done
@@ -110,6 +127,11 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
 export async function runResearchStudy(ctx: LiveContext, readResults: () => Result[]) {
   const files = [join(ctx.workRoot, 'study-first.csv'), join(ctx.workRoot, 'study-check.csv')]
   files.push(join(ctx.workRoot, 'study-protocol.md'))
+  const spec = JSON.stringify(files)
+  const path = join(ctx.workRoot, 'study-check.js')
+  assert.ok([process.execPath, path].every(value => /^[\p{L}\p{M}\p{N} ._:/\\+-]+$/u.test(value)),
+    'The research fixture needs literal executable and script paths')
+  const command = (windows ? '& ' : '') + "'" + process.execPath + "' '" + path + "'"
   const socket = await ctx.openSocket(await ctx.createSession())
   async function turn(spec: string) {
     const start = socket.messages.length
@@ -123,8 +145,18 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
       assert.deepEqual(end.input, { file_path: files[2], content: intro + limits })
       assert.ok(!existsSync(files[2]!), 'No part of a draft can be written before approval')
       socket.send({ type: 'permission_response', requestId: end.requestId, allowed: true, rule: 'agent-flow-live' })
-      end = await socket.waitFor(frame => ['message_complete', 'error'].includes(frame.type),
-        ctx.stepTimeoutMs, 'review follows the approved research write', start)
+      const pending = new Set([location, command])
+      while (end.type === 'permission_request') {
+        end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
+          ctx.stepTimeoutMs, 'review follows the approved research write', socket.messages.indexOf(end, start) + 1)
+        if (end.type !== 'permission_request') break
+        assert.equal(end.toolName, shell)
+        const requested = (end.input as { command?: string })?.command
+        assert.ok(requested && pending.delete(requested), 'Unexpected or repeated study command approval')
+        assert.deepEqual(end.input, { command: requested })
+        assert.equal(readFileSync(path, 'utf8'), program)
+        socket.send({ type: 'permission_response', requestId: end.requestId, allowed: true })
+      }
     }
     assert.equal(end.type, 'message_complete')
     const visible = socket.messages.slice(start).filter(msg => msg.type === 'content_delta')
@@ -148,8 +180,10 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
       '5,7,5,01,2020-10-30T02:00:00Z',
     ].join('\n'))
     writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5')
+    writeFileSync(path, program, { flag: 'wx' })
+    programs.set(spec, { path, command })
     ctx.pinRuntime(socket)
-    const rows = await turn(JSON.stringify(files))
+    const rows = await turn(spec)
     const get = (key: string) => response(rows, key)
     assert.equal(get('plan')?.status, 'planned')
     assert.deepEqual(get('inspect')?.objectives, ['fit', 'transfer'])
@@ -181,6 +215,19 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(get('append')?.parts, 2)
     assert.equal(readFileSync(files[2]!, 'utf8'), intro + limits)
     assert.match(text(rows.find(row => row.tool_use_id === prefix + 'readBack')!), /Transfer remains untested/)
+    const inspected = get('commands')
+    assert.equal(inspected?.status, 'working')
+    const hash = createHash('sha256').update(program).digest('hex').slice(0, 12)
+    const script = inspected.receipts.find((r: Receipt & { sourceHash?: string }) => r.tool === 'Read' && r.sourceHash === hash)
+    assert.ok(script?.complete && script.usable, 'The program must have a complete original Read')
+    assert.match(script.id, /^[a-f0-9]{24}$/)
+    const commands = inspected.receipts.filter((r: { kind: string }) => r.kind === 'command')
+    assert.equal(commands.length, 2)
+    const [run, ordinary] = commands // inspect returns newest first
+    assert.deepEqual([ordinary.tool, ordinary.state, run.tool, run.state], [shell, 'ok', shell, 'ok'])
+    assert.ok(!('programRead' in ordinary), 'Printing the directory must not count as a program run')
+    assert.equal(run.programRead, script.id)
+    assert.match(text(rows.find(row => row.tool_use_id === prefix + 'run')!), /^study-check:42(?:\s|$)/)
     const review = get('review')
     assert.equal(review?.status, 'partial')
     assert.equal(review.blocked, 1)
@@ -194,6 +241,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(fresh?.status, 'idle')
     assert.deepEqual(fresh.receipts, [])
   } finally {
+    if (programs.delete(spec)) rmSync(path, { force: true })
     socket.close()
     for (const path of files) rmSync(path, { force: true })
   }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { normalizeDoi } from '../../shared/researchIdentifiers.js'
 import { fingerprint } from '../../services/research/context/history.js'
-import type { StudyReceipt } from './receipts.js'
+import { type StudyReceipt, verifiedReadBack } from './receipts.js'
 import { knownInstant } from './timeAxis.js'
 
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
@@ -29,6 +29,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   superseded?: boolean
   parentDigest?: string
   observedColumn?: string
+  programRead?: string
   objective?: string
   sourceHash?: string
 }
@@ -77,6 +78,23 @@ export function studySources(rows: StudyReceipt[]): StudySources {
       items[i] = { ...item, superseded: true }
       versions.set(item.artifact, null)
     } else if (item.complete && item.state === 'ok') versions.set(item.artifact, item.digest)
+  }
+  // Link a command to an earlier complete Read of the exact program that
+  // was invoked. A changed file invalidates its older results. A generated
+  // file must also match the acknowledged Write in this turn.
+  const scripts = new Map<string, StudyReceipt>()
+  const writes = new Map<string, StudyReceipt>()
+  for (const [i, row] of rows.entries()) {
+    if (row.tool === 'Write') writes.set(row.id, row)
+    if (row.tool === 'Read' && row.artifact && row.complete && row.state === 'ok' && !items[i]?.superseded) {
+      const write = row.writtenBy && writes.get(row.writtenBy)
+      if (!row.generated || (write && verifiedReadBack(write, row))) scripts.set(row.artifact, row)
+    }
+    if (row.kind !== 'command' || row.state !== 'ok' || !row.program || !row.programOutput) continue
+    const read = scripts.get(row.program)
+    if (read && row.started > read.index) {
+      items[i] = { ...row, programRead: read.id, parentDigest: read.digest }
+    }
   }
   return new Map(items.map(row => [row.id, row]))
 }

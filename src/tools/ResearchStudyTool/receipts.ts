@@ -3,6 +3,7 @@ import type { Message } from '../../types/message.js'
 import { stripLineNumberPrefix } from '../../utils/file.js'
 import { PERSISTED_OUTPUT_TAG, TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
 import { FILE_UNCHANGED_STUB } from '../FileReadTool/prompt.js'
+import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
 
@@ -23,6 +24,9 @@ export type StudyReceipt = {
   /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
   writtenDigest?: string
   writtenBy?: string
+  /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
+  program?: string
+  programOutput?: boolean
   /** Local exact-match material only. Never serialize this field into tool output. */
   text: string
 }
@@ -46,7 +50,7 @@ type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisib
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
 type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
 type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
-type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest'>
+type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program'>
 
 const maxRows = 4096
 const maxCalls = 256
@@ -160,6 +164,9 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   let state: StudyReceipt['state'] = 'ok'
   let complete = false
   let started = call.started
+  const path = kind === 'command' ? invokedProgram(call.tool, input.command) : undefined
+  let program = path ? fingerprint(['file', path]) : undefined
+  let programOutput = false
   // A changed label, timeout or shell wrapper is not a new analysis method.
   let requestDigest = kind === 'command' && typeof input.command === 'string'
     ? fingerprint(['command', input.command.trim()]) : fingerprint([call.tool, input])
@@ -173,8 +180,13 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       state = 'pending'
       const job = details.backgroundTaskId
       if (typeof job === 'string' && job) {
-        launches.set(job, launches.has(job) ? null : { started, index, requestDigest })
+        launches.set(job, launches.has(job) ? null : { started, index, requestDigest, program })
       }
+    } else if (program) {
+      // An unconfirmed attempt can prevent duplicate launches, but a
+      // preview or missing completion metadata cannot verify a result.
+      programOutput = details.interrupted === false && typeof details.stdout === 'string' &&
+        details.stdout.trim() === text.trim() && !details.persistedOutputPath && !details.returnCodeInterpretation
     }
   } else if (call.tool === 'TaskOutput') {
     const task = record(details.task) ? details.task : {}
@@ -184,6 +196,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       // Polling an old task cannot satisfy a requirement to execute after a checkpoint.
       started = launch.started
       requestDigest = launch.requestDigest
+      program = launch.program
     }
     if (task.status === 'failed' || task.status === 'killed' || task.error ||
         (typeof task.exitCode === 'number' && task.exitCode !== 0)) state = 'failed'
@@ -192,6 +205,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
     else if (details.retrieval_status !== 'success' || task.status !== 'completed' ||
         (kind === 'command' && task.exitCode !== 0)) state = 'partial'
     text = /(?:^|\n)<output>\n([\s\S]*)\n<\/output>$/.exec(text)?.[1] ?? ''
+    programOutput = typeof task.output === 'string' && task.output.trimEnd() === text
   } else if (kind === 'delegate' && (details.status === 'async_launched' ||
       input.run_in_background === true || text.startsWith('Async agent launched successfully.'))) {
     state = 'pending'
@@ -201,7 +215,8 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
     complete = read.complete
   }
   if (state === 'ok' && !text.trim()) state = 'partial'
-  return { kind, state, text, started, requestDigest, ...(call.tool === 'Read' && { complete }) }
+  return { kind, state, text, started, requestDigest, ...(program && { program, programOutput: state === 'ok' && programOutput }),
+    ...(call.tool === 'Read' && { complete }) }
 }
 
 /** Collect only completed protocol pairs within the current main human turn.

@@ -208,6 +208,42 @@ test('only an explicit file plan with a writer reserves the save and readback tu
   expect(hint(failed)).toContain('Do not repeat')
 })
 
+test('a checked analysis program can proceed to a permitted run or a qualified review without repeating jobs', () => {
+  const path = '/private/test.py'
+  const content = 'import observations'
+  const read = pair('rBack', 'Read', { file_path: path }, '1\t' + content)
+  const file = { filePath: path, startLine: 1, numLines: 1, totalLines: 1, content }
+  const rows = (purpose: string) => [user, ...pair('plan', 'ResearchStudy', { action: 'plan', purpose, deliverable: 'program',
+    objectives: [{ id: 'a', question: 'How much?', test: 'Check a sample', alternative: 'Missing rows' }],
+  }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] })),
+  ...pair('write', 'Write', { file_path: path, content }, 'Saved'), read[0],
+  { ...read[1], toolUseResult: { type: 'text', file } }] as Message[]
+  const shell = [...fileTools, { name: 'Bash' }, { name: 'TaskOutput' }]
+  const checked = rows('analysis')
+  expect(note(checked, 4, shell)).toContain('if execution was requested and permitted')
+  expect(note(checked, 4, shell)).not.toMatch(/private|observations|\.py/)
+  for (const skip of [note(checked, 2, shell), note(checked, 4), note(rows('design'), 4, shell), note(checked, 4, shell, true)]) {
+    expect(skip).not.toContain('invoke')
+  }
+  const command = { command: 'python3 ' + path }
+  const deniedRun = [...checked, ...denied('cmd', 'Bash', command)]
+  expect(note(deniedRun, 5, shell)).toContain('Never repeat a denied command')
+  expect(note(deniedRun, 5, shell)).not.toMatch(/private|invoke|\.py/)
+  const [launch, result] = pair('run', 'Bash', { ...command, run_in_background: true }, 'Running')
+  const running = [...checked, launch, { ...result, toolUseResult: { backgroundTaskId: 'private', interrupted: false } }] as Message[]
+  expect(note(running, 4, shell)).toContain('TaskOutput')
+  expect(note(running, 4, shell)).not.toMatch(/private|invoke|\.py/)
+  expect(note(running, 4, shell.slice(0, -1))).not.toContain('TaskOutput')
+  const [poll, done] = pair('completed', 'TaskOutput', { task_id: 'private' }, '<output>\nvalue is 2\n</output>')
+  const task = { task_id: 'private', task_type: 'local_bash', status: 'completed', exitCode: 0, output: 'value is 2' }
+  const finished = [...running, poll, { ...done, toolUseResult: { retrieval_status: 'success', task } }] as Message[]
+  expect(note(finished, 4, shell)).toContain('Call review')
+  expect(note(finished, 4, shell)).not.toMatch(/private|invoke|TaskOutput|value is/)
+  const wrong = [...running, poll, { ...done, toolUseResult: { retrieval_status: 'success', task: { ...task, output: 'mismatch' } } }] as Message[]
+  expect(note(wrong, 4, shell)).toContain('could not be linked')
+  expect(note(wrong, 4, shell)).not.toMatch(/private|invoke|TaskOutput|value is/)
+})
+
 test('a multi-test program advances only after verified readback, with time for the next test and review', () => {
   const objectives = ['a', 'b'].map(id => ({ id, question: 'private subject', test: 'private test', alternative: 'private control' }))
   const rows = [user, ...pair('plan', 'ResearchStudy', { action: 'plan', purpose: 'analysis',

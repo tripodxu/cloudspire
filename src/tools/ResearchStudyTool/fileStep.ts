@@ -51,7 +51,7 @@ function failedRead(row: StudyReceipt, pending: Pending) {
 }
 
 function artifactStatus(history: History, plan: number, writers: Set<string>) {
-  const native = new Map<string, { write: StudyReceipt, state: 'read' | 'checked' | 'mismatch' }>()
+  const native = new Map<string, { write: StudyReceipt, checkedAt?: number, state: 'read' | 'checked' | 'mismatch' }>()
   const pending = new Map<string, Pending>()
   const drafts = new Map<string, number>()
   // Count distinct completed targets only to pace suggestions. A file
@@ -69,6 +69,8 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
       if (row.state === 'failed') return 'failed'
       if (row.complete && row.state === 'ok') {
         entry.state = verifiedReadBack(entry.write, row) ? 'checked' : 'mismatch'
+        if (entry.state === 'checked') entry.checkedAt ??= row.index
+        else entry.checkedAt = undefined
       }
     } else if (writers.has(row.tool)) {
       if (row.state !== 'ok') return 'failed'
@@ -104,7 +106,34 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
   if (pending.size || files.some(file => file.state === 'read')) return 'read'
   const { currentDrafts } = require('./sections.js') as typeof import('./sections.js')
   if (drafts.size || currentDrafts(history, plan).size) return 'draft'
-  return { checked: targets.size }
+  return { checked: targets.size, last: files.sort((a, b) => b.write.index - a.write.index)[0] }
+}
+
+// Suggest only the next step. An inspection has no execution authority.
+// Keep a pending launch distinct from its completion and from polling
+// an earlier launch. A review after this file ends these suggestions.
+function runStep(history: History, file: { write: StudyReceipt, checkedAt?: number }, names: Set<string>): FileStep | undefined {
+  if (!file.checkedAt || history.checkpoints.some(row =>
+    row.started > file.write.index && (row.input as { action?: string }).action === 'review')) return
+  let latest: StudyReceipt | undefined
+  for (const row of history.receipts) {
+    if (row.kind === 'command' && row.program === file.write.artifact && row.started > file.checkedAt &&
+        (!latest || row.started >= latest.started)) latest = row
+  }
+  if (!latest) return {
+    message: 'Only if execution was requested and permitted, invoke the checked script directly with its absolute path and literal arguments. Never start a duplicate. For a code-only request or unavailable execution, review now and state what remains untested.',
+  }
+  if (latest.state === 'pending') return names.has('TaskOutput') ? {
+    message: 'An analysis is still pending. Use TaskOutput for that launch if permitted. Do not start another run. Report unfinished work at the limit.',
+  } : { blocked: true, message: 'The analysis is still pending. Do not start another run or claim a result.' }
+  if (latest.state === 'failed') return {
+    blocked: true,
+    message: 'The command failed or was refused. Never repeat a denied command. For a fixable error, correct the cause, check the revised code and rerun only if permitted. Otherwise report the gap.',
+  }
+  if (!latest.programOutput) return {
+    blocked: true,
+    message: 'The reported output could not be linked to the checked program. Inspect the receipts and qualify the result. Do not assume the run succeeded.',
+  }
 }
 
 export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test, including units, exclusions and a check. Aim for about 35 lines. Leave other tests for later turns.'
@@ -148,7 +177,13 @@ export function fileStep(
     message: 'The saved contents could not be verified. Disclose the discrepancy. Do not assume a matching path proves delivery.',
   }
   if (typeof status === 'object' && status.checked) {
-    if (goal !== 'program' || (remaining !== undefined && remaining < 4)) return
+    if (goal !== 'program' || (remaining !== undefined && remaining < 3)) return
+    if (status.last && (plan.input as { purpose?: unknown }).purpose === 'analysis' &&
+        (names.has('Bash') || names.has('PowerShell'))) {
+      const next = runStep(history, status.last, names)
+      if (next) return next
+    }
+    if (remaining !== undefined && remaining < 4) return
     const count = (plan.result as { objectives: unknown[] }).objectives.length
     if (status.checked >= count || history.checkpoints.some(row =>
       row.index > plan.index && (row.input as { action?: string }).action === 'review')) return
