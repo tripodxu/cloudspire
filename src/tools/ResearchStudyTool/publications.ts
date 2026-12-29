@@ -3,6 +3,7 @@ import { isRecallPrompt, parts } from '../../services/research/context/history.j
 import { normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { libraryPapers } from './libraryPublications.js'
 import { auditLink, studySources, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
@@ -323,6 +324,12 @@ function display(text: string, papers: Paper[], literature: boolean) {
   }
   flush()
   return output.join('')
+}
+
+export function libraryPublicationFilter(rows: readonly Message[], agentId?: string) {
+  if (agentId) return
+  const papers = libraryPapers(collectStudyReceipts(rows))
+  return (text: string) => display(text, papers, true)
 }
 
 /** Construct once per visible main-turn request. No reader, model or mutable session state. */

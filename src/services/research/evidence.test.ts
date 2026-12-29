@@ -6,7 +6,7 @@ import {
   type EvidenceLink,
   type ResearchUnit,
 } from '../../shared/research.js'
-import { createEvidenceRef, resolveEvidence } from './evidence.js'
+import { createEvidenceRef, matchesEvidenceQuote, resolveEvidence } from './evidence.js'
 
 const unit: ResearchUnit = {
   scopeId: 'project-a',
@@ -20,6 +20,15 @@ const ref = createEvidenceRef(unit, 3, 7)
 const signal = new AbortController().signal
 
 describe('versioned evidence', () => {
+  test('a returned excerpt cannot be substituted or rebound to another edition or offset', () => {
+    const quote = unit.text.slice(ref.start, ref.end)
+    expect(matchesEvidenceQuote(ref, quote)).toBe(true)
+    expect(matchesEvidenceQuote(ref, quote.slice(1))).toBe(false)
+    expect(matchesEvidenceQuote({ ...ref, revision: 'later' }, quote)).toBe(false)
+    expect(matchesEvidenceQuote({ ...ref, start: ref.start + 1, end: ref.end + 1 }, quote)).toBe(false)
+    expect(matchesEvidenceQuote(ref, quote.replace('e', 'a'))).toBe(false)
+  })
+
   test('a wire round trip preserves an exact Unicode span without carrying the source text', async () => {
     const wire = JSON.stringify(ref)
     expect(wire).not.toContain('🌍')

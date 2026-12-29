@@ -184,8 +184,7 @@ function otherByline(lines: string[], title: string) {
   return false
 }
 
-function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
-  const throughQuote = text.slice(0, end)
+export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start = 3600) {
   // Mask only heading decorations, one UTF-16 code unit at a time. All
   // source offsets and the text used for identity and quote checks stay raw.
   const layout = throughQuote.replace(/[*_\u0060~【】[\]]/gu, ' ').replace(/\f/g, '\n')
@@ -208,6 +207,14 @@ function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, st
   if (input.author && !hasByline(lines.slice(range.end), input.author)) return false
   if (input.year && !hasYear(metadata, input.year)) return false
 
+  return { title, layout, first, sections, doi }
+}
+
+function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
+  const throughQuote = text.slice(0, end)
+  const header = paperHeader(input, throughQuote, start)
+  if (!header) return false
+  const { title, layout, first, sections, doi } = header
   // Running headers may repeat the same DOI. In-prose mentions of other
   // identifiers are citations, not standalone document identifiers.
   const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r?\n|\f/u).map(compact)
@@ -261,7 +268,7 @@ function metricValue(item: StudySource, metric: string) {
 // A line wrap is layout, not a change to the printed words. Keep blank
 // lines and page boundaries significant. Map back to the original offsets
 // for clipping checks, section boundaries and reproducing the quotation.
-function passage(text: string, quote: string, paper: boolean) {
+export function passage(text: string, quote: string, paper: boolean) {
   const gaps = /[ \t\r\n\u00a0]+/gu
   const space = (gap: string) => /\n[^\n]*\n/u.test(gap) ? '\n\n' : ' '
   const edits: { at: number, removed: number }[] = []

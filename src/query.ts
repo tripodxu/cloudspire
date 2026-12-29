@@ -115,7 +115,7 @@ import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay } from './query/studyDisplay.js'
 import { studyBudget, studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
-import { studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
+import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -756,8 +756,11 @@ async function* queryLoop(
           }
           stopWatching = projection?.watchRevocation(() => { contextRevoked = true })
           if (contextRevoked) break
+          const visibleRows = projection?.messages ?? messagesForQuery
           const filter = modelTools.some(tool => tool.name === 'ResearchStudy')
-            ? studyPublicationFilter(projection?.messages ?? messagesForQuery, toolUseContext.agentId) : undefined
+            ? studyPublicationFilter(visibleRows, toolUseContext.agentId)
+            : modelTools.some(tool => tool.name === 'ResearchLibrary')
+              ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
           const display = filter && createStudyDisplay(filter)
           const remaining = nextStudyBudget(turnCount)
           const requestMessages = projection?.messages ?? withStudyReminder(

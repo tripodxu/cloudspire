@@ -27,6 +27,7 @@ export type StudyReceipt = {
 type StudyHistory = {
   available: boolean
   receipts: StudyReceipt[]
+  library?: { input: Record<string, unknown>, result?: Record<string, unknown> }[]
   truncated: boolean
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
 }
@@ -238,6 +239,22 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     }
     if (text.startsWith(PERSISTED_OUTPUT_TAG) || text === TOOL_RESULT_CLEARED_MESSAGE ||
         text === `(${call.tool} completed with no output)`) text = ''
+    if (call.tool === 'ResearchLibrary') {
+      // Keep only paired visible host data. A tool with another name,
+      // a note or a search hit cannot supply selected-paper evidence.
+      if (!['catalog', 'read', 'resolve'].includes(String(call.input.action))) continue
+      let result: Record<string, unknown> | undefined
+      if (text && !block.is_error) {
+        try {
+          const wrapper: unknown = JSON.parse(text)
+          const data = record(wrapper) && wrapper.untrustedPaperData
+          if (record(data) && (metadata === undefined || fingerprint(metadata) === fingerprint(data))) result = data
+        } catch { /* A truncated library response is not a receipt. */ }
+      }
+      history.library ??= []
+      history.library.push({ input: call.input, result })
+      continue
+    }
     if (call.tool === STUDY_TOOL_NAME) {
       if (!text || block.is_error) continue
       try {

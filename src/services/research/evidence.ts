@@ -33,6 +33,13 @@ export function createEvidenceRef(unit: ResearchUnit, start: number, end: number
   return { version: 1, ...key, start, end, digest: digest(key, start, end, quote) }
 }
 
+/** Check a returned excerpt without re-reading any source. Its receipt must
+ * still come from an authorized reader for the selected edition. */
+export function matchesEvidenceQuote(ref: EvidenceRef, quote: string): boolean {
+  return quote.length === ref.end - ref.start && quote.isWellFormed() && !!quote.trim() &&
+    digest(ref, ref.start, ref.end, quote) === ref.digest
+}
+
 export async function resolveEvidence(
   scopeId: string,
   input: unknown,
@@ -58,7 +65,7 @@ export async function resolveEvidence(
     ) return { status: 'unavailable' }
     if (current.revision !== revision) return { status: 'stale' }
     const quote = fragment(current.text, ref.start, ref.end)
-    if (quote === null || digest(current, ref.start, ref.end, quote) !== ref.digest) {
+    if (quote === null || !matchesEvidenceQuote(ref, quote)) {
       return { status: 'stale' }
     }
     return { status: 'verified', ref, quote }
