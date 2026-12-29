@@ -31,6 +31,8 @@ export type StudyReceipt = {
   /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
   program?: string
   programOutput?: boolean
+  /** Opaque, non-serializable identity shared only by a launch and its paired polls in this reconstruction. */
+  launchKey?: symbol
   /** Conservative path aliases for detecting shared inputs. Never authorize a read with these. */
   fileKey?: string
   argumentFiles?: string[]
@@ -59,7 +61,7 @@ type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisib
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
 type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
 type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
-type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program' | 'argumentFiles'>
+type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program' | 'argumentFiles'> & { launchKey: symbol }
 
 const maxRows = 4096
 const maxCalls = 256
@@ -216,6 +218,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   let program = invocation ? fingerprint(['file', invocation.script]) : undefined
   let argumentFiles = invocation?.files.map(dependencyKey)
   let programOutput = false
+  let launchKey: symbol | undefined
   // A changed label, timeout or shell wrapper is not a new analysis method.
   let requestDigest = kind === 'command' && typeof input.command === 'string'
     ? fingerprint(['command', input.command.trim()]) : fingerprint([call.tool, input])
@@ -229,7 +232,8 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       state = 'pending'
       const job = details.backgroundTaskId
       if (typeof job === 'string' && job) {
-        launches.set(job, launches.has(job) ? null : { started, index, requestDigest, program, argumentFiles })
+        launchKey = Symbol()
+        launches.set(job, launches.has(job) ? null : { started, index, requestDigest, program, argumentFiles, launchKey })
       }
     } else if (program) {
       // An unconfirmed attempt can prevent duplicate launches, but a
@@ -245,6 +249,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       // Polling an old task cannot satisfy a requirement to execute after a checkpoint.
       started = launch.started
       requestDigest = launch.requestDigest
+      launchKey = launch.launchKey
       program = launch.program
       argumentFiles = launch.argumentFiles
     }
@@ -267,6 +272,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   }
   if (state === 'ok' && !text.trim()) state = 'partial'
   return { kind, state, text, started, requestDigest, range,
+    ...(launchKey && { launchKey }),
     ...(program && { program, programOutput: state === 'ok' && programOutput }),
     ...(argumentFiles?.length && { argumentFiles }),
     ...(call.tool === 'Read' && { complete }) }

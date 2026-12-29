@@ -351,11 +351,12 @@ test('an unverified repeat retires the prior execution without erasing history o
   }
 })
 
-test('one successful sibling cannot settle two identical launches in one assistant row', () => {
+test('two identical launches in one assistant row require separate completions, not repeated polls', () => {
   for (const background of [false, true]) {
     const s = session()
     s.run(plan)
     const command = 'python3 /analysis/count.py'
+    const check = s.tool('Read', { file_path: '/sensor' }, 'Independent instrument record')
     s.readScript('/analysis/count.py', 'print(count())')
     const basis = s.command(command, 'Count is 12')
     const output = 'Count is 13'
@@ -368,11 +369,21 @@ test('one successful sibling cannot settle two identical launches in one assista
       toolUseResult: pending ? { backgroundTaskId: id } : { interrupted: false, stdout: output },
       message: { content: [{ type: 'tool_result', tool_use_id: id, content: pending ? 'Started' : output }] },
     })
-    if (background) s.record('TaskOutput', { task_id: 'other' }, '<output>\n' + output + '\n</output>', false,
-      { retrieval_status: 'success', task: { task_id: 'other', task_type: 'local_bash', status: 'completed', output, exitCode: 0 } })
+    const poll = (task_id: string) => s.record('TaskOutput', { task_id }, '<output>\n' + output + '\n</output>', false,
+      { retrieval_status: 'success', task: { task_id, task_type: 'local_bash', status: 'completed', output, exitCode: 0 } })
+    if (background) {
+      poll('other')
+      poll('other')
+    }
     const items = s.inspect().receipts
     expect(items[0]).toMatchObject({ usable: true })
     expect(items.find(row => row.id === basis.id)).toMatchObject({ usable: false })
+    expect(s.run(review({ basis, check })).status).toBe('revise')
+    poll('pending')
+    const complete = s.inspect().receipts
+    expect(complete.find(row => row.id === basis.id)).toMatchObject({ usable: true })
+    expect(complete.some(row => 'launchKey' in row)).toBe(false)
+    expect(s.run(review({ basis, check })).status).toBe('reviewed')
   }
 })
 

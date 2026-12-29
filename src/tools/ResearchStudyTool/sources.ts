@@ -125,22 +125,16 @@ export function studySources(rows: StudyReceipt[]): StudySources {
   const versions = new Map<string, string | null>()
   const changed = new Map<string, number>()
   const unverified = new Map<string, number>()
-  const completed = new Map<string, { first: number, paired: boolean }>()
+  const completed = new Map<symbol, number>()
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     // Walk backwards so a complete TaskOutput resolves the pending launch
     // and earlier polls of that job. Keep its first observed success.
     if (item.kind === 'command' && item.program) {
-      const key = commandKey(item)
-      const launch = key + ':' + item.started
-      const output = completed.get(launch)
       if (item.state === 'ok' && item.programOutput) {
-        if (item.tool === 'TaskOutput') completed.set(launch, { first: item.index, paired: false })
-      } else if (item.state === 'pending' && output && !output.paired) {
-        // The receipt has no job ID. Duplicate same-row launches are
-        // ambiguous, so a successful poll can settle at most one launch.
-        if (item.tool !== 'TaskOutput') output.paired = true
-      } else {
+        if (item.launchKey) completed.set(item.launchKey, item.index)
+      } else if (item.state !== 'pending' || !item.launchKey || !completed.has(item.launchKey)) {
+        const key = commandKey(item)
         unverified.set(key, Math.max(item.started, unverified.get(key) ?? -1))
       }
     }
@@ -177,7 +171,7 @@ export function studySources(rows: StudyReceipt[]): StudySources {
     // observed before a failed or unfinished repeat of the same command.
     // An overlapping job that only completed later is a separate result.
     const key = commandKey(row)
-    const first = row.tool === 'TaskOutput' ? completed.get(key + ':' + row.started)?.first ?? row.index : row.index
+    const first = (row.launchKey && completed.get(row.launchKey)) ?? row.index
     if (first < (unverified.get(key) ?? -1)) {
       items[i] = { ...row, superseded: true }
       continue

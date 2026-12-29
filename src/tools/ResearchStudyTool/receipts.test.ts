@@ -203,8 +203,15 @@ test('a TaskOutput receipt needs a previous local command launch and a typed suc
     query('done'), answer('done'), query('failed'),
     result('failed', 'bad', { retrieval_status: 'success', task: { ...task, exitCode: 1 } }))
   expect(report.receipts[0]!.kind).not.toBe('command')
+  expect(report.receipts[0]!.launchKey).toBeUndefined()
   expect(report.receipts.slice(1).map(r => r.state)).toEqual(['pending', 'pending', 'ok', 'failed'])
   expect(report.receipts[3]!).toMatchObject({ kind: 'command', text: 'value' })
+  const launch = (id: string) => [call(id, 'Bash'), result(id, 'starting', { backgroundTaskId: 'job' })]
+  for (const boundary of [[prompt('next')], launch('duplicate')]) {
+    const history = collect(prompt(), ...launch('original'), ...boundary, query('late'), answer('late'))
+    expect(history.receipts.at(-1)!.launchKey).toBeUndefined()
+    expect(history.receipts.at(-1)!.kind).not.toBe('command')
+  }
 })
 
 test('polling after a checkpoint preserves the launch time and identity across task IDs and foreground runs', () => {
@@ -218,10 +225,11 @@ test('polling after a checkpoint preserves the launch time and identity across t
     result(id, '<output>\nscore 0.5\n</output>', { retrieval_status: 'success',
       task: { task_id: job, task_type: 'local_bash', status: 'completed', exitCode: 0 } }),
   ]
-  const report = collect(prompt(), ...launch('job'),
+  const rows = [prompt(), ...launch('job'),
     call('plan', STUDY_TOOL_NAME, { action: 'plan' }), result('plan', '{"action":"plan","status":"planned"}'),
     ...poll('job', 'late', 3000), ...poll('job', 'again', 5000), ...launch('retry'),
-    ...poll('retry', 'different-id', 6000), call('direct', 'Bash', { command }), result('direct', 'new score'))
+    ...poll('retry', 'different-id', 6000), call('direct', 'Bash', { command }), result('direct', 'new score')]
+  const report = collect(...rows)
   const [first, late, again, retry, other, direct] = report.receipts
   expect(late!.index).toBeGreaterThan(report.checkpoints[0]!.index)
   expect(late!.started).toBeLessThan(report.checkpoints[0]!.index)
@@ -231,6 +239,16 @@ test('polling after a checkpoint preserves the launch time and identity across t
   expect(other!.started).toBeGreaterThan(late!.index)
   expect(report.receipts.every(row => row.requestDigest === direct!.requestDigest)).toBe(true)
   expect(new Set(report.receipts.map(row => row.id)).size).toBe(report.receipts.length)
+  expect(first!.launchKey).toBeDefined()
+  expect(late!.launchKey).toBe(first!.launchKey)
+  expect(again!.launchKey).toBe(first!.launchKey)
+  expect(retry!.launchKey).not.toBe(first!.launchKey)
+  expect(other!.launchKey).toBe(retry!.launchKey)
+  expect(direct!.launchKey).toBeUndefined()
+  const replay = collect(...rows)
+  expect(replay.receipts[0]!.launchKey).not.toBe(first!.launchKey)
+  expect(replay.receipts.map(row => row.id)).toEqual(report.receipts.map(row => row.id))
+  expect(JSON.stringify(report.receipts)).not.toMatch(/launchKey|job|retry/)
 })
 
 test('shell descriptions, timeouts and wrapper choice do not establish an independent check', () => {
