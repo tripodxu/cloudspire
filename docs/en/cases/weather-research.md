@@ -1,17 +1,70 @@
 ---
 title: Check a weather forecast against a target
 nav_title: Forecast checks
-description: Test a rainfall total and a paired forecast, inspect the evidence, and repeat the calculations on Linux or an HPC cluster.
+description: Start weather research with one question, check forecast errors and citations, identify gaps, or recalculate offline on a local machine or cluster.
 order: 6
 ---
 
 # Check a weather forecast against a target
 
-A candidate forecast has lower mean absolute error (MAE). Did it improve by at least 1 K? Four synthetic observations and paired predictions let you check both statements by hand. Neither calculation requires a model.
+Is the new forecast more accurate? Ask in one sentence in the local desktop app. The agent can check the data, calculate errors and look for counterexamples. To try the calculations first, jump to the [exercise without a model](#practice).
 
-## Work directly with local files
+## Start with a research question
 
-Send the path to a folder of papers in the local desktop chat box. To have the agent propose and critique hypotheses from selected excerpts, turn on **Research Brainstorm** first. Optionally add a question on a new line. Expand the research record to check the original evidence. Export any records you need before sending a calculation.
+First check what the current model and tools may receive. **A local session can still use an external model.** Keep private data in its original environment by default. Avoid sending files, internal paths, station names or tool output to an external model. If data must stay on Linux or an HPC cluster, use approved models and tools there or [run the calculation where the data lives](#offline).
+
+If your project already contains a daily temperature table and documentation cleared for sharing, start a new chat in **Standard mode** in that project. Turn on **Research Brainstorm** next to the chat box and send this request.
+
+> Use the daily temperatures in this project to compare the mean absolute errors of the new and old forecasts at matching stations, lead times and valid dates, and check whether missing observations change the conclusion.
+
+For a design discussion, add “Propose the smallest useful comparison and a stopping rule. Wait before running it.” With no sources selected, the agent may use the current model and permitted tools over multiple rounds. The agent fills in the research steps itself. You can skip tool names.
+
+## Analyze a local table in the same chat box {#local-tables}
+
+In **Standard mode** in the local desktop app, you can inspect a small table or compare two columns of paired values. Research Brainstorm can stay off. This table analysis reads the files and calculates results locally without calling a model.
+
+1. **Inspect the table.** Send the actual CSV or TSV file path on its own line. Expand **Columns and missing values** for counts of present and missing values per column. A column shows a mean and range if at least one value is present and all present values are finite numbers.
+2. **Compare two columns.** Keep the result open and follow up in the same box. Replace the names below with the actual column headings. You can omit the path in a follow-up or send the question and path on separate lines in the first message.
+
+> Compare forecast against obs and report errors and correlation.
+
+Check the subtraction order and number of paired rows first. Here the mean difference uses `forecast − obs`. If you omit the reference, the app subtracts the first column from the second in the order you named them. If you omit both names, it uses the header order. Mean difference, mean absolute error (MAE), root mean square error (RMSE) and correlation all use the same rows with values in both columns. Correlation displays as “—” for fewer than two pairs or a constant series.
+
+- **Files.** Send up to four files at a time, each up to 12 KiB. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Send papers and GitHub links separately.
+- **Missing data.** Blanks, `NA`, `N/A`, `null` and `NaN` count as missing. Numeric codes count as values by default. If the data documentation assigns `-999` to missing observations throughout the table, try “Missing code is -999, compare forecast and obs”. Retain genuine zeros. Check the inventory if the column names are ambiguous, either column contains text or no valid rows overlap.
+- **Time and units.** Local comparisons pair values by row. Missing or duplicate entries in a recognized time key stop pairing. Check the stations, issue and valid times, date range and units yourself. Equal row counts can hide shifts. The app does not align rows or convert units automatically.
+
+Follow up with `forecast − obs` in the same session. The agent rereads the files, checks their contents and retains the declared missing codes. Specify new codes to replace them, or type “clear missing codes”. Set the codes again after reselecting files, closing the results or switching sessions. If a file changes, reselect it and check the rules. Prepare the relevant sample first for subsets by year, station or value range and for column-specific codes.
+
+To test a 24-hour rainfall threshold or a specific MAE reduction, use the required headers and criteria in the [local calculation exercise](#practice). Each threshold trial sample also has a limit of 4,096 UTF-16 code units. Handle custom numeric missing codes according to the data documentation before selecting the file for a threshold trial.
+
+## Read the agent’s research results
+
+When available, the agent uses the read-only `ResearchStudy` tool to organize the checks. Reading files and running other analyses depend on the tools and permissions in the session. The short activity labels help you decide what to check next.
+
+- **Compare measurements** covers the variable, unit, vertical level, time zone, valid period and station or grid coverage. If grid cells have yet to be matched to stations, establish the matching method and the error from differences in spatial coverage before interpreting scores.
+- **Compute statistics** works with a small, unquoted CSV or TSV with unique headers read in full during the current turn. For forecast errors, name the observations as the reference. Compare jointly valid sample counts with gaps in the original table and revisit the rows with the largest errors to see what the average hides.
+- **Review evidence** pairs the original evidence with a separate cross-check. **Records checked** means the evidence and test records were checked against this turn’s objectives. The scientific conclusion still depends on data quality and study design. **Evidence incomplete** flags unresolved questions. **Revision needed** means the material or procedure needs correction. Try asking “What is missing, and which check would best distinguish the two explanations?”
+
+When asking the agent to aggregate by day, month or year, use consecutive, complete Gregorian periods for each series. For hourly data, specify whether timestamps mark the start, end or instant of observation. Non-UTC timestamps also require a fixed offset for grouping. For interval data, coverage includes the start and excludes the end. For instantaneous data, it includes both the first and last observations. Day and month labels use UTC boundaries. Check the original records for duplicate times, gaps or partial periods at either end. Leave missing values unfilled. Annual averages of monthly means weight each month equally. Annual averages of daily values weight each day equally. Sum only non-overlapping amounts.
+
+## If you already have papers
+
+Put the actual path to a permitted PDF or folder of papers on a line by itself. Add a question on a new line if useful. Only top-level PDFs are read. With the switch off, sending just the path imports the papers. Turn on **Research Brainstorm** before sending to propose hypotheses from selected excerpts, look for counterexamples and critique the proposals. Expand **Research record** to check original pages and export any records you need before replacing the sources.
+
+Each research record for selected sources uses at most **two model calls** per round. The question, excerpts and proposals for review may go to the model shown in the interface. This cap applies only to that record. Regular agent work may need more model calls.
+
+**Check formulas on the original page.** Embedded PDF fonts can cause a mathematical symbol to appear as a digit in extracted text. When Research Brainstorm spots certain suspect subscript patterns in the layout, it masks the fragment with `□` in the model excerpt and preserves the extracted text for review. This check skips OCR text and cannot recover the symbol. Zoom in on the original page to verify formulas, signs, subscripts, superscripts and units.
+
+When the regular agent uses `ResearchStudy` to check a citation, it needs the complete original text in this turn. It matches the title and DOI, or the title, author and year, near the start of the paper and locates a unique verbatim passage. Search snippets and reference lists provide leads. Check statements in the abstract against the full text. **A match only locates a quote in the text that was read.** Check the publisher’s record separately to authenticate the publication and version. Read the surrounding text, methods and scope to decide whether the paper supports the conclusion.
+
+In a planned study, the agent checks recognized bibliographic entries in the answer. An “unverified citation” notice means the evidence available in this turn cannot confirm the reference. Provide a readable original and ask for a short body quotation and page number. Copies of one paper cannot provide independent verification. If the study reaches its call limit, check which calculations and reviews finished before resuming. Review saved drafts, code and external files separately.
+
+## Exercise without a model {#practice}
+
+The following exercises use synthetic samples to check a rainfall window and a forecast improvement. Both calculations run locally. Even if mean absolute error (MAE) falls, you still need to test whether it meets a preset improvement target of 1 K.
+
+### Work directly with local files
 
 For a UTF-8 rainfall table with hourly end times, send these two lines in the same box, replacing the second line with your actual file path. Local calculations work with Research Brainstorm off.
 
@@ -22,7 +75,7 @@ D:\Research\rainfall.csv
 
 Use the header `end_time,amount_mm`. Send up to four files for the same window, one path per line. You can omit the end time if there is exactly one consecutive 24-hour window. When asked, supply the threshold or an end time with a time zone in the same box. The agent never guesses the threshold from a paper. The detailed form below lets you inspect individual rows.
 
-## Choose where the data stays
+### Choose where the data stays
 
 1. In the **local desktop app**, select an active project session. On a fresh installation, choose **New project** next to **Projects**, select **Use existing folder**, pick an empty local practice directory in **Source folder**, then select **Create project**. There is no need to send a message.
 2. Expand **Research** in the sidebar and open **Research Brainstorm**. Under **Research session**, select **Enable for this session**, then **Local calculation**. Paper, GitHub, memory and insight features can stay off.
@@ -31,13 +84,13 @@ Use the header `end_time,amount_mm`. Send up to four files for the same window, 
 - **Samples you may process on this device** can be typed or imported. The local service calculates the result without calling a model, the paper library or GitHub.
 - **Samples restricted to Linux or an HPC cluster** can go straight to [Run where the data lives](#offline) without opening the desktop app. Share only approved settings. Keep samples, internal paths, site names, reports and figures within that environment.
 
-## Check the time window with rainfall
+### Check the time window with rainfall
 
 1. Choose **24-hour rainfall** and **Use synthetic sample**. The header is `end_time,amount_mm`. Each row measures the rain in millimetres during the hour **ending at that timestamp**. Convert running accumulations since forecast initialization into individual hourly amounts first.
 2. Keep the end time at `2024-07-02T00:00Z` and the threshold at `30`. Select **Calculate locally**. The window excludes midnight the previous day and includes midnight on the end date. The first 23 hours contribute 1 mm each and the last hour 7 mm. The sum is exactly 30 mm, so you should see **Threshold met**.
 3. Select **Revise sample**, remove a row from the middle of the copy and calculate again. You should see **No score**. Reopen the copy, restore the original row and run again. Cancelling the edit leaves the previous result unchanged. A missing value and a measured zero mean different things.
 
-## Test a 1 K improvement
+### Test a 1 K improvement
 
 Start a **New study**, return to **Local calculation**, choose **Paired MAE** and load the synthetic sample. Keep 4 pairs, a 6-hour interval, unit `K`, a threshold of `1` and an end time of `2024-07-02T00:00Z`. With these defaults the baseline MAE is 2 K and the candidate MAE is 1 K. The improvement just meets the threshold.
 
@@ -118,7 +171,7 @@ If a candidate plan matches the declared settings, select **Review local draft**
 
 **Export cited record** includes the question and excerpts even with zero model budget. Review the content first. To share only calculation settings, use **Export parameters**.
 
-## Format your own data
+## Format samples for local calculation
 
 Use unquoted UTF-8 CSV or TSV with the example headers. Each sample must fit within both 4096 UTF-16 code units and 12 KiB. Include `Z` or a time zone offset. The end time must fall on an exact hour in UTC. Each valid time in the window must be unique. Use at most three decimal places and an absolute value no greater than 100000. Rainfall cannot be negative.
 
