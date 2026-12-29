@@ -583,6 +583,7 @@ export const jp: Record<TranslationKey, string> = {
   "research.github.prev": "前のページ",
   "research.github.source": "出典を検証",
   "research.github.original": "GitHub で開く",
+  "research.github.utcDate": "{date}（UTC）",
   "research.github.verified": "抜粋が端末の原文と完全に一致しました",
   "research.github.unavailable": "根拠資料が見つからないか、内容が変更されたか、アクセス権が失効しています。",
   "research.github.revision": "リビジョン",

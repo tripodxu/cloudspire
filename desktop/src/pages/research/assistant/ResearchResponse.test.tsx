@@ -162,6 +162,7 @@ it('shows verified local repository activity with its UTC date and avoids claimi
   fireEvent.click(await screen.findByRole('button', { name: 'Follow' }))
   expect(await screen.findByText('Correct the time axis')).toBeVisible()
   expect(screen.getByText(/2023-09-14 UTC/)).toBeVisible()
+  expect(screen.getByText(/2023-09-14 UTC/)).toHaveAttribute('datetime', '2023-09-14')
   expect(screen.getByText(/Repository coverage is partial/)).toBeVisible()
   expect(screen.getByRole('button', { name: 'Open on GitHub' })).toBeVisible()
 })

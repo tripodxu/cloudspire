@@ -581,6 +581,7 @@ export const en = {
   "research.github.prev": "Previous page",
   "research.github.source": "Verify source",
   "research.github.original": "Open on GitHub",
+  "research.github.utcDate": "{date} UTC",
   "research.github.verified": "Exact local excerpt verified",
   "research.github.unavailable": "Evidence is missing, changed or no longer authorized.",
   "research.github.revision": "Revision",

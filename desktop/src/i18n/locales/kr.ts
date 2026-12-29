@@ -583,6 +583,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.github.prev": "이전 페이지",
   "research.github.source": "출처 확인",
   "research.github.original": "GitHub에서 열기",
+  "research.github.utcDate": "{date} (UTC)",
   "research.github.verified": "발췌문이 로컬 원문과 정확히 일치합니다",
   "research.github.unavailable": "근거 자료가 없거나 변경되었거나 더 이상 접근 권한이 없습니다.",
   "research.github.revision": "리비전",

@@ -46,7 +46,7 @@ function OriginalEvent({ item, worker }: { item: RepositoryReading['items'][numb
   }
   return <li className="space-y-0.5">
     <div className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
-      <time dateTime={item.date}>{item.date} UTC</time>
+      <time dateTime={item.date}>{t('research.github.utcDate', { date: item.date })}</time>
       {item.url && <Button variant="link" size="xs" loading={status === 'checking'} onClick={() => void open()}>
         {t('research.github.original')}
       </Button>}

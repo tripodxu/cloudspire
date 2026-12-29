@@ -583,6 +583,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.github.prev": "上一頁",
   "research.github.source": "核對來源",
   "research.github.original": "在 GitHub 開啟",
+  "research.github.utcDate": "{date}（UTC）",
   "research.github.verified": "已確認摘錄與本機原文完全相符",
   "research.github.unavailable": "佐證資料遺失、已變更，或你已無權存取。",
   "research.github.revision": "修訂版",
