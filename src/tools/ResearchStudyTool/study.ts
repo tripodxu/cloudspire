@@ -423,7 +423,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
     next: (citesRun ? resultCheck + ' ' : '') +
       (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Copy short uninterrupted body quotes with page or passage locations. Separate shared inputs from independent checks. ' : '') +
-      (blocked ? 'Disclose which questions remain unassessed. ' : '') +
+      (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 

@@ -47,9 +47,13 @@ function combine(input: Review, prior: Prior | undefined, before: number): Revie
 export function fullReview(history: History, input: Review, before = Infinity) {
   if (!input.resume) return input
   if (history.truncated || !history.available || !history.turnScope) return
+  if (before === Infinity && history.reviewPending !== undefined && history.pendingRepair !== fingerprint(input.resume)) return
+  // An unsuccessful attempt consumes earlier repairs even though it cannot
+  // supply a checkpoint. Later failures must not rewrite historical reviews.
+  const failed = history.reviewFailures?.findLast(started => started < before) ?? -1
   let prior: Prior | undefined
   for (const entry of history.checkpoints) {
-    if (entry.index >= before || (entry.input as { action?: string }).action !== 'review') continue
+    if (entry.started <= failed || entry.index >= before || (entry.input as { action?: string }).action !== 'review') continue
     const parsed = review.safeParse(entry.input)
     const complete = parsed.success && combine(parsed.data, prior, entry.started)
     prior = undefined

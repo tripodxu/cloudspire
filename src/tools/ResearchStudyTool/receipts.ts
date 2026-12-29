@@ -55,6 +55,10 @@ type StudyHistory = {
   truncated: boolean
   /** Start row of the latest review batch if any of its results cannot be verified. */
   reviewPending?: number
+  /** Failed review starts, including gaps before later checkpoints. No request or error text. */
+  reviewFailures?: number[]
+  /** Only the repair currently in flight may use its own outstanding ticket. */
+  pendingRepair?: string
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
 }
 type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
@@ -299,7 +303,8 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   const seen = new Set<string>()
   const invalid = new Set<string>()
   const pairs: Pair[] = []
-  let lastReview: { started: number, missing: number } | undefined
+  const reviews = new Map<number, { missing: number, singleId?: string }>()
+  let lastReview = -1, lastEvent = -1
   for (let index = start + 1; index < rows.length; index++) {
     const row = rows[index]!
     if ((row.type !== 'assistant' && row.type !== 'user') || !visible(row) || !row.uuid) continue
@@ -307,13 +312,15 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     for (const block of blocks) {
       const use = row.type === 'assistant' && block.type === 'tool_use'
       if (!use && !(row.type === 'user' && block.type === 'tool_result')) continue
+      lastEvent = index
+      const id = use ? block.id : block.tool_use_id
       // Count requests before pairing. A late result from an older review or
       // a sibling in the same batch cannot stand in for a missing response.
       if (use && block.name === STUDY_TOOL_NAME && record(block.input) && block.input.action === 'review') {
-        if (lastReview?.started === index) lastReview.missing++
-        else lastReview = { started: index, missing: 1 }
+        lastReview = index
+        const missing = reviews.get(index)?.missing ?? 0
+        reviews.set(index, { missing: missing + 1, singleId: !missing && typeof id === 'string' ? id : undefined })
       }
-      const id = use ? block.id : block.tool_use_id
       if (typeof id !== 'string' || !id.trim() || id.length > 512) continue
       if (use) {
         if (calls.has(id) || seen.has(id) || !block.name || block.name.length > 256) invalid.add(id)
@@ -371,7 +378,8 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
         if (call.input.action === 'review' || result.action === 'review') {
           if (call.input.action !== 'review' || result.action !== 'review' ||
               (result.status !== 'reviewed' && result.status !== 'partial' && result.status !== 'revise')) continue
-          if (lastReview?.started === call.started) lastReview.missing--
+          const batch = reviews.get(call.started)
+          if (batch) batch.missing--
         }
         history.checkpoints.push({ input: JSON.parse(request), result, started: call.started, index })
       } catch { /* A partial or malformed checkpoint is not evidence. */ }
@@ -399,7 +407,21 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     }
     history.receipts.push(receipt)
   }
-  if (lastReview?.missing) history.reviewPending = lastReview.started
+  for (const [started, { missing, singleId }] of reviews) {
+    if (!missing) continue
+    if (started === lastReview) history.reviewPending = started
+    // The executor can already see its own call at the tail. It has not
+    // failed merely because the result it is about to produce is absent.
+    if (started === lastEvent && singleId && calls.has(singleId) && !seen.has(singleId) && !invalid.has(singleId)) {
+      const pending = calls.get(singleId)!.input
+      if (record(pending) && typeof pending.resume === 'string' && pending.resume.length === 24) {
+        history.pendingRepair = fingerprint(pending.resume)
+      }
+      continue
+    }
+    history.reviewFailures ??= []
+    history.reviewFailures.push(started)
+  }
   for (const receipt of history.receipts) {
     if (receipt.tool === 'Read') {
       receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact)?.first ?? Infinity) < receipt.index

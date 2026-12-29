@@ -113,7 +113,8 @@ export function withStudyReminder(
     remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    pending && remaining !== 1 && 'The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets. Any new review must cover all objectives.',
+    pending && 'The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets.',
+    reviewed && status === 'partial' && remaining === 1 && 'Review is partial. Say which findings are unresolved and why.',
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
     review && !pending && !restartReview && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
@@ -122,6 +123,10 @@ export function withStudyReminder(
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
+      : pending ? 'Do not retry a refused operation. For a permitted correction submit one complete review. ' +
+        'Review all objectives with one assessments entry per plan ID (id, verdict, claim). Each basis or check is one object ' +
+        'with a 24-character receipt ID (id) and a verbatim quote, calculation metric or observation. ' +
+        'If evidence is missing, use blocked with a specific limitation and omit unavailable links.'
       : restartReview ? 'Submit one complete review now without resume. Use every ID in restart.required exactly once. Keep valid evidence. For missing tests give a blocked assessment with a specific limitation.'
       : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'

@@ -233,6 +233,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.match(text(rows.find(row => row.tool_use_id === prefix + 'run')!), /^study_check:42(?:\s|$)/)
     const review = get('review')
     assert.equal(review?.status, 'partial')
+    assert.match(review.next, /review is partial.+unresolved/i)
     assert.equal(review.blocked, 1)
     assert.equal(review.readBack, 1, 'The approved Write and independent full Read should verify one file')
     const [fit, transfer] = review.assessments

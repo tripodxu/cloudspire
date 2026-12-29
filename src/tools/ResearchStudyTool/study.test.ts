@@ -140,6 +140,9 @@ test('a linked program prompts a check of metric definitions without attributing
   }
   const unlinked = s.run(review({ verdict: 'inconclusive', basis: check, limitation: 'Missing a repeat.' }))
   expect(unlinked.status).toBe('partial')
+  expect(unlinked.next).toMatch(/partial.+unresolved/i)
+  expect(result.next).not.toMatch(/review is partial/i)
+  expect(result.next).toMatch(/magnitude.+measured/i)
   expect(unlinked.next).not.toMatch(/threshold.+exact count/i)
 })
 
@@ -692,6 +695,68 @@ test('repairing one assessment rechecks the entire plan without copying successf
   ] })
   expect(s.run({ action: 'review', resume: latest, assessments: [correction] })).toMatchObject({ status: 'revise' })
   expect(s.run({ action: 'review', assessments: [correction] })).toMatchObject({ status: 'revise' })
+})
+
+function repairSession() {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const kept = { id: 'a', verdict: 'blocked', claim: 'No samples.', limitation: 'Need a sample.' }
+  const update = { ...kept, id: 'b' }
+  const issue = () => s.run({ action: 'review', assessments: [kept, { ...update, limitation: undefined }] })
+  const patch = (result: Record<string, unknown>) => ({
+    action: 'review', resume: (result.repair as { id: string }).id, assessments: [update],
+  })
+  return { ...s, issue, patch }
+}
+
+test('a failed review consumes the old repair even when the failed request is not a checkpoint', () => {
+  for (const kind of ['error', 'unparseable', 'mismatch', 'missing', 'missing-tail', 'late']) {
+    const s = repairSession()
+    const old = s.patch(s.issue())
+    const late = kind === 'late' && s.rows.pop()
+    const result = { action: 'review', status: 'revise' }
+    s.record('ResearchStudy', { action: 'review', assessments: [] },
+      kind === 'unparseable' ? 'private error' : JSON.stringify(result), kind === 'error' || kind === 'late',
+      kind === 'mismatch' ? { ...result, status: 'partial' } : result)
+    if (late) s.rows.push(late)
+    if (kind.startsWith('missing')) s.rows.pop()
+    if (kind !== 'missing-tail') s.inspect()
+    const rejected = s.run(old)
+    expect(rejected).toMatchObject({ status: 'revise', restart: { reason: 'resume', required: ['a', 'b'] } })
+    expect(JSON.stringify(rejected)).not.toMatch(/private error|No samples/)
+    const fresh = s.patch(s.issue())
+    expect(s.run(fresh).status).toBe('partial')
+  }
+})
+
+test('an in-flight repair does not revoke itself or conceal a preceding failed review', () => {
+  for (const state of ['current', 'failed', 'other']) {
+    const s = repairSession()
+    const patch = s.patch(s.issue())
+    if (state === 'failed') s.record('ResearchStudy', { action: 'review', assessments: [] }, 'invalid', true)
+    s.record('ResearchStudy', state === 'other' ? { ...patch, resume: 'e'.repeat(24) } : patch, '')
+    s.rows.pop()
+    const current = runStudyAction(studyInput.parse(patch), s.rows as Message[])
+    expect(current.status).toBe(state === 'current' ? 'partial' : 'revise')
+  }
+})
+
+test('repair validity follows launch order, historical boundaries and an intact review window', async () => {
+  const { fullReview, review: schema } = await import('./review.js')
+  const s = repairSession()
+  s.record('ResearchStudy', { action: 'review', assessments: [] }, 'failed early', true)
+  const delayed = s.rows.pop()
+  const patch = s.patch(s.issue())
+  s.rows.push(delayed)
+  const before = s.rows.length
+  expect(s.run(patch).status).toBe('partial')
+  s.record('ResearchStudy', { action: 'review', assessments: [] }, 'failed later', true)
+  const history = collectStudyReceipts(s.rows as Message[])
+  const replay = fullReview(history, schema.parse(patch), before)
+  expect(replay?.assessments.map(item => item.id)).toEqual(['a', 'b'])
+  const fresh = s.patch(s.issue())
+  s.record('Read', { file_path: '/large' }, 'x'.repeat(128 * 1024 + 1))
+  expect(s.run(fresh)).toMatchObject({ status: 'revise', restart: { reason: 'resume' } })
 })
 
 test('review repair never crosses a prompt, accepts unknown or repeated ids, loses deliveries, or carries an expired comparison', () => {

@@ -155,7 +155,8 @@ function runStep(
 const metricScope = 'source, variable, operation, unit, sample extent, time window, exclusions and valid count or denominator'
 const metricLabels = 'Give each metric a unique label with its ' + metricScope + '.'
 export const resultCheck = 'Trace each output label to its calculation. Check the ' + metricScope +
-  '. Leave missing details unknown. A threshold pass alone gives no exact count. Do not infer a bound when bias direction is unknown.'
+  '. Leave missing details unknown. A threshold pass alone gives no exact count. Do not infer a bound when bias direction is unknown. ' +
+  'Report effect magnitude or attribution only when measured. Label competing explanations as hypotheses.'
 
 export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test and a check. ' +
   programCheck + ' ' + metricLabels + ' Aim for about 35 lines. Leave other tests for later turns.'

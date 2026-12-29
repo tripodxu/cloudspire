@@ -314,8 +314,10 @@ test('review pending follows request order, survives a sibling success and clear
   expect(collect(...rows).reviewPending).toBe(2)
   const batch = { ...invoke('a'), message: { content: [...invoke('a').message.content, ...invoke('b').message.content] } }
   expect(collect(prompt(), batch, done('a')).reviewPending).toBe(1)
+  expect(collect(prompt(), batch, done('a')).reviewFailures).toEqual([1])
   for (const status of ['revise', 'reviewed', 'partial']) {
     expect(collect(...rows, invoke('c'), done('c', status)).reviewPending).toBeUndefined()
+    expect(collect(...rows, invoke('c'), done('c', status)).reviewFailures).toEqual([2])
     expect(collect(prompt(), invoke('a'), invoke('b'), done('b', status), result('a', 'error', undefined, true))
       .reviewPending).toBeUndefined()
   }
