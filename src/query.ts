@@ -1605,9 +1605,13 @@ async function* queryLoop(
         stopHookActive,
       )
 
-      if (stopHookResult.preventContinuation) {
+      if (stopHookResult.preventContinuation || (delivery && stopHookResult.blockingErrors.length > 0)) {
         return { reason: 'stop_hook_prevented' }
       }
+
+      // The hook has already surfaced any blockers. Neither it nor a token
+      // budget nudge may reopen tools after a bounded, tool-free report.
+      if (delivery) return { reason: 'completed' }
 
       if (stopHookResult.blockingErrors.length > 0) {
         const next: State = {

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -142,6 +142,20 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     await capture(true, 3, 'high', false, 'review')
     await capture(true, 2, 'high', false, 'file')
     await capture(true, 2, 'high', false, 'exhausted')
+    // Stop hooks still run and can surface a blocker. They must not restore
+    // the full tool list after the model was asked only to report.
+    const hooks = await import('./stopHooks.js')
+    for (const interrupted of [true, false]) {
+      const hook = spyOn(hooks, 'handleStopHooks').mockImplementationOnce(async function* () {
+        const block = createUserMessage({ content: 'Continue working', isMeta: true })
+        yield block
+        return { blockingErrors: [block], preventContinuation: false }
+      })
+      try {
+        await capture(true, interrupted ? 8 : 1, 'high', false, interrupted ? 'file' : undefined)
+        expect(hook).toHaveBeenCalledTimes(1)
+      } finally { hook.mockRestore() }
+    }
   } finally {
     process.chdir(cwd)
     bootstrap.setCwdState(before[0])
