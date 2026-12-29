@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { classifyFailedFiles, formatFlakeReport } from './server-test-flakes'
-import { runServerTestFiles } from './server-test-scheduling'
+import { runServerTestFiles, serverTestWorkers } from './server-test-scheduling'
 
 describe('server test flake labelling', () => {
   test('labels files without ever turning a failed run green', async () => {
@@ -30,6 +30,29 @@ describe('server test flake labelling', () => {
 })
 
 const screenshotTest = 'src/tools/FileReadTool/FileReadTool.imageContext.test.ts'
+
+test('a shared runner can use one worker without omitting files or hiding failures', async () => {
+  expect(serverTestWorkers(4, undefined)).toBe(4)
+  expect(serverTestWorkers(4, '2')).toBe(2)
+  for (const value of ['', '0', '-1', '3.5', '2x', '10', '2e0', ' 2']) {
+    expect(() => serverTestWorkers(4, value)).toThrow(/CLOUDSPIRE_SERVER_TEST_WORKERS/)
+  }
+
+  const files = ['a.test.ts', screenshotTest, 'b.test.ts']
+  let active = 0
+  const results = await runServerTestFiles(files, serverTestWorkers(4, '1'), async file => {
+    active++
+    await Promise.resolve()
+    expect(active).toBe(1)
+    active--
+    return { file, passed: file !== 'a.test.ts' }
+  })
+  expect(results).toEqual([
+    { file: 'a.test.ts', passed: false },
+    { file: 'b.test.ts', passed: true },
+    { file: screenshotTest, passed: true },
+  ])
+})
 
 function latch() {
   let release!: () => void

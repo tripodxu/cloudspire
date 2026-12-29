@@ -1,3 +1,13 @@
+// Only lower the number of files run in parallel. A zero or NaN worker
+// count would silently leave ordinary files out of the run.
+export function serverTestWorkers(limit: number, value: string | undefined): number {
+  if (value === undefined) return limit
+  if (!/^[1-9]\d*$/.test(value) || Number(value) > limit) {
+    throw new Error(`CLOUDSPIRE_SERVER_TEST_WORKERS must be an integer from 1 to ${limit}`)
+  }
+  return Number(value)
+}
+
 /**
  * The 59-image regression performs real image encoding. Give it the whole CPU
  * after the ordinary pool drains, keeping its timeout and assertions intact.

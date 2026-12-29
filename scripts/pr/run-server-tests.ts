@@ -7,7 +7,7 @@ import { loadQuarantineManifest, quarantinedPathSet } from '../quality-gate/quar
 import { removeSandboxDirectory } from '../quality-gate/sandbox'
 import { rootBunTestFilter } from './bun-test-filter'
 import { classifyFailedFiles, formatFlakeReport } from './server-test-flakes'
-import { runServerTestFiles } from './server-test-scheduling'
+import { runServerTestFiles, serverTestWorkers } from './server-test-scheduling'
 import { createSandboxedTestEnvironment } from './test-environment'
 import { parseShardArg, selectShard } from './test-shard'
 
@@ -130,9 +130,9 @@ async function runTestFile(file: string): Promise<TestFileResult> {
   }
 }
 
-const results = await runServerTestFiles(
-  selectedFiles, TEST_PROCESS_CONCURRENCY, runTestFile,
-)
+const workers = serverTestWorkers(TEST_PROCESS_CONCURRENCY, process.env.CLOUDSPIRE_SERVER_TEST_WORKERS)
+console.log(`[server-tests] workers=${workers}`)
+const results = await runServerTestFiles(selectedFiles, workers, runTestFile)
 
 const failedFiles = results.filter((result) => !result.evidenceComplete)
 console.log(

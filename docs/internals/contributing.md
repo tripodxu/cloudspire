@@ -263,6 +263,8 @@ bun run quality:gate --mode baseline --allow-live --provider-model minimax:main:
 
 ## 按改动范围补充测试
 
+共享机器上可以在当前终端设置 `CLOUDSPIRE_SERVER_TEST_WORKERS=1`，让 `bun run check:server` 和 `bun run verify` 中的服务端测试逐文件串行运行。可选值为 1 到 4，默认 4。它只限制并行进程数，测试范围、超时和失败判定保持不变。
+
 根据你改动的区域补充运行：
 
 ```bash

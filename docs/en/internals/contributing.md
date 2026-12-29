@@ -263,6 +263,8 @@ The gate is only useful while green means mergeable, so `main` has to stay green
 
 ## Area-Specific Checks
 
+On shared machines, set `CLOUDSPIRE_SERVER_TEST_WORKERS=1` in the current shell to run server test files one at a time in `bun run check:server` and `bun run verify`. The range is 1 to 4 with a default of 4. This controls only the number of parallel workers. Test selection, timeouts, and failure criteria stay the same.
+
 Run the checks that match the files you changed:
 
 ```bash
