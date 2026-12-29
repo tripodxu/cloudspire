@@ -128,6 +128,9 @@ export function bindModel(
       const max = outputBudget({ provider, modelId: model, maxTokens: request.maxOutputTokens })
       const source: AnthropicRequest = {
         model, max_tokens: max, system: request.system, stream: false,
+        // The metered study requires a complete JSON answer within the same
+        // small output budget as the other structured provider completions.
+        ...(format === 'anthropic' && { thinking: { type: 'disabled' as const } }),
         messages: [{ role: 'user', content: request.content }],
       }
       const options = { requestCompatibility: provider.requestCompatibility }

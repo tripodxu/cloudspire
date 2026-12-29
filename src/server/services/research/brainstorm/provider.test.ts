@@ -57,6 +57,14 @@ for (const format of ['anthropic', 'openai_chat', 'openai_responses'] as const) 
       wire.push(await req.text())
       path = new URL(req.url).pathname
       const text = '<think>ignored</think> {"candidates":[]}'
+      // At the default effort a reasoning endpoint can spend the entire
+      // output allocation before producing any user-visible JSON.
+      if (format === 'anthropic' && JSON.parse(wire.at(-1)!).thinking?.type !== 'disabled') {
+        return Response.json({
+          stop_reason: 'max_tokens', content: [{ type: 'thinking', thinking: 'not an answer' }],
+          usage: { input_tokens: 23, output_tokens: 900 },
+        })
+      }
       if (format === 'anthropic') return Response.json({
         content: [{ type: 'text', text }],
         usage: { input_tokens: 13, cache_read_input_tokens: 8, cache_creation_input_tokens: 2, output_tokens: 11 },
