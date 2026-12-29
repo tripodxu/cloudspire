@@ -13,6 +13,7 @@ const library = vi.fn()
 const repositories = vi.fn()
 const list = vi.fn()
 const read = vi.fn()
+const inspect = vi.fn()
 const poll = vi.fn()
 const create = vi.fn()
 const close = vi.fn()
@@ -23,7 +24,7 @@ let selection: SelectionView
 
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
-  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read }, shell: { open } }),
+  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read, inspectResearchDataset: inspect }, shell: { open } }),
 }))
 vi.mock('./sources', () => ({
   openAssistantPapers: (...args: unknown[]) => library(...args),
@@ -86,6 +87,45 @@ afterEach(async () => {
   await worker?.close()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+})
+
+test.each([true, false])('inventories only the local dataset header without a model or library (%s)', async innovate => {
+  const metadata = {
+    format: 'CDF-1', status: 'partial', dimensions: [{ name: 'x', size: 2, unlimited: false }],
+    variables: [{ name: 'v', type: 'float', dimensions: ['x'] }], time: { source: 'unknown', reason: 'absent' },
+  }
+  inspect.mockResolvedValue(metadata)
+  const dataset = 'D:\\private\\observations.nc'
+  const request = planResearch({ text: '请盘点 ' + dataset + ' 的变量', attachments: [], workDir: '', enabled: innovate, reuse: false })
+  expect(request?.type).toBe('local')
+  if (request?.type !== 'local') throw new Error('Unresolved dataset')
+  expect(startResearch('chat', { request, language: 'zh' })).toBe(true)
+  await done()
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(dataset)
+  expect(active()?.progress).toEqual({ stage: 'ready', runs: [], dataset: { name: 'observations.nc', metadata } })
+  expect(read).not.toHaveBeenCalled()
+  expect(list).not.toHaveBeenCalled()
+  expect(events).toEqual([])
+})
+
+test('a failed inventory stays local and a closed session discards late headers', async () => {
+  const run = () => startResearch('chat', turn({
+    papers: [], localOnly: true, dataset: 'D:\\private\\observations.nc',
+  }))
+  inspect.mockRejectedValueOnce(new Error('private path'))
+  expect(run()).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({ error: 'research.assistant.datasetError' })
+  expect(JSON.stringify(active()?.progress)).not.toContain('private')
+  let resolve!: (value: object) => void
+  inspect.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  expect(run()).toBe(true)
+  await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(2))
+  clearResearch('chat')
+  resolve({ status: 'unsupported' })
+  await Promise.resolve()
+  expect(active()).toBeUndefined()
+  expect(events).toEqual([])
 })
 
 test('a folder and a repository are resolved before selection, then a question reuses only the selected versions', async () => {

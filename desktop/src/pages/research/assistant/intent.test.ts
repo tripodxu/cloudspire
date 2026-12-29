@@ -190,7 +190,7 @@ describe('one composer for research', () => {
     expect(route('不要上传，翻译这篇论文', false, [file])).toMatchObject({ type: 'error' })
     expect(route('不要把附件发给模型', false, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
     expect(route('仅本机处理，不上传\n未公开的观测数据', false)).toMatchObject({ type: 'error' })
-    expect(route('只在本地处理 D:\\private\\one.nc', false)).toMatchObject({ type: 'error' })
+    expect(route('只在本地处理 D:\\private\\one.nc', false)).toMatchObject({ type: 'local', localOnly: true, dataset: 'D:\\private\\one.nc' })
     expect(route('x'.repeat(200_001), true, [file])).toMatchObject({ type: 'error' })
     expect(route('x'.repeat(200_001), false)).toBeUndefined()
   })
@@ -329,19 +329,48 @@ describe('one composer for research', () => {
     }
   })
 
-  it('keeps unsupported local datasets in the draft, including relative names and byte-only attachments', () => {
+  it('sends exactly one explicit dataset to local inventory only, regardless of the innovation switch', () => {
+    for (const enabled of [false, true]) {
+      for (const [message, dataset] of [
+        ['请盘点 D:\\team\\archive.nc 的变量和时间范围', 'D:\\team\\archive.nc'],
+        ['列出 /tmp/local/fields.h5 的维度', '/tmp/local/fields.h5'],
+        ['summarize ./local/source.HDF5', cwd + '\\local\\source.HDF5'],
+        ['查看 local.grib2 的变量', cwd + '\\local.grib2'],
+        ['Inspect data/archive.grb', cwd + '\\data\\archive.grb'],
+        ['请检查 “D:\\气象 资料\\data.hdf” 的字段', 'D:\\气象 资料\\data.hdf'],
+        ['Inspect ./local/input.nc.', cwd + '\\local\\input.nc'],
+        ['盘点 D:\\team\\www.archive.grib 的变量', 'D:\\team\\www.archive.grib'],
+        ['D:\\lab\\obs.nc4', 'D:\\lab\\obs.nc4'],
+        ['fields.nc', cwd + '\\fields.nc'],
+      ] as const) {
+        expect(hasResearchSource(message), message).toBe(true)
+        const result = route(message, enabled)
+        expect(result, message).toMatchObject({
+          type: 'local', localOnly: true, innovate: enabled, dataset, sync: false, reuse: false, samples: [], papers: [],
+        })
+        if (result?.type === 'local') expect(result.question).not.toContain(dataset.split(/[\\/]/).at(-1))
+      }
+      expect(route('盘点字段', enabled, [{ path: '/tmp/team/raw.nc' }])).toMatchObject({
+        type: 'local', dataset: '/tmp/team/raw.nc', localOnly: true,
+      })
+    }
+  })
+
+  it('does not read declined, ambiguous or byte-only datasets, open links or mix source selections', () => {
     for (const enabled of [false, true]) {
       for (const message of [
-        '请盘点 D:\\team\\archive.nc 的变量和时间范围', '列出 /tmp/local/fields.h5 的维度',
-        'summarize ./local/source.HDF5', '查看 local.grib2 的变量', 'Inspect data/archive.grb',
-        '不要读取 internal.nc4', '请检查 “D:\\lab\\data.hdf” 的字段',
-        'Inspect ./local/input.nc.', '盘点 D:\\team\\www.archive.grib 的变量',
+        '不要读取 internal.nc4', '请勿打开 D:\\team\\data.nc', 'Do not open ./local/source.nc',
+        '请盘点 ../hidden.nc 的变量', '请列出 x.nc 和 y.nc 的变量', '查看 D:\\obs.csv 与 D:\\obs.nc',
+        '请盘点 D:\\s.nc 和 https://github.com/org/repo', 'file:///data/x.nc', '请查看 \\\\remote\\share\\test.nc',
+        '读取 "D:\\private\\broken.nc', '查看 "D:\\data.nc" 中的变量及 D:\\private\\raw 的信息',
+        '分析 D:\\s.nc 和 10.1234/example', '请盘点 ~/s.nc 的维度',
       ]) {
-        expect(hasResearchSource(message), message).toBe(true)
         expect(route(message, enabled), message).toMatchObject({ type: 'error' })
       }
       expect(route('有哪些变量？', enabled, [{ name: 'input.grib', data: 'fixture' }])).toMatchObject({ type: 'error' })
-      expect(route('盘点字段', enabled, [{ path: '/tmp/team/raw.nc' }])).toMatchObject({ type: 'error' })
+      expect(route('查看变量', enabled, [{ path: '/tmp/a.nc' }, { path: '/tmp/b.pdf' }])).toMatchObject({ type: 'error' })
+      expect(route('查看变量', enabled, [{ path: '/tmp/a.nc', isDirectory: true }])).toMatchObject({ type: 'error' })
+      expect(route('盘点字段', enabled, [{ path: '/tmp/a.nc', data: 'fixture' }])).toMatchObject({ type: 'error' })
     }
   })
 
@@ -360,7 +389,7 @@ describe('one composer for research', () => {
       expect(route(text, false)).toMatchObject({ type: 'error' })
     }
     expect(route('请导入这篇论文', false, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
-    for (const text of ['../private.pdf', '\\\\server\\s\\paper.pdf', 'E:\\data\\rain.nc', 'C:\\temp\\bad.pdf.exe',
+    for (const text of ['../private.pdf', '\\\\server\\s\\paper.pdf', 'E:\\data\\rain.nc.invalid', 'C:\\temp\\bad.pdf.exe',
       'https://example.org/?read=/tmp/paper.pdf', 'https://example.org/?read=./private.pdf', 'file:///D:/private.pdf',
       'C:\\temp\\..\\private.pdf', 'x = "D:\\test.pdf"',
       'C:\\papers && echo x', '~~~\nC:\\data\\paper.pdf\n~~~', '请检查 docs/manual.pdf 的链接']) {

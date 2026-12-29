@@ -1,4 +1,4 @@
-import { BookOpen, X } from 'lucide-react'
+import { BookOpen, Database, X } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -7,6 +7,7 @@ import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
 import { clearResearch, confirmFollow, useResearchChannel } from './channel'
 import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
+import { DatasetInventory } from './DatasetInventory'
 
 function numberLabel(value?: number | null) {
   return value == null ? '—' : String(Number(value.toPrecision(6)))
@@ -140,7 +141,10 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const waiting = request?.confirmFollow
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
-  const title = progress?.paperReading ? t('research.assistant.passages')
+  const isDataset = !!request?.dataset || !!progress?.dataset || progress?.error === 'research.assistant.datasetError'
+  const Icon = isDataset ? Database : BookOpen
+  const title = isDataset ? t('research.assistant.datasetTitle')
+    : progress?.paperReading ? t('research.assistant.passages')
     : progress?.repositoryReading ? t('research.github.title')
     : progress?.tables ? t('research.assistant.tableTitle')
     : request?.samples.length ? t('research.brainstorm.trialInput.trial')
@@ -153,7 +157,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
         <p dir="auto" className="max-w-[88%] whitespace-pre-wrap rounded-[var(--radius-xl)] bg-[var(--color-surface-hover)] px-3 py-2 text-sm leading-6">{request.question}</p>
       </div>}
       <header className="flex min-w-0 items-center gap-2">
-        <BookOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+        <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
         <h2 className="text-sm font-semibold">{title}</h2>
         {progress?.model && <span className="min-w-0 truncate text-xs text-[var(--color-text-secondary)]">{progress.model}</span>}
         <div className="ms-auto">
@@ -188,6 +192,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
+      {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} />}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>

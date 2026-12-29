@@ -1,4 +1,5 @@
 import { isInlineImagePath } from './attachmentImages'
+import { hasDatasetName } from './desktopHost/researchDataset'
 import { isDesktopRuntime } from './desktopRuntime'
 import { getDesktopHost } from './desktopHost'
 import { isRemoteServerMode } from './serverModeState'
@@ -224,6 +225,10 @@ async function fileToComposerAttachment(file: File): Promise<ComposerAttachment 
   if (nativePath) {
     return pathToComposerAttachment(nativePath)
   }
+
+  // Retain the chip for a local path correction. A pathless scientific
+  // dataset can be many gigabytes and is never an inline model attachment.
+  if (hasDatasetName(file.name)) return { id: nextAttachmentId(), name: file.name, type: 'file' }
 
   const isImage = file.type.startsWith('image/')
   const data = await readFileAsDataUrl(file)

@@ -1,6 +1,7 @@
 import type { Locale, TranslationKey } from '@/i18n'
 import { t } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
+import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
@@ -30,6 +31,7 @@ export type Progress = {
   loaded?: Loaded
   runs: BoundRun[]
   tables?: LocalTable[]
+  dataset?: { name: string; metadata: ResearchDatasetMetadata }
   paperReading?: PaperReading
   repositoryReading?: RepositoryReading[]
   error?: TranslationKey
@@ -144,6 +146,18 @@ export class ResearchSession {
       report({ stage, loaded: this.loaded, runs: [...runs], model })
     }
     signal.throwIfAborted()
+    if (request.dataset) {
+      if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.papers.length ||
+          request.samples.length || request.folders.length || request.repositories.length || request.materials.length) changed()
+      const name = request.dataset.split(/[\\/]/).at(-1)
+      if (!name) changed()
+      update('reading')
+      const metadata = await getDesktopHost().files.inspectResearchDataset(request.dataset).catch(() => {
+        throw new AssistantSourceError('research.assistant.datasetError')
+      })
+      signal.throwIfAborted()
+      return report({ stage: 'ready', runs, dataset: { name, metadata } })
+    }
     if (request.tableFollowUp) {
       if (!this.tables.size || this.tables.size !== request.samples.length ||
           request.samples.some(path => !this.tables.has(path))) changed()

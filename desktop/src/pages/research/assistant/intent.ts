@@ -1,4 +1,5 @@
 import type { TranslationKey } from '@/i18n'
+import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
@@ -12,6 +13,7 @@ export type ResearchRequest = {
   folders: string[]
   repositories: string[]
   samples: string[]
+  dataset?: string
   /** A short question bound to the existing, in-memory table selection. */
   tableFollowUp?: true
   /** Subject omitted from the question but unambiguous in this turn's locations. */
@@ -99,25 +101,55 @@ const absolute = /^(?:[a-z]:[\\/]|\/(?!\/))/i
 const pathMarker = /(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:[~.][\\/]|\.{2}[\\/]|\/(?!\/))|\\\\|file:\/\//i
 const endsInFile = /\.(?:pdf|csv|tsv)$/i
 const fileMention = /\.(?:pdf|csv|tsv)\b/i
-const datasetFile = /[^\s"'“”/\\:<>.]\.(?:nc[34]?|netcdf|hdf[45]?|h[45]|he5|grib[12]?|grb[12]?)(?![\w-]|\.\w)/iu
+const datasetFile = new RegExp(String.raw`[^\s"'“”/\\:<>.]${datasetExtension}(?![\w-]|\.\w)`, 'iu')
+const datasetLocation = new RegExp(
+  String.raw`@?["“‘'\x60]([^"“”‘’'\x60\r\n]+?${datasetExtension})["”’'\x60]` +
+  String.raw`|@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\.[\\/]|\/(?!\/)))[^"'“”‘’<>|:\r\n]*?${datasetExtension}` +
+  String.raw`|(?<![\w:/\\])[\w.-]+(?:[\\/][\w.-]+)*${datasetExtension})(?=$|[.,;，。；、）)\]\s]|[\u3400-\u9fff])`, 'iu',
+)
 const inspectData = /[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:variables?|dimensions?|coordinates?|timestamps?|metadata|inventory|inspect)\b/iu
 const declineData = /(?:别|別|不准|不必|不|不要|禁止|请勿)\s*(?:[读讀]取?|分析|[计計]算|[处處]理)|\b(?:do not|don['’]t|never)\s+(?:analyse|process|calculate)\b/iu
 const withoutWebLinks = (text: string) => text.replace(/(?:https?:\/\/|(?<![\w./\\-])(?:www\.|github\.com\/))[^\s，。；、]+/giu, ' ')
 
-// Detection is separate from positive intent. Declining an operation cannot
-// authorize forwarding the file to chat. Unsupported data stays in the draft.
-function blockedDataRequest(commands: string, attachments: ComposerSource[]) {
-  if (command.test(commands) || codingTask.test(commands)) return false
+// A data attachment without a native path must never be uploaded as chat
+// context. Resolve only a single path supplied by this turn, before reuse.
+function localDataRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean): ResearchRoute | undefined {
+  const attached = attachments.some(file => hasDatasetName(file.path ?? '') || hasDatasetName(file.name ?? ''))
   const local = withoutWebLinks(commands)
-  const binary = datasetFile.test(local) || attachments.some(file =>
-    datasetFile.test(file.path ?? '') || datasetFile.test(file.name ?? ''))
-  if ((binary || /\.[ct]sv\b/i.test(local) || attachments.some(file =>
-    /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))) &&
-      (negative.test(commands) || declineData.test(commands))) return true
-  if (!binary || editFile.test(commands) ||
-      buildFailure.test(commands) || /修[复復]|重构|调试|\b(?:fix|debug)\b/iu.test(commands)) return false
-  return attachments.length > 0 || !commands.trim() || pathMarker.test(local) || datasetFile.test(local.trim().split(/\s+/).at(-1) ?? '') ||
-    tableQuestion.test(commands) || inspectData.test(commands) || readPrefix.test(commands) || studyIntent.test(commands) || trialAction.test(commands)
+  const binary = attached || datasetFile.test(local)
+  const table = /\.[ct]sv\b/i.test(local) || attachments.some(file =>
+    /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
+  if (!binary && !table) return
+  if (command.test(commands) || codingTask.test(commands)) return attached ? problem() : undefined
+  if (negative.test(commands) || declineData.test(commands)) return problem()
+  if (!binary) return
+  if (editFile.test(commands) || buildFailure.test(commands) || /修[复復]|重构|调试|\b(?:fix|debug)\b/iu.test(commands)) {
+    return attached ? problem() : undefined
+  }
+  if (commands.length > 32768 || table || attachments.length > 1 || chatOnly.test(commands) ||
+      /(?:https?|file):\/\/|[~\u0000]|\x60{3}|\bdoi\s*:|\bgithub\b|10\.\d{4,9}\//iu.test(text) ||
+      /(?:^|[\\/])\.\.[\\/]/u.test(text) || /\\\\/.test(text)) return problem()
+
+  let question = commands.trim()
+  let file = attachments[0]?.path
+  if (attachments.length) {
+    if (!file || !hasDatasetName(file) || attachments[0]?.isDirectory || attachments[0]?.data) return problem()
+  } else {
+    const match = datasetLocation.exec(commands)
+    if (!match) return problem()
+    file = match[1] ?? match[2]
+    question = trimLabel(commands.slice(0, match.index) + ' ' + commands.slice(match.index + match[0].length))
+  }
+  const dataset = file && location(file, workDir)
+  if (!dataset || !hasDatasetName(dataset) || question.length > 1024 || fileMention.test(question) ||
+      pathMarker.test(question) || datasetFile.test(question) || /["“”‘’\x60]/u.test(question) ||
+      trialAction.test(question) || studyIntent.test(question)) return problem()
+  if (question && !inspectData.test(question) && !readPrefix.test(question) &&
+      !/盘点|盤點|字段|欄位|[时時][间間][范範][围圍]|数据文件|資料檔案|メタデータ|次元|変数|메타데이터|변수|차원|\b(?:fields?|time range|data file)\b/iu.test(question)) return problem()
+  return {
+    type: 'local', dataset, question, innovate: enabled, localOnly: true, sync: false, confirmFollow: false,
+    reuse: false, samples: [], papers: [], folders: [], materials: [], repositories: [],
+  }
 }
 const problem = (key: TranslationKey = 'research.assistant.pathError'): ResearchRoute => ({ type: 'error', key })
 
@@ -249,7 +281,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const text = raw.trim()
   if (!text && !attachments.length) return
   const commands = withoutLocalDirectives(text)
-  if (blockedDataRequest(commands, attachments)) return problem()
+  const data = localDataRequest(text, commands, attachments, workDir, enabled)
+  if (data) return data
   // Only an explicit table question or trial correction can reuse the local
   // selection. Never append a new location to an old list of files.
   const samples = pendingTrial?.samples ?? pendingTable

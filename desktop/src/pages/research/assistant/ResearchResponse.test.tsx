@@ -2,6 +2,7 @@ import '@testing-library/jest-dom'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { report, view } from '@/pages/research/brainstorm/report.fixture'
+import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { clearResearch, startResearch, useResearchChannel } from './channel'
 import { planResearch } from './intent'
@@ -49,6 +50,95 @@ afterEach(() => {
   clearResearch('chat')
   execute.mockReset()
   release.mockClear()
+})
+
+const inventory: ResearchDatasetMetadata = {
+  format: 'CDF-2', status: 'ok',
+  dimensions: [{ name: 'time', size: 12, unlimited: true }, { name: 'sensor', size: 4, unlimited: false }],
+  variables: Array.from({ length: 9 }, (_, i) => ({
+    name: 'reading_' + i, type: 'float', dimensions: ['time', 'sensor'], units: i ? 'V' : 'mV',
+  })),
+  time: {
+    source: 'coordinate', variable: 'time', units: 'hours since 2008-01-01', calendar: 'gregorian',
+    start: '2008-01-01T00:00:00.000Z', end: '2008-02-02T00:00:00.000Z',
+  },
+}
+
+function showDataset(metadata: ResearchDatasetMetadata) {
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: false,
+    progress: { stage: 'ready', runs: [], dataset: { name: 'D:\\private\\instrument.nc', metadata } },
+  } })
+  return render(<ResearchResponse sessionId="chat" />)
+}
+
+it('shows dataset coordinate extrema, dimensions and collapsible variable units without exposing the local path', () => {
+  const { container } = showDataset(inventory)
+  expect(screen.getByRole('heading', { name: 'Local dataset inventory' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'instrument.nc' })).toBeVisible()
+  expect(container).not.toHaveTextContent('private')
+  expect(container).toHaveTextContent('CDF-2')
+  expect(container).toHaveTextContent(/time\s*12.*unlimited/i)
+  expect(container).toHaveTextContent(/sensor\s*4/i)
+  expect(screen.getByText(/time coordinate extrema/i)).toBeVisible()
+  expect(screen.getByText(/continuous coverage/i)).toBeVisible()
+  expect(screen.getByText('2008-01-01T00:00:00.000Z')).toBeVisible()
+  expect(screen.getByText('2008-02-02T00:00:00.000Z')).toBeVisible()
+  expect(screen.getByText('gregorian')).toBeVisible()
+  expect(screen.getByText('mV')).toBeVisible()
+  expect(screen.getByText('reading_0')).toBeVisible()
+  const more = screen.getByText(/more variables/i)
+  expect(screen.getByText('reading_8')).not.toBeVisible()
+  fireEvent.click(more)
+  expect(screen.getByText('reading_8')).toBeVisible()
+  fireEvent.click(more)
+  expect(screen.getByText('reading_8')).not.toBeVisible()
+  expect(screen.getByText(/nothing was uploaded/i)).toBeVisible()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('labels a dataset declaration as unverified and retains the stated offset without claiming coordinate checks', () => {
+  const start = '2008-01-01T01:00:00+01:00'
+  showDataset({ ...inventory, status: 'partial', variables: [
+    { name: 'instrument_id', type: 'int', dimensions: [] },
+  ], time: { source: 'declared', reason: 'ambiguous', start, end: '2008-02-02T00:00:00Z' } })
+  expect(screen.getByText(/partial inventory/i)).toBeVisible()
+  expect(screen.getByText(/file-declared.*unverified/i)).toBeVisible()
+  expect(screen.getByText(/multiple possible time/i)).toBeVisible()
+  expect(screen.getByText(start)).toBeVisible()
+  expect(screen.getByText(/unit unavailable/i)).toBeVisible()
+  expect(screen.getByText(/scalar/i)).toBeVisible()
+  expect(screen.queryByText(/time coordinate extrema/i)).toBeNull()
+})
+
+it.each([
+  ['absent', /no time coordinate/i], ['ambiguous', /multiple possible time/i],
+  ['unsupported', /time encoding/i], ['limit', /time axis exceeds/i], ['incomplete', /incomplete or invalid/i],
+] as const)('explains an unknown dataset time range (%s) without suggesting field coverage', (reason, message) => {
+  showDataset({ ...inventory, status: 'partial', time: { source: 'unknown', reason } })
+  expect(screen.getByText(/time range unknown/i)).toBeVisible()
+  expect(screen.getByText(message)).toBeVisible()
+  expect(screen.queryByText(/file-declared|time coordinate extrema/i)).toBeNull()
+})
+
+it.each([
+  ['unsupported', /format or variant/i], ['invalid', /damaged or incomplete/i], ['limit', /file exceeds/i],
+] as const)('distinguishes a dataset inspection failure (%s) and hides unusable metadata', (status, message) => {
+  showDataset({ ...inventory, format: status === 'unsupported' ? 'HDF5' : 'CDF-1', status })
+  expect(screen.getByText(message)).toBeVisible()
+  expect(screen.getByText(status === 'unsupported' ? 'HDF5' : 'CDF-1')).toBeVisible()
+  expect(screen.queryByText('reading_0')).toBeNull()
+  expect(screen.queryByText('2008-01-01T00:00:00.000Z')).toBeNull()
+})
+
+it('keeps a local dataset path out of both the loading state and the read error', async () => {
+  ready({ error: 'research.assistant.datasetError' })
+  const { container } = show('Inspect D:\\private\\instrument.nc', false)
+  expect(screen.getByRole('heading', { name: 'Local dataset inventory' })).toBeVisible()
+  expect(container).not.toHaveTextContent('private')
+  expect(await screen.findByRole('alert')).toHaveTextContent(/local path and permissions/i)
+  expect(container).not.toHaveTextContent('private')
+  expect(screen.queryByText(/Saved to the local library/)).toBeNull()
 })
 
 it('keeps the deletion check and its limits next to the actual raw pairs', async () => {

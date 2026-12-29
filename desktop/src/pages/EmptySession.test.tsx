@@ -541,7 +541,7 @@ describe('EmptySession', () => {
       expect(mocks.createSession).not.toHaveBeenCalled()
     })
 
-    it('protects an unsupported private dataset before chat or prompt optimization with brainstorming off', async () => {
+    it('inventories a private dataset locally without chat or prompt optimization with brainstorming off', async () => {
       render(<EmptySession initialWorkDir="/workspace/project" />)
       expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
       const draft = '请盘点 D:\\team\\unpublished.h5 的变量和时间范围'
@@ -550,16 +550,19 @@ describe('EmptySession', () => {
       const run = screen.getByRole('button', { name: /Run/i })
       await waitFor(() => expect(run).toBeEnabled())
       fireEvent.click(run)
-      expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Check the local paths')
-      expect(getComposerText()).toBe(draft)
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', localOnly: true, innovate: false, dataset: 'D:\\team\\unpublished.h5',
+      })
+      expect(getComposerText()).toBe('')
       expect(mocks.optimizeDraftPrompt).not.toHaveBeenCalled()
-      expect(mocks.createSession).not.toHaveBeenCalled()
-      expect(mocks.wsSend).not.toHaveBeenCalled()
+      expect(mocks.createSession).toHaveBeenCalledTimes(1)
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
     it('keeps an unsupported private path editable without even creating a session', async () => {
-      const path = 'D:\\私有数据\\rain.nc'
+      const path = 'D:\\私有数据\\rain.nc.invalid'
       await submitResearch(path)
 
       expect(useUIStore.getState().toasts.at(-1)?.message).toContain('Check the local paths')

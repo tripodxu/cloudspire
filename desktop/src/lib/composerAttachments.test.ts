@@ -17,6 +17,19 @@ describe('composer attachment payloads', () => {
     Reflect.deleteProperty(window, 'desktopHost')
   })
 
+  it('never reads an entire pathless dataset into a browser data URL', async () => {
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL')
+    try {
+      const files = ['archive.nc', 'summary.HDF5', 'grid.grib2'].map(name => new File(['fixture'], name))
+      const result = await filesToComposerAttachments(files)
+      expect(read).not.toHaveBeenCalled()
+      expect(result.map(file => file.name)).toEqual(files.map(file => file.name))
+      expect(result.every(file => !file.path && !file.data && !file.previewUrl)).toBe(true)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it('keeps many selected desktop project files as paths instead of request-body data', () => {
     const projectRoot = '/tmp/cloudspire-issue-444-regression'
     const files = Array.from({ length: 12 }, (_, index) => (
