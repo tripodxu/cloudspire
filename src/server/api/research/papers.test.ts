@@ -140,6 +140,14 @@ test('only the approved project and edition can lend a paper reader, and only fo
   const approved = { id, sourceId, revision: info.revision, sourceRevision: info.attachments[0].revision }
   const request = { sessionId, revision, signal, expectedPicks: [approved] }
   await h.json('choose', { requestId: 'choose', picks: [approved] })
+  const overview = await h.json('overview', { expectedPicks: [approved] })
+  expect(overview.refs).toMatchObject([{ sourceId, revision: approved.sourceRevision, kind: 'paper' }])
+  expect(JSON.stringify(overview)).not.toContain('dataset')
+  expect(await h.json('locate', { refs: overview.refs })).toMatchObject({
+    status: 'verified', records: [{ quote: 'dataset', anchor: { page: 1 } }],
+  })
+  expect((await h.call('overview', { expectedPicks: [{ ...approved, sourceRevision: 'old' }] })).status).toBe(409)
+  expect((await h.call('overview', { expectedPicks: [approved], sourceIds: ['another'] })).status).toBe(400)
   const changed = { ...request, expectedPicks: [{ ...approved, sourceRevision: 'old' }] }
   const stale = h.host.withSource(changed, record)
   changed.expectedPicks[0] = approved

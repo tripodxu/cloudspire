@@ -14,7 +14,7 @@ import { editBase, editPaper, editSchema, enrichmentSchema, enrichPaper, organiz
 import { catalogFilter, digestSchema, exportFormat, noteInput, parseOptions } from '../../services/research/library/model.js'
 import { getPaperOcrCapabilities } from '../../services/research/library/pdf.js'
 import { originalBytes } from '../../services/research/library/source.js'
-import { addNote, annotationRef, catalog, details, editNote, paperHistory, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, reviewPicks, selected, type PaperAccess } from '../../services/research/library/reading.js'
+import { addNote, annotationRef, catalog, details, editNote, paperHistory, paperOverview, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, reviewPicks, selected, type PaperAccess } from '../../services/research/library/reading.js'
 import { PAPER_READER_PAGE_SIZE } from '../../services/research/library/textMatch.js'
 import { comparePapers, paperReferences } from '../../services/research/library/relationships.js'
 
@@ -222,6 +222,13 @@ async function perform({ req, action, part, sub, session, revision, op, host }: 
     case 'choose': {
       const input = z.strictObject({ requestId: id, picks: selectionSchema }).parse(data)
       return reply(host.choose(session, op, input.picks, input.requestId))
+    }
+    case 'overview': {
+      const { expectedPicks } = z.strictObject({ expectedPicks: selectionSchema.min(1) }).parse(data)
+      reviewPicks(op, expectedPicks)
+      const page = await paperOverview(op)
+      reviewPicks(op, expectedPicks)
+      return respond(page)
     }
     case 'review': {
       const { expectedPicks } = z.strictObject({ expectedPicks: selectionSchema.min(1) }).parse(data)
