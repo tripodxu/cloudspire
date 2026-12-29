@@ -93,7 +93,7 @@ function decimal(raw: string) {
 }
 
 // Quoted CSV and ambiguous headers require upstream decoding.
-function table(text: string, selected: string[] = []) {
+export function table(text: string, selected: string[] = []) {
   const [header, ...records] = text.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/)
   const delimiter = header?.includes('\t') ? '\t' : ','
   const fields = header?.split(delimiter).map(value => value.trim()) ?? []
