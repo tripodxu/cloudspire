@@ -8,11 +8,12 @@ import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { QueryParams } from '../../query.js'
 
 // Exercise the real query loop and tool executor at two distinct boundaries.
-// Transport failures may be re-sent. A length stop with a still-open local
-// tool must never look like ordinary prose that can be continued.
+// Transport failures may be re-sent. Length stops discard the whole local
+// tool batch, including syntactically complete calls.
 const scenarios = [
   'chat-error-after-finish', 'anthropic-eof-after-tool', 'chat-truncated-mid-tool',
   'anthropic-limit-open-tool', 'anthropic-limit-late-close',
+  'anthropic-limit-batch-length', 'anthropic-limit-fallback-length', 'chat-limit-batch-length',
 ] as const
 type Scenario = typeof scenarios[number]
 const resultPrefix = 'STREAM_RETRY_TOOL_RESULT:'
@@ -49,7 +50,8 @@ async function runScenario(root: string, scenario: Scenario) {
   let requests = 0
   const committedToolIds: string[] = []
   const target = join(root, `${scenario}.txt`)
-  const args = JSON.stringify({ file_path: target, content: 'written exactly once' })
+  const writeInput = { file_path: target, content: 'written exactly once' }
+  const args = JSON.stringify(writeInput)
   const encoder = new TextEncoder()
 
   const proxied = (lines: unknown[], failure?: Error) => {
@@ -70,11 +72,15 @@ async function runScenario(root: string, scenario: Scenario) {
   const chatDone = { id: 'chatcmpl-fixture', model: 'fixture-model', choices: [{ index: 0, delta: { content: 'complete' }, finish_reason: 'stop' }] }
   const event = (type: string, fields: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`
-  const lengthStop = scenario.startsWith('anthropic-limit-')
-  const anthropicTool = event('message_start', { message: {
+  const lengthStop = scenario.includes('-limit-')
+  const writes = ['first', 'second'].map(id => ({
+    type: 'tool_use', name: 'FixtureWrite', id, input: writeInput,
+  }))
+  const start = event('message_start', { message: {
     id: 'msg_fixture', type: 'message', role: 'assistant', model: 'fixture-model',
     content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 },
   } })
+  const anthropicTool = start
     + event('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'call_fixture', name: 'FixtureWrite', input: {} } })
     + event('content_block_delta', { index: 0, delta: {
       type: 'input_json_delta', partial_json: scenario === 'anthropic-limit-open-tool' ? args.slice(0, -2) : args,
@@ -86,17 +92,38 @@ async function runScenario(root: string, scenario: Scenario) {
     + (lengthStop ? event('message_stop', {}) : '')
 
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-    await request.json()
+    const wire = await request.json() as { stream?: boolean }
     requests++
+    if (scenario === 'anthropic-limit-fallback-length' && requests <= 2) {
+      if (wire.stream) return Response.json({ error: { type: 'not_found_error', message: 'No stream' } }, { status: 404 })
+      return Response.json({
+        id: 'msg_fixture', model: 'fixture-model', type: 'message', role: 'assistant',
+        content: writes, stop_reason: 'length', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 8192 },
+      })
+    }
     let body: ReadableStream<Uint8Array> | string
     if (requests === 1) {
       const reset = Object.assign(new Error('upstream reset'), { code: 'ECONNRESET' })
-      body = scenario === 'chat-error-after-finish'
-        ? proxied([chatToolCall, chatFinish], reset)
-        : scenario === 'chat-truncated-mid-tool'
-          ? proxied([chatToolCall])
-          : anthropicTool
-    } else if (requests === 2) {
+      if (scenario === 'anthropic-limit-batch-length') {
+        body = start + writes.map((write, index) =>
+          event('content_block_start', { index, content_block: { ...write, input: {} } }) +
+          event('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: args } }) +
+          event('content_block_stop', { index })).join('') +
+          event('message_delta', { delta: { stop_reason: 'length', stop_sequence: null }, usage: { output_tokens: 8192 } }) +
+          event('message_stop', {})
+      } else if (scenario === 'chat-limit-batch-length') {
+        const tool_calls = writes.map(({ name, id }, index) => ({
+          index, id, type: 'function', function: { name, arguments: args },
+        }))
+        body = proxied([{ ...chatToolCall, choices: [{ index: 0, delta: { tool_calls }, finish_reason: 'length' }] }])
+      } else {
+        body = scenario === 'chat-error-after-finish'
+          ? proxied([chatToolCall, chatFinish], reset)
+          : scenario === 'chat-truncated-mid-tool'
+            ? proxied([chatToolCall])
+            : anthropicTool
+      }
+    } else if (requests === 2 && !lengthStop) {
       body = proxied([chatToolCall, chatFinish])
     } else {
       body = proxied([chatDone])
@@ -138,6 +165,9 @@ async function runScenario(root: string, scenario: Scenario) {
   let terminalLimit = false
   try {
     for await (const message of query(params)) {
+      if (message.type === 'stream_event' && message.event.type === 'message_delta' && lengthStop) {
+        expect(message.event.delta.stop_reason).toBe('max_tokens')
+      }
       if (message.type !== 'assistant') continue
       if (message.isApiErrorMessage && message.error === 'max_output_tokens' && !message.apiError) terminalLimit = true
       for (const block of message.message.content) {
@@ -153,8 +183,8 @@ async function runScenario(root: string, scenario: Scenario) {
 
 for (const scenario of scenarios) {
   if (childScenario && childScenario !== scenario) continue
-  const lengthStop = scenario.startsWith('anthropic-limit-')
-  const behavior = lengthStop ? 'no continuation or execution for an open tool' : 'a re-sent stream runs its tool exactly once'
+  const lengthStop = scenario.includes('-limit-')
+  const behavior = lengthStop ? 'a limited response cannot execute tools' : 'a re-sent stream runs its tool exactly once'
   test(`${behavior}: ${scenario}`, async () => {
     if (childScenario) {
       const result = await runScenario(process.env.HOME!, scenario)
@@ -172,7 +202,7 @@ for (const scenario of scenarios) {
         CLAUDE_CODE_SIMPLE: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
         CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
-        CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
+        CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: scenario === 'anthropic-limit-fallback-length' ? '0' : '1',
         CLAUDE_CODE_MAX_RETRIES: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         ANTHROPIC_API_KEY: 'loopback-fixture-key',
@@ -190,7 +220,8 @@ for (const scenario of scenarios) {
       expect(resultLine, stdout + stderr).toBeDefined()
       const result = JSON.parse(resultLine!.slice(resultPrefix.length))
       if (lengthStop) {
-        expect(result).toEqual({ requests: 1, committedToolIds: [], executions: 0, terminalLimit: true })
+        const requests = scenario === 'anthropic-limit-fallback-length' ? 2 : 1
+        expect(result).toEqual({ requests, committedToolIds: [], executions: 0, terminalLimit: true })
         await expect(readFile(join(root, `${scenario}.txt`), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
         return
       }

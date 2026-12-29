@@ -2137,7 +2137,14 @@ async function* queryModel(
     return 'assistant'
   }
 
-  function* commitFallbackResponse(result: BetaMessage): Generator<AssistantMessage> {
+  // Some compatible endpoints send Chat's "length" in Anthropic's stop_reason.
+  // Normalize before either path can commit even a fully closed tool batch.
+  function normalizeLengthStop<T extends { stop_reason: string | null }>(value: T) {
+    return value.stop_reason === 'length' ? { ...value, stop_reason: 'max_tokens' as const } : value
+  }
+
+  function* commitFallbackResponse(raw: BetaMessage): Generator<AssistantMessage> {
+    const result = normalizeLengthStop(raw)
     const outputLimit = result.stop_reason === 'max_tokens' || result.stop_reason === 'model_context_window_exceeded'
     const truncatedToolUse = outputLimit && result.content.some(block => block.type === 'tool_use')
     const message: AssistantMessage = {
@@ -2506,7 +2513,10 @@ async function* queryModel(
       let totalStallTime = 0;
       let stallCount = 0;
 
-      for await (const part of stream) {
+      for await (const event of stream) {
+        const part = event.type === 'message_delta'
+          ? { ...event, delta: normalizeLengthStop(event.delta) }
+          : event
         const receivedFirstContentDelta = streamWatchdogState.recordEvent(part);
         resetStreamIdleTimer();
         const now = Date.now();
