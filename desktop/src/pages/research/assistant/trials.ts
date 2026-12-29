@@ -89,7 +89,11 @@ function uniqueEndTime(text: string) {
 
 // Owned by a single open table session. Never retain original rows, the
 // question, or a provider-bound input. Re-read the bytes for every turn.
-export type TableMemory = Map<string, { digest: string; missingValues?: number[] }>
+export type TableMemory = Map<string, { digest: string; missingValues?: number[]; comparison?: string }>
+
+// Resolve a short recheck inside the same byte-verified session. An explicit
+// change of fields, filter, direction or scale must be parsed from scratch.
+const repeatComparison = /^(?:[请請]|[帮幫]我|再|please\s+)?(?:[复復]核(?:一下)?(?:上面|[刚剛]才|上次|之前|上述|[这這]次)?的?[结結]果|(?:recheck|review|verify)\s+(?:the\s+)?(?:(?:last|previous|these)\s+)?results?(?:\s+above)?)[。.!]?$/iu
 
 async function readTable(path: string, signal: AbortSignal, memory?: TableMemory) {
   const file = await getDesktopHost().files.readResearchFile(path).catch(() => null)
@@ -133,9 +137,12 @@ export async function summarizeTables(paths: string[], question: string, signal:
     signal.throwIfAborted()
     const { name, text, digest } = await readTable(path, signal, memory)
     try {
-      const summary = inspectLocalTable(text, question, memory?.get(path)?.missingValues)
+      const stored = memory?.get(path)
+      const goal = stored?.comparison && repeatComparison.test(question.trim()) ? stored.comparison : question
+      const summary = inspectLocalTable(text, goal, stored?.missingValues)
       tables.push({ name, ...summary })
-      next.set(path, { digest, missingValues: summary.missingValues?.slice() })
+      next.set(path, { digest, missingValues: summary.missingValues?.slice(),
+        comparison: summary.pair || summary.calendar ? goal : undefined })
     } catch {
       throw new AssistantTrialError('research.assistant.tableFormat')
     }

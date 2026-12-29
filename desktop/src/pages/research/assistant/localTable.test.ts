@@ -4,6 +4,37 @@ import { inspectLocalTable } from './localTable'
 const sample = 'date,station_id,reference,estimate\n2021-06-01,12,0,2\n2021-06-02,12,NA,3\n2021-06-03,12,4,5\n2021-06-04,12,9,'
 const three = 'time\talpha\tbeta\talpha_2\n0\t1\t4\t8\n1\t2\t5\t9'
 
+describe('an on-device consistency check with a known column direction', () => {
+  const input = 'time,sim,obs\np,6,1\nq,1,3\nr,2,4\ns,3,1'
+  it('tests whether an individual pair changes the bias direction and reports input-order halves', () => {
+    for (const text of ['先提出假设，然后执行、复核并交付报告', '基于刚才的数据提出假设并复核', 'Propose a testable hypothesis and look for counterevidence']) {
+      const result = inspectLocalTable(input, text)
+      expect(result.pair, text).toMatchObject({
+        reference: 'obs', estimate: 'sim', automatic: true,
+        statistics: { paired: { biasCompareMinusColumn: 0.75 } },
+        review: {
+          verified: true, pairedRows: 4, excludedRows: 0, signRobustness: 'sensitive',
+          firstHalf: { count: 2, mae: 3.5, bias: 1.5 },
+          secondHalf: { count: 2, mae: 2, bias: 0 },
+        },
+      })
+    }
+  })
+  it('does not override a stated direction, resolve a different goal or guess unrelated field semantics', () => {
+    expect(inspectLocalTable(input, 'obs - sim').pair).toMatchObject({ reference: 'sim', estimate: 'obs',
+      statistics: { paired: { biasCompareMinusColumn: -0.75 } }, review: { verified: true } })
+    expect(inspectLocalTable(input, '').pair).toBeUndefined()
+    expect(inspectLocalTable(input, '统计列名').pair).toBeUndefined()
+    for (const text of ['检验气温和湿度的关系', '不要分析，只解释假设', '只看前 2 行，提出假设', '请复核加权平均']) {
+      expect(inspectLocalTable(input, text).pair).toBeUndefined()
+    }
+    for (const header of ['temperature,rainfall', 'sim,forecast', 'observed,estimated,extra']) {
+      const row = header.split(',').map(() => '10').join(',')
+      expect(inspectLocalTable(header + '\n' + row, '提出假设并复核').pair).toBeUndefined()
+    }
+  })
+})
+
 describe('calendar means on a complete local time axis', () => {
   const months = Array.from({ length: 24 }, (_, i) => {
     const month = String(i % 12 + 1).padStart(2, '0')

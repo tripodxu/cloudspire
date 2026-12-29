@@ -39,6 +39,38 @@ function PairMetrics({ stats, reference, estimate }: { stats: PairStats, referen
   </>
 }
 
+const checks = {
+  positive: 'research.assistant.pairPositive',
+  negative: 'research.assistant.pairNegative',
+  sensitive: 'research.assistant.pairSensitive',
+  zero: 'research.assistant.pairZero',
+} as const
+
+function PairCheck({ pair }: { pair: NonNullable<LocalTable['pair']> }) {
+  const t = useTranslation()
+  const { review } = pair
+  if (!review?.verified) return null
+  const { signRobustness, firstHalf, secondHalf } = review
+  return (
+    <div className="space-y-1">
+      {signRobustness && <p>{t(checks[signRobustness])}</p>}
+      <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.assistant.pairCheck', { excluded: review.excludedRows })}
+        </summary>
+        {firstHalf && secondHalf && <div className="space-y-1 tabular-nums">
+          {[firstHalf, secondHalf].map((half, index) => (
+            <p key={index}>{t(index === 0 ? 'research.assistant.pairFirst' : 'research.assistant.pairLast', {
+              count: half.count, bias: numberLabel(half.bias), mae: numberLabel(half.mae),
+            })}</p>
+          ))}
+        </div>}
+        <p>{t('research.assistant.pairLimit')}</p>
+      </details>
+    </div>
+  )
+}
+
 function TableResult({ table }: { table: LocalTable }) {
   const t = useTranslation()
   const { pair, calendar, columns, rows, issue } = table
@@ -54,7 +86,9 @@ function TableResult({ table }: { table: LocalTable }) {
         <p>{t('research.assistant.tableFill', { values: table.missingValues.join(', ') })}</p>}
       {pair && <>
         {calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
+        {pair.automatic && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.pairAuto')}</p>}
         <PairMetrics stats={pair.statistics} reference={pair.reference} estimate={pair.estimate} />
+        <PairCheck pair={pair} />
       </>}
       {calendar && <>
         {calendar.means.map(({ period, statistics }) => (
@@ -71,6 +105,7 @@ function TableResult({ table }: { table: LocalTable }) {
       </>}
       {issue && <p>{t(issue === 'ambiguous' ? 'research.assistant.tableAmbiguous'
         : issue === 'calendar' ? 'research.assistant.calendarIssue'
+        : issue === 'verification' ? 'research.assistant.pairMismatch'
         : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
       <details open={!pair && !calendar && columns.length <= 8}>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">

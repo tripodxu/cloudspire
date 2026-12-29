@@ -51,6 +51,19 @@ afterEach(() => {
   release.mockClear()
 })
 
+it('keeps the deletion check and its limits next to the actual raw pairs', async () => {
+  const { inspectLocalTable } = await import('./localTable')
+  const table = inspectLocalTable('obs,sim\n1,6\n3,1\n4,2\n1,3', '提出假设并复核')
+  ready({ tables: [{ name: 'record.csv', ...table }] })
+  show('提出假设并复核\nD:\\record.csv', true)
+  expect(await screen.findByText(/one pair can change/i)).toBeVisible()
+  const verify = screen.getByText(/recalculated on the same rows/i)
+  fireEvent.click(verify)
+  expect(screen.getByText(/first 2 pairs/i)).toHaveTextContent('3.5')
+  expect(screen.getByText(/last 2 pairs/i)).toHaveTextContent('MAE 2')
+  expect(screen.getByText(/no independent sample/i)).toBeVisible()
+})
+
 it('shows the subtraction direction, sample support and limitations locally before opening a model workspace', async () => {
   const { inspectLocalTable } = await import('./localTable')
   ready({ tables: [

@@ -1,17 +1,20 @@
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { inspectTable, scoreTable } from '../../../../../src/tools/ResearchStudyTool/columns'
+import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
 import { isColumnPair } from './intent'
 
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
 type Summary = Inventory & {
-  pair?: Comparison & { statistics: ReturnType<typeof scoreTable> }
+  pair?: Comparison & {
+    statistics: ReturnType<typeof scoreTable>, review?: ReturnType<typeof reviewPairs>, automatic?: true
+  }
   calendar?: Comparison & {
     timeColumn: string, cadence: CalendarCadence
     means: { period: CalendarPeriod, statistics: NonNullable<ReturnType<typeof scoreTable>['aggregate']> }[]
   }
-  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar'
+  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification'
   missingValues?: number[]
 }
 
@@ -162,6 +165,32 @@ function repeatedInstant(text: string, index: number) {
   return false
 }
 
+// Only infer roles from a unique, literal observation/estimate pair and
+// an open request. A named variable, filter, weighting or other question
+// must go through the explicit comparison parser instead.
+function initialCheck(columns: Inventory['columns'], request: string): Comparison | 'ambiguous' | undefined {
+  const work = /假[设設]|[复復]核|反[证證]|\b(?:hypothes[ie]s|counterevidence|verify|recheck|review)\b/u
+  if (!work.test(request)) return
+  const rest = request
+    .replace(/(?:[请請]|[帮幫]我|[先再]|然后|接着|基[于於]|根据|[刚剛]才|[这這]份|上述|上面|的|[数數][据據]|[结結]果|提出|制定|可[检檢][验驗]|假[设設]|[执執]行|[复復]核|[验驗][证證]|寻找|反[证證]|[并並且和及]|交付|生成|[报報]告)/gu, '')
+    .replace(/\b(?:please|then|and|propose|formulate|a|the|testable|hypothes[ie]s|test|execute|recheck|review|verify|look for|counterevidence|using|these|observations|data|results|above|deliver|report)\b/gu, '')
+  if (!/^[\s\p{P}]*$/u.test(rest)) return
+  const fields = columns.filter(c => ![timeField, calendarField, identifier].some(rule => rule.test(fold(c.name))))
+  if (fields.length !== 2 || fields.some(field => !field.numeric)) return 'ambiguous'
+  const reference = fields.find(c => /^(?:obs|observed|observation|reference|[观觀][测測][值]?|[实實][测測][值]?|[参參]考[值]?)$/u.test(fold(c.name)))
+  const estimate = fields.find(c => /^(?:sim|simulation|simulated|estimate|estimated|prediction|predicted|forecast|[预預][报報测測][值]?|模[拟擬][值]?|估[计計][值]?)$/u.test(fold(c.name)))
+  if (!reference || !estimate) return 'ambiguous'
+  return { reference: reference.name, estimate: estimate.name }
+}
+
+function verifiedPair(
+  text: string, columns: Comparison & { missing?: number[], keys?: string[] }, statistics: ReturnType<typeof scoreTable>,
+) {
+  const review = reviewPairs(text, columns, statistics)
+  if (!review?.verified) return
+  return { reference: columns.reference, estimate: columns.estimate, statistics, review }
+}
+
 function calendarComparison(
   text: string, inventory: Summary, pair: Comparison, periods: CalendarPeriod[], axis: ReturnType<typeof calendarAxis>,
 ): Summary {
@@ -179,7 +208,10 @@ function calendarComparison(
       const result = scoreTable(text, selected, { ...axis, aggregate: period, reduction: 'mean' })
       if (!result.aggregate) return unsupported
       means.push({ period, statistics: result.aggregate })
-      if (originalMonths) original = { ...pair, statistics: { ...result, aggregate: undefined } }
+      if (originalMonths) {
+        original = verifiedPair(text, selected, { ...result, aggregate: undefined })
+        if (!original) return { ...inventory, issue: 'verification' }
+      }
     }
   } catch {
     return unsupported
@@ -207,15 +239,18 @@ export function inspectLocalTable(text: string, question: string, previous: read
   const expression = request.replace(/^(?:[请請])?(?:本[机機地])?(?:[计計]算|[复復]算|重算|求|compute|calculate)\s*[:：]?\s*/u, '')
   const bare = isColumnPair(request, names) || isColumnPair(expression.replace(/[-−]/u, ','), names)
   if (operation && negate.test(request.slice(0, operation.index))) return inventory
-  if (!operation && !bare && !calendar) return inventory
+  const automatic = !operation && !bare && !calendar ? initialCheck(inventory.columns, request) : undefined
+  if (automatic === 'ambiguous') return { ...inventory, issue: automatic }
+  if (!operation && !bare && !calendar && !automatic) return inventory
   const axis = calendar ? calendarAxis(text, names, names.filter(name => timeField.test(fold(name)) || calendarField.test(fold(name)))) : undefined
-  const selected = selectPair(inventory.columns.filter(c => c.name !== axis?.column), request, calendar)
+  const selected = automatic ? { ...automatic, periods: undefined }
+    : selectPair(inventory.columns.filter(c => c.name !== axis?.column), request, calendar)
   if (typeof selected === 'string') {
     return { ...inventory, issue: calendar && (!axis || selected !== 'ambiguous') ? 'calendar' : selected }
   }
   const { periods, ...pair } = selected
   if (periods) return calendarComparison(text, inventory, pair, periods, axis)
-  if (!operation && !bare) return inventory
+  if (!operation && !bare && !automatic) return inventory
 
   const times = inventory.columns.filter(({ name }) => timeField.test(fold(name)))
   if (times.length > 1) return { ...inventory, issue: 'ambiguous' }
@@ -226,8 +261,10 @@ export function inspectLocalTable(text: string, question: string, previous: read
   const keys = time ? [time] : inventory.columns.filter(({ name }) => calendarField.test(fold(name)))
   if (keys.some(key => key.missing)) return { ...inventory, issue: 'invalid' }
   try {
-    const statistics = scoreTable(text, { ...pair, missing: missingValues, keys: keys.length ? keys.map(k => k.name) : undefined })
-    return { ...inventory, pair: { ...pair, statistics } }
+    const columns = { ...pair, missing: missingValues, keys: keys.length ? keys.map(k => k.name) : undefined }
+    const result = verifiedPair(text, columns, scoreTable(text, columns))
+    if (!result) return { ...inventory, issue: 'verification' }
+    return { ...inventory, pair: { ...result, ...(automatic && { automatic: true as const }) } }
   } catch {
     return { ...inventory, issue: 'invalid' }
   }

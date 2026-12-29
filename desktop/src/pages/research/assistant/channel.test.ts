@@ -261,6 +261,22 @@ test('a local follow-up keeps explicit missing codes, replaces them and clears t
   expect(read).toHaveBeenCalledTimes(6)
 })
 
+test('rechecks the chosen direction and exclusions only after re-reading the original selection', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(privateRows) })
+  await localTurn(tablePath + '\n-999 表示缺测')
+  await localTurn('obs - sim')
+  const checked = await localTurn('复核上面的结果')
+  expect(checked?.pair).toMatchObject({ reference: 'sim', estimate: 'obs',
+    review: { verified: true, signRobustness: 'negative', pairedRows: 2, excludedRows: 1 } })
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(events).toEqual([])
+  expect(JSON.stringify(active()?.progress)).not.toContain('secret-')
+  read.mockResolvedValueOnce({ name: 'private.csv', data: btoa(privateRows.replace('10,12', '10,11')) })
+  expect(await localTurn('Review the results above')).toBeUndefined()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(events).toEqual([])
+})
+
 test('a changed file cannot use cached rules, even if the row count and headers match', async () => {
   read.mockResolvedValueOnce({ name: 'private.csv', data: btoa(privateRows) })
     .mockResolvedValue({ name: 'private.csv', data: btoa(privateRows.replace('secret-a', 'secret-d')) })
