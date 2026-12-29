@@ -195,7 +195,15 @@ test('a multi-test program advances only after verified readback, with time for 
     expect(note(rows, 5, connector)).not.toContain('another test')
     append('r' + id, 'read', { ...record, name, outputText, offset: 0, next: null })
   }
+  const cutoff = () => JSON.stringify(withStudyReminder(rows, connector, undefined, 1, false, true).at(-1))
+  expect(cutoff()).not.toContain('An earlier file')
   check('1')
+  expect(cutoff()).toContain('An earlier file was saved and read back in full')
+  expect(cutoff()).not.toMatch(/private|another test/)
+  const recovering = JSON.stringify(withStudyReminder(rows, connector, undefined, 6, false, false, true).at(-1))
+  expect(recovering).toContain('Reduce scope again')
+  expect(recovering).toContain('another test')
+  expect(recovering).not.toMatch(/private|print\(1\)/)
   const next = note(rows, 4, connector)
   expect(next).toContain('another test')
   expect(next).not.toMatch(/private|all objectives complete/)
@@ -221,6 +229,7 @@ test('a program cutoff narrows the next step without authorizing a write or rest
   expect(resume(tools)).not.toContain('Reduce scope')
   expect(resume(connector, true)).not.toContain('Reduce scope')
   expect(resume(connector, true)).toContain('Do not retry')
+  expect(resume(connector, true)).not.toContain('An earlier file')
 })
 
 test('a connector draft remains unsaved and only a complete, linked readback retires file reminders', () => {
@@ -241,7 +250,10 @@ test('a connector draft remains unsaved and only a complete, linked readback ret
   append('w', 'mcp__local__write', { kind: 'output', name: 'internal.txt', readAs: name, sha256, executed: false })
   expect(hint(messages)).toContain('Read back')
   const page = { kind: 'output', name, sha256, outputText, executed: false, offset: 0, next: null }
+  const stopped = () => JSON.stringify(withStudyReminder(messages, all, undefined, 1, false, true).at(-1))
+  expect(stopped()).not.toContain('An earlier file')
   append('foreign', 'mcp__external__read', page)
+  expect(stopped()).not.toContain('An earlier file')
   append('unrelated', 'mcp__local__read', { ...page, name: 'another file' })
   append('gap', 'mcp__local__read', { ...page, offset: 5 })
   append('wrong', 'mcp__local__read', { ...page, outputText: 'other bytes' })

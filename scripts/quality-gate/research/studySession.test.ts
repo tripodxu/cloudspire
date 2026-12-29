@@ -790,6 +790,59 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
   }, 30_000,
 )
 
+test('a discarded second write preserves the completed first file in the tool-free CLI report', async () => {
+  const f = fixture()
+  const bodies: string[] = []
+  const steps = [
+    { name: 'ResearchStudy', input: { action: 'plan', purpose: 'analysis', deliverable: 'program',
+      objectives: ['first', 'next'].map(id => ({
+        id, question: 'Does it transfer?', test: 'Compare independent observations', alternative: 'Sampling',
+      })) } },
+    { name: 'mcp__study__write', input: { name: 'first.py', text: 'print(1)' } },
+    { name: 'mcp__study__read', input: { name: 'output/first.py' } },
+    { name: 'mcp__study__write', input: { name: 'unfinished.py', text: 'never carried forward' } },
+  ]
+  const mock = startMockLlmServer((): MockReply => {
+    const step = steps[bodies.length - 1]
+    return step ? { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', id: 'step_' + bodies.length, ...step },
+    ] } : { kind: 'message', stopReason: 'end_turn', content: [
+      { type: 'text', text: 'The new write was discarded. The earlier file was checked but not executed.' },
+    ] }
+  })
+  try {
+    const record = await runStudy(parseStudyArgs([...f.args, '--drafts', '--allow-live', '--max-turns', '7']), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        bodies.push(body)
+        const response = await fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+        if (bodies.length !== 4) return response
+        return new Response((await response.text()).replace('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"'),
+          { headers: { 'content-type': 'text/event-stream' } })
+      },
+    }))
+    expect(bodies).toHaveLength(5)
+    expect(record).toMatchObject({ status: 'completed', output: [{ name: 'first.py', readBack: true }],
+      evidence: { filesCreated: 1, scriptsExecuted: 0, outputsReadBack: 1 },
+      truncations: [{ reply: 4, lastBlock: 'write' }],
+    })
+    expect(readFileSync(join(f.out, 'files', 'first.py'), 'utf8')).toBe('print(1)')
+    expect(existsSync(join(f.out, 'files', 'unfinished.py'))).toBe(false)
+    const last = JSON.parse(bodies[4]!)
+    expect(last.tools).toEqual([])
+    const note = last.messages.at(-1).content.at(-1).text
+    expect(note).toContain('An earlier file was saved and read back in full')
+    expect(note).toContain('Only the later write was discarded')
+    expect(note).not.toContain('first.py')
+    expect(bodies[4]).not.toMatch(/unfinished\.py|never carried forward/)
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 for (const behavior of ['report', 'another-write', 'empty'] as const) test(
   'a truncated standalone file call permits only one tool-free study delivery: ' + behavior, async () => {
     const f = fixture()

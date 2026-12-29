@@ -57,7 +57,7 @@ export function withStudyReminder(
     /^[a-f0-9]{24}$/.test(repair.id)
   // The query loop uses array identity to keep a study active. A restricted
   // retry must retain a pending file goal without offering file operations.
-  const file = fileStep(history, tools, remaining, recovering)
+  const file = fileStep(history, tools, { remaining, recovering, discardedWrite })
   const reviewed = status === 'reviewed' || status === 'partial'
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
@@ -74,9 +74,10 @@ export function withStudyReminder(
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
+    discardedWrite && remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
-    !retryStudy && file?.message,
+    !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
     review && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.',

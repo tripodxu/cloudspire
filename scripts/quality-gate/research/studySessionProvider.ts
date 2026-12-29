@@ -170,6 +170,8 @@ const start = '<system-reminder>\nActive ResearchStudy. Keep each step short. Do
 const filePrefix = start + ' The last file call'
 const fileStopNote = filePrefix + ' was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.'
 
+const checkedFileStopNote = fileStopNote + ' An earlier file was saved and read back in full. Report that separately. Only the later write was discarded. Readback does not prove execution.'
+
 function isFinalNote(text: unknown, opening = start) {
   if (typeof text !== 'string' || !text.startsWith(opening) || !text.endsWith(finalNote)) return false
   // Only the bounded receipt list and the evidence-window warning may
@@ -202,7 +204,8 @@ function deliveryFlags(body: StudyRequest) {
       // A malformed or displaced file report cannot fall through to the
       // ordinary final-turn marker, even in the very last budget slot.
       if (block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(filePrefix)) {
-        if (block !== tail || (!result && !continued) || !isFinalNote(block.text, fileStopNote)) invalidFileStop = true
+        if (block !== tail || (!result && !continued) ||
+            !(isFinalNote(block.text, fileStopNote) || isFinalNote(block.text, checkedFileStopNote))) invalidFileStop = true
         else fileStop = true
         continue
       }

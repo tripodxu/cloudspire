@@ -103,10 +103,15 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
 
 export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test, including units, exclusions and a check. Aim for about 35 lines. Leave other tests for later turns.'
 
+const shrinkProgram = 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call.'
+
 // The model marks a file goal when planning a user-requested deliverable.
 // This only affects reminders. It cannot select a path or authorize any I/O.
-export function fileStep(history: History, tools: readonly { name: string }[], remaining?: number, recovering = false): FileStep | undefined {
-  if (remaining === 1 || history.truncated || !history.available) return
+export function fileStep(
+  history: History, tools: readonly { name: string }[],
+  { remaining, recovering, discardedWrite }: { remaining?: number, recovering: boolean, discardedWrite: boolean },
+): FileStep | undefined {
+  if ((remaining === 1 && !discardedWrite) || history.truncated || !history.available) return
   const plan = history.checkpoints.find(item => (item.result as { status?: string }).status === 'planned')
   const goal = (plan?.input as { deliverable?: unknown } | undefined)?.deliverable
   if (!plan || (goal !== 'program' && goal !== 'document' && goal !== 'data' && goal !== 'figure')) return
@@ -117,13 +122,22 @@ export function fileStep(history: History, tools: readonly { name: string }[], r
     names.has(name.slice(0, -5) + 'read')))
   if (!writers.size && !(names.has('Write') && names.has('Read'))) return
   const status = artifactStatus(history, plan.index, writers)
+  if (remaining === 1) {
+    // An interrupted write has no receipt. Only an earlier complete pair
+    // can justify this statement. Never echo a filename or tool output.
+    if (typeof status === 'object' && status.checked) return {
+      message: 'An earlier file was saved and read back in full. Report that separately. Only the later write was discarded. Readback does not prove execution.',
+    }
+    return
+  }
   if (typeof status === 'object' && status.checked) {
     if (goal !== 'program' || (remaining !== undefined && remaining < 4)) return
     const count = (plan.result as { objectives: unknown[] }).objectives.length
     if (status.checked >= count || history.checkpoints.some(row =>
       row.index > plan.index && (row.input as { action?: string }).action === 'review')) return
     return { message: 'Readback checks file contents only. If another test is still required and the user permits separate files, ' +
-      'save one short standalone program for the next uncovered objective, then read it back. Otherwise review all objectives now. Do not infer coverage from the file count.' }
+      'save one short standalone program for the next uncovered objective, then read it back. Otherwise review all objectives now. Do not infer coverage from the file count.' +
+      (recovering ? ' ' + shrinkProgram : '') }
   }
   if (status === 'failed') return {
     blocked: true,
@@ -139,9 +153,7 @@ export function fileStep(history: History, tools: readonly { name: string }[], r
     message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. Report any missing parts.',
   }
   if (goal === 'program') return {
-    message: 'Only if requested and permitted. ' + (recovering
-      ? 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call.'
-      : programStep) +
+    message: 'Only if requested and permitted. ' + (recovering ? shrinkProgram : programStep) +
       ' When ready, make one short write now. Wait for its result, then read back. Respect single-file constraints. No code dump in chat.',
   }
   return { message: (remaining && remaining <= 5 ? 'Stop expanding the analysis. ' : '') +
