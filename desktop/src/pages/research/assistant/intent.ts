@@ -13,6 +13,8 @@ export type ResearchRequest = {
   question: string
   papers: PaperInput[]
   folders: string[]
+  /** One local data directory, or a bare location whose contents are unknown. */
+  folderScope?: 'data' | 'auto'
   repositories: string[]
   samples: string[]
   dataset?: string
@@ -239,7 +241,7 @@ function withoutLocalDirectives(value: string) {
 // Prompt optimization sends the draft verbatim to a separate endpoint. It
 // must not get a local path, pasted evidence, or an offline-only request.
 export function hasResearchSource(text: string, reuse = false) {
-  return fileMention.test(text) || pathMarker.test(text) || datasetFile.test(withoutWebLinks(text)) ||
+  return fileMention.test(text) || pathMarker.test(text) || datasetFile.test(withoutWebLinks(text)) || dataFolderLabel.test(text) ||
     /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text || headerRequest(text) === 'header' ||
     /\bgithub\.com\/|\bgithub\s+[\w-]+\/[\w.-]+/i.test(text) || (reuse && !!followUpScope(text))
 }
@@ -363,6 +365,93 @@ function location(value: string, workDir: string) {
   return /^[a-z]:/i.test(path) ? path.replace(/\//g, '\\') : path
 }
 
+function folderLocation(line: string) {
+  return /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
+    ?? /@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\/(?!\/)|\.[\\/]))[^"”’'\x60<>|:，。；;]+)(?=$|[，。；])/i.exec(line)
+}
+
+const dataFolderLabel = /^(?:我的|[这這]些)?(?:[观觀][测測]|[实實][验驗])?(?:[数數][据據](?:集)?|表格|[样樣]本)[ \t]*(?:所在)?(?:目[录錄]|文件夹|資料夾)(?:位于|位於|在|是|为|為)?|^(?:(?:my|the)[ \t]+)?(?:data(?:set)?|observations?|measurements?|tables?)[ \t]+(?:folder|directory)\b(?:[ \t]+(?:is|at)\b)?/imu
+const dataPlacement = /^(?:(?:我的|[这這]些)?(?:[观觀][测測]|[实實][验驗])?(?:[数數][据據](?:集)?|表格|[样樣]本)(?:都|就)?(?:存放|存|放)?在了?|(?:(?:my|the|these)[ \t]+)?(?:data(?:sets?)?|observations?|measurements?|tables?)[ \t]+(?:is|are)[ \t]+(?:(?:stored|located)[ \t]+)?(?:in|at|under)\b)(?=[ \t:：@“‘"'\x60./~\\]|[a-z]:)/imu
+const folderAction = /同步|上[传傳]|[发發]送|分享|移[动動]|复制|新建|创建|写入|[运運]行|[执執]行|\b(?:sync|upload|share|send|move|copy|create|write|run|execute)\b/iu
+const folderInventory = /[盘盤][点點]|目[录錄]|文件|清[单單]|字段|[栏欄]位|列[数數]|(?:多少|[几幾哪])列|[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:inventory|directory|files?|fields?|how many columns|variables?|dimensions?|coordinates?|metadata|schema)\b/iu
+const rowMetric = /[统統][计計]|缺[测測失]|平均|均[值方]|[误誤]差|偏差|差值|相[关關]系[数數]|行[数數]|[复復]算|重算|\b(?:statistics?|missing (?:values?|rows?)|averages?|means?|bias|mae|mse|rmse|correlation|pearson|recalculate|recompute)\b/iu
+const folderDenial = /不(?:要|用|必|准|许|需要|得)|勿|(?:^|[请請\s，,。；;])[别別]|禁止|无需|無需|\b(?:no|not|never|don['’]t|without)\b/iu
+
+function ambiguousDirectory(path: string) {
+  return /^(?:[a-z]:|\.)?[\\/]+$|[\s,，、](?:[a-z]:[\\/]|\/|\.{1,2}[\\/]|~[\\/])|[&$?？]/iu.test(path)
+}
+
+function folderCommand(text: string) {
+  return isCommand(text, true) || codingTask.test(text) || editFile.test(text) || repairTask.test(text) ||
+    chatOnly.test(text) || howToRead.test(text) || importPaper.test(text) || follow.test(text) || folderAction.test(text)
+}
+
+// A folder is an inventory by default. Mentioning a table or asking about
+// its structure must not upgrade a metadata request to reading entire rows.
+export function requestsFolderRows(question: string): boolean {
+  if (!question || question.length > 1024) return false
+  const text = trimLabel(withoutLocalDirectives(question))
+  if (!text || headerSubject.test(text) || folderInventory.test(text) || folderDenial.test(text) ||
+      forbidReading.test(question) || declineData.test(text) || negative.test(text) || folderCommand(text) ||
+      /^what (?:does|do) .+ mean\s*[?？.]?$/iu.test(text)) return false
+  return rowMetric.test(text) || requestsQuality(text) || trialAction.test(text) ||
+    (requestsTimeChange(text) && /[变變]化|[增降]幅|差|比[较較]|\b(?:delta|change|difference|compare)\b/iu.test(text))
+}
+
+function folderDataQuestion(text: string) {
+  return headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text) ||
+    requestsQuality(text) || requestsTimeChange(text) || trialAction.test(text) ||
+    /[盘盤][点點]|字段|[栏欄]位|列出文件|\b(?:fields?|list files?)\b/iu.test(text) ||
+    ((observation.test(text) || dataValues.test(text)) && (tableQuestion.test(text) || readingAction.test(text)))
+}
+
+function dataFolderRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean, table: boolean): ResearchRoute | undefined {
+  const label = dataFolderLabel.exec(text)
+  const placement = !label && pathMarker.test(text) ? dataPlacement.exec(text) : null
+  const source = label ?? placement
+  const dropped = attachments.some(file => file.isDirectory)
+  if (!source && !(dropped && !table && !paperSubject.test(commands) && folderDataQuestion(commands))) return
+  if (text.length > 32768) return problem()
+  let question = text
+  let path: string | undefined
+  if (source) {
+    const rest = text.slice(source.index + source[0].length).replace(/^[ \t:：]+/, '').trimStart()
+    const [line = '', ...tail] = rest.split(/\r?\n/)
+    // A placement sentence may name a specific file. Keep its existing
+    // single-file or joint source contract instead of opening its parent.
+    const folder = folderLocation(line)
+    if (placement && folder?.index === 0 && (endsInFile.test(folder[1]!) || hasDatasetName(folder[1]!)) &&
+        !ambiguousDirectory(folder[1]!)) return
+    if (attachments.length || !folder || folder.index !== 0) return problem()
+    path = folder[1]!.trim()
+    if (folder[0] === folder[1] && /\S\.[a-z][a-z0-9]{0,7}\s/i.test(path.split(/[\\/]/).at(-1)!)) return problem()
+    let after = trimLabel(line.slice(folder[0].length))
+    const comma = !after && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
+    const clause = comma > 0 ? path.slice(comma + 2).trim() : ''
+    if (clause && (folderDataQuestion(clause) || folderCommand(clause) || folderDenial.test(clause) || negative.test(clause))) {
+      after = clause
+      path = path.slice(0, comma).trim()
+    }
+    question = [text.slice(0, source.index).trim(), after, ...tail].filter(Boolean).join('\n').trim()
+  } else {
+    const file = attachments[0]!
+    path = file.path
+    if (attachments.length !== 1 || !path || !absolute.test(path) || file.data) return problem()
+  }
+  const folder = location(path, workDir)
+  const task = trimLabel(withoutLocalDirectives(question))
+  if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
+      question.length > 1024 || pathMarker.test(question) || fileMention.test(question) || datasetFile.test(question) ||
+      withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
+      paperSubject.test(task) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
+      ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
+      (task && !folderDataQuestion(task))) return problem()
+  return {
+    type: 'local', innovate: enabled, folders: [folder], folderScope: 'data', question, localOnly: true,
+    reuse: false, sync: false, confirmFollow: false, samples: [], papers: [], materials: [], repositories: [],
+  }
+}
+
 function pastedEvidence(text: string) {
   const blocks = text.split(/\r?\n(?:[ \t]*\r?\n)?(?=\[[^\r\n\]]{1,120}\]\r?\n)/)
     .map(block => /^\[([^\r\n\]]{1,120})\]\r?\n([\s\S]+)$/.exec(block))
@@ -390,6 +479,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
   const localText = withoutWebLinks(commands)
   const table = tableAttachment || /\.[ct]sv\b/i.test(localText)
+  const directory = dataFolderRequest(text, commands, attachments, workDir, enabled, table)
+  if (directory) return directory
   // Guard the original submission even if a pathless attachment or a
   // conflicting command prevents the later source parser from resolving it.
   const mixedInput = table && (/\.pdf\b/i.test(text) || paperSubject.test(commands) || localText !== commands ||
@@ -486,6 +577,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   let invalid = false
   let unresolvedLink = false
   let implicitFolder = false
+  let bareFolder = !text && attachments.length === 1 && attachments[0]?.isDirectory
   function addRepo(value: string) {
     const repo = value.replace(/\.git$/i, '')
     if (!/^(?!-)[a-z\d-]{1,100}(?<!-)\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(repo)) invalid = true
@@ -541,8 +633,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       addFile(relative)
       continue
     }
-    const folder = /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
-      ?? /@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\/(?!\/)|\.[\\/]))[^"”’'\x60<>|:，。；;]+)(?=$|[，。；])/i.exec(line)
+    const folder = folderLocation(line)
     if (folder) {
       const prefix = trimLabel(line.slice(0, folder.index))
       let path = folder[1]!.trim()
@@ -561,6 +652,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@')) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         if (!paperSubject.test(prefix) && !importPaper.test(prefix)) implicitFolder = true
+        if (!attachments.length && !prefix && !suffix && folder[0] === text) bareFolder = true
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
       }
@@ -584,6 +676,12 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (line.trim()) fragments.push(line.trim())
   }
   request.question = fragments.join('\n').trim()
+  if (bareFolder) {
+    const folder = request.folders[0]
+    const dropped = attachments[0]
+    if (!folder || ambiguousDirectory(folder) || (dropped && (!dropped.path || !absolute.test(dropped.path) || dropped.data))) return problem()
+    request.folderScope = 'auto'
+  }
   const hasPapers = request.papers.length + request.folders.length > 0
   const hasGitHub = request.repositories.length > 0
   const hasSamples = request.samples.length > 0
