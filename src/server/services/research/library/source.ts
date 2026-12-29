@@ -1,12 +1,13 @@
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import {
   MAX_EVIDENCE_CHARS, researchQuerySchema, researchUnitKeySchema,
-  type EvidenceRef, type ResearchQuery, type ResearchSource, type ResearchUnit,
+  type EvidenceRef, type ResearchQuery, type ResearchSource, type ResearchUnit, type ResearchUnitKey,
 } from '../../../../shared/research.js'
 import { fingerprint, type Paper } from './model.js'
 import { originalRange } from './textMatch.js'
 import type { PaperStore, StoredSource } from './storage.js'
 import type { PaperUnit } from './pdf.js'
+import { uncertainPdfNotation, type NotationSpan } from './pdfLayout.js'
 
 type Snapshot = { revision: string; count: number; incomplete: boolean }
 export type PaperReader = {
@@ -20,7 +21,7 @@ export type PaperReader = {
     // First unexamined ordinal, or count if no further rows remain.
     scanned: number
   }
-  read(sourceId: string, unitId: string): Pick<PaperUnit, 'text' | 'unitId'> | null
+  read(sourceId: string, unitId: string): (Pick<PaperUnit, 'text' | 'unitId'> & Partial<Pick<PaperUnit, 'boxes' | 'method'>>) | null
 }
 export type PaperSourceOptions = {
   scopeId: string
@@ -132,8 +133,14 @@ function cursorPosition(cursor: string | undefined, binding: string, sources: nu
   return { index: Number(match[1]), ordinal: Number(match[2]) }
 }
 
+// Only a requesting model projection collects offsets during its existing
+// authorized read. The shared ResearchUnit and its digest stay unchanged.
+export type ReadPaperUnit = (key: ResearchUnitKey, signal: AbortSignal, notation?: NotationSpan[]) => Promise<ResearchUnit | null>
+
 /** A capability, not a database. Bind once per user-selected collection. */
-export function createPaperSource(options: PaperSourceOptions): ResearchSource & { kind: 'paper'; search: NonNullable<ResearchSource['search']> } {
+export function createPaperSource(options: PaperSourceOptions): {
+  kind: 'paper'; readUnit: ReadPaperUnit; search: NonNullable<ResearchSource['search']>
+} {
   const { scopeId, grantId, reader, canRead } = options
   const selected = new Map(options.selected.map(s => [s.sourceId, s.revision]))
   const permitted = (source: string, signal: AbortSignal) => {
@@ -142,7 +149,7 @@ export function createPaperSource(options: PaperSourceOptions): ResearchSource &
   }
   return {
     kind: 'paper',
-    async readUnit(input, signal) {
+    async readUnit(input, signal, notation) {
       const parsed = researchUnitKeySchema.safeParse(input)
       if (!parsed.success || input.scopeId !== scopeId || input.kind !== 'paper' || !permitted(input.sourceId, signal)) return null
       const { sourceId, unitId } = parsed.data
@@ -151,6 +158,7 @@ export function createPaperSource(options: PaperSourceOptions): ResearchSource &
       if (!current || current.revision !== selected.get(sourceId) || !permitted(sourceId, signal) || reader.generation() !== before) return null
       const unit = reader.read(sourceId, unitId)
       if (!unit || unit.unitId !== unitId || !permitted(sourceId, signal) || reader.generation() !== before) return null
+      if (notation) notation.push(...uncertainPdfNotation(unit))
       // Returning the currently authorized revision lets resolveEvidence
       // reject an old ref as stale without disclosing the replacement quote.
       return { kind: 'paper', scopeId, sourceId, revision: current.revision, unitId, text: unit.text }

@@ -4,6 +4,31 @@ import type { PaperUnit } from './pdf.js'
 export type PdfLine = Pick<PaperUnit, 'text' | 'boxes'> & { tableRow?: boolean }
 export type PdfViewport = { width: number; height: number }
 
+export type NotationSpan = { start: number; end: number }
+
+// An embedded math font can map an unknown glyph to a plausible digit. The
+// saved run boxes can flag a subscript, but cannot recover the original glyph.
+// Keep native offsets and never guess a replacement in the indexed text.
+export function uncertainPdfNotation(unit: Pick<PaperUnit, 'text'> & Partial<Pick<PaperUnit, 'boxes' | 'method'>>) {
+  const spans: NotationSpan[] = []
+  const { text, boxes } = unit
+  if (!boxes || unit.method === 'ocr') return spans
+  for (let i = 1; i < boxes.length; i++) {
+    const base = boxes[i - 1]!
+    const sub = boxes[i]!
+    if (base.end !== sub.start || base.end - base.start !== 1 || sub.end - sub.start > 8 ||
+      !/^\d$/u.test(text[base.start] ?? '') || /\d[.,]?$/u.test(text.slice(Math.max(0, base.start - 2), base.start)) ||
+      !/^\p{L}+$/u.test(text.slice(sub.start, sub.end))) continue
+    const em = base.height
+    const drop = sub.y - base.y
+    if (em > 0 && sub.height >= em * 0.45 && sub.height <= em * 0.88 &&
+      drop >= em * 0.18 && drop <= em * 0.7 && Math.abs(sub.x - base.x - base.width) <= em * 0.18) {
+      spans.push({ start: base.start, end: sub.end })
+    }
+  }
+  return spans
+}
+
 const tableCaption = /^(?:table|表)\s*(?:\d+|[IVX]+[.:\s])/i
 const headings = [
   ['abstract', /^(?:abstract|摘\s*要|概要)$/i],

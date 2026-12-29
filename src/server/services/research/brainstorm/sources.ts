@@ -5,7 +5,8 @@ import {
   evidenceRefSchema, researchIdSchema, researchPageSchema, resolveResearchSelection,
   type EvidenceRef, type EvidenceResolution, type ResearchPage, type ResearchSelection, type ResearchSource,
 } from '../../../../shared/research.js'
-import { isSectionHeading } from '../library/pdfLayout.js'
+import { isSectionHeading, type NotationSpan } from '../library/pdfLayout.js'
+import type { ReadPaperUnit } from '../library/source.js'
 
 type Kind = 'paper' | 'github'
 type Pick = { id: string; revision: string; sourceId: string; sourceRevision?: string }
@@ -53,7 +54,7 @@ export type SourceGrant = {
 type Access<K extends Kind = Kind> = {
   scopeId: string
   sourceIds: readonly string[]
-  source: Required<ResearchSource> & { kind: K }
+  source: Required<ResearchSource> & { kind: K; readUnit: ReadPaperUnit }
   overview?(signal: AbortSignal): Promise<ResearchPage>
   locate?(ref: EvidenceRef, signal: AbortSignal): Promise<GitHubAnchor>
 }
@@ -81,6 +82,8 @@ export type { Coverage, Gap } from './contracts.js'
 type SearchResult = { hits: { ref: EvidenceRef; quote: string; overview?: true }[]; coverage: Coverage }
 export type SourceReaders = {
   signal: AbortSignal
+  /** Verified, quote-relative offsets for the lifetime of this run only. */
+  uncertainNotation?: ReadonlyMap<string, readonly NotationSpan[]>
   search(kind: Kind, queries: string[], includeOverview?: boolean): Promise<SearchResult>
   resolve(ref: EvidenceRef): Promise<EvidenceResolution>
   original(ref: EvidenceRef): Promise<string | null>
@@ -243,7 +246,7 @@ export async function withSources<T>(
 
     // No model or injection budget is granted here. Each owner verifies evidence
     // in its own namespace, even if both callbacks happen to return the same ID.
-    function reader(bound: Access, capture?: (text: string) => void) {
+    function reader(bound: Access, capture?: (text: string) => void, notation?: NotationSpan[]) {
       const kind = bound.source.kind
       async function read<R>(operation: () => Promise<R>) {
         if (kind === 'github') admit(signal)
@@ -261,7 +264,7 @@ export async function withSources<T>(
       const source: Required<ResearchSource> = {
         search: (input, abort) => read(() => bound.source.search(input, abort)),
         readUnit: async (key, abort) => {
-          const unit = await read(() => bound.source.readUnit(key, abort))
+          const unit = await read(() => notation ? bound.source.readUnit(key, abort, notation) : bound.source.readUnit(key, abort))
           if (unit) capture?.(unit.text)
           return unit
         },
@@ -272,22 +275,31 @@ export async function withSources<T>(
       paper: access.paper && reader(access.paper),
       github: access.github && reader(access.github),
     }
-    async function resolve(ref: EvidenceRef, capture?: (text: string) => void): Promise<EvidenceResolution> {
+    const uncertainNotation = new Map<string, NotationSpan[]>()
+    async function resolve(ref: EvidenceRef, capture?: (text: string) => void, forModel = false): Promise<EvidenceResolution> {
       if (signal.aborted) return { status: 'cancelled' }
       check(signal)
       if (!evidenceRefSchema.safeParse(ref).success || (ref.kind !== 'paper' && ref.kind !== 'github')) return { status: 'unavailable' }
       const bound = access[ref.kind]
       if (!bound?.sourceIds.includes(ref.sourceId)) return { status: 'unavailable' }
-      const owner = capture ? reader(bound, capture) : runs[ref.kind]!
+      const notation = forModel && ref.kind === 'paper' ? [] as NotationSpan[] : undefined
+      const owner = capture || notation ? reader(bound, capture, notation) : runs[ref.kind]!
       const result = await owner.resolve('brainstorm', ref)
       check(signal)
       if (result.status === 'verified' && result.ref.kind === 'paper' &&
         !picks.some(pick => pick.sourceId === result.ref.sourceId && pick.sourceRevision === result.ref.revision)) return { status: 'stale' }
+      if (notation?.length && result.status === 'verified') {
+        const { start, end, digest } = result.ref
+        const spans = notation.filter(s => s.start < end && s.end > start).map(s => ({
+          start: Math.max(start, s.start) - start, end: Math.min(end, s.end) - start,
+        }))
+        if (spans.length) uncertainNotation.set(digest, spans)
+      }
       return result
     }
 
     const readers: SourceReaders = {
-      signal, privateIds, networkRequests: () => requests,
+      signal, privateIds, uncertainNotation, networkRequests: () => requests,
       describe(ref) {
         check(signal)
         if (ref.kind === 'paper') {
@@ -380,7 +392,7 @@ export async function withSources<T>(
               const ref = term.refs.shift()!
               if (seen.has(ref.digest)) continue
               seen.add(ref.digest)
-              const resolved = await resolve(ref)
+              const resolved = await resolve(ref, undefined, true)
               if (resolved.status === 'verified') {
                 if (!overview || kind !== 'paper' || !isSectionHeading(resolved.quote)) hits.push({ ref: resolved.ref, quote: resolved.quote })
               } else missing.add(resolved.status === 'stale' ? 'stale' : 'unavailable')
@@ -409,7 +421,7 @@ export async function withSources<T>(
                 break
               }
               seen.add(ref.digest)
-              const result = await resolve(ref)
+              const result = await resolve(ref, undefined, true)
               if (result.status === 'verified') hits.push({ ref: result.ref, quote: result.quote, overview: true })
               else missing.add(result.status === 'stale' ? 'stale' : 'unavailable')
             }

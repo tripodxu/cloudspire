@@ -7,6 +7,38 @@ import { paperSourceFixture } from './paperSource.fixture.js'
 
 const signal = new AbortController().signal
 
+test('suspect PDF notation needs a detached digit and a contiguous lowered subscript, never just a unit suffix', async () => {
+  const key = { kind: 'paper' as const, scopeId: 's', sourceId: 'a', revision: 'r', unitId: 'u' }
+  const read = async (base: string, suffix: string, y: number, height: number, gap = 0, method: 'text' | 'ocr' = 'text') => {
+    const text = base + suffix
+    const boxes = [
+      { start: base.length - 1, end: base.length, x: 10, y: 10, width: 7, height: 10 },
+      { start: base.length, end: text.length, x: 17 + gap, y, width: 8, height },
+    ]
+    const source = createPaperSource({
+      scopeId: key.scopeId, grantId: 'grant', selected: [key], canRead: () => true,
+      reader: {
+        generation: () => 'g', inspect: () => ({ revision: key.revision, count: 1, incomplete: false }),
+        scan: () => ({ rows: [], scanned: 0 }), read: () => ({ unitId: key.unitId, text, boxes, method }),
+      },
+    })
+    const spans: { start: number; end: number }[] = []
+    expect(await source.readUnit(key, signal, spans)).toEqual({ ...key, text })
+    return spans
+  }
+  expect(await read('9', 'xy', 13, 7.5)).toEqual([{ start: 0, end: 3 }])
+  for (const [base, suffix] of [['2', 'm'], ['850', 'hPa'], ['3', 'D']] as const) {
+    expect(await read(base, suffix, 10, 10)).toEqual([])
+  }
+  expect(await read('850', 'hPa', 13, 7.5)).toEqual([])
+  expect(await read('1.2', 'm', 13, 7.5)).toEqual([])
+  expect(await read('x', 'ab', 13, 7.5)).toEqual([])
+  expect(await read('9', 'xy', 7, 7.5)).toEqual([])
+  expect(await read('9', 'xy', 22, 7.5)).toEqual([])
+  expect(await read('9', 'xy', 13, 7.5, 4)).toEqual([])
+  expect(await read('9', 'xy', 13, 7.5, 0, 'ocr')).toEqual([])
+})
+
 test('the public reader paginates equal passages, never substitutes missing pages or accepts a stale cursor', async () => {
   const f = paperSourceFixture()
   const old = f.source()

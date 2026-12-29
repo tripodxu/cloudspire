@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { createPaperSource } from '../library/source.js'
+import { packet } from './inference.js'
 import {
   resolveResearchSelection,
   type ResearchPage, type ResearchSource, type ResearchUnit,
@@ -115,6 +117,55 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
 }
 
 describe('borrow only the explicitly selected, currently owned sources', () => {
+  test('only model excerpts hide suspect notation, even for a cropped anchor or duplicate source', async () => {
+    const f = fixture()
+    const text = '🧪 4ab yields 6xy.'
+    const unit = { ...f.unit('paper'), text }
+    const boxes = ['4', '6'].flatMap((digit, i) => {
+      const start = text.indexOf(digit)
+      return [
+        { start, end: start + 1, x: i * 80, y: 10, width: 7, height: 10 },
+        { start: start + 1, end: start + 3, x: i * 80 + 7, y: 13, width: 8, height: 7.5 },
+      ]
+    })
+    const source = createPaperSource({
+      scopeId: unit.scopeId, grantId: 'grant', selected: [unit], canRead: () => true,
+      reader: {
+        generation: () => 'one', inspect: () => ({ revision: unit.revision, count: 1, incomplete: false }),
+        read: (_, unitId) => ({ ...unit, unitId, boxes }), scan: () => ({ rows: [], scanned: 1 }),
+      },
+    })
+    const whole = createEvidenceRef(unit, 0, text.length)
+    const cropped = createEvidenceRef({ ...unit, unitId: 'overview' }, text.indexOf('a'), text.indexOf('x'))
+    f.ports.paperHost = { withSource: (_, use) => use({
+      scopeId: unit.scopeId, sourceIds: [unit.sourceId],
+      source: { ...source, search: async () => ({ refs: [whole], incomplete: false }) },
+      overview: async () => ({ refs: [cropped], incomplete: false }),
+    }) }
+    await f.use(async readers => {
+      const { hits } = await readers.search('paper', ['yields'], true)
+      expect(hits.map(h => h.quote)).toEqual([text, 'ab yields 6'])
+      const rows = hits.map(h => ({ ...h, ...readers.describe(h.ref) }))
+      const duplicate = { ...rows[0]!, ref: createEvidenceRef({ ...unit, unitId: 'duplicate' }, 0, text.length) }
+      const input = {
+        requestId: 'test', question: 'Compare', chosen: { online: false }, materials: [],
+        strategy: 'dispute' as const, language: 'en' as const,
+        budget: { calls: 3, tokens: 24_000, seconds: 30, concurrency: 1 },
+      }
+      for (const stage of ['propose', 'challenge', 'dispute'] as const) {
+        const data = packet(stage, input, [duplicate, ...rows], [], [], undefined, readers.uncertainNotation)
+        expect(JSON.parse(data.request.content).evidence.map((row: { text: string }) => row.text))
+          .toEqual(['🧪 □ yields □.', '□ yields □'])
+        expect(data.request.system).toContain('original PDF page')
+        expect(data.lookup.get('E1')?.map(q => q.quote)).toEqual([text, text])
+      }
+      expect(await readers.resolve(whole)).toEqual({ status: 'verified', ref: whole, quote: text })
+      expect(await readers.original(cropped)).toBe(text)
+      expect(packet('propose', input, [duplicate], [], [], undefined, readers.uncertainNotation).request.system)
+        .not.toContain('original PDF page')
+    })
+  })
+
   test('activity sampling rejects unselected anchors and is never attempted for a private grant', async () => {
     const privateOwner = fixture(['public', 'secret'], ['secret'])
     privateOwner.context.chosen.online = true

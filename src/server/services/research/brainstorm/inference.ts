@@ -3,6 +3,7 @@ import { z } from 'zod/v4'
 import { groundedResearchText } from '../../../../shared/researchProse.js'
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { localTrialSchema } from '../../../../shared/researchLocalTrial.js'
+import type { NotationSpan } from '../library/pdfLayout.js'
 import { evidenceGroup, rank, supportRoles, uniqueLinks } from './analysis.js'
 import type { Candidate, Kind, LocalTrial, Quote, Report, RunInput } from './contracts.js'
 
@@ -147,9 +148,27 @@ function translateRefs(value: string, pattern: RegExp, resolve: (id: string) => 
   return complete && translated.length <= 640 ? translated : undefined
 }
 
+// Equal quotes can come from different PDF runs. Honor the union of their
+// uncertainty while keeping every unmodified quote available for citation.
+function modelExcerpt(group: Quote[], notation?: ReadonlyMap<string, readonly NotationSpan[]>) {
+  const { quote, ref } = group[0]!
+  const spans = notation?.size && ref.kind === 'paper'
+    ? group.flatMap(row => notation.get(row.ref.digest) ?? []).sort((a, b) => a.start - b.start)
+    : []
+  if (!spans.length) return { text: quote }
+  let text = ''
+  let offset = 0
+  for (const { start, end } of spans) {
+    if (start >= offset) text += quote.slice(offset, start) + '□'
+    offset = Math.max(offset, end)
+  }
+  return { text: text + quote.slice(offset), uncertainNotation: true }
+}
+
 export function packet(
   stage: ModelStage, input: RunInput, permitted: Quote[], candidates: Candidate[], conflicts: EvidenceLink[] = [],
   digestAt?: (index: number) => string | undefined,
+  notation?: ReadonlyMap<string, readonly NotationSpan[]>,
 ) {
   const groups = new Map<string, Quote[]>()
   for (const row of permitted) {
@@ -174,9 +193,9 @@ export function packet(
   const evidence = boundedEvidence(sorted, conflicts, focus).map((group, index) => {
     const id = 'E' + (index + 1)
     lookup.set(id, group)
-    const { ref, quote } = group[0]!
+    const { ref } = group[0]!
     if (ref.kind === 'github' && !revisions.has(ref.revision)) revisions.set(ref.revision, 'V' + (revisions.size + 1))
-    return { id, text: quote, kind: ref.kind, version: ref.kind === 'github' ? revisions.get(ref.revision) : undefined,
+    return { id, ...modelExcerpt(group, notation), kind: ref.kind, version: ref.kind === 'github' ? revisions.get(ref.revision) : undefined,
       overview: group.every(row => row.overview) || undefined,
       origins: new Set(group.map(row => row.upstream)).size }
   })
@@ -190,6 +209,11 @@ export function packet(
     (stage === 'propose' ? '' : ' citedAs records earlier claims about visible passages, not established facts. ' +
       'Check each role independently, especially if they conflict. Return ' +
       '{"reviews":[{"id":string,"verdict":"challenge"|"uncertain"|"plausible","reason":string,"citations":[...]}]}.')
+  if (evidence.some(row => row.uncertainNotation)) {
+    system += ' In excerpts marked uncertainNotation, □ hides a possibly misdecoded symbol or fragment. ' +
+      'Do not guess its spelling, value or meaning. Use a descriptive term only if the surrounding text supports it. ' +
+      'Flag any reliance on the symbol for verification against the original PDF page.'
+  }
   const sampled = new Set(evidence.filter(row => row.overview)
     .map(row => row.kind === 'github' ? 'public repository activity' : 'selected papers'))
   if (sampled.size) {

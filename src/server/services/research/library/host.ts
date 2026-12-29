@@ -365,7 +365,7 @@ export class PaperHost {
         source: {
           kind: 'paper',
           search: (query, cancel) => migrationMaintenance.track(read(cancel, a => grantedPaperSource(a).search(query, a.signal))),
-          readUnit: (key, cancel) => migrationMaintenance.track(read(cancel, a => grantedPaperSource(a).readUnit(key, a.signal))),
+          readUnit: (key, cancel, notation) => migrationMaintenance.track(read(cancel, a => grantedPaperSource(a).readUnit(key, a.signal, notation))),
         },
       })
       await check()
