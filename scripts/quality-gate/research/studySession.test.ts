@@ -90,7 +90,7 @@ test('native study summaries expose only typed status and counts, never tool arg
     action: 'review', status: 'partial', issues: ['private text', { quote: 'private note' }],
     blocked: 3, receipts: [{ id: 'private id', text: 'private source' }], other: 'private key',
   }
-  const safe = { action: 'review', status: 'partial', issueCount: 2, blocked: 3, receiptCount: 1 }
+  const safe = { action: 'review', status: 'partial', issueCount: 2, issueCodes: [], blocked: 3, receiptCount: 1 }
   expect(summarizeStudyResult('review', JSON.stringify(data))).toEqual(safe)
   expect(summarizeStudyResult('review', [{ type: 'text', text: JSON.stringify(data) }])).toEqual(safe)
   for (const body of [
@@ -107,9 +107,64 @@ test('native study summaries expose only typed status and counts, never tool arg
     ['review', 'reviewed'], ['plan', 'unavailable'], ['compare', 'revise'],
   ] as const) {
     expect(summarizeStudyResult(action, JSON.stringify({ action, status }))).toEqual({
-      action, status, issueCount: 0, blocked: 0, receiptCount: 0,
+      action, status, issueCount: 0, issueCodes: [], blocked: 0, receiptCount: 0,
     })
   }
+})
+
+test('only fixed issue codes survive, including repeated diagnoses and an unknown code with private content', () => {
+  const result = summarizeStudyResult('review', JSON.stringify({
+    action: 'review', status: 'revise', statistics: { mean: 100 }, sourceHash: 'abcde1234567',
+    issues: ['source', 'quote', 'source', 'variable_unit', 'private reason', '__proto__', 'lookahead', 7]
+      .map(code => ({ code, advice: 'private text' })),
+  }))
+  expect(result).toEqual({
+    action: 'review', status: 'revise', issueCount: 8, issueCodes: ['source', 'quote', 'variable_unit', 'lookahead'],
+    blocked: 0, receiptCount: 0,
+  })
+})
+
+test('only computed analyses can retain bounded numeric statistics and a short source digest', () => {
+  const input = {
+    action: 'analyze', status: 'computed', sourceHash: '0123456789ab'.padEnd(64, 'c'),
+    statistics: {
+      rows: 4, valid: 3, missing: 1, column: 'private reference', uniqueKeys: true, mseSkill: -0.5,
+      mean: 'private text', minimum: [1], privateNumber: 325,
+      paired: { compare: 'private estimate', biasCompareMinusColumn: -2, mae: 3, rmse: 4, extra: 27 },
+      baseline: { compare: 'private baseline', mae: 2, rmse: 3 },
+      diagnostics: {
+        reference: { mean: 5, populationStdDev: 1 }, estimate: { pearson: null, maxAbsoluteError: 9 },
+        baseline: { mean: 4, pearson: 0.5, maxAbsoluteError: 3, privateKey: 238 }, extra: { mean: 5 },
+      },
+      differences: {
+        negative: 2, zero: 0, positive: 1, oppositeSigns: 1,
+        minimum: { row: 2, value: -9, text: 'private row' }, maximum: { row: 3, value: 2 },
+      },
+      aggregate: { rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 }, aggregate: { rows: 50 } },
+    },
+  }
+  const result = summarizeStudyResult('analyze', JSON.stringify(input))
+  expect(result).toEqual({
+    action: 'analyze', status: 'computed', issueCount: 0, issueCodes: [], blocked: 0, receiptCount: 0,
+    sourceHash: '0123456789ab', statistics: {
+      rows: 4, valid: 3, missing: 1, uniqueKeys: true, mseSkill: -0.5,
+      paired: { biasCompareMinusColumn: -2, mae: 3, rmse: 4 }, baseline: { mae: 2, rmse: 3 },
+      diagnostics: {
+        reference: { mean: 5, populationStdDev: 1 }, estimate: { pearson: null, maxAbsoluteError: 9 },
+        baseline: { mean: 4, pearson: 0.5, maxAbsoluteError: 3 },
+      },
+      differences: {
+        negative: 2, zero: 0, positive: 1, oppositeSigns: 1,
+        minimum: { row: 2, value: -9 }, maximum: { row: 3, value: 2 },
+      },
+      aggregate: { rows: 2, mseSkill: null, uniqueKeys: null, paired: { mae: 4 } },
+    },
+  })
+  const unsafe = JSON.stringify({ ...input, sourceHash: '0123456789ab-private', statistics: { mean: 'private' } })
+  expect(summarizeStudyResult('analyze', unsafe)).not.toHaveProperty('sourceHash')
+  expect(JSON.stringify(summarizeStudyResult('analyze', unsafe))).not.toContain('private')
+  expect(summarizeStudyResult('analyze', JSON.stringify({ ...input, status: 'revise' }))).not.toHaveProperty('statistics')
+  expect(summarizeStudyResult('analyze', JSON.stringify(input), true)).not.toHaveProperty('statistics')
 })
 
 for (const baseline of [true, false]) test('the loopback gateway requires the exact ' +
@@ -196,6 +251,9 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     ['ResearchStudy', { action: 'inspect' }],
     ['ResearchStudy', { action: 'analyze', objective: 'error', columns: { reference: 'obs', estimate: 'estimate' } }],
     ['ResearchStudy', { action: 'review', assessments: [{
+      id: 'unplanned', verdict: 'blocked', claim: 'Unplanned assessment', limitation: 'Private explanation',
+    }] }],
+    ['ResearchStudy', { action: 'review', assessments: [{
       id: 'error', verdict: 'blocked', claim: 'Independent replication is pending', limitation: 'No second sample',
     }] }],
     ['mcp__study__summarize', { name: 'input/数据.csv', column: 'obs', compare: 'estimate' }],
@@ -238,6 +296,8 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(raw).not.toContain('obs,estimate')
     expect(raw).not.toContain('Selection bias')
     expect(raw).not.toContain('No second sample')
+    expect(raw).not.toContain('Private explanation')
+    expect(raw).not.toContain('Assess every original objective')
     const saved = JSON.parse(raw)
     expect(saved.calls.map((item: { tool: string }) => item.tool)).toEqual(scripted.map(([name]) => name))
     if (!baseline) {
@@ -245,8 +305,16 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
       expect(saved.calls[2]).toMatchObject({
         action: 'inspect', status: 'working', failed: false, issueCount: 0, blocked: 0, receiptCount: 1,
       })
-      expect(saved.calls[3]).toMatchObject({ action: 'analyze', status: 'computed' })
-      expect(saved.calls[4]).toMatchObject({ action: 'review', status: 'partial', blocked: 1 })
+      expect(saved.calls[3]).toMatchObject({
+        action: 'analyze', status: 'computed', sourceHash: saved.sources[0].sha256.slice(0, 12), statistics: {
+          rows: 3, valid: 3, missing: 0, sum: 6, paired: { biasCompareMinusColumn: 2, mae: 2 },
+          diagnostics: { estimate: { mean: 4, populationStdDev: 0, pearson: null, maxAbsoluteError: 3 } },
+          differences: { positive: 3, minimum: { row: 3, value: 1 }, maximum: { row: 1, value: 3 } },
+        },
+      })
+      expect(saved.calls[3].statistics.differences).not.toHaveProperty('direction')
+      expect(saved.calls[4]).toMatchObject({ action: 'review', status: 'revise', issueCount: 1, issueCodes: ['objective'] })
+      expect(saved.calls[5]).toMatchObject({ action: 'review', status: 'partial', blocked: 1 })
     }
     expect(saved.permissions.available).toEqual([...names].sort())
     expect(saved.tools.map((event: { tool: string }) => event.tool)).toEqual(['read', 'summarize', 'write'])
@@ -256,7 +324,43 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
       mcpSummaries: 1, studyAnalyses: baseline ? 0 : 1, filesCreated: 1, scriptsExecuted: 0, failedCalls: 0,
     })
     expect(saved.usage.output_tokens).toBeGreaterThan(0)
-    expect(saved).toMatchObject({ resultError: false, stopReason: 'end_turn' })
+    expect(saved).toMatchObject({ resultError: false, stopReason: 'end_turn', maxTokenStops: 0 })
+    expect(saved.tools[1].result).not.toHaveProperty('column')
+    expect(saved.tools[1].result.paired).not.toHaveProperty('compare')
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 60_000)
+
+for (const recover of [true, false]) test('the CLI counts output limits ' +
+  (recover ? 'before a successful recovery' : 'through the final error without double counting'), async () => {
+  const f = fixture()
+  const mock = startMockLlmServer(() => ({
+    kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Some model text.' }],
+  }))
+  let attempts = 0
+  try {
+    const summary = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '4']), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        const reply = await fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+        if (++attempts > 2 && recover) return reply
+        // The scripted model union only emits end_turn, tool_use and refusal.
+        const stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
+        return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+      },
+    }))
+    if (recover) {
+      expect(attempts).toBe(3)
+      expect(summary).toMatchObject({ status: 'completed', resultError: false, stopReason: 'end_turn', maxTokenStops: 2 })
+    } else {
+      expect(attempts).toBe(4)
+      expect(summary).toMatchObject({ status: 'failed', resultError: true, maxTokenStops: 4 })
+    }
+    expect(JSON.stringify(summary)).not.toContain('Some model text.')
   } finally {
     await mock.stop()
     f.cleanup()

@@ -6,7 +6,7 @@ import {
   readSync, realpathSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import {
@@ -150,11 +150,54 @@ function safeAction(value: unknown) {
   return typeof value === 'string' && Object.hasOwn(studyStatuses, value) ? value : 'unknown'
 }
 
+const issueLabels = new Set([
+  'plan', 'objective', 'alignment', 'coverage', 'table', 'source', 'quote', 'identity', 'execution', 'dependent',
+  'reversal', 'limitation', 'delivery', 'truncated', 'citation',
+  'timestamp', 'interval', 'level', 'variable', 'unit', 'variable_unit', 'statistic_unit', 'forecast_type',
+  'lead', 'footprint', 'grid', 'validity', 'projection', 'resolution', 'longitude', 'sampling', 'overlap',
+  'chronology', 'holdout', 'lookahead', 'split', 'statistic', 'dimension',
+])
+
+type Projection = { [key: string]: 'number' | 'boolean' | Projection }
+function numbers(...keys: string[]): Projection {
+  return Object.fromEntries(keys.map(key => [key, 'number'] as const))
+}
+
+const errors = numbers('biasCompareMinusColumn', 'mae', 'rmse')
+const diagnostic = numbers('mean', 'populationStdDev', 'pearson', 'maxAbsoluteError')
+const extreme = numbers('row', 'value')
+const statsFields: Projection = {
+  ...numbers('rows', 'valid', 'missing', 'minimum', 'maximum', 'sum', 'mean', 'mseSkill'),
+  uniqueKeys: 'boolean', paired: errors, baseline: errors,
+  diagnostics: { reference: numbers('mean', 'populationStdDev'), estimate: diagnostic, baseline: diagnostic },
+  differences: {
+    ...numbers('negative', 'zero', 'positive', 'oppositeSigns'), minimum: extreme, maximum: extreme,
+  },
+}
+const analysisFields: Projection = { ...statsFields, aggregate: statsFields }
+
+// Walk the allowlist, not the result. A connector cannot introduce new labels,
+// arbitrary arrays, column names or recursively nested aggregates.
+function projectStatistics(value: unknown, fields: Projection): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const out: Record<string, unknown> = {}
+  for (const [key, shape] of Object.entries(fields)) {
+    const item = (value as Record<string, unknown>)[key]
+    if (typeof shape === 'object') {
+      const child = projectStatistics(item, shape)
+      if (child) out[key] = child
+    } else if (item === null || (shape === 'number' ? Number.isFinite(item) : typeof item === 'boolean')) {
+      out[key] = item
+    }
+  }
+  if (Object.keys(out).length) return out
+}
+
 // Results and requests can contain private quotes, hypotheses or tool inputs.
-// Only emit protocol labels and counts, even for malformed or denied calls.
+// Only computed analyses can expose their projected measurements.
 export function summarizeStudyResult(requested: unknown, content: unknown, failed = false) {
   const action = safeAction(requested)
-  const empty = { action, status: failed ? 'error' : 'invalid', issueCount: 0, blocked: 0, receiptCount: 0 }
+  const empty = { action, status: failed ? 'error' : 'invalid', issueCount: 0, issueCodes: [] as string[], blocked: 0, receiptCount: 0 }
   if (failed || action === 'unknown') return empty
   const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
     ? content[0].text : content
@@ -165,7 +208,16 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
         (result.issues !== undefined && !Array.isArray(result.issues)) ||
         (result.receipts !== undefined && !Array.isArray(result.receipts)) ||
         (result.blocked !== undefined && (!Number.isSafeInteger(result.blocked) || result.blocked < 0))) return empty
-    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0,
+    const codes = new Set<string>()
+    for (const issue of result.issues ?? []) {
+      if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
+    }
+    const computed = action === 'analyze' && result.status === 'computed'
+    const statistics = computed ? projectStatistics(result.statistics, analysisFields) : undefined
+    const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
+      ? result.sourceHash.slice(0, 12) : undefined
+    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: [...codes],
+      ...(sourceHash && { sourceHash }), ...(statistics && { statistics }),
       blocked: result.blocked ?? 0, receiptCount: result.receipts?.length ?? 0 }
   } catch { return empty }
 }
@@ -197,10 +249,12 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       '--tools', options.baseline ? '' : nativeStudyTool, '--strict-mcp-config', '--mcp-config', JSON.stringify(config),
       '--allowedTools', expected.join(','),
       '--permission-mode', 'dontAsk', '--max-turns', String(options.maxTurns), '--output-format', 'stream-json', '--verbose',
+      '--include-partial-messages',
     ], { cwd: directory, env, stdin: new TextEncoder().encode(prompt), stdout: 'pipe', stderr: 'ignore' })
     const timeout = setTimeout(() => { control.abort(); cli.kill() }, options.seconds * 1000)
     let answer = '', malformed = false
     let stopReason = 'no_result', resultError = false
+    let maxTokenStops = 0, limitCounted = false
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
     type Call = { tool: string; failed?: boolean } & Partial<ReturnType<typeof summarizeStudyResult>>
@@ -214,6 +268,16 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         try { frame = JSON.parse(line) } catch {
           // Preserve the completed tool receipts if a timeout split the last frame.
           malformed = true
+          continue
+        }
+        // The completed assistant block precedes message_delta. A later retry
+        // can succeed, so the final result alone hides earlier truncations.
+        if (frame.type === 'stream_event') {
+          if (frame.event?.type === 'message_start') limitCounted = false
+          if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens' && !limitCounted) {
+            maxTokenStops++
+            limitCounted = true
+          }
           continue
         }
         if (frame.type === 'system' && frame.subtype === 'init') {
@@ -251,6 +315,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           resultError = frame.is_error === true
           stopReason = ['end_turn', 'max_tokens', 'tool_use', 'stop_sequence', 'refusal', 'pause_turn', 'model_context_window_exceeded']
             .includes(frame.stop_reason) ? frame.stop_reason : 'unknown'
+          if (stopReason === 'max_tokens' && !limitCounted) maxTokenStops++
           usage = frame.usage
           if (!frame.is_error && frame.subtype === 'success' && typeof frame.result === 'string') answer = frame.result
         }
@@ -260,7 +325,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         !malformed && exit === 0 && answer.trim() && matchesStudyTools(available, options.baseline) &&
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
       return {
-        answer, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        answer, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason, maxTokenStops,
         usage, malformed, permissions: { mode: 'dontAsk', available }, calls, requests: gateway.receipts,
       }
     } finally {
@@ -319,7 +384,13 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
       filesCreated: output.length, scriptsExecuted: 0,
       failedCalls: record.calls.filter(item => item.failed !== false).length,
     }
-    const summary = { ...manifest, ...record, tools, output, evidence, answerSha256: digest(answer) }
+    const safeTools = tools.map(item => {
+      if (item.status !== 'ok') return { tool: item.tool, status: item.status, digest: item.digest }
+      if (item.tool !== 'summarize') return item
+      const { name, sha256 } = item.result
+      return { ...item, result: { name, sha256, ...projectStatistics(item.result, statsFields) } }
+    })
+    const summary = { ...manifest, ...record, tools: safeTools, output, evidence, answerSha256: digest(answer) }
     writeFileSync(join(options.out, 'answer.md'), answer, { flag: 'wx' })
     writeFileSync(join(options.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' })
     return summary
