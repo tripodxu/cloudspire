@@ -36,10 +36,24 @@ const chatOnly = /(?:只|仅|只想|仅限)(?:聊聊|聊天)|(?:不要|请勿|�
 const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*|cd|cp|mv|rm|cat|echo|ls|rg|const|let|var)\s)/im
 const assignment = /^[\w.]+\s*=\s*["'\x60]/im
 
+// A POSIX first directory containing a space can look like a slash
+// command. Exempt only a complete, single-file line. A separate path,
+// switch, shell expression or trailing instruction remains a command.
+function spacedFileLine(line: string) {
+  const path = line.trim()
+  return /^\/[\w-]+ +[\p{L}\p{N}_][^/]*\//u.test(path) &&
+    endsInFile.test(path) && !fileMention.test(path.slice(0, path.lastIndexOf('.'))) &&
+    !/[\\;&$'\x60]|\/\/|\s(?:-|\.{0,2}\/)/u.test(path) && location(path, '') === path
+}
+
+function hasCommand(text: string) {
+  return command.test(text) && text.split(/\r?\n/).some(line => command.test(line) && !spacedFileLine(line))
+}
+
 // A quoted literal flag such as QC="01" is also valid assignment syntax.
 // Recognize it as data only when a local table is in scope.
 function isCommand(text: string, localTable = false) {
-  if (command.test(text)) return true
+  if (hasCommand(text)) return true
   if (!assignment.test(text)) return false
   return !localTable || text.split('\n').some(line => {
     const start = assignment.exec(line)
@@ -368,7 +382,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const previous = samples?.length && !attachments.length && !fileMention.test(text)
   const canReuse = previous && !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text)
   const condition = (table || previous) && (requestsQuality(commands) || requestsTimeChange(commands)) &&
-    (tableAttachment || (!command.test(commands) && !codingTask.test(commands)))
+    (tableAttachment || (!hasCommand(commands) && !codingTask.test(commands)))
   if (condition && ((!table && (!canReuse || text.length > 1024)) ||
       isCommand(commands, true) || codingTask.test(commands) || chatOnly.test(commands) ||
       negative.test(commands) || declineData.test(commands) || forbidReading.test(text))) return problem()

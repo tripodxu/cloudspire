@@ -472,6 +472,38 @@ describe('one composer for research', () => {
     }
   })
 
+  it('treats complete POSIX research file lines with spaces in the first directory as literal paths', () => {
+    const question = 'keep only QC = 01 or 1; change in sensor from 2016-05-09T00:00Z to 2016-05-09T00:30Z'
+    for (const enabled of [false, true]) {
+      for (const [pdf, table] of [
+        ['/test folder/outside project study.pdf', '/test folder/isolated-signal.csv'],
+        ['/Research files/海温研究.PDF', '/Shared data/Station readings.tsv'],
+        ['/Users/team/Annual study.pdf', '/Volumes/Research files/hourly.csv'],
+      ] as const) {
+        const expected = { type: 'local', localOnly: true, papers: [{ path: pdf }], samples: [table] }
+        expect(route([question, pdf, table].join('\n'), enabled)).toMatchObject({ ...expected, question })
+        expect(route([table, pdf].join('\r\n'), enabled)).toMatchObject({ ...expected, question: '' })
+      }
+    }
+    expect(route('/test folder/annual report.pdf', false)).toMatchObject({ papers: [{ path: '/test folder/annual report.pdf' }] })
+    expect(route('/field samples/one station.csv', false)).toMatchObject({ localOnly: true, samples: ['/field samples/one station.csv'] })
+  })
+
+  it('keeps slash command arguments and mixed-source conflicts out of whole-line path handling', () => {
+    for (const text of ['/test /tmp/file.pdf', '/test report.pdf', '/test ./paper/file.pdf',
+      '/test --input folder/file.pdf', '/test folder/item.pdf explain this', '/test folder/plan.md review',
+      '/test docs && cat /tmp/file.pdf', '/test folder/file.pdf /tmp/next.csv']) {
+      expect(route(text, false)?.type, text).not.toBe('local')
+    }
+    const paths = '/test folder/paper.pdf\n/field files/table.csv'
+    for (const enabled of [false, true]) {
+      for (const question of ['/test /tmp/file.pdf', '/test --input path/file.pdf', '/test folder/file.pdf run it',
+        '/test folder/../private.pdf', '禁止读取', '只看表头', 'https://example.org/paper']) {
+        expect(route(question + '\n' + paths, enabled), question).toMatchObject({ type: 'error' })
+      }
+    }
+  })
+
   it('never widens a mixed table request to remote, pasted, ambiguous or unapproved sources', () => {
     const pdf = '/papers/article.pdf', table = '/data/obs.csv'
     const files = [{ path: pdf }, { path: table }]
