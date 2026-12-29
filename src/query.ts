@@ -117,7 +117,7 @@ import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay, guardStudyRetry } from './query/studyDisplay.js'
-import { studyBudget, studyDeliveryFailure, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { studyBudget, studyDeliveryFailure, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
@@ -808,8 +808,14 @@ async function* queryLoop(
           const chosenEffort = envEffort === undefined ? appState.effortValue : envEffort
           const lowEffort = delivery && (chosenEffort === undefined ||
             (typeof chosenEffort === 'string' && isEffortLevel(chosenEffort)))
+          // Planning nudges do not opt a conversation into study control
+          // flow. Keep projected contexts and restricted retries unchanged.
+          const promptMessages = filter && !activeStudy && !projection && !retryStudy &&
+            !toolUseContext.agentId && nativeStudyTool(modelTools)
+            ? withStudyPlanning(requestMessages, remaining, maxOutputTokensRecoveryCount > 0)
+            : requestMessages
           const responseStream = deps.callModel({
-            messages: prependUserContext(requestMessages, userContext),
+            messages: prependUserContext(promptMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: delivery ? { type: 'disabled' } : toolUseContext.options.thinkingConfig,
             // A few compatible endpoints select tools even with choice=none.

@@ -194,7 +194,7 @@ function isFinalNote(text: unknown, opening = start) {
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
-  let continued = false, fileStop = false, invalidFileStop = false
+  let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
     continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
@@ -204,6 +204,11 @@ function deliveryFlags(body: StudyRequest) {
     const tail = last.content.at(-1)
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
+      // Observability only. A planning hint never unlocks a delivery or a
+      // retry. Do not retain text or accept instructions nested in results.
+      if (block === tail && (result || resume?.text === continuation) && block?.type === 'text' &&
+          typeof block.text === 'string' && block.text.startsWith('<system-reminder>\nResearch planning. ') &&
+          block.text.trimEnd().endsWith('</system-reminder>')) planningReminder = true
       // A malformed or displaced file report cannot fall through to the
       // ordinary final-turn marker, even in the very last budget slot.
       if (block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(filePrefix)) {
@@ -223,6 +228,7 @@ function deliveryFlags(body: StudyRequest) {
   return {
     forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed || fileStop,
     finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
+    ...(planningReminder && { planningReminder: true }),
     ...(fileStop && { fileStop: true }),
     ...(invalidFileStop && { invalidFileStop: true }),
     // A continuation alone cannot authorize a reduced tool list.

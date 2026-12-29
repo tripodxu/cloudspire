@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { stripResearchGuidance, withResearchGuidance } from './researchRequest'
 import { deriveSessionTitle } from './sessionTitle'
+import { currentResearchRequest } from '../../../src/shared/researchRequest'
 
 describe('research question envelope', () => {
   it('guides execution and correction while replaying the exact old research envelopes', () => {
@@ -16,6 +17,8 @@ describe('research question envelope', () => {
       expect(stripResearchGuidance(prefix + '\n\n' + question)).toEqual({ content: question, requested: true })
     }
     const current = withResearchGuidance(question)
+    expect(currentResearchRequest(current)).toBe(true)
+    expect(currentResearchRequest(earlier + '\n\n' + question)).toBe(false)
     expect(current).toContain('ResearchStudy')
     expect(current).toContain('independent')
     expect(current).toContain('DOI')

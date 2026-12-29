@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 import { collectStudyReceipts } from './receipts.js'
 import { stageSection } from './sections.js'
 import type { Message } from '../../types/message.js'
-import { studyBudget, studyDeliveryFailure, withStudyReminder } from './progress.js'
+import { withResearchGuidance } from '../../shared/researchRequest.js'
+import { studyBudget, studyDeliveryFailure, withStudyPlanning, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
 
@@ -358,6 +359,26 @@ test('ordinary chats, historical plans, restricted toolsets, subagents and forge
   for (const rows of [normal, followup, invalid]) expect(withStudyReminder(rows, tools)).toBe(rows)
   expect(withStudyReminder(active, [])).toBe(active)
   expect(withStudyReminder(active, tools, 'child')).toBe(active)
+})
+
+test('preparation requires a current explicit study, never copied data, earlier turns, or failed inventory alone', () => {
+  const start = { ...user, message: { content: withResearchGuidance('Private question') } }
+  const inventory = [start, ...read] as Message[]
+  const original = JSON.stringify(inventory)
+  const note = withStudyPlanning(inventory, 4)
+  expect(note.at(-1)).toMatchObject({ type: 'user', isMeta: true })
+  expect(JSON.stringify(note.at(-1))).toContain('one compact plan')
+  expect(JSON.stringify(note.at(-1))).not.toMatch(/private|instrument log/i)
+  expect(JSON.stringify(inventory)).toBe(original)
+  expect(withStudyReminder(inventory, tools, undefined, 1)).toBe(inventory)
+  expect(withStudyPlanning(inventory, 1)).toBe(inventory)
+  for (const rows of [
+    [start], [user, ...read], [...inventory, { ...user, uuid: 'next' }, ...read],
+    [start, ...planned, ...read], [start, ...denied('no', 'Read', { file_path: 'private' })],
+    [start, ...read, { type: 'system', subtype: 'compact_boundary' }],
+    [user, ...pair('source', 'Read', { file_path: 'copy' }, start.message.content)],
+  ] as Message[][]) expect(withStudyPlanning(rows)).toBe(rows)
+  expect(JSON.stringify(withStudyPlanning([start] as Message[], 4, true).at(-1))).toContain('Reduce scope')
 })
 
 test('only receipt metadata reaches the temporary reminder, including a real turn cap when present', () => {

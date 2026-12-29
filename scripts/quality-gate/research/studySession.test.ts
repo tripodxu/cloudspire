@@ -534,6 +534,51 @@ for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' me
   }
 }, 60_000)
 
+test('real CLI prompts for a compact plan after inventory without replacing the active toolset', async () => {
+  const f = fixture()
+  const turns: string[] = []
+  const available: number[] = []
+  const mock = startMockLlmServer((request): MockReply => {
+    available.push(request.tools?.length ?? 0)
+    turns.push(JSON.stringify(request.messages?.at(-1)))
+    const call = (name: string, input: Record<string, unknown>): MockReply => ({
+      kind: 'message', stopReason: 'tool_use',
+      content: [{ type: 'tool_use', name, id: 'step' + turns.length, input }],
+    })
+    if (turns.length === 1) return call('mcp__study__list', {})
+    if (turns.length === 2) return call('mcp__study__read', { name: 'input/数据.csv' })
+    if (turns.length === 3) return call('ResearchStudy', {
+      action: 'plan', purpose: 'analysis', objectives: [{
+        id: 'error', question: 'How large are paired errors?', test: 'Compare pairs', alternative: 'Selection bias',
+      }],
+    })
+    if (turns.length === 4) return call('ResearchStudy', { action: 'review', assessments: [{
+      id: 'error', verdict: 'blocked', claim: 'No held-out sample.', limitation: 'Obtain an independent site.',
+    }] })
+    return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Transfer has not been tested.' }] }
+  })
+  try {
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '5']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(record).toMatchObject({ status: 'completed', evidence: { reviewStatus: 'partial' } })
+    expect(turns.map(turn => turn.includes('Research planning.'))).toEqual([false, true, true, false, false])
+    expect(turns[2]).toContain('one compact plan')
+    expect(record).toMatchObject({ requests: [{}, { planningReminder: true }, { planningReminder: true }, {}, {}] })
+    expect(turns[3]).toContain('Active ResearchStudy.')
+    if (!('requests' in record)) throw Error('Missing study requests')
+    expect(record.requests.map(row => row.forcedNoTools)).toEqual([false, false, false, false, true])
+    expect(available).toEqual([5, 5, 5, 5, 0])
+    expect(JSON.stringify(record)).not.toContain('Research planning.')
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 60_000)
+
 for (const baseline of [true, false]) test('real CLI, isolated study tools and verified output receipts for ' +
   (baseline ? 'baseline' : 'candidate'), async () => {
   const f = fixture()

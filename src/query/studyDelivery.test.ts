@@ -34,7 +34,15 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     const { StreamAssistantCommitBuffer } = await import('../services/api/streamAssistantCommitBuffer.js')
     const { commitOutputLimitResponse, createOutputLimitErrorMessage } =
       await import('../services/api/streamResponseBoundary.js')
+    const { withResearchGuidance } = await import('../shared/researchRequest.js')
     const user = createUserMessage({ content: 'Check the evidence.' })
+    const start = createUserMessage({ content: withResearchGuidance('Check the evidence.') })
+    const inventory = createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'list', name: 'mcp__data__list', input: {} },
+    ] })
+    const listed = createUserMessage({ sourceToolAssistantUUID: inventory.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'list', content: 'private-catalog' },
+    ] })
     const plan = createAssistantMessage({ content: [
       { type: 'tool_use', id: 'plan', name: ResearchStudyTool.name, input: {
         action: 'plan', purpose: 'literature', deliverable: 'document',
@@ -51,7 +59,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       { type: 'tool_result', tool_use_id: 'review', content: '{"action":"review","status":"partial"}' },
     ] })
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
-    async function capture(active: boolean, maxTurns: number, effort: EffortValue | undefined,
+    async function capture(active: boolean | 'inventory', maxTurns: number, effort: EffortValue | undefined,
       override = false, retryFile?: 'review' | 'file' | 'exhausted') {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
@@ -71,12 +79,16 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       } as ToolUseContext
       const calls: unknown[] = []
       const params: QueryParams = {
-        messages: retryFile ? [user, plan, result, review, partial] : active ? [user, plan, result] : [user],
+        messages: active === 'inventory' ? [start, inventory, listed]
+          : retryFile ? [user, plan, result, review, partial] : active ? [user, plan, result] : [user],
         systemPrompt: asSystemPrompt([]),
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns, toolUseContext: context,
         canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
         deps: {
-          async *callModel({ thinkingConfig, options, tools }) {
+          async *callModel({ messages, thinkingConfig, options, tools }) {
+            const preparation = JSON.stringify(messages.at(-1)).includes('Research planning.')
+            expect(preparation).toBe(active === 'inventory' && maxTurns > 1)
+            if (preparation) expect(JSON.stringify(messages.at(-1))).not.toContain('private-catalog')
             calls.push({ thinkingConfig, tools: tools.length, toolChoice: options.toolChoice, effort: options.effortValue,
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
             if (retryFile && calls.length === 1) {
@@ -135,6 +147,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'max'
     const normal = { thinkingConfig: thinking, tools: 1, effort: 'high', override: false, advisor: 'fixture-advisor' }
     expect(await capture(false, 1, 'high')).toMatchObject(normal)
+    expect(await capture('inventory', 1, 'high')).toMatchObject(normal)
+    expect(await capture('inventory', 4, 'high')).toMatchObject(normal)
     expect(await capture(true, 2, 'high')).toMatchObject(normal)
     const final = { thinkingConfig: { type: 'disabled' }, tools: 0, toolChoice: { type: 'none' },
       advisor: undefined, maxTokens: undefined }

@@ -1,4 +1,5 @@
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
+import { currentResearchRequest } from '../../shared/researchRequest.js'
 import type { Message } from '../../types/message.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
@@ -39,6 +40,31 @@ function hasStudyCall(rows: Message[]) {
     if (row.type === 'assistant' && parts(row).some(block => block.type === 'tool_use' && block.name === STUDY_TOOL_NAME)) return true
   }
   return false
+}
+
+// Advisory only. It is deliberately separate from withStudyReminder:
+// starting an inventory cannot activate retries, delivery, or file tools.
+export function withStudyPlanning(rows: Message[], remaining?: number, recovering = false) {
+  if (remaining !== undefined && remaining < 2) return rows
+  const user = rows.findLast(isRecallPrompt)
+  if (!user) return rows
+  const prompt = parts(user).find(part => part.type === 'text')?.text
+  if (!prompt || !currentResearchRequest(prompt)) return rows
+  const history = collectStudyReceipts(rows)
+  if (!history.available || history.truncated ||
+      history.checkpoints.some(row => (row.result as { status?: string }).status === 'planned')) return rows
+  const inventoried = history.receipts.some(row => row.state === 'ok' &&
+    (row.kind === 'discovery' || row.kind === 'read' || /^mcp__.+__(?:list|read)$/.test(row.tool))) ||
+    history.checkpoints.some(row => (row.result as { action?: string }).action === 'inspect')
+  if (!inventoried && !recovering) return rows
+  const text = [
+    'Research planning. Respect the requested scope. If only an inventory or short answer was requested, stop there.',
+    recovering && 'Reduce scope after the cutoff. Do not reconstruct the interrupted reasoning or a partial tool call.',
+    'For a study, make one compact plan with ResearchStudy now, before further exploration. Group related tests under a few stable objectives. Start with one feasible test and a competing explanation.',
+    'For a requested file set deliverable on the plan. Save a minimal working version early. Keep separate turns for readback, review and reporting. No new permissions.',
+    remaining && String(remaining) + ' model turns remain including this one.',
+  ].filter(Boolean).join(' ')
+  return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + text + '\n</system-reminder>' })]
 }
 
 // Per-request only. No additional model call, transcript entry, cost override
