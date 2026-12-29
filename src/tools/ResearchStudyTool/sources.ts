@@ -347,13 +347,13 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
   let first = sections.next().value
   // A title may itself start with a section word such as "Introduction".
   if (first && title.startsWith(first[3]! + ' ') &&
-      compact(throughQuote.slice(first.index).split(/\r?\n/u, 1)[0]!).replace(/^#{1,6}\s+/, '') === title) {
+      compact(throughQuote.slice(first.index).split(/\r\n?|\n/u, 1)[0]!).replace(/^#{1,6}\s+/, '') === title) {
     first = sections.next().value
   }
   if (!first || first.index >= Math.min(3600, start)) {
     return identityIssue('No opening section heading verified before the quote. Check the header and body in one original read.')
   }
-  const lines = throughQuote.slice(0, first.index).trim().split(/\r?\n|\f/u).map(compact)
+  const lines = throughQuote.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
   const range = titleRange(lines, title)
   if (!range) return identityIssue('Copy the exact title from this header, retaining case, punctuation and hyphens.')
   if (otherByline(lines, title)) return identityIssue('The header may include another paper. Use a separate original read.')
@@ -387,7 +387,7 @@ function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, st
   const { title, layout, first, sections, doi } = header
   // Running headers may repeat the same DOI. In-prose mentions of other
   // identifiers are citations, not standalone document identifiers.
-  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r?\n|\f/u).map(compact)
+  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r\n?|\n|\f/u).map(compact)
   const repeated = headerDoi(body, true)
   if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
     return identityIssue('Another paper may start before the quote. Use one original per read.')
@@ -424,7 +424,7 @@ export function samePaper(a: EvidenceLink, b: EvidenceLink) {
 
 type Passage = {
   id: string, start?: number, end?: number, metric?: string, value?: number, row?: number, utc?: string,
-  paper?: 'located', section?: 'body' | 'abstract',
+  paper?: 'located', section?: 'body' | 'abstract', line?: number, endLine?: number,
   programRead?: string, outputLine?: number, definition?: { status: 'located', line: number, endLine: number },
 }
 type LinkResult = (Passage & { error?: never }) | { error: string, code: 'source' | 'quote' | 'identity' }
@@ -461,7 +461,7 @@ function metricValue(item: StudySource, metric: string) {
 // for clipping checks, section boundaries and reproducing the quotation.
 function passageSearch(text: string, quote: string, paper: boolean) {
   const gaps = /[ \t\r\n\u00a0]+/gu
-  const space = (gap: string) => /\n[^\n]*\n/u.test(gap) ? '\n\n' : ' '
+  const space = (gap: string) => /\n[^\n]*\n/u.test(gap.replace(/\r\n?/g, '\n')) ? '\n\n' : ' '
   const edits: { at: number, removed: number }[] = []
   let removed = 0
   const printed = paper ? text.replace(gaps, (gap, index: number) => {
@@ -489,6 +489,16 @@ export function passage(text: string, quote: string, paper: boolean) {
 }
 
 // Coordinates refer to the decoded receipt, never to inferred PDF pages.
+function receiptPoint(text: string, offset: number) {
+  let line = 1, first = 0
+  for (const br of text.matchAll(/\r\n?|\n/g)) {
+    if (br.index >= offset) break
+    first = br.index + br[0].length
+    line++
+  }
+  return { first, line, position: `${line}:${offset - first + 1}` }
+}
+
 // Only a complete original can supply hints. A pair of exact ends can guide
 // rereading a small region, but can never be returned as a passage.
 function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnType<typeof passageSearch>) {
@@ -505,20 +515,11 @@ function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnT
     if (!a || !b || extraA || extraB || a.end > b.start || b.end - a.start > 2 * key.length) return ''
     ranges = [{ start: a.start, end: b.end }]
   }
-  function point(offset: number) {
-    let line = 1, first = 0
-    for (const br of text.matchAll(/\r\n?|\n/g)) {
-      if (br.index >= offset) break
-      first = br.index + br[0].length
-      line++
-    }
-    return { first, position: `${line}:${offset - first + 1}` }
-  }
   const bounds = ranges.flatMap(({ start, end }) => {
     if (/\f|\n[^\S\n]*\n/u.test(text.slice(start, end).replace(/\r\n?/g, '\n'))) return []
     if (paper && locatePaper(paper, text, start, end) !== 'body') return []
-    const from = point(start)
-    return [{ first: from.first, range: `${from.position}–${point(end - 1).position}` }]
+    const from = receiptPoint(text, start)
+    return [{ first: from.first, range: `${from.position}–${receiptPoint(text, end - 1).position}` }]
   })
   if (!bounds.length) return ''
   const starts = [...new Set(bounds.map(b => b.first))]
@@ -581,7 +582,8 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (!match || repeated) {
     const reason = repeated
       ? 'This phrase occurs more than once. Extend it with unique adjacent words.'
-      : 'No exact match. Copy a unique verbatim phrase from one printed line. Retain case, signs and hyphens. Avoid joining split words.'
+      : 'No exact match. Copy one unique continuous phrase. Retain case, signs and hyphens.' +
+        (link.paper ? ' Ordinary line wraps may be spaces. Do not join split words or separate paragraphs.' : '')
     const location = reread(item, link.paper, search)
     const advice = !location && !repeated && item.kind === 'read'
       ? ' Use a short direct quote with the original signs, multipliers and units. Do not convert values.'
@@ -604,5 +606,6 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (item.kind !== 'read' || !item.complete) return identityIssue('Use the complete original read containing the paper header and body.')
   const section = locatePaper(link.paper, item.text, start, end)
   if (typeof section !== 'string') return section
-  return { id: item.id, start, end, paper: 'located', section }
+  return { id: item.id, start, end, paper: 'located', section,
+    line: receiptPoint(item.text, start).line, endLine: receiptPoint(item.text, end - 1).line }
 }

@@ -439,7 +439,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   const citesBody = assessments.some(row => row.links.some(link => link.section === 'body'))
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
     next: (citesRun ? resultCheck + ' ' : '') +
-      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Copy short uninterrupted body quotes with page or passage locations. Separate shared inputs from independent checks. ' : '') +
+      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Cite short exact quotes by receipt lines (line–endLine, one-based). Never infer printed pages. Match each number to its population, variable, aggregation and time span. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
       (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
@@ -477,7 +477,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       next: input.deliverable === 'program'
         ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
         : input.purpose === 'literature'
-        ? 'Read original papers. Use inspect for receipt IDs. On each paper link copy a short unique body phrase from one printed line and the exact title and identifier from its header. A quotation establishes what was reported, not independent confirmation.'
+        ? 'Read original papers. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
         : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }

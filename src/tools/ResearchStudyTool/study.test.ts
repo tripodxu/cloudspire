@@ -1052,7 +1052,11 @@ test('distinct files for one paper, including a changed version label, cannot ac
   for (const item of [repeat, copy, { ...check, paper: undefined }, { ...check, quote: 'A summary only' }]) {
     expect(s.run(review({ basis, check: item }))).toMatchObject({ status: 'revise' })
   }
-  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  const reviewed = s.run(review({ basis, check }))
+  expect(reviewed).toMatchObject({ status: 'reviewed',
+    assessments: [{ links: [{ id: basis.id, line: 8, endLine: 8 }, { id: check.id, line: 8, endLine: 8 }] }],
+  })
+  expect(reviewed.next).toContain('receipt lines')
   for (const claim of ['See 10.0123/forged', '《Imaginary research》', 'Falsetto et al. (1999)']) {
     expect(s.run(review({ basis, check, claim }))).toMatchObject({ status: 'revise' })
   }

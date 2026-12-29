@@ -25,6 +25,19 @@ test('identifies a located passage without certifying the paper or exposing any 
   expect(audit({ paper: { ...paper, doi: undefined } })).toEqual(actual)
 })
 
+test('paper positions follow decoded receipt lines across wrapping, with no inferred page', () => {
+  for (const newline of ['\n', '\r\n', '\r']) {
+    const wrapped = quote.replace(' exceeded ', newline + '   exceeded ')
+    const body = raw.replace('Abstract', 'Results').replace(quote, wrapped).replace(/\r\n?|\n/g, newline)
+    const found = audit({}, file(body))
+    expect(found).toMatchObject({ section: 'body', line: 7, endLine: 8,
+      start: body.indexOf('The second'), end: body.indexOf('uncertainty.') + 'uncertainty.'.length })
+    expect(found).not.toHaveProperty('page')
+    expect(audit({ quote: 'The second estimate' }, file(body))).toMatchObject({ line: 7, endLine: 7 })
+    expect(audit({ quote: 'The second estimate fell.' }, file(body))).not.toHaveProperty('line')
+  }
+})
+
 test('wrapped hyphenated titles and affiliation marks do not obscure verified names or permit approximate matches', () => {
   const title = 'Testing temperature-dependent residuals'
   const front = ['Hydrology bulletin 2021', paper.doi, '', 'Testing temperature-', 'dependent residuals', '',
