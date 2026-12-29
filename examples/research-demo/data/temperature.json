@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "method": "paired-mae",
+  "endTime": "2024-07-02T00:00Z",
+  "threshold": 1,
+  "count": 4,
+  "stepHours": 6,
+  "unit": "K"
+}

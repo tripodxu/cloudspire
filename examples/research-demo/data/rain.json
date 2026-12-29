@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "method": "rain-24h",
+  "endTime": "2024-07-02T00:00Z",
+  "threshold": 30
+}

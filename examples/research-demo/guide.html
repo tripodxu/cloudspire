@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Nimbus-12 · 气象科研演示手册 | Cloudspire 1.01</title>
+<style>
+:root{--ink:#123147;--muted:#50677a;--jade:#006d64;--green:#dff3ec;--rust:#9b401c;--sand:#fff0dd;--line:#d4e1e4;--paper:#fff;--soft:#eef5f6;--mono:Consolas,"SFMono-Regular",monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#edf2f2;font:16px/1.65 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,select,a{color:var(--jade);font:inherit;cursor:pointer;touch-action:manipulation}
+button,select{border:1px solid var(--line);padding:7px 14px;border-radius:9px;background:white;line-height:1.45}
+button:hover,a:hover,select:hover{color:#004940;background:var(--green)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,a:focus-visible,select:focus-visible,h2:focus-visible{outline:3px solid #0a9c93;outline-offset:3px}
+a{text-underline-offset:4px;overflow-wrap:anywhere}
+b,strong,h1,h2,h3{font-weight:700}
+p,h1,h2,h3,pre,figure,ol,ul,dl,dd{margin:0}
+:is(p,li,td,dd,th,h2,h3,figcaption,pre){overflow-wrap:anywhere}
+h1,h2,h3{line-height:1.34;text-wrap:balance}
+h1{font-size:clamp(34px,4.8vw,60px);letter-spacing:-.035em}
+h2{font-size:clamp(25px,3vw,35px);letter-spacing:-.025em}
+h3{font-size:18px}
+small,.fine,figcaption{color:var(--muted);font-size:14px}
+code,.number{font-family:var(--mono);font-size:.94em;overflow-wrap:anywhere}
+code{background:var(--soft);border-radius:4px;padding:.04em .25em}
+pre{font:inherit;white-space:pre-wrap}
+pre.shell{font:14px/1.6 var(--mono)}
+.top{position:sticky;top:0;background:#f9fbfb;z-index:2;border-bottom:1px solid var(--line)}
+.bar,.bottom{max-width:1120px;margin:auto;padding:12px 22px;display:flex;align-items:center;gap:12px}
+.brand{display:flex;align-items:center;gap:9px;letter-spacing:-.02em;font-size:19px;font-weight:700;color:var(--ink);border:none;background:none;padding:0}
+.brand svg{width:31px;height:31px}
+.bar select{margin-left:auto;max-width:47%;min-width:0}
+.track{height:3px;background:#e0ebed}
+#progress{height:100%;background:var(--jade)}
+main{max-width:1120px;margin:22px auto 0;padding:0 22px}
+.sheet{isolation:isolate;position:relative;background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:clamp(20px,3.8vw,44px);box-shadow:0 5px 24px #14354406}
+.sheet>*+*{margin-top:19px}
+.meta,.row,.links,.toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.meta{justify-content:space-between;color:var(--jade);font-weight:700;font-size:14px;letter-spacing:.075em;margin-bottom:-6px}
+.meta span:last-child{color:var(--muted);letter-spacing:0;font-weight:500}
+.lede{font-size:17px;max-width:50em;color:#385164}
+.cols,.thirds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.thirds{grid-template-columns:repeat(3,minmax(0,1fr))}
+.box,.quote,.note,.panel{padding:17px 19px;border-radius:12px;border:1px solid var(--line);min-width:0}
+.box>*+*,.quote>*+*,.note>*+*,.panel>*+*{margin-top:9px}
+.quote{background:#f5f8f9}
+.quote .row,.panel .row{justify-content:space-between}
+.quote pre{font-size:15px}
+.note{background:var(--green);border:0;border-left:4px solid var(--jade);border-radius:0 10px 10px 0}
+.note.warn{background:var(--sand);border-color:#ca642f}
+.tag{font-size:13px;border-radius:5px;padding:3px 7px;background:var(--green);color:var(--jade);font-weight:700}
+.tag.alt{background:var(--sand);color:var(--rust)}
+.compact,.copy,.links a,.links button,.still{font-size:14px;padding:5px 10px}
+.links a,.links button,.still{display:inline-block;border:1px solid var(--line);border-radius:8px;text-decoration:none;background:white;line-height:1.55}
+.links a:hover,.links button:hover,.still:hover{background:var(--green)}
+.still:before,[data-view]:before{content:'▧ ';color:var(--jade)}
+.primary,button[aria-pressed=true]{background:var(--jade);border-color:var(--jade);color:white}
+.primary:hover,button[aria-pressed=true]:hover{background:#004f47}
+ol{list-style:none;counter-reset:step;padding:0}
+ol li{counter-increment:step;position:relative;padding-left:37px}
+ol li+li{margin-top:11px}
+ol li:before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:2px;font:700 15px/1.5 var(--mono);color:var(--jade)}
+ul{padding-left:1.25em}
+li+li{margin-top:6px}
+table{border-collapse:collapse;width:100%;font-size:15px;text-align:left}
+th,td{border-bottom:1px solid var(--line);padding:10px 12px;vertical-align:top}
+th{background:var(--soft);font-weight:600}
+td:first-child{font-weight:600}
+.hero{background:#0d3445;border-radius:14px;color:white;position:relative;overflow:hidden;isolation:isolate;padding:clamp(22px,4vw,44px)}
+.hero svg{position:absolute;right:0;bottom:0;height:100%;max-width:70%;z-index:-1}
+.hero p{max-width:32em;color:#dbe9ee;margin-top:18px}
+.hero .eyebrow{color:#8fecdc;font:600 14px/1.65 var(--mono);letter-spacing:.18em;margin:0 0 18px}
+.route{display:flex;flex-direction:column;gap:9px;align-items:flex-start;text-align:left;color:var(--ink);padding:19px;border-radius:12px}
+.route strong{font-size:23px;color:var(--jade)}
+.route span{font-size:15px;line-height:1.6}
+.route em{font-style:normal;color:var(--jade);font-size:14px;margin-top:auto}
+.bottom{justify-content:space-between;padding:18px 22px 30px}
+.bottom span{color:var(--muted);font-size:14px;text-align:center}
+.bottom button{min-width:96px}
+#print-only,.print{display:none}
+.panel{border:0;background:#edf5f4}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.metrics div{min-width:0}
+.metrics small{display:block}
+.metrics b{display:block;font-size:clamp(19px,3vw,31px);letter-spacing:-.035em;line-height:1.35}
+.gain{color:var(--jade)}.loss{color:var(--rust)}
+figure svg{display:block;max-width:100%;height:auto;margin:auto}
+.bars{display:flex;align-items:end;gap:5px;height:144px;border-bottom:1px solid #93acab;margin:22px 0 3px}
+.bars .slot{display:flex;justify-content:end;align-items:center;flex-direction:column;flex:1;min-width:0;height:100%;font:600 14px var(--mono)}
+.slot i{background:#16897d;border-radius:4px 4px 0 0;width:100%;height:var(--h);min-height:2px}
+.slot.alert i{background:#cf682f}
+.slot.miss i{background:repeating-linear-gradient(135deg,#f4d5bd 0 4px,transparent 4px 9px);border:1px dashed var(--rust);height:65%}
+.axis{display:flex;justify-content:space-between;color:var(--muted);font:13px var(--mono)}
+.caption{border-top:1px solid var(--line);padding-top:14px;margin-top:24px;color:var(--muted);font-size:14px}
+.alert,.focus{color:var(--rust)}
+.focus{background:var(--sand)}
+.citation{font:17px/1.55 Georgia,serif;color:var(--ink);padding:14px 16px;background:#f4f8f9;border-left:3px solid var(--jade)}
+.gal b{width:100%}
+.gal:empty{display:none}
+.modal{background:white;border:1px solid var(--line);border-radius:15px;padding:14px;color:var(--ink);max-height:96dvh;max-width:96vw}
+.modal::backdrop{background:#092435bd}
+.modal .row{justify-content:space-between;margin-bottom:12px}
+.modal img{display:block;max-width:90vw;max-height:78dvh;object-fit:contain;margin:auto}
+#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#14394a;color:white;border-radius:8px;padding:10px 16px;z-index:4;max-width:95%;width:max-content}
+#notice:empty{display:none}
+[hidden]{display:none!important}
+@media screen and (max-width:720px){
+  body{font-size:15px}.top{position:static}.bar,.bottom{padding:12px;gap:7px}.brand span,.bar .version,.key{display:none}
+  .bar select{max-width:none;flex:1}.bar button,.bar select,.bottom button{font-size:14px}
+  .sheet{padding:18px 14px;border-radius:12px}.sheet>*+*{margin-top:15px}main{padding:0 8px;margin-top:10px}
+  .cols,.thirds{grid-template-columns:1fr;gap:12px}.meta{font-size:12px;letter-spacing:0}
+  .lede{font-size:15px}.box,.quote,.note,.panel{padding:13px}.route{padding:14px}
+  table{font-size:13px}th,td{padding:8px 5px}td:first-child{min-width:3em}
+  .quote pre,.quote pre.shell{font-size:14px}.hero svg{opacity:.4;max-width:100%}
+  .metrics{gap:7px}.metrics small{font-size:12px}.metrics b{font-size:18px}
+  .bars{gap:2px;height:110px}.bars .slot{font-size:12px}.bottom button{min-width:80px}
+}
+@media screen{
+  .live #evidence:not(.shown) #counterclaim,
+  .live #evidence:not(.shown) ol,.live #evidence:not(.shown) .note,
+  .live #evidence:not(.shown) .links,.live #evidence:not(.shown) .caption,
+  .live #temperature:not(.shown) ol,.live #temperature:not(.shown) .note,
+  .live #temperature:not(.shown) .links,.live #temperature:not(.shown) .caption,
+  .live #rain:not(.shown) ol,.live #rain:not(.shown) .note,
+  .live #rain:not(.shown) .links,.live #rain:not(.shown) .caption,
+  body:not(.live) .for-live{display:none}
+  .live .panel{padding:clamp(14px,2.3vw,30px)}
+  .live .metrics{margin-top:18px}
+}
+@media screen and (max-width:520px){
+  .bar{gap:6px}
+  .bar select,.bar button:not(.brand){padding:7px}
+  #print{display:none}
+}
+@page{size:A4 portrait;margin:0}
+@media print{
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  html,body{background:white}
+  body{font-size:10.8pt;line-height:1.65}
+  .top,.bottom,.screen,.copy,.still,.modal,#notice,.gal,.toolbar,.links{display:none!important}
+  .print{display:block}
+  .sheet,.sheet[hidden]{display:block!important;width:210mm;min-height:296.7mm;margin:0;padding:16mm 16mm 20mm;border:0;border-radius:0;break-after:page;box-shadow:none}
+  main .sheet:last-child,.plate:last-child{break-after:auto}
+  #appendix:not(:empty){break-before:page}
+  .plate .proof{max-height:99mm;margin-top:3mm}
+  #jobkey[hidden]{display:block!important}
+  .sheet:after{content:"CLOUDSPIRE   /   NIMBUS-12                                      " attr(data-folio);position:absolute;bottom:10mm;left:16mm;right:16mm;border-top:1px solid #bfced2;padding-top:3mm;font:9pt var(--mono);color:var(--muted);letter-spacing:.06em;white-space:pre}
+  main{max-width:none;padding:0;margin:0}
+  .sheet>*+*{margin-top:5mm}
+  .box,.panel,.quote,.note{padding:3.8mm 4mm}
+  .meta{font-size:10pt;margin-bottom:-1mm}
+  h1{font-size:31pt}h2{font-size:22pt}h3{font-size:13pt}
+  .lede{font-size:12pt}
+  .quote pre,td,th,.fine,small,.caption,figcaption{font-size:10pt}
+  .quote pre.shell{font-size:8.2pt;line-height:1.8}
+  td,th{padding:2.3mm}
+  .metrics b{font-size:18pt}
+  .route{padding:4mm}
+  .route strong{font-size:15pt}.route em{display:none}.route span{font-size:10.5pt}
+  .hero{padding:10mm 8mm}
+  .proof{display:block;max-width:100%;max-height:90mm;margin:5mm auto 0;object-fit:contain;border:1px solid var(--line);border-radius:6px}
+  .proof[hidden]{display:none}
+  a{color:inherit;text-decoration:none}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <button class="brand" id="home" aria-label="回到演示首页">
+      <svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" fill="#006d64" rx="10"/>
+        <path d="M7 17C10 11 13 10 18 13S26 15 29 10M7 23C12 17 15 18 19 20S26 22 29 18M11 28Q15 25 20 27" fill="none" stroke="white" stroke-width="2.3" stroke-linecap="round"/></svg>
+      <span>Cloudspire</span>
+    </button>
+    <span class="fine version">1.01　/　科研演示</span>
+    <select id="toc" aria-label="跳转章节"></select>
+    <button id="stage" aria-pressed="false" title="先展示初稿，再揭晓复核意见、修订结果和补报">投屏模式</button>
+    <button id="print" title="A4 · 开启背景图形 · 关闭页眉页脚">打印全册</button>
+  </div>
+  <div class="track"><div id="progress"></div></div>
+</header>
+<main>
+<section id="start" class="sheet" data-title="演示路线">
+  <div class="meta"><span>01　现场手册</span><span>Cloudspire 1.01　/　全合成数据</span></div>
+  <div class="hero">
+    <svg viewBox="0 0 460 340" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+      <defs><path id="iso" d="M-118 7C-85-101-14-146 70-92S152 60 67 94S-151 115-118 7Z"/>
+      <linearGradient id="fog"><stop stop-color="#0d3445"/><stop offset="1" stop-color="#0d3445" stop-opacity="0"/></linearGradient></defs>
+      <g transform="translate(370 128) rotate(-25)" fill="none" stroke="#60c9bb" opacity=".55">
+        <use href="#iso" transform="scale(.28)"/><use href="#iso" transform="scale(.48)"/><use href="#iso" transform="scale(.7)"/>
+        <use href="#iso"/><use href="#iso" transform="scale(1.3)"/><use href="#iso" transform="scale(1.65)"/>
+        <use href="#iso" transform="scale(2.06)"/><use href="#iso" transform="scale(2.54)"/><use href="#iso" transform="scale(3.08)"/>
+      </g>
+      <g fill="#b0efe9" font-family="Consolas,monospace" font-size="13"><text x="364" y="134" font-size="21">L</text>
+        <text x="258" y="55">1008</text><text x="396" y="311">1012</text></g>
+      <path d="M5 286C154 199 290 320 467 126" stroke="#f4c482" stroke-width="2" stroke-dasharray="5 7" fill="none"/>
+      <circle cx="313" cy="236" r="5" fill="#f4c482"/>
+      <rect width="300" height="340" fill="url(#fog)"/>
+    </svg>
+    <p class="eyebrow">NIMBUS–12　 /　 12 H　·　UTC</p>
+    <h1 tabindex="-1">预报更准了，<br>就能说达标了吗？</h1>
+    <p>发布组声称平均绝对误差至少降低了 1 K。四对预报、两份相反的意见，还有一条迟到的更正。请观众先投票，再一起核对。</p>
+  </div>
+  <div class="thirds">
+    <button class="route" data-jump="temperature"><strong>3 分钟</strong><b>一条更正</b><span>第 03 节。切换初稿和修订表，观察一次判定反转。</span><em>直接看复算 →</em></button>
+    <button class="route" data-jump="evidence"><strong>10–12 分钟</strong><b>离线主线</b><span>第 02–05 节加第 11 节。查证、复算、补报、回到原页。</span><em>从原文开始 →</em></button>
+    <button class="route" data-jump="tracking"><strong>20–25 分钟</strong><b>完整讲解</b><span>按顺序走全册。加入版本、模型评审、记忆、洞察和作业。</span><em>看扩展环节 →</em></button>
+  </div>
+  <h3>开场准备</h3>
+  <ol>
+    <li>解压全部文件。并排打开 <code>START.html</code> 和 <code>data/</code>。左右键翻页，顶部目录跳转。开启<b>投屏模式</b>，第 02–04 节先隐藏答案，点击按钮揭晓。</li>
+    <li>本机桌面端进入 <b>项目 → 新建项目 → 使用现有文件夹</b>，选空的练习目录并创建。进入项目会话，展开侧栏的<b>研究</b>。无需先向模型发消息。</li>
+    <li>第一遍只打开<b>科研创新</b>并为本次会话启用。模型调用和 token 都保持为 0。要带走的结果，先导出再切换。</li>
+  </ol>
+  <p class="note">本讲义可离线操作，不会向模型、GitHub 或集群发送请求。文献、版本和天气数据均为合成。扩展实操所需的模型、网络和授权逐节说明。</p>
+  <div class="links"><a href="README.md" target="_blank" rel="noopener">打开完整操作手册 ↗</a><button data-jump="review">查看参考结论与实录</button></div>
+</section>
+
+<section id="evidence" class="sheet" data-title="资料对照">
+  <div class="meta"><span>02　科研创新</span><span>离线　/　模型预算 0</span></div>
+  <h2 tabindex="-1">两段话只差一个“未”</h2>
+  <p class="lede">研究 → 科研创新 → 在本次会话中启用 → 资料对照。先贴问题，再在「本次资料」分别填入下方标题和原文。点「添加资料」增加第二份。</p>
+  <div class="quote">
+    <div class="row"><b>研究问题 · 保留末行</b><button class="copy">复制问题</button></div>
+    <pre>@@question@@</pre>
+  </div>
+  <div class="quote">
+    <div class="row"><b>Nimbus-12 v1.1.0 发布说明（合成）</b><button class="copy">复制原文</button></div>
+    <pre>@@release@@</pre>
+  </div>
+  <div class="quote" id="counterclaim">
+    <div class="row"><b>Nimbus-12 v1.1.0 复核意见（合成）</b><button class="copy">复制原文</button></div>
+    <pre>@@review@@</pre>
+  </div>
+  <div class="for-live toolbar"><button id="compare" class="primary" aria-controls="counterclaim" aria-expanded="false">揭晓复核意见</button></div>
+  <ol>
+    <li>只用这两段，不勾选其他来源。点<b>确认并整理资料</b>，打开<b>分歧 1 · 缺口 1</b>。点支持与反驳旁的编号，按 Esc 返回。</li>
+    <li>转到<b>原文证据 · 2</b>，逐条点<b>查证原文</b>。请观众寻找未交代的对照条件或数据集。选<b>导出带引用的记录</b>，保存后点<b>新建研究</b>。</li>
+  </ol>
+  <div class="note"><b>现场判读</b>　能回查引文，只能确认原话。判定“至少 1 K”仍需同一批观测和预报。零预算下没有候选假设，增加来源后证据数量可能变化。</div>
+  <div class="links" data-shots="materials conflict evidence"></div>
+  <p class="caption">原件分别在 data/question.txt、github/release.txt 和 github/review.txt。这里的资料来源显示为用户提供的原文。</p>
+</section>
+
+<section id="temperature" class="sheet" data-title="温度复算">
+  <div class="meta"><span>03　配对预报</span><span>离线　/　4 对温度 · K</span></div>
+  <h2 tabindex="-1">只改最后一格，结论还成立吗？</h2>
+  <p class="lede">研究 → 科研创新 → 本机复算 → 配对平均绝对误差（MAE）。时效为起报到有效时刻的 12 小时。相邻有效时刻相隔 6 小时。</p>
+  <div class="panel">
+    <div class="row"><b>四对预报 · 截至 2024-07-02 00 UTC</b>
+      <div class="toolbar"><button class="compact" id="before" aria-pressed="true">初稿</button><button class="compact" id="after" aria-pressed="false">更正末值</button></div>
+    </div>
+    <table><thead><tr><th>有效时刻 UTC</th><th>观测</th><th>基线</th><th>候选</th><th>候选绝对误差</th></tr></thead><tbody id="pairs"></tbody></table>
+    <div class="metrics" aria-live="polite">
+      <div><small>候选 MAE</small><b id="mae"></b></div>
+      <div><small>改善量</small><b id="gain"></b></div>
+      <div><small>门槛 ≥ 1 K</small><b id="verdict"></b></div>
+    </div>
+    <p class="fine" id="reason"></p>
+  </div>
+  <ol>
+    <li>空表点<b>填入合成样本</b>，再点<b>导入文件</b>选 <code>data/temperature-draft.csv</code>。核对截止时间 <code>2024-07-02T00:00Z</code>、4 对、间隔 6、单位 K、门槛 1。点<b>在本机复算</b>。初稿末值 284 K，MAE 从 2 K 降到 1 K，恰好达标。</li>
+    <li>先导出初稿。读质控通知 A，点<b>修正并复算 → 导入文件</b>，选 <code>data/temperature.csv</code>，末值修正为 285.75 K。保留所有参数再计算。点<b>核验样本原文</b>看指纹和末行，再<b>导出复算结果</b>。</li>
+  </ol>
+  <div class="note warn"><b>为什么反转</b>　末对误差从基线的 2 K 增到 2.75 K。四对平均改善为 (1 + 1 + 1 − 0.75) ÷ 4 = <b>0.5625 K</b>，距目标还差 0.4375 K。删去末对会改变约定的时间窗。</div>
+  <div class="links" data-shots="initial temperature verify">
+    <a href="data/corrections.txt" target="_blank" rel="noopener">质控通知 ↗</a>
+    <a href="reference/temperature-draft.svg" target="_blank" rel="noopener">初稿图 ↗</a>
+    <a href="reference/temperature.svg" target="_blank" rel="noopener">修订图 ↗</a>
+  </div>
+  <p class="caption">MAE 为绝对误差的平均值。修订后候选 MAE 为 1.4375 K。均方根误差 RMSE 从 2 K 降到 1.625 K，只作参考。</p>
+</section>
+
+<section id="rain" class="sheet" data-title="降水缺测">
+  <div class="meta"><span>04　逐小时降水</span><span>离线　/　24 小时 · mm</span></div>
+  <h2 tabindex="-1">少报一小时，能先打分吗？</h2>
+  <p class="lede">每行是前一小时的降水增量，时间标在小时末。统计窗从 7 月 1 日 00 时之后开始，到 7 月 2 日 00 时结束，全用 UTC。</p>
+  <figure class="panel">
+    <div class="row"><b>合成站 · 2024 年 7 月 1 日</b>
+      <div class="toolbar"><button class="compact" id="missing" aria-pressed="true">缺报</button><button class="compact" id="filled" aria-pressed="false">补齐 12 时</button></div>
+    </div>
+    <div class="bars" id="hours" role="img" aria-label="逐小时降水量"></div>
+    <div class="axis"><span>01</span><span>06</span><span>12</span><span>18</span><span>次日 00</span></div>
+    <div class="metrics" aria-live="polite">
+      <div><small>有效 / 应有时次</small><b id="observed"></b></div>
+      <div><small>24 小时总量</small><b id="total"></b></div>
+      <div><small>门槛 ≥ 30 mm</small><b id="score"></b></div>
+    </div>
+    <figcaption id="rainCaption"></figcaption>
+  </figure>
+  <ol>
+    <li>保存温度记录后，点<b>新建研究 → 本机复算 → 24 小时降水量</b>。点<b>填入合成样本</b>带入参数，再导入 <code>data/rain-missing.csv</code>。检查截止 <code>2024-07-02T00:00Z</code>、门槛 30。点<b>在本机复算</b>。</li>
+    <li>应见 <b>23 / 24 · 暂不计分</b>。点<b>修正并复算</b>，按 Esc 放弃一次，确认原记录仍在。阅读质控通知 B，找到补报行 <code>2024-07-01T12:00Z,3</code>。</li>
+    <li>重新点<b>修正并复算</b>，导入 <code>data/rain.csv</code> 再算。此时 <b>24 / 24 · 30 mm · 达到门槛</b>。导出结果并保留 CSV 原文件。</li>
+  </ol>
+  <div class="note"><b>现场追问</b>　0 mm 是一次有效观测。缺报时没有这一小时的测量值，不能把它填成 0。请用整份文件替换内置示例，两者小时分布不同。</div>
+  <div class="links" data-shots="missing rain"><a href="reference/rain.svg" target="_blank" rel="noopener">查看复算图 ↗</a><a href="data/corrections.txt" target="_blank" rel="noopener">补报原件 ↗</a></div>
+  <p class="caption">加演时导入 checks/duplicate-time.csv。20:00+08:00 和 12:00Z 表示同一时刻，重复记录也应暂不计分。</p>
+</section>
+
+<section id="paper" class="sheet" data-title="文献与原页">
+  <div class="meta"><span>05　文献库</span><span>离线　/　2 页合成英文论文</span></div>
+  <h2 tabindex="-1">让每个数字回到原页</h2>
+  <p class="lede">请观众指出哪一句话同时说明“有改善”和“未达标”。这篇可检索的演示论文按修订表绘制了表格和误差图。</p>
+  <ol>
+    <li>先导出研究结果，关闭科研创新。在同一会话点<b>研究 → 文献库 → 为本次会话开启 → 导入文献</b>。选 <code>library/nimbus-12.pdf</code>，保持默认，无需 OCR。确认导入后关闭导入框。</li>
+    <li>点题名含 <b>paired temperature audit</b> 的条目，再点附件旁的<b>选中并阅读</b>。确认已选 1 项。在文献内搜索 <b>0.5625</b>，点<b>核对原页</b>。关闭原页，再搜 <b>2.75 K</b>。</li>
+  </ol>
+  <blockquote class="citation">Nimbus-12 reduced MAE by 0.5625 K, below the 1 K target.<br><small>第 2 页 · 第 2 段　/　合成样文</small></blockquote>
+  <table><thead><tr><th>回查位置</th><th>找什么</th><th>讲解重点</th></tr></thead>
+    <tbody><tr><td>第 1 页 · 表 1 末行</td><td>283、285、285.75 K</td><td>观测、基线、候选</td></tr>
+      <tr><td>第 2 页 · 第 4 段</td><td>2.75 K</td><td>末次绝对误差反而增大</td></tr>
+      <tr><td>第 2 页 · 图 1</td><td>四组误差条</td><td>比较全部时次，保留反例</td></tr></tbody>
+  </table>
+  <div class="cols">
+    <div class="box"><h3>留一条可回查的批注</h3><p>在搜索结果点<b>批注片段</b>，写下“末次误差增大，四对样本须全部保留”。保留文献标签，再进科研创新，勾选文献库，按第 02 节零预算查证。</p></div>
+    <div class="box"><h3>另一种入口</h3><p>另用空练习库导入 <code>nimbus-12.bib</code> 或 <code>nimbus-12.ris</code> 其中一份。两条题录中仅主文有配套 PDF。选中主文，点<b>添加 PDF</b> 后再阅读。</p></div>
+  </div>
+  <div class="links" data-shots="paper"><a href="library/nimbus-12.pdf" target="_blank" rel="noopener">打开 2 页样文 ↗</a><a href="library/README.md" target="_blank" rel="noopener">文献操作卡 ↗</a></div>
+  <p class="caption">另一条题录 subset sensitivity 只用前三对，得到恰好 1 K。它不能回答原先约定的四对问题。全部题录仅用于演示。</p>
+</section>
+
+<section id="tracking" class="sheet" data-title="GitHub 追踪">
+  <div class="meta"><span>06　GitHub 追踪</span><span>扩展　/　选一条路线</span></div>
+  <h2 tabindex="-1">这句话来自哪个版本？</h2>
+  <p class="lede">先找到版本和修订，再检查摘录对应的原文。保存过的版本材料可以和论文一起进入资料对照。</p>
+  <div class="cols">
+    <div class="box">
+      <span class="tag">离线 · 现场首选</span>
+      <h3>模拟仓库 lab/example</h3>
+      <p>用版本卡中的离线预览或本节实录。首次刷新显示<b>版本、标签、仓库</b>三条事件。请观众找出 <code>v1.1.0 · Edition 1</code>，读出其中的反例。此处由回环服务提供 Alpha 文本，独立于 Nimbus-12。</p>
+      <p class="fine">有源码可按版本操作卡启动回环预览。安装版不能把文本直接导入事件流。第 02 节走本地资料入口。</p>
+    </div>
+    <div class="box">
+      <span class="tag alt">联网 · 可选</span>
+      <h3>公开仓库 Unidata/MetPy</h3>
+      <p>允许发送公开仓库名时再打开<b>研究 → GitHub 追踪 → 为当前会话开启</b>。点<b>仅本地</b>，选择<b>公开仓库 → 应用</b>。点<b>添加关注</b>，类型选<b>版本</b>，填写仓库名。关注后选中并刷新。</p>
+      <p class="fine">使用实际返回的版本。已有缓存时可能没有新增。完全离线时保持仅本地。</p>
+    </div>
+  </div>
+  <ol>
+    <li><b>复核。</b>在事件流点<b>复核来源</b>，核对标题、采集时间、摘录和修订。本地摘录一致说明它与本地存档相符。</li>
+    <li><b>对比。</b>同一仓库有两个可比快照时，选较早与较新版本点<b>对比</b>。只有一份时看<b>项目详情</b>。有新增事件后可回看<b>历史简报</b>。无需发送提醒。</li>
+    <li><b>联动。</b>保留追踪标签，在同会话打开科研创新，勾选 GitHub 订阅。使用实际版本号和标题关键词，零预算整理后查证原文。需要时加入已选文献。</li>
+  </ol>
+  <div class="note"><b>结束演示</b>　如已开启模型解读，先结束解读。关闭追踪会保留本地历史。取消关注会删除该项本地历史和简报。无需取消关注。</div>
+  <div class="links" data-shots="release"><a href="github/README.md" target="_blank" rel="noopener">版本操作卡与模拟预览命令 ↗</a></div>
+  <p class="caption">GitHub 的临时模型解读与科研创新的模型分享分别授权。演示模拟仓库时无需登录或配置 GitHub 凭据。</p>
+</section>
+
+<section id="model" class="sheet" data-title="提案与质询">
+  <div class="meta"><span>07　研究设计</span><span>模拟回放　/　实操需模型授权</span></div>
+  <h2 tabindex="-1">把假设交给数据检验</h2>
+  <p class="lede">这次隔离演示给出一项合成提案和一条质询。讲义中使用事先写好的模拟响应。模型负责提出可检验的问题，复算另行在本机执行。</p>
+  <div class="cols">
+    <div class="box"><span class="tag">01　候选假设</span><h3>四对预报都纳入时，MAE 能否至少降低 1 K？</h3><p>必要条件是同批观测、相同单位和 12 小时时效。先确定时间窗和停止条件。</p></div>
+    <div class="box"><span class="tag alt">02　独立质询</span><h3>末对变差了 0.75 K，还能达到原门槛吗？</h3><p>核对复核意见中的反例。缺测、单位或时效不一致时停止计分。四对样本不能代表所有季节。</p></div>
+  </div>
+  <ol>
+    <li>离线时使用上面的合成案例。含实录的包还可查看<b>模拟提案与评审</b>、<b>复算草稿</b>和 <code>reference/mock-proposal.md</code>。真实实操前，确认演示模型可接收问题、资料摘录和推断，且允许使用相应额度。</li>
+    <li>按第 02 节重新填两份原文和完整问题。在<b>本次预算与授权</b>把两项上限设为正整数。本次模拟用 2 次、24,000 token，选<b>批量质询</b>。勾选<b>本地资料</b>，核对上限再点<b>确认研究</b>。调整预算或评审方式后需重新勾选。</li>
+    <li>在<b>候选假设</b>中核对预期、反例、停止条件及独立质询。点<b>核对本机复算草稿</b>，检查带入的参数和空白样本框。导入 <code>data/temperature.csv</code>，确认本机复算。预期仍为 <b>0.5625 K、未达门槛</b>。</li>
+  </ol>
+  <div class="note warn"><b>现场备选</b>　真实模型的回答会变化。只有计划与问题末行的条件匹配时才提供草稿。若没有入口，请转第 03 节手工录入。更改门槛时，应区分原假设与本次复算条件。</div>
+  <div class="links" data-shots="proposal draft"><button data-jump="evidence">回到问题和原文</button><button data-jump="temperature">直接手工复算</button></div>
+  <p class="caption">这组实录使用回环模拟响应。参考记录中的用量是模拟值。现场零预算模式可查证两份文字，不能产生这一阶段的模型答复。</p>
+</section>
+
+<section id="memory" class="sheet" data-title="会话记忆">
+  <div class="meta"><span>08　Billion Context</span><span>扩展　/　聊天独立计费</span></div>
+  <h2 tabindex="-1">哪一个数字仍然有效？</h2>
+  <p>右键本机 CLI 练习会话 → <b>会话记忆模式 → Billion Context → 仅对此会话启用</b>。确认增强已生效。若仍待生效，等首轮普通消息连接 CLI 后再核对。获准使用模型时逐轮发送，等回复结束再继续。</p>
+  <div class="quote"><div class="row"><b>第 1 轮　初稿与两种门槛</b><button class="copy">复制第 1 轮</button></div><pre>@@turn1@@</pre></div>
+  <div class="cols">
+    <div class="quote"><div class="row"><b>第 2 轮　只发更正</b><button class="copy">复制</button></div><pre>@@turn2@@</pre></div>
+    <div class="quote"><div class="row"><b>第 3 轮　只发撤回</b><button class="copy">复制</button></div><pre>@@turn3@@</pre></div>
+  </div>
+  <p class="note warn"><b>第 4 轮之前</b>　队列清空后，回到会话记忆模式，点<b>仅授权下一条消息</b>。关闭弹窗后 5 分钟内发送下段。中间不要夹发命令、图片或其他消息。发送后取消也会消耗许可。</p>
+  <div class="quote"><div class="row"><b>第 4 轮　授权后查证</b><button class="copy">复制第 4 轮</button></div><pre>@@turn4@@</pre></div>
+  <p><b>预期</b>　285.75 K 生效，0.5 K 备用门槛已撤回，正式门槛仍为 1 K。展开工具记录，确认有无 <code>ResearchContext</code> 检索和回读。短对话留在窗口里也可能答对，只有实际工具记录能证明发生过回读。</p>
+  <div class="links" data-shots="memory"><a href="agent/conversation.md" target="_blank" rel="noopener">对话卡与适用条件 ↗</a></div>
+  <p class="caption">聊天需要可用模型，科研创新的零预算不覆盖聊天。普通记忆为默认选项。历史回读单独授权，可能产生额外用量。</p>
+</section>
+
+<section id="insights" class="sheet" data-title="洞察与协作">
+  <div class="meta"><span>09　上下文洞察</span><span>可用已有记录　/　追加任务需模型</span></div>
+  <h2 tabindex="-1">这次请求用了多少上下文？</h2>
+  <p class="lede">在专用演示会话点输入框的用量环 → 上下文洞察 → 为本会话开启洞察。若尚无用量环，等普通会话完成第一轮。查看洞察本身无需调用模型。</p>
+  <div class="panel">
+    <div class="row"><b>隔离预览 · 模拟窗口</b><span class="tag">mock-opus</span></div>
+    <div class="metrics"><div><small>窗口容量</small><b>200,000</b></div><div><small>已用 Token</small><b>27,000</b></div><div><small>界面显示剩余</small><b class="gain">87%</b></div></div>
+    <p class="fine">预览用量由模拟 CLI 返回。实际会话的估算、计量覆盖与报告值会变化。</p>
+  </div>
+  <table><thead><tr><th>入口</th><th>请观众找一项证据</th></tr></thead><tbody>
+    <tr><td>当前窗口</td><td>系统提示词、消息和技能各占多少？“未采集”表示没有记录，不能写成 0。</td></tr>
+    <tr><td>请求时间线</td><td>对照某次请求的输入、输出、缓存和计量覆盖。会话累计包含多次请求。</td></tr>
+    <tr><td>管理历史</td><td>回到会话记忆模式。增强生效时查看上次增强请求。选择可用的较早交流，只预览压缩。</td></tr>
+    <tr><td>片段与看板</td><td>片段管理需增强已生效。跨会话看板会显示其他近期会话，投屏只用专用环境。</td></tr>
+  </tbody></table>
+  <div class="quote">
+    <div class="row"><b>可选加演 · 两个只读子 Agent</b><button class="copy">复制分工</button></div>
+    <pre>@@turn5@@</pre>
+  </div>
+  <p class="note">会话支持子 Agent 且允许额外模型用量时再发送。打开<b>多 Agent</b>核对实际派发、父子关系和用量。没有派发记录时，不把两段回答当作两名独立评审。</p>
+  <div class="links" data-shots="insights"><a href="agent/conversation.md" target="_blank" rel="noopener">查看详细步骤 ↗</a></div>
+  <p class="caption">结束后关闭本会话洞察，切回普通记忆以撤销未使用的回读许可。Esc 只关闭弹窗。已发送的消息仍会保留。</p>
+</section>
+
+<section id="jobs" class="sheet" data-title="作业研判">
+  <div class="meta"><span>10　Linux / HPC</span><span>合成作业记录　/　不连接集群</span></div>
+  <h2 tabindex="-1">作业成功，科研目标就达到了吗？</h2>
+  <p>请观众扮演值班研究员。读到 D 先停下，决定是否重新提交。可在本页看答案，或将整段作为已授权演示模型的只读问题。</p>
+  <div class="quote">
+    <div class="row"><b>模拟 Slurm 时间线 · UTC</b><button class="copy">复制完整记录</button></div>
+    <pre>@@job1@@</pre>
+  </div>
+  <div class="toolbar"><button id="reveal" aria-controls="jobkey" aria-expanded="false" class="primary">揭晓判断</button></div>
+  <div id="jobkey" class="answers" hidden>
+    <table>
+      <thead><tr><th>时点</th><th>可以确认什么</th><th>下一步</th></tr></thead>
+      <tbody>
+        <tr><td>A–B</td><td>82941 已受理，随后运行中。</td><td>查看同一作业号的终态。</td></tr>
+        <tr><td>C–D</td><td>本地断线，队列无结果。82942 是另一项。</td><td>核对记账记录与产物，先不重提。</td></tr>
+        <tr><td>E</td><td>82941 已正常结束。</td><td>核对产物、时效及时间窗。</td></tr>
+        <tr><td>F</td><td>四对齐全，改善 0.5625 K。</td><td>作业成功，科研目标未达到。</td></tr>
+        <tr><td>G</td><td>82943 失败，降水缺 1 小时。</td><td>暂不计分，追查缺测。</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="links"><a href="agent/jobs.md" target="_blank" rel="noopener">作业操作卡与参考判断 ↗</a><button data-jump="rain">回到缺测示例</button></div>
+  <p class="caption">作业号只在这张练习卡中有效。第 04 节补齐的独立演示表不能替代本页失败任务的真实产物。本例不运行调度器命令。</p>
+</section>
+
+<section id="replay" class="sheet" data-title="离线复核">
+  <div class="meta"><span>11　可复现性</span><span>离线　/　Python 3.9+ 标准库</span></div>
+  <h2 tabindex="-1">换一台机器，能重算出同一个值吗？</h2>
+  <p>在本机复算表单填好条件后点<b>导出参数</b>，样本框可为空。演示包已经带有两份参数。打开解压后含 <code>START.html</code> 的目录，在此打开终端。Linux 用 <code>python3</code> 替换 <code>python</code>。</p>
+  <div class="quote">
+    <div class="row"><b>从原始表到图 · 每行是一条命令</b><button class="copy">复制命令</button></div>
+    <pre class="shell">python -I -B replay_local_trial.py --diagnose data/temperature.json data/temperature.csv
+python -I -B replay_local_trial.py --calculate data/temperature.json data/temperature.csv run-new.md
+python -I -B replay_local_trial.py data/temperature.csv run-new.md
+python -I -B replay_local_trial.py --figure data/temperature.csv run-new.md run-new.svg</pre>
+  </div>
+  <p><b>依次检查</b>　输入显示 ready → 生成 Markdown 记录 → 从同一 CSV 重算并核对记录里的 JSON → 用浏览器打开新 SVG。重跑时给两个输出换新文件名。检查已导出的记录可单独运行第三行，替换最后的文件名。</p>
+  <div class="quote">
+    <div class="row"><b>反例 · 故意提交不完整的表</b><button class="copy">复制诊断命令</button></div>
+    <pre class="shell">python -I -B replay_local_trial.py --diagnose data/rain.json data/rain-missing.csv</pre>
+  </div>
+  <table><thead><tr><th>输入样例</th><th>参数</th><th>预期诊断 · 退出码 1</th></tr></thead>
+    <tbody><tr><td>data/rain-missing.csv</td><td>rain.json</td><td>coverage · 少一个时次</td></tr>
+      <tr><td>checks/duplicate-time.csv</td><td>rain.json</td><td>duplicate · 时区等价的重复行</td></tr>
+      <tr><td>checks/mixed-unit.csv</td><td>temperature.json</td><td>unit · 单位混用</td></tr>
+      <tr><td>checks/mixed-lead.csv</td><td>temperature.json</td><td>lead · 预报时效不同</td></tr></tbody>
+  </table>
+  <p class="note"><b>域内使用</b>　按允许范围传递参数。私有样本、路径、记录、图表及模型处理默认留在数据所在环境。脚本只在当前机器执行，不提交集群作业。</p>
+  <div class="links"><a href="data/temperature.json" target="_blank" rel="noopener">温度参数 ↗</a><a href="data/rain.json" target="_blank" rel="noopener">降水参数 ↗</a><a href="reference/temperature.md" target="_blank" rel="noopener">参考记录 ↗</a><a href="reference/temperature.svg" target="_blank" rel="noopener">温度图 ↗</a><a href="reference/rain.svg" target="_blank" rel="noopener">降水图 ↗</a></div>
+  <p class="caption">输入指纹对应原始字节。不要先用表格软件另存 CSV，改写小数、时区或换行都会改变指纹。脚本需要同一份输入来核对报告。</p>
+</section>
+
+<section id="review" class="sheet" data-title="实录与收场">
+  <div class="meta"><span>12　现场速查</span><span>结论　/　导出与复位</span></div>
+  <h2 tabindex="-1">证据支持哪一句结论？</h2>
+  <div class="note"><b>可以写进记录</b>　这四对 12 小时时效的温度预报中，Nimbus-12 的 MAE 从 2 K 降至 1.4375 K，改善 0.5625 K，低于事先约定的 1 K。下一步应在独立时段、季节和站点重复检验。</div>
+  <table>
+    <thead><tr><th>现场现象</th><th>优先检查</th></tr></thead>
+    <tbody>
+      <tr><td>只看到初稿达标</td><td>选修订表 temperature.csv，核对末行 285.75 K。时效 12 小时，间隔 6 小时。</td></tr>
+      <tr><td>降水一开始就达标</td><td>导入 rain-missing.csv 覆盖内置样本。缺报先停，补报后才是 30 mm。</td></tr>
+      <tr><td>没有论文或版本引文</td><td>确认同一会话、来源标签仍在、文献已选中、仓库已订阅。重新进入资料对照。</td></tr>
+      <tr><td>不方便联网或使用模型</td><td>保留零预算。查看模拟记录和参考图。模拟材料不代表真实模型或实时仓库的输出。</td></tr>
+    </tbody>
+  </table>
+  <div class="links gal" id="gallery"><!-- captures --></div>
+  <h3>离场前做三件事</h3>
+  <ol>
+    <li>先保存结果。<b>导出参数</b>只有条件，<b>导出复算结果</b>带结果和指纹，<b>导出带引用的记录</b>含问题与原文。CSV 原件另存。</li>
+    <li>结束模型解读，关闭科研创新、追踪和洞察，切回普通记忆。不要为了收场取消关注或删除原有文献。</li>
+    <li>下次从专用练习会话开始。准备好 <code>data/</code> 输入、<code>reference/</code> 记录与图表，确认文件从 ZIP 完整解压。</li>
+  </ol>
+  <div class="links"><button data-jump="start" class="compact">回到首页</button><a href="README.md" target="_blank" rel="noopener">详细手册 ↗</a><a href="SHA256SUMS.txt" target="_blank" rel="noopener">文件校验清单 ↗</a></div>
+  <p class="print fine" id="appendixKey">实录附录按主题排列。录入与分歧见附录 01，温度初稿与修订见 02–03，降水补报见 04，文献与版本见 05，模拟评审见 06，记忆与洞察见 07。</p>
+  <p class="caption">Cloudspire 1.01　·　Nimbus-12 练习包　·　演示论文和版本材料仅供教学，不应作为真实研究来源引用。</p>
+</section>
+</main>
+<footer class="bottom">
+  <button id="prev">← 上一节</button><span id="page" role="status"></span><button id="next" class="primary">下一节 →</button>
+</footer>
+<div id="notice" role="status" aria-live="polite"></div>
+<dialog class="modal" id="viewer" aria-labelledby="photoTitle">
+  <div class="row"><b id="photoTitle"></b><div><a target="_blank" rel="noopener" id="original">原图 ↗</a>　<button id="exit" class="compact">关闭</button></div></div>
+  <img id="photo" alt="">
+</dialog>
+<div id="appendix" class="print"></div>
+<script id="chartData" type="application/json"><!-- chart-data --></script>
+<script>
+'use strict'
+const byId = id => document.getElementById(id)
+const all = selector => Array.from(document.querySelectorAll(selector))
+const data = JSON.parse(byId('chartData').textContent)
+const pages = all('main .sheet')
+const pad = i => String(i).padStart(2, '0')
+const toc = byId('toc')
+let current = 0
+
+pages.forEach((sheet, i) => {
+  const title = pad(i + 1) + '　' + sheet.dataset.title
+  sheet.dataset.folio = pad(i + 1) + ' / ' + pad(pages.length)
+  toc.add(new Option(title, sheet.id))
+})
+function view() {
+  current = Math.max(0, pages.findIndex(s => s.id === location.hash.slice(1)))
+  pages.forEach((sheet, i) => { sheet.hidden = i !== current })
+  toc.value = pages[current].id
+  byId('prev').disabled = current === 0
+  byId('next').textContent = current + 1 < pages.length ? '下一节 →' : '回到首页'
+  byId('progress').style.width = (current + 1) * 100 / pages.length + '%'
+  byId('page').textContent = pages[current].dataset.folio + '　' + pages[current].dataset.title
+  window.scrollTo(0, 0)
+}
+function jump(id) {
+  if (location.hash === '#' + id) view()
+  else location.hash = id
+}
+window.addEventListener('hashchange', view)
+toc.onchange = () => jump(toc.value)
+byId('home').onclick = () => jump('start')
+byId('prev').onclick = () => jump(pages[Math.max(0, current - 1)].id)
+byId('next').onclick = () => jump(pages[(current + 1) % pages.length].id)
+byId('print').onclick = () => window.print()
+all('[data-jump]').forEach(b => { b.onclick = () => jump(b.dataset.jump) })
+window.addEventListener('keydown', event => {
+  if (byId('viewer').open || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+    event.target.matches('select,input,textarea,[contenteditable=true]')) return
+  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    event.preventDefault()
+    byId(event.key === 'ArrowRight' ? 'next' : 'prev').click()
+  }
+})
+
+let noticeTimeout
+function announce(text) {
+  clearTimeout(noticeTimeout)
+  byId('notice').textContent = text
+  noticeTimeout = setTimeout(() => { byId('notice').textContent = '' }, 2500)
+}
+all('.copy').forEach(button => {
+  button.onclick = async () => {
+    const source = button.closest('.quote').querySelector('pre')
+    try {
+      await navigator.clipboard.writeText(source.textContent)
+      announce('已复制，可粘贴到对应输入框')
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(source)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      announce('已选中文字。请按 Ctrl+C 或 ⌘C 复制')
+    }
+  }
+})
+function pressed(id, on) {
+  byId(id).setAttribute('aria-pressed', String(on))
+}
+let revised = false
+function temperature(correction) {
+  revised = correction
+  byId('temperature').classList.toggle('shown', correction)
+  const rows = data[correction ? 'temperature' : 'temperature-draft']
+  const table = byId('pairs')
+  table.replaceChildren()
+  const times = ['07-01 06', '07-01 12', '07-01 18', '07-02 00']
+  rows.forEach(([obs, base, candidate], i) => {
+    const tr = table.insertRow()
+    for (const value of [times[i], obs, base, candidate, Math.abs(candidate - obs)]) {
+      tr.insertCell().textContent = value
+    }
+    tr.cells[3].classList.toggle('focus', i === 3)
+  })
+  const mae = col => rows.reduce((sum, row) => sum + Math.abs(row[col] - row[0]), 0) / rows.length
+  const gain = mae(1) - mae(2)
+  byId('mae').textContent = mae(2) + ' K'
+  byId('gain').textContent = gain + ' K'
+  byId('verdict').textContent = gain >= 1 ? '达到门槛' : '未达门槛'
+  byId('verdict').className = gain >= 1 ? 'gain' : 'loss'
+  byId('reason').textContent = correction ? '修订表 · 只改末行候选预报，观测和基线保持不变。' : '初稿 · 末行候选预报为 284 K。切换“更正末值”核对质控通知。'
+  pressed('before', !correction)
+  pressed('after', correction)
+}
+byId('before').onclick = () => temperature(false)
+byId('after').onclick = () => temperature(true)
+
+let complete = false
+function rain(filled) {
+  complete = filled
+  byId('rain').classList.toggle('shown', filled)
+  const hours = byId('hours')
+  const amounts = data.rain.map(([value], i) => !filled && i === 11 ? null : value)
+  hours.replaceChildren()
+  const maximum = Math.max(...amounts)
+  const accessible = []
+  amounts.forEach((amount, i) => {
+    const value = amount === null ? '?' : String(amount)
+    const label = (i === 23 ? '次日 00' : pad(i + 1)) + ' 时 · ' + (amount === null ? '缺报' : value + ' mm')
+    accessible.push(label)
+    const slot = document.createElement('span')
+    slot.className = 'slot' + (i === 11 ? ' alert' : '') + (amount === null ? ' miss' : '')
+    slot.title = label
+    slot.textContent = value
+    const bar = document.createElement('i')
+    bar.style.setProperty('--h', (amount || 0) * 82 / maximum + '%')
+    slot.append(bar)
+    hours.append(slot)
+  })
+  hours.setAttribute('aria-label', accessible.join('，'))
+  const valid = amounts.filter(amount => amount !== null)
+  const total = valid.reduce((sum, value) => sum + value, 0)
+  byId('observed').textContent = valid.length + ' / 24'
+  byId('total').textContent = valid.length === 24 ? total + ' mm' : '待补报'
+  byId('score').textContent = valid.length < 24 ? '暂不计分' : total >= 30 ? '达到门槛' : '未达门槛'
+  byId('score').className = filled ? 'gain' : 'loss'
+  byId('rainCaption').textContent = filled ? '补齐表 · 橙色柱是截至 12 时的 3 mm 增量。' : '缺报表 · 问号代表缺失时次，数字 0 代表观测到的零降水。'
+  pressed('missing', !filled)
+  pressed('filled', filled)
+}
+byId('missing').onclick = () => rain(false)
+byId('filled').onclick = () => rain(true)
+function showReview(show) {
+  byId('evidence').classList.toggle('shown', show)
+  byId('compare').setAttribute('aria-expanded', String(show))
+  byId('compare').textContent = show ? '收起复核意见' : '揭晓复核意见'
+}
+byId('compare').onclick = () => showReview(!byId('evidence').classList.contains('shown'))
+byId('stage').onclick = () => {
+  const live = document.body.classList.toggle('live')
+  pressed('stage', live)
+  if (live) {
+    temperature(false)
+    rain(false)
+    showReview(false)
+    if (!byId('jobkey').hidden) byId('reveal').click()
+  }
+  announce(live ? '投屏模式已开，初稿、缺报和判断题已复位' : '已恢复完整操作指南')
+}
+byId('reveal').onclick = () => {
+  const answers = byId('jobkey')
+  answers.hidden = !answers.hidden
+  byId('reveal').setAttribute('aria-expanded', String(!answers.hidden))
+  byId('reveal').textContent = answers.hidden ? '揭晓判断' : '收起答案'
+}
+const photos = all('#gallery [data-view]')
+byId('appendixKey').hidden = photos.length !== 14
+const viewer = byId('viewer')
+for (const row of all('[data-shots]')) {
+  for (const name of row.dataset.shots.split(' ')) {
+    const link = photos.find(item => item.dataset.view === name)
+    if (link) row.append(link.cloneNode(true))
+  }
+}
+for (const link of all('[data-view]')) {
+  link.addEventListener('click', event => {
+    if (event.ctrlKey || event.shiftKey || event.metaKey || !viewer.showModal) return
+    event.preventDefault()
+    const label = link.textContent.replace(' ↗', '')
+    byId('photoTitle').textContent = '隔离桌面预览 · ' + label
+    byId('photo').src = link.href
+    byId('photo').alt = label
+    byId('original').href = link.href
+    viewer.showModal()
+  })
+}
+byId('exit').onclick = () => viewer.close()
+viewer.onclick = event => { if (event.target === viewer) viewer.close() }
+for (let i = 0; i < photos.length; i += 2) {
+  const pair = document.createElement('section')
+  pair.className = 'sheet plate'
+  pair.dataset.folio = 'A' + pad(1 + i / 2) + ' / ' + pad(Math.ceil(photos.length / 2))
+  const head = document.createElement('div')
+  head.className = 'meta'
+  head.textContent = '附录 ' + pad(1 + i / 2) + '　隔离桌面预览　/　合成资料与模拟服务'
+  pair.append(head)
+  for (const link of photos.slice(i, i + 2)) {
+    const title = document.createElement('h3')
+    const image = document.createElement('img')
+    title.textContent = link.textContent.replace(' ↗', '')
+    image.alt = title.textContent
+    image.src = link.href
+    image.className = 'proof'
+    pair.append(title, image)
+  }
+  byId('appendix').append(pair)
+}
+let printState
+window.addEventListener('beforeprint', () => {
+  printState ??= { revised, complete }
+  temperature(true)
+  rain(true)
+})
+window.addEventListener('afterprint', () => {
+  if (printState) {
+    temperature(printState.revised)
+    rain(printState.complete)
+    printState = null
+  }
+})
+temperature(false)
+rain(false)
+view()
+</script>
+</body>
+</html>
