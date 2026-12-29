@@ -4,7 +4,9 @@ import { normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { authorYearCitation, narrativeCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { auditLink, studySources, type EvidenceLink } from './sources.js'
-import { studyInput } from './study.js'
+// Query also loads while the receipt machinery initializes. Only load the
+// complete action schema once we have a research checkpoint to inspect.
+const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
 
 type Paper = NonNullable<EvidenceLink['paper']>
 type History = ReturnType<typeof collectStudyReceipts>
@@ -14,7 +16,7 @@ const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[
 function planned(entry: History['checkpoints'][number]) {
   const result = entry.result as { action?: string; status?: string; objectives?: unknown }
   if (result.action !== 'plan' || result.status !== 'planned' || !Array.isArray(result.objectives)) return false
-  const parsed = studyInput.safeParse(entry.input)
+  const parsed = getStudyInput().safeParse(entry.input)
   if (!parsed.success || parsed.data.action !== 'plan') return false
   const ids = parsed.data.objectives.map(row => row.id)
   const output = result.objectives
@@ -27,7 +29,7 @@ function reviewedPapers(history: History, start: number): Paper[] {
   if (history.truncated) return []
   const entry = history.checkpoints.findLast(item => item.index > start && (item.input as { action?: string }).action !== 'inspect')
   if (!entry) return []
-  const input = studyInput.safeParse(entry.input)
+  const input = getStudyInput().safeParse(entry.input)
   const result = entry.result as { action?: string; status?: string; assessments?: unknown }
   if (!input.success || input.data.action !== 'review' || result.action !== 'review' ||
       (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return []
@@ -99,6 +101,12 @@ function matchingDoi(raw: string, paper: Paper) {
 
 type Span = { start: number; end: number; kind: string; matches?: Paper[] }
 
+function adjacentFields(gap: string) {
+  if (gap.length > 96 || /\n\s*(?:[-*+]\s|\d+[.)]\s|#)/u.test(gap)) return false
+  const label = gap.replace(/[\s,，:：.·—\-*_\u0060()[\]（）]/gu, '')
+  return !label || /^(?:的|the)?(?:doi|数字对象标识符|文献标识符)(?:为|是|is)?$/iu.test(label)
+}
+
 function filterProse(raw: string, papers: Paper[], notice: string) {
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
@@ -132,6 +140,8 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
   for (const pattern of [urls, bareDoi, identifiers]) {
     for (const m of text.matchAll(pattern)) {
       let value = m[0].replace(/[.,;:!?]+$/u, '')
+      const wrap = text.slice(Math.max(0, m.index - 3), m.index).match(/(?:\u0060{1,3}|\*{1,3})$/u)?.[0]
+      if (wrap && value.endsWith(wrap)) value = value.slice(0, -wrap.length)
       if (value.endsWith(')') && !value.includes('(')) value = value.slice(0, -1)
       if (pattern === urls) {
         const url = citationUrl(value)
@@ -166,7 +176,7 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
     if (span.start < cursor) continue
     // Adjacent fields of a single citation must refer to the same record.
     if (previous?.matches && span.matches && previous.kind !== span.kind &&
-        /^[\s,，:：.·—-]*$/u.test(text.slice(cursor, span.start))) {
+        adjacentFields(text.slice(cursor, span.start))) {
       const candidates = previous.matches
       span.matches = span.matches.filter(p => candidates.includes(p))
     }
@@ -180,24 +190,44 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
 
 function display(text: string, papers: Paper[]) {
   const notice = warning(text)
-  let fence = '', references = false
-  return text.split('\n').map(line => {
+  let fence = '', references = false, paragraph = ''
+  const output: string[] = []
+  function flush() {
+    if (paragraph) output.push(filterProse(paragraph, papers, notice))
+    paragraph = ''
+  }
+  function literal(value: string) {
+    flush()
+    output.push(value)
+  }
+  // Audit wrapped fields in the same paragraph. A blank line or a code
+  // fence ends the citation context.
+  for (const line of text.split(/(?<=\n)/u)) {
     const marker = /^ {0,3}(\u0060{3,}|~{3,})/u.exec(line)?.[1]
     if (fence) {
       if (marker?.startsWith(fence) && !line.trim().slice(marker.length)) fence = ''
-      return line
+      literal(line)
+      continue
     }
-    if (marker) { fence = marker; return line }
-    if (/^(?: {4}|\t)/u.test(line)) return line
+    if (marker) { fence = marker; literal(line); continue }
+    if (!line.trim()) { literal(line); continue }
     if (/^ {0,3}(?:#{1,6}\s*)?(?:references|bibliography|参考文献|參考文獻|참고문헌)\s*[:：]?\s*$/iu.test(line)) references = true
     else if (/^ {0,3}#/.test(line)) references = false
     const entry = /^(\s*(?:[-*]|\[\d+\]|\d+[.)])?\s*)([\p{L}\p{M}.,&'’ -]{2,100})[（(](\d{4})[）)][.,，。]\s*\S/u.exec(line)
     if (entry && (references || entry[1]!.includes('[') || /,\s*\p{Lu}\./u.test(entry[2]!)) && !papers.some(p =>
       p.year === Number(entry[3]) && p.author && entry[2]!.includes(compact(p.author).split(' ').at(-1)!) &&
-      compact(line).includes(compact(p.title)))) return entry[1] + notice + (line.endsWith('\r') ? '\r' : '')
-    return line.split(/(\u0060+[^\u0060]*\u0060+)/gu)
-      .map((part, i) => i % 2 ? part : filterProse(part, papers, notice)).join('')
-  }).join('\n')
+      compact(line).includes(compact(p.title)))) {
+      literal(entry[1] + notice + line.slice(line.trimEnd().length))
+      continue
+    }
+    for (const [i, part] of line.split(/(\u0060+[^\u0060]*\u0060+)/gu).entries()) {
+      // Backticks around a bare DOI are common in Markdown bibliographies.
+      if (i % 2 && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)
+      else paragraph += part
+    }
+  }
+  flush()
+  return output.join('')
 }
 
 /** Construct once per visible main-turn request. No reader, model or mutable session state. */

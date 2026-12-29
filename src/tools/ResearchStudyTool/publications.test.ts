@@ -150,6 +150,26 @@ test('different records cannot be spliced into one reference and standalone bibl
   expect(filter(links)).toBe(links)
 })
 
+test('formatting and soft line breaks never join the title of one source to the DOI of a different one', () => {
+  const filter = studyPublicationFilter(reviewed().rows)!
+  for (const join of [' DOI: ', ' — **DOI**: ', '\r\n', ' 的 DOI 为 ', ' (DOI: ', '\n    doi: ']) {
+    const title = '《' + first.title + '》'
+    const citation = title + join + 'https://doi.org/'
+    expect(filter(citation + other.doi)).not.toContain(other.doi)
+    expect(filter(citation + first.doi)).toBe(citation + first.doi)
+  }
+  for (const text of ['《First fixture study》\n\nhttps://doi.org/10.0000/test-b',
+    '- 《First fixture study》\n- https://doi.org/10.0000/test-b', '《First fixture study》 and https://doi.org/10.0000/test-b']) {
+    expect(filter(text)).toBe(text)
+  }
+  for (const marker of ['\u0060', '**']) {
+    const approved = marker + first.doi + marker
+    expect(filter(approved)).toBe(approved)
+  }
+  expect(filter('参见 \u006010.0000/unread\u0060。')).not.toContain('unread')
+  expect(filter('  * 《未知研究》\n    DOI: 10.0000/unread')).not.toMatch(/未知研究|unread/)
+})
+
 test('a lead, a rejected correction, a lost source and a stale review cannot authenticate a citation', () => {
   const s = turn()
   s.run(s.plan)

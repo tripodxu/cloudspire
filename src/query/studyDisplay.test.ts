@@ -13,12 +13,12 @@ const end = (index: number) => frame({ type: 'content_block_stop', index })
 test('a publication split across deltas stays out of the preview and transcript', () => {
   const display = createStudyDisplay(filter)
   const events = [begin(0), delta(0, 'Study unlo'), delta(0, 'cated.work'), end(0)]
-  expect(events.flatMap(e => display.stream(e))).toEqual([begin(0), delta(0, 'Study [source omitted]'), end(0)])
+  expect([...events.flatMap(e => display.push(e)), ...display.finish()]).toEqual([begin(0), delta(0, 'Study [source omitted]'), end(0)])
   const tool = { type: 'tool_use', name: 'Read', input: { file_path: 'unlocated.work' } }
   const assistant = { type: 'assistant', uuid: 'answer', message: {
     usage: { output_tokens: 0 }, stop_reason: null, content: [{ type: 'text', text: 'Study unlocated.work' }, tool],
   } } as AssistantMessage
-  const projection = display.assistant(assistant)
+  const projection = display.push(assistant)[0] as AssistantMessage
   expect(projection.message.content[0].text).toBe('Study [source omitted]')
   expect(projection.message.content[1]).toBe(tool)
   expect(assistant.message.content[0].text).toBe('Study unlocated.work')
@@ -29,36 +29,59 @@ test('a publication split across deltas stays out of the preview and transcript'
     usage: { output_tokens: 123 }, stop_reason: 'tool_use', stop_sequence: 'complete',
   })
   const error = { ...assistant, isApiErrorMessage: true }
-  expect(display.assistant(error)).toBe(error)
+  expect(display.push(error)[0]).toBe(error)
   const plain = { ...assistant, message: { content: [{ type: 'text', text: 'Ordinary description' }] } }
-  expect(display.assistant(plain)).toBe(plain)
+  expect([...display.push(plain), ...display.finish()][0]).toBe(plain)
 })
 
 test('interleaved tool input, thinking and accounting pass through without copying or delaying', () => {
   const display = createStudyDisplay(filter)
-  display.stream(begin(1))
-  display.stream(delta(1, 'one'))
+  display.push(begin(1))
+  display.push(delta(1, 'one'))
   const tool = frame({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', name: 'Read' } })
   const args = frame({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: 'unlocated.work' } })
   const thinking = frame({ type: 'content_block_delta', index: 3, delta: { type: 'thinking_delta', thinking: 'unlocated.work' } })
-  for (const value of [tool, args, thinking, end(2)]) expect(display.stream(value)[0]).toBe(value)
-  expect(display.stream(end(1))).toEqual([delta(1, 'one'), end(1)])
+  for (const value of [tool, args, thinking, end(2)]) expect(display.push(value)[0]).toBe(value)
+  expect([...display.push(end(1)), ...display.finish()]).toEqual([delta(1, 'one'), end(1)])
   const usage = frame({ type: 'message_delta', usage: { output_tokens: 1 } })
-  expect(display.stream(usage)[0]).toBe(usage)
+  expect(display.push(usage)[0]).toBe(usage)
+})
+
+test('consecutive provider blocks cannot reconstruct an unlocated citation in the preview or transcript', () => {
+  const display = createStudyDisplay(filter)
+  const row = (text: string, uuid: string) => ({ type: 'assistant', uuid, message: {
+    id: 'reply', content: [{ type: 'text', text }],
+  } }) as AssistantMessage
+  const first = row('Study unlo', 'first')
+  const last = row('cated.work, to be checked.', 'last')
+  const frames = [begin(0), delta(0, 'Study unlo'), first, end(0), begin(1),
+    delta(1, 'cated.work, to be checked.'), last, end(1), frame({ type: 'message_stop' })]
+  const visible = frames.flatMap(value => display.push(value))
+  const preview = visible.flatMap(v => v.type === 'stream_event' && v.event.type === 'content_block_delta' &&
+    v.event.delta.type === 'text_delta' ? [v.event.delta.text] : []).join('')
+  const messages = visible.flatMap(v => v.type === 'assistant' ? v.message.content : [])
+  expect(preview).toBe('Study [source omitted], to be checked.')
+  expect(messages.flatMap(block => block.type === 'text' ? block.text : []).join('')).toBe(preview)
+  expect(display.finish()).toEqual([])
+  expect(first.message.content[0].text).toBe('Study unlo')
+  const fallback = { ...first, message: { ...first.message, content: [...first.message.content, ...last.message.content] } }
+  const flushed = [...display.push(fallback), ...display.finish()]
+  expect(JSON.stringify(flushed)).not.toMatch(/unlo|cated\.work/)
+  expect(JSON.stringify(flushed)).toContain('source omitted')
 })
 
 test('empty blocks, repeated seeds and abandoned attempts cannot flush stale content', () => {
   const display = createStudyDisplay(filter)
-  expect(display.stream(begin(0, 'unlocated.work'))).toEqual([begin(0)])
-  expect(display.stream(delta(0, 'unlocated.work'))).toEqual([])
-  expect(display.stream(end(0))).toEqual([delta(0, '[source omitted]'), end(0)])
-  display.stream(begin(2))
-  expect(display.stream(end(2))).toEqual([end(2)])
-  for (const clear of [() => display.reset(), () => display.stream(frame({ type: 'message_start' })),
-    () => display.stream(frame({ type: 'message_stop' }))]) {
-    display.stream(begin(1))
-    display.stream(delta(1, 'orphaned'))
+  expect(display.push(begin(0, 'unlocated.work'))).toEqual([begin(0)])
+  expect(display.push(delta(0, 'unlocated.work'))).toEqual([])
+  expect([...display.push(end(0)), ...display.finish()]).toEqual([delta(0, '[source omitted]'), end(0)])
+  display.push(begin(2))
+  expect([...display.push(end(2)), ...display.finish()]).toEqual([end(2)])
+  for (const clear of [() => display.reset(), () => display.push(frame({ type: 'message_start' })),
+    () => display.push(frame({ type: 'message_stop' }))]) {
+    display.push(begin(1))
+    display.push(delta(1, 'orphaned'))
     clear()
-    expect(display.stream(end(1))).toEqual([end(1)])
+    expect([...display.push(end(1)), ...display.finish()]).toEqual([end(1)])
   }
 })

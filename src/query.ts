@@ -944,9 +944,9 @@ async function* queryLoop(
               withheld = true
             }
             if (!withheld) {
-              if (display && yieldMessage.type === 'stream_event') yield* display.stream(yieldMessage)
-              else if (display && yieldMessage.type === 'assistant') yield display.assistant(yieldMessage)
-              else yield yieldMessage
+              if (display && (yieldMessage.type === 'stream_event' || yieldMessage.type === 'assistant')) {
+                yield* display.push(yieldMessage)
+              } else yield yieldMessage
             }
             if (message.type === 'assistant') {
               assistantMessages.push(message)
@@ -988,6 +988,7 @@ async function* queryLoop(
               }
             }
           }
+          if (display && !contextRevoked) yield* display.finish()
           queryCheckpoint('query_api_streaming_end')
           if (projection) {
             const response = assistantMessages.at(-1)
