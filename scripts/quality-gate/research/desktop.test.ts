@@ -6,7 +6,7 @@ import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
   assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  verifyAssistantHistory,
+  paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
@@ -145,13 +145,47 @@ test.each(['D:\\test folder\\', '/test folder/'])('local joint question in %s re
   })
 })
 
+test.each(['D:\\test folder\\', '/test folder/'])('local question in %s matches an excerpt then clears the match on a table follow-up', async folder => {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const { passageMatcher } = await import('../../../desktop/src/pages/research/assistant/passageMatch.js')
+  const pdf = folder + assistantFileName
+  const path = folder + signalTable.name
+  const options = { enabled: false, attachments: [], workDir: folder + 'project' }
+  const first = planResearch({ ...options, text: paperTableQuestion(pdf, path, paperTermsQuestion), reuse: false })
+  const local = { type: 'local', localOnly: true, innovate: false, sync: false, samples: [path] }
+  expect(first).toMatchObject({ ...local, papers: [{ path: pdf }], question: paperTermsQuestion })
+  if (first?.type !== 'local') throw Error('Expected a local paper and table')
+  const csv = atob(signalTable.data)
+  const table = inspectLocalTable(csv, first.question)
+  const expected = { quality: { allow: ['01', '1'] }, qualityRejected: 1 }
+  expect(table).toMatchObject(expected)
+  expect(table.issue).toBeUndefined()
+  const hit = passageMatcher(first.question)?.(draftExcerpt)
+  expect(hit && draftExcerpt.slice(...hit.range)).toBe(paperTerms.match)
+
+  const follow = planResearch({
+    ...options, text: paperTermsFollowUp, reuse: true, loaded: { readable: 1, repositories: [] },
+    pendingTable: first.samples, pendingColumns: [table.columns.map(column => column.name)],
+  })
+  expect(follow).toMatchObject({ ...local, papers: [], tableFollowUp: true, question: paperTermsFollowUp })
+  if (follow?.type !== 'local') throw Error('Expected a local follow-up')
+  const next = inspectLocalTable(csv, follow.question, undefined, table.quality)
+  expect(next).toMatchObject(expected)
+  expect(next.issue).toBeUndefined()
+  const match = passageMatcher(follow.question)
+  expect(match).toBeDefined()
+  expect(match!(draftExcerpt)).toBeUndefined()
+})
+
 test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
   const rows = [
     { type: 'user', message: { content: ordinaryPrompt } },
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
   ]
   for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields,
-    signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion]) {
+    signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
+    paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
     expect(() => verifyAssistantHistory(raw)).toThrow()
   }
@@ -191,7 +225,8 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect(() => compromised.verifiedStages()).toThrow()
   expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
-  for (const marker of [grid.variable, columns.fields[0]!, signalTable.name, signalTable.restricted, signalTable.data, '7314.625']) {
+  for (const marker of [grid.variable, columns.fields[0]!, signalTable.name, signalTable.restricted, signalTable.data,
+    '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)
   }

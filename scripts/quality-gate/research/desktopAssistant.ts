@@ -34,8 +34,18 @@ export const signalTable = {
   earlier: change + '19Z',
 }
 
-export function paperTableQuestion(pdf: string, table: string) {
-  return [signalTable.expanded, '"' + pdf + '"', '"' + table + '"'].join('\n')
+// Both local questions use the same two selected sources. The first term
+// occurs in the fixture PDF, while the second must not inherit a highlight.
+const excerptPrompt = 'Do the papers explain these observations using '
+export const paperTerms = {
+  match: 'hourly interval',
+  absent: 'sensor drift',
+}
+export const paperTermsQuestion = 'keep only QC = 01 or 1; ' + excerptPrompt + '"' + paperTerms.match + '"?'
+export const paperTermsFollowUp = excerptPrompt + '"' + paperTerms.absent + '"?'
+
+export function paperTableQuestion(pdf: string, table: string, question = signalTable.expanded) {
+  return [question, '"' + pdf + '"', '"' + table + '"'].join('\n')
 }
 
 export type AssistantFile = { path: string; data: string }
@@ -88,7 +98,7 @@ export function assistantFiles(file: AssistantFile) {
 
 export function verifyNoInventory(raw: string) {
   const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
-    signalTable.name, signalTable.data, signalField, signalDay, '7314.625']
+    signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }
 
@@ -97,7 +107,7 @@ export function verifyNoInventory(raw: string) {
 export function verifyAssistantHistory(raw: string) {
   const records = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
   verifyNoInventory(raw)
-  assert.ok([assistantFileName, assistantQuestion, draftExcerpt].every(marker => !raw.includes(marker)),
+  assert.ok([assistantFileName, assistantQuestion, draftExcerpt, paperTerms.match].every(marker => !raw.includes(marker)),
     'Research material leaked to the ordinary transcript')
   assert.deepEqual(records.filter(row => row.type === 'user').map(row => row.message.content), [ordinaryPrompt])
   assert.ok(records.some(row => row.type === 'assistant' &&
