@@ -233,6 +233,81 @@ test('timing anchors bind exact field names, offsets, durations and visible valu
   expect(s.inspect().receipts[0]!.id).toBe(result.id)
 })
 
+test('repairing one assessment rechecks the entire plan without copying successful findings back into the model request', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'design', objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const basis = s.tool('Read', { file_path: 'method' }, 'Original method description')
+  const kept = { id: 'a', verdict: 'inconclusive', claim: 'A private finding', basis, limitation: 'Missing intervention.' }
+  const correction = { id: 'b', verdict: 'blocked', claim: 'Missing values', limitation: 'Collect independent observations.' }
+  const failed = s.run({ action: 'review', assessments: [kept, { ...correction, limitation: undefined }] })
+  expect(failed).toMatchObject({ status: 'revise', repair: { keep: ['a'], replace: ['b'] } })
+  expect(JSON.stringify(failed)).not.toContain('private finding')
+  const resume = (failed.repair as { id: string }).id
+  s.run({ action: 'inspect' })
+  const repeated = s.run({ action: 'review', resume, assessments: [{ ...correction, basis: { id: 'a'.repeat(24), quote: 'missing entry' } }] })
+  expect(repeated).toMatchObject({ status: 'revise', repair: { keep: ['a'], replace: ['b'] } })
+  const latest = (repeated.repair as { id: string }).id
+  expect(latest).not.toBe(resume)
+  const fixed = s.run({ action: 'review', resume: latest, assessments: [correction] })
+  expect(fixed).toMatchObject({ status: 'partial', assessments: [
+    { id: 'a', verdict: 'inconclusive', links: [{ id: basis.id }] }, { id: 'b', verdict: 'blocked' },
+  ] })
+  expect(s.run({ action: 'review', resume: latest, assessments: [correction] })).toMatchObject({ status: 'revise' })
+  expect(s.run({ action: 'review', assessments: [correction] })).toMatchObject({ status: 'revise' })
+})
+
+test('review repair never crosses a prompt, accepts unknown or repeated ids, loses deliveries, or carries an expired comparison', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const source = s.tool('mcp__docs__get', { name: 'input' }, data('input')).id
+  const score = s.run({ action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } })
+  const kept = { id: 'a', verdict: 'inconclusive', claim: 'One sample', basis: { id: score.id, metric: 'mean' }, limitation: 'No independent test.' }
+  const b = { id: 'b', verdict: 'blocked', claim: 'No evidence', limitation: 'Obtain a second sample.' }
+  const bad = { action: 'review', assessments: [kept, { ...b, limitation: undefined }] }
+  const issue = s.run(bad)
+  const resume = (issue.repair as { id: string }).id
+  const send = (assessments: object[], extra = {}, rows = s.rows) =>
+    runStudyAction(studyInput.parse({ action: 'review', resume, assessments, ...extra }), rows as Message[])
+  expect(send([b]).status).toBe('partial')
+  expect(send([b], { resume: 'a'.repeat(24) }).status).toBe('revise')
+  expect(send([b], {}, [{ ...(s.rows[0] as object), uuid: 'other' }, ...s.rows.slice(1)]).status).toBe('revise')
+  expect(send([b, b]).status).toBe('revise')
+  expect(send([{ ...b, id: 'c' }]).status).toBe('revise')
+  expect(send([b], { deliveries: [] }).status).toBe('revise')
+  const tampered = structuredClone(s.rows)
+  const row = tampered.at(-1) as { toolUseResult: { repair: { id: string } } }
+  row.toolUseResult.repair.id = '1'.repeat(24)
+  expect(send([b], {}, tampered).status).toBe('revise')
+  s.run(compare())
+  expect(send([b])).toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'objective', objective: 'a' })]) })
+  const unverified = s.run({ ...bad, deliveries: [{ write: '0'.repeat(24), read: '1'.repeat(24) }] })
+  expect(unverified).not.toHaveProperty('repair')
+})
+
+test('replacing an observed file invalidates retained evidence and scores even during a one-row repair', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const read = (body: string) => s.tool('mcp__docs__get', { name: 'input' }, data('input', body)).id
+  const source = read(text)
+  const analyze = { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } }
+  const score = s.run(analyze)
+  const kept = { id: 'a', verdict: 'inconclusive', claim: 'One sample', basis: { id: score.id, metric: 'mean' }, limitation: 'No independent test.' }
+  const b = { id: 'b', verdict: 'blocked', claim: 'No evidence', limitation: 'Obtain a second sample.' }
+  const issue = s.run({ action: 'review', assessments: [kept, { ...b, limitation: undefined }] })
+  const resume = (issue.repair as { id: string }).id
+  const send = () => runStudyAction(studyInput.parse({ action: 'review', resume, assessments: [b] }), s.rows as Message[])
+  read(text)
+  expect(send().status).toBe('partial')
+  const current = read(text.replace('3,6', '3,8'))
+  expect(send()).toMatchObject({ status: 'revise', issues: [expect.objectContaining({ code: 'source', objective: 'a' })] })
+  expect(s.run(analyze)).toMatchObject({ status: 'revise' })
+  expect(s.run({ ...analyze, source: current })).toMatchObject({ status: 'computed' })
+  read(text)
+  expect(send().status).toBe('revise')
+  expect(s.run({ action: 'review', assessments: [{ ...kept, basis: { id: source, quote: 'ref,model,baseline' } }, b] }))
+    .toMatchObject({ status: 'revise' })
+})
+
 test('a raw pair recheck is part of its own calculation, never an independent result', () => {
   const s = session()
   s.run(plan)

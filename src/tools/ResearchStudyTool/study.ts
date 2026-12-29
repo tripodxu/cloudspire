@@ -9,10 +9,9 @@ import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
-import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
+import { fullReview, note, objective, review, reviewRepair } from './review.js'
+import { auditLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
 
-const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
-const note = z.string().trim().min(2).max(600)
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
     .describe('literature: assess published evidence. analysis: run tests on data. design: propose a protocol.'),
@@ -28,14 +27,6 @@ const compare = z.strictObject({
 const analyze = z.strictObject({
   action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
   time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
-})
-const review = z.strictObject({
-  action: z.literal('review'),
-  assessments: z.array(z.strictObject({
-    id: objective, verdict: z.enum(['supported', 'refuted', 'inconclusive', 'blocked']),
-    claim: note, basis: evidenceLink.optional(), check: evidenceLink.optional(), limitation: note.optional(), change: note.optional(),
-  })).min(1).max(8),
-  deliveries: z.array(z.strictObject({ write: receiptId, read: receiptId })).max(12).optional(),
 })
 export const baseStudyInput = z.discriminatedUnion('action', [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
@@ -198,7 +189,8 @@ function restore(history: History, sources: StudySources) {
       }
     }
     if (input.action === 'review' && (output.status === 'reviewed' || output.status === 'partial')) {
-      for (const row of input.assessments) state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
+      const resolved = fullReview(history, input, entry.started)
+      for (const row of resolved?.assessments ?? []) state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
     }
     if (input.action !== 'analyze' && input.action !== 'series') continue
     if (input.action === 'analyze' && output.status === 'revise') bindAnalysis(state, input, entry.index)
@@ -333,7 +325,9 @@ function reviewRepairs(state: State, issues: Issue[]) {
   })
 }
 
-function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boolean) {
+function reviewStudy(request: z.infer<typeof review>, state: State, history: History) {
+  const input = fullReview(history, request)
+  if (!input) return revise('objective', 'Use only the most recent repair id and replace flagged rows once. For any other change or missing history submit the full review.')
   const ids = new Set(input.assessments.map(item => item.id))
   if (ids.size !== input.assessments.length || ids.size !== state.plan.objectives.length ||
       !state.plan.objectives.every(item => ids.has(item.id))) {
@@ -343,20 +337,21 @@ function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boo
   const assessments = input.assessments.map(row => assess(row, state, issues))
   const blocked = assessments.filter(item => item.verdict === 'blocked').length
   const partial = assessments.some(item => item.verdict === 'inconclusive' || item.verdict === 'blocked')
-  if (truncated && assessments.some(item => item.verdict === 'supported' || item.verdict === 'refuted')) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
+  if (history.truncated && assessments.some(item => item.verdict === 'supported' || item.verdict === 'refuted')) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
   const artifacts = new Set<string>()
   for (const item of input.deliveries ?? []) {
     const write = state.sources.get(item.write)
     const read = state.sources.get(item.read)
     if (write?.kind !== 'write' || write.state !== 'ok' || !write.artifact || read?.kind !== 'read' ||
-        !read.complete || read.state !== 'ok' || read.artifact !== write.artifact || read.started <= write.index ||
+        !read.complete || read.superseded || read.state !== 'ok' || read.artifact !== write.artifact || read.started <= write.index ||
         [...state.sources.values()].some(row => row.kind === 'write' && row.state !== 'failed' && row.artifact === write.artifact && row.index > write.index)) {
       issues.push({ code: 'delivery', advice: 'Read the complete deliverable after its last successful write, in a separate call.' })
     } else artifacts.add(write.artifact)
   }
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)
-    return { status: 'revise', issues, blocked, ...(repairs.length > 0 && { repairs,
+    const repair = reviewRepair(history, input, issues)
+    return { status: 'revise', issues, blocked, ...(repair && { repair }), ...(repairs.length > 0 && { repairs,
       next: 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.' }) }
   }
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
@@ -394,7 +389,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'stage') return stageSection(input, history, state.index)
-  if (input.action === 'review') return { action, ...reviewStudy(input, state, history.truncated) }
+  if (input.action === 'review') return { action, ...reviewStudy(input, state, history) }
   if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
   if (input.action === 'compare') {
     const ids = [input.objective, ...input.alsoFor ?? []]

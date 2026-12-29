@@ -26,7 +26,7 @@ export type StudyReceipt = {
 
 type StudyHistory = {
   available: boolean
-  draftScope?: string
+  turnScope?: string
   receipts: StudyReceipt[]
   library?: { input: Record<string, unknown>, result?: Record<string, unknown> }[]
   truncated: boolean
@@ -224,7 +224,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   }
 
   history.available = true
-  history.draftScope = fingerprint(['draft', prompt])
+  history.turnScope = fingerprint(['study', prompt])
   const launches = new Map<string, Launch | null>()
   const writes = new Map<string, number>()
   let remaining = maxTurnChars

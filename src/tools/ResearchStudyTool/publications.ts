@@ -42,7 +42,8 @@ export function verifiedStudyPlan(entry: History['checkpoints'][number]) {
 // of a tool result. A later rejected revision supersedes an earlier review.
 function reviewedPapers(history: History, start: number): Paper[] {
   if (history.truncated) return []
-  const entry = history.checkpoints.findLast(item => item.index > start && (item.input as { action?: string }).action !== 'inspect')
+  const entry = history.checkpoints.findLast(item => item.index > start &&
+    !['inspect', 'stage'].includes(String((item.input as { action?: string }).action)))
   if (!entry) return []
   const input = getStudyInput().safeParse(entry.input)
   const result = entry.result as { action?: string; status?: string; assessments?: unknown }
@@ -50,16 +51,16 @@ function reviewedPapers(history: History, start: number): Paper[] {
       (result.status !== 'reviewed' && result.status !== 'partial') || !Array.isArray(result.assessments)) return []
   const sources = studySources(history.receipts)
   const papers: Paper[] = []
-  for (const row of input.data.assessments) {
+  const { fullReview } = require('./review.js') as typeof import('./review.js')
+  const complete = fullReview(history, input.data, entry.started)
+  if (!complete) return []
+  for (const row of complete.assessments) {
     const item = result.assessments.find(r => r?.id === row.id && r.verdict === row.verdict)
     if (!Array.isArray(item?.links)) continue
     for (const link of [row.basis, row.check]) {
       if (!link?.paper || !link.quote) continue
       const source = sources.get(link.id)
       if (!source || source.index >= entry.index) continue
-      if (source.artifact && [...sources.values()].some(next =>
-        next.index > source.index && next.artifact === source.artifact && next.state !== 'failed' &&
-        (next.kind === 'write' || (next.complete && next.digest !== source.digest)))) continue
       const proof = auditLink(link, sources)
       if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
       if (item.links.some((p: Record<string, unknown>) => p?.id === link.id && p.paper === 'located' &&

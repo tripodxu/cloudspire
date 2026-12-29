@@ -21,6 +21,7 @@ export const evidenceLink = z.strictObject({
 export type EvidenceLink = z.infer<typeof evidenceLink>
 export type StudySource = Omit<StudyReceipt, 'kind'> & {
   kind: StudyReceipt['kind'] | 'calculation'
+  superseded?: boolean
   parentDigest?: string
   objective?: string
   sourceHash?: string
@@ -56,11 +57,26 @@ function source(row: StudyReceipt): StudySource {
 }
 
 export function studySources(rows: StudyReceipt[]): StudySources {
-  return new Map(rows.map(row => [row.id, source(row)]))
+  const items = rows.map(source)
+  // Walk the completed reads backwards. Once the bytes change, even an
+  // eventual return to the first version needs a fresh analysis.
+  const versions = new Map<string, string | null>()
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (!item.artifact || item.state === 'failed') continue
+    if (item.kind === 'write') versions.set(item.artifact, null)
+    if (item.kind !== 'read') continue
+    const current = versions.get(item.artifact)
+    if (current === null || (current && item.complete && current !== item.digest)) {
+      items[i] = { ...item, superseded: true }
+      versions.set(item.artifact, null)
+    } else if (item.complete && item.state === 'ok') versions.set(item.artifact, item.digest)
+  }
+  return new Map(items.map(row => [row.id, row]))
 }
 
 export function usable(source: StudySource | undefined) {
-  return !!source && source.state === 'ok' && !source.generated &&
+  return !!source && source.state === 'ok' && !source.generated && !source.superseded &&
     (source.kind === 'read' || source.kind === 'command' || source.kind === 'calculation')
 }
 
@@ -297,6 +313,7 @@ export function passage(text: string, quote: string, paper: boolean) {
 
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
+  if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
   if (link.metric && !link.quote && !link.paper && item.kind === 'calculation') {
     const value = metricValue(item, link.metric)

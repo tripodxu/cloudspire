@@ -52,6 +52,19 @@ test('only receipt metadata reaches the temporary reminder, including a real tur
   expect(JSON.stringify(withStudyReminder(active, tools, undefined, 1).at(-1))).toContain('final')
 })
 
+test('a repair ticket asks for just the faulty rows, without echoing identifiers or untrusted advice', () => {
+  const progress = [...active, ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status: 'revise', repair: { id: 'f'.repeat(24), keep: ['secret'], replace: ['untrusted'], next: 'private' },
+  }))] as Message[]
+  const note = (n: number) => JSON.stringify(withStudyReminder(progress, tools, undefined, n).at(-1))
+  expect(note(2)).toContain('resume')
+  expect(note(2)).not.toContain('Review all objectives')
+  expect(note(4)).toContain('repair.id')
+  expect(note(4)).not.toMatch(/private|secret|untrusted|ffffffffff/)
+  expect(note(1)).toContain('without tools')
+  expect(note(1)).not.toContain('repair.id')
+})
+
 test('successive failed reviews spend the next request on a qualified answer or a specific fix', () => {
   const revise = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
     action: 'review', status: 'revise', issues: [{ code: 'execution', advice: 'private wording should stay out' }],

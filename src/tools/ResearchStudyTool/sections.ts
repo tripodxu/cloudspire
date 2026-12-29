@@ -31,7 +31,7 @@ function alreadyWritten(history: History, path: string) {
 // No global storage, filesystem operations or recovery of elided text.
 export function currentDrafts(history: History, planIndex: number) {
   const drafts = new Map<string, Stored>()
-  if (!history.available || history.truncated || !history.draftScope) return drafts
+  if (!history.available || history.truncated || !history.turnScope) return drafts
   for (const { input, result, started, index } of history.checkpoints) {
     if (started <= planIndex || (result as { status?: string }).status !== 'staged') continue
     const parsed = section.safeParse(input)
@@ -39,7 +39,7 @@ export function currentDrafts(history: History, planIndex: number) {
     const { file_path: path, text, after } = parsed.data
     const previous = drafts.get(path)
     if (previous ? previous.index >= started : drafts.size >= 12) continue
-    const draft = advanceDraft(history.draftScope, path, text, after, previous)
+    const draft = advanceDraft(history.turnScope, path, text, after, previous)
     if (!draft || fingerprint(acknowledgment(draft)) !== fingerprint(result)) continue
     drafts.set(path, { ...draft, index })
   }
@@ -50,9 +50,9 @@ export function currentDrafts(history: History, planIndex: number) {
 export function stageSection(input: z.infer<typeof section>, history: History, planIndex: number) {
   const drafts = currentDrafts(history, planIndex)
   const previous = drafts.get(input.file_path)
-  const draft = history.available && !history.truncated && history.draftScope && (previous || drafts.size < 12) &&
+  const draft = history.available && !history.truncated && history.turnScope && (previous || drafts.size < 12) &&
     !alreadyWritten(history, input.file_path)
-    ? advanceDraft(history.draftScope, input.file_path, input.text, input.after, previous) : undefined
+    ? advanceDraft(history.turnScope, input.file_path, input.text, input.after, previous) : undefined
   if (!draft) return { action: 'stage', status: 'revise', saved: false,
     next: 'Choose an unwritten target. Keep the path exact and check the latest id with inspect. Use one separate, nonempty part at a time, at most 8192 UTF-8 bytes per part, 32 parts and 128 KiB per file. A missing history cannot be recovered.' }
   return acknowledgment(draft)

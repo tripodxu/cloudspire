@@ -40,6 +40,23 @@ function turn() {
   return { rows, add, run, read, plan, objective }
 }
 
+test('a short revision retains only actually revalidated sources for the completed assessment set', () => {
+  const s = turn()
+  s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })
+  const reference = s.read(first)
+  const kept = { id: 'a', verdict: 'inconclusive', claim: 'Only one original.', basis: reference, limitation: 'No replication.' }
+  const blocked = { id: 'b', verdict: 'blocked', claim: 'No data for transfer.' }
+  const retry = s.run({ action: 'review', assessments: [kept, blocked] })
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  const resume = (retry.repair as { id: string }).id
+  const fixed = s.run({ action: 'review', resume, assessments: [{ ...blocked, limitation: 'Collect transfer data.' }] })
+  expect(fixed.status).toBe('partial')
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).toContain(first.doi)
+  expect(studyPublicationFilter(s.rows)?.(other.doi)).not.toContain(other.doi)
+  s.rows.splice(-4, 2)
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+})
+
 function reviewed(partial = false) {
   const s = turn()
   const objectives = partial ? [s.objective, { ...s.objective, id: 'b' }] : [s.objective]

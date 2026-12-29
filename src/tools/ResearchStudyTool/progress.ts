@@ -43,7 +43,9 @@ export function withStudyReminder(
   const { available, checkpoints, receipts, truncated } = collectStudyReceipts(rows)
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
-  const { status } = latest.result as { status?: string }
+  const { status, action, repair } = latest.result as { status?: string, action?: string, repair?: { id?: unknown } }
+  const canRepair = status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
+    /^[a-f0-9]{24}$/.test(repair.id)
   if (remaining !== 1 && (status === 'reviewed' || status === 'partial')) return rows
   const recent = [...studySources(receipts.filter(r => r.index > latest.index).slice(-8)).values()]
     .map(row => [row.id, row.kind, row.sourceHash, usable(row) ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
@@ -65,6 +67,7 @@ export function withStudyReminder(
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
+      : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',
