@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { groupTimeAxis, type TimeAxis, type TimeWindow } from './timeAxis.js'
+import { groupTimeAxis, knownInstant, type TimeAxis, type TimeWindow } from './timeAxis.js'
 
 const name = z.string().trim().min(1).max(128)
 export const columnSpec = z.strictObject({
@@ -109,13 +109,30 @@ export function table(text: string, selected: string[] = []) {
   return { fields, records, cells }
 }
 
-export type TableSample = { text: string; columns?: Columns; time?: string }
+export type TableSample = {
+  text: string
+  columns?: Columns
+  time?: string
+  series?: { time: string, value: string, missing?: readonly number[] }
+}
+
+// Local labels match literally. Only a known explicit offset identifies a
+// UTC instant. A time key alone must be unique even in an unscored read.
+function seriesKey(raw: string, seen?: Set<string | number>) {
+  const key = raw.length <= 32 && /(?:Z|[+-]\d\d:\d\d)$/.test(raw)
+    ? knownInstant(raw.replace(' ', 'T')) : raw
+  if (seen) {
+    if (missing(raw) || raw.length > 32 || key === null || seen.has(key)) throw Error('Ambiguous series time')
+    seen.add(key)
+  }
+  return key ?? raw
+}
 
 // This only detects copies of a scored table or a verifiable row/column
 // projection. A failed match says nothing about upstream independence.
 export function sharedTableSample(a: TableSample, b: TableSample) {
-  const analyses = [a, b].filter(item => item.columns)
-  if (!analyses.length || [a, b].some(({ text }) =>
+  const selected = a.series ?? b.series
+  if ((!selected && !a.columns && !b.columns) || [a, b].some(({ text }) =>
     text.length > 1_048_576 || text.includes('\0') || /\r(?!\n)/.test(text))) return false
   try {
     const tables = [table(a.text), table(b.text)]
@@ -128,15 +145,27 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
     const numeric = new Set<string>()
     const fills = new Set<number>()
     let keyed = false
-    for (const { columns, time } of analyses) {
-      const { reference, estimate, baseline, keys, missing: sentinels } = columns!
+    for (const { columns, time } of [a, b]) {
+      if (!columns) continue
+      const { reference, estimate, baseline, keys, missing: sentinels } = columns
       for (const value of sentinels ?? []) fills.add(value)
       for (const name of [reference, estimate, baseline]) if (name && fields.includes(name)) numeric.add(name)
       const ids = [...(keys ?? []), ...(time ? [time] : [])]
       if (ids.length && ids.every(name => fields.includes(name))) keyed = true
     }
-    if (!numeric.size || (!keyed && (numeric.size < 2 ||
-        (small.records.length === 1 && large.records.length > 1)))) return false
+    // A wider table selected as a series may still contain a complete scored
+    // projection even when the smaller table omits the series time column.
+    const scored = numeric.size > 0 && (keyed || (numeric.size >= 2 &&
+      (small.records.length > 1 || large.records.length === 1)))
+    const series = selected && selected.time !== selected.value &&
+      fields.includes(selected.time) && fields.includes(selected.value) &&
+      [a, b].every(({ series: s }) => !s || (s.time === selected.time && s.value === selected.value))
+      ? selected : undefined
+    if (!scored) {
+      if (!series) return false
+      numeric.add(series.value)
+      for (const entry of [a, b]) for (const code of entry.series?.missing ?? []) fills.add(code)
+    }
 
     // Retain multiplicities. Text identifiers such as 001 are distinct
     // from 1, even though 1.0 and 1e0 on a scored axis are equivalent.
@@ -144,15 +173,16 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
     const remaining = new Map<string, number>()
     for (const current of [small, large]) {
       const indices = fields.map(name => current.fields.indexOf(name))
+      const times = !scored && series ? new Set<string | number>() : undefined
       for (const row of current.records) {
         const cells = current.cells(row)
         const values = indices.map((index, i) => {
           const raw = cells[index]!.trim()
-          if (!numeric.has(fields[i]!)) return raw
+          if (!numeric.has(fields[i]!)) return series?.time === fields[i] ? seriesKey(raw, times) : raw
           if (missing(raw)) return null
           const value = decimal(raw)
           if (value === null) throw Error('Not a numeric sample')
-          if (current === small && !fills.has(value)) observed = true
+          if (current === small && (scored || fields[i] === series?.value) && !fills.has(value)) observed = true
           return value
         })
         const key = JSON.stringify(values)

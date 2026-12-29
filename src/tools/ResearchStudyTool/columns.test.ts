@@ -51,6 +51,61 @@ test('compares scored table projections as multisets with typed values and textu
   expect(sharedTableSample({ text: 'title,author\nA,B' }, { text: 'title,author\nA,B\n' })).toBe(false)
 })
 
+test('recognizes copies and projections of a timed series, including an unscored read and known UTC offsets', () => {
+  const series = { time: 'stamp', value: 'reading', missing: [-999] }
+  const original = { series, text: 'stamp,reading,id\n2004-05-01T00:00Z,3.0,001\n2004-05-01T01:00Z,NA,002\n2004-05-01T02:00Z,-999,003\n2004-05-01T03:00Z,7,004' }
+  for (const copy of [
+    { text: 'reading,stamp,id\n7,2004-05-01T03:00Z,004\n-999,2004-05-01T02:00Z,003\nNULL,2004-05-01T01:00Z,002\n3,2004-05-01T00:00Z,001' },
+    { text: 'reading\tstamp\r\n7.0\t2004-05-01T05:00:00+02:00\r\n3e0\t2004-04-30 23:00-01:00\r\n' },
+    { text: 'stamp,reading\n2004-05-01T00:00+00:00,3', series },
+  ]) {
+    expect(sharedTableSample(original, copy)).toBe(true)
+    expect(sharedTableSample(copy, original)).toBe(true)
+  }
+  const local = { series, text: 'stamp,reading\n2004-05-01T00:00,3\n2004-05-01T01:00,7' }
+  expect(sharedTableSample(local, { text: 'reading,stamp\n7.0,2004-05-01T01:00' })).toBe(true)
+  expect(sharedTableSample(local, { text: 'reading,stamp\n7.0,2004-05-01T01:00Z' })).toBe(false)
+})
+
+test('retains scored projections when the wider table was independently selected as a series', () => {
+  const series = { time: 'stamp', value: 'reading' }
+  const wide = 'stamp,reading,estimate,control\n2001-03-04T01:00Z,1,2,3\n2001-03-04T02:00Z,4,5,6'
+  const pair = { reference: 'reading', estimate: 'estimate' }
+  for (const scored of [
+    { text: 'estimate,reading\n2,1\n5,4', columns: pair },
+    { text: 'control,estimate,reading\n3,2,1\n6,5,4', columns: { ...pair, baseline: 'control' } },
+  ]) {
+    expect(sharedTableSample(scored, { text: wide, series })).toBe(true)
+    expect(sharedTableSample({ text: wide, series }, scored)).toBe(true)
+  }
+  expect(sharedTableSample({ text: wide, columns: { ...pair, keys: ['stamp'] } },
+    { series, text: 'stamp,reading\n2001-03-04T02:00+01:00,1' })).toBe(true)
+})
+
+test('requires an unambiguous timed value and a real observation before flagging a series projection', () => {
+  const series = { time: 'stamp', value: 'reading', missing: [-999] }
+  const text = 'stamp,reading\n2001-03-04T01:00Z,1\n2001-03-04T02:00Z,NA\n2001-03-04T03:00Z,-999'
+  const original = { series, text }
+  for (const other of [
+    'stamp,reading\n2001-03-04T02:00Z,1',
+    'stamp,reading\n2001-03-04T01:00Z,2',
+    'stamp,reading\n2001-03-04T02:00Z,null\n2001-03-04T03:00Z,-999.0',
+    'stamp,reading\n2001-03-04T01:00Z,1\n2001-03-04T01:00Z,1',
+    'stamp,reading\n2001-03-04T01:00-00:00,1',
+    'stamp,reading\n2001-03-04T01:00Z,1\n2001-03-04T02:00Z,4',
+    'reading\n1', 'stamp\n2001-03-04T01:00Z', 'stamp,reading\n2001-03-04T01:00Z,"1"',
+  ]) {
+    expect(sharedTableSample(original, { text: other })).toBe(false)
+    expect(sharedTableSample({ text: other }, original)).toBe(false)
+  }
+  const one = { series, text: 'stamp,reading\n2001-03-04T01:00Z,1' }
+  const ambiguous = { text: one.text + '\n2001-03-04T02:00+01:00,8' }
+  expect(sharedTableSample(one, ambiguous)).toBe(false)
+  expect(sharedTableSample(ambiguous, one)).toBe(false)
+  expect(sharedTableSample(original, { text, series: { time: 'stamp', value: 'other' } })).toBe(false)
+  expect(sharedTableSample({ text }, { text })).toBe(false)
+})
+
 test('single rows, all-text tables and undocumented sentinels keep their observed meaning', () => {
   expect(inspectTable('time,code,unit\n2019-01-02,-999,K')).toEqual({
     rows: 1, columns: [
