@@ -62,8 +62,25 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         action: 'review', status: 'partial', assessments: [{ id: 'a', verdict: 'blocked', links: [] }], blocked: 1,
       }) },
     ] })
+    const reportPlan = createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'report-plan', name: ResearchStudyTool.name, input: {
+        action: 'plan', purpose: 'literature',
+        objectives: [{ id: 'a', question: 'Check original', test: 'Locate a quote', alternative: 'No source' }],
+      } },
+    ] })
+    const reportStart = createUserMessage({ sourceToolAssistantUUID: reportPlan.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'report-plan', content: '{"action":"plan","status":"planned","objectives":["a"]}' },
+    ] })
+    const old = createAssistantMessage({ content: [
+      { type: 'tool_use', name: ResearchStudyTool.name, id: 'old-claim', input: {
+        action: 'review', assessments: [{ id: 'a', verdict: 'blocked', claim: 'Bad previous claim.' }] } },
+    ] })
+    const revise = createUserMessage({ sourceToolAssistantUUID: old.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'old-claim', content: '{"action":"review","status":"revise","issues":[]}' },
+    ] })
+    const report = [user, inventory, listed, reportPlan, reportStart, old, revise, review, partial]
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
-    async function capture(active: boolean | 'inventory', maxTurns: number, effort: EffortValue | undefined,
+    async function capture(active: boolean | 'inventory' | 'report', maxTurns: number, effort: EffortValue | undefined,
       override = false, retryFile?: 'review' | 'file' | 'exhausted' | 'cutoff') {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
@@ -83,13 +100,20 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       } as ToolUseContext
       const calls: unknown[] = []
       const params: QueryParams = {
-        messages: active === 'inventory' ? [start, inventory, listed]
+        messages: active === 'report' ? report : active === 'inventory' ? [start, inventory, listed]
           : retryFile ? [user, plan, result, review, partial] : active ? [user, plan, result] : [user],
         systemPrompt: asSystemPrompt([]),
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns, toolUseContext: context,
         canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
         deps: {
           async *callModel({ messages, thinkingConfig, options, tools }) {
+            if (active === 'report') {
+              const sent = JSON.stringify(messages)
+              expect(sent).toContain('private-catalog')
+              expect(sent).toContain('Insufficient evidence')
+              expect(sent.includes('old-claim')).toBe(maxTurns !== 1)
+              expect(JSON.stringify(report)).toContain('Bad previous claim.')
+            }
             const preparation = JSON.stringify(messages.at(-1)).includes('Research planning.')
             expect(preparation).toBe(active === 'inventory' && maxTurns > 1)
             if (preparation) expect(JSON.stringify(messages.at(-1))).not.toContain('private-catalog')
@@ -167,6 +191,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     expect(await capture(true, 2, 'high')).toMatchObject(normal)
     const final = { thinkingConfig: { type: 'disabled' }, tools: 0, toolChoice: { type: 'none' },
       advisor: undefined, maxTokens: undefined }
+    await capture('report', 1, 'high')
+    await capture('report', 3, 'high')
     expect(await capture(true, 1, 'high')).toEqual({ ...final, effort: 'low', override: true })
     expect(await capture(true, 1, 0, true)).toEqual({ ...final, effort: 0, override: true })
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'unset'

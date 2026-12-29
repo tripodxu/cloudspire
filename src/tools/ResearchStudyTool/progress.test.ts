@@ -604,3 +604,35 @@ test('remediation is temporary and a completed or explicitly limited review ends
     else expect(result).toBe(rows)
   }
 })
+
+test('only a final verified report may omit isolated rejected reviews that it replaced in full', () => {
+  const claim = { id: 'a', verdict: 'blocked', claim: 'Current limitation', limitation: 'Original unavailable' }
+  const current = pair('current', 'ResearchStudy', { action: 'review', assessments: [claim] },
+    JSON.stringify({ action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 'a', verdict: 'blocked', links: [] }] }))
+  const old = pair('old', 'ResearchStudy', { action: 'review', assessments: [{ ...claim, claim: 'Discarded proposal' }] },
+    JSON.stringify({ action: 'review', status: 'revise', issues: [{ code: 'quote', advice: 'Outdated suggestion' }] }))
+  const history = [...active, ...old, ...current] as Message[]
+  const final = withStudyReminder(history, tools, undefined, 1)
+  expect(final.slice(0, -1)).toEqual([...active, ...current])
+  expect(JSON.stringify(final.at(-1))).toContain('without tools')
+  expect(JSON.stringify(final)).not.toMatch(/Discarded proposal|Outdated suggestion/)
+  expect(JSON.stringify(history)).toContain('Discarded proposal')
+  expect(withStudyReminder(history, tools, undefined, 2)).toBe(history)
+  for (const trial of [
+    [...filePlan, ...old, ...current], [...active, ...old],
+    [...active, ...old, ...current, ...pair('new', 'Read', {}, 'Another result')],
+    [...active, ...old, ...current, ...denied('later', 'ResearchStudy', { action: 'review' })],
+    [...active, ...old, ...pair('carry', 'ResearchStudy', { action: 'review', resume: 'd'.repeat(24), assessments: [claim] },
+      JSON.stringify({ action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 'a', verdict: 'blocked', links: [] }] }))],
+  ]) expect(JSON.stringify(withStudyReminder(trial as Message[], fileTools, undefined, 1))).toContain('Discarded proposal')
+
+  for (const index of [0, 1]) {
+    const mixed = structuredClone(old)
+    const item = mixed[index]! as { message: { content: object[] } }
+    item.message.content.push({ type: 'text', text: 'Keep accompanying text' })
+    const messages = [...active, ...mixed, ...current] as Message[]
+    const output = JSON.stringify(withStudyReminder(messages, tools, undefined, 1))
+    expect(output).toContain('Keep accompanying text')
+    expect(output).toContain('Discarded proposal')
+  }
+})

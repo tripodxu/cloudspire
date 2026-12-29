@@ -10,8 +10,7 @@ import { missingReviewNote, partialReviewNote } from './reportNotes.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
-function reviewProgress(rows: readonly Message[]) {
-  const history = collectStudyReceipts(rows)
+function reviewProgress(rows: readonly Message[], history = collectStudyReceipts(rows)) {
   const plan = history.available && history.checkpoints.find(verifiedStudyPlan)
   if (!plan) return
   const ids = (plan.result as { objectives: string[] }).objectives
@@ -30,11 +29,38 @@ function reviewProgress(rows: readonly Message[]) {
 // A reasoning-only length stop has no user-visible sentence to continue.
 // Leave tool recovery, pending files and fresh evidence to the normal loop.
 export function reviewedReportReady(rows: readonly Message[]) {
-  const result = reviewProgress(rows)
+  return reportReady(reviewProgress(rows))
+}
+
+function reportReady(result: ReturnType<typeof reviewProgress>) {
   if (!result?.review || result.unresolved === undefined) return false
   const { review, plan, history } = result
   return !(plan.input as { deliverable?: unknown }).deliverable &&
     !history.receipts.some(row => row.index > review.started)
+}
+
+// A rejected assessment may carry a long, incorrect quotation. In the
+// tool-free final request only, leave out an isolated rejected pair when a
+// complete later review has replaced it. The transcript, original sources,
+// accepted results, mixed tool batches and repair ancestry stay intact.
+function finalReportRows(rows: Message[], history: ReturnType<typeof collectStudyReceipts>) {
+  const result = reviewProgress(rows, history)
+  if (!result?.review || !reportReady(result)) return rows
+  const { plan, review } = result
+  const current = history.checkpoints.filter(row => row.started === review.started)
+  if (current.length !== 1 || (current[0]!.input as { resume?: string }).resume) return rows
+  const omit = new Set<number>()
+  for (const { started, index, result } of history.checkpoints) {
+    if (started <= plan.index || index >= review.started || index !== started + 1) continue
+    const check = result as { action?: string, status?: string }
+    if (check.action !== 'review' || check.status !== 'revise') continue
+    // collectStudyReceipts has already paired both ids and their UUIDs.
+    // Never drop accompanying text or another action from either side.
+    if (parts(rows[started]!).length !== 1 || parts(rows[index]!).length !== 1) continue
+    omit.add(started)
+    omit.add(index)
+  }
+  return omit.size ? rows.filter((_, index) => !omit.has(index)) : rows
 }
 
 // Keep the upstream error and terminal state. Only matched plan/review
@@ -189,5 +215,6 @@ export function withStudyReminder(
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',
   ].filter(Boolean).join(' ')
-  return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + text + '\n</system-reminder>' })]
+  const context = remaining === 1 && reviewed && !retryStudy && !discardedWrite ? finalReportRows(rows, history) : rows
+  return [...context, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + text + '\n</system-reminder>' })]
 }

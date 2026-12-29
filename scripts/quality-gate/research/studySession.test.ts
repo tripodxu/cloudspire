@@ -956,7 +956,8 @@ for (const cutoff of ['early', 'final', 'both']) test(cutoff === 'both'
   ? 'a truncated final study answer keeps the output limit error without requesting another turn'
   : 'a capped research session reserves its last request for delivery even after an output recovery', async () => {
   const finalCutoff = cutoff !== 'early'
-  const maxTurns = cutoff === 'final' ? 3 : 4
+  const maxTurns = 4
+  const sent: string[] = []
   const cutReplies = cutoff === 'both' ? [2, maxTurns] : [finalCutoff ? maxTurns : 2]
   const f = fixture()
   let replies = 0
@@ -966,6 +967,13 @@ for (const cutoff of ['early', 'final', 'both']) test(cutoff === 'both'
       { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
         action: 'plan', purpose: 'literature', objectives: [
           { id: 'e', question: 'Is this reproducible?', test: 'Look for independent evidence', alternative: 'Shared evidence' },
+        ],
+      } },
+    ] }
+    if (replies === 2 && cutoff === 'final') return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', name: 'ResearchStudy', id: 'old-review', input: {
+        action: 'review', assessments: [
+          { id: 'e', verdict: 'blocked', claim: 'Discarded draft without limitations.' },
         ],
       } },
     ] }
@@ -982,6 +990,7 @@ for (const cutoff of ['early', 'final', 'both']) test(cutoff === 'both'
     const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', String(maxTurns)]), async () => ({
       model: 'mock-model', close() {},
       async send(body, signal) {
+        sent.push(body)
         const reply = await fetch(mock.url + '/v1/messages', {
           method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
         })
@@ -1004,7 +1013,13 @@ for (const cutoff of ['early', 'final', 'both']) test(cutoff === 'both'
     expect(record.requests).toHaveLength(maxTurns)
     expect(record.requests.slice(0, -1).every(row => !row.forcedNoTools)).toBe(true)
     expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
-    if (cutoff !== 'final') {
+    if (cutoff === 'final') {
+      expect(sent[2]).toContain('Discarded draft without limitations.')
+      expect(sent[3]).not.toContain('old-review')
+      expect(sent[3]).not.toContain('Discarded draft without limitations.')
+      expect(sent[3]).toContain('Acquire the source.')
+      expect(record.calls).toContainEqual(expect.objectContaining({ reply: 2, status: 'revise' }))
+    } else {
       expect(record.requests[2]).toMatchObject({ continuation: true })
       expect(record.calls.at(-1)).toMatchObject({ action: 'review', reply: 3 })
     }
