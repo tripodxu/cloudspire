@@ -39,33 +39,77 @@ export type StudySources = Map<string, StudySource>
 // Any connector can supply an intact document. A matching checksum only
 // binds the response bytes. It is NOT independent publisher authentication.
 const document = z.object({
-  name: z.string().trim().min(1).max(1024), offset: z.literal(0), next: z.null(),
-  text: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  name: z.string().min(1).max(1024).refine(name => !!name.trim() && name.isWellFormed()),
+  offset: z.int().nonnegative(), next: z.int().positive().nullable(),
+  text: z.string().min(1).refine(text => text.isWellFormed()), sha256: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
-function source(row: StudyReceipt): StudySource {
+type Pages = {
+  tool: string, sha256: string, index: number, next: number, bytes: number, parts: string[]
+}
+
+// Legacy envelopes have no kind. Preserve article/document types while
+// excluding explicitly derived material, even if it also includes "text".
+function contextual(data: Record<string, unknown>) {
+  const excluded = /^(context|review|history|output|draft|generated|truncated)$/i
+  return [data.kind, data.type, data.role, data.origin].some(label =>
+    typeof label === 'string' && excluded.test(label.trim())) ||
+    Object.keys(data).some(key => (data[key] === true && excluded.test(key.replace(/^is(?=[A-Z])/, ''))) ||
+      /^(context|review|output|draft|generated)Text$/i.test(key)) || data.truncatedByBytes === true
+}
+
+function source(row: StudyReceipt, pending: Map<string, Pages>, revisions: Map<string, string>): StudySource {
   // WebFetch often applies an LLM to markup. The output may help find a paper
   // but a quotation must come from readable original text.
   if (row.tool === 'WebFetch') return { ...row, kind: 'discovery' }
   if (row.tool === 'Read' && row.complete && !row.generated && row.state === 'ok') {
     return { ...row, sourceHash: createHash('sha256').update(row.text).digest('hex').slice(0, 12) }
   }
-  if (row.state !== 'ok' || row.kind !== 'other' || !row.tool.startsWith('mcp__')) return row
-  try {
-    const parsed = document.safeParse(JSON.parse(row.text))
-    if (parsed.success) {
-      const { text, name, sha256 } = parsed.data
-      if (createHash('sha256').update(text).digest('hex') === sha256) {
-        return { ...row, text, kind: 'read', complete: true, digest: fingerprint(text),
-          sourceHash: sha256.slice(0, 12), artifact: fingerprint(['document', name]) }
-      }
-    }
-  } catch { /* Most tool results are not source documents. */ }
-  return row
+  if (row.kind !== 'other' || !row.tool.startsWith('mcp__')) return row
+  let data: Record<string, unknown> | undefined
+  try { data = JSON.parse(row.text) } catch { /* Failed or elided pages may have no envelope. */ }
+  const parsed = data && row.state === 'ok' && !row.generated && document.safeParse(data)
+  if (!parsed || !parsed.success || !data || contextual(data)) {
+    // With no reliable name, a failed read may have interrupted any chain
+    // on this connector. Never bridge a missing page with a later retry.
+    if (typeof data?.name === 'string') pending.delete(data.name)
+    else for (const [name, pages] of pending) if (pages.tool === row.tool) pending.delete(name)
+    return row
+  }
+  const { name, sha256, offset, next, text: part } = parsed.data
+  const prior = pending.get(name)
+  pending.delete(name)
+  if (next !== null && next !== offset + part.length) return row
+  if (offset === 0) {
+    if (next !== null && prior?.sha256 === sha256) return row
+  } else if (!prior || prior.tool !== row.tool || prior.sha256 !== sha256 ||
+      prior.next !== offset || prior.index >= row.started) return row
+
+  // Cursors are UTF-16 positions, while the bounded assembly and its
+  // checksum use UTF-8. Never size a buffer from a connector-supplied offset.
+  const pages = offset === 0 ? undefined : prior
+  const bytes = (pages?.bytes ?? 0) + Buffer.byteLength(part)
+  if ((pages || next !== null) && bytes > 128 * 1024) return row
+  const parts = pages?.parts ?? []
+  parts.push(part)
+  const artifact = fingerprint(['document', name])
+  if (next !== null) {
+    pending.set(name, { tool: row.tool, sha256, index: row.index, next, bytes, parts })
+    const previous = revisions.get(name)
+    revisions.set(name, sha256)
+    return previous && previous !== sha256 ? { ...row, artifact, versionChanged: true } : row
+  }
+  const text = parts.join('')
+  if (createHash('sha256').update(text).digest('hex') !== sha256) return row
+  revisions.set(name, sha256)
+  return { ...row, text, kind: 'read', complete: true, digest: fingerprint(text),
+    sourceHash: sha256.slice(0, 12), artifact }
 }
 
 export function studySources(rows: StudyReceipt[]): StudySources {
-  const items = rows.map(source)
+  const pending = new Map<string, Pages>()
+  const revisions = new Map<string, string>()
+  const items = rows.map(row => source(row, pending, revisions))
   // Walk the completed reads backwards. Once the bytes change, even an
   // eventual return to the first version needs a fresh analysis.
   const versions = new Map<string, string | null>()
@@ -76,7 +120,7 @@ export function studySources(rows: StudyReceipt[]): StudySources {
     if (item.fileKey && (item.kind === 'write' || item.versionChanged) && !changed.has(item.fileKey)) {
       changed.set(item.fileKey, item.index)
     }
-    if (item.kind === 'write') versions.set(item.artifact, null)
+    if (item.kind === 'write' || (item.kind === 'other' && item.versionChanged)) versions.set(item.artifact, null)
     if (item.kind !== 'read') continue
     const current = versions.get(item.artifact)
     if (current === null || (current && item.complete && current !== item.digest)) {
