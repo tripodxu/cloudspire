@@ -17,7 +17,9 @@ export const evidenceLink = z.strictObject({
   id: receiptId,
   quote: z.string().trim().min(6, quoteLength).max(640, quoteLength).optional().describe('Unique verbatim passage or execution output'),
   definition: z.strictObject({
-    label: z.string().regex(/^[\p{L}_][\p{L}\p{M}\p{N}_]{0,79}$/u),
+    // JSON Schema has no JS /u flag. Keep Unicode identifier matching
+    // local rather than sending a nonportable pattern to a model endpoint.
+    label: z.string().min(1).max(80).refine(value => /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value)),
     code: z.string().trim().min(6, quoteLength).max(640, quoteLength),
   }).optional().describe('With a linked command quote, locate the output label in one line and in a unique code excerpt from the same program. This locates text only.'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()

@@ -57,6 +57,16 @@ function session() {
   return { rows, record, run, inspect, last, tool, readScript, command, calculate }
 }
 
+test('program labels accept Unicode locally without publishing JS-only validation flags to providers', () => {
+  const definition = { code: '日平均 = mean(x)', label: '日平均' }
+  const input = (label: string) => review({ basis: { id: 'f'.repeat(24), quote: '日平均=10.5', definition: { ...definition, label } } })
+  expect(studyInput.safeParse(input('日平均')).success).toBe(true)
+  expect(studyInput.safeParse(input('x\ny')).success).toBe(false)
+  // The wire schema has no JavaScript /u flag. Keep property escapes in
+  // local validation, even when the provider also validates tool inputs.
+  expect(JSON.stringify(ResearchStudyTool.inputJSONSchema)).not.toContain('\\\\p{')
+})
+
 test('one bounded main-turn scope, ordinary provider schema and no raw content, even on a failed inspection', () => {
   const s = session()
   expect(ResearchStudyTool.inputJSONSchema).toMatchObject({
