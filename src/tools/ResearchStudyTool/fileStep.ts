@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Tool, Tools } from '../../Tool.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { type collectStudyReceipts, type StudyReceipt, verifiedReadBack } from './receipts.js'
 
@@ -152,10 +153,31 @@ export const programStep = 'Choose just one objective with known inputs. Make th
 
 const shrinkProgram = 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call.'
 
+type StudyTool = Pick<Tool, 'name' | 'inputJSONSchema'>
+
+// A hint may mention draft parts only for the actual built-in writer pair
+// or an unambiguous connector whose own schema offers a draft protocol.
+// Neither case configures a writer or bypasses its regular permission checks.
+function draftRoute(tools: readonly StudyTool[], writers: Set<string>) {
+  if (tools.some(t => t.name === 'Write')) {
+    if (!tools.some(t => t.name === 'Read')) return
+    const { nativeWriter, nativeStudyTool } = require('../../query/studyWriter.js') as typeof import('../../query/studyWriter.js')
+    if (nativeWriter(tools as Tools) && nativeStudyTool(tools as Tools)) return 'ResearchStudy stage'
+    return
+  }
+  if (writers.size !== 1) return
+  const pair = tools.filter(t => writers.has(t.name))
+  if (pair.length !== 1) return
+  const rows = tools.filter(t => t.name === pair[0]!.name.slice(0, -5) + 'read')
+  const fields = pair[0]!.inputJSONSchema?.properties
+  if (rows.length === 1 && fields && ['name', 'text', 'stage', 'after', 'commit'].every(field =>
+    Object.hasOwn(fields, field))) return 'the selected writer’s own stage option'
+}
+
 // The model marks a file goal when planning a user-requested deliverable.
 // This only affects reminders. It cannot select a path or authorize any I/O.
 export function fileStep(
-  history: History, tools: readonly { name: string }[],
+  history: History, tools: readonly StudyTool[],
   { remaining, recovering, discardedWrite }: { remaining?: number, recovering: boolean, discardedWrite: boolean },
 ): FileStep | undefined {
   if (history.truncated || !history.available) return
@@ -214,7 +236,20 @@ export function fileStep(
     message: 'Only one tool turn remains before delivery. Save a requested file or commit an unsaved draft only if ready and permitted. Disclose any missing or unverified files and any incomplete review.',
   }
   if (status === 'draft') return {
-    message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. Report any missing parts.',
+    message: 'Check for unsaved drafts. Complete or commit only a pending draft with the same writer if permitted. ' +
+      (remaining !== undefined && remaining >= 5 ? 'Add just one short final section if needed, then commit in a separate turn. ' : '') +
+      'Reserve a read, review and answer. Report any missing parts.',
+  }
+  // Two parts, save, read, review, answer. Do not start a new draft
+  // after a prior file attempt, during a restricted retry or at the limit.
+  if (goal === 'program' && !recovering && remaining !== undefined && remaining >= 6 &&
+      !history.receipts.some(row => row.kind === 'write' || writers.has(row.tool))) {
+    const route = draftRoute(tools, writers)
+    if (route) return {
+      message: 'Only if requested and permitted, focus on one objective. For a nontrivial script, use ' + route +
+        ' for one short first part now and stop. Start with loading and an input check. Use a second part for the test and control. ' +
+        'Keep each part small. Save, read back, review and report in separate turns. A draft is unsaved. No code dump in chat.',
+    }
   }
   if (goal === 'program') return {
     message: 'Only if requested and permitted. ' + (recovering ? shrinkProgram : programStep) +

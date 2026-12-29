@@ -783,6 +783,8 @@ test('a cutoff before the first program leaves room to read back two small tests
     }))
     expect(prompts).toHaveLength(8)
     expect(prompts[1]).toContain('one objective')
+    expect(prompts[1]).toContain('one short first part')
+    expect(receipt).toMatchObject({ requests: [{}, { draftReminder: true }, {}, {}, {}, {}, {}, {}] })
     expect(prompts[2]).toContain('Reduce scope again')
     expect(prompts[3]).toContain('Read back')
     expect(prompts[4]).toContain('another test')

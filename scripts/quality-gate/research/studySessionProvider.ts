@@ -195,6 +195,7 @@ function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
+  let draftReminder = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
     continued = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
@@ -220,6 +221,7 @@ function deliveryFlags(body: StudyRequest) {
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
           block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
         studyReminder = true
+        draftReminder ||= block === tail && block.text.includes('for one short first part now and stop.')
         finalReminder ||= block.text.includes('Give a concise final answer now.')
         retryReminder ||= block.text.startsWith('<system-reminder>\nActive ResearchStudy. The previous ResearchStudy call was truncated.')
       }
@@ -229,6 +231,7 @@ function deliveryFlags(body: StudyRequest) {
     forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed || fileStop,
     finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
     ...(planningReminder && { planningReminder: true }),
+    ...(draftReminder && { draftReminder: true }),
     ...(fileStop && { fileStop: true }),
     ...(invalidFileStop && { invalidFileStop: true }),
     // A continuation alone cannot authorize a reduced tool list.
