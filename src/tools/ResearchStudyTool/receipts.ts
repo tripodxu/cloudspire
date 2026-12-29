@@ -28,7 +28,7 @@ type StudyHistory = {
   available: boolean
   receipts: StudyReceipt[]
   truncated: boolean
-  checkpoints: { input: unknown, result: unknown, index: number }[]
+  checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
 }
 type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
@@ -243,7 +243,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
       try {
         const result: unknown = JSON.parse(text)
         if (!record(result) || (metadata !== undefined && fingerprint(metadata) !== fingerprint(result))) continue
-        history.checkpoints.push({ input: JSON.parse(request), result, index })
+        history.checkpoints.push({ input: JSON.parse(request), result, started: call.started, index })
       } catch { /* A partial or malformed checkpoint is not evidence. */ }
       continue
     }

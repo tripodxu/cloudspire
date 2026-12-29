@@ -194,7 +194,7 @@ test('only successful, parseable and source-bound self calls become independent 
     call('d', STUDY_TOOL_NAME), result('d', JSON.stringify(data), { status: 'different' })]
   const report = collect(...rows)
   expect(report.receipts).toEqual([])
-  expect(report.checkpoints).toEqual([{ input, result: data, index: 2 }])
+  expect(report.checkpoints).toEqual([{ input, result: data, started: 1, index: 2 }])
   input.ids.push('changed')
   data.status = 'changed'
   expect(report.checkpoints[0]).toMatchObject({ input: { ids: ['a'] }, result: { status: 'ok' } })

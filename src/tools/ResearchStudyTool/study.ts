@@ -17,8 +17,14 @@ const plan = z.strictObject({
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
   })).min(1).max(8),
 })
-const compare = z.strictObject({ action: z.literal('compare'), objective, comparison: measurementSpec })
-const analyze = z.strictObject({ action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec, time: timeAxisSpec.optional() })
+const compare = z.strictObject({
+  action: z.literal('compare'), objective, comparison: measurementSpec, source: receiptId.optional(),
+  alsoFor: z.array(objective).min(1).max(7).optional().describe('Other objectives comparing exactly the same table. Requires its source read ID.'),
+})
+const analyze = z.strictObject({
+  action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
+  time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
+})
 const review = z.strictObject({
   action: z.literal('review'),
   assessments: z.array(z.strictObject({
@@ -45,7 +51,8 @@ type State = {
 type IssueCode = 'plan' | 'objective' | 'alignment' | 'coverage' | 'table' | 'source' | 'quote' | 'identity' |
   'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation'
 type Issue = { code: IssueCode, objective?: string, advice: string }
-const revise = (code: IssueCode, advice: string) => ({ status: 'revise' as const, issues: [{ code, advice }] })
+const revise = (code: IssueCode, advice: string, id?: string) =>
+  ({ status: 'revise' as const, issues: [{ code, advice, ...(id && { objective: id }) }] })
 
 function unique(input: Plan) {
   return new Set(input.objectives.map(row => row.id)).size === input.objectives.length
@@ -55,18 +62,26 @@ function alignment(state: State, id: string) {
   const current = state.comparisons.get(id)
   if (current) {
     const result = compareMeasurements(current.input.comparison)
-    if (result.status !== 'compatible') return 'Correct the field mismatch or missing metadata and compare again before reporting skill.'
+    if (result.status !== 'compatible') return result.issues.map(row => row.advice).filter((value, i, all) => all.indexOf(value) === i).slice(0, 3).join(' ')
     if (result.conversion?.scale !== 1 || result.conversion.offset !== 0) {
       return 'Apply the reported conversion to the data and compare the aligned units before scoring.'
     }
   } else if (state.plan.objectives.find(row => row.id === id)?.matchFields) {
-    return 'Run compare using the actual field metadata first.'
+    return 'No comparison for this objective. Include comparison with analyze or compare this exact objective first.'
   }
 }
 
-function calculate(input: z.infer<typeof analyze>, state: State) {
+function calculate(input: z.infer<typeof analyze>, state: State, started?: number) {
+  if (input.comparison) {
+    state.comparisons.set(input.objective, {
+      input: { action: 'compare', source: input.source, comparison: input.comparison, objective: input.objective },
+      index: started ?? state.index,
+    })
+  }
   const issue = alignment(state, input.objective)
-  if (issue) return revise('alignment', issue)
+  if (issue) return revise('alignment', issue, input.objective)
+  const bound = state.comparisons.get(input.objective)?.input.source
+  if (bound && input.source !== bound) return revise('source', 'The comparison covers another source. Check this table separately.', input.objective)
   const source = state.sources.get(input.source)
   if (!source || !usable(source) || source.kind !== 'read' || !source.complete) {
     return revise('source', 'Use inspect to select an intact original CSV/TSV read, not a range, generated file, search or command.')
@@ -103,22 +118,31 @@ function restore(history: History, sources: StudySources) {
       state = { plan: input, index: entry.index, sources, comparisons: new Map(), verdicts: new Map() }
     }
     if (!state) continue
-    if (input.action === 'compare' && output.status !== 'revise') {
-      state.comparisons.set(input.objective, { input, index: entry.index })
+    if (input.action === 'compare' && output.status === compareMeasurements(input.comparison).status) {
+      for (const id of [input.objective, ...input.alsoFor ?? []]) {
+        state.comparisons.set(id, { input, index: entry.index })
+      }
     }
     if (input.action === 'review' && (output.status === 'reviewed' || output.status === 'partial')) {
       for (const row of input.assessments) state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
     }
-    if (input.action !== 'analyze' || output.status !== 'computed') continue
+    if (input.action !== 'analyze') continue
+    if (input.comparison && output.status === 'revise') {
+      state.comparisons.set(input.objective, {
+        input: { action: 'compare', source: input.source, comparison: input.comparison, objective: input.objective },
+        index: entry.index,
+      })
+    }
+    if (output.status !== 'computed') continue
     const original = sources.get(input.source)
-    if (!original || original.index >= entry.index) continue
-    const result = calculate(input, state)
+    if (!original || original.index >= entry.started || state.index >= entry.started) continue
+    const result = calculate(input, state, entry.started)
     if (result.status !== 'computed' || result.id !== output.id || fingerprint(result.statistics) !== fingerprint(output.statistics)) continue
     // Replaying the same analysis does not constitute a new test.
     if (sources.has(result.id)) continue
     const text = JSON.stringify(result.statistics)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
-      index: entry.index, started: entry.index, text, digest: fingerprint(text), requestDigest: fingerprint(input),
+      index: entry.index, started: entry.started, text, digest: fingerprint(text), requestDigest: fingerprint(input),
       parentDigest: original.digest, artifact: original.artifact, objective: input.objective })
   }
   return state
@@ -130,7 +154,7 @@ function distinct(a: StudySource, b: StudySource) {
 }
 
 function execution(row: StudySource, since: number) {
-  return (row.kind === 'command' || row.kind === 'calculation') && row.started > since
+  return row.kind === 'calculation' ? row.started >= since : row.kind === 'command' && row.started > since
 }
 
 function assess(row: Assessment, state: State, issues: Issue[]) {
@@ -189,7 +213,7 @@ function reviewStudy(input: z.infer<typeof review>, state: State, truncated: boo
   const assessments = input.assessments.map(row => assess(row, state, issues))
   const blocked = assessments.filter(item => item.verdict === 'blocked').length
   const partial = assessments.some(item => item.verdict === 'inconclusive' || item.verdict === 'blocked')
-  if (truncated && !partial) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
+  if (truncated && assessments.some(item => item.verdict === 'supported' || item.verdict === 'refuted')) issues.push({ code: 'truncated', advice: 'The evidence window is incomplete. Recover the missing evidence or qualify the conclusion.' })
   const artifacts = new Set<string>()
   for (const item of input.deliveries ?? []) {
     const write = state.sources.get(item.write)
@@ -216,6 +240,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     const items = [...sources.values()].sort((a, b) => b.index - a.index)
     return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
+      pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usable(row),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
@@ -231,6 +256,16 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'review') return { action, ...reviewStudy(input, state, history.truncated) }
   if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
-  if (input.action === 'compare') return { action, ...compareMeasurements(input.comparison) }
+  if (input.action === 'compare') {
+    const ids = [input.objective, ...input.alsoFor ?? []]
+    const bound = input.source && sources.get(input.source)
+    if (new Set(ids).size !== ids.length || ids.some(id => !state.plan.objectives.some(row => row.id === id))) {
+      return { action, ...revise('objective', 'Choose distinct objectives from the plan for this comparison.') }
+    }
+    if ((input.alsoFor || input.source) && (!bound || bound.kind !== 'read' || !usable(bound) || !bound.complete)) {
+      return { action, ...revise('source', 'Use the same complete original read ID when sharing a comparison.') }
+    }
+    return { action, objectives: ids, ...compareMeasurements(input.comparison) }
+  }
   return { action, ...calculate(input, state) }
 }

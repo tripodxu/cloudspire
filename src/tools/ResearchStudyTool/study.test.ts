@@ -43,7 +43,14 @@ function session() {
 
 test('one bounded main-turn scope, ordinary provider schema and no raw content, even on a failed inspection', () => {
   const s = session()
-  expect(ResearchStudyTool.inputJSONSchema).toMatchObject({ type: 'object', required: ['action'] })
+  expect(ResearchStudyTool.inputJSONSchema).toMatchObject({
+    type: 'object', required: ['action'],
+    properties: {
+      source: { pattern: '^[a-f0-9]{24}$' },
+      comparison: { type: 'object', required: expect.arrayContaining(['left', 'right']) },
+      alsoFor: { type: 'array', maxItems: 7 },
+    },
+  })
   expect(ResearchStudyTool.isReadOnly({ action: 'inspect' })).toBe(true)
   expect(ResearchStudyTool.isConcurrencySafe({ action: 'inspect' })).toBe(false)
   expect(runStudyAction({ action: 'inspect' }, [])).toMatchObject({ status: 'unavailable' })
@@ -209,6 +216,43 @@ test('metric references recover full precision and reject nulls, invalid paths a
   }
   expect(s.run(review({ basis: { id: source, metric: 'valid' }, check }))).toMatchObject({ status: 'revise' })
   expect(s.run({ ...analysis, columns: { reference: 'x', estimate: 'x' } })).toMatchObject({ issues: [{ code: 'table' }] })
+})
+
+test('multiple objectives can explicitly share alignment for exactly one original table', () => {
+  const s = session()
+  const objectives = ['a', 'b', 'c'].map(id => ({ ...plan.objectives[0], id, matchFields: true }))
+  s.run({ ...plan, objectives })
+  const source = s.tool('mcp__docs__get', { name: 'observations' }, data('observations')).id
+  const other = s.tool('mcp__docs__get', { name: 'remote' }, data('remote', text + '\n')).id
+  const score = { action: 'analyze', objective: 'b', source, columns: { reference: 'ref', estimate: 'model' } }
+  for (const input of [{ alsoFor: ['b'] }, { source, alsoFor: ['missing'] }, { source, alsoFor: ['a'] }]) {
+    expect(s.run({ ...compare(), ...input })).toMatchObject({ status: 'revise' })
+  }
+  expect(s.run({ ...compare(), source, alsoFor: ['b'] })).toMatchObject({ status: 'compatible', objectives: ['a', 'b'] })
+  expect(s.run(score)).toMatchObject({ status: 'computed' })
+  expect(s.run({ ...score, source: other })).toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
+  expect(s.run({ ...score, objective: 'c' })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment', objective: 'c' }] })
+  expect(s.run({ action: 'inspect' })).toMatchObject({ pendingComparisons: ['c'] })
+})
+
+test('a single aligned calculation and its review use the same metadata and actual coverage', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const source = s.tool('mcp__docs__get', { name: 'file' }, data('file')).id
+  const score = { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } }
+  const invalid = s.run({ ...score, comparison: compare({ unit: 'K' }).comparison })
+  expect(invalid).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  const bad = { ...field, coverage: { valid: 3, expected: 3 } }
+  expect(s.run({ ...score, comparison: { left: bad, right: bad } })).toMatchObject({ issues: [{ code: 'coverage' }] })
+  const result = s.run({ ...score, comparison: compare().comparison })
+  expect(result).toMatchObject({ status: 'computed' })
+  const check = s.tool('Read', { file_path: 'alternative' }, 'Independent source of evidence.')
+  const basis = { id: result.id, metric: 'paired.rmse' }
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  s.run({ ...score, comparison: compare({ unit: 'K' }).comparison })
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+  s.run(compare({ unit: 'km/h' }))
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
 })
 
 test('non-empirical tasks cannot erase unresolved comparisons or print arbitrary citations in limitations', () => {
