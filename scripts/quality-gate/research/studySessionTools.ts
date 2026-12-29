@@ -7,7 +7,7 @@ import { join, relative, resolve } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { computeColumn } from '../../../src/tools/ResearchStudyTool/columns.js'
+import { computeColumn, table } from '../../../src/tools/ResearchStudyTool/columns.js'
 import { advanceDraft, type Draft } from '../../../src/tools/ResearchStudyTool/drafts.js'
 
 export { computeColumn }
@@ -168,6 +168,25 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
   }
 }
 
+// Keep the model's result intact. Record only the source identity, one-based
+// positions and measured values. Paired errors are compare minus column.
+function summaryReceipt(sources: StudySource[], result: ReturnType<ReturnType<typeof createStudyTools>['summarize']>) {
+  const { name, sha256, column, paired, rows, valid, missing, minimum, maximum, sum, mean } = result
+  const source = sources.find(item => item.name === name && item.sha256 === sha256)
+  if (!source) throw Error('Summary source unavailable')
+  // computeColumn has validated every row. Reuse its header parser and
+  // canonical selection without allocating another copy of all records.
+  const end = source.text.indexOf('\n')
+  if (end < 0) throw Error('Expected a table header')
+  const { fields } = table(source.text.slice(0, end), paired ? [column, paired.compare] : [column])
+  return {
+    name, sha256, columnIndex: fields.indexOf(column) + 1, rows, valid, missing, minimum, maximum, sum, mean,
+    ...(paired && { compareIndex: fields.indexOf(paired.compare) + 1, paired: {
+      biasCompareMinusColumn: paired.biasCompareMinusColumn, mae: paired.mae, rmse: paired.rmse,
+    } }),
+  }
+}
+
 async function serve(directory: string, allowDrafts: boolean) {
   const sources: StudySource[] = JSON.parse(readFileSync(join(directory, 'sources.json'), 'utf8'))
   const tools = createStudyTools(sources, join(directory, 'generated'), allowDrafts)
@@ -175,9 +194,12 @@ async function serve(directory: string, allowDrafts: boolean) {
   let calls = 0
   function perform(tool: string, action: () => unknown) {
     if (++calls > 80) throw Error('Tool budget exhausted')
-    let result: unknown
+    let result: unknown, summary: ReturnType<typeof summaryReceipt> | undefined
     let failed = false
-    try { result = action() } catch (error) {
+    try {
+      result = action()
+      if (tool === 'summarize') summary = summaryReceipt(sources, result as ReturnType<typeof tools.summarize>)
+    } catch (error) {
       failed = true
       result = error instanceof Error && !('code' in error) ? error.message : 'File operation failed'
     }
@@ -185,7 +207,8 @@ async function serve(directory: string, allowDrafts: boolean) {
     // The model needs the current draft id to continue. Never copy this
     // token, its input arguments or draft text to the evaluation log.
     const write = tool === 'write' && !failed ? result as ReturnType<typeof tools.write | typeof tools.stage> : undefined
-    const metadata = tool === 'read' && !failed ? { ...result as object, text: undefined, outputText: undefined } :
+    const metadata = tool === 'summarize' ? summary :
+      tool === 'read' && !failed ? { ...result as object, text: undefined, outputText: undefined } :
       write?.kind === 'draft' ? { kind: write.kind, parts: write.parts, bytes: write.bytes, saved: false } :
       tool === 'list' ? undefined : result
     appendFileSync(join(directory, 'tools.jsonl'), JSON.stringify({

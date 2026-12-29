@@ -478,6 +478,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(saved.usage.output_tokens).toBeGreaterThan(0)
     expect(saved).toMatchObject({ resultError: false, stopReason: 'end_turn', maxTokenStops: 0 })
     expect(saved.tools[1].result).not.toHaveProperty('column')
+    expect(saved.tools[1].result).toMatchObject({ columnIndex: 1, compareIndex: 2 })
     expect(saved.tools[1].result.paired).not.toHaveProperty('compare')
   } finally {
     await mock.stop()

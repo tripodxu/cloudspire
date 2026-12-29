@@ -470,7 +470,8 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
       if (item.status !== 'ok') return { tool: item.tool, status: item.status, digest: item.digest }
       if (item.tool !== 'summarize') return item
       const { name, sha256 } = item.result
-      return { ...item, result: { name, sha256, ...projectStatistics(item.result, statsFields) } }
+      const fields = { ...statsFields, ...numbers('columnIndex', 'compareIndex') }
+      return { ...item, result: { name, sha256, ...projectStatistics(item.result, fields) } }
     })
     const summary = { ...manifest, ...record, tools: safeTools, output, evidence, answerSha256: digest(answer) }
     writeFileSync(join(options.out, 'answer.md'), answer, { flag: 'wx' })

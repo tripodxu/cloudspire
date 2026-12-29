@@ -278,6 +278,53 @@ test('real MCP stdio keeps the same four tools and logs hash-bound receipts with
   }
 })
 
+test('summarize logs one-based column positions and direction without changing model-visible statistics', async () => {
+  const f = fixture()
+  const client = new Client({ name: 'offline-column-receipts', version: '1' })
+  try {
+    const add = (name: string, text: string) => {
+      const source = { name, text, bytes: Buffer.byteLength(text), sha256: digest(text) }
+      f.sources.push(source)
+      return { name, sha256: source.sha256 }
+    }
+    const file = add('input/pairs.tsv', '\uFEFFkey\t Secret-B \t Secret-A \r\nprivate-row\t5\t2\r\nother\t8\t5\r\nthird\tNA\t90\r\n')
+    const single = add('input/single.csv', 'key, Secret-C \nprivate-row,7')
+    const duplicate = add('input/duplicate.csv', 'Secret-A, Secret-A ,Secret-B\n1,2,3')
+    await connect(client, f)
+    const summarize = (name: string, column: string, compare?: string) =>
+      client.callTool({ name: 'summarize', arguments: { name, column, compare } })
+    const forward = await summarize(file.name, '  Secret-A ', 'Secret-B')
+    const reverse = await summarize(file.name, 'Secret-B', ' Secret-A ')
+    const plain = await summarize(single.name, 'Secret-C')
+    const stats = { rows: 3, valid: 2, missing: 1, minimum: 2, maximum: 5, sum: 7, mean: 3.5 }
+    const errors = { biasCompareMinusColumn: 3, mae: 3, rmse: 3 }
+    const expected = JSON.stringify({ ...file, column: 'Secret-A', ...stats, paired: { compare: 'Secret-B', ...errors } })
+    expect(forward.content).toEqual([{ type: 'text', text: expected }])
+    expect([forward, reverse, plain].every(row => row.isError === false)).toBe(true)
+    for (const result of [
+      await summarize(file.name, 'Not-Present'), await summarize(file.name, 'Secret-A', 'Secret-A'),
+      await summarize(duplicate.name, 'Secret-A', 'Secret-B'), await summarize(file.name, 'Secret-A', 'Not-Present'),
+    ]) expect(result.isError).toBe(true)
+
+    const log = readFileSync(join(f.root, 'tools.jsonl'), 'utf8')
+    const receipts = log.trim().split('\n').map(row => JSON.parse(row))
+    expect(receipts[0]).toEqual({ tool: 'summarize', status: 'ok', digest: digest(expected),
+      result: { ...file, columnIndex: 3, compareIndex: 2, ...stats, paired: errors } })
+    expect(receipts[1].result).toEqual({ ...file, columnIndex: 2, compareIndex: 3, ...stats,
+      minimum: 5, maximum: 8, sum: 13, mean: 6.5, paired: { ...errors, biasCompareMinusColumn: -3 } })
+    expect(receipts[2].result).toEqual({ ...single, columnIndex: 2, rows: 1, valid: 1, missing: 0,
+      minimum: 7, maximum: 7, sum: 7, mean: 7 })
+    expect(receipts).toHaveLength(7)
+    for (const row of receipts.slice(3)) {
+      expect(row.status).toBe('denied')
+      expect(row).not.toHaveProperty('result')
+    }
+    for (const value of ['Secret-', 'Not-Present', 'private-row']) expect(log).not.toContain(value)
+  } finally {
+    try { await client.close() } finally { f.cleanup() }
+  }
+})
+
 test('MCP draft mode rejects mixed writes and logs neither draft content nor chain tokens', async () => {
   const f = fixture()
   const client = new Client({ name: 'offline-drafts', version: '1' })
