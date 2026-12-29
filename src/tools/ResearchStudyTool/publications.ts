@@ -8,7 +8,7 @@ import { auditLink, studySources, type EvidenceLink } from './sources.js'
 // complete action schema once we have a research checkpoint to inspect.
 const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
 
-type Paper = NonNullable<EvidenceLink['paper']>
+type Paper = NonNullable<EvidenceLink['paper']> & { locates: (quote: string) => boolean }
 type History = ReturnType<typeof collectStudyReceipts>
 const compact = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[\s\S]{0,4096}?\r?\n<\/research-brainstorm-request>\r?\n\r?\n\s*\S/u
@@ -48,7 +48,20 @@ function reviewedPapers(history: History, start: number): Paper[] {
       const proof = auditLink(link, sources)
       if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
       if (item.links.some((p: Record<string, unknown>) => p?.id === link.id && p.paper === 'located' &&
-          p.section === 'body' && p.start === proof.start && p.end === proof.end)) papers.push(link.paper)
+          p.section === 'body' && p.start === proof.start && p.end === proof.end)) {
+        // A verified record may still be misquoted. Keep this local to the
+        // request, without copying passages into tool output or messages.
+        const checked = new Map<string, boolean>()
+        papers.push({ ...link.paper, locates(quote) {
+          if (quote.length < 6 || quote.length > 640) return false
+          const known = checked.get(quote)
+          if (known !== undefined) return known
+          const match = auditLink({ ...link, quote }, sources)
+          const found = !('code' in match) && match.section === 'body'
+          if (checked.size < 128) checked.set(quote, found)
+          return found
+        } })
+      }
     }
   }
   return papers
@@ -68,12 +81,25 @@ const bareDoi = /(?<![\d.])(?:\bdoi\s*:\s*)?10\s*\.\s*\d{4,9}(?:\.\d+)*\s*(?:\/|
 const identifiers = /\b(?:arxiv\s*:?\s*(?:\d{4}\.\d{4,5}|[\w.-]+\/\d{7})(?:v\d+)?|pmc?id\s*:?\s*(?:pmc)?\d+)\b/giu
 const urls = /(?:https?:\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/|www\.)[^\s<>"'，。；、【】《》“”]+/giu
 const markdown = /\[([^\]\n]{1,512})\]\(\s*<?([^\s<>]+?)>?(?:\s+"[^"]*")?\s*\)/gu
-const titles = /《([^《》]+)》|『([^『』]+)』|[“"«]([^”"»]+)[”"»]/gu
+const titles = /《([^《》]+)》|『([^『』]+)』|[“"«「]([^”"»」]+)[”"»」]/gu
+const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?|said|reads?|quoted?|according to)|原[文句话話]|引[文句]|写道|寫道|称|稱|原文中提到|원문|原文には)\s*(?:为|為|是|如[下]?|as)?\s*[:：,，]?\s*$/iu
+
+function directQuotation(nearby: string, phrase: string) {
+  if (attribution.test(nearby)) return true
+  // In a literature review, a long literal in Latin script often follows
+  // its own page reference. Keep short method names and variable labels.
+  return phrase.length >= 12 && (phrase.match(/[\p{Script=Latin}\p{N}]+/gu)?.length ?? 0) >= 4
+}
+
+function quoteWarning(notice: string) {
+  return notice.replace('citation', 'quotation').replace('文献', '引文').replace('文獻', '引文')
+    .replace('出典', '引用').replace('문헌', '인용문')
+}
 
 function sameByline(paper: Paper, fragment: string) {
   if (!paper.author || !paper.year) return false
   const names = compact(fragment).replace(/[()]/gu, '').replace(/,?\s*\d{4}[a-z]?$/u, '')
-    .replace(/(?:\s+et al\.?|等人?)$/iu, '')
+    .replace(/(?:\s+et al\.?|\s*等人?)$/iu, '')
   const author = compact(paper.author)
   return fragment.replace(/[()]/gu, '').endsWith(String(paper.year)) &&
     (names === author || names === author.split(' ').at(-1))
@@ -107,7 +133,7 @@ function adjacentFields(gap: string) {
   return !label || /^(?:的|the)?(?:doi|数字对象标识符|文献标识符)(?:为|是|is)?$/iu.test(label)
 }
 
-function filterProse(raw: string, papers: Paper[], notice: string) {
+function filterProse(raw: string, papers: Paper[], notice: string, literature = false) {
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
   const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：（）]/gu, c => c.normalize('NFKC'))
@@ -161,11 +187,18 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
     }
   }
   for (const m of text.matchAll(titles)) {
-    // Ordinary quotes, even long ones, are not a bibliographic reference.
-    if (m[3] && !paperLabel.test(text.slice(Math.max(0, m.index - 24), m.index)) &&
+    const phrase = (m[1] ?? m[2] ?? m[3])!
+    const title = compact(phrase)
+    const nearby = text.slice(Math.max(0, m.index - 48), m.index)
+    const titleMatches = papers.filter(p => compact(p.title) === title)
+    if (m[3] && literature && !titleMatches.length && directQuotation(nearby, phrase)) {
+      mark(m.index, m[0], 'quote', papers.filter(p => p.locates(phrase)))
+      continue
+    }
+    // Quoted variables or alternative hypotheses need not be references.
+    if (m[3] && !paperLabel.test(nearby.slice(-24)) &&
         !spans.some(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 4)) continue
-    const title = compact((m[1] ?? m[2] ?? m[3])!)
-    mark(m.index, m[0], 'title', papers.filter(p => compact(p.title) === title))
+    mark(m.index, m[0], 'title', titleMatches)
   }
 
   if (!spans.length) return raw
@@ -176,13 +209,16 @@ function filterProse(raw: string, papers: Paper[], notice: string) {
     if (span.start < cursor) continue
     // Adjacent fields of a single citation must refer to the same record.
     if (previous?.matches && span.matches && previous.kind !== span.kind &&
-        adjacentFields(text.slice(cursor, span.start))) {
+        (adjacentFields(text.slice(cursor, span.start)) || (span.kind === 'quote' &&
+          span.start - cursor < 48 && attribution.test(text.slice(cursor, span.start))))) {
       const candidates = previous.matches
       span.matches = span.matches.filter(p => candidates.includes(p))
     }
     previous = span
     result += raw.slice(offset(cursor), offset(span.start))
-    result += span.matches?.length === 0 ? notice : raw.slice(offset(span.start), offset(span.end))
+    result += span.matches?.length === 0
+      ? span.kind === 'quote' ? quoteWarning(notice) : notice
+      : raw.slice(offset(span.start), offset(span.end))
     cursor = span.end
   }
   return result + raw.slice(offset(cursor))
@@ -235,13 +271,13 @@ function startsReference(line: string, inList: boolean) {
     (/[《『]/u.test(plain) || plain.search(narrativeCitation) >= 0 || plain.search(authorYearCitation) >= 0)
 }
 
-function display(text: string, papers: Paper[]) {
+function display(text: string, papers: Paper[], literature: boolean) {
   const notice = warning(text)
   let fence = '', references = false, paragraph = '', entry = ''
   const output: string[] = []
   function flush() {
     if (entry) output.push(referenceItem(entry, papers, notice))
-    if (paragraph) output.push(filterProse(paragraph, papers, notice))
+    if (paragraph) output.push(filterProse(paragraph, papers, notice, literature))
     entry = paragraph = ''
   }
   function literal(value: string) {
@@ -303,5 +339,6 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
   const plan = history.checkpoints.find(planned)
   if (!plan && !explicit) return
   const papers = plan ? reviewedPapers(history, plan.index) : []
-  return text => display(text, papers)
+  const literature = (plan?.input as { purpose?: string } | undefined)?.purpose === 'literature'
+  return text => display(text, papers, literature)
 }

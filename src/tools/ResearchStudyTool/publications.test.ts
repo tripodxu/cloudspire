@@ -212,6 +212,45 @@ test('a bibliographic item is one record even across mixed Markdown and unanchor
   expect(unknown(item)).not.toMatch(/Fixture|Unchecked|test-a|First fixture study/)
 })
 
+test('a literature answer can quote the located body, without substituting rewritten or mismatched text', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const genuine = 'Fixture et al. (2020) reported “' + assessment.basis.quote + '”'
+  expect(checked(genuine)).toBe(genuine)
+  expect(checked('“' + assessment.check.quote + '”')).toContain(assessment.check.quote)
+  for (const falseQuote of [
+    'Fixture et al. (2020) reported “' + assessment.check.quote + '”',
+    '原句为“一个完全未报告的测量结果”。',
+    '研究中的正文 “A distinct finding not present in the study.”',
+    '“A distinct body finding … First fixture study.”',
+    '文中写道「An unsupported direct quotation from a document.」',
+  ]) {
+    const out = checked(falseQuote)
+    expect(out).not.toMatch(/未报告|body finding|A distinct|unsupported direct/)
+    expect(out).toMatch(/unverified|未核验/u)
+    expect(checked(out)).toBe(out)
+  }
+  const design = '待验证的两种假设是“形态差异会抬高平均值”和“差异来自仪器”。'
+  expect(checked(design)).toBe(design)
+  const code = '\u0060print("never in the paper")\u0060'
+  expect(checked(code)).toBe(code)
+  const own = turn()
+  own.run({ ...own.plan, purpose: 'analysis' })
+  const label = 'For the plot use “Normalized error by forecast horizon”.'
+  expect(studyPublicationFilter(own.rows)!(label)).toBe(label)
+})
+
+test('mixed-script author-year references still require one located byline and year', () => {
+  const checked = studyPublicationFilter(reviewed().rows)!
+  for (const author of ['Fixture 等（2020）', 'Fixture等人 (2020)']) {
+    expect(checked(author)).toBe(author)
+    expect(checked(author.replace('2020', '2009'))).not.toMatch(/2009|Fixture/u)
+  }
+  const missing = turn()
+  missing.run(missing.plan)
+  expect(studyPublicationFilter(missing.rows)!('**Fixture 等（2020）**')).not.toContain('Fixture')
+})
+
 test('single author narrative claims cannot change a known year or invent an author', () => {
   const s = turn()
   s.run(s.plan)
