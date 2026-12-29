@@ -125,6 +125,114 @@ test('a failed alignment forces correction before scoring and a dependent calcul
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
 })
 
+test('a timestamped inventory distinguishes the documented measurement window, observed labels, missing rows and gaps', () => {
+  const s = session()
+  s.run(plan)
+  const csv = 'stamp,flux\n2021-01-01 03:00,2\n2021-01-01 05:00,NA\n2021-01-01 09:00,7'
+  const source = s.tool('mcp__docs__get', { name: 'site' }, data('site', csv)).id
+  const zone = 'The stamp column uses UTC.'
+  const window = 'The flux observation covers the following 60 minutes.'
+  const details = s.tool('mcp__docs__get', { name: 'guide' }, data('guide', zone + '\n' + window)).id
+  const series = { value: 'flux', time: 'stamp', zone: 'Z', stepMinutes: 120, stamp: 'start', durationMinutes: 60, threshold: { op: 'gt', value: 5 } }
+  const input = { action: 'series', objective: 'a', source, series,
+    zoneProof: { id: details, quote: zone }, windowProof: { id: details, quote: window } }
+  const result = s.run(input)
+  expect(result).toMatchObject({ status: 'computed', statistics: {
+    rows: 3, valid: 2, missing: 1, gaps: 1, missingSteps: 1, max: { value: 7 },
+    threshold: { matches: 1, first: { row: 3, start: '2021-01-01T09:00:00.000Z', end: '2021-01-01T10:00:00.000Z' } },
+  } })
+  expect(JSON.stringify(result)).not.toContain('The flux observation')
+  const basis = { id: result.id, metric: 'threshold.matches' }
+  const limited = { verdict: 'inconclusive', limitation: 'Only one observation site.', basis }
+  expect(s.run(review(limited))).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: 1 }] }] })
+  for (const metric of ['stepMinutes', 'durationMinutes', 'threshold.value']) {
+    expect(s.run(review({ ...limited, basis: { id: result.id, metric } }))).toMatchObject({ status: 'revise', issues: [{ code: 'quote' }] })
+  }
+  const circular = s.run(review({ basis, check: input.windowProof }))
+  expect(circular).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }, { code: 'reversal' }] })
+  const independent = s.tool('Bash', { command: 'check independent sample' }, 'A separate sensor recorded no matches.')
+  expect(s.run(review({ basis, check: independent, change: 'Checked another sensor with complete coverage.' })))
+    .toMatchObject({ status: 'reviewed' })
+  const corrected = s.run({ ...input, series: { ...series, stamp: 'instant', durationMinutes: undefined }, windowProof: undefined })
+  expect(corrected).toMatchObject({ status: 'computed' })
+  expect(s.run(review(limited))).toMatchObject({ status: 'revise', issues: [{ code: 'objective' }] })
+})
+
+test('time series cannot guess time zones, turn arbitrary rows into documentation or replace a paired measurement', () => {
+  const s = session()
+  s.run(plan)
+  const read = (name: string, text: string) => s.tool('mcp__docs__get', { name }, data(name, text)).id
+  const csv = 'clock,total\n2021-02-01 00:00,4\n2021-02-01 01:00,6'
+  const source = read('sensor', csv)
+  const zone = 'clock labels are in UTC.'
+  const window = 'total is an amount over the previous hour.'
+  const guide = read('guide', zone + '\n' + window)
+  const series = { time: 'clock', value: 'total', zone: 'Z', stepMinutes: 60, stamp: 'end', durationMinutes: 60 }
+  const input = { action: 'series', objective: 'a', series, source,
+    zoneProof: { id: guide, quote: zone }, windowProof: { id: guide, quote: window } }
+  for (const bad of [
+    { zoneProof: undefined }, { windowProof: undefined }, { zoneProof: input.windowProof }, { windowProof: input.zoneProof },
+    { zoneProof: { id: source, quote: 'clock,total' } }, { windowProof: { id: source, quote: 'clock,total' } },
+    { series: { ...series, zone: '+03:00' } }, { series: { ...series, stamp: 'start' } },
+    { zoneProof: { id: guide, quote: 'clock labels are in UTC+3.' } },
+    { zoneProof: s.tool('Bash', { command: 'echo' }, zone) },
+  ]) {
+    const result = s.run({ ...input, ...bad })
+    expect(result).toMatchObject({ status: 'revise' })
+    expect(result).not.toHaveProperty('id')
+  }
+  expect(s.run(input)).toMatchObject({ status: 'computed' })
+  s.run(compare())
+  expect(s.run(input)).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  const fields = session()
+  fields.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  expect(fields.run(input)).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+})
+
+test('explicit-offset single-field records stay traceable to the original rows and cannot claim a finer event time', () => {
+  const s = session()
+  s.run(plan)
+  const csv = 'value,label\n8,2022-01-01T09:00+08:00\n4,2022-01-01T12:00+08:00'
+  const source = s.tool('mcp__docs__get', { name: 'sensors' }, data('sensors', csv)).id
+  const series = { time: 'label', value: 'value', stepMinutes: 180, stamp: 'instant' }
+  const result = s.run({ action: 'series', objective: 'a', series, source })
+  expect(result).toMatchObject({ status: 'computed', statistics: {
+    min: { first: { row: 2, utc: '2022-01-01T04:00:00.000Z' } }, max: { first: { row: 1 } },
+  } })
+  expect(result.next).toMatch(/observed/i)
+  const basis = { id: result.id, metric: 'min.value' }
+  const check = { id: source, quote: '4,2022-01-01T12:00+08:00' }
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  const prior = s.rows.find(row => JSON.stringify(row).includes('"status":"computed"')) as { toolUseResult: { statistics: { min: { value: number } } } }
+  prior.toolUseResult.statistics.min.value = 3
+  expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Verify the source.' }))).toMatchObject({ status: 'revise' })
+})
+
+test('timing anchors bind exact field names, offsets, durations and visible values even after replay', () => {
+  const s = session()
+  s.run(plan)
+  const read = (name: string, text: string) => s.tool('mcp__docs__get', { name }, data(name, text)).id
+  const source = read('obs', '时标,风速(m/s)\n2024-05-02 01:00,2\n2024-05-02 01:30,3')
+  const zone = '时标采用 UTC+08:00。'
+  const window = '风速(m/s) 为过去 30 分钟平均值。'
+  const ref = read('metadata', zone + '\n' + window)
+  const base = { value: '风速(m/s)', time: '时标', stamp: 'end', durationMinutes: 30, stepMinutes: 30, zone: '+08:00' }
+  const input = { action: 'series', source, series: base, objective: 'a',
+    zoneProof: { id: ref, quote: zone }, windowProof: { id: ref, quote: window } }
+  for (const zone of ['Z', '+07:00', '-08:00']) expect(s.run({ ...input, series: { ...base, zone } }).status).toBe('revise')
+  for (const durationMinutes of [60, 45]) expect(s.run({ ...input, series: { ...base, durationMinutes } }).status).toBe('revise')
+  const mixed = '时标采用 UTC+08:00 或 UTC+09:00。'
+  expect(s.run({ ...input, zoneProof: { id: read('mixed', mixed), quote: mixed } }).status).toBe('revise')
+  const negated = '风速(m/s) 并非过去 30 分钟均值。'
+  expect(s.run({ ...input, windowProof: { id: read('other', negated), quote: negated } }).status).toBe('revise')
+  const result = s.run(input)
+  expect(result).toMatchObject({ status: 'computed', statistics: { first: {
+    start: '2024-05-01T16:30:00.000Z', end: '2024-05-01T17:00:00.000Z',
+  } } })
+  s.record('ResearchStudy', input, JSON.stringify({ action: 'series', status: 'computed', id: result.id, settings: result.settings }))
+  expect(s.inspect().receipts[0]!.id).toBe(result.id)
+})
+
 test('a raw pair recheck is part of its own calculation, never an independent result', () => {
   const s = session()
   s.run(plan)

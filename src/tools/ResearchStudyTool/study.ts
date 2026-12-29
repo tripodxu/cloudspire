@@ -8,6 +8,7 @@ import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { currentDrafts, section, stageSection } from './sections.js'
+import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
 
 const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
@@ -38,7 +39,7 @@ const review = z.strictObject({
 })
 export const baseStudyInput = z.discriminatedUnion('action', [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
-  compare, analyze, review,
+  compare, analyze, timelineInput, review,
 ])
 export const studyInput = z.discriminatedUnion('action', [...baseStudyInput.options, section])
 type StudyAction = z.infer<typeof studyInput>
@@ -49,7 +50,9 @@ type State = {
   plan: Plan
   index: number
   sources: StudySources
-  samples: Map<string, TableSample & { bound: boolean, expired?: boolean }>
+  samples: Map<string, TableSample & {
+    bound: boolean, expired?: boolean, clock?: string, anchors?: string[],
+  }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
 }
@@ -142,6 +145,39 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
   }
 }
 
+function calculateSeries(input: TimelineInput, state: State, before = Infinity) {
+  if (state.comparisons.has(input.objective) || state.plan.objectives.find(item => item.id === input.objective)?.matchFields) {
+    return revise('alignment', 'A single series cannot test paired measurements. Use analyze on the aligned columns.', input.objective)
+  }
+  const table = state.sources.get(input.source)
+  if (!table || !usable(table) || table.kind !== 'read' || !table.complete || table.index >= before) {
+    return revise('source', 'Choose an intact original CSV or TSV read. Generated, ranged and future reads cannot be used.', input.objective)
+  }
+  const anchors = timeEvidence(input, state.sources, before)
+  if (!anchors) {
+    return revise('alignment', 'Locate an original definition naming the time field and fixed offset for unzoned labels. For windows, locate the value field, direction and duration together. Without that evidence report only the available labels or mark the test blocked.', input.objective)
+  }
+  try {
+    const { statistics, settings } = measuredSeries(table.text, input)
+    return { status: 'computed' as const, id: fingerprint([input, table.digest]).slice(0, 24), sourceHash: table.sourceHash,
+      statistics, settings, next: 'The first and last observed matches only locate samples. Keep row labels separate from windows. Gaps can hide additional matches. Do not infer exact event times or causality. Check the source definitions and competing explanations.' }
+  } catch (error) {
+    return revise('table', error instanceof Error ? error.message : 'Check the time axis and numeric values.', input.objective)
+  }
+}
+
+function bindSeries(input: TimelineInput, state: State, original: StudySource, index: number) {
+  const signature = seriesSignature(input)
+  const anchors = timeEvidence(input, state.sources, index)
+  for (const [id, sample] of state.samples) {
+    const existing = state.sources.get(id)
+    if (sample.series?.value === input.series.value && sample.clock !== signature &&
+        existing?.objective === input.objective && (existing.parentDigest === original.digest ||
+          (original.artifact && original.artifact === existing.artifact))) sample.expired = true
+  }
+  return { text: original.text, series: input.series, bound: false, clock: signature, anchors }
+}
+
 // Reconstruct exclusively from successful tool pairs in the current turn.
 // A user-supplied JSON report or a model-authored string cannot restore state.
 function restore(history: History, sources: StudySources) {
@@ -164,21 +200,24 @@ function restore(history: History, sources: StudySources) {
     if (input.action === 'review' && (output.status === 'reviewed' || output.status === 'partial')) {
       for (const row of input.assessments) state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
     }
-    if (input.action !== 'analyze') continue
-    if (output.status === 'revise') bindAnalysis(state, input, entry.index)
+    if (input.action !== 'analyze' && input.action !== 'series') continue
+    if (input.action === 'analyze' && output.status === 'revise') bindAnalysis(state, input, entry.index)
     if (output.status !== 'computed') continue
     const original = sources.get(input.source)
     if (!original || original.index >= entry.started || state.index >= entry.started) continue
-    if (!input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
-    const result = calculate(input, state, entry.started)
-    if (result.status !== 'computed' || result.id !== output.id || fingerprint(result.statistics) !== fingerprint(output.statistics)) continue
+    if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
+    const result = input.action === 'series' ? calculateSeries(input, state, entry.started) : calculate(input, state, entry.started)
+    if ('settings' in result && fingerprint(result.settings) !== fingerprint(output.settings ?? null)) continue
+    if (result.status !== 'computed' || result.id !== output.id || fingerprint(result.statistics) !== fingerprint(output.statistics ?? null)) continue
     if (sources.has(result.id) && !state.samples.has(result.id)) continue
     // Recalculation can restore validity after a correction. Re-reading the
     // same bytes or re-submitting a score cannot turn it into a new test.
-    const requestDigest = fingerprint([input.objective, original.digest, input.columns, input.time])
+    const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest, input.series])
+      : fingerprint([input.objective, original.digest, input.columns, input.time])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
-    state.samples.set(result.id, { text: original.text, columns: input.columns, time: input.time?.column,
-      bound: state.comparisons.get(input.objective)?.input.source === input.source })
+    state.samples.set(result.id, input.action === 'series' ? bindSeries(input, state, original, entry.started)
+      : { text: original.text, columns: input.columns, time: input.time?.column,
+          bound: state.comparisons.get(input.objective)?.input.source === input.source })
     const text = JSON.stringify(result.statistics)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
@@ -190,6 +229,9 @@ function restore(history: History, sources: StudySources) {
 function distinct(a: StudySource, b: StudySource, state: State) {
   if (a.requestDigest === b.requestDigest || a.digest === b.digest || (a.artifact && a.artifact === b.artifact) ||
       (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
+  const dependsOn = (item: StudySource, other: StudySource) => state.samples.get(item.id)?.anchors?.some(
+    key => key === other.digest || key === other.artifact || key === other.parentDigest)
+  if (dependsOn(a, b) || dependsOn(b, a)) return false
   const sample = (item: StudySource) => state.samples.get(item.id) ??
     (item.kind === 'read' && item.complete && usable(item) ? { text: item.text } : undefined)
   const left = sample(a), right = sample(b)
@@ -217,7 +259,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       if (item.objective !== row.id) {
         warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
       } else if (state.samples.get(item.id)?.expired) {
-        warn('objective', 'A subsequent comparison superseded this calculation. Reconcile the comparison and analyze this sample again.', role)
+        warn('objective', 'A subsequent comparison or change of time support superseded this calculation. Check the definitions and recompute.', role)
       }
     }
     // A bad metric and a stale or misplaced receipt are independent errors.
@@ -365,5 +407,6 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     }
     return { action, objectives: ids, ...compareMeasurements(input.comparison) }
   }
+  if (input.action === 'series') return { action, ...calculateSeries(input, state) }
   return { action, ...calculate(input, state) }
 }

@@ -160,6 +160,28 @@ test('failed, malformed and pending attempts cannot make earlier review results 
   ])).toMatchObject({ reviewStatus: 'missing', studyAnalyses: 1, studyReviews: 0 })
 })
 
+test('series summaries retain measured values, canonical times and fixed method fields, but omit all source prose', () => {
+  const instant = '2022-06-08T08:30:00.000Z'
+  const data = { action: 'series', status: 'computed', settings: { stamp: 'end', durationMinutes: 90, stepMinutes: 60,
+    threshold: { op: 'gte', value: 6, note: 'private' }, field: 'private field' },
+  statistics: { rows: 4, valid: 3, missing: 1, missingSteps: 2, gaps: 1, first: { row: 1, utc: instant },
+    last: { row: 4, utc: 'private time', start: '2022-02-30T12:00:00.000Z' },
+    min: { value: -2, count: 1, first: { row: 1, utc: instant } },
+    threshold: { matches: 1, equal: 1, first: { value: 6, row: 3, start: instant, name: 'private' } },
+    command: 'private operation', aggregate: { rows: 3 } } }
+  const result = summarizeStudyResult('series', JSON.stringify(data))
+  expect(result).toMatchObject({
+    status: 'computed', settings: { stamp: 'end', durationMinutes: 90, stepMinutes: 60, threshold: { op: 'gte', value: 6 } },
+    statistics: { rows: 4, valid: 3, missingSteps: 2, min: { value: -2, count: 1, first: { row: 1, utc: instant } },
+      threshold: { matches: 1, first: { value: 6, start: instant } } },
+  })
+  expect(result).not.toHaveProperty('statistics.last.start')
+  expect(result).not.toHaveProperty('statistics.aggregate')
+  expect(JSON.stringify(result)).not.toContain('private')
+  expect(summarizeStudyProgress([{ tool: 'ResearchStudy', failed: false, ...result }])).toMatchObject({ studyAnalyses: 1 })
+  expect(summarizeStudyResult('series', JSON.stringify({ ...data, status: 'revise' }))).not.toHaveProperty('settings')
+})
+
 test('same-row checks keep their scope and safe diagnostics without arbitrary labels or numeric error thresholds', () => {
   const result = (signRobustness: unknown) => summarizeStudyResult('analyze', JSON.stringify({
     action: 'analyze', status: 'computed', statistics: {

@@ -145,6 +145,7 @@ const studyStatuses: Record<string, string[]> = {
   plan: ['planned', 'revise'],
   compare: ['compatible', 'conditional', 'incompatible', 'incomplete', 'revise'],
   analyze: ['computed', 'revise'],
+  series: ['computed', 'revise'],
   review: ['reviewed', 'partial', 'revise'],
 }
 
@@ -160,7 +161,11 @@ const issueLabels = new Set([
   'chronology', 'holdout', 'lookahead', 'split', 'statistic', 'dimension',
 ])
 
-type Projection = { [key: string]: 'number' | 'boolean' | 'sign' | 'raw' | Projection }
+const choices = {
+  raw: ['raw'], sign: ['positive', 'negative', 'sensitive', 'zero'],
+  stamp: ['start', 'end', 'instant'], comparison: ['gt', 'gte', 'lt', 'lte', 'eq'],
+}
+type Projection = { [key: string]: 'number' | 'boolean' | 'utc' | keyof typeof choices | Projection }
 function numbers(...keys: string[]): Projection {
   return Object.fromEntries(keys.map(key => [key, 'number'] as const))
 }
@@ -176,6 +181,17 @@ const statsFields: Projection = {
   differences: {
     ...numbers('negative', 'zero', 'positive', 'oppositeSigns'), minimum: extreme, maximum: extreme,
   },
+}
+const point: Projection = { row: 'number', utc: 'utc', start: 'utc', end: 'utc' }
+const matchedPoint: Projection = { ...point, value: 'number' }
+const seriesExtreme = { ...numbers('count', 'value'), first: point, last: point }
+const seriesFields: Projection = {
+  ...numbers('rows', 'valid', 'missing', 'gaps', 'missingSteps'),
+  first: point, last: point, min: seriesExtreme, max: seriesExtreme,
+  threshold: { ...numbers('matches', 'equal'), first: matchedPoint, last: matchedPoint },
+}
+const seriesSettings: Projection = {
+  stamp: 'stamp', ...numbers('stepMinutes', 'durationMinutes'), threshold: { op: 'comparison', value: 'number' },
 }
 const halfFields = numbers('count', 'mae', 'bias')
 const analysisFields: Projection = { ...statsFields, aggregate: statsFields, pairReview: {
@@ -193,9 +209,11 @@ function projectStatistics(value: unknown, fields: Projection): Record<string, u
     if (typeof shape === 'object') {
       const child = projectStatistics(item, shape)
       if (child) out[key] = child
-    } else if (shape === 'raw' || shape === 'sign') {
-      const allowed = shape === 'raw' ? ['raw'] : ['positive', 'negative', 'sensitive', 'zero']
-      if (typeof item === 'string' && allowed.includes(item)) out[key] = item
+    } else if (shape === 'utc') {
+      if (typeof item === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(item) &&
+          Number.isFinite(Date.parse(item)) && new Date(item).toISOString() === item) out[key] = item
+    } else if (shape !== 'number' && shape !== 'boolean') {
+      if (typeof item === 'string' && choices[shape].includes(item)) out[key] = item
     } else if (item === null || (shape === 'number' ? Number.isFinite(item) : typeof item === 'boolean')) {
       out[key] = item
     }
@@ -222,12 +240,14 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     for (const issue of result.issues ?? []) {
       if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
     }
-    const computed = action === 'analyze' && result.status === 'computed'
-    const statistics = computed ? projectStatistics(result.statistics, analysisFields) : undefined
+    const computed = (action === 'analyze' || action === 'series') && result.status === 'computed'
+    const fields = action === 'series' ? seriesFields : analysisFields
+    const statistics = computed ? projectStatistics(result.statistics, fields) : undefined
+    const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: [...codes],
-      ...(sourceHash && { sourceHash }), ...(statistics && { statistics }),
+      ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),
       blocked: result.blocked ?? 0, receiptCount: result.receipts?.length ?? 0 }
   } catch { return empty }
 }
@@ -246,7 +266,7 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
       reviewStatus = 'missing'
       studyReviews = 0
     }
-    if (action === 'analyze' && status === 'computed' && failed === false) {
+    if ((action === 'analyze' || action === 'series') && status === 'computed' && failed === false) {
       const { rows, valid } = call.statistics ?? {}
       if (typeof rows === 'number' && typeof valid === 'number' && Number.isSafeInteger(rows) &&
           Number.isSafeInteger(valid) && rows >= valid && valid > 0) studyAnalyses++
