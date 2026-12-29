@@ -191,8 +191,10 @@ const seriesFields: Projection = {
   ...numbers('rows', 'valid', 'missing', 'qualityRejected', 'gaps', 'missingSteps'),
   first: point, last: point, min: seriesExtreme, max: seriesExtreme,
   threshold: { ...numbers('matches', 'equal'), first: matchedPoint, last: matchedPoint },
-  change: { status: 'change', from: endpoint, to: endpoint, ...numbers('elapsedMinutes', 'delta'),
-    interior: numbers('gaps', 'missingSteps', 'missing', 'qualityRejected') },
+}
+const changeFields: Projection = {
+  status: 'change', ...numbers('elapsedMinutes', 'delta'),
+  interior: numbers('gaps', 'missingSteps', 'missing', 'qualityRejected'),
 }
 const seriesSettings: Projection = {
   stamp: 'stamp', ...numbers('stepMinutes', 'durationMinutes'), threshold: { op: 'comparison', value: 'number' },
@@ -225,6 +227,51 @@ function projectStatistics(value: unknown, fields: Projection): Record<string, u
   if (Object.keys(out).length) return out
 }
 
+// Earlier change receipts can describe a gap without a UTC label. Listed
+// points always need a canonical time, including a requested but absent row.
+function projectEndpoint(input: unknown, rows: unknown, kind: 'listed' | 'change') {
+  const sample = projectStatistics(input, endpoint)
+  if (!sample?.status) return
+  const { status, utc, row, value, start, end } = sample
+  const timed = typeof utc === 'string'
+  if (!timed && (kind === 'listed' || status === 'ok')) return
+  const label = { status, ...(timed && { utc }) }
+  if (status === 'absent') return kind === 'listed' ? label : { status }
+  if (typeof row !== 'number' || !Number.isSafeInteger(row) || row < 1 ||
+      (rows !== undefined && (typeof rows !== 'number' || !Number.isSafeInteger(rows) || row > rows))) return
+  if (status === 'ok' && typeof value !== 'number') return
+  const window = typeof start === 'string' && typeof end === 'string' && start < end && (utc === start || utc === end)
+  return { ...label, row, ...(window && { start, end }), ...(status === 'ok' && { value }) }
+}
+
+function projectSeries(input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return
+  const { rows, points, change } = input as Record<string, unknown>
+  const out: Record<string, unknown> = projectStatistics(input, seriesFields) ?? {}
+  if (points && typeof points === 'object' && !Array.isArray(points)) {
+    const selected: Record<string, unknown> = {}
+    for (let index = 0; index < 12; index++) {
+      const key = 'p' + index
+      const point = projectEndpoint((points as Record<string, unknown>)[key], rows, 'listed')
+      if (point) selected[key] = point
+    }
+    if (Object.keys(selected).length) out.points = selected
+  }
+  const details = projectStatistics(change, changeFields)
+  if (details?.status) {
+    const pair = change as Record<string, unknown>
+    const from = projectEndpoint(pair.from, rows, 'change')
+    const to = projectEndpoint(pair.to, rows, 'change')
+    if (from && to && (details.status === 'unavailable' || (from.status === 'ok' && to.status === 'ok'))) {
+      if (details.status === 'unavailable') delete details.delta
+      out.change = from.status === 'absent' || to.status === 'absent'
+        ? { status: details.status, from, to }
+        : { ...details, from, to }
+    }
+  }
+  if (Object.keys(out).length) return out
+}
+
 // Results and requests can contain private quotes, hypotheses or tool inputs.
 // Only computed analyses can expose their projected measurements.
 export function summarizeStudyResult(requested: unknown, content: unknown, failed = false) {
@@ -245,8 +292,8 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
       if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
     }
     const computed = (action === 'analyze' || action === 'series') && result.status === 'computed'
-    const fields = action === 'series' ? seriesFields : analysisFields
-    const statistics = computed ? projectStatistics(result.statistics, fields) : undefined
+    const statistics = !computed ? undefined : action === 'series'
+      ? projectSeries(result.statistics) : projectStatistics(result.statistics, analysisFields)
     const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined

@@ -192,8 +192,55 @@ test('series changes retain only actual endpoint rows, times, valid differences 
     from: { status: 'qualityRejected', row: 3 }, to: { status: 'absent' }, status: 'unavailable',
   } } })
   expect(missing).not.toHaveProperty('statistics.change.delta')
+  const excluded = result({
+    status: 'unavailable', delta: 876, elapsedMinutes: 30,
+    from: { ...from, status: 'qualityRejected', value: 876 },
+    to: { ...to, status: 'missing', value: 876 },
+  })
+  expect(excluded).toHaveProperty('statistics.change', {
+    status: 'unavailable', elapsedMinutes: 30,
+    from: { status: 'qualityRejected', row: 3, utc: from.utc },
+    to: { status: 'missing', row: 4, utc: to.utc },
+  })
+  const absent = result({ status: 'unavailable', from, elapsedMinutes: 876, interior: { missing: 876 },
+    to: { ...to, status: 'absent', start: from.utc, end: to.utc, row: 876, value: 876 } })
+  expect(absent).toHaveProperty('statistics.change', { status: 'unavailable', from, to: { status: 'absent' } })
+  expect(result({ ...record, from: { ...from, status: 'private' } })).not.toHaveProperty('statistics.change.delta')
+  expect(result({ ...record, to: { ...to, status: 'missing' } })).not.toHaveProperty('statistics.change.delta')
   for (const attempt of [missing, result({ status: 'private', to: { status: 'private' }, delta: 'private' })]) {
     expect(JSON.stringify(attempt)).not.toContain('private')
+  }
+})
+
+test('series points keep only bounded, status-appropriate evidence without source labels or requested lists', () => {
+  const utc = '2020-08-14T11:00:00.000Z'
+  const end = '2020-08-14T11:20:00.000Z'
+  const ok = { status: 'ok', utc, row: 1, value: 0 }
+  const missing = { status: 'missing', utc: end, row: 2, start: utc, end }
+  const rejected = { status: 'qualityRejected', utc, row: 3 }
+  const absent = { status: 'absent', utc: '2020-08-14T11:10:00.000Z' }
+  const points = {
+    p0: { ...ok, column: 'private', receipt: 'private' },
+    p1: { ...absent, row: 4, value: 876, start: utc, end },
+    p2: { ...missing, value: 876, marker: 'private' },
+    p11: { ...rejected, value: 876, flag: 'private' },
+    p3: { ...ok, status: 'private' }, p4: { ...ok, status: ['ok'] },
+    p5: { ...ok, row: 0 }, p6: { ...ok, row: 1.5 }, p7: { ...ok, row: 5 },
+    p8: { ...ok, value: null }, p9: { ...missing, utc: '2020-02-31T00:00:00.000Z' },
+    p10: { ...absent, utc: [utc] }, p12: ok, p01: ok, private: ok,
+  }
+  const project = (items: unknown, action = 'series', status = 'computed', failed = false) =>
+    summarizeStudyResult(action, JSON.stringify({
+      action, status, settings: { at: [utc, end], points: ['private'] },
+      statistics: { rows: 4, points: items, labels: [utc, end] }, receipts: [{ text: 'private' }],
+    }), failed)
+  const result = project(points)
+  expect(result).toHaveProperty('statistics', { rows: 4, points: { p0: ok, p1: absent, p2: missing, p11: rejected } })
+  expect(result).not.toHaveProperty('settings')
+  expect(JSON.stringify(result)).not.toContain('private')
+  for (const omitted of [project([ok]), project({ p0: [ok] }), project(points, 'analyze'),
+    project(points, 'series', 'revise'), project(points, 'series', 'computed', true)]) {
+    expect(omitted).not.toHaveProperty('statistics.points')
   }
 })
 
