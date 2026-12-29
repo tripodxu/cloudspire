@@ -181,6 +181,29 @@ describe('which rejections the query loop recovers from', () => {
     }
   })
 
+  test('an opaque overflow on a short first question cannot teach later sessions the size of the fixed tool prefix', () => {
+    const error = (errorDetails: string) => messagesModule.createAssistantAPIErrorMessage({
+      content: 'Prompt is too long', error: 'invalid_request', errorDetails,
+    })
+    const opaque = error('Prompt too long')
+    function estimate(text: string) {
+      const messages = [messagesModule.createUserMessage({ content: text })]
+      return recovery.estimateRejectedRequestTokens(messages, {
+        systemPrompt: asSystemPrompt(['prefix'.repeat(16_000)]),
+        systemContext: {}, userContext: {}, toolUseContext: context(), forkContextMessages: messages,
+      })
+    }
+    const small = estimate('Examine only the newly attached table.')
+    expect(recovery.getProviderContextLimit(opaque, small)).toBeUndefined()
+    // Preserve explicit limits even on the first API call and estimates
+    // from genuinely large inputs that can be reduced by compaction.
+    expect(recovery.getProviderContextLimit(
+      error('prompt is too long: 210000 tokens > 200000 maximum'), small,
+    )).toBe(200_000)
+    const long = estimate('observation sample '.repeat(8_000))
+    expect(recovery.getProviderContextLimit(opaque, long)).toBeGreaterThan(24_000)
+  })
+
   test('reads the limit an OpenAI-style or Anthropic-style rejection states', () => {
     const rejection = (details: string) => messagesModule.createAssistantAPIErrorMessage({
       content: 'Prompt is too long', error: 'invalid_request', errorDetails: details,

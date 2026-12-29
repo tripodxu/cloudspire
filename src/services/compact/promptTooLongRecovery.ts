@@ -103,30 +103,30 @@ export function isRecoverableContextRejection(
  */
 export function getProviderContextLimit(
   message: AssistantMessage,
-  rejectedRequestTokens: number,
+  rejectedRequestTokens?: number,
 ): number | undefined {
   const stated = parsePromptTooLongTokenCounts(message.errorDetails ?? '').limitTokens
   if (stated !== undefined) return stated
-  return rejectedRequestTokens >= MODEL_CONTEXT_WINDOW_MIN
+  return rejectedRequestTokens !== undefined && rejectedRequestTokens >= MODEL_CONTEXT_WINDOW_MIN
     ? rejectedRequestTokens
     : undefined
 }
 
 /**
- * How large the rejected request was: the provider's last reported usage plus
- * everything added since, and the fixed prefix (system prompt, tools) when the
- * provider never reported usage — the same count proactive auto-compact uses.
+ * Persistent learning needs evidence about the conversation itself.
+ * On the first call a fixed prompt and tool catalog can outweigh a tiny
+ * question. Treating that prefix as the model limit makes future sessions
+ * summarize the very first question. Keep accounting for the whole prefix
+ * when deciding whether to compact this request in autoCompact.ts.
  */
 export function estimateRejectedRequestTokens(
   messages: readonly Message[],
   cacheSafeParams: CacheSafeParams,
-): number {
-  return (
-    tokenCountWithEstimation(messages) +
-    (hasUsableContextUsage(messages)
-      ? 0
-      : estimateFallbackFixedContextTokens(cacheSafeParams))
-  )
+): number | undefined {
+  const tokens = tokenCountWithEstimation(messages)
+  if (hasUsableContextUsage(messages)) return tokens
+  if (tokens < MODEL_CONTEXT_WINDOW_MIN) return
+  return tokens + estimateFallbackFixedContextTokens(cacheSafeParams)
 }
 
 export async function compactAfterPromptTooLong({
