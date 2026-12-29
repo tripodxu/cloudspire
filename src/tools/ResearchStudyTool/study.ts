@@ -361,11 +361,22 @@ function reviewRepairs(state: State, issues: Issue[]) {
 
 function reviewStudy(request: z.infer<typeof review>, state: State, history: History) {
   const input = fullReview(history, request)
-  if (!input) return revise('objective', 'Use only the most recent repair id and replace flagged rows once. For any other change or missing history submit the full review.')
-  const ids = new Set(input.assessments.map(item => item.id))
-  if (ids.size !== input.assessments.length || ids.size !== state.plan.objectives.length ||
-      !state.plan.objectives.every(item => ids.has(item.id))) {
-    return revise('objective', 'Assess every original objective exactly once, including negative and missing results.')
+  const required = state.plan.objectives.map(item => item.id)
+  // Never carry claims from a malformed review or echo an unplanned identifier.
+  // A rejected repair consumes its ticket. Start again from the original plan.
+  if (!input) return {
+    ...revise('objective', 'The repair could not be applied. Omit resume and send every required assessment once in a new review.'),
+    restart: { reason: 'resume', required },
+  }
+  const ids = input.assessments.map(item => item.id)
+  const missing = required.filter(id => !ids.includes(id))
+  if (missing.length || ids.length !== required.length) {
+    return {
+      ...revise('objective', 'Submit a complete review without resume. Use each required ID exactly once, including negative and missing results.'),
+      restart: { reason: 'objectives', required, missing,
+        duplicate: required.filter(id => ids.indexOf(id) !== ids.lastIndexOf(id)),
+        unexpected: ids.filter(id => !required.includes(id)).length },
+    }
   }
   const issues: Issue[] = []
   const assessments = input.assessments.map(row => assess(row, state, issues))

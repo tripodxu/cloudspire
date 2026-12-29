@@ -329,6 +329,23 @@ test('execution cannot be replaced by a script, a stale result, a failed job, a 
   expect(s.run(review({ basis: repeat, check, verdict: 'supported', change: 'Rebuilt mask' }))).toMatchObject({ status: 'reviewed' })
 })
 
+test('a broken review structure restores the exact planned IDs without carrying stale claims or unplanned names', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const a = { id: 'a', verdict: 'blocked', claim: 'private result', limitation: 'Need observations' }
+  const invalid = s.run({ action: 'review', assessments: [a, a, { ...a, id: 'private_id' }] })
+  expect(invalid).toMatchObject({ status: 'revise', issues: [{ code: 'objective' }],
+    restart: { reason: 'objectives', required: ['a', 'b'], missing: ['b'], duplicate: ['a'], unexpected: 1 } })
+  expect(JSON.stringify(invalid)).not.toContain('private')
+  expect(invalid).not.toHaveProperty('repair')
+  const stale = s.run({ action: 'review', resume: 'b'.repeat(24), assessments: [a] })
+  expect(stale).toMatchObject({ status: 'revise', restart: { reason: 'resume', required: ['a', 'b'] } })
+  expect(stale).not.toHaveProperty('repair')
+  expect(stale).not.toHaveProperty('assessments')
+  expect(s.run({ action: 'review', assessments: [a, { ...a, id: 'b' }] }))
+    .toMatchObject({ status: 'partial', blocked: 2 })
+})
+
 test('all objectives remain accounted for and a blocked or inconclusive study stays explicitly partial', () => {
   const s = session()
   s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })

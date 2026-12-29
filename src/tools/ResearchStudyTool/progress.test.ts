@@ -480,6 +480,23 @@ test('a failed or missing review supersedes earlier completion and repair remind
   }
 })
 
+test('a structurally rejected review asks for the complete plan before delivery without replaying any identifiers', () => {
+  for (const reason of ['resume', 'objectives']) {
+    const failed = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
+      action: 'review', status: 'revise', restart: { reason, required: ['private_identifier'] },
+    }))
+    const rows = [...active, ...failed('r1'), ...failed('r2')] as Message[]
+    const note = (remaining: number) => JSON.stringify(withStudyReminder(rows, tools, undefined, remaining).at(-1))
+    for (const left of [2, 4]) {
+      expect(note(left)).toContain('restart.required')
+      expect(note(left)).toContain('without resume')
+      expect(note(left)).not.toMatch(/private_identifier|or finish with the gaps|repair\.id|Then deliver/)
+    }
+    expect(note(1)).toContain('final answer')
+    expect(note(1)).not.toContain('restart.required')
+  }
+})
+
 test('successive failed reviews spend the next request on a qualified answer or a specific fix', () => {
   const revise = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
     action: 'review', status: 'revise', issues: [{ code: 'execution', advice: 'private wording should stay out' }],

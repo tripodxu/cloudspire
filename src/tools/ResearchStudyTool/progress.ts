@@ -78,7 +78,9 @@ export function withStudyReminder(
   const { available, checkpoints, receipts, truncated } = history
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
-  const { status, action, repair } = latest.result as { status?: string, action?: string, repair?: { id?: unknown } }
+  const { status, action, repair, restart } = latest.result as {
+    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown },
+  }
   const pending = history.reviewPending !== undefined
   const canRepair = !pending && status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
     /^[a-f0-9]{24}$/.test(repair.id)
@@ -97,7 +99,9 @@ export function withStudyReminder(
         .filter(Boolean).join(' ')
     })
   const previous = checkpoints.at(-2)
-  const repeated = !pending && !recent.length && [previous, latest].every(entry => {
+  const restartReview = !pending && status === 'revise' && action === 'review' &&
+    (restart?.reason === 'resume' || restart?.reason === 'objectives')
+  const repeated = !restartReview && !pending && !recent.length && [previous, latest].every(entry => {
     const result = entry?.result as { action?: string, status?: string } | undefined
     return result?.action === 'review' && result.status === 'revise'
   })
@@ -112,12 +116,13 @@ export function withStudyReminder(
     pending && remaining !== 1 && 'The latest review failed or is missing. Do not rely on earlier verdicts or repair tickets. Any new review must cover all objectives.',
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
-    review && !pending && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
+    review && !pending && !restartReview && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       (file?.blocked ? 'Qualify the result or mark blocked.' : 'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.'),
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
+      : restartReview ? 'Submit one complete review now without resume. Use every ID in restart.required exactly once. Keep valid evidence. For missing tests give a blocked assessment with a specific limitation.'
       : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
