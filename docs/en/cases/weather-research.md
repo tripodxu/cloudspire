@@ -40,7 +40,7 @@ Show only the column names, do not calculate
 ./pairs.csv
 ```
 
-The example lists `issue_time`, `valid_time` and the other column names. Specify one file per request. Even for a large table, this reads only the first line and skips data rows and statistics. The UTF-8 header can be up to **12 KiB**, including any byte order mark (BOM) and excluding the line ending. Use at least two unique, nonempty, unquoted column names.
+The example lists `issue_time`, `valid_time` and the other column names. Specify one file per request. Even for a large table, this reads only the first line and skips data rows and statistics. The UTF-8 header can be up to **12 KiB**, including any byte order mark (BOM) and excluding the line ending. Use at least two unique, nonempty column names. For this header-only request, standard double-quoted fields are supported on a single line.
 
 1. **Inspect the entire small table.** Send the actual CSV or TSV file path by itself in a new message. Expand **Columns and missing values** for counts of present and missing values per column. A column shows a mean and range if at least one value is present and all present values are finite numbers.
 2. **Compare two columns.** Keep the result open and follow up in the same box. Replace the names below with the actual column headings. You can omit the path in a follow-up or send the question and path on separate lines in the first message.

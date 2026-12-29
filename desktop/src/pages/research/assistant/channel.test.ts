@@ -108,8 +108,40 @@ test.each([true, false])('only reads literal column names, without statistics, a
   expect(events).toEqual([])
 })
 
+test.each([
+  ['csv', '\ufeff"Station","Temp, °C","Sensor ""A""",hour', ['Station', 'Temp, °C', 'Sensor "A"', 'hour']],
+  ['CSV', '"a",b', ['a', 'b']],
+  ['tsv', '"Site, city"\t"Height ""m"""\t时刻', ['Site, city', 'Height "m"', '时刻']],
+] as const)('decodes a single quoted %s heading without reading records or using a model', async (ext, header, fields) => {
+  const name = 'measurements.' + ext
+  const file = 'D:\\private\\' + name
+  readHeader.mockResolvedValue(header)
+  expect(startResearch('chat', turn({ papers: [], localOnly: true, tableHeader: file }))).toBe(true)
+  await done()
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)
+  expect(active()?.progress).toEqual({ stage: 'ready', runs: [], tableHeader: { name, fields } })
+  expect(read).not.toHaveBeenCalled()
+  expect(inspect).not.toHaveBeenCalled()
+  expect(events).toEqual([])
+})
+
+test('keeps quoted fields out of full-table analysis even when the heading alone would be valid', async () => {
+  read.mockResolvedValueOnce({ name: 'data.csv', data: btoa('"obs","sim"\n1,2') })
+  expect(startResearch('chat', turn({ papers: [], samples: ['D:\\data.csv'], question: '比较 obs 和 sim' }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.brainstorm.trialInput.fileFailed')
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(read).toHaveBeenCalledExactlyOnceWith('D:\\data.csv')
+  expect(readHeader).not.toHaveBeenCalled()
+  expect(events).toEqual([])
+})
+
 test('does not retry a malformed or unavailable heading as a normal table or model request', async () => {
-  const invalid = ['a,a', 'a, ', '"a",b', 'a,b\n1,2', 'a\tb', null, new Error('private details')]
+  const invalid = [
+    'a,a', 'a, ', 'a,b\n1,2', 'a\tb', 'a,b\tc', '"a,b"', '"a","a "', 'x,"",z', 'a,"b",',
+    '"a,b', 'a,"b""', 'a,b"c', '"a"x,b', 'a, "b"', 'a,"b\nc"', 'a,"b\rc"', 'a,"b\0c"',
+    'a,b,"c', 'a,b,"   "', 'a,b,\ufeffc', 'a,b,"c\u2028d"', null, new Error('private details'),
+  ]
   for (const header of invalid) {
     if (header instanceof Error) readHeader.mockRejectedValueOnce(header)
     else readHeader.mockResolvedValueOnce(header)
@@ -118,7 +150,11 @@ test('does not retry a malformed or unavailable heading as a normal table or mod
     expect(active()?.progress?.error).toBeDefined()
     expect(JSON.stringify(active()?.progress)).not.toContain('private')
   }
-  expect(readHeader).toHaveBeenCalledTimes(invalid.length)
+  readHeader.mockResolvedValueOnce('a,b\tc')
+  expect(startResearch('chat', turn({ papers: [], localOnly: true, tableHeader: 'D:\\private\\data.tsv' }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBeDefined()
+  expect(readHeader).toHaveBeenCalledTimes(invalid.length + 1)
   expect(read).not.toHaveBeenCalled()
   expect(events).toEqual([])
 })

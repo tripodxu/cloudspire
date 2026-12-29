@@ -2,11 +2,11 @@ import type { Locale, TranslationKey } from '@/i18n'
 import { t } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
-import { table } from '../../../../../src/tools/ResearchStudyTool/columns'
 import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
+import { tableHeaderFields } from './tableHeader'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
 import { requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
 import type { PaperReading } from './paperReading'
@@ -161,14 +161,8 @@ export class ResearchSession {
         const header = await getDesktopHost().files.readResearchTableHeader(inventory).catch(() => null)
         signal.throwIfAborted()
         if (!header) throw new AssistantSourceError('research.assistant.datasetError')
-        let fields: string[]
-        try {
-          if (/[\r\n\0]/.test(header) || header.includes('\t') !== /\.tsv$/i.test(name)) throw Error()
-          fields = table(header).fields
-          if (fields.length < 2) throw Error()
-        } catch {
-          throw new AssistantSourceError('research.assistant.tableFormat')
-        }
+        const fields = tableHeaderFields(header, /\.tsv$/i.test(name) ? '\t' : ',')
+        if (!fields) throw new AssistantSourceError('research.assistant.tableFormat')
         return report({ stage: 'ready', runs, tableHeader: { name, fields } })
       }
       const metadata = await getDesktopHost().files.inspectResearchDataset(inventory).catch(() => {
