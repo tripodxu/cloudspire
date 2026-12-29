@@ -1,7 +1,8 @@
 import { buildTool, type ToolDef } from '../../Tool.js'
+import { nativeWriter } from '../../query/studyWriter.js'
 import { flattenActionUnionSchema } from '../ScheduledTaskTool/schema.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
-import { runStudyAction, studyInput } from './study.js'
+import { baseStudyInput, runStudyAction, studyInput } from './study.js'
 
 const guidance = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
 1. Plan once after a brief inventory. Group related metrics under a small number of falsifiable objectives with stable IDs and competing explanations. Choose literature for evidence in papers (including quantitative findings reported there), analysis for tests you will execute on data, design for protocols. Set matchFields for physical comparisons.
@@ -16,7 +17,8 @@ export const ResearchStudyTool = buildTool({
   shouldDefer: true,
   maxResultSizeChars: 20_000,
   inputSchema: studyInput,
-  inputJSONSchema: flattenActionUnionSchema(studyInput),
+  // The main query advertises staging only when the built-in writer is available.
+  inputJSONSchema: flattenActionUnionSchema(baseStudyInput),
   isReadOnly: () => true,
   isConcurrencySafe: () => false,
   toAutoClassifierInput: input => input.action,
@@ -24,6 +26,9 @@ export const ResearchStudyTool = buildTool({
   async prompt() { return guidance },
   renderToolUseMessage(input) { return input.action ?? null },
   async call(input, context) {
+    if (input.action === 'stage' && !nativeWriter(context.options.tools)) {
+      return { data: { action: input.action, status: 'unavailable', saved: false, next: 'Use the currently available delivery tools.' } }
+    }
     return { data: runStudyAction(studyInput.parse(input), context.messages, context.agentId) }
   },
   mapToolResultToToolResultBlockParam(data, toolUseID) {

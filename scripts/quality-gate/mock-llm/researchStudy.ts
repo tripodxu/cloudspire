@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LiveContext } from '../agent-flow/live'
 import type { MockReply, MockRequest } from './scriptedModel'
 
 export const studyTrigger = 'MOCK_RESEARCH_STUDY '
 const prefix = 'toolu_study_'
+const intro = 'Protocol  \n'
+const limits = 'One independent split. Transfer remains untested.\n'
 type Result = { tool_use_id?: string; is_error?: boolean; content?: unknown }
 type Receipt = { id: string; tool: string; usable: boolean; complete?: boolean }
 
@@ -40,7 +42,7 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   }
   const spec = prompt.slice(studyTrigger.length)
   if (spec === 'fresh') return seen('fresh') ? done : call('fresh', { action: 'inspect' })
-  const [first, second] = JSON.parse(spec)
+  const [first, second, destination] = JSON.parse(spec)
   if (!seen('plan')) return call('plan', {
     action: 'plan', purpose: 'analysis', objectives: [
       { id: 'fit', question: 'Is the estimate better?', test: 'Compare MSE on two splits', alternative: 'Missing pairs' },
@@ -70,6 +72,23 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   if (!seen('holdout')) return analyze('holdout', original('recheck'))
   const holdout = response(rows, 'holdout')
   if (holdout?.status !== 'computed') return done
+  if (destination) {
+    const start = response(rows, 'draft')
+    const end = response(rows, 'append')
+    if (!seen('draft')) {
+      const stages = request.tools?.find(tool => tool.name === 'ResearchStudy')?.input_schema?.properties?.action?.enum
+      if (!stages?.includes('stage')) return done
+      return call('draft', { action: 'stage', file_path: destination, text: intro })
+    }
+    if (!start?.id || start?.saved !== false) return done
+    if (!seen('append')) return call('append', { action: 'stage', file_path: destination, text: limits, after: start.id })
+    if (!end?.id || end?.saved !== false) return done
+    if (!seen('commit')) {
+      if (!request.tools?.some(tool => tool.name === 'Write' && tool.input_schema?.properties?.study_draft)) return done
+      return call('commit', { file_path: destination, study_draft: end.id }, 'Write')
+    }
+    if (!seen('readBack')) return call('readBack', { file_path: destination }, 'Read')
+  }
   if (!seen('misquote')) return review('misquote', { id: holdout.id, quote: basis.quote })
   if (!seen('review')) return review('review', { id: holdout.id, quote: '"mseSkill":' + holdout.statistics.mseSkill })
   return done
@@ -77,13 +96,23 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
 
 export async function runResearchStudy(ctx: LiveContext, readResults: () => Result[]) {
   const files = [join(ctx.workRoot, 'study-first.csv'), join(ctx.workRoot, 'study-check.csv')]
+  files.push(join(ctx.workRoot, 'study-protocol.md'))
   const socket = await ctx.openSocket(await ctx.createSession())
   async function turn(spec: string) {
     const start = socket.messages.length
     const since = readResults().length
     socket.send({ type: 'user_message', content: studyTrigger + spec })
-    const end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
+    let end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
       ctx.stepTimeoutMs, 'main conversation study completes', start)
+    if (spec !== 'fresh') {
+      assert.equal(end.type, 'permission_request', 'Staging must lead to an ordinary Write approval')
+      assert.equal(end.toolName, 'Write')
+      assert.deepEqual(end.input, { file_path: files[2], content: intro + limits })
+      assert.ok(!existsSync(files[2]!), 'No part of a draft can be written before approval')
+      socket.send({ type: 'permission_response', requestId: end.requestId, allowed: true, rule: 'agent-flow-live' })
+      end = await socket.waitFor(frame => ['message_complete', 'error'].includes(frame.type),
+        ctx.stepTimeoutMs, 'review follows the approved research write', start)
+    }
     assert.equal(end.type, 'message_complete')
     const visible = socket.messages.slice(start).filter(msg => msg.type === 'content_delta')
       .map(msg => String(msg.text ?? '')).join('')
@@ -119,7 +148,13 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(reads[1].id, source.id)
     assert.equal(get('holdout')?.statistics.mseSkill, -3)
     assert.equal(get('misquote')?.status, 'revise')
-    assert.match(get('misquote').issues[0].advice, /exact passage/)
+    const issue = get('misquote').issues[0]
+    assert.deepEqual([issue.code, issue.objective, issue.link], ['quote', 'fit', 'check'])
+    assert.match(issue.advice, /verbatim/)
+    assert.equal(get('draft')?.saved, false)
+    assert.equal(get('append')?.parts, 2)
+    assert.equal(readFileSync(files[2]!, 'utf8'), intro + limits)
+    assert.match(text(rows.find(row => row.tool_use_id === prefix + 'readBack')!), /Transfer remains untested/)
     const review = get('review')
     assert.equal(review?.status, 'partial')
     assert.equal(review.blocked, 1)

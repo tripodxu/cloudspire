@@ -1,0 +1,80 @@
+import { expect, test } from 'bun:test'
+import { resolve } from 'node:path'
+import type { Message } from '../types/message.js'
+import type { Tool, Tools } from '../Tool.js'
+import { FileWriteTool } from '../tools/FileWriteTool/FileWriteTool.js'
+import { ResearchStudyTool } from '../tools/ResearchStudyTool/ResearchStudyTool.js'
+import { runStudyAction, studyInput } from '../tools/ResearchStudyTool/study.js'
+import { normalizeContentFromAPI } from '../utils/messages.js'
+import { withStudyWriter } from './studyWriter.js'
+
+const path = resolve('study-notes.txt')
+const tools = [ResearchStudyTool, FileWriteTool] as Tools
+const plan = { action: 'plan', purpose: 'design', objectives: [
+  { id: 'one', question: 'Does the test transfer?', test: 'Use another station', alternative: 'Depends on location' },
+] }
+
+function fixture() {
+  const rows = [{ type: 'user', uuid: 'human', message: { content: 'Prepare a protocol' } }] as unknown as Message[]
+  const run = (input: object) => {
+    const id = String(rows.length)
+    const result = runStudyAction(studyInput.parse(input), rows)
+    rows.push({ type: 'assistant', uuid: id + '_request',
+      message: { content: [{ type: 'tool_use', name: 'ResearchStudy', id, input }] } } as unknown as Message)
+    rows.push({ type: 'user', uuid: id + '_result', sourceToolAssistantUUID: id + '_request', toolUseResult: result,
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content: JSON.stringify(result) }] } } as unknown as Message)
+    return result
+  }
+  run(plan)
+  const one = run({ action: 'stage', file_path: path, text: 'line one  \r\n' })
+  const two = run({ action: 'stage', file_path: path, after: one.id, text: '第二行\n' })
+  return { rows, one: one.id, two: two.id }
+}
+
+function normalized(view: Tools, input: object) {
+  const [block] = normalizeContentFromAPI([{ type: 'tool_use', name: 'Write', id: 'finish', input }], view)
+  if (block?.type !== 'tool_use') throw Error('Lost Write request')
+  return block.input
+}
+
+test('the visible Write request, validation, permission classifier and execution all see the exact assembled bytes', () => {
+  const { rows, one, two } = fixture()
+  const view = withStudyWriter(tools, rows)
+  expect(view[0]?.inputJSONSchema?.properties).toHaveProperty('after')
+  expect(view[1]?.inputJSONSchema?.properties).toHaveProperty('study_draft')
+  expect(tools[0]?.inputJSONSchema?.properties).not.toHaveProperty('after')
+  expect(tools[1]?.inputJSONSchema?.properties).not.toHaveProperty('study_draft')
+  const commit = { file_path: path, study_draft: two }
+  for (const invalid of [
+    { ...commit, file_path: path + '.other' }, { ...commit, study_draft: one }, { ...commit, content: '' },
+    { ...commit, path }, { ...commit, file_text: 'forged' }, { ...commit, extra: 'anything' },
+  ]) expect(FileWriteTool.inputSchema.safeParse(normalized(view, invalid)).success).toBe(false)
+  const content = 'line one  \r\n第二行\n'
+  const actual = normalized(view, commit)
+  expect(actual).toEqual({ file_path: path, content })
+  const canonical = FileWriteTool.inputSchema.parse(actual)
+  expect(FileWriteTool.toAutoClassifierInput(canonical)).toContain(content)
+  expect(FileWriteTool.inputSchema.safeParse(normalized(view, commit)).success).toBe(false)
+  expect(FileWriteTool.inputSchema.safeParse(normalized(tools, commit)).success).toBe(false)
+  expect(normalized(view, { file_path: path, content: 'plain  \n' })).toEqual(normalized(tools, { file_path: path, content: 'plain  \n' }))
+  expect(rows).toHaveLength(7)
+})
+
+test('staging is available only for an unambiguous pair of native tools and a real plan', () => {
+  const { rows } = fixture()
+  const copy = { ...FileWriteTool } as Tool
+  const alias = { ...copy, name: 'external', aliases: ['Write'] } as Tool
+  for (const choice of [[ResearchStudyTool], [FileWriteTool], [ResearchStudyTool, copy],
+    [...tools, alias], [{ ...ResearchStudyTool }, FileWriteTool]] as Tools[]) {
+    expect(withStudyWriter(choice, rows)).toBe(choice)
+  }
+  expect(withStudyWriter(tools, rows.slice(0, 1))).toBe(tools)
+  const planOnly = withStudyWriter(tools, rows.slice(0, 3))
+  expect(planOnly[0]?.inputJSONSchema?.properties).toHaveProperty('after')
+  expect(planOnly[1]).toBe(FileWriteTool)
+  const compacted = [...rows, { type: 'system', subtype: 'compact_boundary' }] as Message[]
+  expect(withStudyWriter(tools, compacted)).toBe(tools)
+  const tampered = structuredClone(rows)
+  Object.assign(tampered[2]!, { toolUseResult: { action: 'plan', status: 'planned' } })
+  expect(withStudyWriter(tools, tampered)).toBe(tools)
+})

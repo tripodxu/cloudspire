@@ -7,6 +7,7 @@ import { pairReviewRelativeTolerance, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { currentDrafts, section, stageSection } from './sections.js'
 import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
 
 const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
@@ -35,10 +36,11 @@ const review = z.strictObject({
   })).min(1).max(8),
   deliveries: z.array(z.strictObject({ write: receiptId, read: receiptId })).max(12).optional(),
 })
-export const studyInput = z.discriminatedUnion('action', [
+export const baseStudyInput = z.discriminatedUnion('action', [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
   compare, analyze, review,
 ])
+export const studyInput = z.discriminatedUnion('action', [...baseStudyInput.options, section])
 type StudyAction = z.infer<typeof studyInput>
 type Plan = z.infer<typeof plan>
 type Assessment = z.infer<typeof review>['assessments'][number]
@@ -327,9 +329,11 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   const state = restore(history, sources)
   if (input.action === 'inspect') {
     const offset = input.offset ?? 0
+    const drafts = state ? [...currentDrafts(history, state.index).values()].map(({ id, parts, bytes }) => ({ id, parts, bytes })) : []
     const items = [...sources.values()].sort((a, b) => b.index - a.index)
     return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
+      ...(drafts.length > 0 && { drafts }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usable(row) && !state?.samples.get(row.id)?.expired,
@@ -347,6 +351,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
         : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
+  if (input.action === 'stage') return stageSection(input, history, state.index)
   if (input.action === 'review') return { action, ...reviewStudy(input, state, history.truncated) }
   if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
   if (input.action === 'compare') {

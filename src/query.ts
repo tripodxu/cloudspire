@@ -38,7 +38,8 @@ import {
 import { BUSINESS_ERROR_CODES } from './constants/businessErrors.js'
 import { ImageSizeError } from './utils/imageValidation.js'
 import { ImageResizeError } from './utils/imageResizer.js'
-import { findToolByName, toolMatchesName, type Tools, type ToolUseContext } from './Tool.js'
+import { findToolByName, type ToolUseContext } from './Tool.js'
+import { nativeStudyTool, withStudyWriter } from './query/studyWriter.js'
 import { asSystemPrompt, type SystemPrompt } from './utils/systemPromptType.js'
 import type {
   AssistantMessage,
@@ -185,13 +186,6 @@ export function* yieldMissingToolResultBlocks(
  */
 const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 3
 
-// A same-named plugin cannot opt into, or receive, a replacement request.
-function nativeStudyTool(tools: Tools): Tools[number] | undefined {
-  const { ResearchStudyTool } = require('./tools/ResearchStudyTool/ResearchStudyTool.js') as
-    typeof import('./tools/ResearchStudyTool/ResearchStudyTool.js')
-  const selected = tools.filter(tool => toolMatchesName(tool, ResearchStudyTool.name))
-  return selected.length === 1 && selected[0] === ResearchStudyTool ? ResearchStudyTool : undefined
-}
 
 /**
  * Is this a max_output_tokens error message? If so, the streaming loop should
@@ -802,7 +796,8 @@ async function* queryLoop(
             thinkingConfig: toolUseContext.options.thinkingConfig,
             // A few compatible endpoints select tools even with choice=none.
             // Retain prior tool results but offer no new actions on delivery.
-            tools: delivery ? [] : retryTool ? [retryTool] : modelTools,
+            tools: delivery ? [] : retryTool ? [retryTool]
+              : activeStudy ? withStudyWriter(modelTools, messagesForQuery) : modelTools,
             signal: projection?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {

@@ -24,6 +24,7 @@ import {
   stripTrailingWhitespace,
 } from 'src/tools/FileEditTool/utils.js'
 import { FileWriteTool } from 'src/tools/FileWriteTool/FileWriteTool.js'
+import { takeStudyDraft } from '../query/studyWriter.js'
 import { getTools } from 'src/tools.js'
 import type { AgentId } from 'src/types/ids.js'
 import type { z } from 'zod/v4'
@@ -645,6 +646,10 @@ export function normalizeToolInput<T extends Tool>(
       } as z.infer<T['inputSchema']>
     }
     case FileWriteTool.name: {
+      if (Object.hasOwn(input, 'study_draft')) {
+        const prepared = takeStudyDraft(tool, input)
+        return prepared ? FileWriteTool.inputSchema.parse(prepared) : input
+      }
       // Validated upstream, won't throw
       const parsedInput = FileWriteTool.inputSchema.parse(input)
 

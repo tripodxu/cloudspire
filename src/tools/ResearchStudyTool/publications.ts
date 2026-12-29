@@ -28,7 +28,7 @@ function leadName(byline: string) {
   return first
 }
 
-function planned(entry: History['checkpoints'][number]) {
+export function verifiedStudyPlan(entry: History['checkpoints'][number]) {
   const result = entry.result as { action?: string; status?: string; objectives?: unknown }
   if (result.action !== 'plan' || result.status !== 'planned' || !Array.isArray(result.objectives)) return false
   const parsed = getStudyInput().safeParse(entry.input)
@@ -394,7 +394,7 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
       parts(row).some(block => block.type === 'tool_use' && block.name === STUDY_TOOL_NAME))) return
   const history = collectStudyReceipts(rows)
   if (!history.available) return
-  const plan = history.checkpoints.find(planned)
+  const plan = history.checkpoints.find(verifiedStudyPlan)
   if (!plan && !explicit) return
   const papers = plan ? reviewedPapers(history, plan.index) : []
   const literature = (plan?.input as { purpose?: string } | undefined)?.purpose === 'literature'
