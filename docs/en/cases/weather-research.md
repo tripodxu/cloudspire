@@ -49,7 +49,7 @@ The example lists `issue_time`, `valid_time` and the other column names. Specify
 
 Check the subtraction order and number of paired rows first. Here the mean difference uses `forecast − obs`. If you omit the reference, the app subtracts the first column from the second in the order you named them. If you omit both names, it uses the header order. Mean difference, mean absolute error (MAE), root mean square error (RMSE) and correlation all use the same rows with values in both columns. Correlation displays as “—” for fewer than two pairs or a constant series.
 
-- **Whole-table calculations.** Send up to four files at a time, each up to 12 KiB in total. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Send papers and GitHub links separately.
+- **Whole-table calculations.** Send up to four files at a time, each up to 12 KiB in total. Use unquoted UTF-8 CSV or TSV with unique column names and the same number of fields in every row as in the header. Each table is analyzed separately. Follow-ups reread the original paths. New paths replace the selection. Local PDFs can accompany these tables. Send GitHub links separately.
 - **Missing data.** Blanks, `NA`, `N/A`, `null` and `NaN` count as missing. Numeric codes count as values by default. If the data documentation assigns `-999` to missing observations throughout the table, try “Missing code is -999, compare forecast and obs”. Retain genuine zeros. Check the inventory if the column names are ambiguous, either column contains text or no valid rows overlap.
 - **Time and units.** Two-column comparisons pair values by row. Missing or duplicate entries in a recognized time key stop pairing. Check the stations, issue and valid times, date range and units yourself. Equal row counts can hide shifts. The app does not align rows or convert units automatically.
 
@@ -81,6 +81,12 @@ Missing and excluded counts between the endpoints cover only rows present in the
 
 Send the paths to your local PDF and CSV or TSV together, one per line. You can also use a labeled paper folder. The result shows table calculations first, followed by passages with page and paragraph numbers. Keep it open to ask about another column or change a filter. If a file changes, select the sources again.
 
+Put a specific term in quotes to find it in the selected passages.
+
+> Do the hourly totals use the paper’s "accumulation window"?
+
+Matching excerpts appear first, with the match highlighted. Expand the other excerpts to read the context. The search covers only the extracted passages. Check the original paper if the phrase is missing.
+
 The combined request stays local. Even with Research Brainstorm on, the paper overview makes no model calls. Matching numbers alone cannot establish independent support. Check the variable, units, observation window, spatial coverage and whether the paper used the same data. To use the selected model on approved public papers, start a separate request containing just those papers.
 
 ## Read the agent’s research results
@@ -107,7 +113,8 @@ Include the deliverable in your question. For example, “Save the calculation a
 
 - **Saved and checked** means the agent read the full text back in a separate step and it matched the last write. Repeated reads of that version count once. An edit requires a new check.
 - **Run** requires separate evidence. The agent can link completed output to a script it read in full when Bash or PowerShell invokes Python, Rscript, Julia, Node.js or Bun directly with the script’s absolute path. Pipelines, inline code and relative paths do not establish that link.
-- **Independently checked** requires a second line of evidence, such as matching a sample against the source observations. Repeating the same command is insufficient. Linking a command to a path alone cannot show whether another program changed the file in the meantime.
+- **Trace a value** by asking, “What are the numerator and denominator? Show me the lines in the script and its output.” The agent can locate the same metric label in an output line and a unique passage in the script it ran. A passing threshold alone gives no exact count.
+- **Independently checked** requires a second line of evidence. Start by checking the original observations, then look for another source. Renaming the same data or running two programs on it adds no independent samples. A matching path cannot rule out a change by another process before execution.
 
 ## If you already have papers
 
