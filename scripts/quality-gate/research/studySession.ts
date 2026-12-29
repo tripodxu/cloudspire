@@ -222,6 +222,39 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
   } catch { return empty }
 }
 
+type StudyCall = { tool: string, failed?: boolean, statistics?: Record<string, unknown> } &
+  Partial<ReturnType<typeof summarizeStudyResult>>
+
+// Delivery is a property of the CLI run. Reviews belong to the latest
+// accepted plan, while computation counts cover the whole session.
+export function summarizeStudyProgress(calls: readonly StudyCall[]) {
+  let reviewStatus = 'unplanned', studyReviews = 0, studyAnalyses = 0
+  for (const call of calls) {
+    if (call.tool !== nativeStudyTool) continue
+    const { action, status, failed } = call
+    if (action === 'plan' && status === 'planned' && failed === false) {
+      reviewStatus = 'missing'
+      studyReviews = 0
+    }
+    if (action === 'analyze' && status === 'computed' && failed === false) {
+      const { rows, valid } = call.statistics ?? {}
+      if (typeof rows === 'number' && typeof valid === 'number' && Number.isSafeInteger(rows) &&
+          Number.isSafeInteger(valid) && rows >= valid && valid > 0) studyAnalyses++
+    }
+    if (action !== 'review' || reviewStatus === 'unplanned') continue
+    // A later failed or incomplete review supersedes the earlier result.
+    if (failed === undefined) reviewStatus = 'pending'
+    else if (status === 'invalid') reviewStatus = 'invalid'
+    else if (failed) reviewStatus = 'error'
+    else if (status === 'unavailable' || status === 'revise') reviewStatus = status
+    else if (status === 'partial' || status === 'reviewed') {
+      reviewStatus = status
+      studyReviews++
+    } else reviewStatus = 'invalid'
+  }
+  return { reviewStatus, studyReviews, studyAnalyses }
+}
+
 async function runCli(home: string, prompt: string, target: StudyTarget, options: Options) {
   const directory = join(home, 'project')
   mkdirSync(directory)
@@ -257,8 +290,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     let maxTokenStops = 0, limitCounted = false
     let usage: { output_tokens?: number } | undefined, subtype: string | undefined
     let available: string[] = []
-    type Call = { tool: string; failed?: boolean } & Partial<ReturnType<typeof summarizeStudyResult>>
-    const calls: Call[] = []
+    const calls: StudyCall[] = []
     const byId = new Map<string, typeof calls[number]>()
     try {
       const raw = await new Response(cli.stdout).text()
@@ -286,26 +318,35 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         }
         if (Array.isArray(frame.message?.content)) {
           for (const block of frame.message.content) {
-            if (block.type === 'tool_use') {
-              const call: Call = { tool: expected.includes(block.name) ? block.name : 'unapproved' }
+            if (frame.type === 'assistant' && block.type === 'tool_use') {
+              const call: StudyCall = { tool: expected.includes(block.name) ? block.name : 'unapproved' }
               if (call.tool === nativeStudyTool) {
                 call.action = safeAction(block.input?.action)
                 call.status = 'pending'
               }
-              if (byId.has(block.id) || typeof block.id !== 'string' || !block.id) malformed = true
+              const previous = byId.get(block.id)
+              if (previous || typeof block.id !== 'string' || !block.id) {
+                malformed = true
+                if (previous) Object.assign(previous, { failed: true, status: 'invalid' })
+                Object.assign(call, { failed: true, status: 'invalid' })
+              }
               byId.set(block.id, call)
               calls.push(call)
             }
-            if (block.type === 'tool_result') {
+            if (frame.type === 'user' && block.type === 'tool_result') {
               const call = byId.get(block.tool_use_id)
               if (!call || call.failed !== undefined) {
                 malformed = true
+                if (call) Object.assign(call, { failed: true, status: 'invalid' })
                 continue
               }
               call.failed = !!block.is_error
               if (call.tool === nativeStudyTool) {
                 Object.assign(call, summarizeStudyResult(call.action, block.content, call.failed))
-                if (call.status === 'invalid') malformed = true
+                if (call.status === 'invalid') {
+                  malformed = true
+                  call.failed = true
+                }
               }
             }
           }
@@ -376,11 +417,10 @@ export async function runStudy(options: Options, activate: (home: string) => Pro
     })
     const reads = tools.filter(tool => tool.status === 'ok' && ['read', 'summarize'].includes(tool.tool))
     const mcpSummaries = reads.filter(item => item.tool === 'summarize').length
-    const studyAnalyses = record.calls.filter(item => item.tool === nativeStudyTool && item.action === 'analyze' &&
-      item.status === 'computed' && item.failed === false).length
+    const progress = summarizeStudyProgress(record.calls)
     const evidence = {
       sourcesConsulted: [...new Set(reads.map(item => item.result.name as string))],
-      statisticsComputed: mcpSummaries + studyAnalyses, mcpSummaries, studyAnalyses,
+      statisticsComputed: mcpSummaries + progress.studyAnalyses, mcpSummaries, ...progress,
       filesCreated: output.length, scriptsExecuted: 0,
       failedCalls: record.calls.filter(item => item.failed !== false).length,
     }

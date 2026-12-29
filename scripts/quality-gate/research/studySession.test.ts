@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { startMockLlmServer } from '../mock-llm/server'
 import type { MockReply } from '../mock-llm/scriptedModel'
-import { parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyResult } from './studySession'
+import { parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
 import { computeColumn, createStudyTools, studyNames } from './studySessionTools'
 import { studyGateway } from './studySessionProvider'
 
@@ -122,6 +122,42 @@ test('only fixed issue codes survive, including repeated diagnoses and an unknow
     action: 'review', status: 'revise', issueCount: 8, issueCodes: ['source', 'quote', 'variable_unit', 'lookahead'],
     blocked: 0, receiptCount: 0,
   })
+})
+
+test('a delivered answer cannot stand in for the latest review of the active plan', () => {
+  const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
+  const review = { ...plan, action: 'review', status: 'reviewed' }
+  const inspect = { ...plan, action: 'inspect', status: 'working' }
+  const partial = { ...review, status: 'partial' }
+  const revise = { ...review, status: 'revise' }
+  const progress = (...calls: Parameters<typeof summarizeStudyProgress>[0]) => summarizeStudyProgress(calls)
+  expect(progress()).toMatchObject({ reviewStatus: 'unplanned', studyReviews: 0 })
+  expect(progress({ ...plan, failed: true }, review)).toMatchObject({ reviewStatus: 'unplanned', studyReviews: 0 })
+  expect(progress(plan, { ...review, tool: 'mcp__study__read' })).toMatchObject({ reviewStatus: 'missing', studyReviews: 0 })
+  expect(progress(plan, review, inspect)).toMatchObject({ reviewStatus: 'reviewed', studyReviews: 1 })
+  expect(progress(plan, review, revise)).toMatchObject({ reviewStatus: 'revise', studyReviews: 1 })
+  expect(progress(plan, review, plan)).toMatchObject({ reviewStatus: 'missing', studyReviews: 0 })
+  expect(progress(plan, review, plan, revise, partial)).toMatchObject({ reviewStatus: 'partial', studyReviews: 1 })
+  expect(progress(plan, review, plan, { ...review, status: 'unavailable' })).toMatchObject({
+    reviewStatus: 'unavailable', studyReviews: 0,
+  })
+})
+
+test('failed, malformed and pending attempts cannot make earlier review results current or inflate counts', () => {
+  const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
+  const review = { ...plan, action: 'review', status: 'reviewed' }
+  const analysis = { ...plan, action: 'analyze', status: 'computed', statistics: { rows: 3, valid: 2 } }
+  for (const [call, reviewStatus] of [
+    [{ ...review, failed: true }, 'error'],
+    [{ ...review, status: 'invalid' }, 'invalid'],
+    [{ ...review, failed: undefined }, 'pending'],
+  ] as const) {
+    expect(summarizeStudyProgress([plan, review, call])).toMatchObject({ reviewStatus, studyReviews: 1 })
+  }
+  expect(summarizeStudyProgress([
+    plan, analysis, { ...analysis, failed: true }, { ...analysis, failed: undefined },
+    { ...analysis, tool: 'unapproved' }, { ...analysis, status: 'revise' }, { ...analysis, statistics: undefined },
+  ])).toMatchObject({ reviewStatus: 'missing', studyAnalyses: 1, studyReviews: 0 })
 })
 
 test('only computed analyses can retain bounded numeric statistics and a short source digest', () => {
@@ -322,6 +358,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(saved.evidence).toMatchObject({
       sourcesConsulted: ['input/数据.csv'], statisticsComputed: baseline ? 1 : 2,
       mcpSummaries: 1, studyAnalyses: baseline ? 0 : 1, filesCreated: 1, scriptsExecuted: 0, failedCalls: 0,
+      reviewStatus: baseline ? 'unplanned' : 'partial', studyReviews: baseline ? 0 : 1,
     })
     expect(saved.usage.output_tokens).toBeGreaterThan(0)
     expect(saved).toMatchObject({ resultError: false, stopReason: 'end_turn', maxTokenStops: 0 })
@@ -360,6 +397,7 @@ for (const recover of [true, false]) test('the CLI counts output limits ' +
       expect(attempts).toBe(4)
       expect(summary).toMatchObject({ status: 'failed', resultError: true, maxTokenStops: 4 })
     }
+    expect(summary).toMatchObject({ evidence: { reviewStatus: 'unplanned', studyReviews: 0, studyAnalyses: 0 } })
     expect(JSON.stringify(summary)).not.toContain('Some model text.')
   } finally {
     await mock.stop()
