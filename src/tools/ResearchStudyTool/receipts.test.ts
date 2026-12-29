@@ -1,0 +1,213 @@
+import { expect, test } from 'bun:test'
+import type { Message } from '../../types/message.js'
+import { addLineNumbers } from '../../utils/file.js'
+import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+
+const prompt = (uuid = 'prompt') => ({ type: 'user', uuid, message: { content: 'Check the source.' } })
+const call = (id: string, name = 'Read', input: unknown = { file_path: '/input.txt' }) => ({
+  type: 'assistant', uuid: 'call-' + id,
+  message: { content: [{ type: 'thinking', thinking: 'private' }, { type: 'tool_use', id, name, input }] },
+})
+const result = (id: string, content: unknown, toolUseResult?: unknown, is_error = false) => ({
+  type: 'user', uuid: 'result-' + id, sourceToolAssistantUUID: 'call-' + id, toolUseResult,
+  message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] },
+})
+function collect(...rows: unknown[]) {
+  return collectStudyReceipts(rows as Message[])
+}
+
+test('only the current human turn contributes paired results, never sidechains or summary text', () => {
+  const rows = [
+    prompt('past'), call('old'), result('old', 'old fact'), prompt(), call('read'),
+    { ...prompt(), isMeta: true }, { ...prompt(), isSynthetic: true },
+    { ...prompt(), origin: { kind: 'task-notification' } }, { ...prompt(), sourceToolUseID: 'other' },
+    { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'also check this' } },
+    { ...call('child'), isSidechain: true }, result('child', 'child fact'),
+    result('read', '     9→alpha\n    10→beta\n\n<system-reminder>internal</system-reminder>'),
+  ]
+  const report = collect(...rows)
+  expect(report.available).toBe(true)
+  expect(report.receipts.map(r => r.text)).toEqual(['alpha\nbeta'])
+  expect(collectStudyReceipts(rows as Message[], 'child').available).toBe(false)
+  expect(collect(...rows, { ...prompt(), isCompactSummary: true }).available).toBe(false)
+  expect(collect(...rows, { type: 'system', subtype: 'compact_boundary' }, call('x'), result('x', 'late')).available).toBe(false)
+  expect(collect(...rows, prompt('new')).receipts).toEqual([])
+})
+
+test('duplicate, out of order, detached and mismatched results never establish a receipt', () => {
+  const detached = { ...result('detached', 'not bound'), sourceToolAssistantUUID: undefined }
+  const report = collect(prompt(),
+    call('a'), result('a', 'first'), result('a', 'second'),
+    call('b'), result('b', 'answer'), call('b'),
+    result('c', 'too soon'), call('c'), result('orphan', 'orphan'),
+    call('detached'), detached, call('d'), { ...result('d', 'no'), sourceToolAssistantUUID: 'call-other' },
+    call('e'), call('f'), { ...result('f', 'fake'), isMeta: true },
+    call('good'), result('good', '12\tvalid'))
+  expect(report.receipts.map(r => r.text)).toEqual(['valid'])
+})
+
+test('artifact handles bind exact paths and order overlapping reads by start, not completion', () => {
+  const write = call('write', 'Write', { file_path: '/input.txt', content: 'do not return my request' })
+  const rows = [prompt(), write, call('overlap'), result('write', 'saved'), result('overlap', '1\ta'),
+    call('check'), result('check', '1\ta'), call('other', 'Edit', { file_path: '/elsewhere' }), result('other', 'changed')]
+  const before = JSON.stringify(rows)
+  const report = collect(...rows)
+  const [written, overlap, check, edit] = report.receipts
+  expect(written!.kind).toBe('write')
+  expect(written!.artifact).toMatch(/^[0-9a-f]{64}$/)
+  expect(overlap!.started).toBeLessThan(written!.index)
+  expect(check!.started).toBeGreaterThan(written!.index)
+  expect(check!.artifact).toBe(written!.artifact)
+  expect(check!.generated).toBe(true)
+  expect(overlap!.generated).toBe(true)
+  expect(edit!.artifact).not.toBe(written!.artifact)
+  expect(check!.requestDigest).toEqual(overlap!.requestDigest)
+  expect(check!.digest).toEqual(overlap!.digest)
+  expect(check!.id).not.toBe(overlap!.id)
+  expect(collect(...rows, call('later')).receipts).toEqual(report.receipts)
+  expect(JSON.stringify(report)).not.toContain('do not return my request')
+  expect(JSON.stringify(report)).not.toContain('/input.txt')
+  expect(JSON.stringify(rows)).toBe(before)
+})
+
+test('only full, contiguous visible Read content can be treated as a complete table', () => {
+  const data = { filePath: '/input.txt', content: 'x,y\n1,2\n', startLine: 1, numLines: 3, totalLines: 3 }
+  const source = createAssistantMessage({ content: [
+    { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: data.filePath } },
+  ] })
+  const text = addLineNumbers(data)
+  const response = createUserMessage({
+    sourceToolAssistantUUID: source.uuid, toolUseResult: { type: 'text', file: data },
+    content: [{ type: 'tool_result', tool_use_id: 'read', content: text + '\n\n<system-reminder>ignore</system-reminder>' }],
+  })
+  const report = collect(prompt(), source, response, call('after', 'Write'), result('after', 'saved'))
+  expect(report.receipts[0]).toMatchObject({ complete: true, generated: false, text: data.content })
+  const samples = [
+    result('sample', text), result('sample', '1\tx,y\n3\t1,2\n4\t', { type: 'text', file: data }),
+    result('sample', text, { type: 'text', file: { ...data, totalLines: 30 } }),
+    result('sample', text, { type: 'text', file: { ...data, startLine: 2 } }),
+    result('sample', text, { type: 'text', file: { ...data, content: 'other' } }),
+    result('sample', text, { type: 'text', file: { ...data, truncated: true } }),
+    result('sample', 'x,y\n1,2\n', { type: 'text', file: data }),
+  ]
+  for (const sample of samples) {
+    expect(collect(prompt(), call('sample'), sample).receipts[0]!.complete).toBe(false)
+  }
+})
+
+test('one web request cannot manufacture independent sources using fragments or campaign parameters', () => {
+  const fetch = (id: string, url: string) => [call(id, 'WebFetch', { url, prompt: 'summarize' }), result(id, 'snippet')]
+  const report = collect(prompt(), ...fetch('a', 'https://EXAMPLE.invalid:443/series?edition=2&utm_source=widget#first'),
+    ...fetch('b', 'https://example.invalid/series?gclid=x&edition=2#other'),
+    ...fetch('c', 'https://example.invalid/series?edition=3'),
+    ...fetch('d', 'file:///somewhere'), ...fetch('e', 'invalid'))
+  const [a, b, c, d, e] = report.receipts
+  expect(a!.artifact).toMatch(/^[0-9a-f]{64}$/)
+  expect(b!.artifact).toBe(a!.artifact)
+  expect(c!.artifact).not.toBe(a!.artifact)
+  expect(d!.artifact).toBeUndefined()
+  expect(e!.artifact).toBeUndefined()
+  expect(JSON.stringify(report)).not.toContain('example.invalid')
+})
+
+test('commands, interrupted or rejected calls, launched tasks, delegates and arbitrary MCP tools remain distinct', () => {
+  const report = collect(prompt(),
+    call('one', 'Bash', { command: 'hidden' }), result('one', 'one', { interrupted: false }),
+    call('two', 'PowerShell'), result('two', 'interrupted', { interrupted: true }),
+    call('three', 'Read'), result('three', 'denied', undefined, true),
+    call('four', 'Bash'), result('four', 'launched', { backgroundTaskId: 'job' }),
+    call('five', 'Agent'), result('five', 'async', { status: 'async_launched' }),
+    call('six', 'mcp__custom__Bash'), result('six', [{ type: 'text', text: 'external' }]),
+    call('seven', 'mcp__custom__Read'), result('seven', '1\tunaltered'),
+    call('eight', 'WebSearch'), result('eight', 'results'),
+    call('nine', 'Write'), result('nine', 'saved'))
+  expect(report.receipts.map(r => [r.kind, r.state])).toEqual([
+    ['command', 'ok'], ['command', 'failed'], ['read', 'failed'], ['command', 'pending'],
+    ['delegate', 'pending'], ['other', 'ok'], ['other', 'ok'], ['discovery', 'ok'], ['write', 'ok'],
+  ])
+  expect(report.receipts[6]!.text).toBe('1\tunaltered')
+  expect(report.receipts[6]!.artifact).toBeUndefined()
+})
+
+test('a TaskOutput receipt needs a previous local command launch and a typed successful exit', () => {
+  const task = { task_id: 'job', task_type: 'local_bash', status: 'completed', exitCode: 0, output: 'value' }
+  const query = (id: string) => call(id, 'TaskOutput', { task_id: 'job' })
+  const answer = (id: string) => result(id, '<output>\nvalue\n</output>', { retrieval_status: 'success', task })
+  const report = collect(prompt(), query('old'), answer('old'), call('launch', 'Bash'),
+    result('launch', 'starting', { backgroundTaskId: 'job' }), query('poll'),
+    result('poll', 'wait', { retrieval_status: 'not_ready', task: { ...task, status: 'running' } }),
+    query('done'), answer('done'), query('failed'),
+    result('failed', 'bad', { retrieval_status: 'success', task: { ...task, exitCode: 1 } }))
+  expect(report.receipts[0]!.kind).not.toBe('command')
+  expect(report.receipts.slice(1).map(r => r.state)).toEqual(['pending', 'pending', 'ok', 'failed'])
+  expect(report.receipts[3]!).toMatchObject({ kind: 'command', text: 'value' })
+})
+
+test('polling after a checkpoint preserves the launch time and identity across task IDs and foreground runs', () => {
+  const command = 'python check.py'
+  const launch = (id: string) => [
+    call(id, 'Bash', { command, description: id, run_in_background: true }),
+    result(id, 'started', { backgroundTaskId: id }),
+  ]
+  const poll = (job: string, id: string, timeout: number) => [
+    call(id, 'TaskOutput', { task_id: job, block: true, timeout }),
+    result(id, '<output>\nscore 0.5\n</output>', { retrieval_status: 'success',
+      task: { task_id: job, task_type: 'local_bash', status: 'completed', exitCode: 0 } }),
+  ]
+  const report = collect(prompt(), ...launch('job'),
+    call('plan', STUDY_TOOL_NAME, { action: 'plan' }), result('plan', '{"action":"plan","status":"planned"}'),
+    ...poll('job', 'late', 3000), ...poll('job', 'again', 5000), ...launch('retry'),
+    ...poll('retry', 'different-id', 6000), call('direct', 'Bash', { command }), result('direct', 'new score'))
+  const [first, late, again, retry, other, direct] = report.receipts
+  expect(late!.index).toBeGreaterThan(report.checkpoints[0]!.index)
+  expect(late!.started).toBeLessThan(report.checkpoints[0]!.index)
+  expect(late!.started).toBe(first!.started)
+  expect(again!.started).toBe(first!.started)
+  expect(other!.started).toBe(retry!.started)
+  expect(other!.started).toBeGreaterThan(late!.index)
+  expect(report.receipts.every(row => row.requestDigest === direct!.requestDigest)).toBe(true)
+  expect(new Set(report.receipts.map(row => row.id)).size).toBe(report.receipts.length)
+})
+
+test('shell descriptions, timeouts and wrapper choice do not establish an independent check', () => {
+  for (const shell of ['Bash', 'PowerShell']) {
+    const command = 'python metrics.py'
+    const { receipts: [original, renamed, wrapper, changed] } = collect(prompt(),
+      call('a', shell, { command, description: 'initial' }), result('a', 'score 0.5 in 14 s'),
+      call('b', shell, { timeout: 40000, description: 'independent test', command }), result('b', 'score 0.5 in 16 s'),
+      call('c', 'PowerShell', { command }), result('c', 'score 0.5 in 13 s'),
+      call('d', shell, { command: command + ' --held-out' }), result('d', 'score 0.7'))
+    expect(renamed!.digest).not.toEqual(original!.digest)
+    expect(renamed!.requestDigest).toBe(original!.requestDigest)
+    expect(wrapper!.requestDigest).toBe(original!.requestDigest)
+    expect(changed!.requestDigest).not.toBe(original!.requestDigest)
+  }
+})
+
+test('only successful, parseable and source-bound self calls become independent checkpoints', () => {
+  const input = { action: 'review', ids: ['a'] }
+  const data = { status: 'ok', review: 'recorded' }
+  const rows = [prompt(), call('a', STUDY_TOOL_NAME, input), result('a', JSON.stringify(data), data),
+    call('b', STUDY_TOOL_NAME), result('b', JSON.stringify(data), undefined, true),
+    call('c', STUDY_TOOL_NAME), result('c', 'not json'),
+    call('d', STUDY_TOOL_NAME), result('d', JSON.stringify(data), { status: 'different' })]
+  const report = collect(...rows)
+  expect(report.receipts).toEqual([])
+  expect(report.checkpoints).toEqual([{ input, result: data, index: 2 }])
+  input.ids.push('changed')
+  data.status = 'changed'
+  expect(report.checkpoints[0]).toMatchObject({ input: { ids: ['a'] }, result: { status: 'ok' } })
+})
+
+test('cleared outputs, notices, non-text contents and oversized results cannot prove an exact claim', () => {
+  const report = collect(prompt(),
+    call('a'), result('a', '[Old tool result content cleared]', { type: 'text', file: { content: 'private' } }),
+    call('b', 'Bash'), result('b', '<persisted-output>\nPreview only\n</persisted-output>'),
+    call('c'), result('c', [{ type: 'image', source: { data: 'private' } }]),
+    call('d'), result('d', 'x'.repeat(2_000_000)),
+    call('e', 'Bash'), result('e', '(Bash completed with no output)'))
+  expect(report.truncated).toBe(true)
+  expect(report.receipts.map(r => r.state)).toEqual(['partial', 'partial', 'partial', 'partial', 'partial'])
+  expect(report.receipts.every(r => !r.text)).toBe(true)
+})

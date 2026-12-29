@@ -1,0 +1,265 @@
+import { fingerprint, isRecallPrompt, parts, type HistoryRow } from '../../services/research/context/history.js'
+import type { Message } from '../../types/message.js'
+import { stripLineNumberPrefix } from '../../utils/file.js'
+import { PERSISTED_OUTPUT_TAG, TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
+import { FILE_UNCHANGED_STUB } from '../FileReadTool/prompt.js'
+
+export const STUDY_TOOL_NAME = 'ResearchStudy'
+
+export type StudyReceipt = {
+  id: string
+  started: number
+  index: number
+  tool: string
+  kind: 'discovery' | 'read' | 'command' | 'write' | 'delegate' | 'other'
+  state: 'ok' | 'failed' | 'pending' | 'partial'
+  digest: string
+  requestDigest: string
+  artifact?: string
+  /** Only a complete, contiguous built-in Read can establish whole-file coverage. */
+  complete?: boolean
+  /** A matching built-in write started before this read finished in this turn. */
+  generated?: boolean
+  /** Local exact-match material only. Never serialize this field into tool output. */
+  text: string
+}
+
+type StudyHistory = {
+  available: boolean
+  receipts: StudyReceipt[]
+  truncated: boolean
+  checkpoints: { input: unknown, result: unknown, index: number }[]
+}
+type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
+type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
+type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
+type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
+type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest'>
+
+const maxRows = 4096
+const maxCalls = 256
+const maxText = 128 * 1024
+const maxTurnChars = 2 * 1024 * 1024
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function visible(row: Row) {
+  return !row.isMeta && !row.isSynthetic && !row.isApiErrorMessage && !row.agentId && !row.isSidechain &&
+    !row.isVirtual && !row.isVisibleInTranscriptOnly && !row.sourceToolUseID && !row.isCompactSummary &&
+    (!row.origin || row.origin.kind === 'human')
+}
+
+function kindOf(tool: string): StudyReceipt['kind'] {
+  switch (tool) {
+    case 'Glob': case 'Grep': case 'WebSearch': return 'discovery'
+    case 'Read': case 'WebFetch': return 'read'
+    case 'Bash': case 'PowerShell': return 'command'
+    case 'Write': case 'Edit': case 'NotebookEdit': return 'write'
+    case 'Agent': case 'Task': return 'delegate'
+    default: return 'other'
+  }
+}
+
+// Use only model-visible text, never toolUseResult's raw file/command output.
+function visibleText(content: unknown, history: StudyHistory) {
+  if (typeof content === 'string' && content.length <= maxText) return content
+  if (Array.isArray(content) && content.length <= 256) {
+    let size = 0
+    const lines: string[] = []
+    for (const block of content) {
+      if (block?.type !== 'text' || typeof block.text !== 'string') return ''
+      size += block.text.length + 1
+      if (size > maxText) {
+        history.truncated = true
+        return ''
+      }
+      lines.push(block.text)
+    }
+    return lines.join('\n')
+  }
+  if (typeof content === 'string' || Array.isArray(content)) history.truncated = true
+  return ''
+}
+
+function artifactKey(tool: string, input: Record<string, unknown>) {
+  if (tool === 'WebFetch' && typeof input.url === 'string' && input.url.length <= 8192) {
+    try {
+      const url = new URL(input.url)
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+      url.hash = ''
+      for (const key of [...url.searchParams.keys()]) {
+        if (/^(?:utm_\w+|gclid|fbclid)$/i.test(key)) url.searchParams.delete(key)
+      }
+      url.searchParams.sort()
+      return fingerprint(['web', url.href])
+    } catch { return }
+  }
+  const path = input.file_path
+  if (['Read', 'Write', 'Edit'].includes(tool) && typeof path === 'string' && path.trim()) {
+    return fingerprint(['file', path])
+  }
+}
+
+function readText(text: string, details: Record<string, unknown>, input: Record<string, unknown>) {
+  const empty = { text: '', complete: false }
+  if ((details.type && details.type !== 'text') || text.startsWith(FILE_UNCHANGED_STUB) ||
+      /^PDF (file read|pages extracted):/.test(text)) return empty
+  // Read adds cat -n prefixes, optional file freshness and system reminders.
+  const numbered: string[] = []
+  let first = -1
+  for (const line of text.split(/\r?\n/)) {
+    const prefix = /^ *(\d+)[\u2192\t]/.exec(line)
+    if (!prefix) continue
+    if (!numbered.length) first = Number(prefix[1])
+    if (Number(prefix[1]) !== first + numbered.length) return empty
+    numbered.push(stripLineNumberPrefix(line))
+  }
+  if (!numbered.length) return text.includes('<system-reminder>') ? empty : { text, complete: false }
+  const body = numbered.join('\n')
+  const file = record(details.file) ? details.file : {}
+  // Compare against the typed metadata, but never recover hidden bytes from it.
+  const complete = details.type === 'text' && !details.truncated && !file.truncated && !file.truncatedByBytes &&
+    (first === 1 || first === 0) && first === (input.offset ?? 1) && first === file.startLine &&
+    numbered.length === file.numLines && file.numLines === file.totalLines &&
+    typeof input.file_path === 'string' && input.file_path === file.filePath && body === file.content && !!body.trim()
+  return { text: body, complete }
+}
+
+function classify(pair: Pair, input: Record<string, unknown>, text: string, launches: Map<string, Launch | null>) {
+  const { call, metadata, index, block } = pair
+  const details = record(metadata) ? metadata : {}
+  let kind = kindOf(call.tool)
+  let state: StudyReceipt['state'] = 'ok'
+  let complete = false
+  let started = call.started
+  // A changed label, timeout or shell wrapper is not a new analysis method.
+  let requestDigest = kind === 'command' && typeof input.command === 'string'
+    ? fingerprint(['command', input.command.trim()]) : fingerprint([call.tool, input])
+  if (block.is_error || details.isError === true) {
+    state = 'failed'
+  } else if (kind === 'command') {
+    if (details.interrupted || (typeof details.exitCode === 'number' && details.exitCode !== 0)) {
+      state = 'failed'
+    } else if (details.backgroundTaskId || input.run_in_background === true ||
+        /^Command (?:running in background|was manually backgrounded by user|exceeded .* moved to the background) with ID:/m.test(text)) {
+      state = 'pending'
+      const job = details.backgroundTaskId
+      if (typeof job === 'string' && job) {
+        launches.set(job, launches.has(job) ? null : { started, index, requestDigest })
+      }
+    }
+  } else if (call.tool === 'TaskOutput') {
+    const task = record(details.task) ? details.task : {}
+    const launch = typeof input.task_id === 'string' ? launches.get(input.task_id) : undefined
+    if (task.task_type === 'local_bash' && task.task_id === input.task_id && launch && launch.index < call.started) {
+      kind = 'command'
+      // Polling an old task cannot satisfy a requirement to execute after a checkpoint.
+      started = launch.started
+      requestDigest = launch.requestDigest
+    }
+    if (task.status === 'failed' || task.status === 'killed' || task.error ||
+        (typeof task.exitCode === 'number' && task.exitCode !== 0)) state = 'failed'
+    else if (details.retrieval_status === 'not_ready' || details.retrieval_status === 'timeout' ||
+        task.status === 'running' || task.status === 'pending') state = 'pending'
+    else if (details.retrieval_status !== 'success' || task.status !== 'completed' ||
+        (kind === 'command' && task.exitCode !== 0)) state = 'partial'
+    text = /(?:^|\n)<output>\n([\s\S]*)\n<\/output>$/.exec(text)?.[1] ?? ''
+  } else if (kind === 'delegate' && (details.status === 'async_launched' ||
+      input.run_in_background === true || text.startsWith('Async agent launched successfully.'))) {
+    state = 'pending'
+  } else if (call.tool === 'Read') {
+    const read = readText(text, details, input)
+    text = read.text
+    complete = read.complete
+  }
+  if (state === 'ok' && !text.trim()) state = 'partial'
+  return { kind, state, text, started, requestDigest, ...(call.tool === 'Read' && { complete }) }
+}
+
+/** Collect only completed protocol pairs within the current main human turn.
+ * Result order and start order both matter: calls in one batch cannot verify each other. */
+export function collectStudyReceipts(messages: readonly Message[], agentId?: string): StudyHistory {
+  const history: StudyHistory = { available: false, receipts: [], truncated: false, checkpoints: [] }
+  if (agentId) return history
+  const rows: readonly Row[] = messages
+  let start = rows.length - 1
+  for (; start >= 0; start--) {
+    const row = rows[start]!
+    if (rows.length - start > maxRows || row.isCompactSummary || row.subtype === 'compact_boundary' ||
+        row.type === 'scope-gap' || (Array.isArray(row.message?.content) && row.message.content.length > 512)) {
+      return { ...history, truncated: true }
+    }
+    if (row.type === 'user' && visible(row) && isRecallPrompt(row)) break
+  }
+  if (start < 0 || !rows[start]!.uuid) return history
+  const prompt = rows[start]!.uuid
+  const calls = new Map<string, Call>()
+  const seen = new Set<string>()
+  const invalid = new Set<string>()
+  const pairs: Pair[] = []
+  for (let index = start + 1; index < rows.length; index++) {
+    const row = rows[index]!
+    if ((row.type !== 'assistant' && row.type !== 'user') || !visible(row) || !row.uuid) continue
+    const blocks: Block[] = parts(row)
+    for (const block of blocks) {
+      const use = row.type === 'assistant' && block.type === 'tool_use'
+      if (!use && !(row.type === 'user' && block.type === 'tool_result')) continue
+      const id = use ? block.id : block.tool_use_id
+      if (typeof id !== 'string' || !id.trim() || id.length > 512) continue
+      if (use) {
+        if (calls.has(id) || seen.has(id) || !block.name || block.name.length > 256) invalid.add(id)
+        else calls.set(id, { id, tool: block.name, input: block.input, uuid: row.uuid, started: index })
+      } else {
+        const call = calls.get(id)
+        if (!call || seen.has(id) || row.sourceToolAssistantUUID !== call.uuid || call.uuid === row.uuid) invalid.add(id)
+        else pairs.push({ call, block, uuid: row.uuid, index, metadata: blocks.length === 1 ? row.toolUseResult : undefined })
+        seen.add(id)
+      }
+      if (calls.size > maxCalls || seen.size > maxCalls || invalid.size > maxCalls) return { ...history, truncated: true }
+    }
+  }
+
+  history.available = true
+  const launches = new Map<string, Launch | null>()
+  const writes = new Map<string, number>()
+  let remaining = maxTurnChars
+  for (const pair of pairs) {
+    const { call, block, index, metadata } = pair
+    if (invalid.has(call.id) || !record(call.input)) continue
+    let request: string
+    try { request = JSON.stringify(call.input) } catch { continue }
+    let text = visibleText(block.content, history)
+    remaining -= request.length + text.length
+    if (remaining < 0) {
+      history.truncated = true
+      break
+    }
+    if (text.startsWith(PERSISTED_OUTPUT_TAG) || text === TOOL_RESULT_CLEARED_MESSAGE ||
+        text === `(${call.tool} completed with no output)`) text = ''
+    if (call.tool === STUDY_TOOL_NAME) {
+      if (!text || block.is_error) continue
+      try {
+        const result: unknown = JSON.parse(text)
+        if (!record(result) || (metadata !== undefined && fingerprint(metadata) !== fingerprint(result))) continue
+        history.checkpoints.push({ input: JSON.parse(request), result, index })
+      } catch { /* A partial or malformed checkpoint is not evidence. */ }
+      continue
+    }
+    const result = classify(pair, call.input, text, launches)
+    const digest = fingerprint(result.text)
+    const artifact = artifactKey(call.tool, call.input)
+    if (artifact && result.kind === 'write' && result.state !== 'failed') {
+      writes.set(artifact, Math.min(writes.get(artifact) ?? Infinity, call.started))
+    }
+    const id = fingerprint([prompt, call.uuid, call.id, pair.uuid, result.requestDigest, digest, result.state]).slice(0, 24)
+    history.receipts.push({ id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) })
+  }
+  for (const receipt of history.receipts) {
+    if (receipt.tool === 'Read') {
+      receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact) ?? Infinity) < receipt.index
+    }
+  }
+  return history
+}
