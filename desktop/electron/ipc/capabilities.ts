@@ -460,6 +460,7 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.filesReadResearchTableHeader]: isResearchTablePath,
   [ELECTRON_IPC_CHANNELS.filesInspectResearchDataset]: isResearchDatasetPath,
   [ELECTRON_IPC_CHANNELS.filesListResearchPapers]: isResearchDirectoryPath,
+  [ELECTRON_IPC_CHANNELS.filesListResearchData]: isResearchDirectoryPath,
   [ELECTRON_IPC_CHANNELS.powerSetPreventSleepWhileRunning]: booleanPayload,
   [ELECTRON_IPC_CHANNELS.powerGetIdleActionState]: noPayload,
   [ELECTRON_IPC_CHANNELS.powerConfigureIdleAction]: isIdlePowerSettings,

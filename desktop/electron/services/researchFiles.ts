@@ -8,6 +8,7 @@ import { inspectResearchDatasetHeader } from './researchDataset'
 const MAX_PDF_BYTES = 32 * 1024 * 1024
 const MAX_TABLE_BYTES = 12 * 1024
 const LIST_LIMIT = 65 // 64 accepted sources and one overflow signal
+const DATA_LIST_LIMIT = 5 // four accepted data files and one overflow signal
 
 // Reject non-native paths, links (including parent junctions), and drives
 // which resolve to UNC shares. Never turn a relative request into an absolute
@@ -157,6 +158,34 @@ export function createResearchFiles(local: () => boolean) {
           if (paths.length > LIST_LIMIT) paths.pop()
         }
         return paths
+      })
+    },
+    listResearchData(absoluteDirectory: unknown) {
+      return submit(async () => {
+        if (!isResearchDirectoryPath(absoluteDirectory)) return null
+        const directory = path.normalize(absoluteDirectory)
+        if (!await localDirectory(directory)) return null
+        const before = await fs.lstat(directory, { bigint: true })
+        if (!before.isDirectory()) return null
+        const paths: string[] = []
+        for await (const entry of await fs.opendir(directory)) {
+          if (!local()) return null
+          if (!entry.isFile()) continue
+          const file = path.join(directory, entry.name)
+          if (!isResearchTablePath(file) && !isResearchDatasetPath(file)) continue
+          if (paths.length === DATA_LIST_LIMIT && file >= paths[DATA_LIST_LIMIT - 1]!) continue
+          // Only inventory names. Large tables can still expose a bounded header.
+          // Each reader separately checks the file identity when it is requested.
+          const stat = await fs.lstat(file, { bigint: true }).catch(() => null)
+          if (!stat?.isFile() || stat.nlink !== 1n || stat.size <= 0n || stat.size > Number.MAX_SAFE_INTEGER) continue
+          paths.push(file)
+          paths.sort()
+          if (paths.length > DATA_LIST_LIMIT) paths.pop()
+        }
+        if (!local() || !await localDirectory(directory)) return null
+        const after = await fs.lstat(directory, { bigint: true })
+        return after.isDirectory() && after.dev === before.dev && after.ino === before.ino &&
+          after.ctimeNs === before.ctimeNs && after.mtimeNs === before.mtimeNs ? paths : null
       })
     },
   }

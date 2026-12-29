@@ -146,6 +146,9 @@ export const browserHost: DesktopHost = {
     async listResearchPapers() {
       return null
     },
+    async listResearchData() {
+      return null
+    },
   },
   events: {
     async listen() {

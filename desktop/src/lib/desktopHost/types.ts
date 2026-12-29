@@ -843,6 +843,8 @@ export type DesktopHost = {
     inspectResearchDataset(absolutePath: string): Promise<ResearchDatasetMetadata>
     /** One level, sorted. A 65th path lets the caller report the 64-file import limit. */
     listResearchPapers(absoluteDirectory: string): Promise<string[] | null>
+    /** Local top-level candidate paths only. The fifth signals overflow, no file contents are read. */
+    listResearchData(absoluteDirectory: string): Promise<string[] | null>
   }
   events: {
     listen<T>(eventName: string, handler: (payload: T) => void): Promise<DesktopHostUnlisten>

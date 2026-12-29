@@ -163,6 +163,13 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
         }
       },
       listResearchPapers: path => invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchPapers, path).catch(() => null),
+      async listResearchData(directory) {
+        try {
+          return await invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchData, directory)
+        } catch {
+          return null
+        }
+      },
     },
     events: {
       listen: (_eventName, handler) => subscribe(ELECTRON_EVENT_CHANNELS.event, handler),
