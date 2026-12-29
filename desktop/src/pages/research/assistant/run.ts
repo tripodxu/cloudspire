@@ -6,7 +6,9 @@ import {
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
-import { requestsTrial, type ResearchRequest } from './intent'
+import { requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
+import type { PaperReading } from './paperReading'
+import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
 
 type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
@@ -28,6 +30,8 @@ export type Progress = {
   loaded?: Loaded
   runs: BoundRun[]
   tables?: LocalTable[]
+  paperReading?: PaperReading
+  repositoryReading?: RepositoryReading[]
   error?: TranslationKey
   model?: string
 }
@@ -109,6 +113,15 @@ export class ResearchSession {
     this.loaded = this.selection = this.papers = this.github = this.client = undefined
   }
 
+  async openEvent(item: RepositoryReading['items'][number]) {
+    if (!this.github || !item.url || this.closed) changed()
+    // Revalidate against the currently authorized, local activity feed.
+    const current = await this.github.readEvidence()
+    if (this.closed || !current.some(row => row.items.some(entry =>
+      entry.url === item.url && entry.text === item.text && entry.date === item.date))) changed()
+    await getDesktopHost().shell.open(item.url)
+  }
+
   private async connect() {
     const signal = this.controller.signal
     signal.throwIfAborted()
@@ -168,7 +181,16 @@ export class ResearchSession {
       this.excerpts = request.materials
     }
     this.localOnly ||= request.localOnly
-    if (!request.innovate && !request.samples.length) return update('ready')
+    if (!request.innovate && !request.samples.length) {
+      const scope = sourceReadingScope(request.question)
+      if (!scope) return update('ready')
+      update('reading')
+      const paperReading = scope !== 'github' ? await this.papers?.readEvidence() : undefined
+      signal.throwIfAborted()
+      const repositoryReading = scope !== 'papers' ? await this.github?.readEvidence() : undefined
+      signal.throwIfAborted()
+      return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading })
+    }
     const trials = request.samples.length
       ? await prepareAssistantTrials(request.samples, request.question, language, signal, request.tableFollowUp ? this.tables : undefined)
       : undefined

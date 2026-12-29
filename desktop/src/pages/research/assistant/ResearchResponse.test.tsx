@@ -96,6 +96,45 @@ it('requires confirmation before following a repository and reports partial publ
   expect(screen.queryByRole('button', { name: 'Follow' })).toBeNull()
 })
 
+it('compares local excerpts by section with original page locations and explicit gaps', async () => {
+  ready({ loaded, paperReading: { incomplete: true, papers: [
+    { title: 'First edition', items: [
+      { text: 'Daily rainfall totals', section: 'methods', page: 3, paragraph: 2, ocr: false },
+      { text: '<img src="not-an-image">', section: 'results', page: 8, paragraph: 5, ocr: true },
+    ] },
+    { title: 'Second edition', items: [
+      { text: 'Hourly station records', section: 'methods', page: 5, paragraph: 4, ocr: false },
+    ] },
+    { title: 'No usable text', items: [] },
+  ] } })
+  const { container } = show('Compare these papers\n' + paper, false)
+  expect(await screen.findByText('Daily rainfall totals')).toBeVisible()
+  expect(screen.getByText('Hourly station records')).toBeVisible()
+  expect(screen.getByText(/Page 3 · ¶ 2/)).toBeVisible()
+  expect(screen.getByText(/OCR · check original/)).toBeVisible()
+  expect(screen.getByText(/Some passages/)).toBeVisible()
+  expect(screen.getByText('No usable text')).toBeVisible()
+  expect(container.querySelector('img')).toBeNull()
+  expect(container).not.toHaveTextContent('Private studies')
+  expect(screen.queryByText(/Saved to the local library/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(container).toBeEmptyDOMElement()
+})
+
+it('shows verified local repository activity with its UTC date and avoids claiming code analysis', async () => {
+  ready({ loaded: { titles: [], readable: 0, repositories: ['org/repo'], incomplete: true },
+    repositoryReading: [{ name: 'org/repo', incomplete: true, items: [
+      { text: 'Correct the time axis', date: '2023-09-14', url: 'https://github.com/org/repo/issues/7' },
+    ] }],
+  })
+  show('Summarize updates to https://github.com/org/repo', false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Follow' }))
+  expect(await screen.findByText('Correct the time axis')).toBeVisible()
+  expect(screen.getByText(/2023-09-14 UTC/)).toBeVisible()
+  expect(screen.getByText(/Repository coverage is partial/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Open on GitHub' })).toBeVisible()
+})
+
 it('expands the selected papers and closes a local import without exposing its paths', async () => {
   ready({ loaded })
   const { container } = show(paper + '\nD:\\Private studies\\terrain.pdf', false)

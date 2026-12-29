@@ -9,6 +9,8 @@ import { getDesktopHost } from '@/lib/desktopHost'
 import { GitHubClient, messageFor, type Job, type Subscription } from '@/pages/research/github/client'
 import { normalizeArxiv, normalizeDoi } from '../../../../../src/server/services/research/library/bibliography'
 import { researchIdSchema } from '../../../../../src/shared/research'
+import { readPaperEvidence } from './paperReading'
+import { readRepositoryEvidence } from './repositoryReading'
 
 export class AssistantSourceError extends Error {
   constructor(readonly key: TranslationKey) {
@@ -160,7 +162,7 @@ export async function openAssistantPapers(
     const api = libraryApi(sessionId, state.revision, base, lifetime.signal)
     const selection = await choosePapers(api, inputs)
     lifetime.signal.throwIfAborted()
-    return { ...selection, close }
+    return { ...selection, close, readEvidence: () => readPaperEvidence(api, selection.picks, selection.titles) }
   } catch (error) {
     await close()
     signal.throwIfAborted()
@@ -245,6 +247,7 @@ export async function openAssistantGitHub(
     return {
       ids: selected.map(sub => sub.id), names: selected.map(sub => targets.get(sub.id)!),
       incomplete, inserted: sync ? inserted : undefined, publicOnly: true as const, close,
+      readEvidence: () => readRepositoryEvidence(client, selected, lifetime.signal),
     }
   } catch (error) {
     await close()

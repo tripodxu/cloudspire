@@ -16,13 +16,14 @@ const read = vi.fn()
 const poll = vi.fn()
 const create = vi.fn()
 const close = vi.fn()
+const open = vi.fn()
 const events: string[] = []
 let lose: () => void
 let selection: SelectionView
 
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
-  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read } }),
+  getDesktopHost: () => ({ files: { listResearchPapers: list, readResearchFile: read }, shell: { open } }),
 }))
 vi.mock('./sources', () => ({
   openAssistantPapers: (...args: unknown[]) => library(...args),
@@ -116,6 +117,51 @@ test('a folder and a repository are resolved before selection, then a question r
   expect(active()?.progress?.error).toBe('research.brainstorm.changed')
   expect(events.slice(-3)).toEqual(['release study', 'release github', 'release papers'])
   expect(startResearch('chat', turn({ reuse: true }))).toBe(false)
+})
+
+test('an explicit reading request uses the active local evidence without a model or a second import', async () => {
+  const papers = { incomplete: false, papers: [{ title: 'Paper', items: [
+    { text: 'Precipitation was recorded daily.', section: 'methods', page: 2, paragraph: 3, ocr: false },
+  ] }] }
+  const repos = [{ name: 'org/x', incomplete: true, items: [] }]
+  const readPapers = vi.fn(async () => papers)
+  const readRepo = vi.fn(async () => repos)
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence: readPapers, close: vi.fn() })
+  repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], readEvidence: readRepo, close: vi.fn() })
+  startResearch('chat', turn({ innovate: false, question: '请总结这篇论文的研究方法', repositories: ['org/x'] }))
+  await done()
+  expect(active()?.progress?.paperReading).toEqual(papers)
+  expect(readRepo).not.toHaveBeenCalled()
+  startResearch('chat', turn({ reuse: true, innovate: false, papers: [], question: '这个仓库最近有什么更新？' }))
+  await done()
+  expect(active()?.progress?.repositoryReading).toEqual(repos)
+  expect(active()?.progress?.paperReading).toBeUndefined()
+  expect(readPapers).toHaveBeenCalledTimes(1)
+  expect(library).toHaveBeenCalledTimes(1)
+  expect(repositories).toHaveBeenCalledTimes(1)
+  expect(create).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+  clearResearch('chat')
+  expect(active()).toBeUndefined()
+})
+
+test('opening a repository event requires an exact fresh match even after it was shown', async () => {
+  const item = { url: 'https://github.com/org/x/issues/12', date: '2024-05-01', text: 'New measurements' }
+  const evidence = [{ name: 'org/x', incomplete: false, items: [item] }]
+  const readEvidence = vi.fn().mockResolvedValueOnce(evidence).mockResolvedValueOnce(evidence)
+    .mockResolvedValueOnce([{ ...evidence[0], items: [{ ...item, text: 'Edited' }] }])
+  repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], readEvidence, close: vi.fn() })
+  const worker = new ResearchSession('chat', vi.fn())
+  const req = turn({ innovate: false, papers: [], question: '这个仓库最近有什么更新？', repositories: ['org/x'] })
+  await worker.run(req.request, 'zh', target, vi.fn())
+  expect(open).not.toHaveBeenCalled()
+  await worker.openEvent(item)
+  expect(open).toHaveBeenCalledWith(item.url)
+  await expect(worker.openEvent(item)).rejects.toThrow()
+  await worker.close()
+  await expect(worker.openEvent(item)).rejects.toThrow()
+  expect(open).toHaveBeenCalledTimes(1)
+  expect(readEvidence).toHaveBeenCalledTimes(3)
 })
 
 test('switch off imports only, local-only intent survives subsequent study questions', async () => {

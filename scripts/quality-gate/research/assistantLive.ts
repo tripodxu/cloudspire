@@ -8,7 +8,7 @@ import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test
 import { loadProviderIndex } from '../providerTargets'
 import { createResearchFiles } from '../../../desktop/electron/services/researchFiles'
 import { zh } from '../../../desktop/src/i18n/locales/zh'
-import { planResearch } from '../../../desktop/src/pages/research/assistant/intent'
+import { planResearch, sourceReadingScope } from '../../../desktop/src/pages/research/assistant/intent'
 import { prepareStudy } from '../../../desktop/src/pages/research/assistant/study'
 import type { BoundModel } from '../../../src/server/services/research/brainstorm/inference'
 
@@ -88,6 +88,35 @@ async function run(live: boolean) {
       }
       paperHost.choose(sessionId, op, picks, crypto.randomUUID())
     } finally { op.store.close() }
+    phase = 'local reading'
+    const { handlePapersApi } = await import('../../../src/server/api/research/papers')
+    const { readPaperEvidence } = await import('../../../desktop/src/pages/research/assistant/paperReading')
+    const offline = planResearch({
+      text: ['请对比这些论文的方法和结果', ...paths].join('\n'), workDir, attachments: [], enabled: false, reuse: false,
+    })
+    requireCondition(offline?.type === 'local' && !offline.innovate && offline.papers.length === picks.length &&
+      sourceReadingScope(offline.question) === 'papers', 'Offline reading intent failed')
+    // Dispatch the same local-only routes without opening a socket or sharing
+    // text with a model. Only locations, not the licensed passages, are logged.
+    const reading = await readPaperEvidence({
+      signal,
+      async post<T>(action: string, data: unknown) {
+        requireCondition(['overview', 'locate', 'review'].includes(action), 'Unexpected paper reading request')
+        const url = new URL('http://127.0.0.1/api/research/papers/' + action)
+        url.searchParams.set('sessionId', sessionId)
+        url.searchParams.set('revision', library.revision)
+        const response = await handlePapersApi(new Request(url, {
+          method: 'POST', signal, body: JSON.stringify(data),
+          headers: { Authorization: 'Bearer ' + env.CLOUDSPIRE_LOCAL_ACCESS_TOKEN, 'Content-Type': 'application/json' },
+        }), url, url.pathname.split('/').filter(Boolean), { requestKind: 'local-trusted' })
+        requireCondition(response.ok, 'Paper reading ' + action + ' failed (' + response.status + ')')
+        return await response.json() as T
+      },
+    }, picks, documents.map(([name]) => name))
+    const locations = reading.papers.map(paper => paper.items.map(({ page, paragraph, section, ocr }) =>
+      ({ page, paragraph, section, ocr })))
+    requireCondition(locations.length === documents.length && locations.every(items => items.length), 'Incomplete paper overview')
+    console.log(JSON.stringify({ localPassages: locations, incomplete: reading.incomplete }))
     const stages: string[] = []
     const replies: Array<{ stage: string; length: number; structured: boolean; metered: boolean }> = []
     let model: BoundModel | undefined

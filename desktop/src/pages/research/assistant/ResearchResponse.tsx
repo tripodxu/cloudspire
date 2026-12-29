@@ -6,6 +6,7 @@ import { useTranslation } from '@/i18n'
 import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
 import { clearResearch, confirmFollow, useResearchChannel } from './channel'
 import type { LocalTable } from './trials'
+import { OriginalPassages, RepositoryActivity } from './LocalReading'
 
 function numberLabel(value?: number | null) {
   return value == null ? '—' : String(Number(value.toPrecision(6)))
@@ -76,7 +77,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const waiting = request?.confirmFollow
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
-  const title = progress?.tables ? t('research.assistant.tableTitle')
+  const title = progress?.paperReading ? t('research.assistant.passages')
+    : progress?.repositoryReading ? t('research.github.title')
+    : progress?.tables ? t('research.assistant.tableTitle')
     : request?.samples.length ? t('research.brainstorm.trialInput.trial')
     : request?.innovate ? t('research.brainstorm.title')
       : request?.repositories.length ? t('research.github.title') : t('research.library.title')
@@ -114,14 +117,16 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
         {!!selected.repositories.length && <p>{request?.innovate && <>{t('research.github.title')} · </>}{selected.repositories.join(', ')} · {
           selected.inserted === undefined ? t('research.github.offline') : t('research.github.notice', { count: selected.inserted })
         }</p>}
-        {selected.incomplete && (selected.inserted !== undefined || !selected.repositories.length || request?.innovate) && (
+        {!progress?.repositoryReading && selected.incomplete && (selected.inserted !== undefined || !selected.repositories.length || request?.innovate) && (
           <p>{t('research.assistant.partial')}</p>
         )}
-        {!busy && !progress?.error && !request?.innovate && selected.readable > 0 &&
+        {!busy && !progress?.error && !progress?.paperReading && !request?.innovate && selected.readable > 0 &&
           <p>{t('research.assistant.imported')}</p>}
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
+      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} />}
+      {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
         <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>

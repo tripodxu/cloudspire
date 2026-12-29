@@ -138,6 +138,47 @@ it('imports sequentially, chooses the exact PDF and keeps an identifier-only edi
   expect(lost).not.toHaveBeenCalled()
 })
 
+it('reads only original passages in the selected revision and suppresses stale or reordered evidence', async () => {
+  const ref = { kind: 'paper', version: 1, sourceId: 'pdf', revision: 'pages', scopeId: 'local',
+    unitId: 'para', start: 0, end: 10, digest: 'c'.repeat(64) }
+  const hit = { status: 'verified', ref, quote: 'Dry spells', anchor: { page: 8, paragraph: 3, section: 'results', method: 'text' } }
+  let refs = [ref], records = [hit]
+  const { calls } = serve('papers', ({ route, body }) => {
+    if (route === 'import') return { items: [receipt] }
+    if (route === 'paper') return edition
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+    if (route === 'overview') {
+      expect(body).toEqual({ expectedPicks: [pick] })
+      return { refs, incomplete: false }
+    }
+    if (route === 'locate') {
+      expect(body).toEqual({ refs })
+      return { status: 'verified', records }
+    }
+    if (route === 'review') return [{ sourceId: 'pdf' }]
+  })
+  const result = await openAssistantPapers('chat', [input], new AbortController().signal, vi.fn())
+  const reading = await result.readEvidence()
+  expect(reading).toEqual({ incomplete: false, papers: [{ title: 'Paper', items: [{
+    text: 'Dry spells', section: 'results', page: 8, paragraph: 3, ocr: false,
+  }] }] })
+  expect(JSON.stringify(reading)).not.toContain(ref.digest)
+  expect(calls.some(c => c.route === 'chat')).toBe(false)
+  for (const change of [{ sourceId: 'other' }, { revision: 'newer' }, { kind: 'github' }]) {
+    refs = [{ ...ref, ...change }]
+    await expect(result.readEvidence()).rejects.toThrow()
+    expect(calls.at(-1)?.route).toBe('overview')
+  }
+  refs = [ref, { ...ref, unitId: 'later', digest: 'b'.repeat(64) }]
+  await expect(result.readEvidence()).rejects.toThrow()
+  records = [{ ...hit, ref: refs[1]! }, hit]
+  await expect(result.readEvidence()).rejects.toThrow()
+  records = [hit, { ...hit, ref: refs[1]!, quote: 'Short' }]
+  await expect(result.readEvidence()).rejects.toThrow()
+  await result.close()
+  await expect(result.readEvidence()).rejects.toThrow()
+})
+
 it.each([
   ['changed fingerprint', { ...file, fingerprint: 'other' }],
   ['revoked source', { ...file, revoked: true }],
