@@ -1096,6 +1096,13 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
           })
           if (requests.length !== 2 && !(secondCut && requests.length === 3)) return reply
           let stream = (await reply.text()).replace('"stop_reason":"tool_use"', '"stop_reason":"max_tokens"')
+          if (scenario === 'twice' && requests.length === 3) {
+            // The mock emitted a study call, even though guardStudyRetry must
+            // withhold its preview and drop the unfinished replacement.
+            expect(stream).toContain('"name":"ResearchStudy"')
+            expect(stream).toContain('"id":"replacement"')
+            expect(stream).toContain('"stop_reason":"max_tokens"')
+          }
           if (scenario === 'shorter') {
             // Cut the JSON string inside an SSE input delta, keeping the SSE envelope valid.
             const input = JSON.stringify(abandoned.input)
@@ -1115,7 +1122,9 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
       expect(record).toMatchObject({
         truncations: [
           { reply: 2, lastBlock: scenario === 'mixed' ? 'write' : 'study' },
-          ...(secondCut ? [{ reply: 3, lastBlock: scenario === 'cutText' ? 'text' : 'study' }] : []),
+          // lastBlock describes visible CLI events. Only text is visible
+          // during a guarded retry. Never infer a hidden block from the request.
+          ...(secondCut ? [{ reply: 3, lastBlock: scenario === 'cutText' ? 'text' : 'unknown' }] : []),
         ],
       })
       expect(JSON.stringify(record)).not.toContain('abandoned-input-marker')
@@ -1125,6 +1134,7 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
       expect(JSON.stringify(record)).not.toMatch(/abandoned-input-marker|unapproved extra work/)
       expect(requests.slice(2).join('')).not.toMatch(/abandoned-input-marker|Resume directly|"discarded"/)
       if (repair) {
+        expect(record.requests[2]).toMatchObject({ retryReminder: true, toolCount: 1 })
         const body = JSON.parse(requests[2]!)
         expect(body.tools.map((tool: { name: string }) => tool.name)).toEqual(['ResearchStudy'])
         expect(body.max_tokens).toBe(JSON.parse(requests[1]!).max_tokens)
