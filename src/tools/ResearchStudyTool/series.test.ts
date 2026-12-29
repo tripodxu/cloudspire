@@ -6,6 +6,79 @@ const instant: SeriesSpec = { time: 'recorded', value: 'reading', stepMinutes: 3
 const csv = (...rows: string[]) => ['recorded,reading', ...rows].join('\n')
 const stamp = (row: number, date: string) => ({ row, utc: date + ':00.000Z' })
 
+test('queries exact points in request order and never borrows values from another column or time', () => {
+  const text = [
+    'recorded,reading,other,q',
+    '2024-02-29T00:00Z,0,13,01',
+    '2024-02-29T00:30Z,-999,12,01',
+    '2024-02-29T01:00Z,NA,11,1',
+    '2024-02-29T02:00Z,-5,10,01',
+  ].join('\n')
+  const at = ['2024-02-28T21:00-05:00', '2024-02-29T00:30Z', '2024-02-29T02:30+01:00',
+    '2024-02-29T01:00Z', '2024-02-29T00:00Z']
+  const spec = { ...instant, at, quality: { column: 'q', allow: ['01'] }, missing: [-999] }
+  const result = summarizeSeries(text, spec)
+  expect(result.points).toEqual({
+    p0: { ...stamp(4, '2024-02-29T02:00'), status: 'ok', value: -5 },
+    p1: { ...stamp(2, '2024-02-29T00:30'), status: 'missing' },
+    p2: { utc: '2024-02-29T01:30:00.000Z', status: 'absent' },
+    p3: { ...stamp(3, '2024-02-29T01:00'), status: 'qualityRejected' },
+    p4: { ...stamp(1, '2024-02-29T00:00'), status: 'ok', value: 0 },
+  })
+  expect(summarizeSeries(text, { ...spec, value: 'other' }).points).toMatchObject({
+    p0: { value: 10 }, p1: { value: 12 }, p4: { value: 13 },
+  })
+  expect(result).toMatchObject({ valid: 2, missing: 1, qualityRejected: 1, missingSteps: 1 })
+})
+
+test('point lookups share exact window labels with change without extending the desktop label API', () => {
+  const data = csv('2020-03-01T00:00,9', '2020-03-01T00:30,NA')
+  const change = { from: '2020-02-29T23:30Z', to: '2020-03-01T00:00Z' }
+  const spec = { ...instant, zone: 'Z', stamp: 'end' as const, durationMinutes: 60, change }
+  const result = summarizeSeries(data, { ...spec, at: [change.from, change.to, '2020-03-01T00:30Z'] })
+  expect(result.change).toEqual(summarizeSeries(data, spec).change)
+  expect(result.change?.from).toEqual({ status: 'absent' })
+  expect(result.points).toEqual({
+    p0: { status: 'absent', utc: '2020-02-29T23:30:00.000Z' },
+    p1: { ...stamp(1, '2020-03-01T00:00'), status: 'ok', value: 9,
+      start: '2020-02-29T23:00:00.000Z', end: '2020-03-01T00:00:00.000Z' },
+    p2: { ...stamp(2, '2020-03-01T00:30'), status: 'missing',
+      start: '2020-02-29T23:30:00.000Z', end: '2020-03-01T00:30:00.000Z' },
+  })
+  const labels = { time: instant.time, value: instant.value, change, at: [change.to] }
+  expect(() => compareSeriesLabels(csv(change.to + ',9'), labels)).toThrow()
+})
+
+test('rejects invalid, repeated UTC or oversized point requests and supports twelve distinct instants', () => {
+  const at = Array.from({ length: 12 }, (_, i) => '2020-01-01T' + String(i).padStart(2, '0') + ':00Z')
+  for (const invalid of [
+    [], [...at, '2020-01-01T12:00Z'], at[0], [0], ['2022-02-29T00:00Z'], ['2020-01-01T00:00'],
+    ['2020-01-01T00:00-00:00'], ['2020-01-01T12:00+14:01'], [at[0], at[0]],
+    [at[0], '2019-12-31T19:00:00-05:00'], ['0001-01-01T00:00+14:00'],
+  ]) expect(seriesSpec.safeParse({ ...instant, zone: 'Z', at: invalid }).success).toBe(false)
+  const result = summarizeSeries(csv(at[11] + ',2'), { ...instant, at })
+  expect(Object.keys(result.points!)).toEqual(at.map((_, i) => 'p' + i))
+  expect(result.points?.p11).toEqual({ ...stamp(1, '2020-01-01T11:00'), status: 'ok', value: 2 })
+})
+
+test('point selectors leave clock identity intact and arbitrary column names out of the result', () => {
+  const series = { ...instant, time: 'private_time', value: 'private_value', zone: '+05:45' }
+  const input = (extra: Partial<SeriesSpec>) => timelineInput.parse({
+    action: 'series', objective: 'a', source: 'e'.repeat(24), series: { ...series, ...extra },
+  })
+  const at = ['2000-01-01T05:45+05:45']
+  const selected = input({ at })
+  expect(seriesSignature(selected)).toBe(seriesSignature(input({})))
+  expect(seriesSignature(selected)).not.toBe(seriesSignature(input({ at, time: 'another' })))
+  expect(seriesSignature(selected)).not.toBe(seriesSignature(input({ at, value: 'another' })))
+  expect(seriesSignature(selected)).not.toBe(seriesSignature(input({ at, zone: 'Z' })))
+  const output = measuredSeries('private_time,private_value\n2000-01-01T05:45,0', selected)
+  expect(output.settings).toMatchObject({ at })
+  expect(output.statistics).toMatchObject({ points: { p0: { ...stamp(1, '2000-01-01T00:00'), value: 0 } } })
+  expect(output.statistics).not.toHaveProperty('at')
+  expect(JSON.stringify(output)).not.toContain('private')
+})
+
 test('compares irregular, offset-labelled rows without claiming a cadence or observation window', () => {
   const data = [
     'recorded\treading\tq',

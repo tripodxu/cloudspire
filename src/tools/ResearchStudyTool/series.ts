@@ -12,6 +12,12 @@ const comparisons = {
   eq: (x: number, target: number) => x === target,
 }
 const endpoint = z.string().max(32).describe('Exact row label as an ISO time with Z or an explicit UTC offset')
+const at = z.array(endpoint).min(1).max(12).refine(labels => {
+  if (labels.length > 12) return false
+  const instants = labels.map(knownInstant)
+  return !instants.includes(null) && new Set(instants).size === labels.length
+}, 'Use distinct, valid ISO instants with explicit UTC offsets')
+  .describe('Exact labels in request order. Only an ok point has a value. Never interpolate.')
 const change = z.strictObject({ from: endpoint, to: endpoint }).refine(({ from, to }) => {
   const start = knownInstant(from), end = knownInstant(to)
   return start !== null && end !== null && start < end
@@ -37,6 +43,7 @@ export const seriesSpec = z.strictObject({
   durationMinutes: minutes.optional().describe('Required for start and end only. Use the actual fixed window duration.'),
   threshold: z.strictObject({ op: z.enum(['gt', 'gte', 'lt', 'lte', 'eq']), value: z.number() }).optional(),
   change: change.optional(),
+  at: at.optional(),
 }).refine(spec => spec.time !== spec.value, 'Select distinct time and value columns')
   .refine(spec => !spec.quality || ![spec.time, spec.value].includes(spec.quality.column), 'Use a separate quality column')
   .refine(spec => (spec.stamp === 'instant') === (spec.durationMinutes === undefined),
@@ -48,7 +55,7 @@ export type SeriesSpec = z.infer<typeof seriesSpec>
 function timeline(text: string, spec: SeriesSpec | LabelSpec) {
   if (text.length > 4_194_304) throw Error('Series exceeds the table size limit')
   if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain CSV or TSV with LF or CRLF line endings')
-  const quality = spec.change && spec.quality
+  const quality = spec.change || ('at' in spec && spec.at) ? spec.quality : undefined
   const { fields, records, cells } = table(text, [spec.time, spec.value, ...quality ? [quality.column] : []])
   if (records.length > 100_000) throw Error('Series exceeds the 100000 row limit')
   const column = fields.indexOf(spec.time)
@@ -90,22 +97,39 @@ function iso(ms: number) {
   return date.toISOString()
 }
 
-function endpointDifference<P extends { row: number, utc: string }>(
+// Both timestamps and valid row ordinals are strictly increasing. Look up
+// each point without building a row map or scanning the series again.
+function exactIndex(sorted: readonly number[], target: number) {
+  let lo = 0, hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (sorted[mid]! < target) lo = mid + 1
+    else hi = mid
+  }
+  return sorted[lo] === target ? lo : -1
+}
+
+function observed<P extends { row: number, utc: string }>(
   { times, rejected, sample }: ReturnType<typeof timeline>,
+  ms: number,
+  point: (row: number) => P,
+) {
+  const index = exactIndex(times, ms)
+  if (index < 0) return { status: 'absent' } as const
+  const row = index + 1
+  const sampleIndex = exactIndex(sample.ordinals, row)
+  if (sampleIndex < 0) return { ...point(row), status: rejected?.[index] ? 'qualityRejected' : 'missing' } as const
+  return { ...point(row), status: 'ok', value: sample.reference[sampleIndex]! } as const
+}
+
+function endpointDifference<P extends { row: number, utc: string }>(
+  data: ReturnType<typeof timeline>,
   request: LabelSpec['change'],
   point: (row: number) => P,
 ) {
-  const { reference: values, ordinals } = sample
-  function observed(label: string) {
-    const index = times.indexOf(knownInstant(label)!)
-    if (index < 0) return { status: 'absent' } as const
-    const row = index + 1
-    const sampleIndex = ordinals.indexOf(row)
-    if (sampleIndex < 0) return { ...point(row), status: rejected?.[index] ? 'qualityRejected' : 'missing' } as const
-    return { ...point(row), status: 'ok', value: values[sampleIndex]! } as const
-  }
-
-  const from = observed(request.from), to = observed(request.to)
+  const { times, rejected, sample: { ordinals } } = data
+  const from = observed(data, knownInstant(request.from)!, point)
+  const to = observed(data, knownInstant(request.to)!, point)
   if (from.status === 'absent' || to.status === 'absent') return { status: 'unavailable', from, to } as const
 
   // Count exclusions only among existing records strictly between the endpoints.
@@ -149,6 +173,12 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
     if (stamp === 'instant') return { row, utc }
     const start = stamp === 'start' ? ms : ms - duration
     return { row, utc, start: iso(start), end: iso(start + duration) }
+  }
+
+  function requested(label: string) {
+    const ms = knownInstant(label)!
+    const result = observed(data, ms, point)
+    return result.status === 'absent' ? { ...result, utc: iso(ms) } : result
   }
 
   function difference(request: NonNullable<SeriesSpec['change']>) {
@@ -195,5 +225,6 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
     max: extreme(values.reduce((a, b) => Math.max(a, b))),
     ...(threshold && { threshold: matches(threshold) }),
     ...(spec.change && { change: difference(spec.change) }),
+    ...(spec.at && { points: Object.fromEntries(spec.at.map((label, i) => ['p' + i, requested(label)] as const)) }),
   }
 }
