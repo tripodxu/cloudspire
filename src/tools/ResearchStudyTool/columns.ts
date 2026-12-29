@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { groupTimeAxis, type TimeAxis } from './timeAxis.js'
+import { groupTimeAxis, type TimeAxis, type TimeWindow } from './timeAxis.js'
 
 const name = z.string().trim().min(1).max(128)
 export const columnSpec = z.strictObject({
@@ -107,6 +107,66 @@ function table(text: string, selected: string[] = []) {
     return values
   }
   return { fields, records, cells }
+}
+
+export type TableSample = { text: string; columns?: Columns; time?: string }
+
+// This only detects copies of a scored table or a verifiable row/column
+// projection. A failed match says nothing about upstream independence.
+export function sharedTableSample(a: TableSample, b: TableSample) {
+  const analyses = [a, b].filter(item => item.columns)
+  if (!analyses.length || [a, b].some(({ text }) =>
+    text.length > 1_048_576 || text.includes('\0') || /\r(?!\n)/.test(text))) return false
+  try {
+    const tables = [table(a.text), table(b.text)]
+    if (tables.some(t => !t.records.length || t.fields.length > 256 ||
+        t.records.length * t.fields.length > 100_000)) return false
+    tables.sort((x, y) => x.records.length - y.records.length || x.fields.length - y.fields.length)
+    const small = tables[0]!, large = tables[1]!
+    const fields = small.fields
+    if (!fields.every(name => large.fields.includes(name))) return false
+    const numeric = new Set<string>()
+    const fills = new Set<number>()
+    let keyed = false
+    for (const { columns, time } of analyses) {
+      const { reference, estimate, baseline, keys, missing: sentinels } = columns!
+      for (const value of sentinels ?? []) fills.add(value)
+      for (const name of [reference, estimate, baseline]) if (name && fields.includes(name)) numeric.add(name)
+      const ids = [...(keys ?? []), ...(time ? [time] : [])]
+      if (ids.length && ids.every(name => fields.includes(name))) keyed = true
+    }
+    if (!numeric.size || (!keyed && (numeric.size < 2 ||
+        (small.records.length === 1 && large.records.length > 1)))) return false
+
+    // Retain multiplicities. Text identifiers such as 001 are distinct
+    // from 1, even though 1.0 and 1e0 on a scored axis are equivalent.
+    let observed = false
+    const remaining = new Map<string, number>()
+    for (const current of [small, large]) {
+      const indices = fields.map(name => current.fields.indexOf(name))
+      for (const row of current.records) {
+        const cells = current.cells(row)
+        const values = indices.map((index, i) => {
+          const raw = cells[index]!.trim()
+          if (!numeric.has(fields[i]!)) return raw
+          if (missing(raw)) return null
+          const value = decimal(raw)
+          if (value === null) throw Error('Not a numeric sample')
+          if (current === small && !fills.has(value)) observed = true
+          return value
+        })
+        const key = JSON.stringify(values)
+        const count = remaining.get(key) ?? 0
+        if (current === small) remaining.set(key, count + 1)
+        else if (count === 1) remaining.delete(key)
+        else if (count > 1) remaining.set(key, count - 1)
+      }
+    }
+    return observed && !remaining.size
+  } catch {
+    // Prose or malformed tables cannot establish a tabular relationship.
+    return false
+  }
 }
 
 type ColumnProfile = {
@@ -283,12 +343,12 @@ function score(sample: Sample, columns: Columns) {
  * minus reference. Population standard deviations divide by n. Pearson r is
  * relative to the reference, and null for fewer than two pairs or a constant
  * series. A perfect baseline has no defined MSE skill score. */
-export function scoreTable(text: string, columns: Columns, time?: TimeAxis) {
+export function scoreTable(text: string, columns: Columns, time?: TimeAxis, window?: TimeWindow) {
   const selected = columnSpec.parse(columns)
   const { sample, timestamps } = parseSample(text, selected, time)
   const stats = score(sample, selected)
   if (!time) return { ...stats, aggregate: undefined }
-  const { groups, labels, interval, reduction } = groupTimeAxis(time, timestamps)
+  const { groups, labels, interval, reduction } = groupTimeAxis(time, timestamps, window)
   const reduce = (values: number[]) => groups.map(indices => {
     const total = accumulator()
     for (const index of indices) total.add(values[index]!)

@@ -108,3 +108,31 @@ test('rejects ambiguous or impossible labels, malformed axes and excessive input
   expect(() => groupTimeAxis(daily, ['private-source'.repeat(500)])).toThrow(/^((?!private-source).)+$/)
   expect(() => groupTimeAxis({ ...hourly, stamp: 'end' }, ['0001-01-01T00:00Z'])).toThrow(/calendar range/)
 })
+
+test('checks both physical boundaries after end stamping, calendar shifts and chronological sorting', () => {
+  const axis = { ...hourly, stamp: 'end' as const, bucketOffset: '+05:30' }
+  const labels = sequence('2024-02-29T19:30Z', 24).reverse()
+  const local = { start: '2024-03-01T00:00+05:30', end: '2024-03-02T00:00+05:30' }
+  expect(groupTimeAxis(axis, labels, local).labels).toEqual(['2024-03-01'])
+  expect(groupTimeAxis(axis, labels, { start: '2024-02-29T18:30Z', end: '2024-03-01T18:30Z' }).labels).toEqual(['2024-03-01'])
+  for (const bounds of [
+    { ...local, start: '2024-03-01T00:00Z' }, { ...local, end: '2024-03-02T00:00Z' }, { end: local.end },
+  ]) expect(() => groupTimeAxis(axis, labels, bounds)).toThrow(/coverage/i)
+  const points = { ...hourly, stamp: 'instant' as const, reduction: 'mean' as const }
+  const utc = sequence('2024-03-01T00:00Z', 24)
+  const first = utc[0]!
+  expect(() => groupTimeAxis({ ...points, reduction: 'sum' }, utc)).toThrow(/instant/i)
+  expect(() => groupTimeAxis(points, utc, { start: first.replace('Z', '-00:00'), end: utc[23]! })).toThrow(/coverage/i)
+  expect(groupTimeAxis(points, utc, { start: first, end: utc[23]! }).groups[0]).toHaveLength(24)
+  expect(() => groupTimeAxis(points, utc, { start: first, end: '2024-03-02T00:00Z' })).toThrow(/coverage/i)
+})
+
+test('calendar support includes variable month lengths and the complete leap day', () => {
+  const year = { start: '2024-01-01T00:00Z', end: '2025-01-01T00:00Z' }
+  expect(groupTimeAxis(monthly, months('2024'), year).labels).toEqual(['2024'])
+  expect(() => groupTimeAxis(monthly, months('2023'), year)).toThrow(/coverage/i)
+  const leap = days('2024-02-01', 29)
+  const february = { start: '2024-02-01T00:00Z', end: '2024-03-01T00:00Z' }
+  expect(groupTimeAxis(daily, leap, february).labels).toEqual(['2024-02'])
+  expect(() => groupTimeAxis(daily, leap, { ...february, end: '2024-02-29T00:00Z' })).toThrow(/coverage/i)
+})

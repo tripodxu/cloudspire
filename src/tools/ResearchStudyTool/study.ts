@@ -2,8 +2,8 @@ import { z } from 'zod/v4'
 import { groundedResearchText } from '../../shared/researchProse.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
-import { columnSpec, scoreTable } from './columns.js'
-import { timeAxisSpec } from './timeAxis.js'
+import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
+import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { auditLink, evidenceLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
@@ -45,6 +45,7 @@ type State = {
   plan: Plan
   index: number
   sources: StudySources
+  samples: Map<string, TableSample>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
 }
@@ -88,18 +89,25 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
   }
   try {
     const pair = state.comparisons.get(input.objective)?.input.comparison
-    if (input.time?.reduction === 'sum' && pair &&
-        (pair.left.statistic !== 'accumulation' || pair.right.statistic !== 'accumulation')) {
+    if (input.time && pair && (input.time.stamp === 'instant') !== (pair.left.statistic === 'instant')) {
+      return revise('alignment', 'Match point observations to instant stamps. Use start or end stamps for interval measurements, or complete calendar days or months.')
+    }
+    if (input.time?.reduction === 'sum' && (input.time.stamp === 'instant' || (pair &&
+        (pair.left.statistic !== 'accumulation' || pair.right.statistic !== 'accumulation')))) {
       return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
     }
-    const statistics = scoreTable(source.text, input.columns, input.time)
+    // Alignment already requires both fields to cover the same UTC range.
+    const statistics = scoreTable(source.text, input.columns, input.time, pair?.left)
     if (pair && (pair.left.coverage?.expected !== statistics.rows || pair.right.coverage?.expected !== statistics.rows ||
         pair.left.coverage?.valid !== statistics.valid || pair.right.coverage?.valid !== statistics.valid)) {
       return revise('coverage', 'Measured row counts disagree with declared coverage. Reconcile gaps on a common sample. Check the requested source hash and scope, then compare again.')
     }
     return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash, statistics,
-      next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions. Challenge with a distinct check and cite a numeric metric path in review.' }
+      next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
+        (pair && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
+        ' Challenge with a distinct check and cite a numeric metric path in review.' }
   } catch (error) {
+    if (error instanceof TimeCoverageError) return revise('coverage', error.message, input.objective)
     return revise('table', error instanceof Error ? error.message : 'Inspect numeric columns and missing values.')
   }
 }
@@ -115,7 +123,7 @@ function restore(history: History, sources: StudySources) {
     const output = entry.result as Record<string, unknown>
     if (output.action !== input.action) continue
     if (input.action === 'plan' && output.status === 'planned' && unique(input) && !state) {
-      state = { plan: input, index: entry.index, sources, comparisons: new Map(), verdicts: new Map() }
+      state = { plan: input, index: entry.index, sources, samples: new Map(), comparisons: new Map(), verdicts: new Map() }
     }
     if (!state) continue
     if (input.action === 'compare' && output.status === compareMeasurements(input.comparison).status) {
@@ -140,6 +148,7 @@ function restore(history: History, sources: StudySources) {
     if (result.status !== 'computed' || result.id !== output.id || fingerprint(result.statistics) !== fingerprint(output.statistics)) continue
     // Replaying the same analysis does not constitute a new test.
     if (sources.has(result.id)) continue
+    state.samples.set(result.id, { text: original.text, columns: input.columns, time: input.time?.column })
     const text = JSON.stringify(result.statistics)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: entry.started, text, digest: fingerprint(text), requestDigest: fingerprint(input),
@@ -148,9 +157,13 @@ function restore(history: History, sources: StudySources) {
   return state
 }
 
-function distinct(a: StudySource, b: StudySource) {
-  return a.requestDigest !== b.requestDigest && a.digest !== b.digest && (!a.artifact || a.artifact !== b.artifact) &&
-    (a.parentDigest ?? a.digest) !== (b.parentDigest ?? b.digest)
+function distinct(a: StudySource, b: StudySource, state: State) {
+  if (a.requestDigest === b.requestDigest || a.digest === b.digest || (a.artifact && a.artifact === b.artifact) ||
+      (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
+  const sample = (item: StudySource) => state.samples.get(item.id) ??
+    (item.kind === 'read' && item.complete && usable(item) ? { text: item.text } : undefined)
+  const left = sample(a), right = sample(b)
+  return !left || !right || !sharedTableSample(left, right)
 }
 
 function execution(row: StudySource, since: number) {
@@ -182,8 +195,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
   } else {
     const a = row.basis && state.sources.get(row.basis.id)
     const b = row.check && state.sources.get(row.check.id)
-    if (!a || !b || !distinct(a, b) || (row.basis && row.check && samePaper(row.basis, row.check))) {
-      warn('dependent', 'Provide both primary evidence and a different cross-check. A copy or rescoring the same input is not independent.')
+    if (!a || !b || !distinct(a, b, state) || (row.basis && row.check && samePaper(row.basis, row.check))) {
+      warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
     }
     if (state.plan.purpose === 'literature' && (!row.basis?.paper || !row.check?.paper)) {
       warn('identity', 'Locate each paper in original text with title and identifier before citing findings.')

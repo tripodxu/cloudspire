@@ -264,3 +264,69 @@ test('non-empirical tasks cannot erase unresolved comparisons or print arbitrary
   expect(s.run(compare({ level: { type: 'height', unit: 'm', value: 2 } }))).toMatchObject({ status: 'incompatible' })
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
 })
+
+test('a complete calendar in training cannot support a different declared holdout, including a shared comparison', () => {
+  const s = session()
+  const objectives = ['a', 'b'].map(id => ({ ...plan.objectives[0], id, matchFields: true }))
+  s.run({ ...plan, objectives })
+  const table = ['date,x,y', ...Array.from({ length: 12 }, (_, i) =>
+    '2022-' + String(i + 1).padStart(2, '0') + ',1,2')].join('\n')
+  const source = s.tool('mcp__docs__get', { name: 'series' }, data('series', table)).id
+  const validation = { start: '2024-01-01T00:00Z', end: '2025-01-01T00:00Z' }
+  const target = { ...field, ...validation, statistic: 'mean', coverage: { valid: 12, expected: 12 } }
+  const comparison = { left: target, right: target, validation, training: { start: '2021-01-01T00:00Z', end: validation.start } }
+  const analysis = { action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' },
+    time: { column: 'date', cadence: 'month', aggregate: 'year', reduction: 'mean' } }
+  expect(s.run({ action: 'compare', objective: 'a', source, comparison, alsoFor: ['b'] })).toMatchObject({ status: 'compatible' })
+  for (const input of [analysis, { ...analysis, objective: 'b' }, { ...analysis, comparison }]) {
+    const result = s.run(input)
+    expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'coverage' }] })
+    expect(result).not.toHaveProperty('statistics')
+  }
+  const aligned = { ...target, start: '2022-01-01T00:00Z', end: '2023-01-01T00:00Z' }
+  expect(s.run({ ...analysis, comparison: { left: aligned, right: aligned } })).toMatchObject({ status: 'computed' })
+})
+
+test('point stamps describe observed instants, never interval amounts or means', () => {
+  const s = session()
+  s.run(plan)
+  const table = ['t,x,y', ...Array.from({ length: 24 }, (_, i) =>
+    '2024-03-01T' + String(i).padStart(2, '0') + ':00Z,1,2')].join('\n')
+  const source = s.tool('mcp__docs__get', { name: 'hourly' }, data('hourly', table)).id
+  const point = { ...field, coverage: { valid: 24, expected: 24 }, start: '2024-03-01T00:00Z', end: '2024-03-01T23:00Z' }
+  const totals = { ...point, variable: 'mass_exchange', unit: 'kg/m2', statistic: 'accumulation', end: '2024-03-02T00:00Z' }
+  const analyze = (item: object, stamp: string, reduction = 'mean') => s.run({
+    action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' },
+    comparison: { left: item, right: item }, time: { column: 't', cadence: 'hour', aggregate: 'day', reduction, stamp },
+  })
+  expect(analyze(totals, 'instant', 'sum')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(analyze(totals, 'start', 'sum')).toMatchObject({ status: 'computed' })
+  expect(analyze(point, 'instant')).toMatchObject({ status: 'computed' })
+  expect(analyze(point, 'start')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(analyze({ ...point, start: undefined }, 'instant')).toMatchObject({ status: 'revise', issues: [{ code: 'coverage' }] })
+})
+
+test('a score and its reformatted or projected input are not independent evidence', () => {
+  const s = session()
+  s.run(plan)
+  const original = 'site,ref,model,extra\n001,1,2,first\n002,3,4,second\n003,5,6,third'
+  const read = (name: string, body: string) => s.tool('mcp__docs__get', { name }, data(name, body)).id
+  const score = (source: string) => s.run({ action: 'analyze', objective: 'a', source,
+    columns: { reference: 'ref', estimate: 'model', keys: ['site'] } })
+  const analysis = score(read('original', original))
+  const basis = { id: analysis.id, metric: 'paired.mae' }
+  const mirror = 'model,site,ref\n+6,003,5e0\n2.0,001,1'
+  for (const [name, copy] of [['eol', original + '\n'], ['reverse', mirror], ['projection', 'site,ref\n003,5.0\n001,1']] as const) {
+    const id = read(name, copy)
+    const check = { id, quote: copy.split('\n')[1] }
+    expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+    if (name === 'projection') continue
+    const secondary = score(id)
+    expect(secondary).toMatchObject({ status: 'computed', sourceHash: createHash('sha256').update(copy).digest('hex').slice(0, 12) })
+    expect(secondary.sourceHash).not.toBe(analysis.sourceHash)
+    expect(s.run(review({ basis, check: { id: secondary.id, metric: 'mean' } })))
+      .toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  }
+  const other = score(read('independent', 'site,ref,model\n001,2,0\n002,4,1'))
+  expect(s.run(review({ basis, check: { id: other.id, metric: 'paired.mae' } }))).toMatchObject({ status: 'reviewed' })
+})

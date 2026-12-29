@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { trialInstant } from '../../shared/researchLocalTrial.js'
+import { knownInstant } from './timeAxis.js'
 
 const label = z.string().trim().min(1).max(120)
 const stamp = z.string().trim().min(1).max(48).describe('ISO date and time with Z or a documented offset')
@@ -9,8 +9,8 @@ const field = z.strictObject({
   unit: label.describe('Source unit. Use K or degC for absolute temperatures, delta_K or delta_degC for differences.'),
   statistic: z.enum(['instant', 'mean', 'accumulation', 'rate'])
     .describe('Use rate only for a documented interval-mean rate. Use instant for an instantaneous rate.'),
-  end: stamp.describe('Valid time or interval end, including offset'),
-  start: stamp.optional(),
+  end: stamp.describe('Exclusive interval end, or the last observed instant (inclusive), with UTC offset'),
+  start: stamp.optional().describe('Interval start or first observed instant. Omit only for one valid instant across all samples.'),
   kind: z.enum(['observation', 'analysis', 'reanalysis', 'forecast']).optional(),
   issuedAt: stamp.optional(),
   leadHours: z.number().nonnegative().optional(),
@@ -102,11 +102,11 @@ function physicalUnit(variable: string, u: Unit): Unit | undefined {
     if (u.dimension === 'temperature') return { ...u, dimension: 'temperature-difference', offset: 0 }
     return u.dimension === 'temperature-difference' ? u : undefined
   }
-  if (/^(?:specific_humidity|humidity_mixing_ratio|比湿)$/.test(name)) {
+  if (/^(?:specific_humidity|humidity_mixing_ratio|比湿)$/.test(base)) {
     if (u.dimension === 'fraction' && u.scale === 1) return { ...u, dimension: 'mass-fraction' }
     return u.dimension === 'mass-fraction' ? u : undefined
   }
-  const expected = dimensions.find(([pattern]) => pattern.test(name))?.[1]
+  const expected = dimensions.find(([pattern]) => pattern.test(base))?.[1]
   return !expected || expected.includes(u.dimension) ? u : undefined
 }
 
@@ -120,20 +120,20 @@ export function compareMeasurements(spec: MeasurementSpec) {
   const reject = (code: string, advice: string) => issue('pair', 'incompatible', code, advice)
 
   function time(side: Side, value?: string) {
-    const ms = value ? trialInstant(value) : null
+    const ms = knownInstant(value)
     if (ms === null) issue(side, 'incomplete', 'timestamp', 'Recover a calendar time with its source UTC offset.')
     return ms
   }
 
-  function window(side: Side, item: { start?: string; end: string }, instant = false) {
+  function window(side: Side, item: { start?: string; end: string }, instant = false, multiple = false) {
     const end = time(side, item.end)
     const start = instant && !item.start ? end : time(side, item.start)
     if (start === null || end === null) return
-    if (instant ? start !== end : start >= end) {
+    if (start > end || (instant ? !multiple && start !== end : start === end)) {
       issue(side, 'incompatible', 'interval', 'Verify the sampling statistic and the actual interval boundaries.')
       return
     }
-    return { start, end }
+    return { start, end, instant }
   }
 
   function vertical(side: Side, level: Field['level']) {
@@ -167,7 +167,7 @@ export function compareMeasurements(spec: MeasurementSpec) {
         (statistic === 'accumulation' && !['length', 'mass-area', 'energy-area'].includes(u.dimension))) {
       issue(side, 'incompatible', 'statistic_unit', 'Check whether the source reports a rate or a physical total.')
     }
-    const range = window(side, f, statistic === 'instant')
+    const range = window(side, f, statistic === 'instant', (coverage?.expected ?? 1) > 1)
     let lead: number | undefined
     let issued: number | null = null
     if (f.kind === 'forecast' || issuedAt !== undefined || leadHours !== undefined) {
@@ -232,7 +232,8 @@ export function compareMeasurements(spec: MeasurementSpec) {
     if (train && test) {
       if (train.start < test.end && test.start < train.end) reject('overlap', 'Split training and validation on disjoint valid times.')
       else if (test.start < train.start) align('chronology', 'For prospective skill, use only training data available before validation.')
-      else if ([a, b].some(({ range }) => range && (range.start < test.start || range.start >= test.end || range.end > test.end))) {
+      else if ([a, b].some(({ range }) => range && (range.start < test.start ||
+          (range.instant ? range.end >= test.end : range.end > test.end)))) {
         reject('holdout', 'Keep the entire target interval or instant inside the independent validation window.')
       } else if ([a, b].some(({ issued }) => issued !== null && issued < train.end)) {
         reject('lookahead', 'Fit only on records available by the forecast issue time, including reporting delay.')

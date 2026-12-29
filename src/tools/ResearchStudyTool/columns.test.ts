@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { computeColumn, inspectTable, scoreTable } from './columns.js'
+import { computeColumn, inspectTable, scoreTable, sharedTableSample } from './columns.js'
 
 const daily = 'site\tdate\tobs\test\tbase\nX\t1\t0\t1\t2\nY\t1\t5\t3\t5\nY\t2\t-999\t0\t2\nY\t3\t2\tNA\t1\nX\t2\t2\t8\t\n'
 const columns = { reference: 'obs', estimate: 'est', baseline: 'base', keys: ['site', 'date'], missing: [-999] }
@@ -14,6 +14,41 @@ test('inspects each column independently while preserving order, zeroes and ever
       { name: 'blank', valid: 0, missing: 4, numeric: false },
     ],
   })
+})
+
+test('compares scored table projections as multisets with typed values and textual observation keys', () => {
+  const one = { text: 'site,obs,est,extra\n001,1.0,2,7\n002,3,4.00,8\n003,5,6,9',
+    columns: { reference: 'obs', estimate: 'est', keys: ['site'] } }
+  for (const copy of [
+    one.text + '\n',
+    'est\tsite\tobs\textra\r\n6\t003\t5.0\t9\r\n+2\t001\t1e0\t7\r\n4\t002\t3\t8',
+    'site,obs,est\n003,5,6\n001, 1 , 2.0 ',
+    'site,obs\n001,1\n003,5',
+  ]) {
+    expect(sharedTableSample(one, { text: copy })).toBe(true)
+    expect(sharedTableSample({ text: copy }, one)).toBe(true)
+  }
+  for (const other of [
+    'site,obs,est\n1,1,2\n003,5,6',
+    'site,obs,est\n001,1,2\n003,5,7',
+    'site,obs,est\n003,5,6\n001,1,2\n003,5,6',
+    'site,obs,est\n003,5,6\n001,1,2,0',
+    'site,obs,est\n003,5,6\n001,1,"2"',
+    'site,obs,est\n001,valid,2\n003,5,6',
+    'obs\n1\n3',
+    'one,two\nsample,reading',
+  ]) expect(sharedTableSample(one, { text: other })).toBe(false)
+  const repeated = { text: 'obs,est\n1,2\n1,2\n3,4', columns: { reference: 'obs', estimate: 'est' } }
+  expect(sharedTableSample(repeated, { text: 'obs,est\n3,4\n1,2\n3,4' })).toBe(false)
+  expect(sharedTableSample(repeated, { text: 'obs,est\n1,2\n1,2' })).toBe(true)
+  const gaps = { text: 'site,obs,est\n001,NA,NA\n002,2,3', columns: one.columns }
+  expect(sharedTableSample(gaps, { text: 'site,obs\n001,null' })).toBe(false)
+  expect(sharedTableSample(repeated, { text: 'obs,est\n1,2' })).toBe(false)
+  expect(sharedTableSample(one, { text: 'site,obs,est\n001,1,2' })).toBe(true)
+  expect(sharedTableSample({ ...gaps, columns: { ...one.columns, missing: [2] } }, { text: 'site,obs\n002,2' })).toBe(false)
+  const large = 'obs,est\n' + '1,2\n3,4\n'.repeat(25_001)
+  expect(sharedTableSample(repeated, { text: large })).toBe(false)
+  expect(sharedTableSample({ text: 'title,author\nA,B' }, { text: 'title,author\nA,B\n' })).toBe(false)
 })
 
 test('single rows, all-text tables and undocumented sentinels keep their observed meaning', () => {

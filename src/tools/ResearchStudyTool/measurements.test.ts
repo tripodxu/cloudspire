@@ -219,3 +219,32 @@ test('an interval crossing the split is not held out even when its end is in val
   const aligned = { ...flux, start: split.validation.start }
   expect(compareMeasurements({ left: aligned, right: aligned, ...split }).status).toBe('compatible')
 })
+
+test('dimensional checks also cover differences, biases and anomalies without treating them as temperatures', () => {
+  for (const [variable, unit] of [
+    ['air_pressure_difference', 'K'], ['wind_speed_bias', 'K'], ['delta_relative_humidity', 'K'],
+    ['specific_humidity_error', 'W/m2'], ['风速偏差', 'K'],
+  ] as const) {
+    const pair = { ...instant, variable, unit }
+    expect(compare(pair, pair).status).toBe('incompatible')
+  }
+  const anomaly = { ...instant, variable: 'specific_humidity_anomaly', unit: '1' }
+  expect(compare(anomaly, { ...anomaly, unit: 'g/kg' }).conversion?.scale).toBe(.001)
+  const pressure = { ...instant, variable: 'air_pressure_difference', unit: 'Pa' }
+  expect(compare(pressure, { ...pressure, unit: 'hPa' }).conversion?.scale).toBe(100)
+  const unknown = { ...instant, end: '2024-02-29T18:00-00:00' }
+  expect(compare(unknown, unknown).status).toBe('incomplete')
+})
+
+test('an instantaneous series ends at its last observed point, which must itself be held out', () => {
+  const point = { ...instant, coverage: { valid: 2, expected: 2 } }
+  expect(compare(point, point).status).toBe('compatible')
+  const series = { ...point, start: '2024-02-29T17:00Z' }
+  expect(compare(series, series).status).toBe('compatible')
+  expect(compare(series, { ...series, start: '2024-02-29T19:00Z' }).status).toBe('incompatible')
+  const split = { left: series, right: series, training: { start: '2024-01-01T00:00Z', end: series.start },
+    validation: { start: series.start, end: series.end } }
+  expect(compareMeasurements(split).issues.map(issue => issue.code)).toContain('holdout')
+  expect(compareMeasurements({ ...split, validation: { ...split.validation, end: '2024-02-29T18:01Z' } }).status)
+    .toBe('compatible')
+})
