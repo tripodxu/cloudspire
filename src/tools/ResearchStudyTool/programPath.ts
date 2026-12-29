@@ -33,7 +33,7 @@ function literalWords(command: string, windows: boolean) {
 
 // Only standalone switches that do not replace the script with another
 // operation. Keep the absolute script argument verbatim for artifact matching.
-export function invokedProgram(tool: string, command: unknown): string | undefined {
+export function invokedProgram(tool: string, command: unknown): { script: string, files: string[] } | undefined {
   const windows = tool === 'PowerShell'
   if ((!windows && tool !== 'Bash') || typeof command !== 'string') return
   const words = literalWords(command, windows)
@@ -64,5 +64,9 @@ export function invokedProgram(tool: string, command: unknown): string | undefin
   const script = words[index]
   if (!script || !absolute(script, windows) || !extension.test(script)) return
   if (words.slice(index + 1).some(arg => /^(?:-[cme]|--eval)(?:=|$)/.test(arg))) return
-  return script
+  // Any literal file argument can indicate shared data. The flag name
+  // cannot prove whether the program actually consumed or produced it.
+  const files = words.slice(index + 1).map(arg => arg.replace(/^--?[\w.-]+=/, ''))
+    .filter(arg => absolute(arg, windows))
+  return { script, files }
 }

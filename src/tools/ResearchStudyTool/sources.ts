@@ -30,6 +30,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   parentDigest?: string
   observedColumn?: string
   programRead?: string
+  argumentDigests?: string[]
   objective?: string
   sourceHash?: string
 }
@@ -68,9 +69,13 @@ export function studySources(rows: StudyReceipt[]): StudySources {
   // Walk the completed reads backwards. Once the bytes change, even an
   // eventual return to the first version needs a fresh analysis.
   const versions = new Map<string, string | null>()
+  const changed = new Map<string, number>()
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     if (!item.artifact || item.state === 'failed') continue
+    if (item.fileKey && (item.kind === 'write' || item.versionChanged) && !changed.has(item.fileKey)) {
+      changed.set(item.fileKey, item.index)
+    }
     if (item.kind === 'write') versions.set(item.artifact, null)
     if (item.kind !== 'read') continue
     const current = versions.get(item.artifact)
@@ -86,20 +91,33 @@ export function studySources(rows: StudyReceipt[]): StudySources {
   // was invoked. A changed file invalidates its older results. A generated
   // file must also match the acknowledged Write in this turn.
   const scripts = new Map<string, StudyReceipt>()
+  const originals = new Map<string, StudyReceipt>()
   const writes = new Map<string, StudyReceipt>()
   for (const [i, row] of rows.entries()) {
     if (row.tool === 'Write') writes.set(row.id, row)
     if (row.tool === 'Read' && row.artifact && row.complete && row.state === 'ok' && !items[i]?.superseded) {
       const write = row.writtenBy && writes.get(row.writtenBy)
       if (!row.generated || (write && verifiedReadBack(write, row))) scripts.set(row.artifact, row)
+      if (!row.generated && row.fileKey) originals.set(row.fileKey, row)
     }
     if (row.kind !== 'command' || row.state !== 'ok' || !row.program || !row.programOutput) continue
     const read = scripts.get(row.program)
+    // An observed change to a named file retires a run. Arguments alone
+    // do not certify which data a program used internally.
+    if (row.argumentFiles?.some(key => (changed.get(key) ?? -1) > row.started)) continue
     if (read && row.started > read.index) {
-      items[i] = { ...row, programRead: read.id, parentDigest: read.digest }
+      const argumentDigests = row.argumentFiles?.flatMap(key => {
+        const original = originals.get(key)
+        return original && original.index < row.started ? [original.digest] : []
+      })
+      items[i] = { ...row, programRead: read.id, parentDigest: read.digest, argumentDigests }
     }
   }
   return new Map(items.map(row => [row.id, row]))
+}
+
+export function usableForCheck(source: StudySource) {
+  return usable(source) && (source.kind !== 'command' || !!source.programRead)
 }
 
 export function usable(source: StudySource | undefined) {

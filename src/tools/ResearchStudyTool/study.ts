@@ -11,7 +11,7 @@ import { programStep } from './fileStep.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { fullReview, note, objective, review, reviewRepair } from './review.js'
-import { auditLink, receiptId, samePaper, studySources, usable, type StudySource, type StudySources } from './sources.js'
+import { auditLink, receiptId, samePaper, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
@@ -224,12 +224,28 @@ function restore(history: History, sources: StudySources) {
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
-      parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact, objective: input.objective })
+      parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
+      fileKey: original.fileKey, objective: input.objective })
   }
   return state
 }
 
+// Two different scripts cannot corroborate one another solely because
+// their output text differs. Require separately observed inputs, and reject
+// the same path or a renamed copy even for a raw or calculated cross-check.
+function sharesInput(a: StudySource, b: StudySource) {
+  if (a.kind !== 'command') return false
+  if (b.kind === 'command') {
+    return !a.argumentDigests?.length || !b.argumentDigests?.length ||
+      !!a.argumentFiles?.some(key => b.argumentFiles?.includes(key)) ||
+      a.argumentDigests.some(digest => b.argumentDigests?.includes(digest))
+  }
+  return (b.fileKey && a.argumentFiles?.includes(b.fileKey)) ||
+    a.argumentDigests?.includes(b.parentDigest ?? b.digest)
+}
+
 function distinct(a: StudySource, b: StudySource, state: State) {
+  if (sharesInput(a, b) || sharesInput(b, a)) return false
   if (a.requestDigest === b.requestDigest || a.digest === b.digest || (a.artifact && a.artifact === b.artifact) ||
       (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
   const dependsOn = (item: StudySource, other: StudySource) => state.samples.get(item.id)?.anchors?.some(
@@ -400,7 +416,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       ...(drafts.length > 0 && { drafts }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
-        id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usable(row) && !state?.samples.get(row.id)?.expired,
+        id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired,
         ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
         ...(row.programRead && { programRead: row.programRead }),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),

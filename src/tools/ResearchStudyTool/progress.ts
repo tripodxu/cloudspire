@@ -3,7 +3,7 @@ import { currentResearchRequest } from '../../shared/researchRequest.js'
 import type { Message } from '../../types/message.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
-import { studySources, usable } from './sources.js'
+import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
 
 export function studyDeliveryFailure(rows: readonly Message[], discardedWrite = false) {
@@ -91,7 +91,7 @@ export function withStudyReminder(
   // bounded history before selecting only new receipt metadata for display.
   const recent = [...studySources(receipts).values()].filter(r => r.index > latest.index).slice(-8)
     .map(row => {
-      const eligible = usable(row) && (row.kind !== 'command' || !!row.programRead)
+      const eligible = usableForCheck(row)
       return [row.id, row.kind, row.sourceHash, eligible ? 'usable' : row.state === 'ok' ? 'context only' : row.state]
         .filter(Boolean).join(' ')
     })

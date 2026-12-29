@@ -12,7 +12,7 @@ test('associates one literal interpreter invocation with its exact script, not a
     ['node --no-warnings /lab/validate.mjs --source=/data/series.csv', '/lab/validate.mjs'],
     ['bun /work/review.ts', '/work/review.ts'],
     ["bun run '/work/复核 程序.ts' --name '短 序列'", '/work/复核 程序.ts'],
-  ] as const) expect(invokedProgram('Bash', command)).toBe(path)
+  ] as const) expect(invokedProgram('Bash', command)?.script).toBe(path)
 })
 
 test('PowerShell preserves Windows paths and requires invocation for a quoted executable', () => {
@@ -24,7 +24,7 @@ test('PowerShell preserves Windows paths and requires invocation for a quoted ex
     ['Rscript.exe --vanilla C:\\a\\run.r', 'C:\\a\\run.r'],
     ['node C:/work/check.cjs --input D:/readings.csv', 'C:/work/check.cjs'],
     ['bun.exe run "D:\\work\\file 1.ts"', 'D:\\work\\file 1.ts'],
-  ] as const) expect(invokedProgram('PowerShell', command)).toBe(path)
+  ] as const) expect(invokedProgram('PowerShell', command)?.script).toBe(path)
 })
 
 test('rejects non-script operations, indirect execution, malformed words and shell expressions', () => {

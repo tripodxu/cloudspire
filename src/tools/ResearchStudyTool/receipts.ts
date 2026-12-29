@@ -29,6 +29,9 @@ export type StudyReceipt = {
   /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
   program?: string
   programOutput?: boolean
+  /** Conservative path aliases for detecting shared inputs. Never authorize a read with these. */
+  fileKey?: string
+  argumentFiles?: string[]
   /** Local exact-match material only. Never serialize this field into tool output. */
   text: string
 }
@@ -52,7 +55,7 @@ type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisib
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
 type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
 type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
-type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program'>
+type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program' | 'argumentFiles'>
 
 const maxRows = 4096
 const maxCalls = 256
@@ -99,6 +102,11 @@ function visibleText(content: unknown, history: StudyHistory) {
   }
   if (typeof content === 'string' || Array.isArray(content)) history.truncated = true
   return ''
+}
+
+function dependencyKey(path: string) {
+  const file = /^[A-Za-z]:[\\/]/.test(path) ? path.replaceAll('\\', '/').toLowerCase() : path
+  return fingerprint(['file', file])
 }
 
 function artifactKey(tool: string, input: Record<string, unknown>) {
@@ -200,8 +208,9 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   let complete = false
   let range: ReadRange | undefined
   let started = call.started
-  const path = kind === 'command' ? invokedProgram(call.tool, input.command) : undefined
-  let program = path ? fingerprint(['file', path]) : undefined
+  const invocation = kind === 'command' ? invokedProgram(call.tool, input.command) : undefined
+  let program = invocation ? fingerprint(['file', invocation.script]) : undefined
+  let argumentFiles = invocation?.files.map(dependencyKey)
   let programOutput = false
   // A changed label, timeout or shell wrapper is not a new analysis method.
   let requestDigest = kind === 'command' && typeof input.command === 'string'
@@ -216,7 +225,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       state = 'pending'
       const job = details.backgroundTaskId
       if (typeof job === 'string' && job) {
-        launches.set(job, launches.has(job) ? null : { started, index, requestDigest, program })
+        launches.set(job, launches.has(job) ? null : { started, index, requestDigest, program, argumentFiles })
       }
     } else if (program) {
       // An unconfirmed attempt can prevent duplicate launches, but a
@@ -233,6 +242,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
       started = launch.started
       requestDigest = launch.requestDigest
       program = launch.program
+      argumentFiles = launch.argumentFiles
     }
     if (task.status === 'failed' || task.status === 'killed' || task.error ||
         (typeof task.exitCode === 'number' && task.exitCode !== 0)) state = 'failed'
@@ -252,7 +262,9 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
     range = read.range
   }
   if (state === 'ok' && !text.trim()) state = 'partial'
-  return { kind, state, text, started, requestDigest, range, ...(program && { program, programOutput: state === 'ok' && programOutput }),
+  return { kind, state, text, started, requestDigest, range,
+    ...(program && { program, programOutput: state === 'ok' && programOutput }),
+    ...(argumentFiles?.length && { argumentFiles }),
     ...(call.tool === 'Read' && { complete }) }
 }
 
@@ -348,6 +360,9 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     const artifact = artifactKey(call.tool, call.input)
     const id = fingerprint([prompt, call.uuid, call.id, pair.uuid, result.requestDigest, digest, result.state]).slice(0, 24)
     const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
+    if (artifact && (result.kind === 'read' || result.kind === 'write') && typeof call.input.file_path === 'string') {
+      receipt.fileKey = dependencyKey(call.input.file_path)
+    }
     const prior = artifact ? writes.get(artifact) : undefined
     if (artifact && range && changed(versions, artifact, range)) receipt.versionChanged = true
     if (artifact && result.kind === 'write' && result.state !== 'failed') {

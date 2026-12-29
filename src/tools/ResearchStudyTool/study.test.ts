@@ -124,6 +124,50 @@ test('analysis distinguishes completed commands from direct runs of an inspected
   expect(s.run(review({ basis: corrected, check }))).toMatchObject({ status: 'reviewed' })
 })
 
+test('different programs cannot use the same observations as an independent check', () => {
+  const s = session()
+  s.run(plan)
+  const sample = '/data/held out.csv'
+  const content = 'Independent instrument record'
+  const measured = s.readScript(sample, content)
+  s.readScript('/data/copy.csv', content)
+  s.readScript('/data/separate.csv', 'Separate instrument record')
+  s.readScript('/work/main.py', 'main_method()')
+  s.readScript('/work/alt.py', 'second_method()')
+  const basis = s.command('python /work/main.py --input "' + sample + '"', 'First analysis returned 5')
+  const repeat = (args: string) => s.command('python3 /work/alt.py ' + args, 'Second analysis returned 6')
+  const dependent = { status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]) }
+  for (const check of [{ id: measured, quote: content }, repeat('"' + sample + '"'),
+    repeat('--file=/data/copy.csv'), repeat(''), repeat('/data/not-observed.csv')]) {
+    expect(s.run(review({ basis, check }))).toMatchObject(dependent)
+  }
+  s.record('Bash', { command: 'python /work/alt.py "/data/held out.csv"', run_in_background: true }, 'started',
+    false, { backgroundTaskId: 'analysis' })
+  const output = 'Another estimate is 4'
+  s.record('TaskOutput', { task_id: 'analysis' }, '<output>\n' + output + '\n</output>', false,
+    { retrieval_status: 'success', task: { task_id: 'analysis', task_type: 'local_bash', status: 'completed', output, exitCode: 0 } })
+  expect(s.run(review({ basis, check: { id: s.last(), quote: output } }))).toMatchObject(dependent)
+  const check = repeat('--sensor=/data/separate.csv')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'reviewed' })
+  expect(JSON.stringify(s.inspect())).not.toMatch(/data\/|--sensor|argumentFiles|fileKey/)
+  s.readScript(sample, 'Revised instrument record')
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
+})
+
+test('Windows path spelling cannot make a script independent of the observations it consumed', () => {
+  const s = session()
+  s.run(plan)
+  const quote = 'Observations at the reference site'
+  const id = s.readScript('D:\\Measurements\\Sensor.csv', quote)
+  s.readScript('C:\\run.py', 'calculate()')
+  const result = 'Forecast error was 3.7'
+  s.record('PowerShell', { command: 'py C:\\run.py d:/measurements/sensor.csv' }, result, false,
+    { interrupted: false, stdout: result, stderr: '' })
+  const basis = { id: s.last(), quote: result }
+  expect(s.inspect().receipts[0]).toMatchObject({ programRead: expect.any(String) })
+  expect(s.run(review({ basis, check: { id, quote } }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+})
+
 test('a background analysis needs a successful output for the original launch, prior read and unchanged script', () => {
   const s = session()
   s.run(plan)
