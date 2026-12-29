@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planResearch, requestsTrial, type ComposerSource } from './intent'
+import { planResearch, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -100,6 +100,51 @@ describe('one composer for research', () => {
     }
     expect(route('只聊天，不上传，分析 ' + path, false)).toMatchObject({ type: 'error' })
   })
+  it('distinguishes source questions from adding a source, syncing it or doing other work', () => {
+    for (const text of ['总结这篇论文', '比较两篇的方法', '请对比已读文献的结论', 'Compare the selected papers',
+      '这篇论文主要讲了什么？', 'What does this paper say?']) {
+      expect(sourceReadingScope(text), text).toBe('papers')
+    }
+    for (const text of ['这个仓库最近有什么更新？', '概括刚才 GitHub 仓库的发布记录', 'What changed in this repository?']) {
+      expect(sourceReadingScope(text), text).toBe('github')
+    }
+    for (const text of ['请总结', '对比', '请分析这批资料', '比较论文与仓库的异同', '汇总最近更新']) {
+      expect(sourceReadingScope(text), text).toBe('both')
+    }
+    for (const text of ['', '请导入这篇论文', '跟踪并同步仓库', '只聊天，分析这篇论文', '不要阅读这篇论文',
+      '修改这篇论文的摘要', '对比 React 和 Vue', 'Write code to analyze the selected papers',
+      'Explain how to read these papers', '教我如何分析这个仓库']) {
+      expect(requestsSourceReading(text), text).toBe(false)
+    }
+  })
+  it('reuses only explicitly referenced sources in a live local selection with innovation off', () => {
+    const prompts = ['对比刚才两篇论文的方法', '这两篇论文的结论有何不同？', '请总结已读资料',
+      '这个仓库最近有什么更新？', 'Compare these papers', 'What changed in this repository?']
+    for (const text of prompts) {
+      expect(route(text, false, [], true), text).toMatchObject({
+        type: 'local', reuse: true, innovate: false, question: text, sync: false, confirmFollow: false,
+        papers: [], repositories: [],
+      })
+      expect(route(text, false), text).toBeUndefined()
+    }
+    expect(route('不要联网，对比这两篇论文', false, [], true)).toMatchObject({ localOnly: true, reuse: true })
+    for (const text of ['比较一下', '对比 React 和 Vue', '这两个项目有什么区别？', '总结工作进展',
+      '请修改这篇论文', '只聊天，分析这篇论文', 'git status', '分析这个仓库并编写脚本',
+      '怎么更新这个仓库？', 'How do I update this repo?', '请分析这个仓库的构建报错']) {
+      expect(route(text, false, [], true), text).toBeUndefined()
+    }
+    for (const location of ['https://example.org/another', 'www.example.org/another', 'doi:incomplete']) {
+      expect(route('对比刚才两篇论文与 ' + location, false, [], true)).toMatchObject({ type: 'error' })
+    }
+    for (const text of ['对比两篇论文\nD:\\a.pdf\nD:\\b.pdf', '请对比 D:\\a.pdf 和 D:\\b.pdf 的方法']) {
+      expect(route(text, false, [], true)).toMatchObject({
+        reuse: false, innovate: false, papers: [{ path: 'D:\\a.pdf' }, { path: 'D:\\b.pdf' }],
+      })
+    }
+    expect(route('分析这个仓库 https://github.com/owner/repo', false, [], true)).toMatchObject({
+      reuse: false, repositories: ['owner/repo'], sync: false, confirmFollow: true,
+    })
+  })
   it('keeps compound privacy instructions local, including requests on dropped files and follow-ups', () => {
     const path = 'D:\\研究\\新论文.pdf'
     for (const text of ['仅本机处理，不上传，也不要联网', '仅在本地处理，不调用模型', '不要把附件发给模型',
@@ -174,10 +219,15 @@ describe('one composer for research', () => {
       })
     }
     expect(route('分析 ' + url + '，不联网', false)).toMatchObject({ localOnly: true, sync: false })
+    for (const ask of ['分析 ' + url + ' 最近哪些更新值得关注？', 'Review ' + url + ' for changes to watch']) {
+      expect(route(ask, false)).toMatchObject({ type: 'local', confirmFollow: true, sync: false })
+      expect(route(ask, true)).toMatchObject({ type: 'local', confirmFollow: true })
+    }
     expect(route('https://github.com/org/project.', false)).toMatchObject({ repositories: ['org/project'] })
     for (const message of ['请修复并分析', '只聊天，分析', '请分析并重构', 'Write code to analyze']) {
       expect(route(message + ' ' + url, false, [], true)).toBeUndefined()
     }
+    expect(route('请分析 ' + url + ' 的构建报错', false, [], true)).toBeUndefined()
   })
   it('never treats a new unresolved link as a follow-up on earlier documents', () => {
     for (const url of ['https://github.com/org/repo/issues/123', 'https://github.com/org/repo/tree/main',

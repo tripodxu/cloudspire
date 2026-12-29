@@ -24,12 +24,13 @@ export type ResearchRoute = ResearchRequest | { type: 'agent' } | { type: 'error
 const importPaper = /入库|入庫|导入|匯入|(?:加入|添加到?|保存到?)文[献獻][库庫]|取り込|가져오|\b(?:import|add to (?:the |my )?library)\b/iu
 const importPrefix = /^(?:(?:请|請)?(?:帮我|幫我)?(?:导入|匯入)|(?:please\s+)?import\b)\s*/iu
 const ordinaryTask = /翻[译譯]|[检檢]查|修改|修[复復]|重命名|重构|调试|[编編][辑輯]|翻訳|번역|\b(?:translate|check|modify|fix|edit|rename|debug|refactor)\b/iu
-const readPrefix = /^(?:[请請]?(?:帮我|幫我)?(?:[阅閱研解通]?[读讀]取?|总结|概括|归纳|梳理|分析|调研)|(?:please\s+)?(?:read|summari[sz]e|review|analy[sz]e|study)\b)/iu
+const readPrefix = /^(?:[请請]?(?:帮我|幫我)?(?:[阅閱研解通]?[读讀]取?|总结|概括|归纳|梳理|汇总|摘录|分析|调研)|(?:please\s+)?(?:read|summari[sz]e|review|analy[sz]e|study)\b)/iu
 const codingTask = /(?:写|编写|生成|实现|开发|运行|执行)(?:一个|一段|个)?(?:脚本|程序|代码|函数|命令)|\b(?:write|generate|run|implement)\s+(?:a\s+)?(?:code|script|program|function|command)\b/iu
 const chatOnly = /(?:只|仅|只想|仅限)(?:聊聊|聊天)|(?:不要|请勿|禁止|不用)(?:阅读|总结|解读)|\b(?:just chat|chat only|only chat)\b/iu
 const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*|cd|cp|mv|rm|cat|echo|ls|rg|const|let|var)\s|[\w.]+\s*=\s*["'\x60])/im
 const paperLabel = /^(?:(?:我的|这篇|这份|这些|這篇|這份|這些)?(?:文献|文獻|论文|論文|文章|附件|PDF|文件|资料|資料|논문|papers?)\s*)?(?:所在)?(?:位置|路径|路徑|目录|目錄|文件夹|資料夾|フォルダ|폴더|folder|directory|path)?\s*(?:位于|位於|在|是|为|為|如下|is|at)?$/iu
-const follow = /追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b/iu
+// A question about changes "worth watching" does not authorize a subscription.
+const follow = /^(?:[请請]?(?:帮我|幫我)?|please\s+)\s*(?:追踪|追蹤|跟踪|跟蹤|订阅|訂閱|[关關]注(?!点|度)|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b)/imu
 const sync = /同步|拉取|更新|最新|调研|調研|分析|調べ|同期|동기화|\b(?:sync|latest|fetch|review|analy[sz]e)\b/iu
 const trialAction = /复算|重算|本[机機地](?:试算|試算|计算|計算)|再計算|재계산|\blocal trial\b/i
 const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
@@ -107,9 +108,10 @@ function withoutLocalDirectives(value: string) {
 
 // Prompt optimization sends the draft verbatim to a separate endpoint. It
 // must not get a local path, pasted evidence, or an offline-only request.
-export function hasResearchSource(text: string) {
+export function hasResearchSource(text: string, reuse = false) {
   return fileMention.test(text) || pathMarker.test(text) ||
-    /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text
+    /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text ||
+    /\bgithub\.com\/|\bgithub\s+[\w-]+\/[\w.-]+/i.test(text) || (reuse && !!followUpScope(text))
 }
 
 // Only a complete description of where the papers are is a label. An
@@ -124,9 +126,42 @@ function isPaperLabel(value: string) {
   return paperLabel.test(caption) || paperLocation.test(caption) || englishLocation.test(caption) || libraryOnly.test(caption)
 }
 
-function requestsReading(value: string) {
+const paperSubject = /[论論]文|文[献獻]|文章|[这這那两兩几幾\d]篇|\b(?:papers?|pdfs?|articles?|studies|publications?)\b/iu
+const repositorySubject = /[仓倉][库庫]|提交记录|发布记录|\b(?:github|repos?|repositor(?:y|ies)|commits?|pull requests?|releases?)\b/iu
+const materialSubject = /[资資]料|材料|原文|附件|\b(?:materials?|sources?|documents?)\b/iu
+const selectedSubject = /刚才|刚刚|之前|前面|上面|上述|已[读讀选選]|已导入|[这這那](?:[一两兩几幾\d]+)?(?:篇|份|批|[个個]|些|[仓倉][库庫])|\b(?:this|these|those|that|both|previous|earlier|selected|imported)\b/iu
+const readingAction = /[阅閱研解通]读|总结|概括|归纳|梳理|汇总|摘录|分析|调研|[对對]比|比[较較]|\b(?:read|summari[sz]e|review|analy[sz]e|compare|contrast)\b/iu
+const readingTopic = /方法|数据|证据|摘要|结果|结论|发现|讲了|主要内容|异同|不同|区别|差异|更新|变更|变化|发布|\b(?:methods?|data|evidence|results?|conclusions?|findings?|say|about|differ\w*|updates?|changes?|changed|releases?)\b/iu
+const howToRead = /(?:怎么|如何)(?:使用|通过)?(?:阅读|读取|总结|分析|对比|比较|更新|拉取|同步)|\bhow (?:to|can i|do i) (?:read|summari[sz]e|analy[sz]e|compare|update|pull|sync)\b/iu
+const buildFailure = /(?:构建|编译|安装|运行)(?:报错|失败)|\b(?:build|compiler?|install|runtime) (?:failures?|errors?|failed)\b/iu
+
+// The question has already had literal locations removed. A bare "compare"
+// therefore applies to the supplied sources, not to a previous selection.
+export function sourceReadingScope(value: string): 'papers' | 'github' | 'both' | undefined {
   const question = trimLabel(withoutLocalDirectives(value))
-  return readPrefix.test(question) && !ordinaryTask.test(question) && !codingTask.test(question)
+  if (!question || command.test(question) || ordinaryTask.test(question) || codingTask.test(question) ||
+      chatOnly.test(question) || negative.test(question) || howToRead.test(question)) return
+  const papers = paperSubject.test(question)
+  const github = repositorySubject.test(question)
+  if (github && buildFailure.test(question)) return
+  const subject = papers || github || materialSubject.test(question)
+  const compare = /^(?:请|帮我|请帮我|please\s+)?(?:对比|比较|compare\b|contrast\b)\s*(?:和|与|and|vs\.?)?/iu
+  const remainder = question.replace(compare, '')
+  const comparing = remainder !== question && (!remainder || readingTopic.test(remainder))
+  const ask = /什么|哪些|如何|有何|哪里|[?？]|\b(?:what|which|how|where)\b/iu
+  if (!readPrefix.test(question) && !comparing &&
+      !(subject && (readingAction.test(question) || (ask.test(question) && readingTopic.test(question))))) return
+  return papers === github ? 'both' : papers ? 'papers' : 'github'
+}
+
+export function requestsSourceReading(question: string) {
+  return sourceReadingScope(question) !== undefined
+}
+
+function followUpScope(text: string) {
+  if (selectedSubject.test(text) && (paperSubject.test(text) || repositorySubject.test(text) || materialSubject.test(text))) {
+    return sourceReadingScope(text)
+  }
 }
 
 function relativeFile(line: string) {
@@ -164,8 +199,9 @@ function pastedEvidence(text: string) {
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, pendingTrial, pendingTable, pendingColumns }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, loaded, pendingTrial, pendingTable, pendingColumns }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
+  loaded?: { readable: number; repositories: readonly string[] }
   pendingTrial?: Pick<ResearchRequest, 'samples' | 'question'>
   pendingTable?: string[]
   pendingColumns?: string[][]
@@ -203,10 +239,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     pathMarker.test(slash ? text.slice(1) : text)
   const explicitImport = !!source && !ordinaryTask.test(commands) && !negative.test(commands) &&
     !chatOnly.test(commands) && (importPaper.test(commands) || trialAction.test(text) ||
-      (/\.pdf\b/i.test(text) && requestsReading(commands)))
+      (/\.pdf\b/i.test(text) && requestsSourceReading(commands)))
   const protectedTurn = localOnly || explicitImport || (enabled && !!source)
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
-  if (!enabled && !source && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
+  const followUp = reuse && !source && followUpScope(commands)
+  if (!enabled && !source && !followUp && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
     return protectedTurn ? problem() : undefined
   }
   const quoted = text.search(/^\[[^\r\n\]]{1,120}\]\r?\n/m)
@@ -262,7 +299,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (line.length > 32768) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
     // Resolve complete URLs before inspecting local paths or bare identifiers.
     // Never follow a repository embedded in another link or widen a subpage.
-    line = line.replace(/(?:[a-z][a-z\d+.-]{1,20}:\/\/|(?:www\.)?github\.com\/)[^\s，。；、]+/gi, (raw: string) => {
+    line = line.replace(/(?:[a-z][a-z\d+.-]{1,20}:\/\/|github\.com\/|\bwww\.)[^\s，。；、]+/gi, (raw: string) => {
       if (pathMarker.test(raw) || /["'\x60][^"'\x60]+\.(?:pdf|csv|tsv)/i.test(raw)) invalid = true
       const url = raw.replace(/[.,;）)\]”’>]+$/gu, '')
       const repo = /^https:\/\/github\.com\/([a-z0-9-]+\/[\w.-]+)\/?$/i.exec(url)
@@ -323,12 +360,13 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasSamples = request.samples.length > 0
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
-  const wantsReading = requestsReading(request.question)
+  const wantsReading = requestsSourceReading(request.question)
   const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
   if ((hasGitHub || unresolvedLink) && !hasPapers && !hasSamples && !pasted &&
-      (ordinaryTask.test(request.question) || codingTask.test(request.question))) return protectedTurn ? problem() : undefined
+      (ordinaryTask.test(request.question) || codingTask.test(request.question) ||
+       buildFailure.test(request.question) || howToRead.test(request.question))) return protectedTurn ? problem() : undefined
   if (unresolvedLink) {
-    if (localOnly || explicitImport || hasPapers || hasSamples || hasGitHub || pasted ||
+    if (localOnly || explicitImport || hasPapers || hasSamples || hasGitHub || pasted || followUp ||
         (enabled && (reuse || unresolvedPath)) || (wantsReading && /\bgithub\.com\//i.test(prompt))) return problem()
     return enabled ? { type: 'agent' } : undefined
   }
@@ -337,7 +375,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const wantsTable = hasSamples && !editFile.test(request.question) &&
     (trialAction.test(prompt) || !request.question || localOnly || tableQuestion.test(request.question) ||
       measuredAmount.test(request.question) || requestsTrial(request.question))
-  const prepareSources = wantsLibrary || (hasGitHub && (!request.question || wantsFollow)) ||
+  const prepareSources = wantsLibrary || followUp || (hasGitHub && (!request.question || wantsFollow)) ||
     (wantsReading && (hasGitHub || request.papers.some(paper => 'path' in paper)))
   if (!enabled && !wantsTable && (ordinaryTask.test(request.question) || !prepareSources)) return protectedTurn ? problem() : undefined
   if (unresolvedPath || (hasSamples && (hasPapers || hasGitHub || pasted))) return problem()
@@ -345,8 +383,13 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     return problem('research.assistant.limit')
   }
   if (!hasPapers && !hasGitHub && !hasSamples && !pasted) {
-    if (!enabled) return
+    if (!enabled && !followUp) return
     if (!reuse) return localOnly ? problem() : { type: 'agent' }
+    if (followUp && /\b(?:doi|arxiv)\s*[:：]/iu.test(request.question)) return problem()
+    if (followUp && loaded) {
+      if (followUp === 'papers' && !loaded.readable) return problem('research.assistant.noText')
+      if (followUp === 'github' && !loaded.repositories.length) return problem('research.github.noEventsHint')
+    }
     request.reuse = true
   }
   if (request.question.length > 1024) return problem('research.brainstorm.invalid')

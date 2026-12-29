@@ -1,0 +1,49 @@
+import { cleanup, renderHook } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { clearResearch, useResearchChannel } from './channel'
+import type { ResearchSession } from './run'
+import { useResearchComposer } from './useResearchComposer'
+
+vi.mock('@/lib/desktopRuntime', async original => ({
+  ...await original<typeof import('@/lib/desktopRuntime')>(),
+  isDesktopRuntime: () => true,
+}))
+
+afterEach(() => {
+  cleanup()
+  clearResearch('chat')
+})
+
+function composer(readable: number, repositories: string[]) {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: false,
+    worker: { reusable: true, close: async () => {} } as ResearchSession,
+    progress: {
+      stage: 'ready', runs: [],
+      loaded: { titles: [], readable, repositories, incomplete: false },
+    },
+  } })
+  return renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  })).result.current
+}
+
+it('protects local questions without paths from draft optimization but leaves ordinary drafts alone', () => {
+  const { plan, protectDraft } = composer(2, [])
+  const question = '对比刚才两篇论文的方法'
+  expect(plan(question, [])).toMatchObject({ type: 'local', reuse: true, innovate: false })
+  expect(protectDraft(question)).toBe(true)
+  expect(protectDraft('比较 React 和 Vue')).toBe(false)
+  expect(plan('这个仓库最近有什么更新？', [])).toMatchObject({ type: 'error' })
+  expect(protectDraft('这个仓库最近有什么更新？')).toBe(true)
+})
+
+it('keeps a repository follow-up offline and cannot use the repository as a paper', () => {
+  const { plan, protectDraft } = composer(0, ['org/repo'])
+  const question = 'What changed in this repository?'
+  expect(plan(question, [])).toMatchObject({ type: 'local', reuse: true, sync: false })
+  expect(protectDraft(question)).toBe(true)
+  expect(plan('总结刚才这篇论文', [])).toMatchObject({ type: 'error' })
+})

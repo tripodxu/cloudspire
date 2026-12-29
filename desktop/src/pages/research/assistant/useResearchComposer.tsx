@@ -69,14 +69,17 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
 
   const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
   const pendingTable = slot?.progress?.tables?.length ? slot.turn?.request.samples : undefined
+  const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
     if (!available || !visible) return
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
-    return planResearch({ text, attachments, workDir, enabled, reuse: !!slot?.worker?.reusable, pendingTrial, pendingTable, pendingColumns })
+    return planResearch({
+      text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
+    })
   }
 
   function protectDraft(text: string) {
-    return available && (!!pendingTrial || !!pendingTable || hasResearchSource(text) && (enabled || !!plan(text, [])))
+    return available && (!!pendingTrial || !!pendingTable || hasResearchSource(text, reuse) && (enabled || !!plan(text, [])))
   }
 
   function submit(id: string, request: ResearchRequest) {
