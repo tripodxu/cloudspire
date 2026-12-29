@@ -333,11 +333,15 @@ function otherByline(lines: string[], title: string) {
   return false
 }
 
-export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start = 3600) {
+function identityIssue(error: string) {
+  return { code: 'identity' as const, error }
+}
+
+function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start: number) {
   // Mask only heading decorations, one UTF-16 code unit at a time. All
   // source offsets and the text used for identity and quote checks stay raw.
   const layout = throughQuote.replace(/[*_\u0060~【】[\]]/gu, ' ').replace(/\f/g, '\n')
-  if (bibliography.test(layout)) return false
+  if (bibliography.test(layout)) return identityIssue('Choose a body passage before the references in the same paper.')
   const title = compact(input.title)
   const sections = layout.matchAll(heading)
   let first = sections.next().value
@@ -346,36 +350,52 @@ export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQu
       compact(throughQuote.slice(first.index).split(/\r?\n/u, 1)[0]!).replace(/^#{1,6}\s+/, '') === title) {
     first = sections.next().value
   }
-  if (!first || first.index >= Math.min(3600, start)) return false
+  if (!first || first.index >= Math.min(3600, start)) {
+    return identityIssue('No opening section heading verified before the quote. Check the header and body in one original read.')
+  }
   const lines = throughQuote.slice(0, first.index).trim().split(/\r?\n|\f/u).map(compact)
   const range = titleRange(lines, title)
-  if (!range || otherByline(lines, title)) return false
+  if (!range) return identityIssue('Copy the exact title from this header, retaining case, punctuation and hyphens.')
+  if (otherByline(lines, title)) return identityIssue('The header may include another paper. Use a separate original read.')
   const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
   const doi = headerDoi(metadata)
-  if (doi.ambiguous || (input.doi ? !doi.own || normalizeDoi(input.doi) !== doi.own : !input.author || !input.year)) return false
+  if (doi.ambiguous) return identityIssue('Multiple DOIs in the header. Use an original with one unambiguous article identifier.')
+  if (input.doi) {
+    if (!doi.own) return identityIssue('No verified article DOI in this header. Check the original byline and publication year.')
+    if (normalizeDoi(input.doi) !== doi.own) return identityIssue('DOI does not match this article. Check the read ID and the printed article DOI.')
+  } else if (!input.author || !input.year) {
+    return identityIssue('Supply the article DOI or both author and publication year from this header.')
+  }
   const byline = bylineText(lines.slice(range.end))
   const date = publicationYear(metadata)
-  if (input.author && !hasField(byline, compact(input.author))) return false
-  if (input.year && input.year !== date.year) return false
+  if (input.author && !hasField(byline, compact(input.author))) return identityIssue('Check the author against the byline of this paper.')
+  if (input.year && input.year !== date.year) return identityIssue('Check the publication year in this header. Exclude submission and revision dates.')
   const year = input.year ?? (date.printed ? date.year : undefined)
 
   return { title, layout, first, sections, doi, byline, year }
 }
 
-function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
+export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start = 3600) {
+  const header = checkHeader(input, throughQuote, start)
+  return 'code' in header ? false : header
+}
+
+function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | ReturnType<typeof identityIssue> {
   const throughQuote = text.slice(0, end)
-  const header = paperHeader(input, throughQuote, start)
-  if (!header) return false
+  const header = checkHeader(input, throughQuote, start)
+  if ('code' in header) return header
   const { title, layout, first, sections, doi } = header
   // Running headers may repeat the same DOI. In-prose mentions of other
   // identifiers are citations, not standalone document identifiers.
   const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r?\n|\f/u).map(compact)
   const repeated = headerDoi(body, true)
-  if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) return false
+  if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
+    return identityIssue('Another paper may start before the quote. Use one original per read.')
+  }
   let summary = abstract.test(first[3]!) ? first : undefined
   for (const section of sections) {
     if (abstract.test(section[3]!)) {
-      if (!summary) return false
+      if (!summary) return identityIssue('An abstract follows the body. Check for another paper and use its own original read.')
       summary = section
     } else if (summary && section.index < start && startsBody(layout, summary, section)) {
       summary = undefined
@@ -573,9 +593,9 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
       reread(item, link.paper, search) }
   }
   if (item.kind === 'command' && !link.paper) return outputLocation(item, sources, link, start, end)
-  const section = link.paper && item.kind === 'read' && item.complete && locatePaper(link.paper, item.text, start, end)
-  if (link.paper && !section) {
-    return { code: 'identity', error: 'Select one original paper. Check its title, byline, publication year and DOI, then locate a passage before the references or omit the paper.' }
-  }
-  return { id: item.id, start, end, ...(section && { paper: 'located' as const, section }) }
+  if (!link.paper) return { id: item.id, start, end }
+  if (item.kind !== 'read' || !item.complete) return identityIssue('Use the complete original read containing the paper header and body.')
+  const section = locatePaper(link.paper, item.text, start, end)
+  if (typeof section !== 'string') return section
+  return { id: item.id, start, end, paper: 'located', section }
 }

@@ -89,6 +89,34 @@ const related = ['Another fixture record', 'X. Example', '2022', 'doi: 10.0000/a
 const section = (lines: string[], changes: Partial<typeof paper> = {}, excerpt = quote) =>
   audit({ paper: { ...paper, ...changes }, quote: excerpt }, file(lines.join('\n')))
 
+test('a failed paper link identifies the first unverified field without echoing evidence', () => {
+  const article = [...header, ...result]
+  const checks = [
+    [section(article, { title: 'Untrusted name' }), /exact title/i],
+    [section(article, { doi: '10.0000/foreign' }), /DOI does not match/i],
+    [section([paper.title, paper.author, '2021', ...result]), /no .*article DOI/i],
+    [section(article, { author: 'Untrusted name' }), /author.*byline/i],
+    [section(article, { year: 2022 }), /publication year/i],
+    [section(article, { doi: undefined, author: undefined }), /DOI or .*author.*year/i],
+    [section([...header, related[3]!, ...result]), /multiple DOIs/i],
+    [section([...header, quote]), /section heading/i],
+    [section([...header, 'Results', 'References', quote]), /before .*references/i],
+    [section([...header, 'Results', ...related, ...result]), /another paper/i],
+    [audit({}, { ...file(raw), complete: false }), /complete .*read/i],
+  ] as const
+  for (const [issue, reason] of checks) {
+    expect(issue).toMatchObject({ code: 'identity' })
+    expect(issue.error).toMatch(reason)
+    for (const value of [paper.title, paper.author, paper.doi, quote, 'Untrusted name', '10.0000/', '2021', '2022']) {
+      expect(issue.error).not.toContain(value)
+    }
+  }
+  expect(new Set(checks.map(([issue]) => issue.error)).size).toBe(checks.length)
+  const minimal = section(article, { author: undefined, year: undefined })
+  expect(minimal).toMatchObject({ section: 'body' })
+  expect(section(article, { doi: undefined })).toEqual(minimal)
+})
+
 test('duplicate and clipped quotes report bounded original coordinates without exposing the source', () => {
   const repeated = 'sample label'
   const body = [...header, 'Results', '   sample   label', '📄 sample label', repeated].join('\r\n')
