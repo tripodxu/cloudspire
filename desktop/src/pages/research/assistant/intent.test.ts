@@ -117,6 +117,38 @@ describe('one composer for research', () => {
       type: 'local', confirmFollow: true, sync: false,
     })
   })
+  it('never infers a subscription from an ordinary path or date after a tracking verb', () => {
+    for (const text of ['跟踪 src/main.ts 的调用链', '追踪 2024/08 的强降水', 'track a/b over time']) {
+      expect(route(text, false)).toBeUndefined()
+      expect(route(text)).toEqual({ type: 'agent' })
+    }
+    expect(route('跟踪 GitHub pydata/xarray 并对比 2024/08')).toMatchObject({ repositories: ['pydata/xarray'] })
+  })
+  it('keeps scientific constraints in the question while respecting negative actions', () => {
+    const path = 'D:\\私有\\rain.pdf'
+    const question = '请找出文献缺陷，不要编造结论'
+    expect(route(path + '\n' + question)).toMatchObject({ type: 'local', question, papers: [{ path }] })
+    expect(route('请不要重复前面的方法，给出其他假设', true, [], true)).toMatchObject({ type: 'local', reuse: true })
+    expect(route('Do not assume independence.', true, [], true)).toMatchObject({ type: 'local', reuse: true })
+    expect(route('不要再读取这份文件 ' + path)).toMatchObject({ type: 'error' })
+    expect(route('Do not import this paper', true, [{ path }])).toMatchObject({ type: 'error' })
+    expect(route('不要把论文发给其他人\n' + path)).toMatchObject({ type: 'error' })
+  })
+  it('keeps informal offline instructions and incompletely formatted excerpts out of ordinary chat', () => {
+    const path = 'D:\\私有\\rain.pdf'
+    for (const enabled of [false, true]) {
+      for (const command of ['请在本地处理', '请帮我在本机处理', '请只在本地处理']) {
+        expect(route(command + ' ' + path, enabled)).toMatchObject({ type: 'local', localOnly: true })
+      }
+      expect(route('请本机试算 D:\\data\\rain.csv，250 mm', enabled)).toMatchObject({
+        samples: ['D:\\data\\rain.csv'], localOnly: true,
+      })
+    }
+    expect(route('[摘要]\n原文\n[问题]\n形成假设')).toMatchObject({
+      type: 'local', question: '形成假设', materials: [{ title: '摘要', text: '原文' }],
+    })
+    expect(route('[摘要]\n原文\n[其他]\n未完成的请求')).toMatchObject({ type: 'error' })
+  })
   it('keeps unrelated coding, slash commands and quoted examples on their existing route', () => {
     expect(route('请检查 docs/manual.pdf 的链接', false)).toBeUndefined()
     expect(route('修复解析 C:\\temp\\weather.pdf 的逻辑', false)).toBeUndefined()
@@ -127,6 +159,10 @@ describe('one composer for research', () => {
     expect(route('~~~\nD:\\data\\no.pdf\n~~~', false)).toBeUndefined()
   })
   it('keeps unresolvable or unsupported local data away from the model', () => {
+    for (const text of ['导入 ..\\private.pdf', '请导入 \\\\storage\\private\\paper.pdf', '本机复算 ..\\obs.csv 按200 mm']) {
+      expect(route(text, false)).toMatchObject({ type: 'error' })
+    }
+    expect(route('请导入这篇论文', false, [{ name: 'paper.pdf', data: 'base64' }])).toMatchObject({ type: 'error' })
     for (const text of ['../private.pdf', '\\\\server\\s\\paper.pdf', 'E:\\data\\rain.nc', 'C:\\temp\\bad.pdf.exe',
       'https://example.org/?read=/tmp/paper.pdf', 'https://example.org/?read=./private.pdf', 'file:///D:/private.pdf',
       'C:\\temp\\..\\private.pdf', 'x = "D:\\test.pdf"',

@@ -1441,6 +1441,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // Immediate local command: never enter the main turn, launch flow or queue.
     const sideQuestion = !isMemberSession ? parseSideQuestionCommand(text) : null
     if (sideQuestion !== null && activeTabId) {
+      const route = research.plan(text, attachments)
+      if (route?.type === 'error') {
+        useUIStore.getState().addToast({ type: 'error', message: t(route.key) })
+        return
+      }
       promptHistory.recordSubmission({ text: input, mentions })
       void openSideChat(sideChat?.parentSessionId ?? activeTabId, { question: sideQuestion || undefined, submit: true })
       setComposerInput('', [])

@@ -538,6 +538,18 @@ describe('ChatInput file mentions', () => {
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
+    it('keeps an explicitly local /btw request out of side chat, main chat and prompt history', () => {
+      render(<ChatInput compact />)
+      const draft = '/btw 仅在本地处理 D:\\私有 资料\\降水.pdf'
+      setComposerText(draft, draft.length)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+
+      expect(mocks.sideOpen).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(getComposerText()).toBe(draft)
+    })
+
     it('protects a local import from prompt optimization even with brainstorming off', () => {
       render(<ChatInput compact />)
       const button = screen.getByTestId('prompt-optimize-button')

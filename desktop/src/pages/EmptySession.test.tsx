@@ -451,12 +451,14 @@ describe('EmptySession', () => {
       if (active) clearResearch(active.sessionId)
     })
 
-    async function submitResearch(text: string) {
+    async function submitResearch(text: string, brainstorm = true) {
       render(<EmptySession initialWorkDir="/workspace/project" />)
       const toggle = screen.getByRole('switch', { name: 'Research Brainstorm' })
       expect(toggle).not.toBeChecked()
-      fireEvent.click(toggle)
-      expect(toggle).toBeChecked()
+      if (brainstorm) {
+        fireEvent.click(toggle)
+        expect(toggle).toBeChecked()
+      }
       expect(document.querySelectorAll('[data-composer-editor]')).toHaveLength(1)
       setComposerText(text)
       const run = screen.getByRole('button', { name: /Run/i })
@@ -478,6 +480,21 @@ describe('EmptySession', () => {
       expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
       expect(getComposerText()).toBe('')
+    })
+
+    it('imports a local paper in a fresh session without model credentials or a settings redirect', async () => {
+      mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: false, source: 'none' })
+      const path = 'D:\\气象 论文\\rainfall.pdf'
+      await submitResearch('Import ' + path, false)
+
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', innovate: false, papers: [{ path }],
+      })
+      expect(useTabStore.getState().activeTabId).toBe('draft-session')
+      expect(useUIStore.getState().pendingSettingsTab).toBeNull()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
     it('does not start reading a paper after the user has left the pending session', async () => {

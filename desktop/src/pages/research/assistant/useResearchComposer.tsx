@@ -108,5 +108,5 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   )
   const placeholder = pendingTrial ? t('research.assistant.trialFollowup') :
     enabled ? t(slot?.worker?.reusable ? 'research.assistant.followup' : 'research.assistant.placeholder') : undefined
-  return { busy: !!slot?.busy, enabled, toggle, notice, placeholder, plan, protectDraft, submit }
+  return { busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder, plan, protectDraft, submit }
 }

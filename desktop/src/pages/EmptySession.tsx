@@ -900,7 +900,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
    * only when this call still owns it, so a late response cannot discard a
    * newer draft.
    */
-  const createDraftSession = useCallback(async (): Promise<{
+  const createDraftSession = useCallback(async (requiresModel: boolean): Promise<{
     sessionId: string
     ownedDraft: boolean
     launchBranch: string | null
@@ -929,12 +929,12 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       // A model picked in this draft runs on its own provider, whatever the
       // global default is, so that provider's credentials are the ones to check.
       // Without a pick the server keeps judging the global default.
-      let authStatus = isAntigravity
+      let authStatus = !requiresModel ? undefined : isAntigravity
         ? await providersApi.authStatus(ANTIGRAVITY_ACP_PROVIDER_ID)
         : explicitDraftSelection
           ? await providersApi.authStatus(explicitDraftSelection.providerId ?? CLAUDE_OFFICIAL_PROVIDER_ID)
           : await providersApi.authStatus()
-      if (isAntigravity && !authStatus.hasAuth) {
+      if (isAntigravity && authStatus && !authStatus.hasAuth) {
         let antigravityAuthState = authStatus.antigravityStatus ?? authStatus.localAgentStatus
         let antigravityError: string | undefined
         if (antigravityAuthState === 'unchecked' && typeof discoverAntigravity === 'function') {
@@ -973,7 +973,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           return null
         }
       }
-      if (!authStatus.hasAuth) {
+      if (authStatus && !authStatus.hasAuth) {
         const providerName = resolveProviderName(
           explicitDraftSelection ? explicitDraftSelection.providerId : resolvedActiveProviderId,
           resolvedProviders,
@@ -1023,7 +1023,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           ? normalizeRuntimeSelection({ ...defaultActiveProviderSelection, effortLevel })
           : defaultActiveProviderSelection
       const claudeOAuthRuntimeSelection = !explicitDraftSelection &&
-        authStatus.source === 'claude-oauth' &&
+        authStatus?.source === 'claude-oauth' &&
         resolvedActiveProviderId === null &&
         resolvedCurrentModel?.id
         ? {
@@ -1116,13 +1116,13 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     void preloadActiveSession()
   }, [])
 
-  const materializeDraftSession = useCallback(() => {
+  const materializeDraftSession = useCallback((requiresModel = true) => {
     const revision = draftRevision ?? useUIStore.getState().newSessionDraft?.revision
     const cached = materializingRef.current
     if (cached && cached.revision === revision) return cached.promise
 
     prepareSessionView()
-    const promise = createDraftSession()
+    const promise = createDraftSession(requiresModel)
     const materialization = { revision, promise }
     materializingRef.current = materialization
     void promise.then((result) => {
@@ -1256,7 +1256,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     runSubmittingRef.current = true
     setMaterializationAttempt((attempt) => attempt + 1)
     try {
-      const materialized = await materializeDraftSession()
+      const offline = route?.type === 'local' && (!route.innovate || route.localOnly ||
+        route.samples.length > 0 || !research.hasTarget)
+      const materialized = await materializeDraftSession(!offline)
       if (!materialized) return
       const { sessionId, ownedDraft } = materialized
       const sentFirstMessage = Boolean(serializedText || attachmentPayload.length > 0)

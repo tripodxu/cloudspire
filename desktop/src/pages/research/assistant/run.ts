@@ -149,8 +149,8 @@ export class ResearchSession {
         }
       }
       this.excerpts = request.materials
-      this.localOnly = request.localOnly
     }
+    this.localOnly ||= request.localOnly
     if (!request.innovate && !request.samples.length) return update('ready')
     if (!request.samples.length && !this.reusable) {
       throw new AssistantSourceError(this.github ? 'research.github.noEventsHint' : 'research.assistant.noText')
@@ -165,7 +165,7 @@ export class ResearchSession {
     signal.throwIfAborted()
     if (trials && selection.localTrialVersion !== 1) changed()
     const inputs = trials ?? [prepareStudy({
-      ...request, materials: this.excerpts, localOnly: request.localOnly || this.localOnly,
+      ...request, materials: this.excerpts, localOnly: this.localOnly,
     }, language, selection, this.papers, this.github, target,
     t(this.papers?.readable && this.github?.ids.length ? 'research.assistant.mixedQuestion'
       : this.papers?.readable ? 'research.assistant.paperQuestion' : 'research.assistant.repoQuestion'))]

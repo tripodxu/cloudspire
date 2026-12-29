@@ -124,6 +124,17 @@ test('switch off imports only, local-only intent survives subsequent study quest
   expect(active()).toBeUndefined()
 })
 
+test('a local-only follow-up also protects the rest of that selection', async () => {
+  startResearch('chat', turn())
+  await done()
+  expect(create.mock.calls[0]![0].model.id).toBe('bound')
+  for (const localOnly of [true, false]) {
+    startResearch('chat', turn({ reuse: true, papers: [], localOnly, question: 'Recheck the source' }))
+    await done()
+    expect(create.mock.calls.at(-1)![0].budget.calls).toBe(0)
+  }
+})
+
 test.each(['paper', 'private', 'target', 'session'] as const)('stops on a changed %s before a study is created', async kind => {
   if (kind === 'paper') selection.papers!.expectedPicks[0]!.sourceRevision = 'replacement'
   if (kind === 'private') selection.github!.subscriptions[0]!.private = true

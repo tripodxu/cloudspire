@@ -26,10 +26,11 @@ const command = /^(?:\/[\w-]+(?:[ \t]|$)|(?:git|bun|node|npm|pnpm|yarn|python\d*
 const paperLabel = /^(?:(?:我的|这篇|这份|这些|這篇|這份|這些)?(?:文献|文獻|论文|論文|文章|附件|PDF|文件|资料|資料|논문|papers?)\s*)?(?:所在)?(?:位置|路径|路徑|目录|目錄|文件夹|資料夾|フォルダ|폴더|folder|directory|path)?\s*(?:位于|位於|在|是|为|為|如下|is|at)?$/iu
 const follow = /追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b/iu
 const sync = /同步|拉取|更新|最新|调研|調研|分析|調べ|同期|동기화|\b(?:sync|latest|fetch|review|analy[sz]e)\b/iu
-const negative = /不要|不用|不需要|勿|禁止|停止|取消|删除|刪除|しない|하지\s*마|\b(?:don['’]t|do not|never|stop|unfollow|unsubscribe|remove|delete)\b/iu
+const trialAction = /复算|重算|本[机機地](?:试算|試算|计算|計算)|再計算|재계산|\blocal trial\b/i
+const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
 const repositoryCommand = /^(?:请|請|帮我|幫我|追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|同步|更新|拉取|并|並|和|仓库|倉庫|追跡|フォロー|同期|구독|팔로우|동기화|\b(?:github|please|follow|subscribe|track|watch|sync|fetch|and|repository|repo)\b|[\s:：，,。；;.])+$/iu
 const localDirectives = [
-  /(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|在)?本[机機地](?:处理|處理)|不出域|ローカルのみ|로컬에서만/gu,
+  /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:上[传傳]|[联連][网網]|[调調]用(?:大|外部)?模型)/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
   /\b(?:local[ -]only|offline[ -]only|(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api)))\b/giu,
@@ -79,10 +80,10 @@ function location(value: string, workDir: string) {
 }
 
 function pastedEvidence(text: string) {
-  const blocks = text.split(/\r?\n[ \t]*\r?\n(?=\[[^\r\n\]]{1,120}\]\r?\n)/)
+  const blocks = text.split(/\r?\n(?:[ \t]*\r?\n)?(?=\[[^\r\n\]]{1,120}\]\r?\n)/)
     .map(block => /^\[([^\r\n\]]{1,120})\]\r?\n([\s\S]+)$/.exec(block))
   const tail = blocks[blocks.length - 1]
-  if (!tail || !/^(?:研究问题|研究問題|question|research question|研究課題|연구 질문)$/i.test(tail[1]!) ||
+  if (!tail || !/^(?:(?:研究)?问题|(?:研究)?問題|question|research question|研究課題|연구 질문)$/i.test(tail[1]!) ||
       blocks.length < 2 || blocks.some(block => !block)) return
   return {
     question: tail[2]!.trim(),
@@ -120,7 +121,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const slash = /^\/[\w-]+(?:\s|$)/.test(text)
   const source = attachments.length || fileMention.test(text) ||
     pathMarker.test(slash ? text.slice(1) : text)
-  const protectedTurn = localOnly || (enabled && !!source)
+  const explicitImport = !!source && !ordinaryTask.test(commands) && !negative.test(commands) &&
+    (importPaper.test(commands) || trialAction.test(text))
+  const protectedTurn = localOnly || explicitImport || (enabled && !!source)
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   if (!enabled && !source && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
     return protectedTurn ? problem() : undefined
@@ -130,7 +133,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const prompt = pasted ? text.slice(0, quoted) + pasted.question : text
   if ((quoted !== -1 && !pasted) || command.test(prompt) || /(?:^|\n)[ \t]*(?:\x60{3}|~{3})/.test(prompt) ||
       negative.test(pasted ? withoutLocalDirectives(prompt) : commands)) {
-    return protectedTurn || pasted ? problem() : undefined
+    return protectedTurn || pasted || (enabled && quoted !== -1) ? problem() : undefined
   }
   const request: ResearchRequest = {
     type: 'local', innovate: enabled, question: '', papers: [], folders: [], samples: [], repositories: [],
@@ -215,9 +218,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     }
     line = line.replace(/https:\/\/github\.com\/([a-z0-9-]+\/[\w.-]+)\/?(?=$|[\s，。；、,;）)])/gi,
       (_, value: string) => addRepo(value))
-    if (/github/i.test(line) || follow.test(line)) {
-      line = line.replace(/(?:^|[\s:：])([a-z0-9-]+\/[\w.-]+)(?=$|[\s，。；、,;])/gi, (_, value: string) => addRepo(value))
-    }
+    // A tracking verb alone also describes source files and dates. Require
+    // the GitHub label next to a shorthand repository name.
+    line = line.replace(/(?<![a-z0-9_.-])github(?:\s*(?:仓库|倉庫|repo|repository))?[\s:：]+([a-z0-9-]+\/[\w.-]+)(?=$|[\s，。；、,;])/gi,
+      (_, value: string) => addRepo(value))
     if (seen.size) {
       if (isPaperLabel(line)) continue
       const caption = /^([^，,。；;]*)[，,。；;]\s*(.*)$/.exec(line)
@@ -231,7 +235,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasSamples = request.samples.length > 0
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
-  const wantsTrial = hasSamples && /复算|重算|再計算|재계산|\blocal trial\b/i.test(request.question)
+  const wantsTrial = hasSamples && trialAction.test(prompt)
   if (!enabled && !wantsTrial && (ordinaryTask.test(request.question) ||
       (!wantsLibrary && !(hasGitHub && (!request.question || wantsFollow))))) return protectedTurn ? problem() : undefined
   if (invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, '')) ||
