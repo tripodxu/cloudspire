@@ -340,6 +340,54 @@ function failureSummary(action: string, content: unknown, details: unknown) {
   return { kind: 'unknown' }
 }
 
+// Match fixed native advice only. Follow-up reread instructions may contain
+// source offsets, so neither the advice nor a substring becomes a key.
+const reviewAdvice = {
+  quote: [
+    ['No exact match.', 'noExactMatch'],
+    ['This phrase occurs more than once.', 'multiple'],
+    ['A quote boundary cuts through a number.', 'clippedValue'],
+    ['Quote the full signed value with its metric, including precision and exponent.', 'other'],
+    ['Use one exact passage or one finite numeric path from the calculated statistics.', 'other'],
+    ['Include words or numbers from the original passage.', 'other'],
+    ['Use definition only with an exact command output quote.', 'other'],
+    ['Copy one output line containing the exact label once,', 'other'],
+    ['Use observation with the same value column, UTC timestamp and numeric value', 'other'],
+  ],
+  identity: [
+    ['Copy the exact title from this header,', 'title'],
+    ['Multiple DOIs in the header.', 'doi'],
+    ['No verified article DOI in this header.', 'doi'],
+    ['DOI does not match this article.', 'doi'],
+    ['Supply the article DOI or both author and publication year from this header.', 'missingIdentity'],
+    ['Locate each paper in original text with title and identifier before citing findings.', 'missingIdentity'],
+    ['Check the author against the byline of this paper.', 'author'],
+    ['Check the publication year in this header.', 'year'],
+    ['Choose a body passage before the references in the same paper.', 'bodyHeader'],
+    ['No opening section heading verified before the quote.', 'bodyHeader'],
+    ['The header may include another paper.', 'bodyHeader'],
+    ['Another paper may start before the quote.', 'bodyHeader'],
+    ['An abstract follows the body.', 'bodyHeader'],
+    ['Use the complete original read containing the paper header and body.', 'bodyHeader'],
+    ['Locate evidence in the body of the paper.', 'bodyHeader'],
+  ],
+} as const
+
+function reviewEvidence(issues: { code?: unknown, advice?: unknown }[], repair?: { id?: unknown }) {
+  const evidenceIssues: Record<string, number> = {}
+  for (const issue of issues) {
+    const code = issue?.code, advice = issue?.advice
+    if ((code !== 'quote' && code !== 'identity') || typeof advice !== 'string') continue
+    const label = reviewAdvice[code].find(([prefix]) => advice.startsWith(prefix))?.[1]
+    if (label) evidenceIssues[label] = (evidenceIssues[label] ?? 0) + 1
+  }
+  // Match the native progress hint, including tickets that retain one link
+  // rather than a whole objective. The ticket itself stays in the session.
+  if (Object.keys(evidenceIssues).length) return {
+    evidenceIssues, repairAvailable: typeof repair?.id === 'string' && /^[a-f0-9]{24}$/.test(repair.id),
+  }
+}
+
 // Only a complete native review returns one verdict per objective, including
 // the retained rows of a repaired review. Never count the submitted patch.
 function reviewCounts(result: { status: string, blocked?: number, assessments?: unknown }) {
@@ -380,9 +428,10 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
-    const counts = action === 'review' && (details === undefined || isDeepStrictEqual(details, result))
-      ? reviewCounts(result) : undefined
+    const reviewed = action === 'review' && (details === undefined || isDeepStrictEqual(details, result))
+    const counts = reviewed ? reviewCounts(result) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
+      ...(reviewed && result.status === 'revise' && reviewEvidence(result.issues ?? [], result.repair)),
       ...(counts && { reviewCounts: counts }),
       ...((restartReason === 'resume' || restartReason === 'objectives') && { restartReason }),
       ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),

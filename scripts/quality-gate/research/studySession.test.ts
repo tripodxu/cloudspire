@@ -231,6 +231,57 @@ test('only fixed issue codes survive, including repeated diagnoses and an unknow
   })
 })
 
+test('review evidence diagnostics classify native advice without keeping excerpts, coordinates or repair tokens', async () => {
+  const { auditLink } = await import('../../../src/tools/ResearchStudyTool/sources')
+  const id = 'a'.repeat(24)
+  const paper = { title: 'Sample manuscript on measurement', doi: '10.1234/example' }
+  const passage = 'The measured shift was -12.7 units.'
+  const text = [paper.title, 'Q. Researcher', '2021', paper.doi, 'Results', passage, 'Repeated phrase. Repeated phrase.'].join('\n')
+  const issue = (quote: string, identity: { title: string, doi?: string } = paper) => {
+    const result = auditLink({ id, quote, paper: identity }, new Map([[id, {
+      id, started: 0, index: 1, tool: 'Read', kind: 'read', state: 'ok', complete: true, text,
+      digest: 'private-digest', requestDigest: 'private-input', sourceHash: 'b'.repeat(64),
+    }]]))
+    if (!('code' in result)) throw Error('Expected rejected link')
+    return { code: result.code, advice: result.error, objective: 'private_id' }
+  }
+  const issues = [
+    issue('No matching excerpt'), issue('Another unmatched excerpt'), issue('Repeated phrase'),
+    issue('12.7 units.'), issue(passage, { ...paper, title: 'Different manuscript' }),
+    issue(passage, { ...paper, doi: '10.1234/another' }), issue(passage, { title: paper.title }),
+    issue(paper.title), issue('------'),
+  ]
+  expect(issues[2]?.advice).toContain('line:column')
+  const data = { action: 'review', status: 'revise', issues,
+    repair: { id: 'c'.repeat(24), keep: ['private_kept'], replace: ['private_id'] } }
+  const result = summarizeStudyResult('review', JSON.stringify(data), false, data)
+  expect(result).toEqual({
+    action: 'review', status: 'revise', issueCodes: ['quote', 'identity'], issueCount: issues.length,
+    evidenceIssues: { noExactMatch: 2, multiple: 1, clippedValue: 1, title: 1, doi: 1, missingIdentity: 1, bodyHeader: 1, other: 1 },
+    repairAvailable: true, blocked: 0, receiptCount: 0,
+  })
+})
+
+test('review evidence diagnostics omit arbitrary advice and distinguish reusable tickets from invalid ones', () => {
+  const advice = 'Check the author against the byline of this paper.'
+  const data = { action: 'review', status: 'revise', issues: [{ code: 'identity', advice, objective: 'private_id' }] }
+  const repair = { id: 'c'.repeat(24), keep: [], replace: ['private_id'], reuse: [{ id: 'private_id', link: 'basis' }] }
+  const summary = (overrides = {}) => summarizeStudyResult('review', JSON.stringify({ ...data, ...overrides }))
+  expect(summary({ repair })).toMatchObject({ evidenceIssues: { author: 1 }, repairAvailable: true })
+  expect(summary()).toMatchObject({ repairAvailable: false })
+  expect(summary({ repair: { ...repair, id: 'private' } })).toMatchObject({ repairAvailable: false })
+  const unknown = summary({ issues: [
+    { code: 'identity', advice: 'private reason' }, { code: 'quote', advice }, { code: 'identity', advice: [advice] },
+    { code: 'source', advice }, { code: 'quote', advice: 'private No exact match.' },
+  ], repair })
+  expect(unknown).not.toHaveProperty('evidenceIssues')
+  expect(unknown).not.toHaveProperty('repairAvailable')
+  expect(JSON.stringify(unknown)).not.toContain('private')
+  expect(summary({ status: 'reviewed' })).not.toHaveProperty('evidenceIssues')
+  expect(summarizeStudyResult('review', JSON.stringify(data), false, {})).not.toHaveProperty('evidenceIssues')
+  expect(summarizeStudyResult('review', JSON.stringify(data), true)).not.toHaveProperty('evidenceIssues')
+})
+
 test('a delivered answer cannot stand in for the latest review of the active plan', () => {
   const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
   const review = { ...plan, action: 'review', status: 'reviewed' }
