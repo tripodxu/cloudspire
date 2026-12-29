@@ -43,6 +43,17 @@ test('wrapped hyphenated titles and affiliation marks do not obscure verified na
   expect(verified('Researcher', title, front.map(line => line.replace('Researcher1,2', 'Researcher1a')))).toHaveProperty('error')
 })
 
+test('a wrapped publication licence can precede the title without a blank line', () => {
+  const rights = ['© Authors 2021. Distributed under', 'an open access licence.']
+  const article = ['Journal of instrumentation', paper.doi, ...rights,
+    paper.title, paper.author, 'Published 2021', 'Abstract. A summary.', '1 Introduction', quote]
+  expect(audit({}, file(article.join('\n')))).toMatchObject({ section: 'body' })
+  expect(audit({ paper: { ...paper, title: 'an open access licence.' } }, file(article.join('\n'))))
+    .toMatchObject({ code: 'identity' })
+  const nonHeader = article.map(line => line === rights[0] ? 'A study about' : line)
+  expect(audit({}, file(nonHeader.join('\n')))).toMatchObject({ code: 'identity' })
+})
+
 test('rejects a near title, foreign DOI, suffix collision, conflated authors, dates and unresolved metadata', () => {
   for (const change of [
     { title: 'surface fluxes' }, { title: 'Other work' }, { doi: '10.1234/wrong' }, { doi: '10.1234/study.0' },
@@ -98,6 +109,51 @@ test('a locator in the bibliography or a quotation crossing that boundary is not
     expect(section(article, {}, article.slice(-3).join('\n'))).toMatchObject({ code: 'identity' })
   }
   expect(section([...header, ...result, '8. References', 'Other work, 2020'])).toMatchObject({ section: 'body' })
+})
+
+test('structured abstract fields and running prose remain leads across line wraps', () => {
+  for (const excerpt of [
+    ['Abstract', 'Background: An open question.', 'Methods: Matched samples.', 'Results: ' + quote],
+    ['**Abstract.** An open question.', 'Results suggest a difference.', quote],
+    ['## Abstract', '### Methods', 'Matched samples.', '### Results', quote],
+    ['Summary', 'Introduction', 'An open question.', 'Methods', 'Matched samples.', 'Conclusions', quote],
+    ['【摘 要】', '方法：按日配对。', '结果：' + quote],
+    ['**摘要**', '目的', '建立对照。', '方法', '逐站配对。', '结果', quote],
+  ]) {
+    const text = [...header, ...excerpt, '1 Introduction', 'The body starts here.'].join('\r\n')
+    expect(audit({}, file(text)), excerpt.join(' ')).toMatchObject({
+      section: 'abstract', start: text.indexOf(quote), end: text.indexOf(quote) + quote.length,
+    })
+  }
+})
+
+test('an explicit main section can end an abstract without changing source offsets', () => {
+  for (const sections of [
+    ['Abstract. Summary text.', '1 Introduction'],
+    ['Abstract', 'Methods: A brief description.', 'Results: An observation.', '2. Methods'],
+    ['## Abstract', '### Results', 'The summary only.', '## Methods'],
+    ['摘要', '结果：简要描述。', '引言'],
+    ['【摘 要】简要描述。', '一、引言'],
+    ['摘要', '结论：简要描述。', '1', '引言'],
+  ]) {
+    const text = [...header, ...sections, quote].join('\r\n')
+    expect(audit({}, file(text)), sections.join(' ')).toMatchObject({
+      section: 'body', start: text.indexOf(quote), end: text.indexOf(quote) + quote.length,
+    })
+  }
+})
+
+test('formatted bibliography headings close the paper even after valid results', () => {
+  for (const heading of [
+    '**References**', '## **References and Notes**', '### 6.3 __Bibliography__ ###', 'Literature\r\ncited',
+    '## Notes and references', '【参考文献】', '**参 考 文 献**', '参考\r\n文献', '七、參考文獻',
+  ]) {
+    const text = [...header, 'Results', 'A valid body finding.', heading, '[1] ' + quote].join('\r\n')
+    expect(audit({}, file(text)), heading).toMatchObject({ code: 'identity' })
+    expect(audit({ quote: 'A valid body finding.' }, file(text)), heading).toMatchObject({ section: 'body' })
+  }
+  expect(section([...header, 'Results', 'References to the controls were retained.', quote]))
+    .toMatchObject({ section: 'body' })
 })
 
 test('the original article cannot claim a result in another concatenated paper', () => {

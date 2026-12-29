@@ -64,9 +64,24 @@ export function usable(source: StudySource | undefined) {
     (source.kind === 'read' || source.kind === 'command' || source.kind === 'calculation')
 }
 
-const bibliography = /^[\t #]*(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.)、．]?|[【[(（]\d+[】\])）])?[\t ]*(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)[\t ]*(?:[:：]|$)/imu
-const heading = /^[\t #]*(?:\d+(?:\.\d+)*[.)]?[\t ]+)?(abstract|summary|摘要|introduction|methods|results|discussion|conclusions?|引言|方法|结果|结论)(?=[\s:：.]|$)/gim
-const abstract = /^(?:abstract|summary|摘要)$/iu
+const bibliography = /^[\t >#]*(?:(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+|[一二三四五六七八九十]+)[.)、．]?|[(（]\d+[)）])[\t ]*)?(?:references(?:\s+(?:and|&)\s+notes)?|notes\s+(?:and|&)\s+references|bibliography|literature\s+cited|[参參]\s*考\s*文\s*[献獻]|引用文献|참고문헌)[\t #]*(?:[:：]|$)/imu
+const heading = /^[\t >]*(?:(#{1,6})[\t ]*)?(?:(\d+(?:\.\d+)*[.)、．]?|[一二三四五六七八九十]+、)[\t ]*)?(abstract|summary|摘[\t ]*要|introduction|methods|results|discussion|conclusions?|引言|方法|[结結]果|[结結][论論])(?=[\s:：.。]|$)/gimu
+const abstract = /^(?:abstract|summary|摘[\t ]*要)$/iu
+
+// Structured abstracts can have their own Methods, Results and Conclusions
+// labels. Only an unambiguous main heading ends the abstract for citation.
+function startsBody(text: string, summary: RegExpExecArray, candidate: RegExpExecArray) {
+  const after = candidate.index + candidate[0].length
+  const newline = text.indexOf('\n', after)
+  const tail = text.slice(after, newline < 0 ? text.length : newline)
+  if (!/^[\t #.\r。]*$/u.test(tail)) return false
+  if (candidate[2]) return true
+  const depth = candidate[1]?.length
+  if (depth && summary[1]) return depth <= summary[1].length
+  if (!/^(?:introduction|引言)$/iu.test(candidate[3]!)) return false
+  // An Introduction label immediately after Abstract is itself a subheading.
+  return /[\p{L}\p{N}]/u.test(text.slice(summary.index + summary[0].length, candidate.index))
+}
 const compact = (value: string) => value.replace(/\s+/gu, ' ').trim()
 const identifier = /(?<![\w.])(?:https?:\/\/(?:dx\.|www\.)?doi\.org\/)?10\.\d{4,9}(?:\.\d+)*(?:\/|%2f)[^\s<>"，。；]+/giu
 const doiLine = /^(?:(?:article\s+)?doi\s*[:：]?\s*)?$/iu
@@ -105,7 +120,13 @@ function titleRange(lines: string[], title: string) {
   // so a date or a name in the title cannot double as publication metadata.
   for (const [i, line] of lines.entries()) {
     const prev = lines[i - 1]
-    if (!line || (!/^#{1,6}\s+/.test(line) && prev && !afterMasthead(prev))) continue
+    if (!line) continue
+    if (!/^#{1,6}\s+/.test(line) && prev && !afterMasthead(prev)) {
+      // A PDF reader can flatten the gap between a rights notice and the
+      // article title. A phrase ending in "license" alone is not a masthead.
+      if (!/\blicen[cs]e\.?$/iu.test(prev) ||
+          !lines.slice(Math.max(0, i - 3), i).some(row => /^(?:©|copyright\b)/iu.test(row))) continue
+    }
     let joined = ''
     for (let j = i; j < i + 8 && lines[j]; j++) {
       // PDF line breaks can add a space after a retained hyphen. Do not
@@ -165,12 +186,15 @@ function otherByline(lines: string[], title: string) {
 
 function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | false {
   const throughQuote = text.slice(0, end)
-  if (bibliography.test(throughQuote)) return false
+  // Mask only heading decorations, one UTF-16 code unit at a time. All
+  // source offsets and the text used for identity and quote checks stay raw.
+  const layout = throughQuote.replace(/[*_\u0060~【】[\]]/gu, ' ').replace(/\f/g, '\n')
+  if (bibliography.test(layout)) return false
   const title = compact(input.title)
-  const sections = throughQuote.matchAll(heading)
+  const sections = layout.matchAll(heading)
   let first = sections.next().value
   // A title may itself start with a section word such as "Introduction".
-  if (first && title.startsWith(first[1]! + ' ') &&
+  if (first && title.startsWith(first[3]! + ' ') &&
       compact(throughQuote.slice(first.index).split(/\r?\n/u, 1)[0]!).replace(/^#{1,6}\s+/, '') === title) {
     first = sections.next().value
   }
@@ -189,11 +213,14 @@ function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, st
   const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r?\n|\f/u).map(compact)
   const repeated = headerDoi(body, true)
   if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) return false
-  let summary = abstract.test(first[1]!)
+  let summary = abstract.test(first[3]!) ? first : undefined
   for (const section of sections) {
-    const nextSummary = abstract.test(section[1]!)
-    if (!summary && nextSummary) return false
-    if (section.index < start) summary = nextSummary
+    if (abstract.test(section[3]!)) {
+      if (!summary) return false
+      summary = section
+    } else if (summary && section.index < start && startsBody(layout, summary, section)) {
+      summary = undefined
+    }
   }
   return summary ? 'abstract' : 'body'
 }
