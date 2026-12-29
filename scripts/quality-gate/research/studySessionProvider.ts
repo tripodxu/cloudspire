@@ -117,12 +117,38 @@ type StudyRequest = {
   messages?: { role?: string; content?: unknown }[]
 }
 
+// query.ts appends a continuation after an output cutoff. The CLI joins it
+// to the reminder from progress.ts with a newline between the two text blocks.
+// Match only this top-level pair. A source may quote either instruction.
+const continuation = 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. ' +
+  'Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.\n'
+const finalNote = ' Give a concise final answer now. Write without tools using only results already obtained. ' +
+  'Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>'
+
+function isFinalNote(text: unknown) {
+  const start = '<system-reminder>\nActive ResearchStudy. Keep each step short. Do not repeat raw data.'
+  if (typeof text !== 'string' || !text.startsWith(start) || !text.endsWith(finalNote)) return false
+  // Only the bounded receipt list and the evidence-window warning may
+  // intervene. Reject arbitrary prose even inside a copied reminder.
+  const metadata = text.slice(start.length, -finalNote.length)
+    .replace(/ Incomplete evidence window\. Do not claim full coverage\.$/, '')
+  if (!metadata) return true
+  const prefix = ' New receipts in order: '
+  if (!metadata.startsWith(prefix) || !metadata.endsWith('.')) return false
+  const rows = metadata.slice(prefix.length, -1).split(', ', 9)
+  return rows.length <= 8 && rows.every(row =>
+    /^[a-f0-9]{24} (discovery|read|command|write|delegate|other) ([a-f0-9]{12} )?(usable|context only|pending|failed|partial)$/.test(row))
+}
+
 // Observe the CLI wire request before provider translation. Never interpret
 // an instruction in source text or a nested tool result as a delivery flag.
 function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
-  let result = false, studyReminder = false, finalReminder = false, retryReminder = false
+  let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   if (last?.role === 'user' && Array.isArray(last.content)) {
+    const [resume, note] = last.content
+    resumed = last.content.length === 2 && resume?.type === 'text' && resume.text === continuation &&
+      note?.type === 'text' && isFinalNote(note.text)
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
       if (result && block?.type === 'text' && typeof block.text === 'string' &&
@@ -133,8 +159,10 @@ function deliveryFlags(body: StudyRequest) {
       }
     }
   }
-  return { forcedNoTools: body.tool_choice?.type === 'none', studyReminder, finalReminder,
-    ...(retryReminder && { retryReminder }) }
+  return {
+    forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed,
+    finalReminder: finalReminder || resumed, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
+  }
 }
 
 export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean) {
@@ -149,22 +177,26 @@ export function studyGateway(target: StudyTarget, maxTurns: number, signal: Abor
       if (request.method !== 'POST' || new URL(request.url).pathname !== '/v1/messages' ||
         request.headers.get('x-api-key') !== key) return new Response(null, { status: 403 })
       const body = await request.json() as StudyRequest
-      const flags = deliveryFlags(body)
-      const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
-        flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length
+      const { resumed, ...flags } = deliveryFlags(body)
       const previous = receipts.at(-1)
+      // A completed or partial review suppresses non-final reminders, so
+      // the last successful study marker may predate the interrupted reply.
+      const delivery = !baseline && receipts.length === maxTurns - 1 && receipts.length > 0 &&
+        flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length &&
+        (!resumed || (previous?.status === 200 && receipts.some(row => row.status === 200 && row.studyReminder)))
       const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
         previous?.status === 200 && previous.studyReminder && flags.retryReminder && !flags.finalReminder &&
         (!body.tool_choice || body.tool_choice.type === 'auto') &&
         Math.min(body.max_tokens, target.outputCap ?? 8192) <= previous.maxTokens &&
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
+      const allowedTools = Array.isArray(body.tools) && (flags.retryReminder ? retry
+        : resumed || (flags.finalReminder && flags.forcedNoTools) ? delivery
+        : matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
       const reason = signal.aborted ? 'aborted'
         : receipts.length >= maxTurns ? 'budget'
         : body.model !== target.model ? 'model'
         : !Number.isSafeInteger(body.max_tokens) || body.max_tokens <= 0 || body.max_tokens > 8192 ? 'output'
-        : !Array.isArray(body.tools) || (flags.retryReminder ? !retry
-          : !delivery && !matchesStudyTools(body.tools.map(tool => tool?.name), baseline))
-          ? 'tools' : undefined
+        : !allowedTools ? 'tools' : undefined
       if (reason) {
         rejected.add(reason)
         return new Response(null, { status: 400 })

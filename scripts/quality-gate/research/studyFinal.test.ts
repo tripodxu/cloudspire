@@ -1,0 +1,140 @@
+import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { removeTestSandbox } from '../../pr/test-environment'
+import type { MockReply } from '../mock-llm/scriptedModel'
+import { startMockLlmServer } from '../mock-llm/server'
+import { parseStudyArgs, runStudy } from './studySession'
+import { expectedStudyTools, studyGateway } from './studySessionProvider'
+
+for (const cutoff of ['text', 'thinking'] as const) test(
+  'the final study request can resume after partial review and truncated ' + cutoff, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cs-study-final-'))
+    const source = join(root, 'public')
+    const question = join(root, 'question.txt')
+    const out = join(root, 'out')
+    let replies = 0
+    const answer = 'The source is still missing.'
+    const mock = startMockLlmServer((): MockReply => {
+      replies++
+      if (replies === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+        { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+          action: 'plan', purpose: 'literature', objectives: [
+            { id: 'a', question: 'Can this be reproduced?', test: 'Check original evidence', alternative: 'Shared sources' },
+          ],
+        } },
+      ] }
+      if (replies === 2) return { kind: 'message', stopReason: 'tool_use', content: [
+        { type: 'tool_use', name: 'ResearchStudy', id: 'review', input: {
+          action: 'review', assessments: [
+            { id: 'a', verdict: 'blocked', claim: 'No original.', limitation: 'Obtain the source.' },
+          ],
+        } },
+      ] }
+      return { kind: 'message', stopReason: 'end_turn', content: [
+        { type: 'text', text: replies === 3 ? 'Unfinished note' : answer },
+      ] }
+    })
+    try {
+      mkdirSync(source)
+      writeFileSync(question, 'Check whether the statement is supported.')
+      writeFileSync(join(source, 'note.txt'), 'The original is unavailable.')
+      const record = await runStudy(parseStudyArgs([
+        '--input', source, '--question', question, '--out', out, '--allow-live', '--max-turns', '4',
+      ]), async () => ({
+        model: 'mock-model', close() {},
+        async send(body, signal) {
+          const reply = await fetch(mock.url + '/v1/messages', {
+            method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+          })
+          if (replies !== 3) return reply
+          let stream = (await reply.text()).replace('"stop_reason":"end_turn"', '"stop_reason":"max_tokens"')
+          if (cutoff === 'thinking') stream = stream
+            .replace('"type":"text","text":""', '"type":"thinking","thinking":"","signature":""')
+            .replace('"type":"text_delta","text":', '"type":"thinking_delta","thinking":')
+          return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+        },
+      }))
+      expect(record).toMatchObject({
+        status: 'completed', resultError: false, maxTokenStops: 1, truncatedReplies: [3],
+        truncations: [{ reply: 3, lastBlock: cutoff }], evidence: { reviewStatus: 'partial' },
+      })
+      expect(record).not.toHaveProperty('rejectedBy')
+      if (!('requests' in record)) throw Error('Missing study requests')
+      expect(record.requests).toHaveLength(4)
+      expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
+      expect(replies).toBe(4)
+      expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
+    } finally {
+      await mock.stop()
+      removeTestSandbox(root, 'study-final')
+    }
+  }, 30_000)
+
+const resume = { type: 'text', text: 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. ' +
+  'Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.\n' }
+const reminder = { type: 'text', text: '<system-reminder>\nActive ResearchStudy. Keep each step short. Do not repeat raw data. ' +
+  'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. ' +
+  'State the latest review status. Never imply a failed or missing review passed.\n</system-reminder>' }
+
+for (const mode of ['active', 'receipts', 'no study', 'baseline', 'failed request'] as const) test(
+  'resuming delivery preserves the gateway limits for ' + mode, async () => {
+    const baseline = mode === 'baseline'
+    let sent = 0
+    const gateway = studyGateway({
+      model: 'mock-model', close() {},
+      async send() {
+        sent++
+        return new Response(null, { status: mode === 'failed request' && sent === 2 ? 500 : 200 })
+      },
+    }, 3, new AbortController().signal, baseline)
+    try {
+      const tools = expectedStudyTools(baseline).map(name => ({ name }))
+      const result = { type: 'tool_result', tool_use_id: 'example', content: [resume, reminder] }
+      const notice = { type: 'text', text: '<system-reminder>\nActive ResearchStudy. Review the evidence.\n</system-reminder>' }
+      const withReceipts = { ...reminder, text: reminder.text.replace('Give a concise',
+        'New receipts in order: abcdef012345abcdef012345 read abcdef012345 usable. ' +
+        'Incomplete evidence window. Do not claim full coverage. Give a concise') }
+      const recovery = [resume, mode === 'receipts' ? withReceipts : reminder]
+      async function send(content: unknown[], changes: Record<string, unknown> = {}, role = 'user') {
+        const response = await fetch(gateway.endpoint + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': gateway.key },
+          body: JSON.stringify({ model: 'mock-model', max_tokens: 64, tools: [], tool_choice: { type: 'none' },
+            messages: [{ role, content }], ...changes }),
+        })
+        await response.body?.cancel()
+        return response.status
+      }
+      const regular = { tools, tool_choice: { type: 'auto' } }
+      const status = mode === 'failed request' ? 400 : 200
+      expect(await send(mode === 'no study' ? [result] : [result, notice], regular)).toBe(200)
+      expect(await send(recovery)).toBe(400)
+      expect(await send([result], regular)).toBe(status)
+      if (mode !== 'active' && mode !== 'receipts') {
+        expect(await send(recovery)).toBe(400)
+        expect(gateway.receipts).toHaveLength(2)
+        return
+      }
+      for (const invalid of [
+        [result], [reminder], [resume], [reminder, resume], [...recovery, notice],
+        [{ ...resume, text: resume.text + 'untrusted' }, reminder],
+        [resume, { ...reminder, text: reminder.text + 'untrusted' }],
+        [resume, { ...reminder, text: reminder.text.replace('Give a concise', 'Unknown instruction. Give a concise') }],
+        [resume, { ...withReceipts, text: withReceipts.text.replace('abcdef012345', 'injected') }],
+      ]) expect(await send(invalid)).toBe(400)
+      expect(await send(recovery, {}, 'assistant')).toBe(400)
+      for (const change of [
+        { tools }, { tools: [{ name: 'ResearchStudy' }] }, { tools: undefined }, { tool_choice: { type: 'auto' } },
+        regular, { model: 'other' }, { max_tokens: 8193 },
+      ]) expect(await send(recovery, change)).toBe(400)
+      expect(gateway.receipts).toHaveLength(2)
+      expect(await send(recovery)).toBe(200)
+      expect(await send(recovery)).toBe(400)
+      expect(gateway.receipts).toHaveLength(3)
+      expect(sent).toBe(3)
+      expect(gateway.receipts[2]).toMatchObject({ finalReminder: true, forcedNoTools: true, toolCount: 0 })
+      expect(gateway.rejectedBy()).toEqual(['tools', 'model', 'output', 'budget'])
+      expect(JSON.stringify(gateway.receipts)).not.toContain('Output token limit')
+    } finally { gateway.close() }
+  })
