@@ -149,6 +149,32 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
   return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + text + '\n</system-reminder>' })]
 }
 
+// Compare consecutive, completed reviews of the same evidence. A rebound
+// after a worse attempt or dropping more objectives is not progress.
+function fewerReviewIssues({ checkpoints, receipts, reviewFailures }: ReturnType<typeof collectStudyReceipts>) {
+  const since = Math.max(receipts.at(-1)?.index ?? -1, reviewFailures?.at(-1) ?? -1)
+  let latest: { count: number, blocked: number } | undefined
+  let compared = false
+  let before = Infinity
+  for (let i = checkpoints.length - 1; i >= 0; i--) {
+    const { started, index, result } = checkpoints[i]!
+    const { action, status, issues, blocked, restart } = result as {
+      action?: string, status?: string, issues?: unknown, blocked?: number, restart?: unknown
+    }
+    if (started <= since || action !== 'review' || status !== 'revise' || restart) break
+    if (index >= before || !Array.isArray(issues) || !issues.length ||
+        !issues.every(issue => typeof issue?.code === 'string' && issue.code && typeof issue.objective === 'string') ||
+        blocked === undefined || !Number.isSafeInteger(blocked) || blocked < 0) return false
+    before = started
+    if (!latest) latest = { count: issues.length, blocked }
+    else {
+      if (latest.count >= issues.length || latest.blocked > blocked) return false
+      compared = true
+    }
+  }
+  return compared
+}
+
 // Per-request only. No additional model call, transcript entry, cost override
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
@@ -187,6 +213,8 @@ export function withStudyReminder(
     const result = entry?.result as { action?: string, status?: string } | undefined
     return result?.action === 'review' && result.status === 'revise'
   })
+  const improving = review && repeated && canRepair && !truncated && !file && !retryStudy && !recovering &&
+    !discardedWrite && remaining !== undefined && remaining > 3 && fewerReviewIssues(history)
   const text = [
     retryStudy
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
@@ -198,7 +226,9 @@ export function withStudyReminder(
     pending && missingReviewNote,
     reviewed && status === 'partial' && remaining === 1 && partialReviewNote,
     !retryStudy && remaining !== 1 && file?.message,
-    review && repeated && 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.',
+    review && repeated && (improving
+      ? 'Fewer issues remain. Check the flagged evidence against the original source or calculation. Reuse a paper link only if listed in repair.reuse. If still unverified, omit it and state the gap.'
+      : 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.'),
     review && !pending && !restartReview && !repeated && (status === 'revise' || status === 'incompatible' || status === 'incomplete' || status === 'conditional') &&
       (file?.blocked ? 'Qualify the result or mark blocked.' : 'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.'),
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',

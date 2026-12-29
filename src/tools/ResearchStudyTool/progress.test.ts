@@ -583,6 +583,38 @@ test('successive failed reviews spend the next request on a qualified answer or 
     .not.toContain('Do not repeat the same review')
 })
 
+test('only a new low in actionable review issues warrants another targeted check with time to deliver', () => {
+  const revise = (id: string, count: number, blocked = 0, ticket = true) =>
+    pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
+      action: 'review', status: 'revise', blocked,
+      issues: Array.from({ length: count }, () => ({ objective: 'a', code: 'quote', advice: 'private advice' })),
+      ...(ticket && { repair: { id: 'f'.repeat(24), replace: ['a'], keep: ['secret'] } }),
+    }))
+  const first = [...active, ...revise('first', 3)] as Message[]
+  const fewer = [...first, ...revise('second', 2)] as Message[]
+  const improving = note(fewer, 4)
+  expect(improving).toContain('Fewer issues')
+  expect(improving).toContain('original')
+  expect(improving).toContain('repair.id')
+  expect(improving).not.toMatch(/Then deliver|private|secret|ffffffffff/)
+  const worse = [...fewer, ...revise('again', 3)] as Message[]
+  for (const rows of [
+    [...first, ...revise('unchanged', 3)], worse, [...worse, ...revise('back', 2)],
+    [...first, ...revise('dropped', 1, 1)], [...first, ...revise('invalid', 0)],
+    [...first, ...revise('no-ticket', 1, 0, false)],
+    [...first, ...denied('missing', 'ResearchStudy', { action: 'review' }), ...revise('late', 1)],
+  ]) {
+    const stalled = note(rows as Message[], 5)
+    expect(stalled).toContain('Then deliver')
+    expect(stalled).not.toContain('Fewer issues')
+  }
+  expect(note([...worse, ...revise('new-best', 1)] as Message[], 4)).toContain('Fewer issues')
+  for (const left of [2, 3]) expect(note(fewer, left)).toContain('Then deliver')
+  expect(note(fewer, 1)).toContain('without tools')
+  expect(note(fewer, 1)).not.toContain('Fewer issues')
+  expect(JSON.stringify(withStudyReminder(fewer, tools).at(-1))).toContain('Then deliver')
+})
+
 test('a completed study can use its remaining delivery slot after a recovery reuses a turn', () => {
   const done = [...active, ...pair('v', 'ResearchStudy', { action: 'review' }, JSON.stringify({
     action: 'review', status: 'reviewed',
