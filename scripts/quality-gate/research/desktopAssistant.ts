@@ -1,25 +1,68 @@
 import assert from 'node:assert/strict'
-import { basename } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import type { ResearchDatasetMetadata } from '../../../desktop/src/lib/desktopHost/researchDataset'
 
 export const assistantFileName = 'outside project study.pdf'
 export const assistantQuestion = 'Can this rainfall event reach 35 mm in 24 hours?'
 export const ordinaryPrompt = 'Reply to this ordinary message.'
+export const grid = {
+  name: 'isolated-grid.nc', variable: 'reading_g17',
+  start: '2003-01-01T00:00:00.000Z', end: '2003-01-01T12:00:00.000Z',
+}
+export const columns = { name: 'isolated-names.csv', fields: ['site_h29', 'reading_h29'] }
 
 export type AssistantFile = { path: string; data: string }
+const literal = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
 
 // No filesystem bridge: a single literal path returns a copy of the synthetic
 // bytes already in the isolated page. Siblings and traversal never resolve.
 export function assistantReader(file: AssistantFile) {
   assert.equal(basename(file.path), assistantFileName)
-  const path = JSON.stringify(file.path).replaceAll('<', '\\u003c')
-  const payload = JSON.stringify({ name: assistantFileName, data: file.data }).replaceAll('<', '\\u003c')
-  return 'async path => path === ' + path + ' ? ' + payload + ' : null'
+  return 'async path => path === ' + literal(file.path) + ' ? ' + literal({ name: assistantFileName, data: file.data }) + ' : null'
+}
+
+// No grid bytes or table rows exist. Record operation kinds only so a full
+// read attempted before a successful header request also fails the smoke.
+export function assistantFiles(file: AssistantFile) {
+  const folder = dirname(file.path)
+  const units = 'hours since 2003-01-01'
+  const metadata: ResearchDatasetMetadata = {
+    format: 'CDF-2', status: 'ok', dimensions: [{ name: 'time', size: 3, unlimited: false }],
+    variables: [
+      { name: 'time', type: 'double', dimensions: ['time'], units },
+      { name: grid.variable, type: 'float', dimensions: ['time'], units: 'K' },
+    ],
+    time: { source: 'coordinate', variable: 'time', units, start: grid.start, end: grid.end },
+  }
+  return `(() => {
+    const calls = []
+    const read = ${assistantReader(file)}
+    return {
+      smokeReads: () => calls.slice(),
+      readResearchFile: async path => { calls.push('file'); return read(path) },
+      readResearchTableHeader: async path => {
+        calls.push('header')
+        return path === ${literal(join(folder, columns.name))} ? ${literal(columns.fields.join(','))} : null
+      },
+      inspectResearchDataset: async path => {
+        calls.push('dataset')
+        if (path !== ${literal(join(folder, grid.name))}) throw Error('Unknown fixture')
+        return ${literal(metadata)}
+      },
+    }
+  })()`
+}
+
+export function verifyNoInventory(raw: string) {
+  const markers = [grid.name, grid.variable, columns.name, ...columns.fields]
+  assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }
 
 // Check the ordinary SDK's received prompts, independent of what the chat
 // bubbles render. A leaked research turn, attachment or prompt prefix fails.
 export function verifyAssistantHistory(raw: string) {
   const records = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  verifyNoInventory(raw)
   assert.ok(!raw.includes(assistantFileName), 'Research path leaked to the ordinary transcript')
   assert.deepEqual(records.filter(row => row.type === 'user').map(row => row.message.content), [ordinaryPrompt])
   assert.ok(records.some(row => row.type === 'assistant' &&

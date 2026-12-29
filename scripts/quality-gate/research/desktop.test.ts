@@ -1,8 +1,12 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import type { DesktopHost } from '../../../desktop/src/lib/desktopHost/types.js'
 import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
 import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
-import { assistantFileName, assistantQuestion, assistantReader, ordinaryPrompt, verifyAssistantHistory } from './desktopAssistant.js'
+import {
+  assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, verifyAssistantHistory,
+} from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import {
   capturePairedExport, captureTrialExport, injectPairedFile, pairedDigest, pairedFileName, pairedMarkdown, pairedSample,
@@ -61,11 +65,46 @@ test('the assistant bridge can only return its exact disposable PDF and never re
   expect(shell(html, 'chat', 'http://127.0.0.1:1', 'fixture', undefined, { path, data: 'Zml4dHVyZQ==' })).toContain(reader)
 })
 
+test('the assistant inventory bridge isolates the grid, header and full-file readers', async () => {
+  const file = { path: join('/sandbox', assistantFileName), data: 'Zml4dHVyZQ==' }
+  const script = assistantFiles(file)
+  const html = '<script type="module" src="/src/main.tsx"></script>'
+  expect(shell(html, 'chat', 'http://127.0.0.1:1', 'fixture')).not.toContain('inspectResearchDataset:')
+  expect(shell(html, 'chat', 'http://127.0.0.1:1', 'fixture', undefined, file)).toContain(script)
+  const files: DesktopHost['files'] & { smokeReads(): string[] } = new Function('return ' + script)()
+  const dataset = join('/sandbox', grid.name)
+  const table = join('/sandbox', columns.name)
+  expect(await files.inspectResearchDataset(dataset)).toMatchObject({
+    format: 'CDF-2', time: { source: 'coordinate' },
+    variables: expect.arrayContaining([expect.objectContaining({ name: grid.variable, units: 'K' })]),
+  })
+  expect(await files.readResearchTableHeader(table)).toBe(columns.fields.join(','))
+  expect(files.smokeReads()).toEqual(['dataset', 'header'])
+  for (const path of [dataset, table]) expect(await files.readResearchFile(path)).toBeNull()
+  expect(files.smokeReads()).toContain('file')
+  expect(await files.readResearchFile(file.path)).toEqual({ name: assistantFileName, data: file.data })
+  expect(await files.readResearchTableHeader(dataset)).toBeNull()
+  expect(await files.readResearchTableHeader(table + '.csv')).toBeNull()
+  await expect(files.inspectResearchDataset(table)).rejects.toThrow()
+  await expect(files.inspectResearchDataset(join('/elsewhere', grid.name))).rejects.toThrow()
+})
+
+test('ordinary transcript checks reject inventory markers even outside user chat bubbles', () => {
+  const rows = [
+    { type: 'user', message: { content: ordinaryPrompt } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
+  ]
+  for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields]) {
+    const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
+    expect(() => verifyAssistantHistory(raw)).toThrow()
+  }
+})
+
 test('assistant mode admits a verified paper excerpt only and protects the next ordinary turn', async () => {
-  const request = (kind = 'paper', question = assistantQuestion, candidate?: object) => new Request('http://127.0.0.1:1/v1/messages', {
+  const request = (kind = 'paper', question = assistantQuestion, candidate?: object, system = 'No tools') => new Request('http://127.0.0.1:1/v1/messages', {
     method: 'POST',
     body: JSON.stringify({
-      stream: false, system: 'No tools',
+      stream: false, system,
       messages: [{ role: 'user', content: JSON.stringify({
         question, evidence: [{ id: 'E1', kind, text: draftExcerpt, origins: 1 }],
         ...(candidate && { candidates: [candidate] }),
@@ -95,6 +134,10 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect(() => compromised.verifiedStages()).toThrow()
   expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
+  for (const marker of [grid.variable, columns.fields[0]!]) {
+    const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
+    expect((await draftProvider('paper').respond(leak)).status).toBe(400)
+  }
   const user = (content: string) => JSON.stringify({ type: 'user', message: { content } }) + '\n'
   const reply = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } })
   expect(() => verifyAssistantHistory(user(ordinaryPrompt) + reply)).not.toThrow()

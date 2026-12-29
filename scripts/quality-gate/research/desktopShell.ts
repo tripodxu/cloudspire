@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { buildDesktopUiSmokeBootstrap } from '../desktop-smoke/deterministic'
-import { assistantReader, type AssistantFile } from './desktopAssistant'
+import { assistantFiles, type AssistantFile } from './desktopAssistant'
 
 export const paper = 'Alpha encoding reduces transfer delay for archive chunks.'
 export const releaseBody = 'Alpha encoding does not reduce transfer delay for archive chunks. Public counterexample.'
@@ -62,7 +62,7 @@ export function shell(html: string, sessionId: string, base: string, token: stri
     }
     window.desktopHost = {
       ...browserHost, kind: 'electron', isDesktop: true,
-      ${file ? 'files: { ...browserHost.files, readResearchFile: ' + assistantReader(file) + ' },' : ''}
+      ${file ? 'files: { ...browserHost.files, ...' + assistantFiles(file) + ' },' : ''}
       app: {
         ...browserHost.app,
         async getVersion() { return ${JSON.stringify(version)} },

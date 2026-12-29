@@ -13,7 +13,7 @@ import {
   DESKTOP_UI_SMOKE_ATTENTION_TAB,
 } from '../desktop-smoke/deterministic'
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
-import { assistantFileName, assistantQuestion, ordinaryPrompt } from './desktopAssistant'
+import { assistantFileName, assistantQuestion, columns, grid, ordinaryPrompt } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -198,6 +198,35 @@ async function permission() {
   await shot('permission-after')
 }
 
+// Each request names a fresh source and closes the previous result. No
+// follow-up selection, activated research module or model is needed.
+async function localInventories(response: string, off: Status, composerOff: string) {
+  const { en } = await import('../../../desktop/src/i18n/locales/en')
+  const ready = response + '[data-stage="ready"]'
+  const calls = 'window.desktopHost.files.smokeReads()'
+  for (const item of [
+    { kind: 'dataset', name: grid.name, prompt: 'Inspect', labels: [
+      'CDF-2', grid.variable, grid.start, grid.end, en['research.assistant.datasetContinuity'],
+    ] },
+    { kind: 'header', name: columns.name, prompt: 'Column names only', labels: columns.fields },
+  ]) {
+    const path = join(home!, item.name)
+    await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, item.prompt + ' "' + path + '"')
+    await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+    await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+    await wait([
+      composerOff, contains(ready + ' h2', en['research.assistant.datasetTitle']), contains(ready + ' h3', item.name),
+      contains(ready, en['research.assistant.datasetLocal']), '!' + contains(ready, path),
+      ...item.labels.map(text => contains(ready, text)),
+      calls + '.includes(' + quote(item.kind) + ')', '!' + calls + '.includes("file")',
+    ].join(' && '))
+    await observe('assistant local ' + item.kind, off)
+    await shot('assistant-' + item.kind)
+    await click(en['common.close'], ready)
+    await wait('!' + one(response) + ' && ' + composerOff)
+  }
+}
+
 // Exercise the normal composer, its native switch and the production report.
 // No form values, research endpoints, grants or store mutations are injected.
 async function assistant() {
@@ -212,8 +241,10 @@ async function assistant() {
   const mainOnly = all(editor) + '.filter(el=>el.getClientRects().length).length===1 && !' + one(brainstorm)
   const response = '[data-testid="research-assistant-response"]'
   const report = response + ' details[data-testid="research-assistant-details"]'
-  await wait(switches + '.length===1 && ' + toggle + '.checked===false && ' + mainOnly)
+  const composerOff = switches + '.length===1 && ' + toggle + '.checked===false && ' + mainOnly
+  await wait(composerOff)
   await observe('assistant default', off)
+  await localInventories(response, off, composerOff)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked && ' + mainOnly + ' && ' +
     contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))

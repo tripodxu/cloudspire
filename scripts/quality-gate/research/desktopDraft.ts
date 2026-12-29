@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText'
-import { assistantFileName, assistantQuestion, ordinaryPrompt } from './desktopAssistant'
+import { assistantFileName, assistantQuestion, ordinaryPrompt, verifyNoInventory } from './desktopAssistant'
 
 export const draftQuestion = 'Can the synthetic rainfall event reach the specified total?\n' +
   'Local trial: 24-hour rainfall ≥ 35 mm; end 2024-07-02T00:00Z'
@@ -36,6 +36,7 @@ export function draftProvider(kind: 'artifact' | 'paper' = 'artifact') {
         assert.equal(request.method, 'POST')
         assert.equal(body.messages.length, 1)
         assert.equal(body.messages[0]!.role, 'user')
+        if (kind === 'paper') verifyNoInventory(JSON.stringify(body))
         assert.ok(!JSON.stringify(body).includes(assistantFileName))
         if (kind === 'paper' && attempt === 2 && body.system === SESSION_TITLE_PROMPT) {
           const text = body.messages[0]!.content
