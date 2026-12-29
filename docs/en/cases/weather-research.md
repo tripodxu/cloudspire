@@ -87,6 +87,8 @@ The combined request stays local. Even with Research Brainstorm on, the paper ov
 
 When available, the agent uses the read-only `ResearchStudy` tool to organize the checks. Reading files and running other analyses depend on the tools and permissions in the session. The short activity labels help you decide what to check next.
 
+In a model-backed chat with Research Brainstorm on and the research tool available, the agent gets a reminder after inventory to start with a compact plan, a feasible test and a competing explanation. An inventory-only request can end there. The switch grants no extra access.
+
 - **Compare measurements** covers the variable, unit, vertical level, time zone, valid period and station or grid coverage. If grid cells have yet to be matched to stations, establish the matching method and the error from differences in spatial coverage before interpreting scores.
 - **Compute statistics** works with a small, unquoted CSV or TSV with unique headers read in full during the current turn. For forecast errors, name the observations as the reference. Compare jointly valid sample counts with gaps in the original table and revisit the rows with the largest errors to see what the average hides.
 - **Review evidence** pairs the original evidence with a separate cross-check. **Records checked** means the evidence and test records were checked against this turn’s objectives. The scientific conclusion still depends on data quality and study design. **Evidence incomplete** flags unresolved questions. **Revision needed** means the material or procedure needs correction. Try asking “What is missing, and which check would best distinguish the two explanations?”
@@ -101,7 +103,11 @@ When checking individual readings, ask for the original field, UTC timestamp, da
 
 ### Ask for a file
 
-Include the deliverable in your question, for example “Save the calculation script as `verify.py`, read it back and tell me whether it ran.” The agent can include the file in its research plan. Reading and writing still require permission. A draft is unsaved. To check delivery, the agent should read the complete file in a separate step after the last write. This checks the saved content. Execution and the scientific conclusion each need their own evidence.
+Include the deliverable in your question. For example, “Save the calculation as `verify.py`, read it back, then run it if permitted. Show the output and explain which claims it supports.” The agent handles the plan and the checks.
+
+- **Saved and checked** means the agent read the full text back in a separate step and it matched the last write. Repeated reads of that version count once. An edit requires a new check.
+- **Run** requires separate evidence. The agent can link completed output to a script it read in full when Bash or PowerShell invokes Python, Rscript, Julia, Node.js or Bun directly with the script’s absolute path. Pipelines, inline code and relative paths do not establish that link.
+- **Independently checked** requires a second line of evidence, such as matching a sample against the source observations. Repeating the same command is insufficient. Linking a command to a path alone cannot show whether another program changed the file in the meantime.
 
 ## If you already have papers
 
