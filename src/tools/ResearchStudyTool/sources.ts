@@ -112,6 +112,10 @@ function source(row: StudyReceipt, pending: Map<string, Pages>, revisions: Map<s
     sourceHash: sha256.slice(0, 12), artifact }
 }
 
+function commandKey(row: Pick<StudyReceipt, 'program' | 'requestDigest'>) {
+  return row.program + ':' + row.requestDigest
+}
+
 export function studySources(rows: StudyReceipt[]): StudySources {
   const pending = new Map<string, Pages>()
   const revisions = new Map<string, string>()
@@ -120,8 +124,26 @@ export function studySources(rows: StudyReceipt[]): StudySources {
   // eventual return to the first version needs a fresh analysis.
   const versions = new Map<string, string | null>()
   const changed = new Map<string, number>()
+  const unverified = new Map<string, number>()
+  const completed = new Map<string, { first: number, paired: boolean }>()
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
+    // Walk backwards so a complete TaskOutput resolves the pending launch
+    // and earlier polls of that job. Keep its first observed success.
+    if (item.kind === 'command' && item.program) {
+      const key = commandKey(item)
+      const launch = key + ':' + item.started
+      const output = completed.get(launch)
+      if (item.state === 'ok' && item.programOutput) {
+        if (item.tool === 'TaskOutput') completed.set(launch, { first: item.index, paired: false })
+      } else if (item.state === 'pending' && output && !output.paired) {
+        // The receipt has no job ID. Duplicate same-row launches are
+        // ambiguous, so a successful poll can settle at most one launch.
+        if (item.tool !== 'TaskOutput') output.paired = true
+      } else {
+        unverified.set(key, Math.max(item.started, unverified.get(key) ?? -1))
+      }
+    }
     if (!item.artifact || item.state === 'failed') continue
     if (item.fileKey && (item.kind === 'write' || item.versionChanged) && !changed.has(item.fileKey)) {
       changed.set(item.fileKey, item.index)
@@ -151,6 +173,15 @@ export function studySources(rows: StudyReceipt[]): StudySources {
       if (!row.generated && row.fileKey) originals.set(row.fileKey, row)
     }
     if (row.kind !== 'command' || row.state !== 'ok' || !row.program || !row.programOutput) continue
+    // Re-reading code or polling again cannot revive a result already
+    // observed before a failed or unfinished repeat of the same command.
+    // An overlapping job that only completed later is a separate result.
+    const key = commandKey(row)
+    const first = row.tool === 'TaskOutput' ? completed.get(key + ':' + row.started)?.first ?? row.index : row.index
+    if (first < (unverified.get(key) ?? -1)) {
+      items[i] = { ...row, superseded: true }
+      continue
+    }
     const read = scripts.get(row.program)
     // An observed change to a named file retires a run. Arguments alone
     // do not certify which data a program used internally.
@@ -507,6 +538,9 @@ function outputLocation(item: StudySource, sources: StudySources, link: Evidence
 
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
+  if (item?.superseded && item.kind === 'command') {
+    return { code: 'source', error: 'A later attempt at the same command lacked a verified result. Use a verified result from that attempt or a newer one, or disclose the gap. Do not retry a denied command.' }
+  }
   if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
   if (link.definition && (item.kind !== 'command' || !link.quote || link.paper || link.observation || link.metric)) {

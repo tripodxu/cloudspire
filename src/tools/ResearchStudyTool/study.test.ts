@@ -303,6 +303,112 @@ test('a background analysis needs a successful output for the original launch, p
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
 })
 
+test('an unverified repeat retires the prior execution without erasing history or other parameter groups', () => {
+  for (const failure of ['error', 'exit', 'pending', 'hidden', 'mismatch']) {
+    const s = session()
+    s.run({ ...plan, deliverable: 'program' })
+    const check = s.tool('Read', { file_path: '/sensor' }, 'Independent instrument record')
+    const path = '/analysis/count.py'
+    const command = 'python3 ' + path
+    const content = 'print(count())'
+    s.record('Write', { file_path: path, content }, 'Saved')
+    const script = s.readScript(path, content)
+    const basis = s.command(command, 'Count is 12')
+    const control = s.command(command + ' --control', 'Control count is 10')
+    expect(s.run(review({ basis, check })).status).toBe('reviewed')
+    if (failure === 'error') s.record('Bash', { command }, 'Private refusal', true)
+    if (failure === 'exit') s.command(command, 'Stopped early', { exitCode: 1 })
+    if (failure === 'pending') s.record('Bash', { command, run_in_background: true }, 'Started',
+      false, { backgroundTaskId: 'job' })
+    if (failure === 'hidden') s.command(command, '<persisted-output>\nPreview only\n</persisted-output>')
+    if (failure === 'mismatch') s.command(command, 'Count is 13', { stdout: 'Different output' })
+    const old = s.inspect().receipts.find(row => row.id === basis.id)
+    expect(old).toMatchObject({ state: 'ok', usable: false })
+    expect(old).not.toHaveProperty('programRead')
+    const rejected = s.run(review({ basis, check }))
+    expect(rejected).toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'source' })]) })
+    expect(JSON.stringify(rejected)).not.toMatch(/Private|count\.py|Count is/)
+    expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'No completed repeat.' })).status).toBe('revise')
+    expect(s.run(review({ basis: control, check })).status).toBe('reviewed')
+    if (failure === 'pending') {
+      const task = { task_id: 'job', task_type: 'local_bash' }
+      s.record('TaskOutput', { task_id: 'job' }, 'Running', false,
+        { retrieval_status: 'not_ready', task: { ...task, status: 'running' } })
+      expect(s.run(review({ basis, check })).status).toBe('revise')
+      const output = 'Count is 14'
+      s.record('TaskOutput', { task_id: 'job' }, '<output>\n' + output + '\n</output>', false,
+        { retrieval_status: 'success', task: { ...task, status: 'completed', output, exitCode: 0 } })
+      const latest = { id: s.last(), quote: output }
+      expect(s.inspect().receipts.find(row => row.id === basis.id)).toMatchObject({ usable: true, programRead: script })
+      expect(s.run(review({ basis, check })).status).toBe('reviewed')
+      expect(s.run(review({ basis: latest, check })).status).toBe('reviewed')
+      continue
+    }
+    const fresh = s.command(command, 'Count is 14')
+    expect(s.inspect().receipts[0]).toMatchObject({ usable: true, programRead: script })
+    expect(s.run(review({ basis: fresh, check })).status).toBe('reviewed')
+    expect(s.run(review({ basis, check })).status).toBe('revise')
+  }
+})
+
+test('one successful sibling cannot settle two identical launches in one assistant row', () => {
+  for (const background of [false, true]) {
+    const s = session()
+    s.run(plan)
+    const command = 'python3 /analysis/count.py'
+    s.readScript('/analysis/count.py', 'print(count())')
+    const basis = s.command(command, 'Count is 12')
+    const output = 'Count is 13'
+    const jobs = [{ id: 'pending', pending: true }, { id: 'other', pending: background }]
+    s.rows.push({ type: 'assistant', uuid: 'batch', message: { content: jobs.map(({ id, pending }) => ({
+      type: 'tool_use', id, name: 'Bash', input: { command, run_in_background: pending },
+    })) } })
+    for (const { id, pending } of jobs) s.rows.push({
+      type: 'user', uuid: 'result-' + id, sourceToolAssistantUUID: 'batch',
+      toolUseResult: pending ? { backgroundTaskId: id } : { interrupted: false, stdout: output },
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content: pending ? 'Started' : output }] },
+    })
+    if (background) s.record('TaskOutput', { task_id: 'other' }, '<output>\n' + output + '\n</output>', false,
+      { retrieval_status: 'success', task: { task_id: 'other', task_type: 'local_bash', status: 'completed', output, exitCode: 0 } })
+    const items = s.inspect().receipts
+    expect(items[0]).toMatchObject({ usable: true })
+    expect(items.find(row => row.id === basis.id)).toMatchObject({ usable: false })
+  }
+})
+
+test('a late TaskOutput cannot revive an old execution or retire a newer verified run', () => {
+  const s = session()
+  s.run(plan)
+  const check = s.tool('Read', { file_path: '/sensor' }, 'Independent instrument record')
+  const script = s.readScript('/analysis/count.py', 'print(count())')
+  const launch = (task_id: string) => s.record('Bash',
+    { command: 'python3 /analysis/count.py', run_in_background: true }, 'Started', false, { backgroundTaskId: task_id })
+  function poll(task_id: string, output: string, exitCode = 0) {
+    s.record('TaskOutput', { task_id }, '<output>\n' + output + '\n</output>', false,
+      { retrieval_status: 'success', task: { task_id, task_type: 'local_bash', status: 'completed', output, exitCode } })
+    return { id: s.last(), quote: output }
+  }
+  launch('first')
+  const basis = poll('first', 'Count is 12')
+  expect(s.run(review({ basis, check })).status).toBe('reviewed')
+  launch('second')
+  expect(s.run(review({ basis, check })).status).toBe('revise')
+  poll('second', 'Stopped early', 2)
+  const stale = poll('first', 'Count is 12')
+  expect(s.inspect().receipts[0]).toMatchObject({ usable: false })
+  expect(s.run(review({ basis: stale, check })).status).toBe('revise')
+  launch('fresh')
+  const fresh = poll('fresh', 'Count is 15')
+  poll('second', 'Stopped early', 2)
+  expect(s.inspect().receipts.find(row => row.id === fresh.id)).toMatchObject({ usable: true, programRead: script })
+  expect(s.run(review({ basis: fresh, check })).status).toBe('reviewed')
+  s.readScript('/analysis/count.py', 'print(count())')
+  const repeated = poll('first', 'Count is 12')
+  expect(s.inspect().receipts[0]).toMatchObject({ usable: false })
+  expect(s.run(review({ basis: repeated, verdict: 'inconclusive', limitation: 'Only a previous output.' })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
+})
+
 test('execution cannot be replaced by a script, a stale result, a failed job, a second read or an identical rerun', () => {
   const s = session()
   const before = s.calculate('old run before planning', 'old')
