@@ -314,6 +314,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         ...options.drafts ? ['--drafts'] : []],
     } } }
     const env = createSandboxedTestEnvironment(home, {
+      ...target.modelControls,
       NODE_ENV: 'production', CI: '', CALLER_DIR: directory, ANTHROPIC_BASE_URL: gateway.endpoint,
       ANTHROPIC_API_KEY: gateway.key, ENABLE_TOOL_SEARCH: 'false',
       CLOUDSPIRE_SKIP_DOTENV: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',

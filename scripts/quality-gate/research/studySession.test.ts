@@ -370,7 +370,7 @@ for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' me
     const saved = JSON.stringify({ activeId: 'demo', providers: [{
       id: 'demo', presetId: 'custom', name: 'Loopback only', apiKey: 'fake-loopback-key',
       supportsNestedToolResultMedia: route === 'direct', requestCompatibility: { maxOutputTokens: 2048 },
-      baseUrl: mock.url + '/v1', models: { main: 'mock-model', opus: '', sonnet: '', haiku: '' },
+      baseUrl: mock.url + '/v1', models: { main: 'mock-model', opus: 'mock-model', sonnet: '', haiku: '' },
     }] })
     writeFileSync(path, saved)
     writeFileSync(join(f.source, 'grid.nc'), 'binary-is-host-only')
@@ -385,7 +385,10 @@ for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' me
     expect(JSON.parse(output)).toMatchObject({ status: 'completed', mode: '7b043fd', omitted: 2 })
     expect(mock.requests).toHaveLength(1)
     expect(mock.requests[0]?.path).toBe('/v1/messages')
-    expect(mock.requests[0]?.body).toMatchObject({ max_tokens: 2048 })
+    expect(mock.requests[0]?.body).toMatchObject({ max_tokens: 2048, thinking: { type: 'disabled' } })
+    expect(JSON.parse(output).requests[0].requestControls).toMatchObject({
+      cli: { thinking: 'disabled' }, upstream: { format: 'anthropic', thinking: 'disabled' },
+    })
     expect((mock.requests[0]?.body as { tools: { name: string }[] }).tools.map(t => t.name).sort()).toEqual([...studyNames].sort())
     const request = JSON.stringify(mock.requests[0]?.body)
     for (const value of ['fake-loopback-key', 'binary-is-host-only', 'credential-is-host-only']) {

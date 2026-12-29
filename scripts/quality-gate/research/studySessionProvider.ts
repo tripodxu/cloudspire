@@ -54,6 +54,7 @@ type DeliveryControls = {
 export type StudyTarget = {
   model: string
   outputCap?: number
+  modelControls?: Readonly<Record<string, string>>
   send: (body: string, signal: AbortSignal, observe?: ObserveWire) => Promise<Response>
   close: () => void
 }
@@ -76,7 +77,8 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
     for (const name of Object.keys(process.env)) delete process.env[name]
     Object.assign(process.env, env)
     const { readSavedProviderRuntime, getPresetModelApiFormats, resolveProviderApiFormat, buildProviderAuthEnv,
-      getPresetDefaultEnv, getPresetUpstreamHeaders } = await import('../../../src/server/services/providerRuntimeEnv')
+      buildProviderManagedEnv, getPresetDefaultEnv, getPresetUpstreamHeaders } = await import('../../../src/server/services/providerRuntimeEnv')
+    const { studyModelControls } = await import('./studyModelControls')
     const { normalizeModelStringForAPI } = await import('../../../src/utils/model/model')
     const { resolveModelApiBaseUrl, resolveModelApiRule } = await import('../../../src/shared/modelApiFormats')
     const { isLoopbackHost } = await import('../../../src/server/h5AccessPolicy')
@@ -84,6 +86,9 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
     if (!runtime?.provider.models.main) throw Error('No API-backed main model')
     const { provider } = runtime
     const model = normalizeModelStringForAPI(provider.models.main)
+    // Match the selected model's product capability mapping. Keep all URLs,
+    // auth, image settings and other models in the parent process.
+    const modelControls = studyModelControls(model, buildProviderManagedEnv(provider))
     const { outputBudget } = await import('../../../src/server/services/providerTextCompletion')
     const outputCap = outputBudget({ provider, modelId: model, maxTokens: 8192 })
     if (!Number.isSafeInteger(outputCap) || outputCap < 1) throw Error('Invalid provider output limit')
@@ -110,7 +115,7 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
       }), { flag: 'wx', mode: 0o600 })
       const { handleProxyRequest } = await import('../../../src/server/proxy/handler')
       const url = new URL('http://127.0.0.1/proxy/providers/' + encodeURIComponent(activeId) + '/v1/messages')
-      return { model, outputCap, close, send(body, signal, observe) {
+      return { model, outputCap, modelControls, close, send(body, signal, observe) {
         let sent = false
         return handleProxyRequest(
           new Request(url, { method: 'POST', body, signal, headers: { 'content-type': 'application/json' } }), url,
@@ -135,7 +140,7 @@ export async function openStudyProvider(home: string): Promise<StudyTarget> {
     if (auth.ANTHROPIC_API_KEY) headers.set('x-api-key', auth.ANTHROPIC_API_KEY)
     if (auth.ANTHROPIC_AUTH_TOKEN) headers.set('authorization', 'Bearer ' + auth.ANTHROPIC_AUTH_TOKEN)
     if (!headers.has('authorization') && !headers.has('x-api-key') && !isLoopbackHost(target.hostname)) throw Error('No API key')
-    return { model, outputCap, close, send(body, signal, observe) {
+    return { model, outputCap, modelControls, close, send(body, signal, observe) {
       observe?.('anthropic', body)
       return dispatch(endpoint, { method: 'POST', body, headers, signal })
     } }
