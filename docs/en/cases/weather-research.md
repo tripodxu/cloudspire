@@ -105,7 +105,19 @@ In a model-backed chat with Research Brainstorm on and the research tool availab
 - **Compute statistics** works with a small, unquoted CSV or TSV with unique headers read in full during the current turn. For forecast errors, name the observations as the reference. Compare jointly valid sample counts with gaps in the original table and revisit the rows with the largest errors to see what the average hides.
 - **Review evidence** pairs the original evidence with a separate cross-check. **Records checked** means the evidence and test records were checked against this turn’s objectives. The scientific conclusion still depends on data quality and study design. **Evidence incomplete** flags unresolved questions. **Revision needed** means the material or procedure needs correction. Try asking “What is missing, and which check would best distinguish the two explanations?”
 
-If only some objectives need revision in the current turn, the agent can replace just the flagged assessments. It then rechecks every objective and delivery record. If a source has changed, the agent needs to read the current version and repeat any analysis that used the old one.
+The agent can revise just the flagged assessments. If only one quotation in a comparison needs correction, it can retain the located passage on the other side of the same objective. It then rechecks every objective and delivery record. A changed source requires a fresh read and a repeat of any affected analysis.
+
+### Check whether one record drives the improvement
+
+If a small table includes observations, a new forecast and a baseline, try this follow-up.
+
+> Compare absolute errors on jointly valid rows. Does removing one row at a time change the sign of the mean squared error skill score? Identify the first original row that changes the conclusion.
+
+The research tool recomputes both forecasts’ errors on the same records. It counts improvements, ties and regressions. The skill score is one minus the ratio of the new forecast’s mean squared error to the baseline’s. A positive score means the new forecast has lower mean squared error. A perfect baseline leaves the score undefined.
+
+With at least two valid rows, the tool counts positive, negative, zero and undefined results after each single-row deletion. It compares sums of squared errors before rounding, so a very small difference may display as zero. Row numbers start at one after the header and include excluded rows. This sensitivity check covers raw records only. Daily or monthly aggregates and independent validation need separate checks.
+
+### Verify the observation window
 
 When looking for the first and last samples that meet a threshold in a single series, distinguish the sampling interval from the window each value covers. For example, totals for the previous six hours recorded every hour have overlapping windows. For interval data or timestamps without a time zone, place a separate, fully readable specification in the approved project. It should document the field’s window direction and duration or time zone. The first and last qualifying samples locate observations or windows. They cannot establish the exact start and end of an event.
 
@@ -117,6 +129,7 @@ When checking individual readings, ask for the original field, UTC timestamp, da
 
 Include the deliverable in your question. For example, “Save the calculation as `verify.py`, read it back, then run it if permitted. Show the output and explain which claims it supports.” The agent handles the plan and the checks.
 
+- **Revising a long program.** Ask the agent to keep the original, change only the faulty sections and save a separate copy. It can draft changes using text read in full during this turn. Ambiguous matches, overlapping edits or a newer version of the source require a fresh check. A draft is still in memory.
 - **Saved and checked** means the agent read the full text back in a separate step and it matched the last write. Repeated reads of that version count once. An edit requires a new check.
 - **Run** requires separate evidence. The agent can link completed output to a script it read in full when Bash or PowerShell invokes Python, Rscript, Julia, Node.js or Bun directly with the script’s absolute path. Pipelines, inline code and relative paths do not establish that link.
 - **Trace a value** by asking, “What are the numerator and denominator? Show me the lines in the script and its output.” The agent can locate the same metric label in an output line and a unique passage in the script it ran. A passing threshold alone gives no exact count.
