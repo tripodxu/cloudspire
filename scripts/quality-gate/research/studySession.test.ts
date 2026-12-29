@@ -709,7 +709,7 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
   }, 30_000,
 )
 
-for (const behavior of ['report', 'another-write'] as const) test(
+for (const behavior of ['report', 'another-write', 'empty'] as const) test(
   'a truncated standalone file call permits only one tool-free study delivery: ' + behavior, async () => {
     const f = fixture()
     const requests: string[] = []
@@ -724,9 +724,11 @@ for (const behavior of ['report', 'another-write'] as const) test(
         } },
       ] }
       if (requests.length === 2 || behavior === 'another-write') {
-        return { kind: 'message', stopReason: 'tool_use', content: [write] }
+        return { kind: 'message', stopReason: 'tool_use', content: [
+          { type: 'text', text: 'Premature success claim.' }, write,
+        ] }
       }
-      return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'No program was saved or run.' }] }
+      return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: behavior === 'empty' ? '   ' : 'No program was saved or run.' }] }
     })
     try {
       const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--drafts', '--max-turns', '5']), async () => ({
@@ -755,7 +757,7 @@ for (const behavior of ['report', 'another-write'] as const) test(
       expect(last.tools).toEqual([])
       expect(last.max_tokens).toBe(JSON.parse(requests[1]!).max_tokens)
       expect(requests[2]).toContain('last file call was truncated and discarded')
-      expect(requests[2]).not.toMatch(/unfinished\.py|never written or carried|Resume directly/)
+      expect(requests[2]).not.toMatch(/unfinished\.py|never written or carried|Resume directly|Premature success claim/)
       expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe(behavior === 'report' ? 'No program was saved or run.' : '')
     } finally {
       await mock.stop()

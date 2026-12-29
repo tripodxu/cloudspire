@@ -100,12 +100,14 @@ function withContent(row: AssistantMessage, content: AssistantMessage['message']
 
 // The preview and transcript encode the same text separately. Treat adjacent
 // text blocks as one passage even if the provider commits a row per block.
-export function createStudyDisplay(filter: (text: string) => string) {
+export function createStudyDisplay(filter: (text: string) => string, waitForCommit = false) {
+  const held: Visible[] = []
   const pending = new Map<number, string[]>()
   const ready: Visible[] = []
   function reset() {
     pending.clear()
     ready.length = 0
+    held.length = 0
   }
   function reader(chunks: string[]) {
     let index = 0
@@ -179,5 +181,26 @@ export function createStudyDisplay(filter: (text: string) => string) {
     }
     return [...finish(), frame]
   }
-  return { push, finish, reset }
+  if (!waitForCommit) return { push, finish, reset }
+
+  // A bounded study may discard the entire reply at the tool boundary.
+  // An SDK transcript can already be durable by the time a tombstone is
+  // delivered. Hold text (including its previews) until the batch commits.
+  function release(discard = false) {
+    const rows = held.splice(0).concat(finish())
+    if (!discard) return rows
+    // Keep framing, usage and the stop reason for diagnostics.
+    return rows.filter(row => row.type === 'stream_event' &&
+      !(row.event.type === 'content_block_delta' && row.event.delta.type === 'text_delta'))
+  }
+  function stage(frame: Visible) {
+    const rows = push(frame)
+    if (!held.length && !rows.some(row => row.type === 'assistant'
+      ? row.message.content.some(block => block.type === 'text')
+      : row.event.type === 'content_block_delta' && row.event.delta.type === 'text_delta')) return rows
+    for (const row of rows) held.push(row)
+    if (frame.type === 'assistant' && frame.message.content.some(block => block.type === 'tool_use')) return release()
+    return []
+  }
+  return { push: stage, finish: release, reset }
 }

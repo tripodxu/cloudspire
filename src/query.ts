@@ -768,7 +768,6 @@ async function* queryLoop(
             ? studyPublicationFilter(visibleRows, toolUseContext.agentId)
             : modelTools.some(tool => tool.name === 'ResearchLibrary')
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
-          const display = filter && createStudyDisplay(filter)
           const discardedWrite = retryStudy && getDiscardedStudyWrite(retryStudy)
           const budget = nextStudyBudget(turnCount)
           const remaining = discardedWrite ? 1 : budget
@@ -776,6 +775,8 @@ async function* queryLoop(
             messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy && !discardedWrite, !!discardedWrite,
           )
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
+          const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep
+          const display = filter && createStudyDisplay(filter, canDiscard)
           const sharedAttempts = toolUseContext.apiAttemptBudget
           const retryTool = retryStudy && activeStudy && remaining && remaining >= 2 &&
             (!sharedAttempts || sharedAttempts.remaining >= 2)
@@ -1061,11 +1062,11 @@ async function* queryLoop(
               }
             }
           }
-          if (display && !contextRevoked) yield* display.finish()
           // Start a restricted step or a tool-free report from the previous
           // checkpoint. Never append a partial tool call or its prose.
           if (interrupted && !contextRevoked && !toolUseContext.abortController.signal.aborted &&
               !needsFollowUp && assistantMessages.at(-1) === interrupted) {
+            if (display) yield* display.finish(true)
             for (const message of assistantMessages) {
               if (message !== interrupted) yield { type: 'tombstone' as const, message }
             }
@@ -1075,8 +1076,13 @@ async function* queryLoop(
             attemptWithFallback = true
             continue
           }
-          if (guard?.blocked && !contextRevoked && !toolUseContext.abortController.signal.aborted) {
-            const failure = createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery, !!discardedWrite) })
+          if (display && !contextRevoked) yield* display.finish()
+          const emptyReport = discardedWrite && !assistantMessages.some(row =>
+            row.message.content.some(block => block.type === 'text' && block.text.trim()))
+          if ((guard?.blocked || emptyReport) && !assistantMessages.at(-1)?.isApiErrorMessage &&
+              !contextRevoked && !toolUseContext.abortController.signal.aborted) {
+            const failure = emptyReport && retryStudy ? retryStudy
+              : createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery, !!discardedWrite) })
             assistantMessages.push(failure)
             if (!retryStudy) yield failure
           }

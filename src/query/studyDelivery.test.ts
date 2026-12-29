@@ -82,6 +82,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             if (retryFile && calls.length === 1) {
               const block = { type: 'tool_use' as const, id: 'abandoned',
                 name: retryFile === 'review' ? ResearchStudyTool.name : FileWriteTool.name, input: { action: 'inspect' } }
+              if (retryFile === 'file') yield createAssistantMessage({ content: 'Unconfirmed file success.' })
               const abandoned = createAssistantMessage({ content: [block] })
               const buffer = new StreamAssistantCommitBuffer<typeof abandoned>({ deferToolUseCommit: true })
               buffer.add(abandoned, 'tool_use')
@@ -109,7 +110,11 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         },
       }
       const run = query(params)
-      while (!(await run.next()).done) { /* drain injected responses */ }
+      for await (const row of run) {
+        if (row.type === 'assistant' && retryFile === 'file') {
+          expect(JSON.stringify(row.message.content)).not.toContain('Unconfirmed file success.')
+        }
+      }
       expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : 1)
       if (retryFile === 'file') {
         expect(context.apiAttemptBudget?.remaining).toBe(0)

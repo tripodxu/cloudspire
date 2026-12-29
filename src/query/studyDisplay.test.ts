@@ -10,6 +10,36 @@ const begin = (index: number, text = '') => frame({ type: 'content_block_start',
 const delta = (index: number, text: string) => frame({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } })
 const end = (index: number) => frame({ type: 'content_block_stop', index })
 
+test('a bounded study waits for the tool batch before displaying claims about a write', () => {
+  const text = 'unlocated.work was saved.'
+  const report = { type: 'assistant', message: { content: [{ type: 'text', text }] } } as AssistantMessage
+  const tool = { type: 'tool_use', id: 'write', name: 'Write', input: {} }
+  const startTool = frame({ type: 'content_block_start', index: 1, content_block: tool })
+  const confirmed = { type: 'assistant', message: { content: [tool] } } as AssistantMessage
+  for (const mode of ['commit', 'discard', 'fallback', 'prose']) {
+    const display = createStudyDisplay(filter, true)
+    for (const row of [begin(0), delta(0, text), end(0), startTool, end(1), report]) {
+      expect(JSON.stringify(display.push(row))).not.toContain('was saved')
+    }
+    if (mode === 'commit') {
+      const data = display.push(confirmed)
+      expect(data.at(-1)).toBe(confirmed)
+      expect(JSON.stringify(data)).toContain('[source omitted] was saved')
+      expect(display.finish()).toEqual([])
+    } else if (mode === 'fallback') {
+      display.reset()
+      expect(display.finish()).toEqual([])
+    } else if (mode === 'discard') {
+      const data = display.finish(true)
+      expect(JSON.stringify(data)).not.toContain('was saved')
+      expect(data).toContain(startTool)
+      expect(data.some(row => row.type === 'assistant')).toBe(false)
+    } else {
+      expect(JSON.stringify(display.finish())).toContain('[source omitted] was saved')
+    }
+  }
+})
+
 test('an ignored no-tools directive cannot leak arguments into the stream or launch an action', () => {
   const guard = createStudyDeliveryGuard()
   const tool = { type: 'tool_use', name: 'Write', id: 'invalid', input: { text: 'private' } }
