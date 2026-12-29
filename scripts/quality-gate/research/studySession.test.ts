@@ -120,7 +120,7 @@ test('only explicit public text files are visible, with immutable inputs and sep
     mkdirSync(files)
     const tools = createStudyTools(data.sources, files)
     expect(tools.read('input/数据.csv', 0).text).toContain('1,4')
-    expect(tools.read('review/数据.csv', 0).text).toContain('1,2')
+    expect(tools.read('review/数据.csv', 0)).toMatchObject({ kind: 'context', contextText: 'obs,estimate\n1,2\n' })
     expect(() => tools.read('../question.txt', 0)).toThrow()
     for (const name of ['../bad.py', 'AUX.txt', 'C:\\bad.py', '.config', 'a.ps1', 'r:alternate.md']) {
       expect(() => tools.write(name, 'untrusted')).toThrow()

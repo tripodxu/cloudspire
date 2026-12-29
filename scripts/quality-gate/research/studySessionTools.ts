@@ -26,7 +26,8 @@ export function validName(name: string) {
 
 type Output = { name: string; bytes: number; characters: number; sha256: string; stat: BigIntStats }
 type StudyRead = { name: string; sha256: string; offset: number; next: number | null } & (
-  | { kind: 'input'; text: string }
+  | { kind: 'input'; text: string; contextText?: never }
+  | { kind: 'context'; contextText: string; text?: never }
   | { kind: 'output'; outputText: string; text?: never; bytes: number; characters: number; length: number; executed: false }
 )
 
@@ -100,7 +101,9 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
     if (!current.isDirectory() || !sameFile(owner, current) || realpathSync(root) !== canonical || !validName(name)) changed()
     return join(canonical, name)
   }
-  const catalog = sources.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 }))
+  const contextual = (name: string) => name.startsWith('review/')
+  const catalog = sources.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256,
+    ...(contextual(name) && { kind: 'context' as const }) }))
   const find = (name: string) => {
     const source = sources.find(item => item.name === name)
     if (!source) throw Error('Choose a listed input')
@@ -157,9 +160,13 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
       }
       const source = find(name)
       const { text, next } = page(source.text, offset)
+      // Preserve the content for debugging, without presenting a prior
+      // report, program or execution log as an independently observed input.
+      if (contextual(name)) return { kind: 'context', name, sha256: source.sha256, offset, next, contextText: text }
       return { kind: 'input', name, sha256: source.sha256, offset, next, text }
     },
     summarize(name: string, column: string, compare?: string) {
+      if (contextual(name)) throw Error('Prior material is context only. Summarize original inputs instead.')
       if (!/\.(?:csv|tsv)$/i.test(name)) throw Error('Expected CSV or TSV')
       const source = find(name)
       return { name, sha256: source.sha256, ...computeColumn(source.text, column, compare) }
@@ -238,7 +245,7 @@ async function serve(directory: string, allowDrafts: boolean) {
     // token, its input arguments or draft text to the evaluation log.
     const write = tool === 'write' && !failed ? result as ReturnType<typeof tools.write | typeof tools.stage> : undefined
     const metadata = tool === 'summarize' ? summary :
-      tool === 'read' && !failed ? { ...result as object, text: undefined, outputText: undefined } :
+      tool === 'read' && !failed ? { ...result as object, text: undefined, contextText: undefined, outputText: undefined } :
       write?.kind === 'draft' ? { kind: write.kind, parts: write.parts, bytes: write.bytes, saved: false } :
       tool === 'list' ? undefined : result
     appendFileSync(join(directory, 'tools.jsonl'), JSON.stringify({
@@ -249,7 +256,7 @@ async function serve(directory: string, allowDrafts: boolean) {
   const name = z.string().min(1).max(160)
   server.tool('list', 'List approved research sources and SHA-256 digests.', {},
     async () => perform('list', () => tools.list()))
-  server.tool('read', 'Read an exact input name or the readAs returned by write. Continue with the returned next offset until null. Output text is unexecuted and is not input evidence.',
+  server.tool('read', 'Read an exact input name or the readAs returned by write. Continue with the returned next offset until null. Prior results in contextText guide revision only. They are not observations or current runs. Output text is unexecuted and is not input evidence.',
     { name, offset: z.number().int().nonnegative().optional() },
     async input => perform('read', () => tools.read(input.name, input.offset ?? 0)))
   server.tool('summarize', 'All rows in one unquoted numeric CSV/TSV column. Optional compare gives paired errors (compare minus column). Empty, NA, N/A, null and NaN are gaps. No row filters or sentinel inference.',

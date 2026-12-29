@@ -30,9 +30,12 @@ test('readback is session-owned, distinct from equally named inputs and never an
     const text = 'a,b\n1,7'
     const write = tools.write('same.csv', text)
     expect(write).toMatchObject({ name: 'same.csv', readAs: 'output/same.csv', sha256: digest(text), executed: false })
-    for (const input of sources) {
-      expect(tools.read(input.name, 0)).toMatchObject({ kind: 'input', text: input.text, name: input.name })
-    }
+    const [original, prior] = sources
+    expect(tools.read(original!.name, 0)).toMatchObject({ kind: 'input', text: original!.text })
+    const context = tools.read(prior!.name, 0)
+    expect(context).toMatchObject({ kind: 'context', contextText: prior!.text, sha256: prior!.sha256, next: null })
+    expect(context).not.toHaveProperty('text')
+    expect(() => tools.summarize(prior!.name, 'a')).toThrow(/context/i)
     const output = tools.read(write.readAs, 0)
     expect(output).toMatchObject({
       kind: 'output', name: 'output/same.csv', sha256: write.sha256, bytes: write.bytes, outputText: text, executed: false,
@@ -63,6 +66,7 @@ test('the evidence adapter accepts an original input but not a generated copy of
       }]).get(id))
     }
     expect(recognized(input)).toBe(true)
+    expect(recognized(f.tools.read('review/same.csv', 0))).toBe(false)
     expect(recognized(output)).toBe(false)
     expect(() => createStudyTools([{ ...f.sources[0]!, name: copy.readAs }], f.directory)).toThrow()
   } finally { f.cleanup() }
@@ -311,6 +315,34 @@ test('real MCP stdio keeps the same four tools and logs hash-bound receipts with
     const expected = JSON.stringify({ ...receipt, outputText: text })
     expect(calls[2].digest).toBe(digest(expected))
     expect(read.content).toEqual([{ type: 'text', text: expected }])
+  } finally {
+    try { await client.close() } finally { f.cleanup() }
+  }
+})
+
+test('paged previous results remain contextual and never expose their text to the evaluation log', async () => {
+  const f = fixture()
+  const client = new Client({ name: 'prior-receipts', version: '1' })
+  try {
+    const text = 'x'.repeat(11999) + '🧪unverified observation'
+    const name = 'review/external-run.txt'
+    f.sources.push({ name, text, bytes: Buffer.byteLength(text), sha256: digest(text) })
+    await connect(client, f)
+    const read = async (offset: number) => {
+      const result = await client.callTool({ name: 'read', arguments: { name, offset } })
+      const [block] = result.content as { type: string, text: string }[]
+      if (result.isError || block?.type !== 'text') throw Error('Expected a prior result page')
+      return JSON.parse(block.text)
+    }
+    const first = await read(0)
+    expect(first).toMatchObject({ kind: 'context', next: 11999 })
+    const last = await read(first.next)
+    expect(last.next).toBeNull()
+    expect(first.contextText + last.contextText).toBe(text)
+    const log = readFileSync(join(f.root, 'tools.jsonl'), 'utf8')
+    expect(log).not.toMatch(/xxxxx|unverified observation|contextText/)
+    expect(log.trim().split('\n').map(line => JSON.parse(line).digest)).toEqual(
+      [first, last].map(page => digest(JSON.stringify(page))))
   } finally {
     try { await client.close() } finally { f.cleanup() }
   }
