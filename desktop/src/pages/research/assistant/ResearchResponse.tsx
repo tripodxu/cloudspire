@@ -10,6 +10,7 @@ import type { Progress } from './run'
 import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
+import { inventoryGroups } from './inventoryScope'
 
 function numberLabel(value?: number | null, digits = 6) {
   if (value == null) return '—'
@@ -209,21 +210,21 @@ function FieldNames({ fields }: { fields: string[] }) {
   )
 }
 
-function TableHeaderInventory({ name, fields }: NonNullable<Progress['tableHeader']>) {
+function TableHeaderInventory({ name, fields, question }: NonNullable<Progress['tableHeader']> & { question?: string }) {
   const t = useTranslation()
-  const limit = 16
+  const { shown, rest } = inventoryGroups(fields, 16, fields, question)
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
         <h3 dir="auto" className="min-w-0 max-w-full text-sm font-semibold">{name.split(/[\\/]/).pop()}</h3>
         <Badge size="sm">{t('research.assistant.tableHeaderCount', { count: fields.length })}</Badge>
       </div>
-      <FieldNames fields={fields.slice(0, limit)} />
-      {fields.length > limit && <details className="min-w-0 space-y-2">
+      <FieldNames fields={shown} />
+      {!!rest.length && <details className="min-w-0 space-y-2">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
-          {t('research.assistant.tableHeaderMore')} · {fields.length - limit}
+          {t('research.assistant.tableHeaderMore')} · {rest.length}
         </summary>
-        <FieldNames fields={fields.slice(limit)} />
+        <FieldNames fields={rest} />
       </details>}
       <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.datasetLocal')}</p>
     </div>
@@ -242,6 +243,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
   const heading = progress?.tableHeader
+  const lookup = request?.inventoryFollowUp ? request.question : undefined
   const combined = !!progress?.paperReading && !!progress.tables?.length
   const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
     progress?.error === 'research.assistant.datasetError'
@@ -296,8 +298,11 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
-      {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} />}
-      {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} />}
+      {!busy && !progress?.error && lookup && <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">
+        {t(heading ? 'research.assistant.headerSnapshot' : 'research.assistant.inventorySnapshot')}
+      </p>}
+      {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} question={lookup} />}
+      {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
         {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&

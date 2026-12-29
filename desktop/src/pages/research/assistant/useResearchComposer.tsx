@@ -12,6 +12,7 @@ import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
 import { hasResearchSource, planResearch, type ComposerSource, type ResearchRequest } from './intent'
+import { inventoryQuestion } from './inventoryScope'
 
 type Options = {
   eligible: boolean
@@ -69,6 +70,10 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
 
   const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
   const pendingTable = slot?.progress?.tables?.length ? slot.turn?.request.samples : undefined
+  const metadata = slot?.progress?.dataset?.metadata
+  const pendingInventory = metadata
+    ? [...metadata.variables, ...metadata.dimensions].map(item => item.name)
+    : slot?.progress?.tableHeader?.fields
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
     if (!available || !visible) {
@@ -85,19 +90,22 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
+      pendingInventory,
     })
   }
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
-    if (pendingTrial || pendingTable) return true
+    const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
+    if (pendingTrial || pendingTable || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
-    return enabled || !!plan(text.replace(/^\s*\/btw(?:\s+|$)/i, ''), attachments)
+    return enabled || !!plan(message, attachments)
   }
 
   function submit(id: string, request: ResearchRequest) {
     if (!available || !visible || useTabStore.getState().activeTabId !== id ||
         useServerConnectionStore.getState().activeProfileId !== profile ||
         useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
+    if (request.inventoryFollowUp && slot?.progress !== useResearchChannel.getState().active?.progress) return false
     const bound = useSessionRuntimeStore.getState().selections[id]
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
@@ -123,8 +131,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       <span>{target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
     </div>
   )
-  // An inventory retains no records to analyze. Only a reusable selection
-  // or an active table can accept a follow-up without another path.
+  // The inventory can answer questions only about the already displayed metadata.
   const placeholder = !available || !visible ? undefined
     : pendingTable ? t('research.assistant.tableFollowup')
     : pendingTrial ? t('research.assistant.trialFollowup')

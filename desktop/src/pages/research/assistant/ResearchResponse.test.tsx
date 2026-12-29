@@ -74,6 +74,30 @@ function showDataset(metadata: ResearchDatasetMetadata) {
   return render(<ResearchResponse sessionId="chat" />)
 }
 
+it.each([true, false])('shows the focused inventory field and the limits of a local lookup (header %s)', async header => {
+  const fields = Array.from({ length: 32 }, (_, i) => 'field_' + i)
+  ready(header ? { tableHeader: { name: 'data.csv', fields } }
+    : { dataset: { name: 'data.nc', metadata: inventory } })
+  const { container } = show(header ? 'Only show column names\nD:\\private\\data.csv' : 'D:\\private\\data.nc', false)
+  const field = header ? 'field_31' : 'reading_8'
+  expect(await screen.findByText(field)).not.toBeVisible()
+  const text = 'What is the mean of ' + field + '?'
+  const request = planResearch({
+    text, enabled: false, workDir: '/project', attachments: [], reuse: false,
+    pendingInventory: header ? fields : inventory.variables.map(variable => variable.name),
+  })
+  if (request?.type !== 'local') throw new Error('Expected a local inventory lookup')
+  act(() => { expect(startResearch('chat', { request, language: 'en' })).toBe(true) })
+  expect(screen.getByText(text)).toBeVisible()
+  expect(screen.getByText(field)).toBeVisible()
+  expect(screen.getByText(header ? /no data rows were read/i : /cannot confirm measurement values/i)).toBeVisible()
+  if (!header) expect(screen.getByText(field).closest('li')).toHaveTextContent(/time × sensor.*V/)
+  fireEvent.click(screen.getByText(header ? /more columns/i : /more variables/i))
+  expect(screen.getByText(header ? 'field_0' : 'reading_0')).toBeVisible()
+  expect(container).not.toHaveTextContent('private')
+  expect(execute).toHaveBeenCalledTimes(1)
+})
+
 it('shows all labels and the column count for a small header without paths or row statistics', async () => {
   ready({ tableHeader: { name: 'data.csv', fields: ['observed', 'predicted', '站号'] } })
   const { container } = show('Only show the column names\nD:\\private\\data.csv', false)

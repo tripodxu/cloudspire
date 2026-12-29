@@ -662,6 +662,32 @@ describe('ChatInput file mentions', () => {
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
+    it.each([true, false])('keeps an inventory follow-up out of prompt optimization, history and chat (%s)', async enabled => {
+      render(<ChatInput compact />)
+      if (enabled) fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      setComposerText('只看列名 D:\\team\\archive.csv')
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      act(() => useResearchChannel.setState(({ active }) => ({
+        active: active && { ...active, busy: false, progress: {
+          stage: 'ready', runs: [], tableHeader: { name: 'archive.csv', fields: ['time', 'station_q17'] },
+        } },
+      })))
+      const question = 'station_q17 的单位是什么？'
+      setComposerText(question)
+      fireEvent.click(screen.getByTestId('prompt-optimize-button'))
+      expect(getComposerText()).toBe(question)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(useResearchChannel.getState().active?.turn?.request).toMatchObject({
+        question, inventoryFollowUp: true, localOnly: true, innovate: enabled,
+      }))
+      expect(getComposerText()).toBe('')
+      expect(mocks.optimizePrompt).not.toHaveBeenCalled()
+      expect(mocks.researchRun).toHaveBeenCalledTimes(1)
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
     it('keeps a private dataset out of the queue with brainstorming off', () => {
       useChatStore.setState(state => ({
         sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, chatState: 'streaming' } },

@@ -1,6 +1,7 @@
 import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
+import { inventoryQuestion } from './inventoryScope'
 import { requestsQuality, requestsTimeChange } from './tableScope'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
@@ -16,6 +17,8 @@ export type ResearchRequest = {
   samples: string[]
   dataset?: string
   tableHeader?: string
+  /** Display the current inventory without opening its source again. */
+  inventoryFollowUp?: true
   /** A short question bound to the existing, in-memory table selection. */
   tableFollowUp?: true
   /** Subject omitted from the question but unambiguous in this turn's locations. */
@@ -372,12 +375,13 @@ function pastedEvidence(text: string) {
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, loaded, pendingTrial, pendingTable, pendingColumns }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
   loaded?: { readable: number; repositories: readonly string[] }
   pendingTrial?: Pick<ResearchRequest, 'samples' | 'question'>
   pendingTable?: string[]
   pendingColumns?: string[][]
+  pendingInventory?: readonly string[]
 }): ResearchRoute | undefined {
   const text = raw.trim()
   if (!text && !attachments.length) return
@@ -391,6 +395,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const mixedInput = table && (/\.pdf\b/i.test(text) || paperSubject.test(commands) || localText !== commands ||
     /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[[^\r\n\]]{1,120}\]\r?\n/imu.test(commands) ||
     attachments.some(file => file.isDirectory || /\.pdf$/i.test(file.path ?? '') || /\.pdf$/i.test(file.name ?? '')))
+  if (pendingInventory && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
+      !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
+      inventoryQuestion(commands, pendingInventory)) {
+    if (text.length > 1024 || pathMarker.test(text) || commands !== localText ||
+        /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[/imu.test(commands) ||
+        negative.test(commands) || declineData.test(commands) || forbidReading.test(text) || chatOnly.test(commands)) return problem()
+    return {
+      type: 'local', innovate: enabled, inventoryFollowUp: true, question: text,
+      localOnly: true, reuse: false, sync: false, confirmFollow: false,
+      samples: [], folders: [], papers: [], materials: [], repositories: [],
+    }
+  }
   const data = localDataRequest(text, commands, attachments, workDir, enabled, table)
   if (data) return mixedInput ? problem() : data
   // Only an explicit table question or trial correction can reuse the local

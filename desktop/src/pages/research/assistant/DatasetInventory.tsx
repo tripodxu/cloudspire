@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from '@/i18n'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
+import { inventoryGroups } from './inventoryScope'
 
 const failures = {
   unsupported: 'research.assistant.datasetUnsupported',
@@ -46,26 +47,28 @@ function TimeRange({ time }: { time: ResearchDatasetMetadata['time'] }) {
   )
 }
 
-function InventoryList({ title, more, rows, inline }: {
-  title: string, more: string, rows: ReactNode[], inline?: boolean
+function InventoryList({ title, more, rows, inline, names, question }: {
+  title: string, more: string, rows: ReactNode[], inline?: boolean, names: { name: string }[], question?: string
 }) {
-  const limit = inline ? 8 : 4
+  const { shown, rest } = inventoryGroups(rows, inline ? 8 : 4, names, question)
   const layout = inline ? 'flex flex-wrap gap-x-4 gap-y-1' : 'divide-y divide-[var(--color-border-separator)]'
   return (
     <section className="min-w-0 space-y-1">
       <h4 className="font-medium">{title} · {rows.length}</h4>
-      {!!rows.length && <ul className={layout}>{rows.slice(0, limit)}</ul>}
-      {rows.length > limit && <details className="space-y-1">
+      {!!rows.length && <ul className={layout}>{shown}</ul>}
+      {!!rest.length && <details className="space-y-1">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
-          {more} · {rows.length - limit}
+          {more} · {rest.length}
         </summary>
-        <ul className={layout}>{rows.slice(limit)}</ul>
+        <ul className={layout}>{rest}</ul>
       </details>}
     </section>
   )
 }
 
-export function DatasetInventory({ name, metadata }: { name: string, metadata: ResearchDatasetMetadata }) {
+export function DatasetInventory({ name, metadata, question }: {
+  name: string, metadata: ResearchDatasetMetadata, question?: string
+}) {
   const t = useTranslation()
   const { dimensions, variables, status, format, time } = metadata
   return (
@@ -80,11 +83,13 @@ export function DatasetInventory({ name, metadata }: { name: string, metadata: R
       {status === 'ok' || status === 'partial' ? <>
         <TimeRange time={time} />
         <InventoryList title={t('research.assistant.datasetDimensions')} more={t('research.assistant.datasetMoreDimensions')}
+          names={dimensions} question={question}
           inline rows={dimensions.map(d => <li key={d.name} className="min-w-0 tabular-nums">
             <bdi>{d.name}</bdi> <span className="font-medium">{d.size}</span>
             {d.unlimited && <span className="text-xs text-[var(--color-text-secondary)]"> · {t('research.assistant.datasetUnlimited')}</span>}
           </li>)} />
         <InventoryList title={t('research.assistant.datasetVariables')} more={t('research.assistant.datasetMoreVariables')}
+          names={variables} question={question}
           rows={variables.map(item => <li key={item.name} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5">
             <div className="min-w-0">
               <bdi className="font-medium">{item.name}</bdi>

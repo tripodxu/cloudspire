@@ -179,6 +179,30 @@ test.each([true, false])('inventories only the local dataset header without a mo
   expect(events).toEqual([])
 })
 
+test.each([true, false])('reuses only the open inventory snapshot with no further file or model reads (%s)', async innovate => {
+  const fields = ['time', 'reading_x17']
+  readHeader.mockResolvedValueOnce(fields.join(','))
+  expect(startResearch('chat', turn({ papers: [], innovate, localOnly: true, tableHeader: '/private/header.csv' }))).toBe(true)
+  await done()
+  const snapshot = active()!.progress
+  const worker = active()!.worker
+  const follow = turn({ papers: [], innovate, localOnly: true, inventoryFollowUp: true, question: 'reading_x17 的均值？' })
+  expect(startResearch('other', follow)).toBe(false)
+  expect(startResearch('chat', { ...follow, request: { ...follow.request, samples: ['other.csv'] } })).toBe(false)
+  expect(startResearch('chat', { ...follow, request: { ...follow.request, localOnly: false } })).toBe(false)
+  expect(startResearch('chat', follow)).toBe(true)
+  expect(active()?.progress).toBe(snapshot)
+  expect(active()?.worker).toBe(worker)
+  expect(active()?.turn?.request.question).toBe(follow.request.question)
+  expect(active()?.busy).toBe(false)
+  clearResearch('chat')
+  expect(startResearch('chat', follow)).toBe(false)
+  expect(readHeader).toHaveBeenCalledTimes(1)
+  expect(read).not.toHaveBeenCalled()
+  expect(inspect).not.toHaveBeenCalled()
+  expect(events).toEqual([])
+})
+
 test('a failed inventory stays local and a closed session discards late headers', async () => {
   const run = () => startResearch('chat', turn({
     papers: [], localOnly: true, dataset: 'D:\\private\\observations.nc',

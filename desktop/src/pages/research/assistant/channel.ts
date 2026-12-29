@@ -48,6 +48,18 @@ export function startResearch(sessionId: string, turn: Turn) {
   const { active } = useResearchChannel.getState()
   if (active?.sessionId === sessionId && active.busy) return false
   const { request } = turn
+  if (request.inventoryFollowUp) {
+    // The current read-only snapshot is the entire scope. Never dispatch
+    // this follow-up to a worker or reopen a table to read its rows.
+    if (active?.sessionId !== sessionId || !active.worker || active.worker.closed ||
+        active.progress?.stage !== 'ready' || active.progress.error ||
+        !(active.progress.dataset || active.progress.tableHeader) || !request.localOnly ||
+        request.reuse || request.sync || request.confirmFollow || request.tableFollowUp ||
+        request.dataset || request.tableHeader || request.samples.length || request.papers.length ||
+        request.folders.length || request.repositories.length || request.materials.length) return false
+    useResearchChannel.setState({ active: { ...active, turn } })
+    return true
+  }
   const previous = (request.reuse || request.tableFollowUp) && active?.sessionId === sessionId ? active.worker : undefined
   if (request.reuse && !previous?.reusable) return false
   if (request.tableFollowUp && (!previous || previous.closed || !request.localOnly ||

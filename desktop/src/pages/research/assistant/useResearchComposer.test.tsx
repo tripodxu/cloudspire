@@ -48,6 +48,53 @@ it('uses the same composer to suggest another source after an inventory and rest
   expect(result.current.placeholder).toBeUndefined()
 })
 
+it.each([false, true])('keeps explicit inventory follow-ups in the local panel until it closes (innovation %s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const worker = { reusable: false, closed: false, close: async () => {} } as ResearchSession
+  for (const inventory of [
+    { dataset: { name: 'data.nc', metadata: {
+      format: 'CDF-2' as const, status: 'ok' as const, dimensions: [],
+      variables: [{ name: 'station_q17', type: 'double' as const, dimensions: [], units: 'K' }],
+      time: { source: 'unknown' as const, reason: 'absent' as const },
+    } } },
+    { tableHeader: { name: 'observations.csv', fields: ['time', 'a', 'station_q17', 'Temp, °C'] } },
+  ]) {
+    act(() => useResearchChannel.setState({ active: {
+      sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], ...inventory },
+    } }))
+    for (const text of [
+      '刚才这个文件中 station_q17 的单位和时间范围是什么？', 'station_q17 的均值是多少？',
+      'Which dimensions does station_q17 have?', 'station_q17', '这份文件中有哪些变量？',
+      'Does this dataset cover the full month?', '時間範圍呢？', '有哪些变量？', 'How many dimensions?',
+    ]) {
+      expect(result.current.plan(text, []), text).toMatchObject({
+        type: 'local', inventoryFollowUp: true, innovate: enabled, question: text,
+        localOnly: true, reuse: false, sync: false, samples: [], papers: [],
+      })
+      expect(result.current.protectDraft(text)).toBe(true)
+      expect(result.current.protectDraft('/btw ' + text)).toBe(true)
+    }
+    for (const text of ['Explain a front', 'What time is it?', '时间坐标和时间范围的区别是什么？', '这表示什么意思？',
+      'How does a barometer work?', 'What are the units of a barometer?', 'What are the units of station_q170?']) {
+      expect(result.current.plan(text, []), text).toEqual(enabled ? { type: 'agent' } : undefined)
+      expect(result.current.protectDraft(text), text).toBe(false)
+    }
+    expect(result.current.plan('/clear', [])).toBeUndefined()
+    expect(result.current.plan('写一个脚本解释时间维度', [])?.type).not.toBe('local')
+    expect(result.current.plan('请盘点 /project/new.grib2 的变量', [])).toMatchObject({
+      type: 'local', dataset: '/project/new.grib2',
+    })
+    expect(result.current.plan('不要读取刚才的文件，告诉我 station_q17 的单位', [])).toMatchObject({ type: 'error' })
+    expect(result.current.plan('Which units for station_q17? https://example.org/verify', [])).toMatchObject({ type: 'error' })
+    act(() => { clearResearch('chat') })
+    expect(result.current.plan('station_q17 的单位是什么？', [])).toBeUndefined()
+    expect(result.current.protectDraft('station_q17 的单位是什么？')).toBe(false)
+  }
+})
+
 it('protects local questions without paths from draft optimization but leaves ordinary drafts alone', () => {
   const { plan, protectDraft, placeholder } = composer(2, [])
   expect(placeholder).toBe(t('research.assistant.followup'))
