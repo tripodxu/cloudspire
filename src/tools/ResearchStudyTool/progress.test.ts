@@ -222,6 +222,9 @@ test('a checked analysis program can proceed to a permitted run or a qualified r
   const shell = [...fileTools, { name: 'Bash' }, { name: 'TaskOutput' }]
   const checked = rows('analysis')
   expect(note(checked, 4, shell)).toContain('if execution was requested and permitted')
+  expect(note(checked, 4, shell)).toContain('shapes, masks, time bounds and units')
+  expect(note(checked, 1, shell)).not.toContain('shapes, masks')
+  expect(note(checked, 4, shell, true)).not.toContain('shapes, masks')
   expect(note(checked, 4, shell)).not.toMatch(/private|observations|\.py/)
   for (const skip of [note(checked, 2, shell), note(checked, 4), note(rows('design'), 4, shell), note(checked, 4, shell, true)]) {
     expect(skip).not.toContain('invoke')
@@ -317,6 +320,15 @@ test('a first long file reserves separate draft, commit, read and review turns o
     ...tools, { name: 'mcp__store__read' }, { name: 'mcp__store__write', inputJSONSchema: { type: 'object', properties } },
   ]
   const writer = capable(schema)
+  const recover = (rows: Message[], left: number, retry = false, discarded = false) =>
+    JSON.stringify(withStudyReminder(rows, writer, undefined, left, retry, discarded, true).at(-1))
+  const afterCutoff = recover(program, 6)
+  expect(afterCutoff).toContain('one short first part')
+  expect(afterCutoff).toContain('Do not resume a partial call')
+  expect(afterCutoff).not.toContain('one short write now')
+  for (const skip of [recover(program, 5), recover(program, 6, true), recover(program, 1, false, true)]) {
+    expect(skip).not.toContain('one short first part')
+  }
   const first = note(program, 6, writer)
   expect(first).toContain('one short first part')
   expect(first).not.toMatch(/one short write now|mcp__store|Paired test/)
@@ -329,6 +341,9 @@ test('a first long file reserves separate draft, commit, read and review turns o
     kind: 'draft', saved: false, parts: 1, id: 'c'.repeat(24),
   }))
   const later = note([...program, ...part] as Message[], 5, writer)
+  const ongoing = recover([...program, ...part] as Message[], 7)
+  expect(ongoing).not.toContain('one short first part')
+  expect(ongoing).toContain('same writer')
   expect(later).not.toContain('one short first part')
   expect(later).toContain('same writer')
   expect(later).not.toContain('cccccc')

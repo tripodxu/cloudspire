@@ -114,6 +114,8 @@ function artifactStatus(history: History, plan: number, writers: Set<string>) {
   return { checked: targets.size, last: files.sort((a, b) => b.write.index - a.write.index)[0] }
 }
 
+const programCheck = 'Trace one sample through shapes, masks, time bounds and units to each output. Check empty subsets and scale factors in tables and figures.'
+
 // Suggest only the next step. An inspection has no execution authority.
 // Keep a pending launch distinct from its completion and from polling
 // an earlier launch. An early review cannot settle a pending or failed run.
@@ -134,7 +136,8 @@ function runStep(
   if (!latest && ((remaining !== undefined && remaining < 3) || history.checkpoints.some(row =>
     row.started > file.write.index && (row.input as { action?: string }).action === 'review'))) return
   if (!latest) return {
-    message: 'Only if execution was requested and permitted, invoke the checked script directly with its absolute path and literal arguments. Never start a duplicate. For a code-only request or unavailable execution, review now and state what remains untested.',
+    message: programCheck + ' ' +
+      'Only if execution was requested and permitted, invoke the checked script directly with its absolute path and literal arguments. Never start a duplicate. For a code-only request or unavailable execution, review now and state what remains untested.',
   }
   if (latest.state === 'pending') return names.has('TaskOutput') ? {
     message: 'An analysis is still pending. Use TaskOutput for that launch if permitted. Do not start another run. Report unfinished work at the limit.',
@@ -155,7 +158,7 @@ export const resultCheck = 'Trace each output label to its calculation. Check th
   '. Leave missing details unknown. A threshold pass alone gives no exact count. Do not infer a bound when bias direction is unknown.'
 
 export const programStep = 'Choose just one objective with known inputs. Make the smallest runnable program for one quantitative test and a check. ' +
-  metricLabels + ' Aim for about 35 lines. Leave other tests for later turns.'
+  programCheck + ' ' + metricLabels + ' Aim for about 35 lines. Leave other tests for later turns.'
 
 const shrinkProgram = 'Reduce scope again after the cutoff. Drop the broad design. Use one complete, runnable calculation on a single input, about 15 lines. Never continue a partial tool call. ' + metricLabels
 
@@ -236,7 +239,8 @@ export function fileStep(
     message: 'A file operation did not succeed. Do not repeat a denied operation. Disclose missing or unverified files.',
   }
   if (status === 'read') return {
-    message: 'Read back the saved artifact through the last page now. A saved program is unexecuted until run. Never count your output as independent evidence.',
+    message: 'Read back the saved artifact through the last page now. A saved program is unexecuted until run. Never count your output as independent evidence.' +
+      (goal === 'program' ? ' ' + programCheck : ''),
   }
   if (remaining === 2) return {
     message: 'Only one tool turn remains before delivery. Save a requested file or commit an unsaved draft only if ready and permitted. Disclose any missing or unverified files and any incomplete review.',
@@ -248,12 +252,16 @@ export function fileStep(
   }
   // Two parts, save, read, review, answer. Do not start a new draft
   // after a prior file attempt, during a restricted retry or at the limit.
-  if (goal === 'program' && !recovering && remaining !== undefined && remaining >= 6 &&
+  // An output cutoff during planning can leave the entire file unwritten.
+  // Preserve staging if there is still room. Never resume an interrupted write.
+  if (goal === 'program' && !discardedWrite && remaining !== undefined && remaining >= 6 &&
       !history.receipts.some(row => row.kind === 'write' || writers.has(row.tool))) {
     const route = draftRoute(tools, writers)
     if (route) return {
-      message: 'Only if requested and permitted, focus on one objective. For a nontrivial script, use ' + route +
+      message: (recovering ? 'Reduce scope again. Do not resume a partial call. ' : '') +
+        'Only if requested and permitted, focus on one objective. For a nontrivial script, use ' + route +
         ' for one short first part now and stop. Start with loading and an input check. Use a second part for the test and control. ' +
+        programCheck + ' ' +
         metricLabels + ' Keep each part small. Save, read back, review and report in separate turns. A draft is unsaved. No code dump in chat.',
     }
   }
