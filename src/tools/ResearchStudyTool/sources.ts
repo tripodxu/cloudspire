@@ -25,6 +25,7 @@ export const evidenceLink = z.strictObject({
   }).optional().describe('With a linked command quote, locate the output label in one line and in a unique code excerpt from the same program. This locates text only.'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
     .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
+  value: z.number().optional().describe('Optional exact value asserted for metric. Omit for quotations or rounded estimates. Use the returned full-precision value when reporting.'),
   observation: z.strictObject({
     column: z.string().min(1).max(128), utc: z.string().min(1).max(32), value: z.number(),
   }).optional().describe('For an observed series.at point use the exact value column, ISO instant with offset and measured number instead of metric or quote.'),
@@ -619,6 +620,9 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   }
   if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
+  if (link.value !== undefined && !link.metric) {
+    return { code: 'quote', error: 'Use value only with a numeric calculation metric. For an observed point put the value inside observation.' }
+  }
   if (link.definition && (item.kind !== 'command' || !link.quote || link.paper || link.observation || link.metric)) {
     return { code: 'quote', error: 'Use definition only with an exact command output quote.' }
   }
@@ -631,7 +635,12 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   }
   if (link.metric && !link.quote && !link.paper && item.kind === 'calculation') {
     const value = metricValue(item, link.metric)
-    if (value !== undefined) return { id: item.id, metric: link.metric, value }
+    if (value !== undefined) {
+      if (link.value !== undefined && value !== link.value) {
+        return { code: 'quote', error: 'The asserted value differs from this metric. Check the source, formula and units. Use the exact computed value before rounding.' }
+      }
+      return { id: item.id, metric: link.metric, value }
+    }
   }
   if (!link.quote || link.metric) return { code: 'quote', error: 'Use one exact passage or one finite numeric path from the calculated statistics.' }
   if (!/[\p{L}\p{N}]/u.test(link.quote)) return { code: 'quote', error: 'Include words or numbers from the original passage.' }

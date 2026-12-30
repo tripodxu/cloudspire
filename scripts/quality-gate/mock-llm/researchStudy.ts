@@ -316,6 +316,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const [fit, transfer] = review.assessments
     assert.deepEqual([fit.id, fit.verdict, transfer.id, transfer.verdict], ['fit', 'refuted', 'transfer', 'blocked'])
     const [located] = transfer.links
+    assert.equal(located.via, 'program')
     assert.deepEqual([located.id, located.programRead, located.outputLine], [run.id, script.id, 1])
     assert.deepEqual(located.definition, { status: 'located', line: 1, endLine: 1 })
     assert.doesNotMatch(JSON.stringify(review), /study_check|console\.log/)
@@ -328,6 +329,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const synthesis = response(study, 'synthesis')
     assert.equal(synthesis?.status, 'partial')
     assert.equal(synthesis.assessments[0].synthesis.conflict, true)
+    assert.deepEqual(synthesis.assessments[0].links.map((link: { via: string }) => link.via), ['paper', 'paper'])
     assert.deepEqual(synthesis.assessments[0].synthesis.groups, [[0], [1]])
     assert.doesNotMatch(JSON.stringify(synthesis), /The gain was|Northern sample|Southern sample/)
     for (const [i, path] of storms.entries()) {
@@ -340,6 +342,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.equal(response(weather, 'rain_claim')?.status, 'revise')
     const rain = response(weather, 'rain_review')
     assert.equal(rain?.status, 'partial')
+    assert.deepEqual(rain.assessments[0].links.map((link: { via: string }) => link.via), ['calculation', 'calculation'])
     assert.deepEqual(rain.assessments[0].links.map((link: { value: number }) => link.value), [1, -1])
     const fresh = response(await turn('fresh'), 'fresh')
     assert.equal(fresh?.status, 'idle')

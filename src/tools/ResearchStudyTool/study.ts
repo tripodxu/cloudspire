@@ -401,6 +401,16 @@ function unresolvedDispute(state: State, row: Assessment) {
     !papers.some(link => link.id === id && link.relation === 'incomparable'))
 }
 
+// Only the latest replay of this exact statistic can corroborate its value.
+// Link to the observed invocation without counting a new independent sample.
+function sameInputRun(state: State, id: string, metric: string) {
+  const run = [...state.trials.values()].findLast(({ entry }) =>
+    entry.reproduce?.id === id && entry.reproduce.metric === metric)?.entry
+  if (run?.verification !== 'matched') return
+  const source = state.sources.get(run.source)
+  if (source && usableForCheck(source)) return run.source
+}
+
 function assess(row: Assessment, state: State, issues: Issue[]) {
   const warn = (code: IssueCode, advice: string, link?: Issue['link']) =>
     issues.push({ objective: row.id, code, advice, ...(link && { link }) })
@@ -431,7 +441,13 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const proof = auditLink(link, state.sources)
     if ('code' in proof) { warn(proof.code, proof.error, role); return [] }
     if (decisive && proof.section === 'abstract') warn('identity', 'Locate evidence in the body of the paper. An abstract alone is a lead.', role)
-    return [{ ...proof, ...(row.papers && { relation: row.papers[index]!.relation }) }]
+    // Attribute each individual link. A result elsewhere in this turn cannot
+    // turn a quoted number, single observation or program listing into a test.
+    const via = proof.row !== undefined ? 'observation' : proof.metric ? 'calculation'
+      : proof.programRead ? 'program' : proof.section === 'body' ? 'paper' : 'excerpt'
+    const run = via === 'calculation' && proof.metric && sameInputRun(state, proof.id, proof.metric)
+    return [{ ...proof, via, ...(run && { sameInputRun: run }),
+      ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
   const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state) : undefined
   if (!decisive) {
@@ -602,10 +618,12 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     ].filter(Boolean).join(' ')
     return { status: 'revise', issues, blocked, ...(repair && { repair }), ...(repairs.length && { repairs }), ...(next && { next }) }
   }
-  const citesRun = assessments.some(row => row.links.some(link => state.sources.get(link.id)?.programRead))
+  const citesRun = assessments.some(row => row.links.some(link => link.via === 'program' || link.sameInputRun))
   const citesBody = assessments.some(row => row.links.some(link => link.section === 'body'))
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
-    next: (citesRun ? resultCheck + ' ' : '') +
+    next: (state.plan.purpose === 'analysis'
+      ? 'Use via on each link. Excerpts and observations show what was read. Only a calculation names a computed metric. A program links to an actual run. Only sameInputRun confirms agreement on that metric and input. Label other numbers unverified. '
+      : '') + (citesRun ? resultCheck + ' ' : '') +
       (assessments.some(row => row.synthesis)
         ? 'Synthesis groups and leads use zero-based link indices. Relations are proposed. Compare methods, samples, baselines and uncertainty. Groups do not prove independence. '
         : '') +

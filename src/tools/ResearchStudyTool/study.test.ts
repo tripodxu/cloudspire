@@ -179,7 +179,7 @@ test('a reported metric locates one exact output line and its own unchanged prog
   const assess = (b: object) => s.run(review({ basis: b, verdict: 'inconclusive', limitation: 'No independent check.' }))
   const result = assess(basis)
   expect(result).toMatchObject({ status: 'partial', assessments: [{ links: [
-    { id: output.id, programRead: script, outputLine: 2, definition: { status: 'located', line: 2, endLine: 2 } },
+    { id: output.id, via: 'program', programRead: script, outputLine: 2, definition: { status: 'located', line: 2, endLine: 2 } },
   ] }] })
   expect(JSON.stringify(result)).not.toMatch(/positive_days|hourly_means|private|4\/6/)
   for (const bad of [
@@ -784,7 +784,7 @@ test('a cited point binds its source column, UTC instant, value and row in the r
   const testPoint = (basis: object) => s.run(review({ basis, claim: 'A reading was located.',
     verdict: 'inconclusive', limitation: 'Only one sample.' }))
   expect(testPoint(cite)).toMatchObject({ status: 'partial', assessments: [{ links: [
-    { id: first.id, metric: 'points.p0.value', row: 1, utc: '2017-05-01T00:00:00.000Z', value: 4 },
+    { id: first.id, via: 'observation', metric: 'points.p0.value', row: 1, utc: '2017-05-01T00:00:00.000Z', value: 4 },
   ] }] })
   for (const observation of [
     { ...cite.observation, value: 5 },
@@ -1242,7 +1242,7 @@ test('distinct files for one paper, including a changed version label, cannot ac
   }
   const reviewed = s.run(review({ basis, check }))
   expect(reviewed).toMatchObject({ status: 'reviewed',
-    assessments: [{ links: [{ id: basis.id, line: 8, endLine: 8 }, { id: check.id, line: 8, endLine: 8 }] }],
+    assessments: [{ links: [{ id: basis.id, via: 'paper', line: 8, endLine: 8 }, { id: check.id, via: 'paper', line: 8, endLine: 8 }] }],
   })
   expect(reviewed.next).toContain('receipt lines')
   for (const claim of ['See 10.0123/forged', '《Imaginary research》', 'Falsetto et al. (1999)']) {
@@ -1261,6 +1261,30 @@ test('no accidental verification of observed number prefixes or slices of genera
   const write = s.tool('Write', { file_path: 'rest' }, 'Created a file').id
   const read = s.tool('Read', { file_path: 'rest', offset: 3 }, '3\tFooter').id
   expect(s.run({ ...review({ basis, check }), deliveries: [{ write, read }] })).toMatchObject({ status: 'revise' })
+})
+
+test('a source number is not promoted by an unrelated calculation and an asserted value must match its own metric', () => {
+  const s = session()
+  s.run(plan)
+  const source = s.readTable('estimates', text)
+  const lookup = s.readTable('archive', 'station,reported\nweather,54.812')
+  const observed = { id: lookup, quote: 'weather,54.812' }
+  const assess = (basis: object) => s.run(review({
+    verdict: 'inconclusive', basis, limitation: 'Check the method with new observations.',
+  }))
+  const score = s.run({ action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } })
+  expect(assess(observed)).toMatchObject({
+    status: 'partial', assessments: [{ links: [{ id: lookup, via: 'excerpt' }] }],
+  })
+  const key = { id: score.id, metric: 'paired.mae' }
+  expect(assess({ ...key, value: 2 })).toMatchObject({
+    status: 'partial', assessments: [{ links: [{ ...key, value: 2, via: 'calculation' }] }],
+  })
+  for (const bad of [{ ...key, value: 0 }, { ...key, value: 2.001 }, { ...observed, value: 54.812 }]) {
+    const result = assess(bad)
+    expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'basis' }] })
+    expect(JSON.stringify(result)).not.toMatch(/54\.812|weather|archive|2\.001/)
+  }
 })
 
 test('metric references recover full precision and reject nulls, invalid paths and text masquerading as measurements', () => {
@@ -1670,7 +1694,17 @@ test('code reproduction compares a fresh command result to the exact sample and 
     status: 'recorded', trial: { state: 'observed', reproduce, verification: 'matched' },
   })
   expect(s.run(review({ basis: reproduce, check: corrected }))).toMatchObject({ status: 'revise' })
-  expect(s.run(review({ basis: reproduce, check: external }))).toMatchObject({ status: 'reviewed' })
+  const verified = s.run(review({ basis: reproduce, check: external }))
+  expect(verified).toMatchObject({ status: 'reviewed', assessments: [{ links: [
+    { ...reproduce, value: 2, via: 'calculation', sameInputRun: corrected.id }, { id: external.id, via: 'program' },
+  ] }] })
+  const otherMetric = s.run(review({ basis: { ...reproduce, metric: 'paired.rmse' }, check: external }))
+  expect(otherMetric).toMatchObject({ status: 'reviewed' })
+  expect(otherMetric).not.toHaveProperty('assessments.0.links.0.sameInputRun')
+  s.readScript('/analysis/independent.py', 'print("changed")')
+  const outdated = s.run(review({ basis: reproduce, check: external }))
+  expect(outdated).toMatchObject({ status: 'reviewed' })
+  expect(outdated).not.toHaveProperty('assessments.0.links.0.sameInputRun')
 })
 
 test('code reproduction cannot replace execution with inline results or accept a malformed or misnamed metric', () => {
