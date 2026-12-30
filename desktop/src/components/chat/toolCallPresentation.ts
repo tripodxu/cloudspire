@@ -1,3 +1,4 @@
+import { reviewCounts } from '../../../../src/shared/researchReview'
 import type { TranslationKey } from '../../i18n'
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
@@ -260,6 +261,9 @@ const STUDY_PHASES = new Map<string, TranslationKey>([
   ['inspect', 'study.inspect'],
   ['compare', 'study.compare'],
   ['analyze', 'study.analyze'],
+  ['series', 'study.series'],
+  ['stage', 'study.stage'],
+  ['trial', 'study.trial'],
   ['review', 'study.review'],
 ])
 
@@ -272,6 +276,10 @@ const STUDY_OUTCOMES = new Map<string, TranslationKey>([
   ['compare:incomplete', 'study.incomplete'],
   ['compare:incompatible', 'study.incompatible'],
   ['analyze:computed', 'study.computed'],
+  ['series:computed', 'study.computed'],
+  ['stage:staged', 'study.staged'],
+  ['trial:waiting', 'study.trialWaiting'],
+  ['trial:incomplete', 'study.trialIncomplete'],
   ['review:reviewed', 'study.reviewed'],
   ['review:partial', 'study.partial'],
 ])
@@ -302,8 +310,35 @@ export function studyResultSummary(
   if (!('status' in data) || typeof data.status !== 'string') return ''
   if (data.status === 'unavailable') return t('study.unavailable')
   if (data.status === 'revise' && action !== 'inspect') return t('study.revise')
+  if (action === 'trial' && data.status === 'recorded') {
+    const trial = 'trial' in data ? data.trial : undefined
+    if (!trial || typeof trial !== 'object' || !('state' in trial)) return ''
+    // Even a failed run has a receipt. Only an observed run can match a value.
+    if ('verification' in trial) {
+      return trial.state === 'observed' && trial.verification === 'matched' ? t('study.trialMatched') : ''
+    }
+    if (trial.state === 'observed') return t('study.trialObserved')
+    if (trial.state === 'failed') return t('study.trialFailed')
+    if (trial.state === 'mismatch') return t('study.trialMismatch')
+    return ''
+  }
   const key = STUDY_OUTCOMES.get(`${action}:${data.status}`)
-  return key ? t(key) : ''
+  if (!key) return ''
+  if (action !== 'review') return t(key)
+  const review = reviewCounts(data)
+  if (!review) return t(key)
+  const pending = review.blocked + review.inconclusive
+  const parts = [pending ? t('study.openItems', { pending, total: review.objectives }) : t(key)]
+  const methods = review.methods
+  if (methods) {
+    const method = methods.sameInput ? 'study.trialMatched'
+      : methods.calculations && methods.programs ? 'study.calculationAndRun'
+      : methods.calculations ? 'study.calculationCited'
+      : methods.programs ? 'study.runCited'
+      : 'study.readOnly'
+    parts.push(t(method))
+  }
+  return parts.join(' · ')
 }
 
 export function toolVerb(toolName: string, t: Translate, action?: unknown): string {

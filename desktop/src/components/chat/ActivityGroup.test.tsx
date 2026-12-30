@@ -95,6 +95,32 @@ describe('ActivityGroup', () => {
     expect(view.container.innerHTML).not.toContain('private-study')
   })
 
+  it.each([
+    [{ state: 'observed' }, 'Run recorded'],
+    [{ state: 'observed', verification: 'matched' }, 'Value matched on the same input'],
+    [{ state: 'mismatch' }, 'Reproduction mismatch'],
+    [{ state: 'failed' }, 'Run failed'],
+  ] as const)('shows only the experiment outcome for %o, even when expanded', (receipt, outcome) => {
+    const study = toolCall({
+      id: 'trial-call', toolUseId: 'trial', toolName: 'ResearchStudy',
+      input: { action: 'trial', file_path: '/private-study/private-study.csv', description: 'private-study secret' },
+    })
+    const steps: ActivityStep[] = [{ kind: 'tool', toolCall: study }]
+    const content = JSON.stringify({
+      action: 'trial', status: 'recorded', next: 'private-study output',
+      trial: { ...receipt, source: 'private-study', reproduce: { metric: 'private-study metric' } },
+    })
+    const resultMap = resultsOf([toolResult({ id: 'trial-result', toolUseId: study.toolUseId, content })])
+    const { container } = render(<ActivityGroup steps={steps} resultMap={resultMap} childToolCallsByParent={new Map()} />)
+    const header = screen.getByTestId('activity-group').querySelector('[data-chat-disclosure="true"]')!
+    expect(header).toHaveTextContent('Record experiment')
+    expect(header).toHaveTextContent(outcome)
+    expect(container.innerHTML).not.toContain('private-study')
+    fireEvent.click(header)
+    expect(container.querySelector('[data-tool-call-chrome="row"]')).toHaveTextContent(outcome)
+    expect(container.innerHTML).not.toContain('private-study')
+  })
+
   it('keeps stable tool anchors when an expanded group gains older steps', () => {
     const steps: ActivityStep[] = [{ kind: 'tool', toolCall: bashCall }]
     const props = { steps, resultMap: new Map(), childToolCallsByParent: new Map(), isStreaming: true, isLive: true }

@@ -33,23 +33,77 @@ describe('ToolCallBlock · timeline row', () => {
     ['compare', 'incomplete', 'Compare measurements', 'Missing information'],
     ['compare', 'incompatible', 'Compare measurements', 'Incompatible'],
     ['analyze', 'computed', 'Compute statistics', 'Computed'],
+    ['series', 'computed', 'Analyze time series', 'Computed'],
+    ['stage', 'staged', 'Prepare draft', 'Draft awaiting save'],
+    ['stage', 'unavailable', 'Prepare draft', 'Unavailable'],
+    ['trial', 'waiting', 'Record experiment', 'Run pending'],
+    ['trial', 'incomplete', 'Record experiment', 'Run record incomplete'],
+    ['trial', 'revise', 'Record experiment', 'Revision needed'],
     ['review', 'reviewed', 'Review evidence', 'Records checked'],
     ['review', 'partial', 'Review evidence', 'Evidence incomplete'],
     ['review', 'revise', 'Review evidence', 'Revision needed'],
     ['review', 'unavailable', 'Review evidence', 'Unavailable'],
   ])('labels the research phase %s and outcome %s without repeating study data', (action, status, phase, outcome) => {
-    const text = JSON.stringify({ action, status, evidence: 'private-study excerpt', confidence: '99.91%' })
+    const text = JSON.stringify({
+      action, status, evidence: 'private-study excerpt', confidence: '99.91%',
+      ...(action === 'stage' && { saved: false, id: 'private-study draft' }),
+      ...(action === 'series' && { statistics: { 'private-study metric': 99.91 } }),
+    })
     const { container } = render(
       <ToolCallBlock
         toolName="ResearchStudy" chrome="row" detailed defaultExpanded
-        input={{ action, query: 'private-study question', path: '/private-study/test' }}
+        input={{ action, query: 'private-study question', path: '/private-study/test', file_path: '/private-study.txt' }}
         result={{ content: [{ type: 'text', text }], isError: false }}
       />,
     )
     const head = container.querySelector('[data-chat-disclosure="true"]')!
     expect(head.textContent).toContain(phase)
     expect(head.textContent).toContain(outcome)
-    expect(container.innerHTML).not.toMatch(/private-study|99\.91%/)
+    expect(container.innerHTML).not.toMatch(/private-study|99\.91/)
+  })
+
+  it('describes the method attached to the reviewed evidence without exposing measurements or claims', () => {
+    const props = { toolName: 'ResearchStudy', input: { action: 'review' }, defaultExpanded: true }
+    const { container, rerender } = render(<ToolCallBlock {...props} />)
+    const id = 'a'.repeat(24)
+    const score = { id, via: 'calculation', metric: 'measured', value: 987.654 }
+    const renderReview = (link: object) => {
+      const content = { action: 'review', status: 'partial', blocked: 1, assessments: [
+        { id: 'q1', verdict: 'blocked', links: [], limitation: 'private-study gap' },
+        { id: 'q2', verdict: 'supported', links: [link], claim: 'private-study claim' },
+      ] }
+      rerender(<ToolCallBlock {...props} result={{ content, isError: false }} />)
+      expect(container.textContent).toContain('1 of 2 unresolved')
+      expect(container.innerHTML).not.toMatch(/private-study|987\.654|measured|aaaaaa/)
+    }
+    renderReview({ id, via: 'excerpt', start: 3, end: 20 })
+    expect(container.textContent).toContain('Read evidence only')
+    renderReview(score)
+    expect(container.textContent).toContain('Calculation cited')
+    expect(container.textContent).not.toContain('Value matched')
+    renderReview({ ...score, sameInputRun: 'b'.repeat(24) })
+    expect(container.textContent).toContain('Value matched on the same input')
+    renderReview({ id, via: 'program', programRead: 'b'.repeat(24), outputLine: 1 })
+    expect(container.textContent).toContain('Run cited')
+    renderReview({ ...score, via: 'private-study' })
+    expect(container.textContent).not.toContain('Calculation cited')
+    expect(container.textContent).not.toContain('Value matched')
+  })
+
+  it('does not claim a run or match for inconsistent experiment receipts', () => {
+    const props = { toolName: 'ResearchStudy', input: { action: 'trial' }, defaultExpanded: true }
+    const { container, rerender } = render(<ToolCallBlock {...props} />)
+    for (const trial of [
+      null, { state: 'private-study' }, { verification: 'matched' },
+      { state: 'observed', verification: 'private-study' },
+      { state: 'failed', verification: 'matched' },
+      { state: 'mismatch', verification: 'matched' },
+    ]) {
+      const content = { action: 'trial', status: 'recorded', trial, next: 'private-study' }
+      rerender(<ToolCallBlock {...props} result={{ content, isError: false }} />)
+      expect(container.textContent).toContain('Record experiment')
+      expect(container.innerHTML).not.toMatch(/private-study|Run recorded|Value matched|Run failed|Reproduction mismatch/)
+    }
   })
 
   it('never falls back to raw research data for streams, malformed results or mismatched actions', () => {
