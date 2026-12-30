@@ -10,6 +10,8 @@ import {
   headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory, verifyAssistantPrompts,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
+import { correction, directions, findings, treeProvider, treeQuestion } from './desktopTree.js'
+import { capturePlan } from './desktopCompute.js'
 import {
   capturePairedExport, captureTrialExport, injectPairedFile, pairedDigest, pairedFileName, pairedMarkdown, pairedSample,
   rainDigest, rainMarkdown, rainSample,
@@ -307,6 +309,44 @@ test('the paired case seeds a disposable Chinese dark profile before the first d
   }
 })
 
+test('the tree fixture binds parallel reviews to each finding and isolates the corrected branch', async () => {
+  const provider = treeProvider()
+  const request = (role: string, branch?: 0 | 1, fields = {}) => new Request('http://127.0.0.1:1/v1/messages', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'mock-opus', stream: false, messages: [{
+      role: 'user', content: JSON.stringify({
+        role, direction: branch === undefined ? undefined : directions[branch], question: treeQuestion, evidence: [], ...fields,
+      }),
+    }] }),
+  })
+  const send = async (query: Request) => {
+    const response = await provider.respond(query)
+    expect(response.status).toBe(200)
+    const result = await response.json() as { content: { text: string }[] }
+    return JSON.parse(result.content[0]!.text)
+  }
+  expect(await send(request('decompose'))).toEqual({ directions })
+  const [second, first] = await Promise.all([send(request('investigate', 1)), send(request('investigate', 0))])
+  expect([first, second]).toEqual(findings.slice(0, 2))
+  const failed = await send(request('review', 0, { target: 'd1.h1', finding: first }))
+  expect(failed.correction).toBe(correction)
+  expect((await send(request('review', 1, { target: 'd2.h1', finding: second }))).correction).toBeUndefined()
+  const revised = await send(request('correct', 0, { previous: first, correction }))
+  expect(revised).toEqual(findings[2])
+  expect((await send(request('recheck', 0, { target: 'd1.h2', finding: revised }))).verdict).toBe('unverified')
+  expect(provider.verifiedStages()).toEqual([
+    'decompose', 'investigate.d2', 'investigate.d1', 'review.d1', 'review.d2', 'correct.d1', 'recheck.d1',
+  ])
+  expect((await provider.respond(request('decompose'))).status).toBe(400)
+  expect(() => provider.verifiedStages()).toThrow()
+  expect((await treeProvider().respond(request('decompose', undefined, { evidence: ['not authorized'] }))).status).toBe(400)
+  expect((await treeProvider(() => false).respond(request('decompose'))).status).toBe(400)
+  const crossed = treeProvider()
+  await crossed.respond(request('decompose'))
+  await Promise.all([crossed.respond(request('investigate', 0)), crossed.respond(request('investigate', 1))])
+  expect((await crossed.respond(request('review', 1, { target: 'd1.h1', finding: first }))).status).toBe(400)
+})
+
 test('the isolated local trial is opt-in and never implied by broader desktop modes', () => {
   expect(parse([])).toBe('help')
   expect(parse(['--preview'])).toBe('preview')
@@ -322,11 +362,57 @@ test('the isolated local trial is opt-in and never implied by broader desktop mo
   expect(parse(['--trial-paired'])).toBe('trial-paired')
   expect(parse(['--trial-draft'])).toBe('trial-draft')
   expect(parse(['--assistant'])).toBe('assistant')
+  expect(parse(['--assistant-compute'])).toBe('assistant-compute')
+  expect(() => parse(['--full', '--only', 'assistant-compute'])).toThrow()
+  expect(() => parse(['--assistant', '--assistant-compute'])).toThrow()
+  expect(parse(['--tree'])).toBe('tree')
+  for (const args of [['--tree', '--assistant'], ['--full', '--only', 'tree'], ['--tree', '--full']]) {
+    expect(() => parse(args)).toThrow()
+  }
   for (const args of [['--assistant', '--trial'], ['--full', '--only', 'assistant'], ['--assistant', '--full']]) {
     expect(() => parse(args)).toThrow()
   }
   for (const args of [['--trial-draft', '--trial'], ['--full', '--only', 'trial-draft'], ['--trial-draft', '--full']]) {
     expect(() => parse(args)).toThrow()
+  }
+})
+
+test('compute smoke captures only the new local plan Blob and always restores the page', async () => {
+  const origin = 'http://127.0.0.1:1'
+  const href = 'blob:' + origin + '/plan'
+  const capture = new Function('document', 'location', 'URL', 'button', 'return ' + capturePlan('button'))
+  const body = '{"version":1}\n'
+  async function run(download: string, url: string, type: string) {
+    let listener: ((event: unknown) => void) | undefined
+    let cancelled = false
+    const create = (_blob: Blob) => href
+    const api = { createObjectURL: create }
+    const doc = {
+      addEventListener(name: string, fn: typeof listener, before: boolean) {
+        if (name === 'click' && before) listener = fn
+      },
+      removeEventListener(name: string, fn: typeof listener, before: boolean) {
+        if (name === 'click' && before && fn === listener) listener = undefined
+      },
+    }
+    try {
+      return await capture(doc, { origin }, api, { click() {
+        api.createObjectURL(new Blob([body], { type }))
+        listener!({ target: { closest: () => ({ download, href: url }) }, preventDefault() { cancelled = true } })
+      } })
+    } finally {
+      expect(cancelled).toBeTrue()
+      expect(api.createObjectURL).toBe(create)
+      expect(listener).toBeUndefined()
+    }
+  }
+  const json = 'application/json;charset=utf-8'
+  expect(await run('PLAN.json', href, json)).toEqual({ text: body })
+  for (const [name, url, type] of [
+    ['wrong.json', href, json], ['PLAN.json', origin, json], ['PLAN.json', href + '-other', json],
+    ['PLAN.json', href, 'text/plain'],
+  ] as const) {
+    await expect(run(name, url, type)).rejects.toThrow('unexpected experiment export')
   }
 })
 

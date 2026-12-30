@@ -23,10 +23,12 @@ const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, S
 const root = resolve(import.meta.dir, '../../..')
 const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-paired'
 const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-draft'
-const assistantOnly = process.argv.length === 3 && process.argv[2] === '--assistant'
+const assistantCompute = process.argv.length === 3 && process.argv[2] === '--assistant-compute'
+const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
+const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
 const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
-const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : process.argv[3]
-assert.ok(import.meta.main && (trialOnly || assistantOnly ||
+const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : treeOnly ? 'tree' : process.argv[3]
+assert.ok(import.meta.main && (trialOnly || assistantOnly || treeOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
 assert.ok(home && home === process.env.HOME && project === join(home, 'project'))
 assert.ok(pdf && pdf === (assistantOnly ? join(home, assistantFileName) : join(project, 'alpha.pdf')))
@@ -61,14 +63,16 @@ const runStep = (args: string[], allowFailure = false) => runLoggedCommand(agent
 })
 const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
-async function wait(condition: string) {
+async function wait(condition: string, coldStart = false) {
   const args = ['wait', '--fn', condition]
-  if (!assistantOnly) return step(...args)
-  // The Windows daemon can drop a reply. Repeat only this read-only probe,
-  // never a click, keystroke, timeout or failed condition.
+  if (!assistantOnly && !treeOnly) return step(...args)
+  // Only the initial Vite transform may need a second timeout window. The
+  // Windows daemon can also drop a read reply. Never replay a mutation.
   const result = await runStep(args, true)
   if (result.exitCode === 0) return result
-  if ((result.stdout + result.stderr).includes('Invalid response: EOF while parsing a value')) return step(...args)
+  const message = result.stdout + result.stderr
+  if (message.includes('Invalid response: EOF while parsing a value') ||
+      coldStart && message.includes('Wait timed out after')) return step(...args)
   throw Error('Assistant UI condition failed. See browser.log')
 }
 const quote = (value: string) => JSON.stringify(value)
@@ -385,14 +389,120 @@ async function localPaperComparison(response: string, off: Status, composerOff: 
   await close('assistant joint passages closed')
 }
 
+const researchSwitches = (label: string) => all('[role="switch"]') + '.filter(el=>el.getClientRects().length && ' +
+  '(el.getAttribute("aria-label") || document.getElementById(el.getAttribute("aria-labelledby"))?.textContent' +
+  ' || el.labels?.[0]?.innerText.trim())===' + quote(label) + ')'
+
+async function promptHistory() {
+  const history = await fetch(base + '/api/sessions/prompt-history?sessionOnly=1&sessionId=' + id, {
+    headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
+    redirect: 'error', signal: AbortSignal.timeout(3000),
+  })
+  assert.equal(history.status, 200, 'Assistant prompt history read')
+  return (await history.json() as { entries: { display: string }[] }).entries
+}
+
+// No PDF or other source is seeded. The local provider accepts only this
+// question and the exact preceding result for each independent review.
+async function modelTree() {
+  const { correction, directions, findings, recheck, treeQuestion } = await import('./desktopTree')
+  const off = { papers: false, github: false, brainstorm: false }
+  const active = { ...off, brainstorm: true }
+  const toggle = researchSwitches('科研创新') + '[0]'
+  const tree = named(dialog, '研究树')
+  const details = named(tree + ' section', '节点详情')
+  const nodes = tree + ' [role="treeitem"]'
+  const node = (kind: string, text: string) => all(nodes) + '.find(el=>el.textContent.startsWith(' +
+    quote(kind) + ') && el.textContent.includes(' + quote(text) + '))'
+  const selected = nodes + '[aria-selected="true"]'
+  const model = all(details + ' [role="switch"]') +
+    '.find(el=>document.getElementById(el.getAttribute("aria-labelledby"))?.textContent.includes("探索和独立复核"))'
+  const start = button('启动探索', details)
+  await wait('document.documentElement.lang==="zh-CN" && ' + toggle + '?.checked===false')
+  await observe('before question', off)
+  await activate(toggle, 'Space')
+  await wait(contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, '研究树：' + treeQuestion)
+  await step('wait', 'button[aria-label="运行"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(one(tree + ' textarea') + '?.value===' + quote(treeQuestion))
+  await click('创建研究树', tree)
+  await wait(contains(selected, treeQuestion) + ' && ' + contains(tree, '0 次模型调用'))
+  await observe('question only', active)
+  await click('从这里继续', details)
+  await wait(model + '?.checked===false && ' + all(details + ' textarea') + '[1]?.value==="" && (' + start + ')?.disabled')
+  await activate(model, 'Space')
+  await wait(model + '?.checked && ' + contains(details, '模型意见不能替代实验复算') + ' && !(' + start + ')?.disabled')
+  await shot('tree-model-opt-in')
+  await activate(start)
+  await wait(contains(tree, '0/2 个方向已处理') + ' && ' + contains(tree, '探索中') + ' && ' + contains(tree, '3 次模型调用'))
+  await shot('tree-running')
+  await wait(contains(tree, '7 次模型调用') + ' && !!' + node('独立校验', recheck) +
+    ' && !!' + node('修正分支', correction) + ' && ' + directions.map(text => '!!' + node('研究方向', text)).join(' && '))
+  await activate(node('阶段结论', findings[0].hypothesis), 'Enter')
+  await wait(contains(details, '已有修正，待重查') + ' && (' + button('从这里继续', details) + ')?.disabled')
+  await shot('tree-superseded')
+  await activate(all(details + ' button') + '.find(el=>el.innerText.startsWith("修正分支 #"))', 'Enter')
+  await wait(contains(selected, correction) + ' && ' + node('阶段结论', findings[0].hypothesis) +
+    '?.textContent.includes("待重查")')
+  await step('click', details + ' h4')
+  await shot('tree-correction')
+  await activate(node('假设', findings[2].hypothesis), 'Enter')
+  await click('对比分支', details)
+  await activate(node('独立校验', recheck), 'Enter')
+  const agents = all(details + ' bdi') + '.map(el=>el.innerText.trim()).filter(Boolean)'
+  await wait('new Set(' + agents + ').size===2 && ' + contains(details, recheck) + ' && ' +
+    contains(details, findings[2].reasoning) + ' && ' + contains(details, '引文 缺少依据'))
+  await step('click', details + ' h4')
+  await shot('tree-independent-review')
+  await click('阶段结论', tree)
+  const rows = tree + ' section:first-child li'
+  await wait(all(rows) + '.length===2 && ' + all(rows) + '.every(el=>el.innerText.includes("待核验")) && ' +
+    [1, 2].map(i => all(rows) + '.some(el=>el.innerText.includes(' + quote(findings[i]!.hypothesis) + '))').join(' && '))
+  await shot('tree-findings')
+  await activate(all(rows) + '.find(el=>el.innerText.includes(' + quote(findings[2].hypothesis) + ')).querySelector("button")')
+  await wait(contains(selected, '阶段结论') + ' && ' + contains(selected, findings[2].hypothesis) +
+    ' && ' + contains(selected, '待核验') + ' && ' + contains(details, '执行者') +
+    ' && ' + contains(details, '假设和结论仍待核验'))
+  await shot('tree-revised-finding')
+  await observe('reviewed without source access', active)
+  await step('press', 'Escape')
+  await wait('!' + one(tree))
+  const summary = '待核验 · ' + findings[2].hypothesis
+  await wait('!!(' + button(summary) + ') && !(' + button('待核验 · ' + findings[0].hypothesis) + ')')
+  await shot('tree-chat-summary')
+  await click(summary)
+  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '7 次模型调用'))
+  await step('press', 'Escape')
+  await wait('!' + one(tree))
+  // Use the number shown by the conversation, not the visual sort position.
+  const response = one('[data-testid="research-assistant-response"]')
+  const ordinal = Number((await step('eval', 'Number(' + response + '.innerText.match(/研究树 #(\\d+)：/)?.[1])')).stdout)
+  assert.ok(Number.isSafeInteger(ordinal) && ordinal > 1)
+  const question = '按季节拆开后还成立吗？'
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, '研究树 #' + ordinal + '：' + question)
+  await step('wait', 'button[aria-label="运行"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '7 次模型调用') +
+    ' && ' + one(details + ' textarea') + '?.value.endsWith(' + quote(question) + ') && ' + model + '?.checked===false')
+  await wait(one(details + ' select option:checked') + '?.textContent.startsWith(' + quote('#' + ordinal + ' · ') + ')' +
+    ' && (el => el.scrollHeight - el.scrollTop <= el.clientHeight + 1)(' + one(details + ' textarea') + ')')
+  await step('eval', one(details + ' textarea') + '.scrollIntoView({block:"center",behavior:"instant"})')
+  await shot('tree-chat-follow-up')
+  await step('press', 'Escape')
+  await wait('!' + one(tree))
+  await observe('follow-up retained the selected node', active)
+  await activate(toggle, 'Space')
+  await observe('model tree disabled', off)
+  assert.deepEqual(await promptHistory(), [], 'Tree-only prompts must stay out of ordinary history')
+}
+
 // Exercise the normal composer, its native switch and the production report.
 // No form values, research endpoints, grants or store mutations are injected.
 async function assistant() {
   const off = { papers: false, github: false, brainstorm: false }
   const active = { ...off, papers: true, brainstorm: true }
-  const switches = all('[role="switch"]') + '.filter(el=>el.getClientRects().length && ' +
-    '(el.getAttribute("aria-label") || document.getElementById(el.getAttribute("aria-labelledby"))?.textContent' +
-    ' || el.labels?.[0]?.innerText.trim())==="Research Brainstorm")'
+  const switches = researchSwitches('Research Brainstorm')
   const toggle = switches + '[0]'
   const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
   const mainOnly = all(editor) + '.filter(el=>el.getClientRects().length).length===1 && !' + one(brainstorm)
@@ -431,9 +541,30 @@ async function assistant() {
   await shot('assistant-original')
   await step('press', 'Escape')
   await wait('!' + one(library) + ' && !!' + one(report + '[open]'))
+  await assistantTree(response, draftExcerpt)
+  await observe('tree kept the original study grant', active, 1)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
   await observe('assistant disabled', off)
+  // A fresh activation may recover the project, never the released paper grant.
+  await activate(toggle, 'Space')
+  await step('type', editor, 'Research tree')
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  const tree = named(dialog, 'Research tree')
+  const saved = named(tree + ' select', 'Open a project')
+  await wait(one(saved) + '?.options.length===2 && ' + one(saved) + '.options[1].text.includes(' + quote(assistantQuestion) + ')')
+  await step('focus', saved)
+  await step('press', 'ArrowDown')
+  await wait(contains(tree, 'Some sources need to be checked again') + ' && ' +
+    contains(tree, 'Check the final observation window') + ' && !' + contains(tree, 'The 24-hour rainfall total may reach 35 mm.') +
+    ' && !' + contains(tree, draftExcerpt))
+  await observe('tree restored without paper access', { ...off, brainstorm: true })
+  await shot('assistant-tree-restored')
+  await closeModal(tree)
+  await activate(toggle, 'Space')
+  await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
+  await observe('tree disabled', off)
   await localPaperComparison(response, off, composerOff)
   await step('type', editor, ordinaryPrompt)
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
@@ -444,13 +575,187 @@ async function assistant() {
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)
-  const history = await fetch(base + '/api/sessions/prompt-history?sessionOnly=1&sessionId=' + id, {
-    headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
-    redirect: 'error', signal: AbortSignal.timeout(3000),
-  })
-  assert.equal(history.status, 200, 'Assistant prompt history read')
-  verifyAssistantPrompts((await history.json() as { entries: { display: string }[] }).entries)
   await shot('assistant-back-to-chat')
+  await assistantTreeAppearance(draftExcerpt)
+  verifyAssistantPrompts(await promptHistory())
+}
+
+// Reload the disposable profile and inspect the saved tree without editing it
+// or renewing paper access. At the narrow width the details move below the map.
+async function assistantTreeAppearance(excerpt: string) {
+  const test = (await appearanceCases()).find(row => row.locale === 'zh' && row.theme === 'dark')!
+  const off = { papers: false, github: false, brainstorm: false }
+  const toggle = researchSwitches(test.labels.brainstorm) + '[0]'
+  const tree = named(dialog, '研究树')
+  const saved = named(tree + ' select', '打开已有课题')
+  const details = named(tree + ' section', '节点详情')
+  const selected = tree + ' [role="treeitem"][aria-selected="true"]'
+  const note = 'Check the final observation window'
+  await step('eval', appearanceSetup(test))
+  await step('reload')
+  await wait('document.documentElement.lang==="zh-CN" && document.documentElement.dataset.theme==="dark" && ' +
+    toggle + '?.checked===false && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR))
+  await observe('dark profile reloaded', off)
+  await activate(toggle, 'Space')
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, '研究树')
+  await step('wait', 'button[aria-label="运行"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(one(saved) + '?.options.length===2 && ' + one(saved) + '.options[1].text.includes(' + quote(assistantQuestion) + ')')
+  await step('focus', saved)
+  await step('press', 'ArrowDown')
+  await wait(contains(tree, '部分依据需要重新核对') + ' && ' + contains(selected, assistantQuestion))
+  for (const { width, height } of viewports) {
+    await step('set', 'viewport', String(width), String(height))
+    await wait('innerWidth===' + width + ' && innerHeight===' + height)
+    await step('click', named(tree + ' button', '适应画布'))
+    await capture(test, width, tree, 'tree', ['回到主问题', '缩小', '放大', '适应画布', '定位所选节点'])
+  }
+  const size = one(selected) + '.getBoundingClientRect().width'
+  const before = Number((await step('eval', size)).stdout.trim())
+  assert.ok(before > 0)
+  await click('放大', tree)
+  await wait(size + '>' + before)
+  await click('缩小', tree)
+  await wait(size + '<=' + (before + 1))
+  await activate(all(tree + ' button') + '.find(b=>/^\\d+%$/.test(b.innerText))')
+  await wait('Math.abs(' + size + '-' + one(selected) + '.offsetWidth)<1')
+  await activate(all(tree + ' [role="treeitem"]') + '.find(el=>el.textContent.includes(' + quote(note) + '))', 'Enter')
+  await wait(contains(selected, note) + ' && ' + contains(details, note) + ' && !' + contains(tree, excerpt) +
+    ' && !' + contains(tree, 'The 24-hour rainfall total may reach 35 mm.'))
+  await step('click', named(tree + ' button', '定位所选节点'))
+  await shot('zh-dark-760-tree-selected')
+  await step('eval', one(details) + '.scrollIntoView({block:"nearest",behavior:"instant"})')
+  await capture(test, viewports[1].width, details, 'tree-details', ['从这里继续'])
+  await observe('dark tree read without paper access', { ...off, brainstorm: true })
+  await step('press', 'Escape')
+  await wait('!' + one(tree))
+  await activate(toggle, 'Space')
+  await observe('dark tree closed', off)
+}
+
+// Reopen a real, saved project from the same chat. The loopback provider
+// rejects any extra request, including accidentally enabling a model on follow-up.
+async function assistantTree(response: string, excerpt: string) {
+  const modal = named(dialog, 'Research tree')
+  const tree = '[data-testid="research-tree"]'
+  const details = named(tree + ' section', 'Node details')
+  const nodes = tree + ' [role="treeitem"]'
+  const selected = nodes + '[aria-selected="true"]'
+  const node = (text: string) => all(nodes) + '.find(el=>el.textContent.includes(' + quote(text) + '))'
+  const hypothesis = 'The 24-hour rainfall total may reach 35 mm.'
+  const note = 'Check the final observation window'
+  const direction = 'Compare missing and complete hours'
+  await click('Research tree', response)
+  await wait(one(tree + ' textarea') + '?.value===' + quote(assistantQuestion))
+  await click('Create tree', tree)
+  await wait(contains(selected, assistantQuestion))
+  await click('Attach this study here', details)
+  await activate(node(hypothesis), 'Enter')
+  // The critic returned “uncertain”. A saved study must retain that disagreement.
+  await wait(contains(details, hypothesis) + ' && ' + contains(details, 'Disputed'))
+  await click('Check source 1', details)
+  await wait(contains(library + ' blockquote', excerpt) + ' && ' +
+    contains(library, 'Text verified · page 1, paragraph 2') + ' && !!' + one(library + ' canvas'))
+  await step('press', 'Escape')
+  await wait('!' + one(library) + ' && ' + contains(selected, hypothesis))
+  await step('click', details + ' h4')
+  await shot('assistant-tree-evidence')
+
+  await click('Add a branch or note', details)
+  await step('fill', details + ' textarea', note)
+  await click('Save', details)
+  const pause = all(details + ' [role="switch"]') +
+    '.find(el=>document.getElementById(el.getAttribute("aria-labelledby"))?.textContent==="Pause further work")'
+  const next = button('Continue here', details)
+  await wait(contains(selected, note))
+  await activate(pause, 'Space')
+  await wait(pause + '?.checked && (' + next + ')?.disabled')
+  await click('Go to root', tree)
+  await wait(contains(selected, assistantQuestion) + ' && !(' + next + ')?.disabled')
+  await activate(node(note), 'Enter')
+  await wait(contains(selected, note) + ' && ' + pause + '?.checked && (' + next + ')?.disabled')
+  await activate(pause, 'Space')
+  await activate(next)
+  await wait(one(details + ' textarea') + '?.value.includes(' + quote(note) + ') && ' +
+    contains(details, 'Organize locally without a model'))
+  await step('find', 'label', 'Research directions', 'fill', direction)
+  await click('Start exploration', details)
+  await activate(node(direction), 'Enter')
+  await wait(contains(selected, direction) + ' && ' + contains(tree, '2 model calls') + ' && ' +
+    contains(details, 'Blocked'))
+  await shot('assistant-tree-local')
+
+  await click('Experiments & resources', tree)
+  await wait(one(tree + ' textarea') + '?.value===' + quote(assistantQuestion))
+  await click('Set local limits', tree)
+  await click('Reserve experiment', tree)
+  const ticket = all(tree + ' summary') + '.find(el=>el.innerText.includes("Regional model errors"))'
+  await wait(ticket + '?.innerText.includes("Reserved")')
+  await shot('assistant-tree-resources')
+  await closeModal(modal)
+  await click('Research tree', response)
+  await wait(contains(selected, direction) + ' && !!' + node(hypothesis))
+  await activate(node('regional-errors'), 'Enter')
+  await click('Open experiment plan and receipt', details)
+  await wait(ticket + '?.parentElement.open && !!(' + button('Export compute plan', tree) + ')')
+  await shot('assistant-tree-ticket')
+  if (assistantCompute) {
+    const { capturePlan, computeExample } = await import('./desktopCompute')
+    const captured = await step('eval', capturePlan(button('Export compute plan', tree)))
+    const job = await computeExample(captured.stdout, project!, out!, 'ocean')
+    const upload = (label: string) => step('upload', named(tree + ' input[type="file"]', label), job.file)
+    const table = tree + ' table'
+    const measured = [contains(table, 'bay / A / summer'), contains(table, 'Worse'), contains(table, '2.25 → 1.5'),
+      contains(table, '1 → 3'), contains(tree, job.digest), contains(tree, 'Calculation complete, pending review')].join(' && ')
+    await upload('Import receipt')
+    await wait(measured)
+    await step('eval', one(table) + '.scrollIntoView({block:"center",behavior:"instant"})')
+    await shot('assistant-tree-ocean')
+    await step('find', 'label', 'Elapsed seconds', 'fill', String(job.elapsed))
+    await step('find', 'label', 'Exit code', 'fill', String(job.exit))
+    await step('find', 'label', 'Job accounting reference', 'fill', 'Synthetic ocean run and replay')
+    await click('Record status', tree)
+    const finished = ticket + '?.innerText.includes("Reported finished")'
+    await wait(finished + ' && ' + contains(tree, 'Synthetic ocean run and replay'))
+    // The project keeps digests and a summary. Detail must come from a new
+    // check of the exact receipt, never from a previous component's preview.
+    await closeModal(modal)
+    await click('Research tree', response)
+    await click('Open experiment plan and receipt', details)
+    await wait(finished + ' && !' + one(table))
+    await upload('Recheck receipt and view details')
+    await wait(measured)
+    // A successful compute job can invalidate the experiment. Use a fresh ticket
+    // and real sample bytes to exercise the data check independently of job status.
+    await step('select', tree + ' select:has(option[value="classification"])', 'classification')
+    await click('Reserve experiment', tree)
+    const classification = all(tree + ' summary') + '.find(el=>el.innerText.includes("Classification and split checks"))'
+    await wait(classification + '?.innerText.includes("Reserved")')
+    await activate(classification, 'Enter')
+    const withinTicket = '[...(' + classification + ').parentElement.querySelectorAll("button")]'
+    const exportSplit = withinTicket + '.find(el=>el.innerText.trim()==="Export compute plan")'
+    await wait('!!(' + exportSplit + ')?.getClientRects().length')
+    const splitPlan = await step('eval', capturePlan(exportSplit))
+    const split = await computeExample(splitPlan.stdout, project!, out!, 'leakage')
+    assert.notEqual(split.digest, job.digest)
+    await step('upload', named(tree + ' input[type="file"]', 'Import receipt'), split.file)
+    const correction = withinTicket + '.find(el=>el.innerText.startsWith("Correction #"))'
+    await wait(contains(tree, 'Train and test sets overlap') + ' && ' + contains(tree, 'Blocks 1. Scores withheld.') +
+      ' && ' + contains(tree, split.digest) + ' && !(' + classification + ').parentElement.querySelector("table")')
+    await step('eval', '(' + classification + ').scrollIntoView({block:"start",behavior:"instant"})')
+    await shot('assistant-tree-leakage')
+    await activate(correction, 'Enter')
+    await wait(contains(details, 'Split training and test data by spatial block') + ' && ' + contains(tree, '2 model calls'))
+    await click('Continue here', details)
+    await wait(one(details + ' textarea') + '?.value.includes("neither samples nor blocks overlap") && ' +
+      contains(details, 'Organize locally without a model') + ' && !' + contains(details, 'Explore and review with') +
+      ' && ' + contains(tree, '2 model calls'))
+    await shot('assistant-tree-repair')
+  } else {
+    await click('Release unused ticket', tree)
+    await wait(ticket + '?.innerText.includes("Cancelled")')
+  }
+  await closeModal(modal)
 }
 
 const evidence = named(brainstorm + ' [role="tabpanel"]', 'Evidence')
@@ -833,7 +1138,7 @@ async function capture(test: Appearance, width: number, scope: string, name: str
   const elements = [one(scope), ...controls.map(label => button(label, scope))]
   await wait('[' + elements.join(',') + '].every(el=>{if(!el || !el.clientWidth || !el.clientHeight) return false;' +
     'const rect=el.getBoundingClientRect();return rect.left>=-1 && rect.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+2})' +
-    ' && !/research\\.(workspace|library|github|brainstorm)\\./.test(' + one(scope) + '.innerText)' +
+    ' && !/research\\.(workspace|library|github|brainstorm|tree)\\./.test(' + one(scope) + '.innerText)' +
     ' && document.documentElement.lang===' + quote(test.lang) + ' && document.documentElement.dataset.theme===' + quote(test.theme))
   await shot([test.locale, test.theme, width, name].join('-'))
 }
@@ -854,8 +1159,9 @@ try {
   opened = true
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
-    ' && ' + contains('body', 'project'))
+    ' && ' + contains('body', 'project'), true)
   if (assistantOnly) await assistant()
+  else if (treeOnly) await modelTree()
   else if (trialOnly) await trial()
   else if (mode === 'appearance') await appearance()
   else {
