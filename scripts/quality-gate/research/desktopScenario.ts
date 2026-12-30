@@ -520,6 +520,25 @@ async function localPaperComparison(response: string, off: Status, composerOff: 
     '!' + contains(ready, matches), '!' + contains(ready, paperTermsQuestion), '!' + one(ready + ' mark'),
   ])
   await close('assistant joint passages closed')
+
+  // A fresh PDF, followed by a pathless query. The second lookup must
+  // replace the first set of hits without borrowing the paper overview.
+  for (const [index, term] of [paperTerms.match, paperTerms.absent].entries()) {
+    const text = 'Search my local PDFs for "' + term + '"'
+    await submitLocal(index === 0 ? text + '\n"' + pdf + '"' : text)
+    const summary = translate('en', 'research.assistant.lookupSummary', { terms: term })
+    await wait([
+      composerOff, contains(ready, summary), '!' + contains(ready, home!),
+      '!' + one(ready + ' [data-testid="research-assistant-details"]'),
+      ...(index === 0
+        ? [contains(ready + ' blockquote', term), contains(ready + ' figcaption', location)]
+        : [contains(ready, translate('en', 'research.assistant.noPassage')), '!' + one(ready + ' blockquote')]),
+    ].join(' && '))
+    const stage = index === 0 ? 'lookup' : 'lookup-miss'
+    await observe('assistant ' + stage, { ...off, papers: true })
+    await shot('assistant-' + stage)
+  }
+  await close('assistant paper lookup closed')
 }
 
 const researchSwitches = (label: string) => all('[role="switch"]') + '.filter(el=>el.getClientRects().length && ' +
