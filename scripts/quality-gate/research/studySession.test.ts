@@ -53,6 +53,31 @@ test('the study gateway enforces the explicit output budget and the lower provid
   } finally { gateway.close() }
 })
 
+test('transport failures leave bounded categories without provider details, retries or fake HTTP codes', async () => {
+  const failures = [
+    { code: 'ENOTFOUND' }, { cause: { code: 'ECONNRESET' } }, { name: 'TimeoutError' },
+    { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }, { code: 'private-origin' },
+  ]
+  const gateway = studyGateway({
+    model: 'mock-model', close() {},
+    async send() { throw Object.assign(new Error('private-host and private-content'), failures.shift()) },
+  }, 8, new AbortController().signal, false)
+  try {
+    for (const failure of ['dns', 'connection', 'timeout', 'tls', 'unknown']) {
+      const res = await fetch(gateway.endpoint + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': gateway.key },
+        body: JSON.stringify({ model: 'mock-model', max_tokens: 1024,
+          tools: expectedStudyTools(false).map(name => ({ name })) }),
+      })
+      expect(res.status).toBe(400)
+      expect(await res.text()).toBe('')
+      expect(gateway.receipts.at(-1)).toMatchObject({ status: 0, failure })
+    }
+    expect(gateway.receipts).toHaveLength(5)
+    expect(JSON.stringify(gateway.receipts)).not.toMatch(/private-|ENOTFOUND|CERT|ECONNRESET/)
+  } finally { gateway.close() }
+})
+
 test('a larger per-turn budget reaches the isolated CLI only up to the selected model limit', async () => {
   const f = fixture()
   const mock = startMockLlmServer((): MockReply => ({ kind: 'message', stopReason: 'end_turn',

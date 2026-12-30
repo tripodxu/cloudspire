@@ -282,6 +282,23 @@ export function nativeStudyGateway(target: StudyTarget, maxTurns: number, signal
   return startGateway(target, maxTurns, signal, 'native', outputTokens)
 }
 
+// Neither a thrown fetch error nor its code is safe to copy into an export.
+// A missing response is distinct from an HTTP error or a model cutoff.
+function transportFailure(error: unknown, aborted: boolean) {
+  if (aborted) return 'aborted'
+  if (!error || typeof error !== 'object') return 'unknown'
+  const detail = error as { name?: unknown, code?: unknown, cause?: { code?: unknown } }
+  if (detail.name === 'AbortError') return 'aborted'
+  if (detail.name === 'TimeoutError') return 'timeout'
+  const code = detail.code ?? detail.cause?.code
+  if (typeof code !== 'string') return 'unknown'
+  if (/^(?:ENOTFOUND|EAI_AGAIN|EAI_NONAME)$/.test(code)) return 'dns'
+  if (/^(?:ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT)$/.test(code)) return 'timeout'
+  if (/^(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ConnectionRefused|ConnectionClosed|SocketClosed)$/.test(code)) return 'connection'
+  if (/^(?:ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_VERIFY_|UNABLE_TO_GET_ISSUER_|DEPTH_ZERO_SELF_SIGNED_)/.test(code)) return 'tls'
+  return 'unknown'
+}
+
 function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, profile: GatewayProfile, outputTokens: number) {
   const baseline = profile === 'baseline'
   const limit = studyOutputLimit(maxTurns, outputTokens)
@@ -290,6 +307,7 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
   const key = crypto.randomUUID()
   const receipts: (ReturnType<typeof deliveryFlags> & {
     bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls; requestControls?: DeliveryControls
+    failure?: ReturnType<typeof transportFailure>
   })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
@@ -338,7 +356,7 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
           controls.upstream = { format, ...wireControls(format, wire) }
         }
       }
-      const row = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
+      const row: (typeof receipts)[number] = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
         ...(delivery ? { deliveryControls: controls } : { requestControls: controls }),
         ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
       if (retry) retried = true
@@ -349,7 +367,9 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
         row.status = res.status
         if (res.ok) return res
         await res.body?.cancel()
-      } catch { /* Never forward endpoint failures containing private provider metadata. */ }
+      } catch (error) {
+        if (!row.status) row.failure = transportFailure(error, signal.aborted || request.signal.aborted)
+      }
       return new Response(null, { status: 400 })
     },
   })
