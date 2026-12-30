@@ -24,6 +24,17 @@ test('empty, partial or invalid commands cannot start a long lane', () => {
   expect(() => jobs(['exec', '--desktop', 'cmd'])).toThrow()
 })
 
+test('the Linux research soak has a separate opt-in gate and short wiring check', () => {
+  expect(jobs(['--full', 'soak']).map(job => job.command.slice(-2))).toEqual([
+    ['scripts/quality-gate/research/soak.ts', '--full'],
+  ])
+  expect(jobs(['--smoke', 'soak'])[0]?.command.at(-1)).toBe('--smoke')
+  expect(jobs(['--full', 'soak', '--smoke'])).toEqual([])
+  for (const lane of ['mock', 'verify', 'agent-repeat']) {
+    expect(jobs(['--full', lane]).some(job => job.id === 'soak')).toBeFalse()
+  }
+})
+
 test('agent checks are individually selectable and repetition is explicitly opt-in', () => {
   const names = ['agent-evidence', 'agent-recall', 'agent-tools', 'agent-trials', 'agent-execution']
   expect(jobs(['--smoke', 'agent-repeat'])).toEqual([])

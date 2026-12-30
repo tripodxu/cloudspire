@@ -48,6 +48,7 @@ const smoke: Job[] = [
   { id: 'server-tool', command: [...bun, folder + 'server.ts', '--smoke', 'tool'] },
   { id: 'server-retry', command: [...bun, folder + 'server.ts', '--smoke', 'retry'] },
   { id: 'insights', command: [...bun, folder + 'insights.ts', '--smoke'] },
+  { id: 'soak', command: [...bun, folder + 'soak.ts', '--smoke'] },
   check('impact'),
 ]
 const groups: Record<string, Job[]> = {
@@ -65,6 +66,7 @@ const groups: Record<string, Job[]> = {
     { id: 'compaction', command: [...bun, mock + 'researchContextPressure.ts', '--full'] },
   ],
   insights: [{ id: 'insights', command: [...bun, folder + 'insights.ts', '--full'] }],
+  soak: [{ id: 'soak', command: [...bun, folder + 'soak.ts', '--full'] }],
   papers: [
     ...[0, 1, 4].map(size => ({
       ...tests('papers-' + size, '--timeout=180000', './src/server/services/research/library/libraryBenchmark.test.ts'),
