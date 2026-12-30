@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import type { ResearchDatasetMetadata } from '../../../desktop/src/lib/desktopHost/researchDataset'
+import { createSyntheticPdf } from '../../../src/server/services/research/library/pdfFixture'
 import { reportFolder, reportPrivate } from './desktopTableReport'
 
 export const assistantFileName = 'outside project study.pdf'
@@ -27,13 +29,25 @@ export function folderPrompt(home: string, name = dataFolder.name) {
 // A separate, unambiguous header. The two differences are +2 and −1.
 // Their positive mean changes sign when the first pair is removed.
 const pairHeader = 'time\tforecast\tobs'
+const pairTable = 'measurements-j63.tsv'
+const pairRows = Buffer.from([
+  pairHeader, '2018-01-01T00:00Z\t24.125\t22.125', '2018-01-01T01:00Z\t6.625\t7.625',
+].join('\n'))
+const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+function proposalPdf(name: string, title: string, excerpt: string) {
+  const bytes = createSyntheticPdf([['Results', excerpt]], { title, author: 'Synthetic' })
+  return { name, title, excerpt, data: Buffer.from(bytes).toString('base64'), digest: digest(bytes) }
+}
 export const proposalFolder = {
-  name: 'isolated-pairs-j63', table: 'measurements-j63.tsv', header: pairHeader,
-  question: 'Please propose a testable hypothesis.',
+  name: 'isolated-pairs-j63', table: pairTable, header: pairHeader,
+  question: 'Using the papers and tables, propose a testable hypothesis.',
   point: 'What is obs minus forecast at 2018-01-01T01:00Z?',
-  data: Buffer.from([
-    pairHeader, '2018-01-01T00:00Z\t24.125\t22.125', '2018-01-01T01:00Z\t6.625\t7.625',
-  ].join('\n')).toString('base64'),
+  headerDigest: digest(JSON.stringify([pairTable, ...pairHeader.split('\t')])),
+  data: pairRows.toString('base64'), tableDigest: digest(pairRows),
+  papers: [
+    proposalPdf('comparison-j63.pdf', 'Station comparison J63', 'The mean bias of forecast against obs was positive.'),
+    proposalPdf('control-j63.pdf', 'Radar comparison J63', 'The mean bias of forecast against radar was negative.'),
+  ] as const,
 }
 
 // Distinct literal flags, a nearby accepted reading and an unobserved label.
@@ -82,8 +96,8 @@ export function assistantReader(file: AssistantFile) {
   return 'async path => path === ' + literal(file.path) + ' ? ' + literal({ name: assistantFileName, data: file.data }) + ' : null'
 }
 
-// Only the signal, paired and report tables have rows. Record operations, never
-// path contents. Keep the mixed inventory strictly header-only.
+// Only the signal, paired and report tables have rows. Record operations,
+// never paths. Separate the paired table from the PDF reads it precedes.
 export function assistantFiles(file: AssistantFile) {
   const folder = dirname(file.path)
   const directory = join(folder, dataFolder.name)
@@ -91,6 +105,7 @@ export function assistantFiles(file: AssistantFile) {
   const dataset = join(directory, dataFolder.dataset)
   const paired = join(folder, proposalFolder.name)
   const sample = join(paired, proposalFolder.table)
+  const papers = proposalFolder.papers.map(({ name }) => join(paired, name))
   const comparison = join(folder, reportFolder.name)
   const forecasts = join(comparison, reportFolder.table)
   const units = 'hours since 2003-01-01'
@@ -113,13 +128,21 @@ export function assistantFiles(file: AssistantFile) {
         if (path === ${literal(comparison)}) return ${literal([forecasts])}
         return path === ${literal(directory)} ? ${literal([table, dataset])} : null
       },
-      listResearchPapers: async () => {
+      listResearchPapers: async path => {
         calls.push('papers')
-        return null
+        return path === ${literal(paired)} ? ${literal(papers)} : null
       },
       readResearchFile: async path => {
+        if (path === ${literal(sample)}) {
+          calls.push('table')
+          return ${literal({ name: proposalFolder.table, data: proposalFolder.data })}
+        }
+        const index = ${literal(papers)}.indexOf(path)
+        if (index >= 0) {
+          calls.push('pdf')
+          return ${literal(proposalFolder.papers.map(({ name, data }) => ({ name, data })))}[index]
+        }
         calls.push('file')
-        if (path === ${literal(sample)}) return ${literal({ name: proposalFolder.table, data: proposalFolder.data })}
         if (path === ${literal(forecasts)}) return ${literal({ name: reportFolder.table, data: reportFolder.data })}
         if (path === ${literal(join(folder, signalTable.name))}) {
           return ${literal({ name: signalTable.name, data: signalTable.data })}
@@ -148,6 +171,7 @@ export function verifyNoInventory(raw: string) {
     dataFolder.name, dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    proposalFolder.tableDigest, proposalFolder.headerDigest, ...proposalFolder.papers.flatMap(paper => Object.values(paper)),
     ...reportPrivate, reportFolder.table, reportFolder.digest,
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')

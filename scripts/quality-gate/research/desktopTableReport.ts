@@ -3,13 +3,13 @@ import { translate } from '../../../desktop/src/i18n/catalog'
 import { en } from '../../../desktop/src/i18n/locales/en'
 
 // Rows 1 and 2 are missing opposite forecasts. Row 5 has the wrong literal
-// QC code. The shared residuals are (+3, -1) and (-1, +2), so removing
-// original row 3 reverses the candidate's advantage.
+// QC code. The baseline residuals (+4, -3) and candidate residuals (-1, +5)
+// give opposite MAE and MSE rankings. Dropping row 3 reverses the MAE result.
 const rows = [
   'private-r18-a,1001.15625,1034.15625,NA,01',
   'private-r18-b,1002.15625,NA,1048.15625,01',
-  'private-r18-c,1003.15625,1006.15625,1002.15625,01',
-  'private-r18-d,1014.15625,1013.15625,1016.15625,01',
+  'private-r18-c,1003.15625,1007.15625,1002.15625,01',
+  'private-r18-d,1014.15625,1011.15625,1019.15625,01',
   'private-r18-e,1025.15625,1025.15625,1088.15625,1',
 ]
 const header = 'station,obs,baseline,candidate,QC'
@@ -22,21 +22,26 @@ export const reportFolder = {
 }
 const privateFields = rows.flatMap(row => row.split(',').slice(0, 4)).filter(cell => cell !== 'NA')
 export const reportPrivate = [reportFolder.name, reportFolder.question, reportFolder.data, ...privateFields]
+export const reportExcluded = [
+  ...reportPrivate, en['research.assistant.tripleSkill'], en['research.assistant.triplePositive'],
+  en['research.assistant.tripleNegative'], en['research.assistant.reportTripleQuestion'], en['research.assistant.reportTripleClaim'],
+]
 export const reportVisible = [
-  en['research.assistant.reportTripleQuestion'], en['research.assistant.reportTripleClaim'],
+  translate('en', 'research.assistant.reportMetricQuestion', { metric: 'MAE' }),
+  translate('en', 'research.assistant.reportMetricClaim', { metric: 'MAE' }),
   translate('en', 'research.assistant.tripleSample', { valid: 2, rows: 5, excluded: 3, missing: 2, rejected: 1 }),
-  en['research.assistant.triplePositive'], en['research.assistant.tripleSkill'] + ' 0.5',
-  translate('en', 'research.assistant.tripleChanged', { row: 3 }),
+  translate('en', 'research.assistant.tripleMetricPositive', { metric: 'MAE' }),
+  translate('en', 'research.assistant.tripleMaeChanged', { row: 3 }),
   translate('en', 'research.assistant.tripleWins', { improved: 1, tied: 0, worsened: 1 }),
   en['research.assistant.reportTripleUnstable'],
 ]
 const expected = [
   '# ' + en['research.assistant.reportTitle'], ...reportVisible, reportFolder.table, 'SHA-256 ' + digest,
   'QC · ' + en['research.assistant.tableQuality'] + ' · ["01"]',
-  en['research.assistant.tripleBaseline'] + ' · baseline − obs · ' + en['research.assistant.tableBias'] + ' 1 · MAE 2 · RMSE 2.23607',
-  en['research.assistant.tripleCandidate'] + ' · candidate − obs · ' + en['research.assistant.tableBias'] + ' 0.5 · MAE 1.5 · RMSE 1.58114',
-  translate('en', 'research.assistant.tripleDeletion', { positive: 1, negative: 1, zero: 0, unavailable: 0 }),
-  en['research.assistant.tripleLimit'],
+  en['research.assistant.tripleBaseline'] + ' · baseline − obs · ' + en['research.assistant.tableBias'] + ' 0.5 · MAE 3.5 · RMSE 3.53553',
+  en['research.assistant.tripleCandidate'] + ' · candidate − obs · ' + en['research.assistant.tableBias'] + ' 2 · MAE 3 · RMSE 3.60555',
+  translate('en', 'research.assistant.tripleMaeDeletion', { positive: 1, negative: 1, zero: 0 }),
+  en['research.assistant.tripleMaeLimit'],
 ]
 
 // The export checks the selected table asynchronously. Intercept the actual
@@ -68,8 +73,8 @@ export const captureReport = (button: string) => `(async () => {
     })
     const text = await blob.text()
     const missing = ${JSON.stringify(expected)}.findIndex(value => !text.includes(value))
-    if (missing >= 0 || ${JSON.stringify(reportPrivate)}.some(value => text.includes(value))) {
-      throw Error('Report content mismatch: ' + (missing < 0 ? 'private field' : 'item ' + missing))
+    if (missing >= 0 || ${JSON.stringify(reportExcluded)}.some(value => text.includes(value))) {
+      throw Error('Report content mismatch: ' + (missing < 0 ? 'unexpected field' : 'item ' + missing))
     }
     return true
   } finally {

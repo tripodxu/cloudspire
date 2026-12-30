@@ -18,7 +18,7 @@ import {
   dataFolder, folderPrompt, folderQuestion, headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion,
   proposalFolder, verifyAssistantPrompts,
 } from './desktopAssistant'
-import { captureReport, reportFolder, reportPrivate, reportVisible } from './desktopTableReport'
+import { captureReport, reportExcluded, reportFolder, reportVisible } from './desktopTableReport'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -333,46 +333,62 @@ async function localChanges(response: string, off: Status, composerOff: string) 
   await wait('!' + one(response) + ' && ' + composerOff)
 }
 
-// Keep the folder open. A proposal reuses the header; only the displayed
-// follow-up may read the rows. Observe the bridge without clearing its log.
+// Keep the same mixed selection through all four turns. The proposal may
+// use the names and header only. Testing reads the rows and original PDFs.
 async function localProposal(response: string, off: Status, composerOff: string) {
   const { translate } = await import('../../../desktop/src/i18n/catalog')
   const ready = response + '[data-stage="ready"]'
   const proposal = ready + ' > section + section'
+  const tested = ready + ' > section'
+  const [related, control] = proposalFolder.papers
+  const selected = { ...off, papers: true }
   const command = translate('en', 'research.assistant.proposalCommand')
   const calls = 'window.desktopHost.files.smokeReads()'
   const before = Number((await step('eval', calls + '.length')).stdout.trim())
   assert.ok(Number.isSafeInteger(before) && before > 0)
   const reads = calls + '.slice(' + before + ').join(",")'
   const local = [
-    composerOff, contains(ready + ' h3', proposalFolder.table), '!' + contains(ready, home!),
+    composerOff, contains(ready + ' h3[dir="auto"]', proposalFolder.table), '!' + contains(ready, home!),
+    '!' + contains(ready, proposalFolder.name),
     '!' + one(ready + ' :is(form,input,textarea,select,[role="textbox"],[contenteditable="true"])'),
     '!' + one(ready + ' [data-testid="research-assistant-details"]'),
   ]
   const inventory = [
-    ...local, reads + '==="directory,header"', '!' + one(ready + ' dd'), '!' + contains(ready, 'RMSE'),
+    ...local, reads + '==="directory,papers,header"', '!' + one(ready + ' :is(dd,figure)'), '!' + contains(ready, 'RMSE'),
     contains(ready + ' h2', translate('en', 'research.assistant.datasetTitle')),
+    contains(ready, translate('en', 'research.assistant.mixedPdfNames')),
+    ...proposalFolder.papers.map(paper => contains(ready, paper.name)),
+    '!' + JSON.stringify(['24.125', '7.625', proposalFolder.tableDigest,
+      ...proposalFolder.papers.flatMap(paper => [paper.title, paper.excerpt, paper.digest])]) +
+      '.some(value=>' + one(ready) + '.textContent.includes(value))',
   ]
-  await submitLocal(folderPrompt(home!, proposalFolder.name))
+  await submitLocal(join(home!, proposalFolder.name))
   await wait([...inventory, '!' + one(proposal),
-    all(ready + ' li bdi') + '.map(el=>el.textContent).join(",")==="time,forecast,obs"',
+    all(ready + ' li bdi') + '.filter(el=>el.getClientRects().length).map(el=>el.textContent).join(",")===' +
+      quote([related.name, control.name, ...proposalFolder.header.split('\t')].join(',')),
   ].join(' && '))
-  await observe('assistant paired header', off)
+  await observe('assistant mixed names and header', off)
   await submitLocal(proposalFolder.question)
   await wait([
     ...inventory, contains(ready, translate('en', 'research.assistant.headerSnapshot')),
     contains(proposal + ' h3', translate('en', 'research.assistant.proposalTitle')),
-    contains(proposal + ' bdi', 'forecast − obs'), one(proposal + ' code') + '?.innerText===' + quote(command),
+    contains(proposal + ' bdi', 'forecast − obs'), one(proposal + ' > code') + '?.innerText===' + quote(command),
     contains(proposal, translate('en', 'research.assistant.proposalClaim')),
     contains(proposal, translate('en', 'research.assistant.proposalCheck')),
-    contains(proposal, translate('en', 'research.assistant.proposalNext')),
+    contains(proposal, translate('en', 'research.assistant.mixedTestNext')),
+    contains(proposal + ' details summary', translate('en', 'research.assistant.mixedHeaderVersion')),
+    one(proposal + ' details > code') + '?.textContent===' + quote(proposalFolder.headerDigest),
   ].join(' && '))
-  await observe('assistant hypothesis without rows', off)
+  await observe('assistant hypothesis without rows or PDF text', off)
   await shot('assistant-hypothesis')
   await submitLocal(command)
   await wait([
-    ...local, reads + '==="directory,header,file"', '!' + one(proposal),
-    contains(ready + ' h2', translate('en', 'research.assistant.tableTitle')),
+    ...local, reads + '==="directory,papers,header,table,pdf,pdf"', '!' + one(proposal),
+    contains(ready + ' h2', translate('en', 'research.assistant.tablePapers')),
+    contains(tested + ' h3', translate('en', 'research.assistant.mixedTestTitle')),
+    contains(tested + ' bdi', 'forecast − obs'), contains(tested, translate('en', 'research.assistant.reportRejected')),
+    all(tested + ' details > code') + '.map(el=>el.textContent).join(",")===' +
+      quote([proposalFolder.headerDigest, proposalFolder.tableDigest].join(',')),
     contains(ready, translate('en', 'research.assistant.pairAuto')),
     contains(ready, translate('en', 'research.assistant.tablePairs', { valid: 2, rows: 2 })),
     contains(ready, translate('en', 'research.assistant.pairCheck', { excluded: 0 })),
@@ -380,15 +396,27 @@ async function localProposal(response: string, off: Status, composerOff: string)
     all(ready + ' dl dt') + '.some(el=>el.getClientRects().length && el.innerText===' +
       quote(translate('en', 'research.assistant.tableBias')) + ' && el.nextElementSibling?.innerText==="0.5")',
   ].join(' && '))
-  await observe('assistant hypothesis checked locally', off)
+  const location = translate('en', 'research.library.reader.location', { page: 1, paragraph: 2 })
+  await wait([
+    contains(ready, translate('en', 'research.assistant.mixedContext')),
+    all(ready + ' figure') + '.length===1',
+    contains(ready + ' figcaption bdi', related.title), contains(ready + ' figcaption', location),
+    one(ready + ' figcaption details > code') + '?.textContent===' + quote(related.digest),
+    contains(ready + ' figure blockquote', related.excerpt),
+    all(ready + ' bdi') + '.some(el=>el.textContent===' + quote(control.title) +
+      ' && el.parentElement.innerText.includes(' + quote(translate('en', 'research.assistant.mixedUnrelated')) +
+      ') && el.parentElement.querySelector("details > code")?.textContent===' + quote(control.digest) + ')',
+    '!' + one(ready) + '.textContent.includes(' + quote(control.excerpt) + ')',
+  ].join(' && '))
+  await observe('assistant hypothesis checked locally', selected, 2)
   await shot('assistant-hypothesis-tested')
 
   // Reverse the previous comparison for one timestamp, without resending the path.
   const point = ready + ' section'
-  const reread = reads + '==="directory,header,file,file"'
+  const reread = reads + '==="directory,papers,header,table,pdf,pdf,table"'
   await submitLocal(proposalFolder.point)
   await wait([
-    ...local, reread, '!' + one(ready + ' dd'),
+    ...local, reread, '!' + one(ready + ' :is(dd,figure)'), '!' + contains(ready, related.title),
     contains(ready, translate('en', 'research.assistant.tableShape', { rows: 2, columns: 3 })),
     all(point + ' h4') + '.some(el=>el.getClientRects().length && el.textContent==="obs − forecast = 1")',
     contains(point, 'obs = '), contains(point, 'forecast = '),
@@ -396,7 +424,7 @@ async function localProposal(response: string, off: Status, composerOff: string)
     contains(point, translate('en', 'research.assistant.tableRow', { row: 2 })),
     contains(point, translate('en', 'research.assistant.pointLimit')),
   ].join(' && '))
-  await observe('assistant exact-time difference', off)
+  await observe('assistant exact-time difference', selected, 2)
   await shot('assistant-table-point')
   await click(translate('en', 'common.close'), ready)
   await wait('!' + one(response) + ' && ' + composerOff + ' && ' + reread)
@@ -420,10 +448,10 @@ async function localTableReport(response: string, off: Status, composerOff: stri
     contains(report + ' header h3', en['research.assistant.reportTitle']),
     contains(report + ' h4 bdi', 'obs'), '!!(' + trigger + ')?.getClientRects().length',
     JSON.stringify(reportVisible) + '.every(value=>' + one(report) + '.innerText.includes(value))',
-    '!' + JSON.stringify(reportPrivate) + '.some(value=>' + one(report) + '.textContent.includes(value))',
+    '!' + JSON.stringify(reportExcluded) + '.some(value=>' + one(report) + '.textContent.includes(value))',
     all(report + ' table tbody tr') + '.map(row=>[row.querySelector("th bdi").textContent,' +
       '...[...row.querySelectorAll("td")].map(el=>el.textContent)].join("|")).join(";")' +
-      '==="baseline|2|2.23607|1;candidate|1.5|1.58114|0.5"',
+      '==="baseline|3.5|3.53553|0.5;candidate|3|3.60555|2"',
     all(report + ' details code') + '.some(el=>el.textContent===' + quote(reportFolder.digest) + ')',
   ].join(' && '))
   await observe('assistant three-column report', off)
@@ -681,6 +709,8 @@ async function assistant() {
     ' && !' + contains('body', dataFolder.name) + ' && !' + contains('body', folderQuestion) +
     ' && !' + contains('body', proposalFolder.table) + ' && !' + contains('body', proposalFolder.question) +
     ' && !' + contains('body', proposalFolder.point) +
+    ' && !' + JSON.stringify(proposalFolder.papers.flatMap(paper => [paper.name, paper.title, paper.excerpt])) +
+      '.some(value=>document.body.innerText.includes(value))' +
     ' && !' + contains('body', reportFolder.table) + ' && !' + contains('body', reportFolder.question) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))

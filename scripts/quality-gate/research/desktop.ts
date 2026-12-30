@@ -22,8 +22,8 @@ No arguments only shows this text. --self-test parses fixture code without start
 --trial checks one synthetic 24-hour rainfall, missing-row correction, verification and in-memory export.
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
---assistant checks local NetCDF, table headers, mixed data folder follow-ups, a header-only hypothesis and its
-  explicit local test, a two-column difference at one timestamp, filtered endpoint changes, a common-sample
+--assistant checks local NetCDF, table headers, mixed data folder follow-ups, a header-only hypothesis and
+  explicit testing against table rows and selected PDFs, a single-time difference, filtered changes, a common-sample
   forecast comparison with an inline report and in-memory Markdown export, PDF critique,
   tree exploration, resource reservation, joint paper and table follow-ups with the switch off, ordinary chat
   isolation and a narrow dark-mode reload of the saved tree without renewing paper access.

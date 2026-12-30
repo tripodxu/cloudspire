@@ -140,9 +140,11 @@ test('the header follow-up focuses the second column without a new source or a f
   expect(rest).toEqual([columns.fields[0]!])
 })
 
-test('a single-table folder proposes from its header, then the displayed command tests the same pair', async () => {
-  const { planResearch, requestsFolderRows } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+test('the mixed folder keeps papers and rows closed until the displayed command tests the selected pair', async () => {
+  const { openTableStudy, planResearch, requestsFolderRows } = await import('../../../desktop/src/pages/research/assistant/intent.js')
   const { headerPair, inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const { comparisonPassages } = await import('../../../desktop/src/pages/research/assistant/passageMatch.js')
+  const { parsePaperPdf } = await import('../../../src/server/services/research/library/pdf.js')
   const home = process.platform === 'win32' ? 'D:\\test folder' : '/test folder'
   const folder = join(home, proposalFolder.name)
   const path = join(folder, proposalFolder.table)
@@ -150,30 +152,57 @@ test('a single-table folder proposes from its header, then the displayed command
   expect(planResearch({ ...options, text: folderPrompt(home, proposalFolder.name) })).toMatchObject({
     type: 'local', localOnly: true, folders: [folder], folderScope: 'data', samples: [],
   })
+  expect(planResearch({ ...options, text: folder })).toMatchObject({
+    type: 'local', folders: [folder], folderScope: 'auto', samples: [], papers: [], question: '',
+  })
   const script = assistantFiles({ path: join(home, assistantFileName), data: 'Zml4dHVyZQ==' })
   const files: DesktopHost['files'] & { smokeReads(): string[] } = new Function('return ' + script)()
   expect(await files.listResearchData(folder)).toEqual([path])
+  const papers = await files.listResearchPapers(folder)
+  expect(papers).toHaveLength(2)
+  expect(papers).toEqual(proposalFolder.papers.map(paper => join(folder, paper.name)))
   const header = await files.readResearchTableHeader(path)
   const pendingInventory = header!.split('\t')
   expect(headerPair(pendingInventory)).toEqual({ estimate: 'forecast', reference: 'obs' })
+  expect(proposalFolder.headerDigest).toBe(createHash('sha256').update(JSON.stringify([proposalFolder.table, ...pendingInventory])).digest('hex'))
   expect(requestsFolderRows(proposalFolder.question)).toBe(false)
+  expect(openTableStudy(proposalFolder.question)).toBe('propose')
   expect(planResearch({ ...options, text: proposalFolder.question, pendingFolder: true, pendingInventory })).toMatchObject({
     type: 'local', localOnly: true, inventoryFollowUp: true, samples: [], folders: [],
   })
-  expect(files.smokeReads()).toEqual(['directory', 'header'])
+  expect(files.smokeReads()).toEqual(['directory', 'papers', 'header'])
   const text = en['research.assistant.proposalCommand']
   expect(requestsFolderRows(text)).toBe(true)
+  expect(openTableStudy(text)).toBe('verify')
   const run = planResearch({ ...options, text, attachments: [{ path }] })
   expect(run).toMatchObject({ type: 'local', localOnly: true, samples: [path], question: text })
   const file = await files.readResearchFile(path)
-  expect(files.smokeReads()).toEqual(['directory', 'header', 'file'])
+  expect(files.smokeReads()).toEqual(['directory', 'papers', 'header', 'table'])
   const bytes = atob(file!.data)
+  expect(proposalFolder.tableDigest).toBe(createHash('sha256').update(bytes).digest('hex'))
   expect(bytes.split('\n')[0]).toBe(header)
   expect(inspectLocalTable(bytes, text).pair).toMatchObject({
     automatic: true, estimate: 'forecast', reference: 'obs',
     statistics: { valid: 2, paired: { biasCompareMinusColumn: 0.5, mae: 1.5 } },
     review: { verified: true, signRobustness: 'sensitive', excludedRows: 0 },
   })
+  const originals = []
+  const versions = []
+  for (const [i, selected] of papers!.entries()) {
+    const pdf = await files.readResearchFile(selected)
+    const payload = Buffer.from(pdf!.data, 'base64')
+    const paper = proposalFolder.papers[i]!
+    expect(pdf?.name).toBe(paper.name)
+    const parsed = await parsePaperPdf(payload, {}, new AbortController().signal)
+    expect(parsed).toMatchObject({ title: paper.title, quality: 'text' })
+    expect(parsed.units[1]).toMatchObject({ page: 1, paragraph: 2, section: 'results', text: paper.excerpt })
+    originals.push({ title: parsed.title!, items: parsed.units.map(unit => ({ ...unit, ocr: unit.method === 'ocr' })) })
+    versions.push(createHash('sha256').update(payload).digest('hex'))
+    expect(versions[i]).toBe(paper.digest)
+  }
+  expect(files.smokeReads()).toEqual(['directory', 'papers', 'header', 'table', 'pdf', 'pdf'])
+  const context = comparisonPassages({ incomplete: false, papers: originals }, versions, headerPair(pendingInventory)!)
+  expect(context.papers.map(paper => paper.items.map(item => item.text))).toEqual([[proposalFolder.papers[0].excerpt], []])
   const point = proposalFolder.point
   expect(planResearch({ ...options, text: point, pendingTable: [path], pendingColumns: [pendingInventory] })).toMatchObject({
     type: 'local', localOnly: true, tableFollowUp: true, samples: [path], question: point,
@@ -182,9 +211,11 @@ test('a single-table folder proposes from its header, then the displayed command
     status: 'computed', utc: '2018-01-01T01:00:00.000Z', row: 2, left: 7.625, right: 6.625, value: 1,
   })
   expect(await files.readResearchFile(join(home, proposalFolder.table))).toBeNull()
+  expect(await files.listResearchPapers(folder + '-copy')).toBeNull()
+  expect(await files.readResearchFile(join(home, proposalFolder.papers[0].name))).toBeNull()
 })
 
-test('the assistant report uses common rows and captures only its verified Markdown download', async () => {
+test('the assistant reports the requested MAE when MSE ranks the same common rows in reverse', async () => {
   const { planResearch, requestsFolderRows, tableReportRequest } = await import('../../../desktop/src/pages/research/assistant/intent.js')
   const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
   const { tableReportContent } = await import('../../../desktop/src/pages/research/assistant/tableReportContent.js')
@@ -208,9 +239,15 @@ test('the assistant report uses common rows and captures only its verified Markd
   const analysis = tableReportRequest(reportFolder.question)!.analysis
   const result = inspectLocalTable(bytes.toString('utf8'), analysis)
   expect(result.triple).toMatchObject({
-    statistics: { valid: 2, rows: 5, missing: 2, qualityRejected: 1, mseSkill: .5 },
-    review: { verified: true, leaveOneOut: { firstChangedRow: 3, positive: 1, negative: 1 } },
+    metrics: ['MAE'],
+    statistics: { valid: 2, rows: 5, missing: 2, qualityRejected: 1,
+      baseline: { mae: 3.5 }, paired: { mae: 3 } },
+    review: {
+      verified: true, skillSign: 'negative', leaveOneOut: { firstChangedRow: 4, positive: 1, negative: 1 },
+      absolute: { direction: 'positive', leaveOneOut: { firstChangedRow: 3, positive: 1, negative: 1 } },
+    },
   })
+  expect(result.triple!.statistics.mseSkill).toBeCloseTo(-0.04, 12)
   const report = tableReportContent({ name: sample!.name, ...result }, reportFolder.digest,
     (key, params) => translate('en', key, params))
   const name = 'research-' + reportFolder.digest.slice(0, 12) + '.md'
@@ -239,8 +276,11 @@ test('the assistant report uses common rows and captures only its verified Markd
     }
   }
   const markdown = report!.markdown
+  expect(report!.question).toContain('MAE')
+  expect(markdown).not.toContain(en['research.assistant.tripleSkill'])
   expect(await check(markdown)).toBeTrue()
-  for (const altered of [markdown.replace('MAE 1.5', 'MAE 2'), markdown.replace(reportFolder.digest, 'old'),
+  for (const altered of [markdown.replace('MAE 3 ·', 'MAE 2 ·'), markdown.replace(reportFolder.digest, 'old'),
+    markdown + en['research.assistant.tripleNegative'], markdown + en['research.assistant.tripleSkill'] + ' −0.04',
     markdown + path, markdown + 'private-r18-c,1003.15625']) {
     await expect(check(altered)).rejects.toThrow('Report content mismatch')
   }
@@ -344,6 +384,7 @@ test('the ordinary input must reach prompt history without any inventory turns',
   const leaked = { ...ordinary, attachment: { path: join('/sandbox', dataFolder.name) } }
   expect(() => verifyAssistantPrompts([leaked])).toThrow()
   expect(() => verifyAssistantPrompts([{ ...ordinary, attachment: { path: join('/sandbox', reportFolder.name) } }])).toThrow()
+  expect(() => verifyAssistantPrompts([{ ...ordinary, attachment: { data: proposalFolder.papers[0].data } }])).toThrow()
 })
 
 test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
@@ -355,6 +396,7 @@ test('ordinary transcript checks reject inventory markers and original excerpts 
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    proposalFolder.tableDigest, proposalFolder.headerDigest, ...proposalFolder.papers.flatMap(paper => Object.values(paper)),
     reportFolder.name, reportFolder.table, reportFolder.question, reportFolder.data, 'private-r18-c', '1003.15625',
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
@@ -401,6 +443,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    proposalFolder.tableDigest, proposalFolder.headerDigest, ...proposalFolder.papers.flatMap(paper => Object.values(paper)),
     reportFolder.name, reportFolder.table, reportFolder.question, reportFolder.data, 'private-r18-e', '1088.15625',
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
