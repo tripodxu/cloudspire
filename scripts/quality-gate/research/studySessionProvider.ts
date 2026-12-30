@@ -208,7 +208,7 @@ function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
-  let draftReminder = false, reportHint = false
+  let draftReminder = false, revisionHint = false, reportHint = false
   let recovery: ReturnType<typeof recoveryKinds.get>
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
@@ -220,7 +220,9 @@ function deliveryFlags(body: StudyRequest) {
     // Observe a draft prompt on a plain continuation too. It cannot
     // authorize a tool change or establish a prior successful study.
     const draftHint = 'for one short first part now and stop.'
+    const revision = 'For a small correction send just '
     draftReminder = continued && note.text.includes(draftHint)
+    revisionHint = continued && note.text.includes(revision)
     const tail = last.content.at(-1)
     for (const block of last.content) {
       if (block?.type === 'tool_result') result = true
@@ -244,6 +246,7 @@ function deliveryFlags(body: StudyRequest) {
           block.text.startsWith('<system-reminder>\nActive ResearchStudy.') && block.text.trimEnd().endsWith('</system-reminder>')) {
         studyReminder = true
         draftReminder ||= block === tail && block.text.includes(draftHint)
+        revisionHint ||= block === tail && block.text.includes(revision)
         finalReminder ||= block.text.includes('Give a concise final answer now.')
         retryReminder ||= block.text.startsWith('<system-reminder>\nActive ResearchStudy. The previous ResearchStudy call was truncated.')
       }
@@ -255,6 +258,7 @@ function deliveryFlags(body: StudyRequest) {
     ...(planningReminder && { planningReminder: true }),
     ...(reportHint && { reportHint: true }),
     ...(draftReminder && { draftReminder: true }),
+    ...(revisionHint && { revisionHint: true }),
     ...(fileStop && { fileStop: true }),
     ...(invalidFileStop && { invalidFileStop: true }),
     // A continuation alone cannot authorize a reduced tool list.

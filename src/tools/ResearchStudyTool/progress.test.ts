@@ -450,6 +450,20 @@ test('a first long file reserves separate draft, commit, read and review turns o
   }
   const revise = capable({ ...schema, source: {}, edits: {} })
   expect(note(program, 6, revise)).toContain('old_string')
+  const original = (extra: object, tool = 'mcp__store__read') => [...program, ...pair('prior', tool, {}, JSON.stringify({
+    kind: 'context', name: 'review/private.py', canRevise: true, offset: 0, next: null, contextText: 'private code', ...extra,
+  }))] as Message[]
+  const correction = note(original({}), 5, revise)
+  expect(correction).toContain('stage:true')
+  expect(correction).toContain('old_string')
+  expect(correction).toContain('only if')
+  expect(correction).not.toMatch(/private|first part|one short write/)
+  for (const skip of [
+    note(original({ next: 20 }), 7, revise), note(original({ canRevise: false }), 7, revise),
+    note(original({ name: 'review/table.csv' }), 7, revise), note(original({}), 5, writer),
+    note(original({}, 'mcp__other__read'), 7, revise), note(original({}), 4, revise),
+    note(original({ kind: 'output' }), 7, revise), note(original({}), 6, revise, true),
+  ]) expect(skip).not.toContain('stage:true')
   expect(first).not.toContain('old_string')
   expect(note(program, 6, capable({ ...schema, edits: {} }))).not.toContain('old_string')
   expect(note(program, 6, revise, true)).not.toContain('old_string')
@@ -472,6 +486,16 @@ test('a first long file reserves separate draft, commit, read and review turns o
   const { ResearchStudyTool } = require('./ResearchStudyTool.js') as typeof import('./ResearchStudyTool.js')
   const native = [ResearchStudyTool, FileWriteTool, { name: 'Read' }]
   expect(note(program, 7, native)).toContain('ResearchStudy stage')
+  const script = (lines: number, filePath = resolve('private.R')) => {
+    const [call, result] = pair('source', 'Read', { file_path: filePath }, '1\tprivate code')
+    const file = { filePath, startLine: 1, numLines: 1, totalLines: lines, content: 'private code' }
+    return [...program, call, { ...result, toolUseResult: { type: 'text', file } }] as Message[]
+  }
+  expect(note(script(1), 6, native)).toContain('complete Read id')
+  expect(note(script(1), 6, native)).not.toMatch(/private|first part|stage:true/)
+  expect(note(script(2), 6, native)).not.toContain('complete Read id')
+  expect(note(script(1, resolve('data.tsv')), 6, native)).not.toContain('complete Read id')
+  expect(note(script(1), 6, revise)).not.toContain('stage:true')
   expect(note(program, 7, [...native, { name: 'Write' }])).not.toContain('ResearchStudy stage')
   expect(note(program, 7, fileTools)).not.toContain('ResearchStudy stage')
 })

@@ -7,6 +7,12 @@ import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
 
+// This hint changes the suggested editing workflow only. An extension
+// cannot establish executability, authorship or permission to run a file.
+export function scriptName(name: string) {
+  return /\.(?:py|r|jl|m|ncl|f90|[mc]?[jt]s|sh)$/i.test(name)
+}
+
 export type StudyReceipt = {
   id: string
   started: number
@@ -28,6 +34,7 @@ export type StudyReceipt = {
   writtenBy?: string
   /** Native text report. Internal only; never expose the file name. */
   document?: true
+  scriptFile?: true
   /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
   program?: string
   programOutput?: boolean
@@ -393,6 +400,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     if (artifact && (result.kind === 'read' || result.kind === 'write') && typeof call.input.file_path === 'string') {
       receipt.fileKey = dependencyKey(call.input.file_path)
       if (call.tool === 'Write' && /\.(?:md|markdown|txt)$/i.test(call.input.file_path)) receipt.document = true
+      if (call.tool === 'Read' && scriptName(call.input.file_path)) receipt.scriptFile = true
     }
     const prior = artifact ? writes.get(artifact) : undefined
     if (artifact && range && changed(versions, artifact, range)) receipt.versionChanged = true

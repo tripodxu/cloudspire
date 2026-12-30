@@ -224,13 +224,14 @@ export function withStudyReminder(
     /^[a-f0-9]{24}$/.test(repair.id)
   // The query loop uses array identity to keep a study active. A restricted
   // retry must retain a pending file goal without offering file operations.
-  const file = fileStep(history, tools, { remaining, recovering, discardedWrite })
+  const sources = studySources(receipts)
+  const file = fileStep(history, tools, { remaining, recovering, discardedWrite, sources })
   const reviewed = !pending && action === 'review' && (status === 'reviewed' || status === 'partial')
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
   // A checked script may predate an inspection or review. Resolve the full
   // bounded history before selecting only new receipt metadata for display.
-  const recent = [...studySources(receipts).values()].filter(r => r.index > latest.index).slice(-8)
+  const recent = [...sources.values()].filter(r => r.index > latest.index).slice(-8)
     .map(row => {
       const eligible = usableForCheck(row)
       return [row.id, row.kind, row.sourceHash, eligible ? 'usable' : row.state === 'ok' ? 'context only' : row.state]

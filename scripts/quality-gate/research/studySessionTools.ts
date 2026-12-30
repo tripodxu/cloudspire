@@ -27,7 +27,7 @@ export function validName(name: string) {
 type Output = { name: string; bytes: number; characters: number; sha256: string; stat: BigIntStats }
 type StudyRead = { name: string; sha256: string; offset: number; next: number | null } & (
   | { kind: 'input'; text: string; contextText?: never }
-  | { kind: 'context'; contextText: string; text?: never }
+  | { kind: 'context'; contextText: string; text?: never; canRevise?: true }
   | { kind: 'output'; outputText: string; text?: never; bytes: number; characters: number; length: number; executed: false }
 )
 
@@ -192,7 +192,10 @@ export function createStudyTools(sources: StudySource[], directory: string, allo
       if (snapshot && snapshot.next !== null && (offset === 0 || offset === snapshot.next)) snapshot.next = next
       // Preserve the content for debugging, without presenting a prior
       // report, program or execution log as an independently observed input.
-      if (contextual(name)) return { kind: 'context', name, sha256: source.sha256, offset, next, contextText: text }
+      if (contextual(name)) return {
+        kind: 'context', name, sha256: source.sha256, offset, next, contextText: text,
+        ...(next === null && snapshot?.next === null && { canRevise: true as const }),
+      }
       return { kind: 'input', name, sha256: source.sha256, offset, next, text }
     },
     summarize(name: string, column: string, compare?: string) {

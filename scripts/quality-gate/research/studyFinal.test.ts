@@ -258,7 +258,12 @@ for (const mode of ['early', 'last slot', 'continuation'] as const) test(
       expect(await send([resume, note])).toBe(400)
     }
     expect(await send([result, notice], full)).toBe(200)
-    if (mode === 'continuation') expect(await send([resume, notice], full)).toBe(200)
+    if (mode === 'continuation') {
+      const revision = { ...notice, text: notice.text.replace('Review the evidence.', 'For a small correction send just edits.') }
+      expect(await send([resume, revision], full)).toBe(200)
+      expect(gateway.receipts.at(-1)).toMatchObject({ revisionHint: true, studyReminder: false })
+      expect(gateway.receipts.at(-1)).not.toHaveProperty('draftReminder')
+    }
     for (const change of [{ tools }, { tool_choice: { type: 'auto' } }, { max_tokens: 513 }, { model: 'other' }]) {
       expect(await send([result, note], change)).toBe(400)
     }

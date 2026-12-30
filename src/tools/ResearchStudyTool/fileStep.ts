@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto'
 import type { Tool, Tools } from '../../Tool.js'
 import { fingerprint } from '../../services/research/context/history.js'
-import { type collectStudyReceipts, type StudyReceipt, verifiedReadBack } from './receipts.js'
+import { type collectStudyReceipts, scriptName, type StudyReceipt, verifiedReadBack } from './receipts.js'
+import type { StudySources } from './sources.js'
 
 type History = ReturnType<typeof collectStudyReceipts>
 type FileStep = { message: string, blocked?: boolean }
 type Page = {
   name?: string, kind?: string, sha256?: string, readAs?: string, saved?: boolean,
   offset?: number, next?: number | null, outputText?: string, executed?: boolean, parts?: number,
+  canRevise?: boolean,
 }
 type Pending = {
   writer: string, readAs: string, hash: string, index: number,
@@ -174,7 +176,7 @@ function draftRoute(tools: readonly StudyTool[], writers: Set<string>) {
   if (tools.some(t => t.name === 'Write')) {
     if (!tools.some(t => t.name === 'Read')) return
     const { nativeWriter, nativeStudyTool } = require('../../query/studyWriter.js') as typeof import('../../query/studyWriter.js')
-    if (nativeWriter(tools as Tools) && nativeStudyTool(tools as Tools)) return { stage: 'ResearchStudy stage', edits: true }
+    if (nativeWriter(tools as Tools) && nativeStudyTool(tools as Tools)) return { stage: 'ResearchStudy stage', edits: true, reader: 'Read' }
     return
   }
   if (writers.size !== 1) return
@@ -185,15 +187,36 @@ function draftRoute(tools: readonly StudyTool[], writers: Set<string>) {
   if (rows.length === 1 && fields && ['name', 'text', 'stage', 'after', 'commit'].every(field =>
     Object.hasOwn(fields, field))) return {
       stage: 'the selected writer’s own stage option',
+      reader: rows[0]!.name,
       edits: Object.hasOwn(fields, 'source') && Object.hasOwn(fields, 'edits'),
     }
+}
+
+function revisionInput(reader: string, history: History, sources?: StudySources) {
+  if (reader === 'Read') {
+    if (sources && [...sources.values()].some(row => row.tool === reader && row.scriptFile && row.fileKey &&
+        row.complete && row.state === 'ok' && !row.generated && !row.superseded)) {
+      return 'ResearchStudy action:stage, a new absolute file_path, source set to the complete Read id and edits'
+    }
+    return
+  }
+  for (const row of history.receipts) {
+    if (row.tool !== reader) continue
+    const data = page(row)
+    if (data?.kind === 'context' && data.next === null && data.canRevise === true &&
+        typeof data.name === 'string' && scriptName(data.name)) {
+      return 'the same connector with a new name, stage:true, source set to the exact original name and edits'
+    }
+  }
 }
 
 // The model marks a file goal when planning a user-requested deliverable.
 // This only affects reminders. It cannot select a path or authorize any I/O.
 export function fileStep(
   history: History, tools: readonly StudyTool[],
-  { remaining, recovering, discardedWrite }: { remaining?: number, recovering: boolean, discardedWrite: boolean },
+  { remaining, recovering, discardedWrite, sources }: {
+    remaining?: number, recovering: boolean, discardedWrite: boolean, sources?: StudySources
+  },
 ): FileStep | undefined {
   if (history.truncated || !history.available) return
   const plan = history.checkpoints.find(item => (item.result as { status?: string }).status === 'planned')
@@ -261,10 +284,18 @@ export function fileStep(
   // after a prior file attempt, during a restricted retry or at the limit.
   // An output cutoff during planning can leave the entire file unwritten.
   // Preserve staging if there is still room. Never resume an interrupted write.
-  if (goal === 'program' && !discardedWrite && remaining !== undefined && remaining >= 6 &&
+  if (goal === 'program' && !discardedWrite && remaining !== undefined && remaining >= 5 &&
       !history.receipts.some(row => row.kind === 'write' || writers.has(row.tool))) {
     const route = draftRoute(tools, writers)
-    if (route) return {
+    const revision = route?.edits && revisionInput(route.reader, history, sources)
+    if (revision) return {
+      message: 'Check the existing program against a small independent example. ' +
+        'Revise only if a correction is justified, requested and permitted. Otherwise review the evidence now. ' +
+        'For a small correction send just ' + revision + ' (unique literal old_string/new_string pairs). ' +
+        'Omit text. Wait for the unsaved draft receipt. Commit separately, read back, review and report. ' +
+        'Preserve the original. A changed result is unknown until rerun. ' + programCheck,
+    }
+    if (route && remaining >= 6) return {
       message: (recovering ? 'Reduce scope again. Do not resume a partial call. ' : '') +
         'Only if requested and permitted, focus on one objective. ' +
         (route.edits ? 'For a small fix to a fully read program, stage source and edits for a new file instead of rewriting it. Use unique literal old_string and new_string pairs. ' : '') +
