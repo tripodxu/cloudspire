@@ -8,6 +8,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { reviewCounts } from '../../../src/shared/researchReview'
+import { combineValues, pointOperation } from '../../../src/tools/ResearchStudyTool/series'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
@@ -289,9 +290,28 @@ function projectEndpoint(input: unknown, rows: unknown, kind: 'listed' | 'change
   return { ...label, row, ...(window && { start, end }), ...(status === 'ok' && { value }) }
 }
 
-function projectSeries(input: unknown) {
+// This checks the arithmetic on a reported pair. It does not turn a
+// diagnostic into a source receipt or establish independent reproduction.
+function projectCombined(raw: unknown, settings: unknown, point: unknown) {
+  if (!raw || typeof raw !== 'object' || !settings || typeof settings !== 'object' ||
+      !point || typeof point !== 'object') return
+  const result = raw as Record<string, unknown>
+  const { combine, stamp } = settings as Record<string, unknown>
+  const observed = point as Record<string, unknown>
+  if (stamp !== 'instant' || !combine || typeof combine !== 'object' || observed.status !== 'ok' || observed.start) return
+  const { left, right, operation } = combine as Record<string, unknown>
+  const op = pointOperation.safeParse(operation)
+  if (!op.success || result.operation !== op.data || typeof left !== 'number' || left !== observed.value ||
+      typeof right !== 'number' || !Number.isFinite(right)) return
+  const check = combineValues(left, right, op.data)
+  if (result.status === 'computed' && check.status === 'computed' && check.value === result.value) {
+    return { operation: op.data, status: check.status, value: check.value }
+  }
+}
+
+function projectSeries(input: unknown, settings: unknown) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return
-  const { rows, points, change } = input as Record<string, unknown>
+  const { rows, points, change, combined } = input as Record<string, unknown>
   const out: Record<string, unknown> = projectStatistics(input, seriesFields) ?? {}
   if (points && typeof points === 'object' && !Array.isArray(points)) {
     const selected: Record<string, unknown> = {}
@@ -301,6 +321,10 @@ function projectSeries(input: unknown) {
       if (point) selected[key] = point
     }
     if (Object.keys(selected).length) out.points = selected
+    if (combined && Object.keys(points).length === 1) {
+      const check = projectCombined(combined, settings, selected.p0)
+      if (check) out.combined = check
+    }
   }
   const details = projectStatistics(change, changeFields)
   if (details?.status) {
@@ -327,7 +351,7 @@ const validationFields = new Set([
   'baseline', 'keys', 'missing', 'time', 'series', 'quality', 'column', 'value', 'at', 'from', 'to',
   'resume', 'assessments', 'id', 'claim', 'verdict', 'basis', 'check', 'limitation', 'change',
   'quote', 'scopeQuote', 'metric', 'observation', 'utc', 'paper', 'title', 'doi', 'author', 'year', 'deliveries', 'write', 'read',
-  'name', 'offset', 'text', 'compare', 'stage', 'after', 'commit', 'arxiv', 'papers', 'relation', 'cohort',
+  'name', 'offset', 'text', 'compare', 'combine', 'operation', 'stage', 'after', 'commit', 'arxiv', 'papers', 'relation', 'cohort',
   'step', 'parent', 'reproduce', 'event', 'validTime', 'operator', 'threshold', 'durationHours',
 ])
 
@@ -456,7 +480,7 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const consistent = details === undefined || isDeepStrictEqual(details, result)
     const computed = consistent && (action === 'analyze' || action === 'series') && result.status === 'computed'
     const statistics = !computed ? undefined : action === 'series'
-      ? projectSeries(result.statistics) : projectStatistics(result.statistics, analysisFields)
+      ? projectSeries(result.statistics, result.settings) : projectStatistics(result.statistics, analysisFields)
     const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined

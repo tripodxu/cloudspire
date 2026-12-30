@@ -53,7 +53,7 @@ type State = {
   trials: Trials
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
-    bound: boolean, expired?: boolean, clock?: string, anchors?: string[], event?: EventCase, binding?: string,
+    bound: boolean, expired?: boolean, clocks?: Map<string, string>, anchors?: string[], event?: EventCase, binding?: string,
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
@@ -187,6 +187,8 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
     return { status: 'computed' as const, id: fingerprint([input, table.digest]).slice(0, 24), sourceHash: table.sourceHash,
       statistics, settings, next: (input.series.at
         ? 'Check points in request order. For each cited reading use observation with this value column, the returned utc and its observed value. Never transfer a value between columns or timestamps. '
+        : '') + (input.series.combine
+        ? 'Use combined.value only if computed. Report the two source fields in order, their units, operation, row and instant. This is one derived quantity on the same sample. '
         : '') + (input.series.change
         ? 'Use change.delta only when change.status is computed. It is the later value minus the earlier value. Report unavailable endpoints and gaps. A difference alone cannot show a continuous trend. '
         : '') + 'The first and last observed matches only locate samples. Keep row labels separate from windows. Gaps can hide additional matches. Do not infer exact event times or causality. Check the source definitions and competing explanations.' }
@@ -196,15 +198,19 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
 }
 
 function bindSeries(input: TimelineInput, state: State, original: StudySource, index: number) {
-  const signature = seriesSignature(input)
+  const clocks = new Map([[input.series.value, seriesSignature(input)]])
+  const second = input.series.combine?.column
+  if (second) clocks.set(second, seriesSignature(input, second))
   const anchors = timeEvidence(input, state.sources, index)
   for (const [id, sample] of state.samples) {
     const existing = state.sources.get(id)
-    if (sample.series?.value === input.series.value && sample.clock !== signature &&
-        existing?.objective === input.objective && (existing.parentDigest === original.digest ||
-          (original.artifact && original.artifact === existing.artifact))) sample.expired = true
+    if (!sample.clocks || existing?.objective !== input.objective ||
+        (existing.parentDigest !== original.digest && (!original.artifact || original.artifact !== existing.artifact))) continue
+    for (const [field, signature] of clocks) {
+      if (sample.clocks.has(field) && sample.clocks.get(field) !== signature) sample.expired = true
+    }
   }
-  return { text: original.text, series: input.series, bound: false, clock: signature, anchors }
+  return { text: original.text, series: input.series, bound: false, clocks, anchors }
 }
 
 // Reconstruct exclusively from successful tool pairs in the current turn.
@@ -270,7 +276,7 @@ function restore(history: History, sources: StudySources) {
     // calculation into a new experiment for a verdict reversal.
     const spec = state.plan.objectives.find(row => row.id === input.objective)?.event
     const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest,
-      { ...input.series, at: undefined }])
+      { ...input.series, at: undefined, combine: undefined }])
       : fingerprint([input.objective, original.digest, spec ? eventColumns(input.columns, spec) : input.columns, input.time])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
     if (input.action === 'series') {

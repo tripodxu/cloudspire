@@ -801,6 +801,42 @@ test('explicit-offset single-field records stay traceable to the original rows a
   expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Verify the source.' }))).toMatchObject({ status: 'revise' })
 })
 
+test('a derived number is recalculated from the original pair and remains dependent on either operand', () => {
+  const s = session()
+  s.run(plan)
+  const utc = '2022-08-03T15:00Z'
+  const table = 'utc,supply,demand,flag\n' + utc + ',4,2,A\n2022-08-03T16:00Z,5,0,X'
+  const source = s.tool('mcp__docs__get', { name: 'sample' }, data('sample', table)).id
+  const series = { time: 'utc', value: 'supply', at: [utc], stepMinutes: 60, stamp: 'instant',
+    combine: { column: 'demand', operation: 'ratio' }, quality: { column: 'flag', allow: ['A'] } }
+  const request = { action: 'series', objective: 'a', source, series }
+  const output = s.run(request)
+  expect(output).toMatchObject({ status: 'computed', statistics: { combined: { operation: 'ratio', value: 2 } } })
+  const basis = { id: output.id, metric: 'combined.value', value: 2 }
+  const partial = review({ basis, verdict: 'inconclusive', limitation: 'One point.', claim: 'The ratio was two.' })
+  for (const part of ['statistics', 'settings']) {
+    const copy = structuredClone(s.rows)
+    const row = copy.at(-1) as { toolUseResult: { settings: { combine: { right: number } }, statistics: { combined: { value: number } } }, message: { content: { content: string }[] } }
+    if (part === 'settings') row.toolUseResult.settings.combine.right = 1
+    else row.toolUseResult.statistics.combined.value = 4
+    row.message.content[0]!.content = JSON.stringify(row.toolUseResult)
+    expect(runStudyAction(studyInput.parse(partial), copy as Message[])).toMatchObject({ status: 'revise' })
+  }
+  const same = s.tool('mcp__docs__get', { name: 'short' }, data('short', 'demand,utc\n2.0,2022-08-03T17:00+02:00'))
+  expect(s.run(review({ basis, check: { id: same.id, quote: '2.0,2022-08-03' } })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  expect(s.run(partial)).toMatchObject({ status: 'partial', assessments: [{ links: [
+    { via: 'calculation', metric: 'combined.value', value: 2 },
+  ] }] })
+  expect(s.run(review({ basis: { id: output.id, observation: { column: 'supply', utc, value: 2 } },
+    verdict: 'inconclusive', limitation: 'One point.' }))).toMatchObject({ status: 'revise' })
+  const second = { ...series, value: 'demand', combine: undefined }
+  s.run({ ...request, series: second })
+  expect(s.run(partial)).toMatchObject({ status: 'partial' })
+  s.run({ ...request, series: { ...second, quality: { column: 'flag', allow: ['A', 'X'] } } })
+  expect(s.run(partial)).toMatchObject({ status: 'revise', issues: [{ code: 'objective', link: 'basis' }] })
+})
+
 test('a cited point binds its source column, UTC instant, value and row in the reconstructed calculation', () => {
   const s = session()
   s.run(plan)

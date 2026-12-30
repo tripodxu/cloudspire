@@ -101,6 +101,15 @@ function decimal(raw: string) {
   return value
 }
 
+// Apply the same decimal and fill rules to full samples and selected operands.
+export function observationNumber(cell: string, fill?: readonly number[]) {
+  const raw = cell.trim()
+  if (missing(raw)) return null
+  const value = decimal(raw)
+  if (value === null) throw Error('Expected finite decimal observations')
+  return fill?.includes(value) ? null : value
+}
+
 // Quoted CSV and ambiguous headers require upstream decoding.
 export function table(text: string, selected: string[] = []) {
   const [header, ...records] = text.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/)
@@ -122,7 +131,9 @@ export type TableSample = {
   text: string
   columns?: Columns
   time?: string
-  series?: { time: string, value: string, missing?: readonly number[], quality?: Columns['quality'] }
+  series?: {
+    time: string, value: string, missing?: readonly number[], quality?: Columns['quality'], combine?: { column: string },
+  }
 }
 
 // Local labels match literally. Only a known explicit offset identifies a
@@ -153,7 +164,7 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
     }
     for (const { columns, series, time } of [a, b]) {
       for (const field of [columns?.reference, columns?.estimate, columns?.baseline, ...columns?.keys ?? [],
-        time, series?.time, series?.value]) if (field) flags.delete(field)
+        time, series?.time, series?.value, series?.combine?.column]) if (field) flags.delete(field)
     }
     const tables = [a, b].map(source => {
       const parsed = table(source.text)
@@ -180,13 +191,16 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
     // projection even when the smaller table omits the series time column.
     const scored = numeric.size > 0 && (keyed || (numeric.size >= 2 &&
       (small.records.length > 1 || large.records.length === 1)))
-    const series = selected && selected.time !== selected.value &&
-      fields.includes(selected.time) && fields.includes(selected.value) &&
-      [a, b].every(({ series: s }) => !s || (s.time === selected.time && s.value === selected.value))
-      ? selected : undefined
+    // A derived statistic depends on both inputs. A projection of either
+    // observed column is still a copy, even if its operand order changed.
+    const seriesValues = [selected?.value, selected?.combine?.column].filter((field): field is string =>
+      !!selected && !!field && field !== selected.time && fields.includes(field) && fields.includes(selected.time) &&
+      [a, b].every(({ series: s }) => !s ||
+        (s.time === selected.time && (s.value === field || s.combine?.column === field))))
+    const series = seriesValues.length ? selected : undefined
     if (!scored) {
       if (!series) return false
-      numeric.add(series.value)
+      for (const field of seriesValues) numeric.add(field)
       for (const entry of [a, b]) for (const code of entry.series?.missing ?? []) fills.add(code)
     }
 
@@ -208,7 +222,7 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
           // literally for copy detection without counting it as an observation.
           if (value === null && flags.size) return raw
           if (value === null) throw Error('Not a numeric sample')
-          if (current === small && (scored || fields[i] === series?.value) && !fills.has(value)) observed = true
+          if (current === small && (scored || seriesValues.includes(fields[i]!)) && !fills.has(value)) observed = true
           return value
         })
         const key = JSON.stringify(values)
@@ -320,13 +334,7 @@ export function parseSample(
       rejected++
       continue
     }
-    const numbers = indices.map(index => {
-      const raw = values[index]!.trim()
-      if (missing(raw)) return null
-      const value = decimal(raw)
-      if (value === null) throw Error('Expected finite decimal observations')
-      return fill?.includes(value) ? null : value
-    })
+    const numbers = indices.map(index => observationNumber(values[index]!, fill))
     if (numbers.includes(null)) {
       if (axis) throw Error('A calendar aggregation cannot silently skip missing observations')
       continue

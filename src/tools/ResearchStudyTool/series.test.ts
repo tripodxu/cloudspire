@@ -1,10 +1,86 @@
 import { expect, test } from 'bun:test'
-import { compareSeriesLabels, seriesSpec, summarizeSeries, type SeriesSpec } from './series.js'
+import { combineSeriesPoint, compareSeriesLabels, seriesSpec, summarizeSeries, type PointOperation, type SeriesSpec } from './series.js'
 import { measuredSeries, seriesSignature, timelineInput } from './seriesEvidence.js'
 
 const instant: SeriesSpec = { time: 'recorded', value: 'reading', stepMinutes: 30, stamp: 'instant' }
 const csv = (...rows: string[]) => ['recorded,reading', ...rows].join('\n')
 const stamp = (row: number, date: string) => ({ row, utc: date + ':00.000Z' })
+
+const pointTable = [
+  'recorded,reading,second,q',
+  '2024-05-01T00:00Z,-3,4,V',
+  '2024-05-01T00:30Z,0,0,V',
+  '2024-05-01T01:00Z,1,-999,V',
+  '2024-05-01T01:30Z,NA,2,V',
+  '2024-05-01T02:00Z,4,invalid,R',
+  '2024-05-01T02:30Z,1e307,1e307,V',
+].join('\n')
+const pointInput = {
+  time: instant.time, value: instant.value, missing: [-999], quality: { column: 'q', allow: ['V'] },
+  at: '2024-04-30T20:00-04:00', combine: { column: 'second', operation: 'magnitude' as const },
+}
+
+test('a spot calculation binds both operands to the one requested record in the original table', () => {
+  const check = (operation: PointOperation) => combineSeriesPoint(pointTable, {
+    ...pointInput, combine: { column: 'second', operation },
+  })
+  expect(check('magnitude')).toEqual({ status: 'computed', row: 1, utc: '2024-05-01T00:00:00.000Z',
+    left: -3, right: 4, value: 5 })
+  for (const [op, value] of [['sum', 1], ['difference', -7], ['product', -12], ['ratio', -0.75]] as const) {
+    expect(check(op)).toHaveProperty('value', value)
+  }
+  const settings = { ...instant, quality: pointInput.quality, missing: pointInput.missing, at: [pointInput.at] }
+  const input = (series: SeriesSpec) => timelineInput.parse({
+    action: 'series', objective: 'a', source: 'e'.repeat(24), series,
+  })
+  const request = input({ ...settings, combine: pointInput.combine })
+  expect(seriesSignature(request)).toBe(seriesSignature(input(settings)))
+  const result = measuredSeries(pointTable, request)
+  expect(result.statistics).toMatchObject({
+    combined: { status: 'computed', operation: 'magnitude', value: 5 },
+    points: { p0: { value: -3, row: 1 } }, valid: 4,
+  })
+  expect(result.settings).toMatchObject({ combine: { operation: 'magnitude', left: -3, right: 4 } })
+  expect(JSON.stringify(result)).not.toMatch(/reading|second|invalid|-999|recorded/)
+  expect(result.statistics).not.toHaveProperty('combined.right')
+  // Ordinary single-column statistics and observations keep their own mask.
+  expect(result.statistics).toMatchObject(measuredSeries(pointTable, input(settings)).statistics)
+})
+
+test('direction specifies east and north, clockwise from north, and whether it points towards or away', () => {
+  for (const [east, north, to] of [[0, 2, 0], [1, 0, 90], [0, -2, 180], [-3, 0, 270],
+    [2, 2, 45], [-2, 2, 315], [-2, -2, 225], [2, -2, 135]] as const) {
+    const table = 'recorded,reading,north\n2024-05-01T00:00Z,' + east + ',' + north
+    for (const operation of ['directionFrom', 'directionTo'] as const) {
+      const point = combineSeriesPoint(table, { ...pointInput, quality: undefined, combine: { column: 'north', operation } })
+      expect(point).toHaveProperty('value', operation === 'directionTo' ? to : (to + 180) % 360)
+    }
+  }
+})
+
+test('invalid inputs, missing records and undefined operations cannot supply numeric evidence', () => {
+  const check = (clock: string, operation: PointOperation) => combineSeriesPoint(pointTable, {
+    ...pointInput, at: '2024-05-01T' + clock + 'Z', combine: { column: 'second', operation },
+  })
+  for (const [time, operation, status] of [
+    ['00:30', 'ratio', 'zeroDivisor'], ['00:30', 'directionFrom', 'zeroVector'], ['00:30', 'directionTo', 'zeroVector'],
+    ['01:00', 'sum', 'missing'], ['01:30', 'product', 'missing'], ['02:00', 'sum', 'qualityRejected'],
+    ['02:30', 'product', 'overflow'], ['03:00', 'sum', 'absent'],
+  ] as const) {
+    const point = check(time, operation)
+    expect(point.status).toBe(status)
+    for (const key of ['value', 'left', 'right']) expect(point).not.toHaveProperty(key)
+  }
+  expect(check('00:30', 'magnitude')).toHaveProperty('value', 0)
+  expect(() => combineSeriesPoint(pointTable, { ...pointInput, at: '2024-05-01T00:00' })).toThrow()
+  expect(() => combineSeriesPoint(pointTable.replace('00:30Z', '00:00Z'), pointInput)).toThrow(/Duplicate UTC/)
+  const request = { ...instant, at: [pointInput.at], combine: pointInput.combine, quality: pointInput.quality }
+  for (const invalid of [
+    { at: undefined }, { at: [pointInput.at, '2024-05-01T01:00Z'] }, { stamp: 'end', durationMinutes: 30 },
+    { combine: { column: 'second', operation: 'eval' } }, { combine: { ...pointInput.combine, number: 5 } },
+    ...['reading', 'recorded', 'q'].map(column => ({ combine: { ...pointInput.combine, column } })),
+  ]) expect(seriesSpec.safeParse({ ...request, ...invalid }).success).toBe(false)
+})
 
 test('queries exact points in request order and never borrows values from another column or time', () => {
   const text = [

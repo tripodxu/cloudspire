@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { columnSpec, parseSample, sampleCounts, table } from './columns.js'
+import { columnSpec, observationNumber, parseSample, sampleCounts, table } from './columns.js'
 import { knownInstant } from './timeAxis.js'
 
 const minute = 60_000
@@ -30,6 +30,17 @@ const fields = {
   missing: columnSpec.shape.missing,
   quality: columnSpec.shape.quality,
 }
+export const pointOperation = z.enum(['difference', 'ratio', 'sum', 'product', 'magnitude', 'directionTo', 'directionFrom'])
+const combine = z.strictObject({
+  column: columnSpec.shape.reference,
+  operation: pointOperation,
+}).describe('For one exact instant only. Left operand is value, right is column. Use compatible units. For direction or magnitude use east then north components. Directions are degrees clockwise from north, to or from as named.')
+export type PointOperation = z.infer<typeof combine>['operation']
+const pointSpec = z.strictObject({
+  ...fields, at: endpoint.refine(label => knownInstant(label) !== null), combine,
+})
+type PointSpec = z.infer<typeof pointSpec>
+
 const labelSpec = z.strictObject({ ...fields, change })
 type LabelSpec = z.infer<typeof labelSpec>
 
@@ -44,19 +55,26 @@ export const seriesSpec = z.strictObject({
   threshold: z.strictObject({ op: z.enum(['gt', 'gte', 'lt', 'lte', 'eq']), value: z.number() }).optional(),
   change: change.optional(),
   at: at.optional(),
+  combine: combine.optional(),
 }).refine(spec => spec.time !== spec.value, 'Select distinct time and value columns')
   .refine(spec => !spec.quality || ![spec.time, spec.value].includes(spec.quality.column), 'Use a separate quality column')
+  .refine(spec => !spec.combine || (spec.at?.length === 1 && spec.stamp === 'instant' &&
+    ![spec.time, spec.value, spec.quality?.column].includes(spec.combine.column)),
+    'Combine two distinct value columns at one exact instant. Do not reuse a time or quality column.')
   .refine(spec => (spec.stamp === 'instant') === (spec.durationMinutes === undefined),
     'Specify durationMinutes for windowed observations only')
 export type SeriesSpec = z.infer<typeof seriesSpec>
 
 // Validate every time label, even when its observation is missing. Count
 // missing steps arithmetically, never by allocating a gap-filled timeline.
-function timeline(text: string, spec: SeriesSpec | LabelSpec) {
+function readAxis(text: string, spec: SeriesSpec | LabelSpec | PointSpec) {
   if (text.length > 4_194_304) throw Error('Series exceeds the table size limit')
   if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain CSV or TSV with LF or CRLF line endings')
-  const quality = spec.change || ('at' in spec && spec.at) ? spec.quality : undefined
-  const { fields, records, cells } = table(text, [spec.time, spec.value, ...quality ? [quality.column] : []])
+  const { quality } = spec
+  const second = 'combine' in spec && spec.combine
+  const { fields, records, cells } = table(text, [
+    spec.time, spec.value, ...(second ? [second.column] : []), ...(quality ? [quality.column] : []),
+  ])
   if (records.length > 100_000) throw Error('Series exceeds the 100000 row limit')
   const column = fields.indexOf(spec.time)
   // Retain only exclusion bits, never raw quality labels. The sample parser
@@ -86,8 +104,13 @@ function timeline(text: string, spec: SeriesSpec | LabelSpec) {
     }
     times.push(time)
   }
+  return { times, gaps, missingSteps, rejected, fields, records, cells }
+}
+
+function timeline(text: string, spec: SeriesSpec | LabelSpec) {
+  const axis = readAxis(text, spec)
   const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing, quality: spec.quality })
-  return { times, gaps, missingSteps, rejected, sample }
+  return { ...axis, sample }
 }
 
 function iso(ms: number) {
@@ -107,6 +130,72 @@ function exactIndex(sorted: readonly number[], target: number) {
     else hi = mid
   }
   return sorted[lo] === target ? lo : -1
+}
+
+type CombinedPoint =
+  | (Combination & { utc: string, row: number })
+  | { status: 'absent' | 'missing' | 'qualityRejected', utc: string, row?: number }
+
+function combineAt(axis: ReturnType<typeof readAxis>, spec: PointSpec): CombinedPoint {
+  const ms = knownInstant(spec.at)!
+  const utc = iso(ms)
+  const index = exactIndex(axis.times, ms)
+  if (index < 0) return { status: 'absent', utc }
+  const row = index + 1
+  if (axis.rejected?.[index]) return { status: 'qualityRejected', utc, row }
+  const cells = axis.cells(axis.records[index]!)
+  const read = (column: string) => observationNumber(cells[axis.fields.indexOf(column)]!, spec.missing)
+  const left = read(spec.value), right = read(spec.combine.column)
+  if (left === null || right === null) return { status: 'missing', utc, row }
+
+  return { row, utc, ...combineValues(left, right, spec.combine.operation) }
+}
+
+type Combination =
+  | { status: 'computed', left: number, right: number, value: number }
+  | { status: 'zeroDivisor' | 'zeroVector' | 'overflow' }
+
+export function combineValues(left: number, right: number, operation: PointOperation): Combination {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return { status: 'overflow' }
+  let value: number
+  switch (operation) {
+    case 'sum':
+      value = left + right
+      break
+    case 'difference':
+      value = left - right
+      break
+    case 'product':
+      value = left * right
+      break
+    case 'ratio':
+      if (right === 0) return { status: 'zeroDivisor' }
+      value = left / right
+      break
+    case 'magnitude':
+      value = Math.hypot(left, right)
+      break
+    case 'directionTo':
+    case 'directionFrom': {
+      if (left === 0 && right === 0) return { status: 'zeroVector' }
+      // atan2(east, north) gives the heading of the vector. A "from"
+      // direction describes the opposite ray, using the same reference axis.
+      const sign = operation === 'directionFrom' ? -1 : 1
+      const degrees = Math.atan2(sign * left, sign * right) * (180 / Math.PI)
+      value = (degrees < 0 ? degrees + 360 : degrees) % 360
+      break
+    }
+  }
+  if (!Number.isFinite(value) || (value === 0 && left !== 0 && right !== 0 &&
+      (operation === 'product' || operation === 'ratio'))) return { status: 'overflow' }
+  return { status: 'computed', left, right, value: value === 0 ? 0 : value }
+}
+
+// The desktop can check a single labelled row without asserting a cadence,
+// assigning a zone, or interpreting the record as an accumulation window.
+export function combineSeriesPoint(text: string, input: PointSpec) {
+  const spec = pointSpec.parse(input)
+  return combineAt(readAxis(text, spec), spec)
 }
 
 function observed<P extends { row: number, utc: string }>(
@@ -225,6 +314,7 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
     max: extreme(values.reduce((a, b) => Math.max(a, b))),
     ...(threshold && { threshold: matches(threshold) }),
     ...(spec.change && { change: difference(spec.change) }),
+    ...(spec.combine && { combined: combineAt(data, { ...spec, at: spec.at![0]!, combine: spec.combine }) }),
     ...(spec.at && { points: Object.fromEntries(spec.at.map((label, i) => ['p' + i, requested(label)] as const)) }),
   }
 }

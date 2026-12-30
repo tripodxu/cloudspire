@@ -63,14 +63,20 @@ export function timeEvidence(input: TimelineInput, sources: StudySources, before
   return anchors
 }
 
-export function seriesSignature(input: TimelineInput) {
-  const { threshold: _criterion, change: _endpoints, at: _labels, ...clock } = input.series
-  return fingerprint(clock)
+export function seriesSignature(input: TimelineInput, value = input.series.value) {
+  const { threshold: _criterion, change: _endpoints, at: _labels, combine: _operation, ...clock } = input.series
+  return fingerprint({ ...clock, value })
 }
 
 export function measuredSeries(text: string, input: TimelineInput) {
   const result = summarizeSeries(text, input.series)
-  const { stamp, stepMinutes, durationMinutes, threshold, ...observations } = result
+  const { stamp, stepMinutes, durationMinutes, threshold, combined, ...base } = result
+  // Only the derived number is a calculation. Keep its two observations
+  // available for replay, outside the namespace of citable metrics.
+  const operation = input.series.combine?.operation
+  const observations = combined ? { ...base, combined: {
+    operation, status: combined.status, ...(combined.status === 'computed' && { value: combined.value }),
+  } } : base
   // Keep requested parameters out of citable numeric paths.
   const statistics = threshold ? { ...observations, threshold: {
     matches: threshold.matches, equal: threshold.equal, first: threshold.first, last: threshold.last,
@@ -78,6 +84,9 @@ export function measuredSeries(text: string, input: TimelineInput) {
   return { statistics, settings: {
     stamp, stepMinutes, durationMinutes, threshold: input.series.threshold,
     ...(input.series.change && { change: input.series.change }),
+    ...(combined && { combine: { operation,
+      ...(combined.status === 'computed' && { left: combined.left, right: combined.right }),
+    } }),
     ...(input.series.at && { at: input.series.at }),
   } }
 }

@@ -497,6 +497,26 @@ test('series changes retain only actual endpoint rows, times, valid differences 
   }
 })
 
+test('an isolated point check preserves only the operation and a recomputed value for a matching instant', () => {
+  const point = { status: 'ok', utc: '2022-08-13T03:00:00.000Z', value: -3, row: 2 }
+  const combine = { operation: 'magnitude', left: -3, right: 4, column: 'private' }
+  const valid = { status: 'computed', operation: 'magnitude', value: 5 }
+  const check = (combined: object, inputs: object = combine, points: object = { p0: point }) =>
+    summarizeStudyResult('series', JSON.stringify({
+      action: 'series', status: 'computed', settings: { stamp: 'instant', combine: inputs },
+      statistics: { rows: 2, points, combined },
+    }))
+  const output = check({ ...valid, note: 'private' })
+  expect(output).toHaveProperty('statistics.combined', valid)
+  expect(JSON.stringify(output)).not.toMatch(/private|left|right/)
+  for (const result of [
+    check({ ...valid, value: -5 }), check(valid, { ...combine, right: 2 }),
+    check(valid, { ...combine, operation: 'sum' }), check(valid, { ...combine, left: 3 }),
+    check(valid, combine, { p0: { ...point, status: 'missing' } }), check(valid, combine, { p0: point, p1: point }),
+    check({ ...valid, operation: 'private' }, { ...combine, operation: 'private' }),
+  ]) expect(result).not.toHaveProperty('statistics.combined')
+})
+
 test('series points keep only bounded, status-appropriate evidence without source labels or requested lists', () => {
   const utc = '2020-08-14T11:00:00.000Z'
   const end = '2020-08-14T11:20:00.000Z'

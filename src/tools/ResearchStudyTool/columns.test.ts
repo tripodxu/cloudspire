@@ -125,6 +125,23 @@ test('compares scored table projections as multisets with typed values and textu
   expect(sharedTableSample({ text: 'title,author\nA,B' }, { text: 'title,author\nA,B\n' })).toBe(false)
 })
 
+test('a spot calculation cannot use a projection of either input column as corroboration', () => {
+  const series = { time: 'stamp', value: 'a', combine: { column: 'b' } }
+  const both = { series, text: 'stamp,a,b\n2006-04-01T00:00Z,4,2.0\n2006-04-01T01:00Z,1,5' }
+  const time = '2006-04-01T03:00+03:00'
+  for (const copy of [
+    { text: 'stamp,b\n' + time + ',2' },
+    { text: 'stamp,a\n' + time + ',4.0', series: { time: 'stamp', value: 'a' } },
+    { text: 'stamp,b\n' + time + ',2', series: { time: 'stamp', value: 'b' } },
+    { text: 'b,stamp,a\n2,' + time + ',4.0', series: { time: 'stamp', value: 'b', combine: { column: 'a' } } },
+  ]) {
+    expect(sharedTableSample(both, copy)).toBe(true)
+    expect(sharedTableSample(copy, both)).toBe(true)
+  }
+  expect(sharedTableSample(both, { text: 'stamp,b\n' + time + ',5' })).toBe(false)
+  expect(sharedTableSample(both, { text: 'stamp,c\n' + time + ',2' })).toBe(false)
+})
+
 test('recognizes copies and projections of a timed series, including an unscored read and known UTC offsets', () => {
   const series = { time: 'stamp', value: 'reading', missing: [-999] }
   const original = { series, text: 'stamp,reading,id\n2004-05-01T00:00Z,3.0,001\n2004-05-01T01:00Z,NA,002\n2004-05-01T02:00Z,-999,003\n2004-05-01T03:00Z,7,004' }
