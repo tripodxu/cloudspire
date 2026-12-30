@@ -2,7 +2,7 @@ import { ensureLocaleLoaded, translate, type TranslationKey } from '@/i18n/catal
 import { getDesktopHost } from '@/lib/desktopHost'
 import { inspectLocalTable, type LocalTableSummary } from './localTable'
 import type { QualitySelection } from './tableConditions'
-import { rainBoundary } from './intent'
+import { rainBoundary, tableReportRequest } from './intent'
 import { requestsPoint } from './tableScope'
 import { localTrialBudget } from '@/pages/research/brainstorm/localTrialBudget'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
@@ -131,24 +131,49 @@ function validatePaths(paths: string[], signal: AbortSignal) {
   if (paths.length > 4) throw new AssistantTrialError('research.assistant.limit')
 }
 
-export type LocalTable = LocalTableSummary & { name: string }
+export type TableReportSource = { version: string, verify: () => Promise<boolean> }
+export type LocalTable = LocalTableSummary & { name: string, report?: TableReportSource }
+
+// Retain an opaque local check, not input text, a path or a runnable request.
+// Even a later analysis of the same bytes owns a different selection record.
+export function tableReportSource(memory: TableMemory, path: string, table: LocalTable, signal: AbortSignal): TableReportSource | undefined {
+  const record = memory.get(path)
+  if (!record || table.issue || table.calendar || table.change || table.point) return
+  const check = table.triple ?? table.pair
+  if (!check?.review?.verified || !check.statistics.paired) return
+  const version = Array.from(atob(record.digest), c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
+  const current = () => !signal.aborted && memory.get(path) === record
+  return {
+    version,
+    async verify() {
+      if (!current()) return false
+      try {
+        const file = await readTable(path, signal, memory)
+        return current() && file.name === table.name
+      } catch { return false }
+    },
+  }
+}
 
 export async function summarizeTables(paths: string[], question: string, signal: AbortSignal, memory?: TableMemory) {
   validatePaths(paths, signal)
   const tables: LocalTable[] = []
   const next: TableMemory = new Map()
+  const delivery = tableReportRequest(question)
+  const analysis = delivery?.analysis ?? question
+  const repeat = repeatComparison.test(analysis.trim()) || delivery?.follow
   for (const path of paths) {
     signal.throwIfAborted()
     const { name, text, digest } = await readTable(path, signal, memory)
     try {
       const stored = memory?.get(path)
-      const goal = stored?.comparison && repeatComparison.test(question.trim()) ? stored.comparison : question
+      const goal = stored?.comparison && repeat ? stored.comparison : analysis
       const summary = inspectLocalTable(text, goal, stored?.missingValues, stored?.quality)
       tables.push({ name, ...summary })
       next.set(path, { digest, missingValues: summary.missingValues?.slice(),
         quality: summary.issue === 'quality' ? 'unresolved' : summary.quality && structuredClone(summary.quality),
         // A failed point recheck must not become an automatic table comparison.
-        comparison: summary.pair || summary.calendar || summary.change || requestsPoint(goal) ? goal : undefined })
+        comparison: summary.pair || summary.triple || summary.calendar || summary.change || requestsPoint(goal) ? goal : undefined })
     } catch {
       throw new AssistantTrialError('research.assistant.tableFormat')
     }

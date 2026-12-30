@@ -13,11 +13,9 @@ import { OriginalPassages, RepositoryActivity } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { inventoryGroups } from './inventoryScope'
 import { openTableStudy } from './intent'
-
-function numberLabel(value?: number | null, digits = 6) {
-  if (value == null) return '—'
-  return String(Number.isSafeInteger(value) ? value : Number(value.toPrecision(digits)))
-}
+import { TableReport } from './TableReport'
+import { TripleCheck } from './TripleCheck'
+import { checks, numberLabel } from './tableReportContent'
 
 type PairStats = Pick<NonNullable<LocalTable['pair']>['statistics'], 'paired' | 'diagnostics' | 'ordering' | 'valid' | 'rows'>
 function PairMetrics({ stats, reference, estimate }: { stats: PairStats, reference: string, estimate: string }) {
@@ -45,13 +43,6 @@ function PairMetrics({ stats, reference, estimate }: { stats: PairStats, referen
     </p>}
   </>
 }
-
-const checks = {
-  positive: 'research.assistant.pairPositive',
-  negative: 'research.assistant.pairNegative',
-  sensitive: 'research.assistant.pairSensitive',
-  zero: 'research.assistant.pairZero',
-} as const
 
 function PairCheck({ pair }: { pair: NonNullable<LocalTable['pair']> }) {
   const t = useTranslation()
@@ -170,8 +161,11 @@ function TablePoint({ point }: { point: NonNullable<LocalTable['point']> }) {
 
 function TableResult({ table }: { table: LocalTable }) {
   const t = useTranslation()
-  const { pair, calendar, columns, rows, issue, change, point, quality, qualityRejected } = table
-  const namesOnly = !!point || !!change || issue === 'point' || issue === 'quality' || issue === 'timeChange' || issue === 'unsupported'
+  const { pair, calendar, columns, rows, issue, change, point, quality, qualityRejected, report } = table
+  const namesOnly = !!table.triple || !!point || !!change || issue === 'point' || issue === 'quality' ||
+    issue === 'timeChange' || issue === 'unsupported' || issue === 'tripleRoles' || issue === 'tripleInvalid'
+  const comparison = table.triple && !issue ? <TripleCheck triple={table.triple} />
+    : !namesOnly && pair && <PairMetrics stats={pair.statistics} reference={pair.reference} estimate={pair.estimate} />
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -192,11 +186,11 @@ function TableResult({ table }: { table: LocalTable }) {
       </p>}
       {change && !issue && <TableChange comparison={change} />}
       {point && !issue && <TablePoint point={point} />}
-      {!namesOnly && pair && <>
-        {calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
-        {pair.automatic && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.pairAuto')}</p>}
-        <PairMetrics stats={pair.statistics} reference={pair.reference} estimate={pair.estimate} />
-        <PairCheck pair={pair} />
+      {report ? <TableReport source={report} table={table}>{comparison}</TableReport> : <>
+        {pair && calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
+        {pair?.automatic && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.pairAuto')}</p>}
+        {comparison}
+        {!namesOnly && pair && <PairCheck pair={pair} />}
       </>}
       {!namesOnly && calendar && <>
         {calendar.means.map(({ period, statistics }) => (
@@ -212,13 +206,15 @@ function TableResult({ table }: { table: LocalTable }) {
         </p>
       </>}
       {issue && <p>{t(issue === 'ambiguous' ? 'research.assistant.tableAmbiguous'
+        : issue === 'tripleRoles' ? 'research.assistant.tripleRoles'
+        : issue === 'tripleInvalid' ? 'research.assistant.tripleInvalid'
         : issue === 'calendar' ? 'research.assistant.calendarIssue'
         : issue === 'quality' ? 'research.assistant.tableQualityIssue'
         : issue === 'timeChange' ? 'research.assistant.tableChangeIssue'
         : issue === 'point' ? 'research.assistant.pointIssue'
         : issue === 'verification' ? 'research.assistant.pairMismatch'
         : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
-      <details open={!pair && !calendar && !change && !point && columns.length <= 8}>
+      <details open={!pair && !calendar && !change && !point && !table.triple && columns.length <= 8}>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t(namesOnly ? 'research.assistant.tableNames' : quality ? 'research.assistant.tableAccepted' : 'research.assistant.tableColumns')}
         </summary>

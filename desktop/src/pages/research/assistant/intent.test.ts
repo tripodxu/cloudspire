@@ -160,6 +160,7 @@ describe('one composer for research', () => {
   })
   it.each([false, true])('keeps inventory follow-ups on their existing directory without claiming row access (%s)', enabled => {
     const current = { enabled, workDir: cwd, reuse: false, attachments: [], pendingInventory: ['x'], pendingFolder: true }
+    expect(planResearch({ ...current, text: '请生成研究报告' })).toEqual({ type: 'error', key: 'research.assistant.reportNeeds' })
     for (const text of ['继续研究这些资料', '给这个目录做研究', '请提出可检验的假设', 'Propose a testable hypothesis',
       '只看前 2 行，提出并检验假设']) {
       expect(isFolderStudy(text), text).toBe(true)
@@ -200,12 +201,15 @@ describe('one composer for research', () => {
     for (const text of ['提出并检验假设', '给这个资料目录提出并检验假设', '先盘点资料，再提出假设并验证', '针对这些数据提出并复核假设',
       '先提出假设，然后执行、复核并交付报告', '請提出並檢驗假設', 'Propose and test a hypothesis',
       'Formulate a hypothesis, then verify it', 'Propose and test a hypothesis using this folder',
+      'Compare errors of candidate and baseline against obs and write a Markdown report',
       '不出域，提出并检验假设', 'QC="01"，提出并检验假设']) {
       expect(requestsFolderRows(text), text).toBe(true)
     }
     for (const text of ['给这个目录做研究', '请提出可检验的假设', '检验气温和湿度之间的关系', '只看前 2 行，提出并检验假设',
       '先只看表头，再检验假设', '提出假设，不要检验', '不读取文件，请验证假设', '请检验假设并执行脚本',
-      'Propose a testable hypothesis', 'How to test a hypothesis?', 'Propose a hypothesis without testing it']) {
+      'Propose a testable hypothesis', 'How to test a hypothesis?', 'Propose a hypothesis without testing it',
+      'Propose a testable hypothesis and write a Markdown report', '生成报告', '先只看表头，再交付报告',
+      'Write a script to compare MAE and write a report', 'Upload the data and write a report']) {
       expect(requestsFolderRows(text), text).toBe(false)
     }
     for (const text of ['统计缺测', '分别计算 x 和 y 的均值', '只保留 QC 为 01', 'QC="01"', '复算', 'Compare x and y by RMSE',

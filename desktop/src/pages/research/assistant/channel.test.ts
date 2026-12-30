@@ -255,6 +255,49 @@ test('never derives statistics from a truncated selection, traverses subdirector
   for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
 })
 
+test.each([false, true])('rechecks three series only on the selected local bytes with the original masks (%s)', async innovate => {
+  const file = '/private/readings.csv'
+  const header = 'time,obs,baseline,candidate,QC'
+  const content = header + '\na,1,3,1,01\nb,0,7,-9999,01\nc,2,NA,3,01\nd,1,3,7,1\ne,0,1,2,01'
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue(header)
+  read.mockResolvedValue({ name: 'readings.csv', data: btoa(content) })
+  expect(startResearch('chat', turn({
+    folders: ['/private'], folderScope: 'data', papers: [], localOnly: true, innovate,
+  }))).toBe(true)
+  await done()
+  expect(read).not.toHaveBeenCalled()
+  const paths = active()?.worker?.folderTables
+  expect(paths).toEqual([file])
+  const request = planResearch({
+    text: '只保留 QC 为 01，排除 -9999，以 obs 为参考，比较 candidate 和 baseline 的 MAE',
+    enabled: innovate, workDir: '/project', attachments: paths!.map(path => ({ path })), reuse: false,
+  })
+  if (request?.type !== 'local' || !request.localOnly) throw Error('Expected local table comparison')
+  const check = (question: string) => startResearch('chat', {
+    request: { ...request, question, tableFollowUp: true }, language: 'zh',
+  })
+  expect(check(request.question)).toBe(true)
+  await done()
+  const first = active()?.progress?.tables?.[0]?.triple
+  expect(first).toMatchObject({
+    statistics: { valid: 2, missing: 2, qualityRejected: 1 }, review: { verified: true, skillSign: 'positive' },
+  })
+  expect(check('复核结果')).toBe(true)
+  await done()
+  expect(active()?.progress?.tables?.[0]?.triple).toEqual(first)
+  expect(read).toHaveBeenCalledTimes(2)
+  read.mockResolvedValue({ name: 'readings.csv', data: btoa(content.replace('a,1,3', 'a,2,3')) })
+  expect(check('复核结果')).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)
+  expect(listData).toHaveBeenCalledOnce()
+  for (const fn of [list, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+})
+
 test.each([false, true])('proposes a paired check on a live header and reads rows only for an explicit test (%s)', async innovate => {
   const file = '/private/wind.tsv'
   listData.mockResolvedValue([file])

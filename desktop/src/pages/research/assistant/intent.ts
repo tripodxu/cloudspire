@@ -98,6 +98,14 @@ export function isColumnPair(text: string, names: string[]) {
   return fields.every(field => known.has(field))
 }
 
+// An unqualified "error" could be about code. Require the forecast roles
+// and an explicit calculation before allowing a directory row read.
+function forecastErrors(text: string) {
+  return /\b(?:compare|compute|calculate|assess|show)\b/iu.test(text) && /\berrors?\b/iu.test(text) &&
+    /\b(?:baseline|control)\b/iu.test(text) && /\b(?:candidate|estimate)\b/iu.test(text) &&
+    /\b(?:obs|observations?|observed|reference|ground truth|against)\b/iu.test(text)
+}
+
 function tableContinuation(text: string, columns: string[][] = []) {
   if (ordinaryTask.test(text) || editFile.test(text)) return false
   // “Mean” can be the verb in a definition question, not a statistic.
@@ -106,7 +114,7 @@ function tableContinuation(text: string, columns: string[][] = []) {
   if (/^(?:[请請]|please\s+)?(?:(?:本[机機地])?(?:[复復]算|重算|[试試]算)|local trial|再計算|재계산)[。.!]?$/iu.test(text) ||
       /^(?:排除|剔除|去掉|忽略|exclude|omit|ignore)\s*[+−-]?\d/iu.test(text)) return true
   const fields = text.replace(/^(?:[请請])?(?:本[机機地])?(?:[复復]算|重算)\s*[:：]?\s*/u, '')
-  if (columns.some(names => isColumnPair(fields, names)) || tableMetric.test(text)) return true
+  if (columns.some(names => isColumnPair(fields, names)) || tableMetric.test(text) || forecastErrors(text)) return true
   if (/^(?:请|請|帮我|幫我|please\s+)?(?:比较|比較|对比|對比|compare\b|contrast\b).{0,65}?(?:[月年](?:平均|均)|\b(?:monthly|yearly|annual) (?:averages?|means?)\b)/iu.test(fields)) return true
   if (!tableQuestion.test(text)) return false
   const words = new Set(normalized(text).split(/[^\p{L}\p{N}._-]+/u))
@@ -306,6 +314,17 @@ function jointTableQuestion(text: string) {
     ((subject !== question || studyIntent.test(question)) && tableSubject.test(subject))
 }
 
+// A delivery clause changes presentation, never the sample or permission to
+// read a directory. Only a standalone request can repeat a previous analysis.
+const reportSuffix = /(?:^|[，,。；;、\n]\s*|[并並]|(?:\b(?:then|and)\s+))(?:(?:[请請]|[帮幫]我)?(?:交付|生成|整理|[给給]我|[导匯]出|[输輸]出)?(?:一份)?(?:\s*markdown\s*)?(?:研究|科研|分析)?[报報]告|(?:please\s+)?(?:(?:deliver|generate|write|prepare|export)\s+)?(?:(?:a|the)\s+)?(?:markdown\s+)?(?:research\s+)?report|(?:研究)?レポート(?:を作成)?|(?:연구\s*)?보고서(?:\s*작성)?)[。.!！]?$/iu
+
+export function tableReportRequest(question: string) {
+  if (!question || question.length > 1024) return
+  const text = trimLabel(withoutLocalDirectives(question))
+  const report = reportSuffix.exec(text)
+  if (report) return { follow: report.index === 0, analysis: trimLabel(text.slice(0, report.index)) }
+}
+
 function tableStudyContinuation(text: string) {
   if (paperSubject.test(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
   if (studyCommand.test(text) || openTableStudy(text)) return true
@@ -388,7 +407,7 @@ function ambiguousDirectory(path: string) {
 function folderCommand(text: string) {
   return isCommand(text, true) || codingTask.test(text) || editFile.test(text) || repairTask.test(text) ||
     chatOnly.test(text) || howToRead.test(text) || importPaper.test(text) || follow.test(text) ||
-    (folderAction.test(text) && openTableStudy(text) !== 'verify')
+    (folderAction.test(tableReportRequest(text)?.analysis ?? text) && openTableStudy(text) !== 'verify')
 }
 
 // A generic request can name several research steps. Recognize them only
@@ -396,7 +415,7 @@ function folderCommand(text: string) {
 // "Testable" describes the proposal. It does not request a test on the data.
 export function openTableStudy(value: string): 'propose' | 'verify' | undefined {
   if (!value || value.length > 1024) return
-  const text = withoutLocalDirectives(value.normalize('NFKC')).toLowerCase()
+  const text = (tableReportRequest(value)?.analysis ?? withoutLocalDirectives(value)).normalize('NFKC').toLowerCase()
   if (!/假[设設]|[复復]核|反[证證]|\b(?:hypothes[ie]s|counterevidence|verify|recheck|review)\b/u.test(text)) return
   const task = text.replace(/可(?:[检檢][验驗]|[验驗][证證]|[证證][伪偽])的?|\b(?:testable|falsifiable)\b/gu, ' ')
   const verify = /[检檢][验驗]|[验驗][证證]|[证證][伪偽]|[复復]核|\b(?:test|verify|falsify|recheck)\b/u.test(task)
@@ -436,12 +455,12 @@ export function requestsFolderRows(question: string): boolean {
   if (openTableStudy(text) === 'verify') return true
   if (folderInventory.test(text)) return false
   if (requestsPoint(text)) return exactStamp.test(text)
-  return rowMetric.test(text) || requestsQuality(text) || trialAction.test(text) ||
+  return rowMetric.test(text) || forecastErrors(text) || requestsQuality(text) || trialAction.test(text) ||
     (requestsTimeChange(text) && /[变變]化|[增降]幅|差|比[较較]|\b(?:delta|change|difference|compare)\b/iu.test(text))
 }
 
 function folderDataQuestion(text: string) {
-  return headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text) ||
+  return headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text) || forecastErrors(text) ||
     requestsPoint(text) || requestsQuality(text) || requestsTimeChange(text) || trialAction.test(text) ||
     /[盘盤][点點]|字段|[栏欄]位|列出文件|\b(?:fields?|list files?)\b/iu.test(text) ||
     ((observation.test(text) || dataValues.test(text)) && (tableQuestion.test(text) || readingAction.test(text)))
@@ -578,6 +597,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const mixedInput = table && (/\.pdf\b/i.test(text) || paperSubject.test(commands) || localText !== commands ||
     /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[[^\r\n\]]{1,120}\]\r?\n/imu.test(commands) ||
     attachments.some(file => file.isDirectory || /\.pdf$/i.test(file.path ?? '') || /\.pdf$/i.test(file.name ?? '')))
+  if (!attachments.length && pendingInventory && tableReportRequest(text)?.follow) {
+    return problem('research.assistant.reportNeeds')
+  }
   if (pendingInventory && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
       !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
       (inventoryQuestion(commands, pendingInventory) || (pendingFolder && isFolderStudy(commands)) || point || requestsTimeChange(commands))) {
@@ -616,7 +638,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''
-    if (condition || (pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
+    if ((pendingTable && !pendingTrial && tableReportRequest(text)?.follow) ||
+        condition || (pendingTrial && (amount.test(text) || date.test(text))) || tableContinuation(text, pendingColumns) ||
         (!ordinaryTask.test(text) && tableStudyContinuation(text)) ||
         (!ordinaryTask.test(text) && requestsTrial(text))) {
       const keep = !condition && (requestsTrial(text) || date.test(text))

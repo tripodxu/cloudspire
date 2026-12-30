@@ -8,8 +8,8 @@ import {
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { headerPair } from './localTable'
-import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
-import { requestsFolderRows, requestsTrial, sourceReadingScope, validTreeRequest, type ResearchRequest } from './intent'
+import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, type LocalTable, type TableMemory } from './trials'
+import { requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import type { RepositoryReading } from './repositoryReading'
@@ -257,6 +257,11 @@ export class ResearchSession {
       this.paperOverview = undefined
     }
     const joint = selectsPapers || (request.tableFollowUp && !!this.papers)
+    const delivery = tableReportRequest(request.question)
+    if (delivery?.follow && request.samples.length && (joint || !request.tableFollowUp ||
+        request.samples.some(path => !this.tables.get(path)?.comparison))) {
+      throw new AssistantTrialError('research.assistant.reportNeeds')
+    }
     const point = !!request.samples.length && requestsPoint(request.question)
     if (point && (joint || request.samples.length !== 1)) throw new AssistantSourceError('research.assistant.pointIssue')
     const trial = request.samples.length && requestsTrial(request.question)
@@ -276,7 +281,13 @@ export class ResearchSession {
             table.columns.some((column, index) => column.name !== fields[index])) changed()
         this.proposal = undefined
       }
-      if (!joint) return report({ stage: 'ready', runs, tables })
+      if (!joint) {
+        // Each report is a separate comparison, never pooled across files.
+        if (delivery) for (const [index, table] of tables.entries()) {
+          table.report = tableReportSource(this.tables, request.samples[index]!, table, signal)
+        }
+        return report({ stage: 'ready', runs, tables })
+      }
     }
     if (request.reuse && !this.reusable) changed()
     if (!request.reuse && !request.tableFollowUp) {

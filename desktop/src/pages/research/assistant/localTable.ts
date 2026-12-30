@@ -3,6 +3,7 @@ import { inspectTable, scoreTable, table, type ColumnQuality } from '../../../..
 import { combineSeriesPoint, compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/series'
 import { exactChange, tableConditions, type QualitySelection } from './tableConditions'
 import { exactPoint } from './tablePoint'
+import { selectTriple, verifyTriple, type Mention, type Triple, type TripleResult } from './tableTriple'
 import { qualityColumn, requestsPoint } from './tableScope'
 import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
@@ -11,6 +12,7 @@ import { isColumnPair, openTableStudy, requestsTrial, withoutLocalDirectives } f
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
 type Summary = Inventory & {
+  triple?: TripleResult
   pair?: Comparison & {
     statistics: ReturnType<typeof scoreTable>, review?: ReturnType<typeof reviewPairs>, automatic?: true
   }
@@ -18,7 +20,8 @@ type Summary = Inventory & {
     timeColumn: string, cadence: CalendarCadence
     means: { period: CalendarPeriod, statistics: NonNullable<ReturnType<typeof scoreTable>['aggregate']> }[]
   }
-  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification' | 'quality' | 'timeChange' | 'point'
+  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification' | 'quality' | 'timeChange' | 'point' |
+    'tripleRoles' | 'tripleInvalid'
   point?: NonNullable<ReturnType<typeof exactPoint>> & { time: string, result: ReturnType<typeof combineSeriesPoint> }
   quality?: ColumnQuality
   change?: { time: string, value: string, from: string, to: string, result: ReturnType<typeof compareSeriesLabels> }
@@ -26,7 +29,7 @@ type Summary = Inventory & {
 }
 
 const compare = /比[较較]|[对對]比|比[对對]|[误誤]差|偏差|差值|差[异異]|相[关關](?:性|系[数數]|(?=$|[?。!,]))|(?:是否|哪些列)相[关關]|相関|비교|오차|상관|\b(?:compar(?:e|ing|ison)|errors?|bias|mae|rmse|mse|pearson|correlat\w*|differences?|versus|vs|against)\b/
-const negate = /(?:不(?:要|用|必)?|[无無]需|禁止|避免|跳[过過]|切勿|别)\s*(?:再|[进進]行|[计計]算|做|算|分析|[显顯]示)?\s*$|\b(?:not|don['’]t|without|avoid|skip|no|never)\s*(?:(?:(?:comput|calculat)(?:e|ing)|(?:show|do)(?:ing)?)\s+)?(?:the\s+)?$/
+const negate = /(?:不(?:要|用|必)?|[无無]需|禁止|避免|跳[过過]|切勿|(?<!分)[别別])\s*(?:再|[进進]行|[计計]算|做|算|分析|[显顯]示)?\s*$|\b(?:not|don['’]t|without|avoid|skip|no|never)\s*(?:(?:(?:comput|calculat)(?:e|ing)|(?:show|do)(?:ing)?)\s+)?(?:the\s+)?$/
 const timeField = /^(?:(?:(?:valid|end|start|issue|observation)[_ -]?)?(?:time|date|datetime|timestamp)(?:[_ -]?utc)?|(?:有效|起[报報]|[观觀][测測])?(?:日期|[时時][间間刻])|일시)$/
 const calendarField = /^(?:year|month|day|hour|年|月|日|小时|小時)$/
 const identifier = /^(?:id|(?:station|site|sensor|sample|row)(?:[_ -]?(?:id|code|no|number))?|lat(?:itude)?|lon(?:gitude)?|站[号號点點]?|站[点點]?[编編][号號]|[经經]度|[纬緯]度)$/
@@ -98,14 +101,15 @@ function sampleRequest(question: string, previous: readonly number[], calendar: 
 
 // Only literal headers can select fields. Resolve longer names first so that
 // e.g. a corrected series and its uncorrected prefix remain distinct.
-function selectPair(columns: Inventory['columns'], question: string, calendar: boolean):
-  (Comparison & { periods?: CalendarPeriod[] }) | NonNullable<Summary['issue']> {
+function selectComparison(columns: Inventory['columns'], question: string, calendar: boolean):
+  (Comparison & { periods?: CalendarPeriod[] }) | Triple | NonNullable<Summary['issue']> {
   const fields = columns.map(column => ({ ...column, token: fold(column.name) }))
   if (new Set(fields.map(field => field.token)).size !== fields.length) return 'ambiguous'
   const data = fields.filter(({ token }) => !timeField.test(token) && !calendarField.test(token) && !identifier.test(token))
   const ordered = [...data].sort((a, b) => b.token.length - a.token.length)
   const named = new Set<string>()
   const references = new Set<string>()
+  const mentions: Mention[] = []
   let lastEnd = 0
   let otherText = ''
   for (let i = 0; i < question.length; i++) {
@@ -122,9 +126,12 @@ function selectPair(columns: Inventory['columns'], question: string, calendar: b
     otherText += between + ' '
     lastEnd = end
     named.add(field.name)
+    mentions.push({ name: field.name, start: i, end })
     i = end - 1
   }
 
+  const triple = selectTriple(question, mentions)
+  if (triple) return calendar ? 'calendar' : triple
   if (named.size > 2 || references.size > 1) return 'ambiguous'
   otherText += question.slice(lastEnd)
   // A literal header can itself be "annual" or "mean". Only the remaining
@@ -298,9 +305,19 @@ export function inspectLocalTable(
   if (!operation && !bare && !calendar && !automatic) return inventory
   const axis = calendar ? calendarAxis(text, names, names.filter(name => timeField.test(fold(name)) || calendarField.test(fold(name)))) : undefined
   const selected = automatic ? { ...automatic, periods: undefined }
-    : selectPair(inputs.filter(c => c.name !== axis?.column), request, calendar)
+    : selectComparison(inputs.filter(c => c.name !== axis?.column), request, calendar)
   if (typeof selected === 'string') {
     return { ...inventory, issue: calendar && (!axis || selected !== 'ambiguous') ? 'calendar' : selected }
+  }
+  if ('baseline' in selected) {
+    const clocks = names.filter(name => timeField.test(fold(name)) || /^iso[_ -]time$/i.test(name))
+    const calendarKeys = names.filter(name => calendarField.test(fold(name)))
+    try {
+      const triple = verifyTriple(text, selected, clocks, calendarKeys, missingValues, quality)
+      return typeof triple === 'string' ? { ...inventory, issue: triple } : { ...inventory, triple }
+    } catch {
+      return { ...inventory, issue: 'tripleInvalid' }
+    }
   }
   const { periods, ...pair } = selected
   if (periods) return calendarComparison(text, inventory, pair, periods, axis)

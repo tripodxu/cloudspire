@@ -4,6 +4,7 @@ import type { RunView } from '@/pages/research/brainstorm/client'
 import { validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
 import type { Progress, ResearchSession } from './run'
 import type { ResearchTarget } from './study'
+import type { TableReportSource } from './trials'
 
 type Turn = {
   request: ResearchRequest
@@ -35,6 +36,24 @@ export function clearResearch(sessionId: string, keepMode = false) {
   if (active?.sessionId !== sessionId) return
   useResearchChannel.setState({ active: keepMode && active.enabled ? { sessionId, enabled: true } : undefined })
   release(active.worker)
+}
+
+export async function verifyTableReport(source: TableReportSource) {
+  const { active } = useResearchChannel.getState()
+  if (!active?.progress?.tables?.some(table => table.report === source) || active.progress.error ||
+      active.busy || !active.worker || active.worker.closed) return false
+  const valid = await source.verify()
+  // Never invalidate the next question or hand an old selection to a new tab.
+  const latest = useResearchChannel.getState().active
+  if (latest?.progress !== active.progress || latest.worker !== active.worker || latest.busy || active.worker.closed) return false
+  if (!valid) {
+    useResearchChannel.setState({ active: {
+      sessionId: latest.sessionId, enabled: latest.enabled,
+      progress: { stage: 'ready', runs: [], error: 'research.brainstorm.changed' },
+    } })
+    release(active.worker)
+  }
+  return valid
 }
 
 export function setResearchEnabled(sessionId: string, enabled: boolean) {

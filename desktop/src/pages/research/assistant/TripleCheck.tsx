@@ -1,0 +1,51 @@
+import { useTranslation } from '@/i18n'
+import type { LocalTable } from './trials'
+import { numberLabel, tripleFindings } from './tableReportContent'
+
+export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple']> }) {
+  const t = useTranslation()
+  const { reference, review, statistics } = triple
+  const { paired, baseline } = statistics
+  if (!review.verified || !paired || !baseline) return null
+  const { scope, direction, change, wins, deletion, limits } = tripleFindings(triple, t)
+  return (
+    <section className="min-w-0 space-y-1.5 tabular-nums">
+      <h4 className="font-medium">
+        {t('research.assistant.tripleReference')} <bdi>{reference}</bdi>
+      </h4>
+      <p>{scope}</p>
+      <div className="overflow-x-auto rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2">
+        <table className="w-full text-end text-xs">
+          <thead className="text-[var(--color-text-secondary)]">
+            <tr>
+              <th scope="col" className="text-start">{t('research.assistant.tripleSeries')}</th>
+              <th scope="col">MAE</th><th scope="col">RMSE</th>
+              <th scope="col">{t('research.assistant.tableBias')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[baseline, paired].map((item, i) => (
+              <tr key={item.compare}>
+                <th scope="row" className="py-1 pe-2 text-start font-normal">
+                  {t(i ? 'research.assistant.tripleCandidate' : 'research.assistant.tripleBaseline')} <bdi>{item.compare}</bdi>
+                </th>
+                <td>{numberLabel(item.mae)}</td>
+                <td className="px-2">{numberLabel(item.rmse)}</td>
+                <td>{numberLabel(item.biasCompareMinusColumn)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p>{direction}</p>
+      {change && <p>{change}</p>}
+      <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {wins}
+        </summary>
+        <p>{deletion}</p>
+        <p>{limits}</p>
+      </details>
+    </section>
+  )
+}

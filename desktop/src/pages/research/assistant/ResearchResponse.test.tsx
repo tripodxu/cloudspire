@@ -346,6 +346,32 @@ it('keeps a local dataset path out of both the loading state and the read error'
   expect(screen.queryByText(/Saved to the local library/)).toBeNull()
 })
 
+it('shows two forecasts on the same rows and the first influential source row', async () => {
+  const question = 'Compare MAE of candidate and baseline against obs'
+  const result = inspectLocalTable('obs,baseline,candidate\n1,NA,3\n0,5,1\n0,1,3', question)
+  ready({ tables: [{ name: 'readings.csv', ...result }] })
+  const { container } = show('D:\\private\\readings.csv\n' + question, false)
+  expect(await screen.findByText(/2 of 3 rows.*1 missing/i)).toBeVisible()
+  expect(screen.getByRole('row', { name: /baseline baseline/i })).toHaveTextContent(/3.*3\.60555/)
+  expect(screen.getByRole('row', { name: /candidate candidate/i })).toHaveTextContent(/2.*2\.23607/)
+  expect(screen.getByText(/data row 2/i)).toBeVisible()
+  fireEvent.click(screen.getByText(/smaller absolute error/i))
+  expect(screen.getByText(/1 positive.*1 negative/i)).toBeVisible()
+  expect(screen.getByText(/independent evidence/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/private|Pearson|Saved to the local library/i)
+})
+
+it('distinguishes a perfect baseline from zero skill and suppresses unrelated column means', async () => {
+  const question = 'Compare candidate and baseline RMSE against obs'
+  const result = inspectLocalTable('obs,baseline,candidate,other\n0,0,4,88761', question)
+  ready({ tables: [{ name: 'summary.csv', ...result }] })
+  const { container } = show('D:\\private\\summary.csv\n' + question)
+  expect(await screen.findByText(/baseline is perfect.*undefined/i)).toBeVisible()
+  fireEvent.click(screen.getByText(/smaller absolute error/i))
+  expect(screen.getByText(/only one common row/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/88761|MSE skill 0|private/i)
+})
+
 it('keeps the deletion check and its limits next to the actual raw pairs', async () => {
   const { inspectLocalTable } = await import('./localTable')
   const table = inspectLocalTable('obs,sim\n1,6\n3,1\n4,2\n1,3', '提出假设并复核')
