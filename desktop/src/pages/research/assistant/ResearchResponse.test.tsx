@@ -207,6 +207,46 @@ it.each([false, true])('shows a falsifiable proposal on request only for the act
   expect(execute).not.toHaveBeenCalled()
 })
 
+it('distinguishes a header proposal, its tested bytes and a paper excerpt from an unrelated paper', () => {
+  const source = { kind: 'table' as const, name: 'wind.csv', fields: ['time', 'forecast', 'obs'] }
+  const proposal = { source, reference: 'obs', estimate: 'forecast', headerVersion: 'a'.repeat(64) }
+  const request = planResearch({
+    text: '结合论文和表格提出可检验的假设', enabled: false, workDir: '/project', reuse: false,
+    attachments: [{ path: '/private', isDirectory: true }],
+  })
+  if (request?.type !== 'local') throw new Error('Expected a local folder')
+  const worker = { folderHypothesis: proposal, close: release } as unknown as ResearchSession
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled: false, worker, turn: { request, language: 'en' },
+    progress: { stage: 'ready', runs: [], folder: { more: false, entries: [source], paperNames: ['wind.pdf', 'other.pdf'] } },
+  } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByText('wind.pdf')).toBeVisible()
+  expect(screen.getByText(/PDF.*file names only/i)).toBeVisible()
+  expect(screen.getByText(/read.*table.*PDFs.*locally/i)).toBeVisible()
+  expect(container).toHaveTextContent(proposal.headerVersion)
+  expect(container).not.toHaveTextContent('RMSE')
+  const text = 'The mean difference between forecast and obs was positive.'
+  act(() => useResearchChannel.setState(({ active }) => ({ active: {
+    ...active!, progress: {
+      stage: 'ready', runs: [], loaded: { ...loaded, titles: ['Wind', 'Other'], readable: 2 },
+      tables: [{ name: 'wind.csv', ...inspectLocalTable('time,forecast,obs\n1,3,1\n2,6,3', '检验假设') }],
+      folderStudy: { proposal, tableVersion: 'b'.repeat(64) },
+      paperReading: { incomplete: false, papers: [
+        { title: 'Wind', version: 'c'.repeat(64), items: [{ text, page: 7, paragraph: 3, section: 'results', ocr: false }] },
+        { title: 'Other', version: 'd'.repeat(64), items: [] },
+      ] },
+    },
+  } })))
+  expect(screen.getByRole('heading', { name: 'Hypothesis from the table header' })).toBeVisible()
+  expect(screen.queryByText('Test the hypothesis')).toBeNull()
+  expect(screen.getByText('The sample supports the hypothesis.')).toBeVisible()
+  expect(screen.getByText(text).closest('figure')).toHaveTextContent(/Wind.*7.*3/)
+  expect(screen.getByText(text).closest('figure')).toHaveTextContent('c'.repeat(64))
+  expect(screen.getByText(/No matching passage/i).parentElement).toHaveTextContent('Other')
+  for (const c of 'abcd') expect(container).toHaveTextContent(c.repeat(64))
+  expect(container).not.toHaveTextContent('/private')
+})
+
 it.each([false, true])('focuses a folder lookup on the same local snapshot without reading rows (innovation %s)', enabled => {
   const fields = Array.from({ length: 20 }, (_, i) => 'field_' + i)
   const progress: Progress = { stage: 'ready', runs: [], folder: { more: false, entries: [

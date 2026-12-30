@@ -134,6 +134,10 @@ function validatePaths(paths: string[], signal: AbortSignal) {
 export type TableReportSource = { version: string, verify: () => Promise<boolean> }
 export type LocalTable = LocalTableSummary & { name: string, report?: TableReportSource }
 
+export function tableVersion(digest: string) {
+  return Array.from(atob(digest), c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
+}
+
 // Retain an opaque local check, not input text, a path or a runnable request.
 // Even a later analysis of the same bytes owns a different selection record.
 export function tableReportSource(memory: TableMemory, path: string, table: LocalTable, signal: AbortSignal): TableReportSource | undefined {
@@ -141,7 +145,7 @@ export function tableReportSource(memory: TableMemory, path: string, table: Loca
   if (!record || table.issue || table.calendar || table.change || table.point) return
   const check = table.triple ?? table.pair
   if (!check?.review?.verified || !check.statistics.paired) return
-  const version = Array.from(atob(record.digest), c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
+  const version = tableVersion(record.digest)
   const current = () => !signal.aborted && memory.get(path) === record
   return {
     version,

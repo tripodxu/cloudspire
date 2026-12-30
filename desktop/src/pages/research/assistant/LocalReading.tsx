@@ -8,12 +8,21 @@ import type { ResearchSession } from './run'
 
 const sections = ['abstract', 'methods', 'experiments', 'results', 'discussion', 'conclusion', 'introduction', 'body'] as const
 
+export function SourceVersion({ label, version }: { label: string; version: string }) {
+  return <details className="text-xs text-[var(--color-text-secondary)]">
+    <summary className="cursor-pointer focus-visible:outline-[var(--color-border-focus)]">
+      {label} · SHA-256 <code>{version.slice(0, 12)}…</code>
+    </summary>
+    <code className="select-all break-all">{version}</code>
+  </details>
+}
+
 export function OriginalPassages({ reading, question }: { reading: PaperReading, question?: string }) {
   const t = useTranslation()
   const match = passageMatcher(question)
-  const all = sections.flatMap(section => reading.papers.flatMap(({ title, items }) => items
+  const all = sections.flatMap(section => reading.papers.flatMap(({ title, items, version }) => items
     .filter(item => item.section === section)
-    .map(item => ({ ...item, title, section, hit: match?.(item.text) }))))
+    .map(item => ({ ...item, title, version, section, hit: match?.(item.text) }))))
   const hits = all.filter(row => row.hit).sort((a, b) => b.hit!.score - a.hit!.score)
   const rest = all.length - hits.length
 
@@ -21,10 +30,11 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
     const range = item.hit?.range
     return <figure className="space-y-1 border-s-2 border-[var(--color-border-strong)] ps-3" key={index}>
       <figcaption className="flex flex-wrap items-baseline gap-x-2 text-xs text-[var(--color-text-secondary)]">
-        {reading.papers.length > 1 && <bdi className="font-medium text-[var(--color-text-primary)]">{item.title}</bdi>}
+        {(reading.papers.length > 1 || item.version) && <bdi className="font-medium text-[var(--color-text-primary)]">{item.title}</bdi>}
         {range && <span>{t(`research.library.reader.${item.section}`)}</span>}
         <span>{t('research.library.reader.location', { page: item.page, paragraph: item.paragraph })}</span>
         {item.ocr && <span>{t('research.library.reader.ocr')}</span>}
+        {item.version && <SourceVersion label="PDF" version={item.version} />}
       </figcaption>
       <blockquote dir="auto" className="whitespace-pre-wrap">{range ? <>
         {item.text.slice(0, range[0])}
@@ -43,8 +53,10 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
     </section>
   })
   return <div className="min-w-0 space-y-3 text-[13px] leading-5">
-    <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length
-      ? 'research.assistant.passageNoMatch' : 'research.assistant.passageHint')}</p>
+    {reading.papers.some(row => row.version)
+      ? !!all.length && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.mixedContext')}</p>
+      : <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length
+        ? 'research.assistant.passageNoMatch' : 'research.assistant.passageHint')}</p>}
     {!!hits.length && <section className="space-y-1.5">
       <h3 className="font-semibold">{t('research.assistant.passageMatches')}</h3>
       {hits.map(quote)}
@@ -56,7 +68,9 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
       {remaining}
     </details> : remaining}
     {reading.papers.filter(p => !p.items.length).map((paper, index) =>
-      <p key={index}><bdi>{paper.title}</bdi> · {t('research.assistant.noPassage')}</p>)}
+      <div key={index}><bdi>{paper.title}</bdi> · <span>{t(paper.version ? 'research.assistant.mixedUnrelated' : 'research.assistant.noPassage')}</span>
+        {paper.version && <SourceVersion label="PDF" version={paper.version} />}
+      </div>)}
     {reading.incomplete && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.passagesPartial')}</p>}
   </div>
 }

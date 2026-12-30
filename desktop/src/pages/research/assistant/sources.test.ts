@@ -130,6 +130,7 @@ it('imports sequentially, chooses the exact PDF and keeps an identifier-only edi
   })
   expect(calls[2]!.body).toEqual({ requestId: expect.any(String), format: 'identifier', input: '10.5194/example' })
   expect(result.picks).toEqual([pick, { id: 'doi', revision: 'edition', sourceId: 'doi' }])
+  expect(result.versions).toEqual([fingerprint, undefined])
   expect(result.readable).toBe(1)
   expect(result.titles).toEqual(['Paper', '10.5194/example'])
   expect(calls.at(-1)?.body?.picks).toEqual(result.picks)
@@ -164,6 +165,12 @@ it('reads only original passages in the selected revision and suppresses stale o
   }] }] })
   expect(JSON.stringify(reading)).not.toContain(ref.digest)
   expect(calls.some(c => c.route === 'chat')).toBe(false)
+  const count = calls.length
+  expect(result.versions).toEqual([fingerprint])
+  await result.verifyOriginals()
+  readResearchFile.mockResolvedValueOnce({ name: 'same.pdf', data: btoa('different file') })
+  await expect(result.verifyOriginals()).rejects.toMatchObject({ key: 'research.brainstorm.changed' })
+  expect(calls).toHaveLength(count)
   for (const change of [{ sourceId: 'other' }, { revision: 'newer' }, { kind: 'github' }]) {
     refs = [{ ...ref, ...change }]
     await expect(result.readEvidence()).rejects.toThrow()

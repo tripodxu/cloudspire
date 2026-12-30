@@ -53,20 +53,27 @@ const receipt = z.object({
   outcome: z.enum(['created', 'updated', 'unchanged', 'conflict']),
 })
 
+async function readPdf(path: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!/\.pdf$/i.test(path)) throw new AssistantSourceError('research.library.ingest.unsupported')
+  const file = await getDesktopHost().files.readResearchFile(path)
+  signal.throwIfAborted()
+  if (!file?.data || file.name !== path.split(/[\\/]/).at(-1)) throw new AssistantSourceError('research.assistant.pathError')
+  const raw = atob(file.data)
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  const hash = await crypto.subtle.digest('SHA-256', bytes)
+  signal.throwIfAborted()
+  return { file, digest: Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('') }
+}
+
 async function importOne(api: LibraryApi, input: AssistantPaperInput) {
   let digest: string | undefined
   let result: ImportResult
   if ('path' in input) {
-    if (!/\.pdf$/i.test(input.path)) throw new AssistantSourceError('research.library.ingest.unsupported')
-    const file = await getDesktopHost().files.readResearchFile(input.path)
-    api.signal.throwIfAborted()
-    if (!file || !/\.pdf$/i.test(file.name) || !file.data) throw new AssistantSourceError('research.assistant.pathError')
-    const raw = atob(file.data)
-    const bytes = new Uint8Array(raw.length)
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-    const hash = await crypto.subtle.digest('SHA-256', bytes)
-    api.signal.throwIfAborted()
-    digest = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('')
+    const original = await readPdf(input.path, api.signal)
+    const { file } = original
+    digest = original.digest
     result = await api.post<ImportResult>('import', {
       requestId: requestId(), pdf: { storage: 'managed', name: file.name, data: file.data },
     })
@@ -97,15 +104,18 @@ async function importOne(api: LibraryApi, input: AssistantPaperInput) {
 
 async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
   const editions = new Map<string, { revision: string; files: Map<string, string> }>()
+  const originals = new Map<string, string>()
   for (const input of inputs) {
     api.signal.throwIfAborted()
     const item = await importOne(api, input)
+    if ('path' in input && item.digest) originals.set(input.path, item.digest)
     const files = editions.get(item.id)?.files ?? new Map<string, string>()
     if (item.sourceId && item.digest) files.set(item.sourceId, item.digest)
     editions.set(item.id, { revision: item.revision, files })
   }
   const picks: SourceSelection[] = []
   const titles: string[] = []
+  const versions: (string | undefined)[] = []
   let readable = 0
   for (const [id, { revision, files }] of editions) {
     const paper = await api.get<Detail>(id)
@@ -117,6 +127,7 @@ async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
       if (file.count > 0 && (file.quality === 'text' || file.quality === 'partial')) {
         picks.push(pickOf(paper, file))
         titles.push(paper.citation.title || file.name)
+        versions.push(digest)
         readable++
       }
     }
@@ -124,6 +135,7 @@ async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
     if (picks.length === before) {
       picks.push(pickOf(paper))
       titles.push(titleOf(paper))
+      versions.push(undefined)
     }
   }
   const chosen = await api.choose(picks)
@@ -132,7 +144,15 @@ async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
     return want.id !== actual.id || want.revision !== actual.revision ||
       want.sourceId !== actual.sourceId || want.sourceRevision !== actual.sourceRevision
   })) throw new ApiError(409, null)
-  return { picks, titles, readable }
+  // A managed copy can remain valid when the originally selected file is
+  // replaced. Recheck that file locally without re-importing it or its path.
+  async function verifyOriginals() {
+    for (const [path, digest] of originals) {
+      const current = await readPdf(path, api.signal)
+      if (current.digest !== digest) throw new AssistantSourceError('research.brainstorm.changed')
+    }
+  }
+  return { picks, titles, readable, versions, verifyOriginals }
 }
 
 export async function openAssistantPapers(

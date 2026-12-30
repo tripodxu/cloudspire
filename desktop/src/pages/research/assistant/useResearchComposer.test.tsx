@@ -70,6 +70,30 @@ it('routes each displayed hypothesis command back to the current local table onl
   }
 })
 
+it.each([false, true])('keeps the joint paper and table follow-up bound to the visible folder (%s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const file = '/workspace/private/wind.tsv'
+  const worker = { folderTables: [file], closed: false, close: async () => {} } as ResearchSession
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder: {
+      entries: [{ kind: 'table', name: 'wind.tsv', fields: ['time', 'forecast', 'obs'] }], more: false, paperNames: ['wind.pdf'],
+    } },
+  } })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  for (const text of ['结合论文和表格，先提出一个可检验的假设', 'Using the papers and tables, propose a testable hypothesis']) {
+    expect(result.current.protectDraft(text)).toBe(true)
+    expect(result.current.plan(text, []), text).toMatchObject({ type: 'local', inventoryFollowUp: true, samples: [], localOnly: true })
+  }
+  for (const text of ['检验假设', '结合论文和表格，先提假设再检验', 'Using the papers and tables, test the hypothesis']) {
+    expect(result.current.protectDraft(text)).toBe(true)
+    expect(result.current.plan(text, []), text).toMatchObject({
+      type: 'local', tableFollowUp: true, localOnly: true, samples: [file], papers: [], question: text,
+    })
+  }
+})
+
 it.each([false, true])('requires a single current table for local point arithmetic (innovation %s)', enabled => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const { result } = renderHook(() => useResearchComposer({

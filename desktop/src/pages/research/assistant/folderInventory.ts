@@ -9,6 +9,7 @@ export type Inventory = { tableHeader: Table } | { dataset: Dataset }
 export type FolderInventory = {
   entries: (({ kind: 'table' } & Table) | ({ kind: 'dataset' } & Dataset) | { kind: 'unavailable'; name: string })[]
   more: boolean
+  paperNames?: string[]
 }
 
 const tableFile = /\.[ct]sv$/i
@@ -42,6 +43,22 @@ export async function readInventory(path: string, table: boolean, signal: AbortS
 function key(path: string) {
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
   return /^[a-z]:/i.test(path) ? normalized.toLowerCase() : normalized
+}
+
+export function folderPaperName(folder: string, path: string) {
+  const name = filename(path)
+  if (!/\.pdf$/i.test(name) || key(path.slice(0, -name.length)) !== key(folder)) {
+    throw new AssistantSourceError('research.assistant.pathError')
+  }
+  return name
+}
+
+// The proposal concerns the visible fields only. It cannot attest to the
+// file bytes until the user explicitly requests a calculation.
+export async function headerVersion(source: Table) {
+  const fields = new TextEncoder().encode(JSON.stringify([source.name, ...source.fields]))
+  const digest = await crypto.subtle.digest('SHA-256', fields)
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
 
 export async function listFolderData(folder: string, signal: AbortSignal) {

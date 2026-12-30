@@ -9,7 +9,7 @@ import { ResearchTreeLauncher } from '@/pages/research/tree/ResearchTree'
 import { clearResearch, confirmFollow, rememberTree, updateResearchReview, useResearchChannel } from './channel'
 import type { Progress } from './run'
 import type { LocalTable } from './trials'
-import { OriginalPassages, RepositoryActivity } from './LocalReading'
+import { OriginalPassages, RepositoryActivity, SourceVersion } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { inventoryGroups } from './inventoryScope'
 import { openTableStudy } from './intent'
@@ -287,6 +287,10 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
         <p>{t('research.assistant.folderScope')}</p>
         {more && <p>{t('research.assistant.folderMore')}</p>}
       </div>
+      {folder.paperNames && <div className="space-y-1">
+        <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.mixedPdfNames')}</p>
+        <FieldNames fields={folder.paperNames} />
+      </div>}
       <div className="divide-y divide-[var(--color-border-separator)]">
         {entries.map((entry, index) => {
           const name = entry.name.split(/[\\/]/).pop()
@@ -339,11 +343,13 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const headersOnly = !!heading || folder?.entries.every(entry => entry.kind === 'table')
   const lookup = request?.inventoryFollowUp ? request.question : undefined
   const proposed = worker?.folderHypothesis
-  const hypothesis = !busy && !progress?.error && progress?.stage === 'ready' && !selected && !progress.runs.length &&
+  const tested = !busy && !progress?.error && progress?.folderStudy?.proposal === proposed ? progress?.folderStudy : undefined
+  const sign = tested && progress?.tables?.[0]?.pair?.review?.signRobustness
+  const hypothesis = tested?.proposal ?? (!busy && !progress?.error && progress?.stage === 'ready' && !selected && !progress.runs.length &&
     folder && !folder.more && folder.entries.length === 1 && proposed?.source === folder.entries[0] &&
-    request?.localOnly && (request.inventoryFollowUp || request.folderScope) &&
+    request?.localOnly && (request.inventoryFollowUp || request.folderScope || request.tableFollowUp) &&
     /假[设設]|\bhypothes[ie]s\b/iu.test(request.question) && openTableStudy(request.question) === 'propose'
-      ? proposed : undefined
+      ? proposed : undefined)
   const combined = !!progress?.paperReading && !!progress.tables?.length
   const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
     !!folder || (busy && request?.folderScope === 'data') ||
@@ -409,13 +415,24 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} question={lookup} />}
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
       {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
+      {!busy && folder?.paperNames && !proposed && request && openTableStudy(request.question) &&
+        <p className="text-[13px] leading-5">{t('research.assistant.mixedSelect')}</p>}
       {hypothesis && <section className="space-y-1.5 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 text-[13px] leading-5">
-        <h3 className="font-semibold">{t('research.assistant.proposalTitle')}</h3>
+        <h3 className="font-semibold">{t(tested ? 'research.assistant.mixedTestTitle' : 'research.assistant.proposalTitle')}</h3>
         <p><bdi className="font-medium">{hypothesis.estimate} − {hypothesis.reference}</bdi>
           {' · '}{t('research.assistant.proposalClaim')}</p>
         <p>{t('research.assistant.proposalCheck')}</p>
-        <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.proposalNext')}</p>
-        <code className="select-all font-medium">{t('research.assistant.proposalCommand')}</code>
+        {hypothesis.headerVersion && <SourceVersion label={hypothesis.source.name + ' · ' + t('research.assistant.mixedHeaderVersion')}
+          version={hypothesis.headerVersion} />}
+        {tested ? <>
+          <SourceVersion label={t('research.assistant.mixedTestVersion')} version={tested.tableVersion} />
+          <p className="font-medium">{t(!sign ? 'research.assistant.reportInconclusive'
+            : sign === 'positive' || sign === 'negative' ? 'research.assistant.reportSupported' : 'research.assistant.reportRejected')}</p>
+        </> : <>
+          <p className="text-xs text-[var(--color-text-secondary)]">{t(folder?.paperNames
+            ? 'research.assistant.mixedTestNext' : 'research.assistant.proposalNext')}</p>
+          <code className="select-all font-medium">{t('research.assistant.proposalCommand')}</code>
+        </>}
       </section>}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
@@ -425,7 +442,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </>}
       {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}
       {!busy && folder && progress?.paperReading && <h3 className="text-sm font-semibold">{t('research.assistant.passages')}</h3>}
-      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined ? request?.question : undefined} />}
+      {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined && !tested ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
       {!busy && !progress?.error && slot.enabled && worker?.client && worker.selection?.treeVersion === 1 && <ResearchTreeLauncher
         client={worker.client} selection={worker.selection} runs={progress?.runs.map(run => run.view) ?? []}

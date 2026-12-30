@@ -145,6 +145,11 @@ describe('one composer for research', () => {
     }
     expect(route('资料目录："/work/field notes"，提出并检验假设', enabled))
       .toMatchObject({ ...expected, question: '提出并检验假设' })
+    for (const question of ['先提假设再检验', '先提出一个可检验的假设', '结合论文和表格，先提出假设再检验',
+      'Using the papers and tables, propose a testable hypothesis', '结合表格和论文提出可检验的假设']) {
+      expect(route(question, enabled, [folder], true), question).toMatchObject({ ...expected, question })
+      expect(route(folder.path + '\n' + question, enabled, [], true), question).toMatchObject({ ...expected, question })
+    }
     expect(route('资料目录：/work/field notes', enabled)).toMatchObject({ ...expected, question: '' })
     expect(route('请研究 "/work/field notes"', enabled)).toMatchObject({ ...expected, question: '请研究' })
     expect(route('基于 "/work/field notes" 提出并验证假设', enabled))
@@ -199,6 +204,7 @@ describe('one composer for research', () => {
   })
   it('only requests directory rows for affirmative computations, never for headers or conflicting constraints', () => {
     for (const text of ['提出并检验假设', '给这个资料目录提出并检验假设', '先盘点资料，再提出假设并验证', '针对这些数据提出并复核假设',
+      '先提假设再检验', '结合论文和表格，先提出假设再检验', 'Using the papers and tables, propose and test a hypothesis',
       '先提出假设，然后执行、复核并交付报告', '請提出並檢驗假設', 'Propose and test a hypothesis',
       'Formulate a hypothesis, then verify it', 'Propose and test a hypothesis using this folder',
       'Compare errors of candidate and baseline against obs and write a Markdown report',
@@ -206,6 +212,7 @@ describe('one composer for research', () => {
       expect(requestsFolderRows(text), text).toBe(true)
     }
     for (const text of ['给这个目录做研究', '请提出可检验的假设', '检验气温和湿度之间的关系', '只看前 2 行，提出并检验假设',
+      '先提出一个可检验的假设', '结合论文和表格，提出可检验的假设', 'Using the papers and tables, propose a testable hypothesis',
       '先只看表头，再检验假设', '提出假设，不要检验', '不读取文件，请验证假设', '请检验假设并执行脚本',
       'Propose a testable hypothesis', 'How to test a hypothesis?', 'Propose a hypothesis without testing it',
       'Propose a testable hypothesis and write a Markdown report', '生成报告', '先只看表头，再交付报告',

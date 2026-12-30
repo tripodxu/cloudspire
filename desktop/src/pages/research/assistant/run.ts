@@ -6,18 +6,20 @@ import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
-import { listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
+import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { headerPair } from './localTable'
-import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, type LocalTable, type TableMemory } from './trials'
-import { requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
+import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
+import { openTableStudy, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
+import { comparisonPassages } from './passageMatch'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
 
 type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
 type GitHub = Awaited<ReturnType<typeof openAssistantGitHub>>
 type FolderTable = Extract<FolderInventory['entries'][number], { kind: 'table' }>
+type Proposal = { source: FolderTable; reference: string; estimate: string; headerVersion?: string }
 export type Loaded = {
   titles: string[]
   readable: number
@@ -36,6 +38,7 @@ export type Progress = {
   runs: BoundRun[]
   tables?: LocalTable[]
   folder?: FolderInventory
+  folderStudy?: { proposal: Proposal, tableVersion: string }
   tableHeader?: { name: string; fields: string[] }
   dataset?: { name: string; metadata: ResearchDatasetMetadata }
   paperReading?: PaperReading
@@ -96,7 +99,8 @@ export class ResearchSession {
   private excerpts: RunInput['materials'] = []
   private localOnly = false
   private folderSelection?: string[]
-  private proposal?: { source: FolderTable; reference: string; estimate: string }
+  private proposal?: Proposal
+  private mixed?: { folder: FolderInventory, papers: ResearchRequest['papers'] }
   private results: BoundRun[] = []
   client?: BrainstormClient
   selection?: SelectionView
@@ -121,7 +125,7 @@ export class ResearchSession {
 
   get closed() { return this.controller.signal.aborted }
   get restricted() { return this.localOnly }
-  get reusable() { return !this.closed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
+  get reusable() { return !this.closed && !this.mixed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
 
   private lost = () => {
     if (this.closed) return
@@ -134,6 +138,7 @@ export class ResearchSession {
       this.controller.abort()
       this.folderSelection = undefined
       this.proposal = undefined
+      this.mixed = undefined
       this.tables.clear()
       this.paperOverview = undefined
       this.release = this.dispose()
@@ -171,6 +176,22 @@ export class ResearchSession {
     }
     if (!this.selection || this.client.closed) changed()
     return { client: this.client, selection: this.selection }
+  }
+
+  private async checkFolderPapers(proposal: Proposal, papers: ResearchRequest['papers']) {
+    const { signal } = this.controller
+    if (this.papers) await this.papers.verifyOriginals().catch(changed)
+    else this.papers = await openAssistantPapers(this.id, papers, signal, this.lost)
+    signal.throwIfAborted()
+    const { titles, readable, versions } = this.papers
+    const loaded: Loaded = { titles, readable, repositories: [], incomplete: false }
+    if (!readable) return { loaded }
+    // readEvidence also verifies the exact managed editions and anchors.
+    const reading = await this.papers.readEvidence().catch(changed)
+    signal.throwIfAborted()
+    if (reading.papers.length !== versions.length || reading.papers.some((paper, index) =>
+      paper.title !== titles[index] || (paper.items.length && !versions[index]))) changed()
+    return { loaded, paperReading: comparisonPassages(reading, versions, proposal) }
   }
 
   async run(request: ResearchRequest, language: Locale, target: ResearchTarget | undefined, report: (value: Progress) => void) {
@@ -219,27 +240,41 @@ export class ResearchSession {
       if (requestsPoint(request.question) && (!tablesOnly || paths.length !== 1 || more || papers.length ||
           !requestsFolderRows(request.question))) throw new AssistantSourceError('research.assistant.pointIssue')
       this.localOnly ||= !!paths.length
+      const root = request.folders[0]!
       request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
       // A directory is an inventory, not permission to load every table.
       // A calculation needs an explicit request and the entire selection.
-      if (tablesOnly && requestsFolderRows(request.question)) {
+      const rows = tablesOnly && requestsFolderRows(request.question)
+      if (rows && !papers.length) {
         if (more) throw new AssistantSourceError('research.assistant.limit')
         this.folderSelection = paths
         request.samples = paths
       } else if (paths.length) {
+        const paperNames = papers.map(item => 'path' in item ? folderPaperName(root, item.path) : changed())
         folder = await readFolder(paths, more, signal)
         signal.throwIfAborted()
+        if (paperNames.length) {
+          folder.paperNames = paperNames
+          this.mixed = { folder, papers }
+          request.papers = []
+        }
         if (!more && folder.entries.every(item => item.kind === 'table')) {
           this.folderSelection = paths
-          // Never choose between tables, or let a data suggestion stand in
-          // for a paper study. Keep the identity of the exact visible entry.
+          // Keep the exact visible entry. Do not select between tables or
+          // attribute a header-derived proposal to an unopened paper.
           const source = folder.entries[0]
-          if (!papers.length && paths.length === 1 && source && !source.quoted) {
+          if (paths.length === 1 && source && !source.quoted) {
             const pair = headerPair(source.fields)
-            if (pair) this.proposal = { source, ...pair }
+            if (pair) {
+              const version = this.mixed ? await headerVersion(source) : undefined
+              signal.throwIfAborted()
+              this.proposal = { source, ...pair, ...(version && { headerVersion: version }) }
+            }
           }
         }
-        if (!papers.length) return update('ready')
+        if (!rows || !this.folderSelection) return update('ready')
+        request.samples = this.folderSelection
+        folder = undefined
       }
     }
     const selectsPapers = !!(request.papers.length || request.folders.length)
@@ -256,7 +291,14 @@ export class ResearchSession {
       this.tables.clear()
       this.paperOverview = undefined
     }
-    const joint = selectsPapers || (request.tableFollowUp && !!this.papers)
+    const study = this.mixed && openTableStudy(request.question)
+    // Mentioning a metric while proposing a hypothesis is not permission
+    // to read the observations. Keep unresolved modifiers at the inventory.
+    if (this.mixed && (study || /假[设設]|\bhypothes[ie]s\b/iu.test(request.question)) &&
+        (study !== 'verify' || !this.proposal || !requestsFolderRows(request.question))) {
+      return report({ stage: 'ready', runs, folder: this.mixed.folder })
+    }
+    const joint = selectsPapers || (request.tableFollowUp && !!this.papers && !this.mixed)
     const delivery = tableReportRequest(request.question)
     if (delivery?.follow && request.samples.length && (joint || !request.tableFollowUp ||
         request.samples.some(path => !this.tables.get(path)?.comparison))) {
@@ -267,24 +309,33 @@ export class ResearchSession {
     const trial = request.samples.length && requestsTrial(request.question)
     // A threshold trial cannot apply row filters, endpoint comparisons or
     // numeric fill codes. Keep those rules available for a corrected follow-up.
-    if (request.samples.length && (joint || point || !trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
+    if (request.samples.length && (this.mixed || joint || point || !trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
         [...this.tables.values()].some(row => row.missingValues?.length || row.quality))) {
       update('reading')
       tables = await summarizeTables(request.samples, request.question, signal, this.tables)
       signal.throwIfAborted()
-      if (request.tableFollowUp && this.proposal) {
+      if ((request.tableFollowUp || this.mixed) && this.proposal) {
         // A file can change between a header lookup and the first permitted
         // row read. Never report results for a silently substituted pair.
         const { name, fields } = this.proposal.source
         const [table] = tables
         if (tables.length !== 1 || !table || table.name !== name || table.columns.length !== fields.length ||
             table.columns.some((column, index) => column.name !== fields[index])) changed()
-        this.proposal = undefined
+        if (!this.mixed) this.proposal = undefined
       }
       if (!joint) {
         // Each report is a separate comparison, never pooled across files.
         if (delivery) for (const [index, table] of tables.entries()) {
           table.report = tableReportSource(this.tables, request.samples[index]!, table, signal)
+        }
+        const pair = tables[0]?.pair
+        if (this.mixed && study === 'verify' && this.proposal && pair?.review?.verified && pair.statistics.paired) {
+          const { proposal } = this
+          const record = this.tables.get(request.samples[0]!)
+          if (!record || pair.reference !== proposal.reference || pair.estimate !== proposal.estimate) changed()
+          const evidence = await this.checkFolderPapers(proposal, this.mixed.papers)
+          signal.throwIfAborted()
+          return report({ stage: 'ready', runs, tables, ...evidence, folderStudy: { proposal, tableVersion: tableVersion(record.digest) } })
         }
         return report({ stage: 'ready', runs, tables })
       }

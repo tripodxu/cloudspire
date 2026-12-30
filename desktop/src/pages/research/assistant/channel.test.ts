@@ -122,32 +122,29 @@ test.each([false, true])('inventories a data directory locally and follows up on
   for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
 })
 
-test('a bare directory with papers and data keeps the inventory and the paper study on device', async () => {
+test('a bare mixed directory exposes only file names and table headings until a test is requested', async () => {
   list.mockResolvedValue([path])
   listData.mockResolvedValue(['D:\\Papers\\private.csv'])
   readHeader.mockResolvedValue('time,station_secret')
   expect(startResearch('chat', turn({ folderScope: 'auto', folders: ['D:\\Papers'], papers: [] }))).toBe(true)
   await done()
-  expect(active()?.progress).toMatchObject({ stage: 'ready', loaded: { readable: 1 },
-    folder: { entries: [{ kind: 'table', name: 'private.csv', fields: ['time', 'station_secret'] }] },
+  expect(active()?.progress).toMatchObject({ stage: 'ready', runs: [],
+    folder: { paperNames: ['study.pdf'], entries: [{ kind: 'table', name: 'private.csv', fields: ['time', 'station_secret'] }] },
   })
-  expect(library).toHaveBeenCalledTimes(1)
-  expect(read).not.toHaveBeenCalled()
-  expect(create).toHaveBeenCalledOnce()
-  expect(create.mock.calls[0]![0].model).toBeUndefined()
-  expect(JSON.stringify(create.mock.calls)).not.toMatch(/station_secret|private\.csv/)
+  expect(active()?.progress?.loaded).toBeUndefined()
+  expect(JSON.stringify(active()?.progress)).not.toContain('D:')
+  for (const fn of [library, read, create]) expect(fn).not.toHaveBeenCalled()
 })
 
-test.each([false, true])('an unreadable paper leaves a mixed folder available for a local field lookup (%s)', async innovate => {
+test.each([false, true])('a field lookup in a mixed folder never opens the paper or the rows (%s)', async innovate => {
   list.mockResolvedValue([path])
   listData.mockResolvedValue(['D:\\Papers\\local.csv'])
   readHeader.mockResolvedValue('ts,signal')
-  library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
   expect(startResearch('chat', turn({ innovate, folderScope: 'auto', folders: ['D:\\Papers'], papers: [] }))).toBe(true)
   await done()
   const snapshot = active()?.progress
-  expect(snapshot).toMatchObject({ stage: 'ready', loaded: { readable: 0, titles: ['Scan'] }, runs: [],
-    folder: { entries: [{ kind: 'table', name: 'local.csv', fields: ['ts', 'signal'] }] },
+  expect(snapshot).toMatchObject({ stage: 'ready', runs: [],
+    folder: { paperNames: ['study.pdf'], entries: [{ kind: 'table', name: 'local.csv', fields: ['ts', 'signal'] }] },
   })
   expect(snapshot?.error).toBeUndefined()
   expect(startResearch('chat', turn({
@@ -156,6 +153,7 @@ test.each([false, true])('an unreadable paper leaves a mixed folder available fo
   expect(active()?.progress).toBe(snapshot)
   expect(active()?.worker?.folderTables).toEqual(['D:\\Papers\\local.csv'])
   expect(readHeader).toHaveBeenCalledOnce()
+  expect(library).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(create).not.toHaveBeenCalled()
   expect(events).not.toContain('selection')
@@ -164,8 +162,12 @@ test.each([false, true])('an unreadable paper leaves a mixed folder available fo
 test.each([false, true])('a folder study keeps the paper and exact table selection local through verification (%s)', async innovate => {
   const folder = 'D:\\Papers'
   const file = folder + '\\obs.csv'
-  const readEvidence = vi.fn(async () => ({ items: [], incomplete: false }))
-  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  const hit = { text: 'Mean bias of sim against obs was positive.', page: 5, paragraph: 2, section: 'results', ocr: false }
+  const readEvidence = vi.fn(async () => ({ papers: [{ title: 'Paper', items: [hit] }], incomplete: false }))
+  const verifyOriginals = vi.fn(async () => {})
+  library.mockResolvedValueOnce({
+    picks: [pick], titles: ['Paper'], versions: ['a'.repeat(64)], readable: 1, readEvidence, verifyOriginals, close: vi.fn(),
+  })
   list.mockResolvedValue([path])
   listData.mockResolvedValue([file])
   readHeader.mockResolvedValue('time,obs,sim')
@@ -175,10 +177,14 @@ test.each([false, true])('a folder study keeps the paper and exact table selecti
   }))).toBe(true)
   await done()
   expect(read).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
   const worker = active()?.worker
   expect(worker?.restricted).toBe(true)
   expect(worker?.folderTables).toEqual([file])
-  expect(worker?.folderHypothesis).toBeUndefined()
+  const proposal = worker?.folderHypothesis
+  expect(proposal).toMatchObject({ reference: 'obs', estimate: 'sim', headerVersion: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  expect(proposal?.source).toBe(active()?.progress?.folder?.entries[0])
   const check = (sample: string) => turn({
     samples: [sample], tableFollowUp: true, papers: [], localOnly: true, innovate, question: '提出并检验假设',
   })
@@ -190,19 +196,74 @@ test.each([false, true])('a folder study keeps the paper and exact table selecti
     stage: 'ready', loaded: { readable: 1 }, tables: [{ pair: {
       automatic: true, review: { verified: true, pairedRows: 2 }, reference: 'obs', estimate: 'sim',
     } }],
+    folderStudy: { proposal, tableVersion: expect.stringMatching(/^[a-f0-9]{64}$/) },
+    paperReading: { papers: [{ version: 'a'.repeat(64), items: [hit] }] },
   })
+  expect(active()?.progress?.folderStudy?.proposal).toBe(proposal)
   expect(read).toHaveBeenCalledExactlyOnceWith(file)
   for (const fn of [library, list, listData]) expect(fn).toHaveBeenCalledOnce()
   expect(readEvidence).toHaveBeenCalled()
-  expect(create).toHaveBeenCalledTimes(innovate ? 1 : 0)
-  expect(JSON.stringify(create.mock.calls)).not.toMatch(/slot-one|obs\.csv|D:\\|slot-two/)
-  if (innovate) expect(create.mock.calls[0]![0].model).toBeUndefined()
+  expect(create).not.toHaveBeenCalled()
+  expect(JSON.stringify(active()?.progress)).not.toMatch(/slot-one|D:\\|slot-two/)
+  expect(verifyOriginals).not.toHaveBeenCalled()
+  const version = active()?.progress?.folderStudy?.tableVersion
+  expect(startResearch('chat', check(file))).toBe(true)
+  await done()
+  expect(active()?.progress?.folderStudy).toMatchObject({ proposal, tableVersion: version })
+  expect(verifyOriginals).toHaveBeenCalledOnce()
+  expect(readEvidence).toHaveBeenCalledTimes(2)
+  expect(library).toHaveBeenCalledOnce()
+  verifyOriginals.mockRejectedValueOnce(new Error('replaced original'))
+  expect(startResearch('chat', check(file))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({ error: 'research.brainstorm.changed', runs: [] })
+  expect(active()?.progress?.paperReading).toBeUndefined()
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(readEvidence).toHaveBeenCalledTimes(2)
+})
+
+test('a metric inside a proposed hypothesis is not permission for a mixed-folder calculation', async () => {
+  const file = 'D:\\Papers\\obs.csv'
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('obs,sim')
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,3\n3,1') })
+  expect(startResearch('chat', turn({
+    folders: ['D:\\Papers'], folderScope: 'auto', papers: [], localOnly: true, question: '结合论文和表格，提出一个关于均值的可检验假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.paperNames).toEqual(['study.pdf'])
+  expect(startResearch('chat', turn({
+    samples: [file], tableFollowUp: true, papers: [], localOnly: true, question: 'Propose a testable hypothesis about the mean of obs',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.paperNames).toEqual(['study.pdf'])
+  expect(read).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('a table-only calculation in a mixed folder does not authorize reading the PDF', async () => {
+  const file = 'D:\\Papers\\obs.csv'
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('obs,sim')
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,3\n3,1') })
+  expect(startResearch('chat', turn({
+    folders: ['D:\\Papers'], folderScope: 'auto', papers: [], localOnly: true, question: '统计 obs 的均值',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.tables?.[0]?.columns[0]).toMatchObject({ name: 'obs', mean: 2 })
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
 })
 
 test('an explicit folder study checks a complete table locally even when the PDF is a scan', async () => {
   const file = 'D:\\Papers\\obs.csv'
   list.mockResolvedValue([path])
   listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('obs,sim')
   read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,3\n3,1') })
   library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
   expect(startResearch('chat', turn({
@@ -214,8 +275,56 @@ test('an explicit folder study checks a complete table locally even when the PDF
   })
   expect(active()?.worker?.restricted).toBe(true)
   expect(create).not.toHaveBeenCalled()
-  expect(readHeader).not.toHaveBeenCalled()
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)
   expect(read).toHaveBeenCalledExactlyOnceWith(file)
+})
+
+test('a mixed study never treats headings, separate passages, lookalike identifiers or OCR as evidence', async () => {
+  const file = 'D:\\Papers\\obs.csv'
+  const fragment = { paragraph: 1, section: 'results', page: 4, ocr: false }
+  const items = ['Mean bias of observers in a simulation.', 'Mean bias of sim.', 'Mean bias of obs.', 'obs and sim were inputs.']
+    .map(text => ({ ...fragment, text }))
+  items.push({ ...fragment, text: 'Mean bias of sim against obs.', ocr: true })
+  const title = 'The mean bias of sim vs obs'
+  const readEvidence = vi.fn(async () => ({ incomplete: true, papers: [{ title, items }] }))
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('obs,sim')
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,4\n2,3') })
+  library.mockResolvedValueOnce({ picks: [pick], titles: [title], readable: 1, versions: ['c'.repeat(64)], readEvidence, close: vi.fn() })
+  expect(startResearch('chat', turn({
+    papers: [], folders: ['D:\\Papers'], folderScope: 'auto', localOnly: true, question: '结合论文和表格，先提假设再检验',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.paperReading).toMatchObject({ papers: [{ title, version: 'c'.repeat(64), items: [] }] })
+  expect(active()?.worker?.reusable).toBe(false)
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,2\n2,1') })
+  expect(startResearch('chat', turn({ papers: [], samples: [file], tableFollowUp: true, localOnly: true, question: '复核结果' }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(active()?.progress?.paperReading).toBeUndefined()
+  expect(readEvidence).toHaveBeenCalledOnce()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('checks the table header before opening any PDF and never reads a paper outside the selected folder', async () => {
+  const file = 'D:\\Papers\\obs.csv'
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('obs,sim')
+  list.mockResolvedValueOnce(['D:\\Other\\study.pdf']).mockResolvedValueOnce([path])
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,forecast\n1,3\n2,1') })
+  for (const error of ['research.assistant.pathError', 'research.brainstorm.changed']) {
+    expect(startResearch('chat', turn({
+      papers: [], folders: ['D:\\Papers'], folderScope: 'auto', localOnly: true, question: '提出并检验假设',
+    }))).toBe(true)
+    await done()
+    expect(active()?.progress?.error).toBe(error)
+    expect(active()?.progress?.tables).toBeUndefined()
+  }
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
 })
 
 test('a directory containing only tables enters the existing local calculation on explicit request', async () => {

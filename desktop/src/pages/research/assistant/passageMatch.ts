@@ -1,4 +1,5 @@
 import { fullTextProjection, originalRange } from '../../../../../src/server/services/research/library/textMatch'
+import type { PaperReading } from './paperReading'
 
 // Keep the query in the renderer. Match only the excerpts already returned
 // by the local reader, never the paper title or the contents of a table.
@@ -81,4 +82,20 @@ export function passageMatcher(question?: string) {
     }
     if (range) return { range, score }
   }
+}
+
+// A match provides context, not agreement. Both literal fields and the
+// metric must occur together in the same verified, non-OCR passage.
+export function comparisonPassages(
+  reading: PaperReading, versions: (string | undefined)[], fields: { reference: string, estimate: string },
+): PaperReading {
+  const terms = [fields.reference, fields.estimate].map(name => fullTextProjection(name))
+  const metric = /平均(?:[带帶]符[号號])?(?:偏差|差[值異异]?|[误誤]差)|\bmean (?:signed )?(?:bias|error|difference)\b/iu
+  const papers = reading.papers.map(({ title, items }, index) => {
+    const version = versions[index]
+    return { title, version, items: items.filter(item => version && !item.ocr &&
+      /^(?:abstract|experiments|results|discussion|conclusion|body)$/.test(item.section) &&
+      metric.test(item.text) && terms.every(term => matchRange(item.text, term))) }
+  })
+  return { papers, incomplete: reading.incomplete }
 }

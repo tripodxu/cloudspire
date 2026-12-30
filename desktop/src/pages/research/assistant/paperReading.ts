@@ -11,7 +11,7 @@ export type PaperPassage = {
   ocr: boolean
 }
 export type PaperReading = {
-  papers: { title: string, items: PaperPassage[] }[]
+  papers: { title: string, items: PaperPassage[], version?: string }[]
   incomplete: boolean
 }
 

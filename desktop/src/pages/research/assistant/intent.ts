@@ -326,7 +326,7 @@ export function tableReportRequest(question: string) {
 }
 
 function tableStudyContinuation(text: string) {
-  if (paperSubject.test(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
+  if (paperOnlySubject(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
   if (studyCommand.test(text) || openTableStudy(text)) return true
   return tableSubject.test(text) && (selectedSubject.test(text) || /\babove\b/iu.test(text)) &&
     (studyIntent.test(text) || /\b(?:test|review|assess|evaluate)\b/iu.test(text))
@@ -410,6 +410,13 @@ function folderCommand(text: string) {
     (folderAction.test(tableReportRequest(text)?.analysis ?? text) && openTableStudy(text) !== 'verify')
 }
 
+// Keep a joint folder request local, including proposals that mention PDFs.
+// A paper question on its own still uses the explicitly selected library.
+const mixedSubjects = /(?:[结結]合|[参參]考)?(?:[论論]文|文[献獻]|pdf)\s*(?:[和与與及、+]|以及)\s*(?:表格|[数數][据據])|(?:[结結]合|[参參]考)?(?:表格|[数數][据據])\s*(?:[和与與及、+]|以及)\s*(?:[论論]文|文[献獻]|pdf)|\b(?:(?:papers?|pdfs?) and (?:the )?(?:tables?|data)|(?:tables?|data) and (?:the )?(?:papers?|pdfs?))\b/iu
+function paperOnlySubject(text: string) {
+  return paperSubject.test(text) && !(studyIntent.test(text) && mixedSubjects.test(text))
+}
+
 // A generic request can name several research steps. Recognize them only
 // when there is no unparsed variable, time range, filter or other instruction.
 // "Testable" describes the proposal. It does not request a test on the data.
@@ -420,10 +427,11 @@ export function openTableStudy(value: string): 'propose' | 'verify' | undefined 
   const task = text.replace(/可(?:[检檢][验驗]|[验驗][证證]|[证證][伪偽])的?|\b(?:testable|falsifiable)\b/gu, ' ')
   const verify = /[检檢][验驗]|[验驗][证證]|[证證][伪偽]|[复復]核|\b(?:test|verify|falsify|recheck)\b/u.test(task)
   const rest = task
+    .replace(mixedSubjects, ' ')
     .replace(/(?:[给給]|[对對])?(?:[这這][个個]|当前|上面)?(?:[资資]料|[数數][据據])?(?:目[录錄]|文件[夹夾])/gu, '')
     .replace(/\b(?:using |in |from )?(?:this|the|selected|current) (?:data )?(?:folder|directory)\b/gu, '')
     .replace(/(?:[请請]|[帮幫]我|[先再]|然后|然後|接着|[继繼][续續]|基[于於]|[针針][对對]|根据|[刚剛]才|[这這][份些个個批]|上述|上面|的|[数數][据據]|[资資]料|[结結]果|[盘盤][点點])/gu, '')
-    .replace(/(?:提出|制定|[检檢][验驗]|假[设設]|[执執]行|[复復]核|[验驗][证證]|[证證][伪偽]|寻找|反[证證]|[并並且和及]|交付|生成|[报報]告)/gu, '')
+    .replace(/(?:提出(?:一[个個])?|提(?=假[设設])|制定|[检檢][验驗]|假[设設]|[执執]行|[复復]核|[验驗][证證]|[证證][伪偽]|寻找|反[证證]|[并並且和及]|交付|生成|[报報]告)/gu, '')
     .replace(/\b(?:please|then|and|propose|formulate|a|the|it|hypothes[ie]s|test|execute|recheck|review|verify|falsify|look for|counterevidence|using|these|observations|data|results|above|deliver|report)\b/gu, '')
   if (/^[\s\p{P}]*$/u.test(rest)) return verify ? 'verify' : 'propose'
 }
@@ -433,7 +441,7 @@ export function openTableStudy(value: string): 'propose' | 'verify' | undefined 
 export function isFolderStudy(value: string, supplied = false) {
   if (!value || value.length > 1024) return false
   const text = trimLabel(withoutLocalDirectives(value))
-  if (!studyIntent.test(text) || paperSubject.test(text) || repositorySubject.test(text) ||
+  if (!studyIntent.test(text) || paperOnlySubject(text) || repositorySubject.test(text) ||
       ordinaryTask.test(text) || codingTask.test(text) || chatOnly.test(text) || metricExplanation.test(text) ||
       pathMarker.test(text) || fileMention.test(text) || datasetFile.test(text) || isCommand(text, true) ||
       withoutWebLinks(text) !== text || /(?:doi|arxiv)\s*[:.]|10\.\d{4,9}\/|^\[/imu.test(text)) return false
@@ -471,7 +479,7 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
   const placement = !label && pathMarker.test(text) ? dataPlacement.exec(text) : null
   const source = label ?? placement
   const dropped = attachments.some(file => file.isDirectory)
-  if (!source && !(dropped && !table && !paperSubject.test(commands) &&
+  if (!source && !(dropped && !table && !paperOnlySubject(commands) &&
       (folderDataQuestion(commands) || studyIntent.test(commands)))) return
   if (text.length > 32768) return problem()
   let question = text
@@ -507,11 +515,11 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
   if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
       question.length > 1024 || pathMarker.test(question) || fileMention.test(question) || datasetFile.test(question) ||
       withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
-      paperSubject.test(task) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
+      paperOnlySubject(task) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
       ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
       (task && !study && !folderDataQuestion(task))) return problem()
   return {
-    type: 'local', innovate: enabled, folders: [folder], folderScope: !source && study ? 'auto' : 'data', question, localOnly: true,
+    type: 'local', innovate: enabled, folders: [folder], folderScope: study && (!source || mixedSubjects.test(task)) ? 'auto' : 'data', question, localOnly: true,
     reuse: false, sync: false, confirmFollow: false, samples: [], papers: [], materials: [], repositories: [],
   }
 }
@@ -777,7 +785,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@') ||
           isFolderStudy(prefix + ' ' + suffix, true)) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
-        if (!paperSubject.test(prefix) && !importPaper.test(prefix)) implicitFolder = true
+        if (!paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
         if (!attachments.length && !prefix && !suffix && folder[0] === text) bareFolder = true
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
@@ -804,7 +812,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   request.question = fragments.join('\n').trim()
   // Pasting a folder beside a data question has the same scope as dropping
   // it on the composer. Do not let the paper importer take the question.
-  if (implicitFolder && !attachments.length && !paperSubject.test(request.question) &&
+  if (implicitFolder && !attachments.length && !paperOnlySubject(request.question) &&
       (folderDataQuestion(request.question) || studyIntent.test(request.question))) {
     if (invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
         request.samples.length || request.repositories.length) return problem()
