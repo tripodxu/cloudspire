@@ -136,6 +136,9 @@ describe('this repository', () => {
   const graph = buildModuleGraph(process.cwd())
 
   test('links the cross-package couplings that prefix routing cannot see', () => {
+    // The About page reads the package author and project URL.
+    expect(dependentsOf(['desktop/package.json'], graph))
+      .toContain('desktop/src/pages/settings/AboutSettings.tsx')
     // desktop/src/config/providerPresets.ts bundles the root server preset JSON.
     expect(dependentsOf(['src/server/config/providerPresets.json'], graph))
       .toContain('desktop/src/config/providerPresets.ts')
