@@ -6,7 +6,7 @@ import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
-import { missingReviewNote, partialReviewNote } from './reportNotes.js'
+import { missingReviewNote, partialReviewNote, studyRestart } from './reportNotes.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
@@ -327,6 +327,15 @@ export function withStudyReminder(
   })
   const improving = review && repeated && canRepair && !truncated && !file && !retryStudy && !recovering &&
     !discardedWrite && remaining !== undefined && remaining > 3 && fewerReviewIssues(history)
+  // A reasoning-only cutoff after reading papers often leaves no assessment.
+  // Narrow only the first restart. Never repeat an interrupted action, alter
+  // the tool set or add source text to a reminder.
+  const last = rows.at(-1)
+  const compactReview = recovering && review && !file && !retryStudy && !discardedWrite && !truncated &&
+    !pending && action !== 'review' && last?.type === 'user' && last.isMeta &&
+    parts(last)[0]?.text === studyRestart &&
+    (checkpoints.find(verifiedStudyPlan)?.input as { purpose?: string } | undefined)?.purpose === 'literature' &&
+    [...sources.values()].some(row => row.kind === 'read' && row.complete && row.sourceHash && usableForCheck(row))
   const text = [
     retryStudy
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
@@ -353,6 +362,7 @@ export function withStudyReminder(
         'If evidence is missing, use blocked with a specific limitation and omit unavailable links.'
       : restartReview ? 'Submit one complete review now without resume. Use every ID in restart.required exactly once. Keep valid evidence. For missing tests give a blocked assessment with a specific limitation.'
       : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
+      : compactReview ? 'Make one compact literature review now. Cover each plan ID once. Start with one short exact body phrase from an original and its matching title and identifier. Use inconclusive with a limitation for a single source. For untested objectives use blocked with the specific gap and no links. Save synthesis for the answer.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',

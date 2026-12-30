@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { collectStudyReceipts } from './receipts.js'
 import { runStudyAction, studyInput } from './study.js'
 import { stageSection } from './sections.js'
+import { studyHandoff, studyRestart } from './reportNotes.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance } from '../../shared/researchRequest.js'
 import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
@@ -133,6 +134,28 @@ function interruptedPapers(options: { repair?: boolean, purpose?: 'design', file
     [...rows, ...pair('accepted', 'ResearchStudy', request, JSON.stringify(value))] as Message[]
   return { result, complete, finding, gap, uncertain }
 }
+
+test('an interrupted literature turn can attempt a bounded review without replaying text or displacing delivery', () => {
+  const completed = interruptedPapers().complete()
+  const reading = completed.slice(0, -2)
+  const pending = [...reading, ...denied('reject', 'ResearchStudy', { action: 'review' })] as Message[]
+  const prompt = (rows: Message[], remaining = 4, retry = false, recovering = true, content = studyRestart) => {
+    const input = [...rows, { ...user, uuid: 'recovery', isMeta: true, message: { content } }] as Message[]
+    const result = withStudyReminder(input, tools, undefined, remaining, retry, false, recovering)
+    return result === input ? '' : JSON.stringify(result.at(-1)?.message.content)
+  }
+  const recovery = prompt(reading)
+  expect(recovery).toContain('one compact literature review')
+  expect(recovery).toContain('inconclusive')
+  expect(recovery).toContain('blocked')
+  expect(recovery).not.toMatch(/private|fixture|sample covers|10\.0000|body finding|both report/i)
+  for (const other of [prompt(active), prompt(completed), prompt(pending), prompt(reading, 1),
+    prompt(reading, 4, true), prompt(reading, 3, false, false), prompt(reading.slice(0, 3)),
+    prompt(reading, 4, false, true, studyHandoff),
+    prompt(interruptedPapers({ purpose: 'design' }).complete().slice(0, -2))]) {
+    expect(other).not.toContain('one compact literature review')
+  }
+})
 
 test('a cut-off literature answer gives checked body lines in plan order, never private claims or identifiers', () => {
   for (const repair of [false, true]) {
