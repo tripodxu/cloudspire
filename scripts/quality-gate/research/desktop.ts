@@ -89,6 +89,7 @@ async function selfTest() {
   assert.ok(script.includes(`async getVersion() { return ${JSON.stringify(version)} }`),
     'The preview host must report the raw desktop/package.json version')
   assert.equal(formatDesktopVersion('1.0.1'), '1.01')
+  assert.equal(formatDesktopVersion('1.0.2'), '1.0.2')
   assert.equal(formatDesktopVersion('1.0.10'), '1.0.10')
   const js = new Bun.Transpiler({ loader: 'js' })
   js.transformSync(script)
