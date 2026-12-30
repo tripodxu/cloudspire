@@ -686,6 +686,64 @@ test('a formatted page attribution binds the quotation to that paper, including 
   expect(checked(separate)).toBe(separate)
 })
 
+test('a complete quotation inside inline Markdown needs a reviewed original, including in a handoff', () => {
+  const s = turn()
+  s.run(s.plan)
+  const basis = s.read(first), check = s.read(other)
+  const unreviewed = studyPublicationFilter(s.rows)!
+  const quote = '\x60"' + basis.quote + '"\x60'
+  expect(unreviewed('目前查到：' + quote + '（第 31 页）。')).toBe('目前查到：〔引文未核验〕。')
+  expect(s.run({ action: 'review', assessments: [
+    { id: 'a', verdict: 'supported', claim: 'Both report findings.', basis, check },
+  ] }).status).toBe('reviewed')
+  const reviewed = studyPublicationFilter(s.rows)!
+  for (const [open, close] of [['\x60"', '"\x60'], ['\x60\x60 “', '” \x60\x60'], ['\x60「', '」\x60']]) {
+    const valid = open + basis.quote + close
+    expect(reviewed(valid + ' (p. 23)')).toBe(valid + ' (〔unverified page · L6〕)')
+    expect(reviewed('Fixture (2020) reported ' + valid)).toBe('Fixture (2020) reported ' + valid)
+    expect(reviewed('Fixture (2020) reported ' + open + check.quote + close)).not.toContain(check.quote)
+    expect(reviewed('Fixture 2020, p. 16: ' + open + check.quote + close)).not.toContain(check.quote)
+    for (const filter of [unreviewed, reviewed]) {
+      for (const value of ['Changes in winter ... exceeded the summer estimate.', 'The slope at night reached 0.127',
+        basis.quote.replace('body', '…')]) {
+        const shown = filter('原表还列出：' + open + value + close + '（第 86 页）。仍需复查。')
+        expect(shown).toBe('原表还列出：〔引文未核验〕。仍需复查。')
+        expect(filter(shown)).toBe(shown)
+      }
+    }
+  }
+})
+
+test('a page introducing Chinese prose cannot bypass a literature check or inherit nearby receipt lines', () => {
+  const s = turn()
+  s.run(s.plan)
+  const checked = reviewed()
+  for (const filter of [studyPublicationFilter(s.rows)!, studyPublicationFilter(checked.rows)!]) {
+    const text = '样本分组（第 312 页显示的结果）仍需重算。第 44 页的说明则涉及另一时期。'
+    const shown = filter(text)
+    expect(shown).toBe('样本分组（〔页码未核验〕显示的结果）仍需重算。〔页码未核验〕的说明则涉及另一时期。')
+    expect(filter(shown)).toBe(shown)
+  }
+})
+
+test('inline code, equations, file names and abbreviation labels survive literature checks', () => {
+  const filter = studyPublicationFilter(reviewed().rows)!
+  for (const text of [
+    'Use \x60print("No measurements are available for this interval.")\x60 here.',
+    'Example: \x60"The value was " + "measured at noon."\x60 and \x60{"note":"No experiments were conducted."}\x60',
+    'Formula \x60"error = measured - predicted + offset"\x60 and \x60"SSE(base) / SSE(model) + 1"\x60.',
+    '打开 \x60"input/mean results by study group.txt"\x60，查看 \x60第 15 页的记录\x60。',
+    'Labels \x60"QPF vs. GPM V06"\x60 and \x60"RMSE and MAE at UTC 12"\x60.',
+    'Use \x60"mean absolute error (MAE)"\x60 for the axis label.',
+    '~~~py\n"No measurements are available for this interval."\n~~~',
+  ]) expect(filter(text)).toBe(text)
+  const ordinary = turn()
+  ordinary.run({ ...ordinary.plan, purpose: 'analysis' })
+  const example = 'Use \x60"Display the results for this interval."\x60 as a label. 第 10 页还有一幅图。'
+  expect(studyPublicationFilter(ordinary.rows)!(example)).toBe(example)
+  expect(studyPublicationFilter([user('Discuss a file.')])).toBeUndefined()
+})
+
 test('Markdown code marks around cited words do not turn a fabricated or swapped quotation into literal code', () => {
   const { rows, assessment } = reviewed()
   const checked = studyPublicationFilter(rows)!

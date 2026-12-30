@@ -158,9 +158,9 @@ const pageEnd = String.raw`(?=[ \t*_]*(?:$|[)\r\n；;。!?！？|]|[,，、](?![
 const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t*_]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel})${pageEnd}`, 'u')
 // An explicit list of pages is one locator. Keep bibliography ranges,
 // statistical p-values and numbers followed by units alone.
-const prosePage = new RegExp(String.raw`(?:(?<=^|[\s(,，;；:：、|*_\p{Script=Han}])(?:[Pp]\.[ \t]*\d+|${pageList})|第[ \t]*\d+[ \t]*[页頁])${pageEnd}`, 'gu')
+const prosePage = new RegExp(String.raw`(?<=^|[\s(,，;；:：、|*_\p{Script=Han}])(?:[Pp]\.[ \t]*\d+|${pageList})${pageEnd}|第[ \t]*\d+[ \t]*[页頁](?:${pageEnd}|(?=[ \t]*\p{Script=Han}))`, 'gu')
 const shortPageCitation = new RegExp(
-  String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
+  String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '(?:\\x60+[ \\t]*)?[“"«「])', 'gu',
 )
 
 function directQuotation(nearby: string, phrase: string) {
@@ -168,6 +168,21 @@ function directQuotation(nearby: string, phrase: string) {
   // In a literature review, a long literal in Latin script often follows
   // its own page reference. Keep short method names and variable labels.
   return phrase.length >= 12 && (phrase.match(/[\p{Script=Latin}\p{N}]+/gu)?.length ?? 0) >= 4
+}
+
+// Only unwrap a complete quotation, never strings embedded in an expression.
+// Without a reporting verb, require prose words in addition to the usual
+// length check so that abbreviations, formulas and file names stay literal.
+function inlineQuotation(value: string, nearby: string) {
+  const match = /^(\x60+)[ \t]*(?:"([^"\n]+)"|“([^“”\n]+)”|«([^«»\n]+)»|「([^「」\n]+)」)[ \t]*\1$/u.exec(value)
+  const phrase = match?.slice(2).find(Boolean)
+  if (!phrase || !directQuotation(nearby, phrase)) return
+  if (attribution.test(nearby)) return phrase
+  if (/\.\p{L}[\p{L}\p{N}]{0,11}$|^[\w.]+\s*=/u.test(phrase)) return
+  const label = /^((?:\p{L}+[ \t]+){2,8})\((\p{Lu}{2,8})\)$/u.exec(phrase)
+  if (label && label[1]!.trim().split(/\s+/u).map(word => word[0]).join('').toUpperCase() === label[2]) return
+  const words = phrase.match(/(?:^|\s)\p{Script=Latin}\p{Ll}{2,}(?=$|[\s.,;:!?…])/gu)
+  if (words && words.length >= 2) return phrase
 }
 
 function quoteWarning(notice: string) {
@@ -352,10 +367,11 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
   for (const m of text.matchAll(titles)) {
     // Quotation marks and paired Markdown delimiters are presentation.
     // Preserve interior punctuation, hyphens, numbers and mathematical signs.
-    const words = (m[1] ?? m[2] ?? m[3] ?? m[5])!
+    const nearby = text.slice(Math.max(0, m.index - 48), m.index)
+    const inline = literature && m[5] ? inlineQuotation(m[0], nearby) : undefined
+    const words = (inline ?? m[1] ?? m[2] ?? m[3] ?? m[5])!
     const phrase = /^(\x60+)([^\x60\n]+)\1$/u.exec(words)?.[2] ?? words
     const title = compact(phrase)
-    const nearby = text.slice(Math.max(0, m.index - 48), m.index)
     // A parenthetical citation immediately after a quotation attributes
     // the words to that record. Do not infer this across sentences or lines.
     const end = m.index + m[0].length
@@ -380,7 +396,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       mark(m.index, m[0], 'quote', matches).quote = { phrase, pages: attached }
     }
     if (m[5]) {
-      if (literature && attribution.test(nearby)) markQuote()
+      if (inline || (literature && attribution.test(nearby))) markQuote()
       continue
     }
     const titleMatches = papers.filter(p => compact(p.title) === title)
@@ -661,7 +677,8 @@ function display(text: string, papers: Paper[], literature: boolean, showLines =
     for (const [i, part] of parts.entries()) {
       // Backticks around a bare DOI are common in Markdown bibliographies.
       const quoted = /[“"«「《『]\s*$/u.test(paragraph) && /^\s*[”"»」》』]/u.test(parts[i + 1] ?? '')
-      if (i % 2 && !quoted && !(literature && attribution.test(paragraph)) && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)
+      const cited = i % 2 && literature && (attribution.test(paragraph) || inlineQuotation(part, paragraph))
+      if (i % 2 && !quoted && !cited && !/^\u0060+\s*(?:(?:doi\s*:\s*)?10\s*\.|https?:\/\/|arxiv\s*:|pmc?id\s*:|[《『])/iu.test(part)) literal(part)
       else paragraph += part
     }
   }
