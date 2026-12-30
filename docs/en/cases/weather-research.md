@@ -61,6 +61,16 @@ Check the subtraction order and number of paired rows first. Here the mean diffe
 
 Follow up with `forecast − obs` in the same session. The agent rereads the files, checks their contents and retains the declared missing codes. Specify new codes to replace them, or type “clear missing codes”. Set the codes again after reselecting files, closing the results or switching sessions. If a file changes, reselect it and check the rules. Prepare the relevant sample first for subsets by year, station or value range and for column-specific codes.
 
+### Compare two forecasts and export a report
+
+Use one table with separate observation, baseline and candidate columns. Send the path and the question on separate lines. Replace the names with your actual headers. Use the quality filter only if the data documentation accepts code `01`.
+
+> Keep only QC = 01, compare MAE and RMSE of candidate and baseline against obs and deliver a report
+
+Both forecasts use rows that pass the quality filter and have all three values. Check the sample size and exclusions first. A few large errors affect RMSE more strongly, so MAE and RMSE can rank the forecasts differently. Asking for “error” defaults to mean squared error (MSE). Asking only for bias gives signed forecast minus observation differences. If removing one row changes the ranking, the result is sensitive to the sample. Data row 1 follows the header. Test independent events before generalizing.
+
+Choose **Export Markdown** to save the report. The app rereads the file and checks its SHA-256 and the active session before exporting. Recalculate if the file changes. Review the file name, headers and filters before sharing the report.
+
 ### Filter by quality code before comparing
 
 If the data documentation accepts both `01` and `G` in the `QC` column, follow up on the small table in the same box. Substitute your actual column names and accepted codes. The app has no default list of valid codes.
@@ -84,6 +94,10 @@ Missing and excluded counts between the endpoints cover only rows present in the
 **Threshold trials.** To test a 24-hour rainfall threshold or a specific MAE reduction, use the required headers and criteria in the [local calculation exercise](#practice). Each sample also has a limit of 4,096 UTF-16 code units. Threshold trials cannot apply a quality filter or custom numeric missing codes directly. Prepare the sample according to the data documentation before reselecting the file.
 
 ### Check a paper alongside local measurements
+
+When a folder contains PDFs and a small table, send its path and add “Using the papers and tables, propose a testable hypothesis” on a new line. This step looks only at file names and headers. A paired hypothesis needs unambiguous observation and forecast columns.
+
+Keep the result open and ask “Using the papers and tables, test the hypothesis”. The test reads the rows and papers and records the file versions. Follow the page and paragraph numbers to check related passages. Matching column names and a metric help locate a passage. Check the sample, units and time window before interpreting it. Repeat the check after changing sources.
 
 Send the paths to your local PDF and CSV or TSV together, one per line. You can also use a labeled paper folder. The result shows table calculations first, followed by passages with page and paragraph numbers. Keep it open to ask about another column or change a filter. If a file changes, select the sources again.
 
@@ -134,6 +148,18 @@ Include the deliverable in your question. For example, “Save the calculation a
 - **Run** requires separate evidence. The agent can link completed output to a script it read in full when Bash or PowerShell invokes Python, Rscript, Julia, Node.js or Bun directly with the script’s absolute path. Pipelines, inline code and relative paths do not establish that link.
 - **Trace a value** by asking, “What are the numerator and denominator? Show me the lines in the script and its output.” The agent can locate the same metric label in an output line and a unique passage in the script it ran. A passing threshold alone gives no exact count.
 - **Independently checked** requires a second line of evidence. Start by checking the original observations, then look for another source. Renaming the same data or running two programs on it adds no independent samples. A matching path cannot rule out a change by another process before execution.
+
+## Find papers for a research idea
+
+For an offline search, turn off **Research Brainstorm**, send readable PDF paths in the main composer and keep the selection open. You can also include the paths and an explicit offline request in the same message.
+
+> Search offline for papers about “water balance” and “moisture transport” with contrary results.
+
+Local search checks the text of the selected papers. Put each phrase in quotes. The results show the terms actually searched. Each search checks up to four phrases separately and verifies up to five passages per phrase against the selected versions. An empty result only describes this search. To rule out an explanation, run separate searches and compare the originals. Boolean operators are unsupported here. Send DOI or arXiv imports separately.
+
+An explicit offline request keeps materials away from the model even with **Research Brainstorm** on. After a match in the text, the agent can explore the selection locally. It prioritizes direct references that uniquely identify another selected original.
+
+For public research, start a separate request with a topic approved for sharing and specify the permitted scope. The regular agent can plan searches for the hypothesis, alternatives, contrary results and citation trails. Ask it to distinguish hits, empty results, skipped searches, failures and incomplete results, then locate the relevant original passages. Search results are reading leads.
 
 ## If you already have papers
 
