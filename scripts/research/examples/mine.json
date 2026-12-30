@@ -1,0 +1,12 @@
+{
+  "sense": "max",
+  "variables": ["open", "north", "south"],
+  "bounds": [[0, 1], [0, 8], [0, 6]],
+  "objective": [-2, 3, 5],
+  "constraints": [
+    { "coefficients": [0, 1, 2], "relation": "<=", "rhs": 10 },
+    { "coefficients": [0, 1, 1], "relation": ">=", "rhs": 4 },
+    { "coefficients": [-6, 0, 1], "relation": "<=", "rhs": 0 }
+  ],
+  "baseline": [1, 4, 3]
+}

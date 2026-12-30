@@ -1,0 +1,5 @@
+region,station,season,time,unit,observed,baseline,candidate
+bay,A,winter,2025-02-01T00:00Z,degC,8,11,9
+bay,A,summer,2025-08-01T00:00Z,degC,23,22,26
+bay,A,winter,2025-02-02T00:00Z,degC,9,8,8
+estuary,B,winter,2025-02-01T00:00Z,degC,6,10,7

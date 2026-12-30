@@ -1,0 +1,7 @@
+region,block,sample,split,observed,baseline,candidate
+north,N1,001,train,water,,
+south,S1,002,train,wetland,,
+north,N2,003,test,water,water,water
+south,S2,004,test,water,wetland,water
+south,S2,005,test,wetland,wetland,water
+south,S2,006,test,water,wetland,water

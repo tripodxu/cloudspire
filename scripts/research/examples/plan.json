@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "treeId": "coastal",
+  "nodeId": "station-comparison",
+  "ticketId": "experiment-01",
+  "method": "regional-errors",
+  "site": "local",
+  "resources": { "cpu": 1, "gpu": 0, "seconds": 60, "storageBytes": 1048576 }
+}

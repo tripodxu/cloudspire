@@ -1,0 +1,7 @@
+{
+  "coefficients": [3, -4, 1],
+  "relation": ">=",
+  "rhs": 0,
+  "lower": -10,
+  "upper": 10
+}
