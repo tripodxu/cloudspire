@@ -132,7 +132,7 @@ describe('server boot fast paths', () => {
   it('serves bundled slash commands and mentions on clean workspace and falls back when local capabilities exist', async () => {
     const fast = tryFastBundledSlashCommands(workspaceDir, {})
     expect(fast).not.toBeNull()
-    expect(fast!.map((cmd) => cmd.name)).toEqual(['batch', 'debug', 'simplify', 'update-config'])
+    expect(fast!.map((cmd) => cmd.name)).toEqual(['batch', 'debug', 'extreme-weather-diagnosis', 'simplify', 'update-config'])
 
     // Lean profile and antigravity bypass fast path.
     expect(tryFastBundledSlashCommands(workspaceDir, { agentProfile: 'lean' })).toBeNull()
@@ -140,7 +140,11 @@ describe('server boot fast paths', () => {
 
     // Clean mentions fast path returns bundled defaults only.
     const cleanMentions = await listCapabilityMentions(workspaceDir)
-    expect(cleanMentions.skills.map((skill) => skill.name)).toEqual(['simplify', 'update-config'])
+    expect(cleanMentions.skills.map((skill) => skill.name)).toEqual(['extreme-weather-diagnosis', 'simplify', 'update-config'])
+    expect(cleanMentions.skills[0]).toMatchObject({
+      source: 'bundled', modelText: 'Use the Skill tool with skill: "extreme-weather-diagnosis" for this request.',
+      description: fast?.find(cmd => cmd.name === 'extreme-weather-diagnosis')?.description,
+    })
     expect(cleanMentions.plugins).toEqual([])
 
     // Enabling computer-use config bypasses fast slash command path.

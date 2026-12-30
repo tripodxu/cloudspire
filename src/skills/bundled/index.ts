@@ -30,6 +30,7 @@ export function initBundledSkills(): void {
   require('./verify.js').registerVerifySkill()
   require('./imagegen.js').registerImagegenSkill()
   require('./debug.js').registerDebugSkill()
+  require('./extremeWeatherDiagnosis.js').registerExtremeWeatherDiagnosisSkill()
   require('./loremIpsum.js').registerLoremIpsumSkill()
   require('./skillify.js').registerSkillifySkill()
   require('./remember.js').registerRememberSkill()

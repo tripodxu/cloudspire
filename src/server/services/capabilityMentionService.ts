@@ -5,12 +5,22 @@ import { getAdditionalDirectoriesForClaudeMd, getInlinePlugins, getUseCoworkPlug
 import { getManagedFilePath } from '../../utils/settings/managedPath.js'
 import { findGitRoot, findCanonicalGitRoot } from '../../utils/git.js'
 import { getImageGenerationRuntimeConfig } from '../../services/imageGeneration/config.js'
+import { extremeWeatherDiagnosis } from '../../skills/bundled/extremeWeatherInfo.js'
 import { isLeanCompatibleSkill } from '../../utils/agentProfile.js'
 import type { Command } from '../../types/command.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import type { CapabilityMentionCandidate, CapabilityMentionResponse } from '../../types/composerMention.js'
 
 const BUNDLED_DEFAULT_SKILLS: readonly CapabilityMentionCandidate[] = [
+  {
+    kind: 'skill',
+    id: extremeWeatherDiagnosis.name,
+    name: extremeWeatherDiagnosis.name,
+    displayName: extremeWeatherDiagnosis.name,
+    description: extremeWeatherDiagnosis.description,
+    source: 'bundled',
+    modelText: `Use the Skill tool with skill: ${JSON.stringify(extremeWeatherDiagnosis.name)} for this request.`,
+  },
   {
     kind: 'skill',
     id: 'simplify',
@@ -234,6 +244,7 @@ const BUNDLED_DEFAULT_SLASH_COMMANDS: ReadonlyArray<{
     description: 'Enable debug logging for this session and help diagnose issues',
     argumentHint: '[issue description]',
   },
+  extremeWeatherDiagnosis,
   {
     name: 'simplify',
     description: 'Review changed code for reuse, quality, and efficiency, then fix any issues found.',

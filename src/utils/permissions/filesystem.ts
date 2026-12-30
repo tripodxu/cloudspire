@@ -321,7 +321,9 @@ export { getClaudeTempDir, getClaudeTempDirName } from './claudeTempDir.js'
 export const getBundledSkillsRoot = memoize(
   function getBundledSkillsRoot(): string {
     const nonce = randomBytes(16).toString('hex')
-    return join(getClaudeTempDir(), 'bundled-skills', MACRO.VERSION, nonce)
+    // The desktop discovery process can register skills before CLI preload.
+    const version = typeof MACRO !== 'undefined' && MACRO.VERSION ? MACRO.VERSION : 'dev'
+    return join(getClaudeTempDir(), 'bundled-skills', version, nonce)
   },
 )
 

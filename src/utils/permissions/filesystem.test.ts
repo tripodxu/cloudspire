@@ -10,7 +10,14 @@ import {
   checkReadPermissionForTool,
   checkWritePermissionForTool,
   getResolvedWorkingDirPaths,
+  getBundledSkillsRoot,
 } from './filesystem.js'
+
+it('keeps a stable process-specific skill directory even when discovery runs before CLI preload', () => {
+  const root = getBundledSkillsRoot()
+  expect(root).toMatch(/[/\\]bundled-skills[/\\][^/\\]+[/\\][a-f0-9]{32}$/)
+  expect(getBundledSkillsRoot()).toBe(root)
+})
 
 const pathTool = {
   name: 'PathTool',
