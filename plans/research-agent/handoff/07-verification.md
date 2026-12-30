@@ -1,5 +1,7 @@
 # 07 复验入口与结果
 
+后续主线增加了 [Linux 连续科研会话与静置观测](../16-endurance.md)。使用 `bun --no-env-file scripts/quality-gate/research/run.ts --smoke soak` 检查接线，正式 120 轮加 10 分钟静置须显式运行 `--full soak`。
+
 本页保留 07 当时使用的环境和结果。后续 Windows 打包、两种 Bun 版本及完整验证见 [09 验收报告](09-windows-verification.md)。
 
 在仓库根目录使用本机已有 Bun、Node、Git、tar 和冻结锁依赖。实测环境为 Windows x64、Bun 1.5.0 和 Node 22.21.0，仓库指定的 Bun 1.4.3 本机不可用，未用联网安装代替。所有模型、GitHub 和其他提供方均使用合成夹具或回环端点。未使用真实账户、通知、付费额度或真实用户目录。
