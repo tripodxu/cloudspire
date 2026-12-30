@@ -14,6 +14,14 @@ export function nativeStudyTool(tools: Tools) {
   return selected.length === 1 && selected[0] === ResearchStudyTool ? selected[0] : undefined
 }
 
+export function withStudyOpening(tools: Tools): Tools {
+  const study = nativeStudyTool(tools)
+  if (!study) return tools
+  const { openingStudyTool } = require('../tools/ResearchStudyTool/ResearchStudyTool.js') as
+    typeof import('../tools/ResearchStudyTool/ResearchStudyTool.js')
+  return tools.map(tool => tool === study ? openingStudyTool() : tool)
+}
+
 export function nativeWriter(tools: Tools) {
   const { FileWriteTool } = require('../tools/FileWriteTool/FileWriteTool.js') as
     typeof import('../tools/FileWriteTool/FileWriteTool.js')

@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 import { resolve } from 'node:path'
 import type { Message } from '../types/message.js'
-import type { Tool, Tools } from '../Tool.js'
+import { getEmptyToolPermissionContext, type Tool, type Tools } from '../Tool.js'
 import { FileWriteTool } from '../tools/FileWriteTool/FileWriteTool.js'
 import { ResearchStudyTool } from '../tools/ResearchStudyTool/ResearchStudyTool.js'
 import { runStudyAction, studyInput } from '../tools/ResearchStudyTool/study.js'
 import { normalizeContentFromAPI } from '../utils/messages.js'
-import { withStudyWriter } from './studyWriter.js'
+import { withStudyOpening, withStudyWriter } from './studyWriter.js'
 
 const path = resolve('study-notes.txt')
 const tools = [ResearchStudyTool, FileWriteTool] as Tools
@@ -36,6 +36,35 @@ function normalized(view: Tools, input: object) {
   if (block?.type !== 'tool_use') throw Error('Lost Write request')
   return block.input
 }
+
+test('the opening schema keeps every planning field and does not poison later API schemas', async () => {
+  const { toolToAPISchema } = await import('../utils/api.js')
+  const wire = (view: Tools) => toolToAPISchema(view[0]!, {
+    tools: view, agents: [], getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+  })
+  const entry = withStudyOpening(tools)
+  expect(entry[1]).toBe(FileWriteTool)
+  expect(entry[0]?.call).toBe(ResearchStudyTool.call)
+  const fields = entry[0]!.inputJSONSchema!.properties!
+  const original = ResearchStudyTool.inputJSONSchema!.properties!
+  expect(Object.keys(fields).sort()).toEqual(['action', 'deliverable', 'objectives', 'offset', 'purpose'])
+  for (const key of ['purpose', 'deliverable', 'objectives', 'offset']) expect(fields[key]).toEqual(original[key])
+  const first = await wire(entry)
+  const full = await wire(tools)
+  const staged = await wire(withStudyWriter(tools, fixture().rows))
+  expect(first).toMatchObject({ input_schema: { properties: { action: { enum: ['plan', 'inspect'] } } } })
+  expect(full).toMatchObject({ input_schema: { properties: { assessments: expect.anything() } } })
+  expect(staged).toMatchObject({ input_schema: { properties: { edits: expect.anything() } } })
+  expect(await wire(withStudyOpening(tools))).toEqual(first)
+  expect(JSON.stringify(first).length).toBeLessThan(JSON.stringify(full).length / 2)
+})
+
+test('an absent, replaced or ambiguous study tool is never injected or narrowed', () => {
+  const alias = { ...FileWriteTool, name: 'external', aliases: ['ResearchStudy'] } as Tool
+  for (const choice of [[FileWriteTool], [{ ...ResearchStudyTool }], [...tools, alias]] as Tools[]) {
+    expect(withStudyOpening(choice)).toBe(choice)
+  }
+})
 
 test('the visible Write request, validation, permission classifier and execution all see the exact assembled bytes', () => {
   const { rows, one, two } = fixture()

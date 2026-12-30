@@ -39,10 +39,11 @@ const analyze = z.strictObject({
   action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
   time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
 })
-const steps = [
+const opening = [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
-  compare, analyze, timelineInput, trial,
 ] as const
+export const openingStudyInput = z.discriminatedUnion('action', opening)
+const steps = [...opening, compare, analyze, timelineInput, trial] as const
 export const baseStudyInput = z.discriminatedUnion('action', [...steps, review])
 export const studyInput = z.discriminatedUnion('action', [...steps, review, section])
 export const studyInvocation = z.discriminatedUnion('action', [...steps, reviewInvocation, section])

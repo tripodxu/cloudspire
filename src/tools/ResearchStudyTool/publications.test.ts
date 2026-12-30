@@ -219,11 +219,13 @@ test('only the visible main user turn or a complete explicit research envelope a
     expect(studyPublicationFilter([user(text)])).toBeUndefined()
   }
   const explicit = [user(envelope + 'Find a source.')]
+  expect(studyPublicationFilter(explicit)?.hasPlan).toBeFalse()
   expect(studyPublicationFilter(explicit)?.(first.doi)).not.toContain(first.doi)
   expect(studyPublicationFilter(explicit, 'worker')).toBeUndefined()
   s.add('Read', s.plan, { action: 'plan', status: 'planned', objectives: ['a'] })
   expect(studyPublicationFilter(s.rows)).toBeUndefined()
   s.run(s.plan)
+  expect(studyPublicationFilter(s.rows)?.hasPlan).toBeTrue()
   expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
   expect(studyPublicationFilter(s.rows, 'worker')).toBeUndefined()
   expect(studyPublicationFilter([...s.rows, user('Switch to editing.')])).toBeUndefined()

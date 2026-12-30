@@ -41,9 +41,14 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     { type: 'text', text: 'Study fixture complete. See DOI: 10.5555/unverified-fixture.' },
   ] }
   const seen = (key: string) => rows.some(row => row.tool_use_id === prefix + key)
-  const call = (key: string, input: Record<string, unknown>, name = 'ResearchStudy'): MockReply => ({
-    kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', id: prefix + key, name, input }],
-  })
+  const fields = request.tools?.find(tool => tool.name === 'ResearchStudy')?.input_schema?.properties
+  const call = (key: string, input: Record<string, unknown>, name = 'ResearchStudy'): MockReply => {
+    // Check the advertised wire actions on each real request, including the
+    // first request of a new turn following a complete study.
+    if (name === 'ResearchStudy' && fields && (!fields.action?.enum?.includes(input.action) ||
+        ((input.action === 'plan' || key === 'fresh') && (fields.assessments || fields.columns)))) return done
+    return { kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', id: prefix + key, name, input }] }
+  }
   if (rows.some(r => r.is_error)) return done
   if (!request.tools?.some(tool => tool.name === 'ResearchStudy') && !seen('discover')) {
     return request.tools?.some(tool => tool.name === 'ToolSearch')
@@ -160,7 +165,6 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     const start = response(rows, 'draft')
     const end = response(rows, 'append')
     if (!seen('draft')) {
-      const fields = request.tools?.find(tool => tool.name === 'ResearchStudy')?.input_schema?.properties
       if (!fields?.action?.enum?.includes('stage') || !fields.edits) return done
       const source = original('inspectTemplate')
       if (!source) return done

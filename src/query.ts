@@ -39,7 +39,7 @@ import { BUSINESS_ERROR_CODES } from './constants/businessErrors.js'
 import { ImageSizeError } from './utils/imageValidation.js'
 import { ImageResizeError } from './utils/imageResizer.js'
 import { findToolByName, type ToolUseContext } from './Tool.js'
-import { nativeStudyTool, withStudyWriter } from './query/studyWriter.js'
+import { nativeStudyTool, withStudyOpening, withStudyWriter } from './query/studyWriter.js'
 import { asSystemPrompt, type SystemPrompt } from './utils/systemPromptType.js'
 import type {
   AssistantMessage,
@@ -768,8 +768,9 @@ async function* queryLoop(
           stopWatching = projection?.watchRevocation(() => { contextRevoked = true })
           if (contextRevoked) break
           const visibleRows = projection?.messages ?? messagesForQuery
-          const filter = modelTools.some(tool => tool.name === 'ResearchStudy')
-            ? studyPublicationFilter(visibleRows, toolUseContext.agentId)
+          const hasStudy = modelTools.some(tool => tool.name === 'ResearchStudy')
+          const studyFilter = hasStudy ? studyPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
+          const filter = hasStudy ? studyFilter
             : modelTools.some(tool => tool.name === 'ResearchLibrary')
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
           const discardedWrite = retryStudy && getDiscardedStudyWrite(retryStudy)
@@ -780,6 +781,8 @@ async function* queryLoop(
             maxOutputTokensRecoveryCount > 0,
           )
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
+          const openingStudy = hasStudy && !activeStudy && !studyFilter?.hasPlan &&
+            !projection && !retryStudy && !toolUseContext.agentId
           studyResponse = activeStudy && !retryStudy ? createStudyResponseTrace() : undefined
           const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep
           const sharedAttempts = toolUseContext.apiAttemptBudget
@@ -839,7 +842,8 @@ async function* queryLoop(
             // A few compatible endpoints select tools even with choice=none.
             // Retain prior tool results but offer no new actions on delivery.
             tools: delivery ? [] : retryTool ? [retryTool]
-              : activeStudy ? withStudyWriter(modelTools, messagesForQuery) : modelTools,
+              : activeStudy ? withStudyWriter(modelTools, messagesForQuery)
+                : openingStudy ? withStudyOpening(modelTools) : modelTools,
             signal: projection?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {

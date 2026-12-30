@@ -704,7 +704,7 @@ export function libraryPublicationFilter(rows: readonly Message[], agentId?: str
 }
 
 /** Construct once per visible main-turn request. No reader, model or mutable session state. */
-export function studyPublicationFilter(rows: readonly Message[], agentId?: string): ((text: string) => string) | undefined {
+export function studyPublicationFilter(rows: readonly Message[], agentId?: string) {
   if (agentId) return
   const index = rows.findLastIndex(isRecallPrompt)
   if (index < 0 || rows.length - index > 4096) return
@@ -718,5 +718,7 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
   if (!plan && !explicit) return
   const papers = plan ? reviewedPapers(history, plan.index) : []
   const literature = (plan?.input as { purpose?: string } | undefined)?.purpose === 'literature'
-  return text => display(text, papers, literature, true)
+  // A reviewed plan can outlive its reminder. Share this verified result with
+  // tool advertisement without a second scan or any cross-turn state.
+  return Object.assign((text: string) => display(text, papers, literature, true), { hasPlan: !!plan })
 }

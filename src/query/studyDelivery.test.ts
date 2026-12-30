@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../scripts/pr/test-environment.js'
 import type { StreamEvent } from '../types/message.js'
-import type { ToolUseContext } from '../Tool.js'
+import type { Tool, ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 import type { EffortValue } from '../utils/effort.js'
 
@@ -81,11 +81,12 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     ] })
     const report = [user, inventory, listed, reportPlan, reportStart, old, revise, review, partial]
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
-    async function capture(active: boolean | 'inventory' | 'report', maxTurns: number, effort: EffortValue | undefined,
+    async function capture(active: boolean | 'inventory' | 'report' | 'subagent', maxTurns: number, effort: EffortValue | undefined,
       override = false, retryFile?: 'review' | 'file' | 'exhausted' | 'cutoff') {
       let state = getDefaultAppState()
       state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
       const context = {
+        ...(active === 'subagent' && { agentId: 'study-worker' }),
         options: {
           commands: [], debug: false, mainLoopModel: 'fixture-model',
           tools: retryFile ? [ResearchStudyTool, FileWriteTool, FileReadTool] : [ResearchStudyTool],
@@ -100,14 +101,16 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         messages: [],
       } as ToolUseContext
       const calls: unknown[] = []
+      let advertised: Tool | undefined
       const params: QueryParams = {
         messages: active === 'report' ? report : active === 'inventory' ? [start, inventory, listed]
-          : retryFile ? [user, plan, result, review, partial] : active ? [user, plan, result] : [user],
+          : retryFile ? [user, plan, result, review, partial] : active === true ? [user, plan, result] : [user],
         systemPrompt: asSystemPrompt([]),
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns, toolUseContext: context,
         canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
         deps: {
           async *callModel({ messages, thinkingConfig, options, tools }) {
+            advertised ??= tools.find(tool => tool.name === ResearchStudyTool.name)
             if (active === 'report') {
               const sent = JSON.stringify(messages)
               expect(sent).toContain('private-catalog')
@@ -182,6 +185,18 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       }
       const attempts = retryFile === 'cutoff' ? Math.min(4, maxTurns) : 1
       expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : attempts)
+      if (!active || active === 'inventory') {
+        expect(advertised?.inputJSONSchema?.properties?.action).toEqual({ type: 'string', enum: ['plan', 'inspect'] })
+        expect(advertised?.inputJSONSchema?.properties).not.toHaveProperty('assessments')
+        expect(advertised?.inputSchema).toBe(ResearchStudyTool.inputSchema)
+        expect(advertised?.shouldDefer).toBe(ResearchStudyTool.shouldDefer)
+        expect(advertised?.searchHint).toBe(ResearchStudyTool.searchHint)
+        expect(context.options.tools[0]).toBe(ResearchStudyTool)
+      } else if (!retryFile && maxTurns > 1) {
+        // A reviewed plan can still be revised after its active reminder ends.
+        expect(advertised).toBe(ResearchStudyTool)
+        expect(advertised?.inputJSONSchema?.properties).toHaveProperty('assessments')
+      }
       if (retryFile === 'cutoff') {
         expect(failures).toHaveLength(1)
         expect(failures[0]).toContain('Unresolved objectives at the last review 1/1')
@@ -206,6 +221,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'max'
     const normal = { thinkingConfig: thinking, tools: 1, effort: 'high', override: false, advisor: 'fixture-advisor' }
     expect(await capture(false, 1, 'high')).toMatchObject(normal)
+    expect(await capture('subagent', 2, 'high')).toMatchObject(normal)
     expect(await capture('inventory', 1, 'high')).toMatchObject(normal)
     expect(await capture('inventory', 4, 'high')).toMatchObject(normal)
     expect(await capture(true, 2, 'high')).toMatchObject(normal)

@@ -1,13 +1,15 @@
-import { buildTool, type ToolDef } from '../../Tool.js'
+import { buildTool, type Tool, type ToolDef } from '../../Tool.js'
 import { nativeWriter } from '../../query/studyWriter.js'
 import { flattenActionUnionSchema } from '../ScheduledTaskTool/schema.js'
 import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
-import { baseStudyInput, runStudyAction, studyInvocation } from './study.js'
+import { baseStudyInput, openingStudyInput, runStudyAction, studyInvocation } from './study.js'
 
-const guidance = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
+const planning = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
 1. Plan once after a brief inventory. Group related metrics under a small number of falsifiable objectives with stable IDs and competing explanations. Choose literature for evidence in papers (including quantitative findings reported there), analysis for tests you will execute on data, design for protocols. Set matchFields when testing agreement or skill between physical measurements. A descriptive calculation on raw values alone does not test agreement. Set deliverable only for an explicitly requested file. Reserve write, readback, review and answer turns. A plan grants no file permissions.
-For event skill, predeclare a physical threshold, operator and CSI or ETS in objectives[].event. Specify the validTime column, baseline, unique site keys and matched forecast window. Hold the validation sample out of tuning. Test changes on the same cases before replication.
+For event skill, predeclare a physical threshold, operator and CSI or ETS in objectives[].event. Specify the validTime column, baseline, unique site keys and matched forecast window. Hold the validation sample out of tuning. Test changes on the same cases before replication.`
+
+const guidance = `${planning}
 2. Read permitted originals. For paged documents start at offset 0, follow each returned next separately with the same reader until null, then use the last complete receipt from inspect. Call inspect with just action to get receipt IDs, newest first. Use the 24-character id as source. Use the 12-character sourceHash only to match files. Wait for dependent results. Search snippets, summaries, generated files and delegates are leads only. For a literature idea, plan searches only for authorized public terms. Use WebSearch for each planned query. Inspect screening, read originals and follow citations. Include alternatives and null results. Report gaps. Empty searches cannot rule out contrary evidence.
 3. For complete unquoted CSV/TSV use analyze with objective, source, columns (reference, estimate, keys) and comparison for physical data. Share one comparison only via compare with source and alsoFor for the same table. Resolve metadata conflicts. Include time for complete calendar statistics in addition to raw scores. Blank/NA/N/A/null/NaN are missing. Use optional quality on columns or series only with a documented row flag and exact allowed codes. Count qualityRejected separately before checking missing values. Differences are estimate minus reference. Row numbers start at 1 after headers. MSE skill is 1 minus model MSE divided by baseline MSE.
 For one observed variable over time use series. Distinguish the row label, sampling interval and observation window. For timestamps without offsets supply the documented fixed zone and zoneProof. For window start or end also give durationMinutes and windowProof. Quote the original field definitions. If unknown, describe label values only. For a quantitative change use series.change with exact from and to ISO instants including offsets. Check endpoint status, elapsedMinutes and interior gaps. Never substitute another row or treat category codes as magnitudes. Do not infer event onset from the first match.
@@ -43,3 +45,16 @@ export const ResearchStudyTool = buildTool({
     return { type: 'tool_result', tool_use_id: toolUseID, content: JSON.stringify(data) }
   },
 } satisfies ToolDef<typeof studyInvocation, Record<string, unknown>>)
+
+// Before a plan, every other action would only ask the model to plan first.
+// Execution and discovery use the registered tool throughout.
+const openingHint = planning + ' Use inspect to list receipts. Plan only authorized public searches. A successful plan exposes the analysis and review actions.'
+let openingView: Tool | undefined
+export function openingStudyTool() {
+  return openingView ??= {
+    ...ResearchStudyTool,
+    inputJSONSchema: flattenActionUnionSchema(openingStudyInput),
+    async description() { return openingHint },
+    async prompt() { return openingHint },
+  }
+}
