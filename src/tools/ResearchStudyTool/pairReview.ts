@@ -187,14 +187,21 @@ function magnitude(n: bigint) {
   return n < 0n ? -n : n
 }
 
+function direction(difference: bigint) {
+  return difference === 0n ? 'zero' : difference > 0n ? 'positive' : 'negative'
+}
+
 function skillSign(difference: bigint, control: bigint) {
-  return control === 0n ? 'undefined' : difference === 0n ? 'zero' : difference > 0n ? 'positive' : 'negative'
+  return control === 0n ? 'undefined' : direction(difference)
 }
 
 /** Recheck both forecasts on the *same* complete triples. Count the sign
  * of 1 - SSE(estimate)/SSE(baseline) after removing each original row.
+ * Optionally compare MAE(baseline) - MAE(estimate) on those same rows.
  * This is a sensitivity check, not another sample or a significance test. */
-export function reviewBaseline(text: string, columns: Columns, statistics: ReturnType<typeof scoreTable>) {
+export function reviewBaseline(
+  text: string, columns: Columns, statistics: ReturnType<typeof scoreTable>, includeAbsolute = false,
+) {
   const selected = columnSpec.safeParse(columns)
   if (!selected.success || !selected.data.baseline || statistics?.aggregate !== undefined ||
       !statistics?.paired || !statistics.baseline || !statistics.diagnostics?.baseline) return
@@ -214,16 +221,22 @@ export function reviewBaseline(text: string, columns: Columns, statistics: Retur
   const discrepancies = [...model.discrepancies, ...control.discrepancies.map(key => 'baseline.' + key)]
   function at(i: number) {
     const reference = sample.reference[i]!
-    const baseline = squared(sample.baseline[i]! - reference)
-    return { baseline, gain: baseline - squared(sample.estimate[i]! - reference) }
+    const baseError = sample.baseline[i]! - reference
+    const modelError = sample.estimate[i]! - reference
+    const baseline = squared(baseError)
+    // Convert each residual before subtraction. A rounded row difference
+    // can lose the entire margin when large errors cancel across rows.
+    const absolute = includeAbsolute ? exact(Math.abs(baseError)) - exact(Math.abs(modelError)) : 0n
+    return { baseline, gain: baseline - squared(modelError), absolute }
   }
   const { pairedRows, excludedRows } = model
-  let energy = 0n, gain = 0n
+  let energy = 0n, gain = 0n, absoluteGain = 0n
   let improved = 0, worsened = 0
   for (let i = 0; i < pairedRows; i++) {
     const row = at(i)
     energy += row.baseline
     gain += row.gain
+    if (includeAbsolute) absoluteGain += row.absolute
     if (row.gain > 0n) improved++
     if (row.gain < 0n) worsened++
   }
@@ -237,6 +250,10 @@ export function reviewBaseline(text: string, columns: Columns, statistics: Retur
 
   const full = skillSign(gain, energy)
   const counts = { positive: 0, negative: 0, zero: 0, undefinedCount: 0 }
+  // The common row count is positive even when the baseline is perfect.
+  const absoluteDirection = direction(absoluteGain)
+  const absoluteCounts = { positive: 0, negative: 0, zero: 0 }
+  let firstAbsoluteChange: number | undefined
   let firstChangedRow: number | undefined
   if (pairedRows > 1) {
     for (let i = 0; i < pairedRows; i++) {
@@ -245,11 +262,22 @@ export function reviewBaseline(text: string, columns: Columns, statistics: Retur
       if (sign === 'undefined') counts.undefinedCount++
       else counts[sign]++
       if (sign !== full) firstChangedRow ??= sample.ordinals[i]
+      if (includeAbsolute) {
+        const after = direction(absoluteGain - row.absolute)
+        absoluteCounts[after]++
+        if (after !== absoluteDirection) firstAbsoluteChange ??= sample.ordinals[i]
+      }
     }
   }
   return {
     verified: discrepancies.length === 0, discrepancies, pairedRows, excludedRows,
     improved, tied: pairedRows - improved - worsened, worsened, skillSign: full,
     ...(pairedRows > 1 && { leaveOneOut: { ...counts, ...(firstChangedRow && { firstChangedRow }) } }),
+    ...(includeAbsolute && { absolute: {
+      direction: absoluteDirection,
+      ...(pairedRows > 1 && { leaveOneOut: {
+        ...absoluteCounts, ...(firstAbsoluteChange && { firstChangedRow: firstAbsoluteChange }),
+      } }),
+    } }),
   }
 }

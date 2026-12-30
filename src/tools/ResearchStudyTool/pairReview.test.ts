@@ -155,6 +155,50 @@ test('checks only the original pairs when the caller explicitly omits a calendar
 
 const triple = { ...pair, baseline: 'z' }
 
+test('MAE and MSE can favor opposite forecasts on the same QC-filtered triples', () => {
+  const text = 'x,y,z,q\nNA,5,7,A\n0,0,50,R\n0,0,NA,A\n0,NA,8,A\n10,16,7,A\n10,10,13,A\n10,10,8,A'
+  const columns = { ...triple, quality: { column: 'q', allow: ['A'] } }
+  const stats = scoreTable(text, columns)
+  const original = reviewBaseline(text, columns, stats)
+  expect(original).not.toHaveProperty('absolute')
+  expect(stats).toMatchObject({ paired: { mae: 2 }, baseline: { mae: 8 / 3 }, missing: 3, qualityRejected: 1 })
+  const result = reviewBaseline(text, columns, stats, true)
+  expect(result).toMatchObject({
+    verified: true, pairedRows: 3, excludedRows: 4, skillSign: 'negative',
+    absolute: { direction: 'positive', leaveOneOut: { positive: 1, negative: 1, zero: 1, firstChangedRow: 6 } },
+  })
+  expect(result).toEqual({ ...original, absolute: result!.absolute })
+})
+
+test('absolute error comparisons allow perfect baselines and count deletions that create or break ties', () => {
+  const check = (rows: string) => {
+    const text = 'x,y,z\n' + rows
+    return reviewBaseline(text, triple, scoreTable(text, triple), true)
+  }
+  expect(check('0,0,0\n2,0,2')).toMatchObject({
+    verified: true, skillSign: 'undefined',
+    absolute: { direction: 'negative', leaveOneOut: { positive: 0, negative: 1, zero: 1, firstChangedRow: 2 } },
+  })
+  expect(check('0,0,0\n1,1,1')?.absolute).toEqual({
+    direction: 'zero', leaveOneOut: { positive: 0, negative: 0, zero: 2 },
+  })
+  expect(check('0,-1,0\n1,1,2')?.absolute).toEqual({
+    direction: 'zero', leaveOneOut: { positive: 1, negative: 1, zero: 0, firstChangedRow: 1 },
+  })
+  expect(check('3,5,3')?.absolute).toEqual({ direction: 'negative' })
+})
+
+test('absolute error direction survives cancellation even when both reported means round to the same value', () => {
+  for (const small of [1, Number.MIN_VALUE]) {
+    const text = 'x,y,z\n0,' + small + ',1e180\n0,1e180,0'
+    const stats = scoreTable(text, triple)
+    expect(stats.paired!.mae).toBe(stats.baseline!.mae)
+    expect(reviewBaseline(text, triple, stats, true)?.absolute).toEqual({
+      direction: 'negative', leaveOneOut: { positive: 1, negative: 1, zero: 0, firstChangedRow: 2 },
+    })
+  }
+})
+
 test('the baseline recheck uses one common sample and identifies a single row that reverses MSE skill', () => {
   const text = 'x,y,z,q\nNA,0,0,X\n1,1,NA,A\n0,0,5,A\n0,4,1,A\n0,2,2,A\n0,1,2,A'
   const columns = { ...triple, quality: { column: 'q', allow: ['A'] } }
