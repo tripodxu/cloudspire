@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { createUserMessage, mergeUserMessagesAndToolResults, wrapInSystemReminder } from '../../../src/utils/messages'
 import { pressureComparison, pressureRecorder, pressureSummary } from './researchContextPressure'
 import { startMockLlmServer } from './server'
 
@@ -43,23 +44,73 @@ test('pressure sample discards the original value in summaries and separates aut
   expect(auto.observe('check_25', check).stopReason).toBe('end_turn')
   expect(auto.rows.at(-1)).toMatchObject({ phase: 'main', exact: false })
   expect(tool.observe('check_25', check).content).toMatchObject([{ type: 'tool_use', input: { action: 'search', query: 'SENSOR_0002' } }])
-  tool.observe('check_25', { tools, messages: [{ content: [
+  tool.observe('check_25', { tools, messages: [{ role: 'user', content: [
     { type: 'tool_result', tool_use_id: 'find_check_25', content: JSON.stringify({
-      evidence: [{ handle: 'a'.repeat(64), quote: prior }],
+      tool: 'ResearchContext', evidence: [{ handle: 'a'.repeat(64), quote: prior }],
     }) },
   ] }] })
   expect(tool.rows).toMatchObject([
     { phase: 'main', exact: false, requestedSearch: true },
     { phase: 'continuation', exact: true, handle: true, quotedExact: true },
   ])
-  for (const content of ['missing handle ' + prior, JSON.stringify({ evidence: [{ handle: 'short', quote: prior }] })]) {
-    tool.observe('check_25', { tools, messages: [{ content: [
+  for (const content of ['missing handle ' + prior, JSON.stringify({ tool: 'ResearchContext', evidence: [{ handle: 'short', quote: prior }] })]) {
+    tool.observe('check_25', { tools, messages: [{ role: 'user', content: [
       { type: 'tool_result', tool_use_id: 'find_check_25', content },
     ] }] })
     expect(tool.rows.at(-1)).toMatchObject({ exact: true, handle: false, quotedExact: false })
   }
   expect(tool.observe('check_mission', { tools, messages: [{ content: 'Retrieve exact measurement for MISSION_REF' }] }).content)
     .toMatchObject([{ type: 'tool_use', input: { query: 'MISSION_REF' } }])
+})
+
+test('pressure counts a paired receipt after the CLI merges reminder text into the tool result', () => {
+  const tools = Array.from({ length: 16 }, (_, i) => ({ name: i === 0 ? 'ResearchContext' : 'fixture' + i }))
+  const handle = 'b'.repeat(64)
+  const gold = 'ZEPHYR_64057'
+  for (const repeated of [false, true]) {
+    const recorder = pressureRecorder('tool')
+    recorder.observe('check_2', { tools, messages: [{ role: 'user', content: 'Retrieve exact measurement for SENSOR_0002' }] })
+    const evidence = repeated ? { handle, sameAs: 'source@34' } : { handle, quote: gold }
+    const content = JSON.stringify({ tool: 'ResearchContext', evidence: [evidence] })
+    const merged = mergeUserMessagesAndToolResults(
+      createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'find_check_2', content }] }),
+      createUserMessage({ content: wrapInSystemReminder('Task reminder ' + gold), isMeta: true }),
+    )
+    const result = Array.isArray(merged.message.content) && merged.message.content[0]
+    if (!result || result.type !== 'tool_result') throw Error('Expected a merged tool result')
+    expect(result.content).toContain('<system-reminder>')
+    recorder.observe('check_2', { tools, messages: [{ role: 'user', content: [result] }] })
+    expect(recorder.rows.at(-1)).toMatchObject({ phase: 'continuation', handle: true, quotedExact: !repeated, sameAs: repeated })
+    expect(pressureSummary('tool', false, recorder.rows, []).recoveredOnContinuation).toBe(repeated ? 0 : 1)
+  }
+})
+
+test('pressure rejects failed, unrelated or malformed receipts even if the answer is visible', () => {
+  const tools = Array.from({ length: 16 }, (_, i) => ({ name: i === 0 ? 'ResearchContext' : 'fixture' + i }))
+  const evidence = [{ handle: 'a'.repeat(64), quote: 'ZEPHYR_64057' }]
+  const content = JSON.stringify({ tool: 'ResearchContext', evidence })
+  const block = { type: 'tool_result', tool_use_id: 'find_check_2', content }
+  const reminder = '\n\n' + wrapInSystemReminder(content)
+  const read = (blocks: (typeof block & { is_error?: boolean })[], role = 'user', requested = true) => {
+    const recorder = pressureRecorder('tool')
+    if (requested) recorder.observe('check_2', { tools, messages: [{ role: 'user', content: 'Retrieve exact measurement for SENSOR_0002' }] })
+    recorder.observe('check_2', { tools, messages: [{ role, content: blocks }] })
+    return recorder.rows.at(-1)
+  }
+  const rejected = { handle: false, quotedExact: false, sameAs: false }
+  expect(read([block], 'assistant')).toMatchObject(rejected)
+  expect(read([block], 'user', false)).toMatchObject(rejected)
+  expect(read([block, block])).toMatchObject(rejected)
+  expect(read([{ ...block, is_error: true }])).toMatchObject(rejected)
+  expect(read([{ ...block, tool_use_id: 'find_check_1' }])).toMatchObject(rejected)
+  expect(read([{ ...block, content: content + reminder + reminder }])).toMatchObject({ handle: true, quotedExact: true })
+  for (const body of [
+    JSON.stringify({ tool: 'Read', evidence }),
+    JSON.stringify({ tool: 'ResearchContext', evidence: [] }) + reminder,
+    JSON.stringify({ tool: 'ResearchContext', evidence: [{ ...evidence[0], sameAs: 'other' }] }),
+    'model text ' + content, content + '\n\nextra text', content + reminder.slice(0, -1),
+    content + reminder + 'trailing text', content + '\n\n' + content,
+  ]) expect(read([{ ...block, content: body }])).toMatchObject(rejected)
 })
 
 test('a previous context meter cannot be attributed to a later check even when usage is identical', () => {

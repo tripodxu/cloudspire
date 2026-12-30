@@ -67,12 +67,17 @@ function searchReceipt(value: unknown): SearchQuote[] {
   // handles and repeated-quote pointers are not new evidence.
   if (typeof value !== 'string') return []
   try {
-    const { evidence } = JSON.parse(value)
-    if (!Array.isArray(evidence)) return []
+    // mergeUserMessagesAndToolResults appends wrapped reminders after the
+    // single-line JSON receipt. Never search reminder text for evidence.
+    const [receipt, ...reminders] = value.split('\n\n<system-reminder>\n')
+    const end = '\n</system-reminder>'
+    if (reminders.some(text => !text.endsWith(end) || /<\/?system-reminder>/.test(text.slice(0, -end.length)))) return []
+    const { tool, evidence } = JSON.parse(receipt!)
+    if (tool !== 'ResearchContext' || !Array.isArray(evidence)) return []
     return evidence.flatMap<SearchQuote>(item => {
       if (typeof item?.handle !== 'string' || !/^[a-f0-9]{64}$/.test(item.handle)) return []
-      if (typeof item.quote === 'string' && item.quote) return [{ quote: item.quote as string, repeated: false }]
-      if (typeof item.sameAs === 'string' && item.sameAs) return [{ quote: '', repeated: true }]
+      if (typeof item.quote === 'string' && item.quote && item.sameAs === undefined) return [{ quote: item.quote, repeated: false }]
+      if (typeof item.sameAs === 'string' && item.sameAs && item.quote === undefined) return [{ quote: '', repeated: true }]
       return []
     })
   } catch {
@@ -112,15 +117,19 @@ export function pressureRecorder(mode: Mode) {
     rows,
     observe(turn: string, request: MockRequest & { max_tokens?: number }) {
       const { tools, system, messages } = request
-      const tail = messages?.at(-1)?.content
+      const message = messages?.at(-1)
+      const tail = message?.content
       const last = JSON.stringify(tail ?? '')
       const body = JSON.stringify(messages ?? [])
-      const result = Array.isArray(tail) && tail.find(block => block.type === 'tool_result')
+      const results = Array.isArray(tail) ? tail.filter(block => block.type === 'tool_result') : []
       const phase: Phase = last.includes('CRITICAL: Respond with TEXT ONLY') ? 'compaction'
-        : (tools?.length ?? 0) <= 15 ? 'auxiliary' : result ? 'continuation' : 'main'
+        : (tools?.length ?? 0) <= 15 ? 'auxiliary' : results.length ? 'continuation' : 'main'
       const hasTool = !!tools?.some(tool => tool.name === 'ResearchContext')
       const answer = reply(mode, turn, phase, last, hasTool)
-      const evidence = result && !result.is_error && result.tool_use_id === 'find_' + turn
+      const matching = results.filter(block => block.tool_use_id === 'find_' + turn)
+      const result = matching.length === 1 ? matching[0] : undefined
+      const evidence = message?.role === 'user' && result && !result.is_error &&
+        rows.findLast(row => row.turn === turn && row.phase === 'main')?.requestedSearch
         ? searchReceipt(result.content) : []
       const stageNames = stages.filter(s => body.includes(s))
       let wireBytes = 0
