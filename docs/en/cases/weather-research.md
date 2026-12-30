@@ -67,7 +67,7 @@ Use one table with separate observation, baseline and candidate columns. Send th
 
 > Keep only QC = 01, compare MAE and RMSE of candidate and baseline against obs and deliver a report
 
-Both forecasts use rows that pass the quality filter and have all three values. Check the sample size and exclusions first. A few large errors affect RMSE more strongly, so MAE and RMSE can rank the forecasts differently. Asking for “error” defaults to mean squared error (MSE). Asking only for bias gives signed forecast minus observation differences. If removing one row changes the ranking, the result is sensitive to the sample. Data row 1 follows the header. Test independent events before generalizing.
+Both forecasts use rows that pass the quality filter and have all three values. Check the sample size and exclusions first. The three-column comparison subtracts the original decimal values. The displayed metrics are rounded, so check the reported ranking before declaring a tie. A few large errors affect RMSE more strongly, so MAE and RMSE can rank the forecasts differently. Asking for “error” defaults to mean squared error (MSE). Asking only for bias gives signed forecast minus observation differences. If removing one row changes the ranking, the result is sensitive to the sample. Data row 1 follows the header. Test independent events before generalizing.
 
 Choose **Export Markdown** to save the report. The app rereads the file and checks its SHA-256 and the active session before exporting. Recalculate if the file changes. Review the file name, headers and filters before sharing the report.
 
