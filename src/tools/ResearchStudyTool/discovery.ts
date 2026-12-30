@@ -1,6 +1,47 @@
+import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import type { StudyReceipt } from './receipts.js'
+
+export const plannedSearch = z.strictObject({
+  angle: z.enum(['primary', 'alternative', 'counter', 'citation']),
+  query: z.string().min(2).max(240),
+})
+
+type Goals = readonly { id: string, searches?: z.infer<typeof plannedSearch>[] }[]
+
+export function validSearches(purpose: string, goals: Goals) {
+  const queries = goals.flatMap(goal => (goal.searches ?? []).map(item => item.query.trim()))
+  return !queries.length || (purpose === 'literature' && queries.length <= 8 &&
+    queries.every(query => query.length >= 2 && !/[\r\n]/.test(query)) && new Set(queries).size === queries.length)
+}
+
+export function searchKey(query: string) {
+  return fingerprint(['WebSearch', query.trim()])
+}
+
+// A plan is not proof of execution. Match only subsequent paired calls and
+// report the latest attempt without erasing earlier failures or leaking terms.
+export function searchProgress(goals: Goals, receipts: StudyReceipt[], since: number, truncated: boolean) {
+  return goals.flatMap(({ id, searches }) => (searches ?? []).map(({ angle, query }, index) => {
+    const key = searchKey(query)
+    const runs = receipts.filter(row => row.started > since && row.queryKey === key)
+    const latest = runs.at(-1)
+    const search = latest?.search
+    const status = !latest ? (truncated ? 'unavailable' : 'notRun')
+      : latest.state === 'failed' ? 'failed'
+      : !search ? 'unavailable'
+      : search.partial ? 'partial'
+      : search.hits.length ? 'hits' : 'empty'
+    return {
+      objective: id, angle, position: index + 1, status, attempts: runs.length,
+      failures: runs.filter(row => row.state === 'failed').length,
+      ...(latest && { receipt: latest.id }),
+      ...(search && { hits: search.hits.length }),
+      ...(search?.hits[0] && { firstHit: search.hits[0].hit }),
+    }
+  }))
+}
 
 type Hit = { key: string; kind: 'doi' | 'arxiv' | 'pmid' | 'page'; hit: number }
 
@@ -70,8 +111,10 @@ export function discoverySummary(receipts: StudyReceipt[], truncated: boolean) {
     if (row.search.partial) partial++
     for (const { key, hit, kind } of row.search.hits) {
       const item = works.get(key) ?? { kind, ranks: new Map<string, Pointer>() }
-      const earlier = item.ranks.get(row.requestDigest)
-      if (!earlier || hit < earlier.hit) item.ranks.set(row.requestDigest, { receipt: row.id, hit })
+      // Changing a domain filter does not turn the same terms into another vote.
+      const query = row.queryKey ?? row.requestDigest
+      const earlier = item.ranks.get(query)
+      if (!earlier || hit < earlier.hit) item.ranks.set(query, { receipt: row.id, hit })
       works.set(key, item)
     }
   }

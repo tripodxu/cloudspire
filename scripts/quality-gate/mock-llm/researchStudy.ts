@@ -89,7 +89,8 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   }
   if (destination === 'literature') {
     if (!seen('paper_plan')) return call('paper_plan', { action: 'plan', purpose: 'literature', objectives: [
-      { id: 'gain', question: 'Is there a gain?', test: 'Compare estimates', alternative: 'Site effects' },
+      { id: 'gain', question: 'Is there a gain?', test: 'Compare estimates', alternative: 'Site effects',
+        searches: [{ angle: 'counter', query: 'site replication null findings' }] },
     ] })
     if (!seen('positive')) return call('positive', { file_path: first }, 'Read')
     if (!seen('negative')) return call('negative', { file_path: second }, 'Read')
@@ -340,6 +341,10 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const study = await turn(JSON.stringify([...papers, 'literature']))
     const synthesis = response(study, 'synthesis')
     assert.equal(synthesis?.status, 'partial')
+    const unrun = [{ objective: 'gain', angle: 'counter', position: 1, status: 'notRun', attempts: 0, failures: 0 }]
+    assert.deepEqual(response(study, 'screen')?.screening, unrun)
+    assert.deepEqual(synthesis.screening, unrun)
+    assert.doesNotMatch(JSON.stringify([response(study, 'screen'), synthesis]), /site replication null findings/)
     assert.equal(synthesis.assessments[0].synthesis.conflict, true)
     assert.deepEqual(synthesis.assessments[0].links.map((link: { via: string }) => link.via), ['paper', 'paper'])
     assert.deepEqual(synthesis.assessments[0].synthesis.groups, [[0], [1]])

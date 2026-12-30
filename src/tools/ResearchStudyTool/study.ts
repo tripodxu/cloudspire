@@ -12,7 +12,7 @@ import { checkReportCitations } from './publications.js'
 import { paperScopeIssue } from './paperScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
-import { discoverySummary } from './discovery.js'
+import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
 import { recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
 import { fullReview, note, objective, review, reviewInvocation, reviewRepair, type ReviewLink } from './review.js'
@@ -25,6 +25,8 @@ const plan = z.strictObject({
     .describe('Only if the user requested a file, identify the primary output. Omit for chat or read-only work.'),
   objectives: z.array(z.strictObject({
     id: objective, question: note, test: note, alternative: note,
+    searches: z.array(plannedSearch).min(1).max(4).optional()
+      .describe('Literature only, if public search is permitted. Plan distinct public queries, up to eight overall. Never include private terms. No searches are executed here.'),
     event: eventSpec.optional().describe('Analysis only. Predeclare event skill for a common forecast window, one station or cell per row.'),
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
   })).min(1).max(8),
@@ -68,7 +70,8 @@ const revise = (code: IssueCode, advice: string, id?: string) =>
   ({ status: 'revise' as const, issues: [{ code, advice, ...(id && { objective: id }) }] })
 
 function validPlan(input: Plan) {
-  return new Set(input.objectives.map(row => row.id)).size === input.objectives.length &&
+  return validSearches(input.purpose, input.objectives) &&
+    new Set(input.objectives.map(row => row.id)).size === input.objectives.length &&
     (input.purpose === 'analysis' || !input.objectives.some(row => row.event))
 }
 
@@ -703,17 +706,20 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       (assessments.some(row => row.cases)
         ? 'Report event counts, missed events, tradeoffs and deletion sensitivity. Limit conclusions to the observed windows. Different windows can share a weather system. '
         : '') +
-      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Cite short exact quotes by receipt lines (line–endLine, one-based). Never infer printed pages. Match each number to its population, variable, aggregation and time span. Distinguish sampling, event separation, duration and reporting windows. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
+      (citesBody ? 'Give each original its exact title, year and printed DOI when available. For a direct quote, copy the accepted quote field verbatim from the matching review input. Keep source and one-based receipt lines (line–endLine) together, one source per item. Paraphrase without quotation marks if unsure. Never infer printed pages or authors. Match each number to its population, variable, aggregation and time span. Distinguish sampling, event separation, duration and reporting windows. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
       (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 
 export function runStudyAction(input: StudyAction, messages: readonly Message[], agentId?: string): Record<string, unknown> {
-  const history = collectStudyReceipts(messages, agentId, input.action === 'inspect' && !input.offset)
+  const screen = input.action === 'review' || (input.action === 'inspect' && !input.offset)
+  const history = collectStudyReceipts(messages, agentId, screen)
   const { action } = input
   if (!history.available) return { action, status: 'unavailable', next: 'No intact main research turn. Re-read sources in the main conversation.' }
   const sources = studySources(history.receipts)
   const state = restore(history, sources)
+  const screening = screen && state?.plan.purpose === 'literature'
+    ? searchProgress(state.plan.objectives, history.receipts, state.index, history.truncated) : []
   if (input.action === 'inspect') {
     const offset = input.offset ?? 0
     const drafts = state ? [...currentDrafts(history, state.index).values()].map(({ id, parts, bytes }) => ({ id, parts, bytes })) : []
@@ -723,6 +729,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       ...(drafts.length > 0 && { drafts }),
       ...(!offset && state?.trials.size && { trials: [...state.trials.values()].slice(-8).map(row => row.entry) }),
       ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated) }),
+      ...(screening.length && { screening }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state,
@@ -736,7 +743,10 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   }
   if (input.action === 'plan') {
     if (!validPlan(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
-      return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Use events only in analysis. Record corrections and negative results in review.') }
+      const advice = !validSearches(input.purpose, input.objectives)
+        ? 'Use up to eight distinct nonblank public queries only for a literature review with permission to search. Omit searches for local work.'
+        : 'Keep the original plan and unique objective IDs. Use events only in analysis. Record corrections and negative results in review.'
+      return { action, ...revise('plan', advice) }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
       ...(input.deliverable && { delivery: input.deliverable === 'program'
@@ -746,7 +756,9 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       next: input.deliverable === 'program'
         ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
         : input.purpose === 'literature'
-        ? 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
+        ? (input.objectives.some(row => row.searches)
+          ? 'Run each permitted query with WebSearch after this plan. Inspect screening by objective and 1-based position. Disclose missed, empty, partial or failed searches. '
+          : '') + 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
         : input.purpose === 'design'
           ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Do not run the experiment.'
           : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs. Record command outcomes with trial. ' +
@@ -756,7 +768,12 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'stage') return stageSection(input, history, state.index)
-  if (input.action === 'review') return { action, ...reviewStudy(input, state, history) }
+  if (input.action === 'review') {
+    const result = reviewStudy(input, state, history)
+    if (!screening.length) return { action, ...result }
+    return { action, ...result, screening,
+      coverageNote: 'Report which planned directions were searched after the plan and any gaps. Search hits are leads only. An empty result cannot rule out other findings.' }
+  }
   if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
   if (input.action === 'compare') {
     const ids = [input.objective, ...input.alsoFor ?? []]

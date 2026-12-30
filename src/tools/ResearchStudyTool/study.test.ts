@@ -442,6 +442,66 @@ test('a late TaskOutput cannot revive an old execution or retire a newer verifie
     .toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
 })
 
+test('planned literature searches bind only executed, visible requests to the relevant objective', () => {
+  const s = session()
+  const searches = [
+    { angle: 'primary', query: 'private proposal phase' },
+    { angle: 'alternative', query: 'alternative predictor' },
+    { angle: 'counter', query: 'null replication' },
+    { angle: 'citation', query: 'cited by original' },
+  ]
+  const idea = { ...plan, purpose: 'literature', objectives: [{ ...plan.objectives[0], searches }] }
+  const hit = { title: 'Hidden headline', url: 'https://example.invalid/article' }
+  const found = (query: string, reported = query, partial = false) => {
+    const links = 'Links: ' + JSON.stringify([hit])
+    const warning = 'Partial search. Unusable links omitted.'
+    s.record('WebSearch', { query, allowed_domains: ['example.invalid'] }, partial ? links + '\n' + warning : links, false,
+      { query: reported, results: [{ content: [hit] }, ...(partial ? [warning] : [])] })
+  }
+  found('cited by original')
+  const planned = s.run(idea)
+  expect(planned.status).toBe('planned')
+  found('private proposal phase extended')
+  s.record('WebSearch', { query: 'private proposal phase' }, 'Error', true)
+  found('alternative predictor', 'other request')
+  s.record('WebSearch', { query: 'null replication' }, 'No links found.', false,
+    { query: 'null replication', results: [{ content: [] }] })
+  expect(s.inspect()).toMatchObject({ screening: [
+    { objective: 'a', angle: 'primary', status: 'failed', attempts: 1 },
+    { angle: 'alternative', status: 'unavailable' }, { angle: 'counter', status: 'empty' },
+    { angle: 'citation', status: 'notRun', attempts: 0 },
+  ] })
+  found('private proposal phase')
+  const receipt = s.last()
+  found('cited by original', 'cited by original', true)
+  const checked = s.run(review({ verdict: 'blocked', limitation: 'Only titles are available.' }))
+  expect(checked).toMatchObject({ status: 'partial', screening: [
+    { status: 'hits', attempts: 2, failures: 1, receipt, firstHit: 1 },
+    { status: 'unavailable' }, { status: 'empty' }, { status: 'partial', firstHit: 1 },
+  ] })
+  const inspected = s.inspect()
+  expect(inspected).toMatchObject({ screening: checked.screening })
+  expect(JSON.stringify([planned, inspected, checked])).not.toMatch(/private proposal|headline|example\.invalid|null replication|alternative predictor|cited by original/i)
+  expect(s.run(review({ basis: { id: receipt, quote: hit.title }, verdict: 'inconclusive', limitation: 'No paper.' })).status).toBe('revise')
+  s.rows.push({ type: 'user', uuid: 'next', message: { content: 'New question' } })
+  expect(s.inspect()).not.toHaveProperty('screening')
+})
+
+test('planned searches stay optional, bounded and distinct across research questions', () => {
+  const search = { angle: 'primary', query: 'trial results' }
+  const goal = { ...plan.objectives[0], searches: [search] }
+  expect(session().run({ ...plan, objectives: [goal] }).status).toBe('revise')
+  const lit = { ...plan, purpose: 'literature' }
+  expect(session().run({ ...lit, objectives: [goal, { ...goal, id: 'b' }] }).status).toBe('revise')
+  expect(session().run({ ...lit, objectives: [{ ...goal, searches: [search, { ...search, query: '   ' }] }] }).status).toBe('revise')
+  const tooMany = Array.from({ length: 3 }, (_, i) => ({ ...goal, id: 'task' + i, searches:
+    ['primary', 'alternative', 'counter'].map(angle => ({ angle, query: angle + ' topic ' + i })) }))
+  expect(session().run({ ...lit, objectives: tooMany }).status).toBe('revise')
+  const s = session()
+  expect(s.run(lit).status).toBe('planned')
+  expect(s.inspect()).not.toHaveProperty('screening')
+})
+
 test('literature inspection fuses visible search hits by work and distinct query without turning leads into evidence', async () => {
   const { WebSearchTool } = await import('../WebSearchTool/WebSearchTool.js')
   const s = session()
@@ -450,15 +510,15 @@ test('literature inspection fuses visible search hits by work and distinct query
   const shared = 'https://doi.org/10.1111/Shared'
   const privateText = 'Private term that should not appear in the inspection'
   const hits = (urls: string[]) => urls.map(url => ({ url, title: privateText, summary: 'not original text' }))
-  const search = (query: string, urls: string[]) => {
+  const search = (query: string, urls: string[], options = {}) => {
     const results = [{ tool_use_id: 'search', content: hits(urls) }]
     const output = { query, results, durationSeconds: 1 }
     const block = WebSearchTool.mapToolResultToToolResultBlockParam(output, 'test')
-    s.record('WebSearch', { query }, String(block.content), false, output)
+    s.record('WebSearch', { query, ...options }, String(block.content), false, output)
     return s.last()
   }
   const first = search('primary trials', [preprint, 'https://arxiv.org/pdf/2409.13740v2.pdf', shared])
-  search('primary trials', [preprint])
+  search('primary trials', [preprint], { allowed_domains: ['arxiv.org'] })
   const second = search('negative results', ['https://example.invalid/doi/abs/10.1111/shared', 'https://example.invalid/extra'])
   s.record('WebSearch', { query: 'no results' }, 'No links found. An empty search does not establish that the claim is false.',
     false, { query: 'no results', results: [{ content: [] }] })

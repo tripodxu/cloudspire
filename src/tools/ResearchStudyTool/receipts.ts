@@ -3,7 +3,7 @@ import type { Message } from '../../types/message.js'
 import { stripLineNumberPrefix } from '../../utils/file.js'
 import { PERSISTED_OUTPUT_TAG, TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
 import { FILE_UNCHANGED_STUB } from '../FileReadTool/prompt.js'
-import { visibleSearch } from './discovery.js'
+import { searchKey, visibleSearch } from './discovery.js'
 import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
@@ -32,6 +32,7 @@ export type StudyReceipt = {
   generated?: boolean
   /** Search positions and opaque work keys are screening leads only. */
   search?: ReturnType<typeof visibleSearch>
+  queryKey?: string
   /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
   writtenDigest?: string
   writtenBy?: string
@@ -416,8 +417,9 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     } else if (call.tool === 'Read' && prior && prior.latest.index < call.started && prior.latest.writtenDigest) {
       receipt.writtenBy = prior.latest.id
     }
-    if (screen && call.tool === 'WebSearch' && result.state === 'ok' && record(metadata)) {
-      receipt.search = visibleSearch(text, call.input.query, metadata)
+    if (screen && call.tool === 'WebSearch' && typeof call.input.query === 'string') {
+      receipt.queryKey = searchKey(call.input.query)
+      if (result.state === 'ok' && record(metadata)) receipt.search = visibleSearch(text, call.input.query, metadata)
     }
     history.receipts.push(receipt)
   }
