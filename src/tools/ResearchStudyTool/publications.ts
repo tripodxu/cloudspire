@@ -141,7 +141,11 @@ const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
 const notePage = new RegExp(String.raw`^([,，;；][ \t]*)(${pageLabel})[ \t]*$`, 'u')
 const beforeQuote = new RegExp(String.raw`(?:^|[\s,，*_])(${pageLabel})[\s,，:>*_]*$`, 'u')
 const pageList = String.raw`[Pp]{2}\.[ \t]*${pageNumber}(?:[ \t]*[,，、][ \t]*${pageNumber})+`
-const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel}|${pageList})(?=[ \t]*(?:$|[)；;。!?！？]|\.(?!\d)))`, 'u')
+const pageEnd = String.raw`(?=[ \t*_]*(?:$|[)\r\n；;。!?！？|]|[,，、](?![ \t]*\d)|\.(?!\d)))`
+const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t*_]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel}|${pageList})${pageEnd}`, 'u')
+// Only a standalone, singular print-page label. Leave bibliography ranges,
+// statistical p-values and numbers followed by units alone.
+const prosePage = new RegExp(String.raw`(?:(?<=^|[\s(,，;；:：、|*_])[Pp]\.[ \t]*\d+|第[ \t]*\d+[ \t]*[页頁])${pageEnd}`, 'gu')
 const shortPageCitation = new RegExp(
   String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
 )
@@ -368,7 +372,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     mark(m.index, m[0], 'title', titleMatches)
   }
 
-  if (!spans.length) return raw
+  if (!literature && !spans.length) return raw
   let cursor = 0
   let previous: Span | undefined
   const offset = (index: number) => index === 0 ? 0 : positions[index] ?? (index === text.length ? raw.length : index)
@@ -406,6 +410,20 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       }
     }
     cursor = span.end
+  }
+  if (literature) {
+    // Visit only gaps between the sorted spans. Links, titles and bylines
+    // already have their own rules. A short quoted label can name a method.
+    let i = 0
+    for (const match of text.matchAll(prosePage)) {
+      const start = match.index
+      while (i < spans.length && spans[i]!.end <= start) i++
+      if (i < spans.length && spans[i]!.start <= start) continue
+      const before = text.slice(Math.max(spans[i - 1]?.end ?? 0, start - 48), start)
+      if (/[”"»」][ \t*_]*\([ \t*_]*$/u.test(before)) continue
+      // An exact quotation's line marker already queued above takes priority.
+      changes.push({ start, end: start + match[0].length, replacement: unverifiedPage })
+    }
   }
   // A rejected attribution takes precedence over a locator inside it.
   let result = ''

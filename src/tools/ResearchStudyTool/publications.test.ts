@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { Message } from '../../types/message.js'
+import type { AssistantMessage, Message, StreamEvent } from '../../types/message.js'
+import { createStudyDisplay } from '../../query/studyDisplay.js'
 import { studyPublicationFilter } from './publications.js'
 import { runStudyAction, studyInput } from './study.js'
 
@@ -82,6 +83,7 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   publish(valid)
   expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
   for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote),
+    valid + '\n\nThe methods differ (p. 82).',
     '“' + basis.quote + '” (Fixture, 2020, p. 99)', '“' + basis.quote + '” (〔unverified page · L42〕)']) {
     publish(bad)
     const rejected = s.run(review)
@@ -415,8 +417,12 @@ test('consecutive rejected citation items omit orphan page locators without losi
     const text = [...list, ...findings, ...list].join(newline)
     const out = checked(text)
     const notice = '- 〔未核验的引证已省略〕'
-    expect(out).toBe([notice, ...findings.map((line, i) =>
-      i === 0 || i === 3 ? line.replace(unknown, '〔引文未核验〕').replace('第 39 页', '〔页码未核验〕') : line), notice].join(newline))
+    const expected = findings.slice()
+    expected[0] = expected[0]!.replace(unknown, '〔引文未核验〕').replace('第 39 页', '〔页码未核验〕')
+    expected[3] = expected[3]!.replace(unknown, '〔引文未核验〕')
+    // Preserve the literal marker. It does not vouch for an adjacent page.
+    expected[expected.length - 1] = '- 〔引文未核验〕（同上，〔页码未核验〕）'
+    expect(out).toBe([notice, ...expected, notice].join(newline))
     expect(checked(out)).toBe(out)
   }
 })
@@ -445,6 +451,7 @@ test('a rejected quote cannot retain an attached page number or acquire a receip
     '13.1 mm。原文：' + unknown + '（第 345 页）。',
     '13.1 mm。原文：' + unknown + '（同上，p. 345）。',
     '13.1 mm. ' + unknown + ' (Ibid., pp. 345, 347).',
+    '13.1 mm. ' + unknown + ' (Ibid., pp. 345、347).',
     '| 13.1 mm | ' + unknown + ' (p. 345) |',
   ]) {
     const shown = checked(text)
@@ -458,6 +465,51 @@ test('a rejected quote cannot retain an attached page number or acquire a receip
   ]) expect(checked(text)).toBe(text.replace(unknown, '〔unverified quotation〕'))
   const literal = '~~~txt\n' + unknown + ' (p. 345)\n~~~'
   expect(checked(literal)).toBe(literal)
+})
+
+test('standalone print pages in findings never acquire the nearest quotation’s receipt lines', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const text = '## Results\nThe estimates differ (p. 812). A different method, **p. 93**.\n\np. 17'
+  const safe = checked(text)
+  expect(safe).toBe(text.replace(/p\. \d+/gu, '〔unverified page〕'))
+  expect(checked(safe)).toBe(safe)
+  const mixed = '“' + assessment.basis.quote + '”（**p. 45，回查行 6**）。\n' +
+    '其余结论（p. 76、p. 98）及另一段（第 24 页；L30–32）。'
+  const shown = checked(mixed)
+  expect(shown).toBe(mixed.replace('p. 45', '〔页码未核验 · L6〕').replace(/p\. \d+|第 24 页/gu, '〔页码未核验〕'))
+  expect(checked(shown)).toBe(shown)
+})
+
+test('a print page split across provider blocks stays out of both the preview and the transcript', () => {
+  const display = createStudyDisplay(studyPublicationFilter(reviewed().rows)!)
+  const frame = (event: object) => ({ type: 'stream_event', event }) as StreamEvent
+  const visible = ['A finding (p', '. 8', '9).'].flatMap((text, index) => {
+    const row = { type: 'assistant', uuid: String(index), message: { content: [{ type: 'text', text }] } } as AssistantMessage
+    return [frame({ type: 'content_block_start', index, content_block: { type: 'text', text: '' } }),
+      frame({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } }),
+      row, frame({ type: 'content_block_stop', index })].flatMap(item => display.push(item))
+  })
+  visible.push(...display.finish())
+  const preview = visible.flatMap(v => v.type === 'stream_event' && v.event.type === 'content_block_delta' &&
+    v.event.delta.type === 'text_delta' ? [v.event.delta.text] : []).join('')
+  const transcript = visible.flatMap(v => v.type === 'assistant' ? v.message.content : [])
+  expect(preview).toBe('A finding (〔unverified page〕).')
+  expect(transcript.map(block => block.type === 'text' && block.text).join('')).toBe(preview)
+})
+
+test('unrelated ranges, coordinates, links, code and non-literature answers retain their original text', () => {
+  const checked = studyPublicationFilter(reviewed().rows)!
+  for (const text of [
+    'Journal 27, 15–29, pp. 15–29. DOI: ' + first.doi, 'Estimate (p. 0.05), p. 12–15 mm; p. 3,141.',
+    'Read L6 and lines 30–35. 第 13 行，结果为 5.8，p < 0.01。',
+    'https://example.org/path/p.42 and [p. 57](https://example.org/doc).',
+    '`p. 77`\n~~~text\nResult (p. 55).\n~~~',
+  ]) expect(checked(text)).toBe(text)
+  const own = turn()
+  own.run({ ...own.plan, purpose: 'analysis' })
+  const text = 'Output (p. 17). 目录（第 8 页）。'
+  expect(studyPublicationFilter(own.rows)!(text)).toBe(text)
 })
 
 test('a local locator uses this exact quotation, not the reviewed seed, an inline page label or another edition', () => {
