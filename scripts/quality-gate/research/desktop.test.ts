@@ -6,6 +6,7 @@ import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
   assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
+  dataFolder, folderPrompt, folderQuestion,
   headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory, verifyAssistantPrompts,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
@@ -88,6 +89,36 @@ test('the assistant inventory bridge isolates the grid, header and full-file rea
   expect(await files.readResearchTableHeader(table + '.csv')).toBeNull()
   await expect(files.inspectResearchDataset(table)).rejects.toThrow()
   await expect(files.inspectResearchDataset(join('/elsewhere', grid.name))).rejects.toThrow()
+})
+
+test('the directory prompt selects only the disposable TSV header and grid, then asks about their fields locally', async () => {
+  const { planResearch, requestsFolderRows } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const home = process.platform === 'win32' ? 'D:\\test folder' : '/test folder'
+  const folder = join(home, dataFolder.name)
+  const options = { enabled: false, reuse: false, workDir: join(home, 'project'), attachments: [] }
+  expect(planResearch({ ...options, text: folderPrompt(home) })).toMatchObject({
+    type: 'local', localOnly: true, folders: [folder], folderScope: 'data', papers: [], samples: [], question: '',
+  })
+  const script = assistantFiles({ path: join(home, assistantFileName), data: 'Zml4dHVyZQ==' })
+  const files: DesktopHost['files'] & { smokeReads(): string[] } = new Function('return ' + script)()
+  const paths = await files.listResearchData(folder)
+  const table = join(folder, dataFolder.table)
+  const dataset = join(folder, dataFolder.dataset)
+  expect(paths).toEqual([table, dataset])
+  const header = await files.readResearchTableHeader(table)
+  const metadata = await files.inspectResearchDataset(dataset)
+  expect(header).toBe(dataFolder.fields.join('\t'))
+  expect(metadata.variables).toContainEqual(expect.objectContaining({ name: dataFolder.variable, units: 'K' }))
+  expect(files.smokeReads()).toEqual(['directory', 'header', 'dataset'])
+  const pendingInventory = [...header!.split('\t'), ...metadata.variables.map(v => v.name)]
+  expect(requestsFolderRows(folderQuestion)).toBe(false)
+  expect(planResearch({ ...options, text: folderQuestion, pendingInventory })).toMatchObject({
+    type: 'local', localOnly: true, inventoryFollowUp: true, folders: [], samples: [], question: folderQuestion,
+  })
+  for (const path of [home, folder + '-copy', join(folder, 'child')]) expect(await files.listResearchData(path)).toBeNull()
+  for (const path of [table, dataset]) expect(await files.readResearchFile(path)).toBeNull()
+  expect(await files.readResearchTableHeader(join(home, dataFolder.table))).toBeNull()
+  await expect(files.inspectResearchDataset(join(home, dataFolder.dataset))).rejects.toThrow()
 })
 
 test('the header follow-up focuses the second column without a new source or a full read', async () => {
@@ -198,6 +229,8 @@ test('the ordinary input must reach prompt history without any inventory turns',
   expect(() => verifyAssistantPrompts([ordinary])).not.toThrow()
   expect(() => verifyAssistantPrompts([])).toThrow()
   expect(() => verifyAssistantPrompts([ordinary, { display: headerQuestion }])).toThrow()
+  const leaked = { ...ordinary, attachment: { path: join('/sandbox', dataFolder.name) } }
+  expect(() => verifyAssistantPrompts([leaked])).toThrow()
 })
 
 test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
@@ -206,6 +239,7 @@ test('ordinary transcript checks reject inventory markers and original excerpts 
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Echo: ' + ordinaryPrompt }] } },
   ]
   for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields, headerQuestion,
+    folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
@@ -248,6 +282,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect((await draftProvider('paper').respond(request('artifact'))).status).toBe(400)
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
   for (const marker of [grid.variable, columns.fields[0]!, headerQuestion, signalTable.name, signalTable.restricted, signalTable.data,
+    folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)

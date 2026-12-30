@@ -15,7 +15,7 @@ import {
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
 import {
   assistantFileName, assistantQuestion, columns, draftExcerpt, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantPrompts,
+  dataFolder, folderPrompt, folderQuestion, headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantPrompts,
 } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
@@ -253,6 +253,39 @@ async function localInventories(response: string, off: Status, composerOff: stri
     await wait('!' + one(response) + ' && ' + composerOff)
   }
   await wait(reads)
+
+  // A single directory prompt must add just one listing and one read per
+  // child. The follow-up must focus both inventories from the same snapshot.
+  const inventory = ready + ' > section'
+  const fields = all(inventory + ' li bdi')
+  const field = (name: string) => fields + '.some(el=>!el.closest("details:not([open])") && ' +
+    'el.getClientRects().length && el.textContent===' + quote(name) + ')'
+  const folded = (name: string) => all(inventory + ' details:not([open]) li bdi') +
+    '.some(el=>el.textContent===' + quote(name) + ')'
+  const folderChecks = [
+    composerOff, calls + '.sort().join(",")==="dataset,dataset,directory,header,header"',
+    contains(ready + ' h2', en['research.assistant.datasetTitle']), contains(inventory, en['research.assistant.folderScope']),
+    '!' + contains(ready, dataFolder.name), '!' + contains(ready, home!),
+    ...[dataFolder.table, dataFolder.dataset].map(name => all(inventory + ' h3') +
+      '.some(el=>el.getClientRects().length && el.textContent===' + quote(name) + ')'),
+    field(dataFolder.fields[1]!), contains(inventory, 'CDF-2'),
+    all(inventory + ' li') + '.some(el=>!el.closest("details:not([open])") && el.getClientRects().length && ' +
+      'el.querySelector("bdi")?.textContent===' + quote(dataFolder.variable) +
+      ' && [...el.querySelectorAll("bdi")].some(unit=>unit.textContent==="K"))',
+  ]
+  await submitLocal(folderPrompt(home!))
+  await wait([...folderChecks, field(dataFolder.fields[0]!), field('time')].join(' && '))
+  await observe('assistant local data folder', off)
+  await shot('assistant-folder')
+  await submitLocal(folderQuestion)
+  await wait([
+    ...folderChecks, contains(ready, folderQuestion), contains(ready, en['research.assistant.inventorySnapshot']),
+    '!' + field(dataFolder.fields[0]!), folded(dataFolder.fields[0]!), folded('time'),
+  ].join(' && '))
+  await observe('assistant local data folder follow-up', off)
+  await shot('assistant-folder-follow-up')
+  await click(en['common.close'], ready)
+  await wait('!' + one(response) + ' && ' + composerOff)
 }
 
 // Keep the selection open across the two follow-ups. Check output elements,
@@ -407,6 +440,7 @@ async function assistant() {
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait(contains('body', 'Echo: ' + ordinaryPrompt) + ' && ' +
     contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName) +
+    ' && !' + contains('body', dataFolder.name) + ' && !' + contains('body', folderQuestion) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)

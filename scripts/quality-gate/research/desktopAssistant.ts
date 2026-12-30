@@ -12,6 +12,16 @@ export const grid = {
 }
 export const columns = { name: 'isolated-names.csv', fields: ['site_h29', 'reading_h29'] }
 export const headerQuestion = 'Which measurement units were declared for ' + columns.fields[1] + '?'
+// Separate identifiers from the single-file turns so stale results can't
+// satisfy the directory checks. Neither inventory source has data rows.
+export const dataFolder = {
+  name: 'isolated-folder-q84', table: 'stations-q84.tsv', fields: ['site_q84', 'observed_q84'],
+  dataset: 'analysis-q84.nc', variable: 'estimated_q84',
+}
+export const folderQuestion = 'Which units were declared for ' + dataFolder.fields[1] + ' and ' + dataFolder.variable + '?'
+export function folderPrompt(home: string) {
+  return 'Data folder: "' + join(home, dataFolder.name) + '"'
+}
 
 // Distinct literal flags, a nearby accepted reading and an unobserved label.
 // Only the first turn supplies the path. The last turn changes just the rule.
@@ -63,20 +73,31 @@ export function assistantReader(file: AssistantFile) {
 // reread for each local comparison. Record operations, never path contents.
 export function assistantFiles(file: AssistantFile) {
   const folder = dirname(file.path)
+  const directory = join(folder, dataFolder.name)
+  const table = join(directory, dataFolder.table)
+  const dataset = join(directory, dataFolder.dataset)
   const units = 'hours since 2003-01-01'
-  const metadata: ResearchDatasetMetadata = {
+  const metadata = (variable: string): ResearchDatasetMetadata => ({
     format: 'CDF-2', status: 'ok', dimensions: [{ name: 'time', size: 3, unlimited: false }],
     variables: [
       { name: 'time', type: 'double', dimensions: ['time'], units },
-      { name: grid.variable, type: 'float', dimensions: ['time'], units: 'K' },
+      { name: variable, type: 'float', dimensions: ['time'], units: 'K' },
     ],
     time: { source: 'coordinate', variable: 'time', units, start: grid.start, end: grid.end },
-  }
+  })
   return `(() => {
     const calls = []
     const read = ${assistantReader(file)}
     return {
       smokeReads: () => calls.slice(),
+      listResearchData: async path => {
+        calls.push('directory')
+        return path === ${literal(directory)} ? ${literal([table, dataset])} : null
+      },
+      listResearchPapers: async () => {
+        calls.push('papers')
+        return null
+      },
       readResearchFile: async path => {
         calls.push('file')
         if (path === ${literal(join(folder, signalTable.name))}) {
@@ -86,12 +107,14 @@ export function assistantFiles(file: AssistantFile) {
       },
       readResearchTableHeader: async path => {
         calls.push('header')
+        if (path === ${literal(table)}) return ${literal(dataFolder.fields.join('\t'))}
         return path === ${literal(join(folder, columns.name))} ? ${literal(columns.fields.join(','))} : null
       },
       inspectResearchDataset: async path => {
         calls.push('dataset')
+        if (path === ${literal(dataset)}) return ${literal(metadata(dataFolder.variable))}
         if (path !== ${literal(join(folder, grid.name))}) throw Error('Unknown fixture')
-        return ${literal(metadata)}
+        return ${literal(metadata(grid.variable))}
       },
     }
   })()`
@@ -99,6 +122,7 @@ export function assistantFiles(file: AssistantFile) {
 
 export function verifyNoInventory(raw: string) {
   const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
+    dataFolder.name, dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }
@@ -108,6 +132,7 @@ export function verifyNoInventory(raw: string) {
 export function verifyAssistantPrompts(entries: readonly { display: string }[]) {
   assert.ok(Array.isArray(entries) && entries.length > 0 && entries.every(item => item.display === ordinaryPrompt),
     'Expected only the ordinary chat prompt in this fixture session')
+  verifyNoInventory(JSON.stringify(entries))
 }
 
 // Check the ordinary SDK's received prompts, independent of what the chat
