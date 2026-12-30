@@ -4,13 +4,17 @@ import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIde
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
+import { paperConflicts, paperFacts } from './paperScope.js'
 import { auditLink, paperHeader, studySources, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
 const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
 
 type ReceiptLines = { id: string; line: number; endLine: number }
-type Paper = NonNullable<EvidenceLink['paper']> & { locates: (quote: string) => boolean | ReceiptLines }
+type Paper = NonNullable<EvidenceLink['paper']> & {
+  facts?: ReturnType<typeof paperFacts>
+  locates: (quote: string) => boolean | ReceiptLines
+}
 type History = ReturnType<typeof collectStudyReceipts>
 const compact = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[\s\S]{0,4096}?\r?\n<\/research-brainstorm-request>\r?\n\r?\n\s*\S/u
@@ -94,7 +98,7 @@ function linkedPapers(
         const author = link.paper.author ?? (header ? leadName(header.byline) : undefined)
         const year = link.paper.year ?? (header ? header.year : undefined)
         const doi = link.paper.doi ?? (header ? header.doi.printed : undefined)
-        papers.push({ ...link.paper, author, year, doi, locates(quote) {
+        papers.push({ ...link.paper, author, year, doi, facts: paperFacts(proof, sources), locates(quote) {
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known
@@ -132,10 +136,12 @@ const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?
 // In a literature answer a short surname and year may introduce a quoted
 // passage via a page label. A station name and year alone remain ordinary data.
 const pageNumber = String.raw`\d+(?:[ \t]*[-–—][ \t]*\d+)?`
-// Recheck only our own bounded locator syntax, leaving ordinary line
-// numbers, statistical values and section references alone.
+// Verify a receipt line only when directly attached to a quotation. Ordinary
+// line numbers, statistical values and section references remain untouched.
 const receiptLabel = String.raw`〔(?:unverified page|页码未核验|頁碼未核驗|ページ未確認|미확인 페이지) · L[1-9]\d{0,7}(?:–[1-9]\d{0,7})?〕`
-const pageLabel = String.raw`(?:${receiptLabel}|[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
+const lineLabel = String.raw`(?:L\d+(?:[ \t]*[-–—][ \t]*L?\d+)?|[Ll]ines?[ \t]+${pageNumber}|第[ \t]*${pageNumber}[ \t]*行)`
+const attachedLines = new RegExp('^' + lineLabel + '$', 'u')
+const pageLabel = String.raw`(?:${receiptLabel}|${lineLabel}|[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
 const quoteLocator = String.raw`[\s*,，_]*${pageLabel}[\s,，:>*_]*`
 const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
 const notePage = new RegExp(String.raw`^([,，;；][ \t]*)(${pageLabel})[ \t]*$`, 'u')
@@ -211,16 +217,25 @@ type Span = Range & { kind: string; matches?: Paper[]; quote?: { phrase: string;
 // A location belongs to the actual words in the report. Distinct findings
 // can cite the same read. Two different reads with the same words are
 // ambiguous unless the accompanying citation has resolved the attribution.
-function locatedPageNotice(notice: string, phrase: string, matches: Paper[] | undefined) {
+function locatedLines(phrase: string, matches: Paper[] | undefined) {
   let location: ReceiptLines | undefined
   for (const paper of matches ?? []) {
     const found = paper.locates(phrase)
-    if (typeof found === 'boolean' || (location && location.id !== found.id)) return notice
+    if (typeof found === 'boolean' || (location && location.id !== found.id)) return
     location = found
   }
-  if (!location) return notice
+  return location
+}
+
+function checkedLocator(label: string, notice: string, location?: ReceiptLines) {
+  const lines = attachedLines.test(label)
+  if (!location) return lines ? notice.replace('page', 'line').replace('页码', '行号').replace('頁碼', '行號')
+    .replace('ページ', '行').replace('페이지', '행') : notice
   const { line, endLine } = location
-  return notice.slice(0, -1) + ' · L' + line + (endLine === line ? '' : '–' + endLine) + '〕'
+  const canonical = 'L' + line + (endLine === line ? '' : '–' + endLine)
+  if (!lines) return notice.slice(0, -1) + ' · ' + canonical + '〕'
+  const [from, through = from] = label.match(/\d+/gu)!.map(Number)
+  return from === line && through === endLine ? label : canonical
 }
 
 function adjacentFields(gap: string) {
@@ -375,9 +390,33 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
   if (!literature && !spans.length) return raw
   let cursor = 0
   let previous: Span | undefined
+  // Check paraphrases between citations, never the quoted words themselves.
+  // A nearby explicit attribution narrows the set of possible originals.
+  function checkMeasurements(end: number, next?: Span) {
+    if (!literature || cursor >= end) return
+    const gap = text.slice(cursor, end)
+    if (!/\d/u.test(gap)) return
+    const parts = gap.split(/(?:[。;；\n]|\.(?!\d))/u)
+    let start = cursor
+    for (const [index, part] of parts.entries()) {
+      if (/\d/u.test(part)) {
+        const candidates = !index && previous?.kind === 'author' ? previous.matches
+          : index === parts.length - 1 && next?.kind === 'author' && text[next.start] === '(' ? next.matches
+          : papers
+        const facts = candidates?.flatMap(paper => paper.facts ?? []) ?? []
+        for (const conflict of paperConflicts(part, facts)) {
+          const replacement = notice.replace('citation', 'measurement scope').replace('文献', '量值口径')
+            .replace('文獻', '量值定義').replace('出典', '測定範囲').replace('문헌', '측정 범위')
+          changes.push({ start: start + conflict.start, end: start + conflict.end, replacement })
+        }
+      }
+      start += part.length + 1
+    }
+  }
   const offset = (index: number) => index === 0 ? 0 : positions[index] ?? (index === text.length ? raw.length : index)
   for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
     if (span.start < cursor) continue
+    checkMeasurements(span.start, span)
     // Adjacent fields of a single citation must refer to the same record.
     const gap = text.slice(cursor, span.start)
     const linkedQuote = span.kind === 'quote' && ((previous?.kind === 'author' && (gap.length <= 4 || (gap.length <= 96 && pageAttribution.test(gap)))) ||
@@ -404,13 +443,15 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       for (const { start, end } of attached) {
         // Saved reports are checked, not annotated. Revalidate an existing
         // line marker on every pass, including after a source was replaced.
-        const replacement = showLines || text[start] === '〔'
-          ? locatedPageNotice(unverifiedPage, phrase, span.matches) : unverifiedPage
+        const label = text.slice(start, end)
+        const replacement = showLines || label[0] === '〔' || attachedLines.test(label)
+          ? checkedLocator(label, unverifiedPage, locatedLines(phrase, span.matches)) : unverifiedPage
         changes.push({ start, end, replacement })
       }
     }
     cursor = span.end
   }
+  checkMeasurements(text.length)
   if (literature) {
     // Visit only gaps between the sorted spans. Links, titles and bylines
     // already have their own rules. A short quoted label can name a method.

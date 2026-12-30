@@ -9,6 +9,7 @@ import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
+import { paperScopeIssue } from './paperScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { discoverySummary } from './discovery.js'
@@ -484,6 +485,11 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     return [{ ...proof, via, ...(item?.scope && { scope: item.scope }), ...(run && { sameInputRun: run }),
       ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
+  if (state.plan.purpose === 'literature' && row.verdict === 'supported' && links.length === evidence.length) {
+    const supporting = links.filter(link => !row.papers || link.relation === 'supports')
+    const issue = paperScopeIssue(row.claim, supporting, state.sources)
+    if (issue) warn('alignment', issue)
+  }
   const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state) : undefined
   if (!decisive) {
     if (!row.limitation) warn('limitation', 'Name the missing evidence or uncertainty and the next discriminating check.')
@@ -673,7 +679,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   const documents = [...reports].filter(([write]) => artifacts.has(write)).map(([, text]) => text)
   if (!issues.length && documents.length &&
       !checkReportCitations(documents, input.assessments, assessments, state.sources, state.plan.purpose === 'literature')) {
-    issues.push({ code: 'citation', advice: 'A saved report contains an unverified citation or quotation. Match it to an original body passage in this review, or correct the report if permitted and read it back. Otherwise disclose the unresolved file.' })
+    issues.push({ code: 'citation', advice: 'Check citations, quotations, line numbers and measurement scope against the original body passages in this review. Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
   }
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)
