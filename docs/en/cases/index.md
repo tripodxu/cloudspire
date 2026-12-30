@@ -1,7 +1,7 @@
 ---
 title: Practical guides: from goal to verification
 nav_title: Guide overview
-description: Six tasks to practice with cloudspire, from understanding a project to scheduled work, phone access and forecast verification.
+description: Seven cloudspire tasks covering code changes, scheduled work, phone access, forecast verification and research trees.
 order: 0
 ---
 
@@ -19,6 +19,7 @@ You do not need to memorize every setting first. Pick a task you want to finish 
 | You want to check a repo daily | [Set up a daily code review](./daily-review.md) | Schedule a task, run it once, inspect logs |
 | You need to leave your desk | [Continue a session on your phone](./phone-handoff.md) | Pair H5, check progress, respond remotely |
 | You want to measure a forecast improvement | [Check a weather forecast against a target](./weather-research.md) | Compare sources, check the lead time, reproduce results where the data lives |
+| You want to explain forecast errors across stations | [Check the evidence behind a weather question with a research tree](./research-tree.md) | Inspect local sources, test a hypothesis, compare branches and reproduce results where the data lives |
 
 ## A repeatable rhythm
 
