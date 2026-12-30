@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
-import { auditLink, evidenceLink, receiptId, type StudySources } from './sources.js'
+import { auditLink, evidenceLink, receiptId, studySources, type StudySources } from './sources.js'
+import type { StudyReceipt } from './receipts.js'
 import { eventBranch, type EventCase } from './weather.js'
 import { note, objective } from './review.js'
 
@@ -49,12 +50,23 @@ function guidance(entry: Entry, remaining: number) {
 
 // A terminal command is an observation about execution. Neither a submitted
 // job nor a successful process is a judgment on the scientific hypothesis.
-export function recordTrial({ plan, index, trials, sources, samples }: Context, input: Request, started = Infinity) {
+export function recordTrial({ plan, index, trials, sources, samples }: Context, input: Request, started = Infinity,
+  history?: readonly StudyReceipt[]) {
   const { objective, source, step, parent, change } = input
   const reject = (advice: string) => ({
     status: 'revise' as const, issues: [{ code: 'execution', objective, advice }],
   })
-  const receipt = sources.get(source)
+  const previous = parent ? trials.get(parent) : undefined
+  // Editing a script retires its outputs as evidence, not the attempt or
+  // disagreement already recorded. Replay the local command bindings as of
+  // that checkpoint. Calculations and their input tables must still be current.
+  const current = sources.get(source)
+  const recheck = step === 'repair' && previous?.entry.verification === 'matched'
+  const commands = history && ((current?.programOutput && !current.programRead) || recheck)
+    ? studySources(history.filter(row => row.index < started &&
+      (row.tool === 'Read' || row.kind === 'write' || row.kind === 'command')))
+    : sources
+  const receipt = commands.get(source)
   if (plan.purpose !== 'analysis' || receipt?.kind !== 'command' ||
       receipt.started <= index || receipt.index >= started || trials.has(source)) {
     return reject('Use inspect for a new main-turn Bash, PowerShell or associated TaskOutput result after the analysis plan.')
@@ -62,7 +74,6 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
   if (receipt.state === 'pending') return { status: 'waiting' as const, next: 'Check the existing job with TaskOutput. Do not relaunch it.' }
   if (receipt.state === 'partial') return { status: 'incomplete' as const, next: 'Recover complete output and terminal status before recording a run.' }
 
-  const previous = parent ? trials.get(parent) : undefined
   const attempts = [...trials.values()].filter(row => row.entry.objective === objective)
   if (attempts.length >= maxTrials) return reject('Stop after eight recorded attempts on this objective. Report remaining uncertainty.')
   if (step === 'control') {
@@ -72,9 +83,10 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
       return reject('Record the parent first, then run one change on this objective and name it.')
     }
     if (step === 'repair') {
-      if (previous.entry.state === 'observed' || previous.entry.repairs >= maxRepairs ||
+      const revised = recheck && previous.entry.programRead && commands.get(previous.entry.programRead)?.superseded
+      if ((previous.entry.state === 'observed' && !revised) || previous.entry.repairs >= maxRepairs ||
           attempts.some(row => row.entry.parent === parent)) {
-        return reject('Repair a failed leaf only, at most twice in sequence. If still blocked, report the failure and missing check.')
+        return reject('Repair only a failed leaf or a verified leaf whose program changed, at most twice in sequence. If still blocked, report the failure and missing check.')
       }
     } else if (previous.entry.state !== 'observed') {
       return reject('Resolve the execution failure before interpreting the science or varying a factor.')

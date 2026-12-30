@@ -250,7 +250,7 @@ function restore(history: History, sources: StudySources) {
     if (!state) continue
     if (input.action === 'trial' && output.status === 'recorded' && output.trial &&
         state.plan.objectives.some(row => row.id === input.objective)) {
-      const result = recordTrial(state, input, entry.started)
+      const result = recordTrial(state, input, entry.started, history.receipts)
       if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
         state.trials.set(input.source, { entry: result.trial, index: entry.index })
       }
@@ -396,7 +396,8 @@ function synthesize(papers: z.infer<typeof paperFinding>[], links: Located[], st
 
 function invalidReproduction(state: State, id: string) {
   const trial = state.trials.get(id)?.entry
-  return trial?.state === 'mismatch' || (trial?.reproduce && state.samples.get(trial.reproduce.id)?.expired)
+  return trial?.state === 'mismatch' || (!!trial?.programRead && state.sources.get(id)?.programRead !== trial.programRead) ||
+    (trial?.reproduce && state.samples.get(trial.reproduce.id)?.expired)
 }
 
 // A later abbreviated review must not erase an already located counterexample.

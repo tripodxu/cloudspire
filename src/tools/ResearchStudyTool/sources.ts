@@ -191,7 +191,10 @@ export function studySources(rows: StudyReceipt[]): StudySources {
     const read = scripts.get(row.program)
     // An observed change to a named file retires a run. Arguments alone
     // do not certify which data a program used internally.
-    if (row.argumentFiles?.some(key => (changed.get(key) ?? -1) > row.started)) continue
+    if (row.argumentFiles?.some(key => (changed.get(key) ?? -1) > row.started)) {
+      items[i] = { ...row, superseded: true }
+      continue
+    }
     if (read && row.started > read.index) {
       const argumentDigests = row.argumentFiles?.flatMap(key => {
         const original = originals.get(key)
@@ -642,7 +645,7 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
 function auditSingle(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
   if (item?.superseded && item.kind === 'command') {
-    return { code: 'source', error: 'A later attempt at the same command lacked a verified result. Use a verified result from that attempt or a newer one, or disclose the gap. Do not retry a denied command.' }
+    return { code: 'source', error: 'A named input changed or a later attempt at the same command lacked a verified result. Check the current inputs and use a new verified result, or disclose the gap. Do not retry a denied command.' }
   }
   if (item?.superseded) return { code: 'source', error: 'The source changed. Read the current version and repeat any dependent analysis.' }
   if (!item || !usable(item)) return { code: 'source', error: 'Read original text or run the check successfully, then inspect its receipt.' }
