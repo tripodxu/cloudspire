@@ -26,6 +26,8 @@ test('the guide offers the local-only calculation separately from sharing a ques
     zh: '本机复算', 'zh-TW': '本機重算', en: 'Local calculation', jp: 'ローカル再計算', kr: '로컬 재계산',
   })) {
     const text = guide[locale as keyof typeof guide]
+    const tree = { zh: '研究树', 'zh-TW': '研究樹', en: 'Research tree', jp: '研究ツリー', kr: '연구 트리' }
+    expect(text).toContain(tree[locale as keyof typeof tree] + ' #2')
     expect(text).toContain(label)
     expect(text).toContain('CSV')
     expect(text).toContain('TSV')

@@ -1,5 +1,6 @@
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { normalized, terms } from './artifacts.js'
+import { comparable, observation } from './explorationObservations.js'
 import type { Candidate, Quote, Report, RunInput, Work } from './contracts.js'
 import type { Coverage } from './sources.js'
 
@@ -269,10 +270,11 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   const questionDirection = direction(input.question)
   let qualified = false
   const polar = works.flatMap(work => {
-    const effect = direction(work.text)
+    const measured = input.exploration ? observation(work.text) : undefined
+    const effect = measured?.direction ?? direction(work.text)
     if (effect === 'qualified') qualified = true
     if (effect === 'qualified' || effect === 'unknown') return []
-    return [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), effect } as const]
+    return [{ work, words: new Set(terms(work.text)), scope: measurementScope(work), measured, effect } as const]
   })
   // Each group's rebuttals must apply to every supporting passage in that group.
   const disputes = new Map<string, { supporting: Work[]; opposing: Work[] }>()
@@ -280,7 +282,7 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   for (const item of polar) {
     const related = polar.filter(other => {
       if (!compatible(item.words, other.words)) return false
-      if (other.scope === item.scope) return true
+      if (other.scope === item.scope && comparable(other.measured, item.measured)) return true
       if (opposes(other.effect, item.effect)) mismatch = true
       return false
     })

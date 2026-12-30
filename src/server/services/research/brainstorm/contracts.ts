@@ -19,7 +19,12 @@ const papers = z.strictObject({
 })
 const github = z.strictObject({ revision: id, epoch: id, sourceIds: z.array(id).max(64) })
 const permission = z.strictObject({
-  id, kinds: z.array(kind).min(1).max(3).transform(kinds => kinds.sort()), allowPrivate: z.boolean(),
+  id, kinds: z.array(kind).max(3).transform(kinds => kinds.sort()), allowPrivate: z.boolean(),
+})
+const exploration = z.strictObject({
+  // An empty list asks the planner to split the question. Never schedule duplicate directions.
+  directions: z.array(z.string().trim().min(1).max(280).refine(text => text.isWellFormed()))
+    .max(4).refine(rows => new Set(rows).size === rows.length),
 })
 const material = z.strictObject({
   title: z.string().trim().min(1).max(120),
@@ -45,18 +50,20 @@ export const runInput = z.strictObject({
   }),
   model: permission.optional(),
   strategy: z.enum(['batch', 'dispute']),
+  exploration: exploration.optional(),
 }).refine(({ paperOverview, chosen }) => paperOverview === undefined || !!chosen.papers)
 .refine(({ githubOverview, chosen }) => githubOverview === undefined || !!chosen.github?.sourceIds.length)
-.refine(({ materials, chosen, model, budget }) =>
+.refine(({ materials, chosen, model, budget, exploration }) =>
   !materials.some(item => item.localTrial) || (
-    materials.length === 1 && materials[0]!.text.length <= MAX_EVIDENCE_CHARS &&
+    !exploration && materials.length === 1 && materials[0]!.text.length <= MAX_EVIDENCE_CHARS &&
     materials[0]!.text.isWellFormed() && !chosen.online && !chosen.github && !chosen.papers &&
     !model && budget.calls === 0 && budget.tokens === 0
   ),
-).refine(({ materials, chosen, model, budget }) =>
-  (materials.length || chosen.papers || chosen.github?.sourceIds.length) &&
+).refine(({ materials, chosen, model, budget, exploration }) =>
+  (exploration || materials.length || chosen.papers || chosen.github?.sourceIds.length) &&
   materials.reduce((sum, item) => sum + item.text.length, 0) <= 192_000 &&
   (!model || (budget.calls && budget.tokens && new Set(model.kinds).size === model.kinds.length &&
+    (model.kinds.length || (exploration && !materials.length && !chosen.papers && !chosen.github)) &&
     (!model.allowPrivate || chosen.online && model.kinds.includes('github')) &&
     model.kinds.every(key => key === 'artifact' ? materials.length :
       key === 'paper' ? chosen.papers?.expectedPicks.some(pick => pick.sourceRevision) : chosen.github?.sourceIds.length))),
@@ -73,19 +80,25 @@ export const resumeInput = stopInput.extend({
   // After a process restart only a receipt remains. Re-supply the exact selection and materials.
   restore: runInput.optional(),
 }).refine(({ restore, online, model }) => !restore?.materials[0]?.localTrial || (!online && !model))
+  .refine(({ restore, model }) => !model || model.kinds.length ||
+    (restore?.exploration && restore.model?.kinds.length === 0 && !model.allowPrivate))
 export const reviewInput = stopInput.extend({
   expectedRevision: z.int().positive(), candidateId: id, decision: z.enum(['keep', 'reject', 'open']),
   statement: z.string().trim().min(1).max(1500),
 })
 
 export type RunInput = z.infer<typeof runInput>
-// Direct desktop/host calls can arrive without the HTTP parser. Fail closed
-// before borrowing a source, including when the trial is not the first item.
+// Direct desktop/host calls can arrive without the HTTP parser. Validate any
+// extension before borrowing a source, including trials outside the first item.
 export function localTrialFor(input: RunInput) {
-  if (!input.materials.some(item => item.localTrial !== undefined)) return undefined
+  if (input.exploration === undefined) {
+    if (input.model?.kinds.length === 0) throw new Error('Invalid model scope')
+    if (!input.materials.length && !input.chosen.papers && !input.chosen.github?.sourceIds.length) throw new Error('Missing sources')
+    if (!input.materials.some(item => item.localTrial !== undefined)) return undefined
+  }
   const parsed = runInput.safeParse(input)
-  if (!parsed.success) throw new Error('Invalid local trial')
-  return parsed.data.materials[0]!.localTrial
+  if (!parsed.success) throw new Error(input.exploration === undefined ? 'Invalid local trial' : 'Invalid exploration')
+  return parsed.data.materials[0]?.localTrial
 }
 
 export type ReviewInput = z.infer<typeof reviewInput>
@@ -93,6 +106,7 @@ export type ResumeInput = z.infer<typeof resumeInput>
 export type SelectionView = {
   version: 1
   localTrialVersion?: 1
+  treeVersion?: 1
   sessionId: string
   revision: string
   selection: ResearchSelection
@@ -183,6 +197,16 @@ export type Usage = {
   networkRequests: number
   replayed: number
 }
+export type ExplorationStep = {
+  id: string
+  parentId?: string
+  kind: 'direction' | 'hypothesis' | 'plan' | 'counterexample' | 'review' | 'conclusion' | 'correction'
+  text: string
+  status: 'pending' | 'running' | 'supported' | 'refuted' | 'disputed' | 'blocked' | 'unverified'
+  agentId?: string
+  /** Exact digests in the completed report. No quoted text in progress events. */
+  evidence: string[]
+}
 export type RunView = {
   version: 1
   revision: number
@@ -196,4 +220,5 @@ export type RunView = {
   reasons: Reason[]
   restoreRequired: boolean
   report?: Report
+  exploration?: ExplorationStep[]
 }

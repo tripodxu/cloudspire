@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
 import { MAX_EVIDENCE_CHARS } from '../../../../shared/research.js'
-import { resumeInput, runInput } from './contracts.js'
+import { localTrialFor, resumeInput, runInput } from './contracts.js'
 
 const localTrial = {
   version: 1, method: 'rain-24h', endTime: '2024-06-20T00:00Z', threshold: 25,
 }
 const material = { title: 'fixture', text: 'end_time,amount_mm', localTrial }
 const input = {
-  requestId: 'local', question: 'Check a local sample', language: 'zh', strategy: 'batch',
+  requestId: 'local', question: 'Check a local sample', language: 'zh' as const, strategy: 'batch' as const,
   chosen: { online: false }, materials: [material],
   budget: { calls: 0, tokens: 0, seconds: 30, concurrency: 1 },
 }
@@ -69,4 +69,31 @@ test('existing materials remain unaffected by local sample constraints', () => {
   const result = runInput.safeParse(generic)
   expect(result.success).toBeTrue()
   expect(JSON.stringify(result.data)).not.toContain('localTrial')
+})
+
+test('only an explicit exploration can plan from the question alone, never from local-trial rows', () => {
+  const question = {
+    ...input, materials: [], exploration: { directions: [] },
+    model: { id: 'planner', kinds: [], allowPrivate: false }, budget: { ...input.budget, calls: 5, tokens: 80_000 },
+  }
+  expect(runInput.parse(question)).toEqual(question)
+  expect(runInput.parse({ ...question, exploration: { directions: ['  bias ', 'sampling'] } })
+    .exploration?.directions).toEqual(['bias', 'sampling'])
+  for (const patch of [
+    { exploration: undefined }, { exploration: { directions: [' '] } },
+    { exploration: { directions: ['x'.repeat(281)] } },
+    { exploration: { directions: ['a', 'b', 'c', 'd', 'e'] } },
+    { exploration: { directions: ['a', ' a '] } },
+    { materials: [{ title: 'paper', text: 'Private material' }] },
+    { model: { ...question.model, kinds: ['paper'] } },
+    { model: { ...question.model, allowPrivate: true } },
+  ]) expect(runInput.safeParse({ ...question, ...patch }).success).toBeFalse()
+  expect(runInput.safeParse({ ...input, exploration: question.exploration }).success).toBeFalse()
+  const resume = { requestId: 'continue', confirm: true, online: false, model: question.model }
+  expect(resumeInput.safeParse(resume).success).toBeFalse()
+  expect(resumeInput.safeParse({ ...resume, restore: question }).success).toBeTrue()
+  expect(resumeInput.safeParse({ ...resume, restore: input }).success).toBeFalse()
+  expect(() => localTrialFor({ ...runInput.parse(question), exploration: { directions: [' '] } })).toThrow()
+  expect(() => localTrialFor({ ...runInput.parse(question), exploration: undefined })).toThrow()
+  expect(() => localTrialFor({ ...runInput.parse(question), exploration: undefined, model: undefined })).toThrow()
 })

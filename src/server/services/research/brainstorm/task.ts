@@ -22,7 +22,8 @@ export function identify(access: Access, input: RunInput) {
       authorization: sourceFingerprint(access.ports, context),
       binding: fingerprint(materialFingerprint(access.ports, context), input.question, input.language,
         input.materials, input.model, input.strategy, input.budget,
-        ...(input.paperOverview ? ['paper-overview'] : []), ...(input.githubOverview ? ['github-overview'] : [])),
+        ...(input.paperOverview ? ['paper-overview'] : []), ...(input.githubOverview ? ['github-overview'] : []),
+        ...(input.exploration ? ['exploration', input.exploration.directions] : [])),
     }
   } catch { return denied() }
 }
@@ -33,12 +34,16 @@ export class BrainstormTask {
   private readonly deadline: ReturnType<typeof setTimeout>
   private evidence?: string
   private requests: number
+  private started = false
+  private published = false
+  private announced = false
   private readonly context: SourceContext
 
   constructor(
     readonly access: Access, private readonly db: Receipts, private readonly row: Row,
     readonly input: RunInput, readonly authorization: string,
     readonly journal: WorkflowJournalSnapshot = { results: new Map(), started: new Map() },
+    readonly onTreeUpdate?: (view: RunView) => void,
   ) {
     this.view = initialView(row.runId, input, receiptView(row).usage)
     this.evidence = row.evidence ?? undefined
@@ -65,8 +70,19 @@ export class BrainstormTask {
     this.db.save(this.view, this.row.lease, this.evidence)
   }
 
+  get resumable() {
+    return (this.view.status === 'stopped' || this.view.status === 'failed') && Date.now() < this.row.deadline
+  }
+
   start() {
+    this.started = true
     migrationMaintenance.track(this.run()).catch(() => this.access.close())
+  }
+
+  private publish() {
+    if (!this.started || this.published || this.view.status === 'running') return
+    this.published = true
+    this.onTreeUpdate?.(this.view)
   }
 
   private async run() {
@@ -99,6 +115,10 @@ export class BrainstormTask {
             Object.assign(this.view, next)
             this.view.usage.networkRequests = this.requests
             this.save()
+            if (!this.announced && this.input.exploration?.directions.length === 0 && this.view.exploration?.length) {
+              this.announced = true
+              this.onTreeUpdate?.(this.view)
+            }
           },
         }),
       )
@@ -121,6 +141,7 @@ export class BrainstormTask {
       this.save()
     } finally {
       clearTimeout(this.deadline)
+      this.publish()
     }
   }
 
@@ -146,6 +167,9 @@ export class BrainstormTask {
     if (!requestId) {
       try { this.save() } catch { this.access.close() }
     }
+    // The session can close the project DB before an uncooperative model returns.
+    // Publish the durable stop immediately and never write from that late callback.
+    this.publish()
   }
 
   revoke() {
@@ -159,10 +183,12 @@ export class BrainstormTask {
 
   dispose() {
     try { this.stop('interrupted') } finally {
+      this.publish()
       this.controller.abort()
       this.journal.results.clear()
       this.journal.started.clear()
       delete this.view.report
+      delete this.view.exploration
     }
   }
 

@@ -9,6 +9,8 @@ import { denied, projectForSession, type Project } from './project.js'
 import { Receipts, receiptView } from './receipts.js'
 import type { SourcePorts } from './sources.js'
 import { BrainstormTask, identify } from './task.js'
+import { ResearchTrees } from './tree.js'
+import { openTrees } from './treeHost.js'
 
 type Options = {
   project?: (sessionId: string) => Promise<Project>
@@ -46,6 +48,7 @@ export function createBrainstormHost(options: Options = {}) {
   const selecting = new Map<string, symbol>()
   let receipts: Receipts | undefined
   function db() { return receipts ??= new Receipts(options.home) }
+  let projects: ResearchTrees | undefined
 
   function bound({ sessionId, revision }: Bound, watch = false) {
     migrationMaintenance.assertAvailable()
@@ -150,24 +153,30 @@ export function createBrainstormHost(options: Options = {}) {
     return view
   }
 
-  async function submit(session: Session, input: RunInput, signal: AbortSignal) {
+  function prepare(session: Session, input: RunInput, signal: AbortSignal, onSettled?: (view: RunView) => void) {
     const { access } = session
     signal.throwIfAborted()
     access.guard()
     input = structuredClone(input)
     const { authorization, binding } = identify(access, input)
     const { row, fresh } = db().create(access.owner, access.project.principal, input, binding, !busy(session))
-    if (!fresh) return inspect(session, row.runId, signal)
-    return remember(session, new BrainstormTask(access, db(), row, input, authorization))
+    if (!fresh) return row.runId
+    return new BrainstormTask(access, db(), row, input, authorization, undefined, onSettled)
   }
 
-  async function resume(session: Session, runId: string, input: ResumeInput, signal: AbortSignal) {
+  async function submit(session: Session, input: RunInput, signal: AbortSignal) {
+    const task = prepare(session, input, signal)
+    if (typeof task === 'string') return inspect(session, task, signal)
+    return remember(session, task)
+  }
+
+  function prepareResume(session: Session, runId: string, input: ResumeInput, signal: AbortSignal) {
     const { access, tasks } = session
     signal.throwIfAborted()
     access.guard()
     input = structuredClone(input)
     const intent = fingerprint('resume', runId, input)
-    if (db().replay(access.owner, input.requestId, intent)) return inspect(session, runId, signal)
+    if (db().replay(access.owner, input.requestId, intent)) return
     if (busy(session)) throw new ApiError(429, 'Another run is active', 'BUSY')
     const old = tasks.get(runId)
     const restored = input.restore ?? old?.input
@@ -176,8 +185,13 @@ export function createBrainstormHost(options: Options = {}) {
     const { authorization, binding } = identify(access, restored)
     if (old && old.authorization !== authorization) changed()
     const row = db().resume(access.owner, runId, binding, input.requestId, intent)
-    if (!row) return inspect(session, runId, signal)
-    return remember(session, new BrainstormTask(access, db(), row, restored, authorization, old?.journal))
+    if (!row) return
+    return new BrainstormTask(access, db(), row, restored, authorization, old?.journal, old?.onTreeUpdate)
+  }
+
+  async function resume(session: Session, runId: string, input: ResumeInput, signal: AbortSignal) {
+    const next = prepareResume(session, runId, input, signal)
+    return next ? remember(session, next) : inspect(session, runId, signal)
   }
 
   function revoke(sessionId: string) {
@@ -190,6 +204,8 @@ export function createBrainstormHost(options: Options = {}) {
     for (const { access } of sessions.values()) access.close()
     receipts?.close()
     receipts = undefined
+    projects?.close()
+    projects = undefined
   }
 
   return {
@@ -220,6 +236,39 @@ export function createBrainstormHost(options: Options = {}) {
       await access.renew()
       signal.throwIfAborted()
       return {
+        trees() {
+          signal.throwIfAborted()
+          access.guard()
+          return openTrees(projects ??= new ResearchTrees(options.home), session, signal, {
+            inspect: runId => inspect(session, runId, signal),
+            recover(owner, runId) {
+              // A different live tab may own the run. Only recover from its durable
+              // charge ledger after a restart, never read from that tab's source grants.
+              for (const other of sessions.values()) if (other.tasks.has(runId)) return
+              const view = receiptView(db().get(owner, runId))
+              if (view.status === 'completed') {
+                // Crash between writing the billing receipt and saving results. A charge
+                // alone cannot establish a finding.
+                view.status = 'stopped'
+                view.reasons = ['interrupted']
+              }
+              return view
+            },
+            prepare(input, settled) {
+              const task = prepare(session, input, signal, settled)
+              if (typeof task === 'string') changed()
+              return task
+            },
+            resume(task, requestId) {
+              const next = prepareResume(session, task.view.runId, {
+                requestId, confirm: true, online: false, model: task.input.model,
+              }, signal)
+              if (!next) changed()
+              return next
+            },
+            start(task) { remember(session, task) },
+          })
+        },
         create: (input: RunInput) => submit(session, input, signal),
         get: (runId: string) => inspect(session, runId, signal),
         resume: (runId: string, input: ResumeInput) => resume(session, runId, input, signal),

@@ -27,8 +27,20 @@ type BudgetOptions = {
   checkpoint: (usage: Usage) => void
 }
 
+type DispatchMeter = {
+  /** Read again after asynchronous source checks, immediately before charging. */
+  hold: () => { context: number; model: number } | undefined
+  onReserve: (context: number) => void
+  onCharge: (tokens: number) => void
+}
+
 function positive(n: number) {
   return Number.isSafeInteger(n) && n > 0
+}
+
+// UTF-8 input bytes plus a conservative allowance for provider message framing.
+export function contextCost(body: string) {
+  return Buffer.byteLength(body) + 1024
 }
 
 export function createBudget(options: BudgetOptions) {
@@ -58,24 +70,28 @@ export function createBudget(options: BudgetOptions) {
 
   async function send(
     model: BoundModel, request: ModelRequest, recheck: () => Promise<void>, abort: AbortSignal,
+    meter?: DispatchMeter,
   ): Promise<{ result?: string; reason?: Reason }> {
     if (!available()) return { reason: 'budget' }
     if (!current() || model.id !== input.model?.id) return { reason: 'not-authorized' }
     const prepared = await model.prepare(request)
     if (!prepared || typeof prepared.body !== 'string' || !prepared.body.length || !positive(prepared.outputLimit) ||
       prepared.outputLimit > request.maxOutputTokens) return { reason: 'unmetered' }
-    const used = usage()
-    // UTF-8 input bytes plus a conservative allowance for provider message framing.
-    const context = Buffer.byteLength(prepared.body) + 1024
+    const context = contextCost(prepared.body)
     const upper = context + prepared.outputLimit
-    if (used.contextTokens + context > input.budget.tokens ||
-      used.modelTokens + used.reservedTokens + upper > input.budget.tokens) return { reason: 'budget' }
+    function fits() {
+      const used = usage()
+      const held = meter?.hold()
+      return used.contextTokens + context + (held?.context ?? 0) <= input.budget.tokens &&
+        used.modelTokens + used.reservedTokens + upper + (held?.model ?? 0) <= input.budget.tokens
+    }
+    if (!fits()) return { reason: 'budget' }
     const lifetime = AbortSignal.any([signal, abort])
     lifetime.throwIfAborted()
     await recheck()
     lifetime.throwIfAborted()
     if (!current() || prepared.current?.() === false || model.id !== input.model?.id) return { reason: 'not-authorized' }
-    if (usage().contextTokens + context > input.budget.tokens) return { reason: 'budget' }
+    if (!fits()) return { reason: 'budget' }
     const ticket = ledger.reserveModel('brainstorm', upper)
     if (!ticket) return { reason: 'budget' }
     if (!ledger.consumeContext('brainstorm', context)) {
@@ -98,6 +114,8 @@ export function createBudget(options: BudgetOptions) {
         ticket.settle()
       }
       checkpoint(usage())
+      // Concurrent jobs cannot attribute a global ledger delta to one agent.
+      meter?.onCharge(known ? reported.inputTokens + reported.outputTokens : upper)
     }
     const cancel = () => {
       // A concurrently revoked lease already has a durable upper bound. Never let
@@ -105,6 +123,7 @@ export function createBudget(options: BudgetOptions) {
       try { settle() } catch { /* retain the precharge */ }
     }
     try {
+      meter?.onReserve(context)
       // Synchronous durable precharge and final permission check. No await before the one physical send.
       checkpoint(usage())
       lifetime.throwIfAborted()

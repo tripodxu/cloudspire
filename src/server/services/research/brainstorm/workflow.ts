@@ -22,6 +22,7 @@ import { createBudget, emptyUsage } from './budget.js'
 import {
   localTrialFor, type Kind, type Quote, type Reason, type Report, type RunInput, type RunView, type Stage, type Usage,
 } from './contracts.js'
+import { createExploration, explorationScript } from './exploration.js'
 import {
   allowedQuotes, applyResponse, finishReport, needsRecheck, packet,
   type BoundModel, type ModelStage,
@@ -79,7 +80,8 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   if (!trustedBrainstorm(definition) || !selection.brainstorm || !options.current() || !areWorkflowsEnabled()) {
     throw Error('Brainstorm unavailable')
   }
-  const prepared = prepareWorkflowScript(definition.script)
+  const script = input.exploration ? explorationScript : definition.script
+  const prepared = prepareWorkflowScript(script)
   if (!prepared.ok) throw Error('Invalid workflow')
   const { meta, vmScript } = prepared
   const state = getDefaultAppState()
@@ -89,7 +91,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   // Use an isolated LocalWorkflowTask. The ordinary CLI task registry publishes SDK events
   // and transcript notifications, neither of which may receive this private run's arguments.
   const task = registerWorkflowTask({
-    taskId: runId, workflowRunId: runId, script: definition.script, summary: meta.description,
+    taskId: runId, workflowRunId: runId, script, summary: meta.description,
     workflowName: meta.name, phases: meta.phases,
   })
   let app = { ...state, toolPermissionContext: policy, tasks: { ...state.tasks, [runId]: task } }
@@ -105,7 +107,10 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   const deadline = Date.now() + input.budget.seconds * 1000
   const timeout = setTimeout(() => { reason('deadline'); abort() }, input.budget.seconds * 1000)
   timeout.unref?.()
-  const signal = controller.signal
+  // A failed lease or source check cancels every in-flight transport. Keep
+  // this separate from the workflow's user-stop signal so the run still fails.
+  const invalidation = new AbortController()
+  const signal = AbortSignal.any([controller.signal, invalidation.signal])
   const current = () => !parent.aborted && !signal.aborted && options.current()
   parent.addEventListener('abort', abort, { once: true })
   if (parent.aborted) abort()
@@ -114,7 +119,14 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   }
   function checkpoint(usage: Usage) {
     view.usage = { ...usage, networkRequests: (options.prior?.networkRequests ?? 0) + (readers?.networkRequests() ?? 0) }
-    options.checkpoint?.({ ...view, reasons: [...view.reasons] })
+    try {
+      options.checkpoint?.({ ...view, reasons: [...view.reasons] })
+    } catch (error) {
+      // A lost writer lease applies to every queued branch, not just the one
+      // attempting to precharge. Do not treat it as a model transport failure.
+      invalidation.abort()
+      throw error
+    }
   }
   function guard() {
     signal.throwIfAborted()
@@ -124,6 +136,13 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     scopeId, selection, signal, current, input, prior: view.usage, checkpoint,
   })
   const queries = trial ? [trial.method] : researchQueries(input.question)
+  // Keep a search term for each user-selected direction without raising the
+  // existing query cap. Automatic planning never issues extra source queries.
+  if (input.exploration?.directions.length) {
+    const terms = input.exploration.directions.flatMap(d => researchQueries(d).slice(0, 1))
+    queries.splice(0, queries.length, ...new Set([...terms, ...queries]))
+    queries.splice(8)
+  }
   if (!queries.length) queries.push(input.question.slice(0, 512))
   const kinds: Kind[] = []
   if (input.materials.length) kinds.push('artifact')
@@ -136,6 +155,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   const journal = options.journal
   let previous = fingerprint(definition.script, runId)
   let report: Report
+  let exploration: ReturnType<typeof createExploration> | undefined
   let pending: { key: string; stage: ModelStage; data: ReturnType<typeof packet>; delayMs?: number } | undefined
   let sent: Quote[] = []
 
@@ -183,14 +203,19 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
 
   async function recheck(rows: Quote[], dispatch = false) {
     guard()
-    await options.renew?.()
-    const permissions = workflowPermissions()
-    if (!permissions.verify || dispatch && !permissions.agent) {
-      reason('not-authorized')
-      throw Error('Permission changed')
+    try {
+      await options.renew?.()
+      const permissions = workflowPermissions()
+      if (!permissions.verify || dispatch && !permissions.agent) {
+        reason('not-authorized')
+        throw Error('Permission changed')
+      }
+      for (const { ref } of rows) await invoke({ action: 'verify', digest: ref.digest })
+      guard()
+    } catch (error) {
+      invalidation.abort()
+      throw error
     }
-    for (const { ref } of rows) await invoke({ action: 'verify', digest: ref.digest })
-    guard()
   }
 
   async function admit(stage: ModelStage) {
@@ -211,13 +236,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
       stage === 'dispute' ? index => report.evidence[index]?.ref.digest : undefined,
       readers?.uncertainNotation)
     const included = [...data.lookup.values()].flat()
-    if (included.length < sent.length) {
-      for (const coverage of view.coverage) {
-        if (!coverage.gaps.includes('limit') && sent.some(row => row.ref.kind === coverage.kind && !included.includes(row))) {
-          coverage.gaps.push('limit')
-        }
-      }
-    }
+    recordLimits(sent, included)
     sent = included
     const key = fingerprint(workflowCacheKey(fingerprint(data.request), {
       model: model.id, digests: sent.map(row => row.ref.digest),
@@ -234,6 +253,15 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     if (!ledger.available()) { reason('budget'); return null }
     pending = { stage, key, data }
     return { key, replayed: false }
+  }
+
+  function recordLimits(permitted: Quote[], included: Quote[]) {
+    if (included.length >= permitted.length) return
+    for (const coverage of view.coverage) {
+      if (!coverage.gaps.includes('limit') && permitted.some(row => row.ref.kind === coverage.kind && !included.includes(row))) {
+        coverage.gaps.push('limit')
+      }
+    }
   }
 
   try {
@@ -274,8 +302,23 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
               localTrial: evaluateLocalTrial(trial, sample.quote),
             }
           } else report = compareWork(input, queries, evidence, view.coverage)
+          if (input.exploration) {
+            const permitted = allowedQuotes(input, readers?.privateIds ?? [], evidence)
+            exploration = createExploration({
+              input, report, permitted, runId, deadline, journal, model, ledger, reason, guard, recheck,
+              notation: readers?.uncertainNotation,
+              agentAllowed: workflowPermissions().agent,
+              progress(steps) {
+                if (!current()) return
+                view.exploration = steps
+                checkpoint(ledger.usage())
+              },
+            })
+            recordLimits(permitted, exploration.included)
+          }
           return true
         }
+        if (action === 'branches' && exploration) return exploration.jobs(arg as Parameters<typeof exploration.jobs>[0])
         if (action === 'admit') return admit(arg as ModelStage)
         if (action === 'retry') {
           if (!pending || pending.stage !== arg || pending.delayMs === undefined || !ledger.available()) return false
@@ -293,11 +336,14 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
       },
       async runAgentImpl({ prompt, abortController, onAgentId, workflow }) {
         guard()
+        // On resume a previously missing branch can occupy a cached reviewer's
+        // ordinal. Include the trusted VM task key to keep authors distinct.
+        const agentId = runId + '-' + workflow!.agentIndex + (exploration ? '-' + prompt : '')
+        onAgentId(agentId)
+        if (exploration) return exploration.run(prompt, agentId, AbortSignal.any([signal, abortController.signal]))
         if (!model || !pending || prompt !== pending.key) throw Error('Unknown dispatch')
         const { key, data } = pending
-        const agentId = runId + '-' + workflow!.agentIndex
         const tokens = ledger.usage().modelTokens
-        onAgentId(agentId)
         const response = (ok: boolean, retry = false) => ({
           agentId, tokens: ledger.usage().modelTokens - tokens, toolCalls: 0, value: { ok, retry },
         })
@@ -324,7 +370,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
         }
       },
     })
-    if (signal.aborted) {
+    if (controller.signal.aborted) {
       view.status = 'stopped'
       if (!view.reasons.includes('deadline')) reason('cancelled')
     } else if (!current() || outcome.error || outcome.failures.length || !outcome.result) {
@@ -333,6 +379,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     } else {
       view.status = 'completed'
       view.report = report!
+      if (exploration) view.exploration = exploration.steps()
     }
     view.usage = {
       ...ledger.usage(), networkRequests: (options.prior?.networkRequests ?? 0) + (readers?.networkRequests() ?? 0),

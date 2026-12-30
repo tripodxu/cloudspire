@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { researchIdSchema as id } from '../../../shared/research.js'
+import { newTree, treeCommand } from '../../../shared/researchTree.js'
 import { isLoopbackHost, resolveTrustedRendererOrigin } from '../../h5AccessPolicy.js'
 import { isLocalAccessAuthorized } from '../../localAccessAuth.js'
 import { ApiError, errorResponse } from '../../middleware/errorHandler.js'
@@ -77,10 +78,18 @@ async function route(req: Request, url: URL, segments: string[], context: ApiReq
     if (method === 'PATCH') return reply(await host.select(sessionId, parse(selectInput, await body(req)), authorized, signal))
     invalid()
   }
-  if (section !== 'brainstorm' || action !== 'runs' || segments.length > 6) throw ApiError.notFound('Unknown route')
+  if (section !== 'brainstorm' || action !== 'runs' && action !== 'trees' || segments.length > 6) throw ApiError.notFound('Unknown route')
   const key = parse(binding, query)
   const input = method === 'POST' ? await body(req) : undefined
   const api = await host.open(key, signal)
+  if (action === 'trees') {
+    if (segments.length > 5) invalid()
+    const trees = api.trees()
+    if (method === 'GET') return reply(run ? await trees.get(parse(id, run)) : trees.list())
+    if (method !== 'POST') invalid()
+    if (!run) return reply(await trees.create(parse(newTree, input)), 201)
+    return reply(await trees.update(parse(id, run), parse(treeCommand, input)))
+  }
   if (method === 'POST' && !run) return reply(await api.create(parse(runInput, input)), 202)
   const runId = parse(id, run)
   if (method === 'GET' && !command) return reply(await api.get(runId))

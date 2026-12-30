@@ -145,7 +145,7 @@ export class Access {
     this.guard()
     const result: SelectionView = {
       version: 1, sessionId: this.sessionId, revision: this.revision,
-      selection: this.selection, available: ['brainstorm'], guide, recent, localTrialVersion: 1,
+      selection: this.selection, available: ['brainstorm'], guide, recent, localTrialVersion: 1, treeVersion: 1,
     }
     for (const grant of this.grants) {
       if (grant.kind === 'paper' && grant.expectedPicks.length) {

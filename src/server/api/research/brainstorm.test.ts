@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import type { TreeView } from '../../../shared/researchTree.js'
 import { LOCAL_ACCESS_TOKEN_ENV } from '../../localAccessAuth.js'
 import { migrationMaintenance } from '../../migrationMaintenance.js'
 import { handleApiRequest } from '../../router.js'
@@ -82,6 +83,30 @@ test('router remains off and accepts only the authenticated local renderer', asy
   expect((await run(request(target, { text: 'x'.repeat(1_048_576) }))).status).toBe(413)
 })
 
+test('project endpoints share the selection lifetime and accept only explicit versioned commands', async () => {
+  const { state, reader } = await session()
+  expect(state.treeVersion).toBe(1)
+  const route = (id: string, input?: unknown) => call('/brainstorm/trees' + id + '?sessionId=local&revision=' + state.revision, input)
+  expect(await (await route('')).json()).toEqual([])
+  const created = await route('', { requestId: 'make', question: 'Classification by region' })
+  expect(created.status).toBe(201)
+  expect(created.headers.get('cache-control')).toContain('no-store')
+  const tree = await created.json() as TreeView
+  const path = '/' + tree.id
+  const command = { action: 'add', nodeId: tree.nodes[0]!.id, kind: 'plan', text: 'Hold out a region',
+    expectedRevision: 1, requestId: 'edit' }
+  expect((await route(path, { ...command, status: 'supported' })).status).toBe(400)
+  const next = await (await route(path, command)).json() as TreeView
+  expect(next.nodes[1]).toMatchObject({ kind: 'plan', text: command.text, parentId: command.nodeId })
+  expect(await (await route(path, command)).json()).toEqual(next)
+  expect((await route(path, { ...command, requestId: 'stale' })).status).toBe(409)
+  expect(await (await route(path)).json()).toEqual(next)
+  expect(await (await route('')).json()).toEqual([expect.objectContaining({ revision: 2, id: tree.id })])
+  expect((await route(path + '/other')).status).toBe(400)
+  await reader.cancel()
+  expect((await route(path)).status).toBe(403)
+})
+
 test('trusted renderer can run and recheck a private numeric sample without disclosing it on polls', async () => {
   let modelCalls = 0
   const { api, state } = await session({
@@ -148,7 +173,7 @@ test('202, stable identity, exact original and stale request protection with no 
 
 test('review is compare-and-swap, preserves model text and does not cause another model call', async () => {
   let sends = 0
-  const { api, reader } = await session({
+  const { api, reader, state } = await session({
     id: 'demo', label: 'Fixture',
     async prepare(input) {
       return { body: JSON.stringify(input), outputLimit: input.maxOutputTokens, async send() {
@@ -163,12 +188,29 @@ test('review is compare-and-swap, preserves model text and does not cause anothe
   await migrationMaintenance.drain()
   const view = await (await api(path)).json() as RunView
   const proposal = view.report!.candidates[0]!
+  const route = (id: string, input?: unknown) => call('/brainstorm/trees' + id + '?sessionId=local&revision=' + state.revision, input)
+  const tree = await (await route('', { requestId: 'tree', question: 'Why?' })).json() as TreeView
+  const attach = (revision: number, expectedRevision: number) => ({
+    action: 'attach', requestId: 'attach-' + revision, nodeId: tree.nodes[0]!.id, runId: view.runId,
+    runRevision: revision, expectedRevision,
+  })
+  const saved = await (await route('/' + tree.id, attach(1, 1))).json() as TreeView
+  expect(saved.nodes.find(n => n.kind === 'hypothesis')?.text).toBe(proposal.statement)
   const review = { requestId: 'review', candidateId: proposal.id, statement: 'Human text', decision: 'reject', expectedRevision: 1 }
   const edit = await (await api(path + '/review', review)).json() as RunView
   expect(edit.report!.candidates[0]).toMatchObject({ original: proposal.statement, edited: true, statement: 'Human text', decision: 'reject' })
   expect(await (await api(path + '/review', review)).json()).toEqual(edit)
   expect((await api(path + '/review', { ...review, requestId: 'again' })).status).toBe(409)
   expect((await api(path + '/review', { ...review, decision: 'keep' })).status).toBe(409)
+  const revised = await route('/' + tree.id, attach(edit.revision, saved.revision))
+  expect(revised.status).toBe(200)
+  const updated = await revised.json() as TreeView
+  expect(updated.runs).toHaveLength(1)
+  expect(updated.runs[0]).toMatchObject({ revision: edit.revision, modelCalls: sends })
+  expect(updated.nodes.filter(n => n.kind === 'run').map(n => n.runRevision)).toEqual([1, 2])
+  expect(updated.nodes.find(n => n.text === proposal.statement)?.outdated).toBe(true)
+  expect(updated.nodes.find(n => n.text === 'Human text')).toMatchObject({ decision: 'reject', evidence: [] })
+  expect((await route('/' + tree.id, { ...attach(2, updated.revision), requestId: 'duplicate' })).status).toBe(409)
   expect(sends).toBe(2)
   await reader.cancel()
   expect((await api(path)).status).toBe(403)
