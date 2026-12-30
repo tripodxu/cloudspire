@@ -497,6 +497,33 @@ test('series changes retain only actual endpoint rows, times, valid differences 
   }
 })
 
+test('study diagnostics separate raw arithmetic from scores and keep only known alignment reasons', () => {
+  const result = { action: 'series', status: 'computed', scope: 'diagnostic', settings: { stamp: 'instant',
+    combine: { operation: 'sum', left: 3, right: 4, column: 'private' } }, statistics: {
+    points: { p0: { utc: '2023-01-01T01:00:00.000Z', status: 'ok', value: 3, row: 2 } },
+    combined: { operation: 'sum', value: 7, status: 'computed' },
+  } }
+  const actual = summarizeStudyResult('series', JSON.stringify(result))
+  expect(actual).toMatchObject({ scope: 'diagnostic', statistics: { combined: { value: 7 } } })
+  expect(JSON.stringify(actual)).not.toContain('private')
+  const progress = summarizeStudyProgress([{ ...actual, tool: 'ResearchStudy', failed: false,
+    statistics: { rows: 1, valid: 1 } }])
+  expect(progress.studyAnalyses).toBe(0)
+  for (const [action, advice, label] of [
+    ['series', 'A single series cannot test paired measurements. private', 'paired'],
+    ['series', 'Locate an original definition naming the time field and fixed offset for unzoned labels. private', 'timeEvidence'],
+    ['analyze', 'No comparison for this objective. private', 'missingComparison'],
+  ] as const) {
+    const problem = { action, status: 'revise', issues: [
+      { code: 'alignment', advice }, { code: 'alignment', advice: 'private' }, { code: 'source', advice },
+    ] }
+    const projected = summarizeStudyResult(action, JSON.stringify(problem))
+    expect(projected).toHaveProperty('alignmentIssues', { [label]: 1 })
+    expect(JSON.stringify(projected)).not.toContain('private')
+    expect(summarizeStudyResult(action, JSON.stringify(problem), false, {})).not.toHaveProperty('alignmentIssues')
+  }
+})
+
 test('an isolated point check preserves only the operation and a recomputed value for a matching instant', () => {
   const point = { status: 'ok', utc: '2022-08-13T03:00:00.000Z', value: -3, row: 2 }
   const combine = { operation: 'magnitude', left: -3, right: 4, column: 'private' }

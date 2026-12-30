@@ -410,6 +410,14 @@ function failureSummary(action: string, content: unknown, details: unknown) {
 // Match fixed native advice only. Follow-up reread instructions may contain
 // source offsets, so neither the advice nor a substring becomes a key.
 const reviewAdvice = {
+  alignment: [
+    ['A single series cannot test paired measurements.', 'paired'],
+    ['Locate an original definition naming the time field and fixed offset for unzoned labels.', 'timeEvidence'],
+    ['No comparison for this objective.', 'missingComparison'],
+    ['Raw point arithmetic cannot support or refute a physical comparison.', 'diagnostic'],
+    ['Apply the reported conversion to the data', 'conversion'],
+    ['Match point observations to instant stamps.', 'timeSupport'],
+  ],
   quote: [
     ['scopeQuote: ', 'scope'],
     ['Use scopeQuote only alongside', 'scope'],
@@ -448,18 +456,23 @@ const reviewAdvice = {
   ],
 } as const
 
-function reviewEvidence(issues: { code?: unknown, advice?: unknown }[], repair?: { id?: unknown }) {
+function issueSummary(issues: { code?: unknown, advice?: unknown }[], reviewed: boolean, repair?: { id?: unknown }) {
+  const alignmentIssues: Record<string, number> = {}
   const evidenceIssues: Record<string, number> = {}
   for (const issue of issues) {
     const code = issue?.code, advice = issue?.advice
-    if ((code !== 'quote' && code !== 'identity') || typeof advice !== 'string') continue
+    if (typeof advice !== 'string' || (code !== 'alignment' && (!reviewed || (code !== 'quote' && code !== 'identity')))) continue
     const label = reviewAdvice[code].find(([prefix]) => advice.startsWith(prefix))?.[1]
-    if (label) evidenceIssues[label] = (evidenceIssues[label] ?? 0) + 1
+    const counts = code === 'alignment' ? alignmentIssues : evidenceIssues
+    if (label) counts[label] = (counts[label] ?? 0) + 1
   }
   // Match the native progress hint, including tickets that retain one link
   // rather than a whole objective. The ticket itself stays in the session.
-  if (Object.keys(evidenceIssues).length) return {
-    evidenceIssues, repairAvailable: typeof repair?.id === 'string' && /^[a-f0-9]{24}$/.test(repair.id),
+  return {
+    ...(Object.keys(alignmentIssues).length && { alignmentIssues }),
+    ...(Object.keys(evidenceIssues).length && {
+      evidenceIssues, repairAvailable: typeof repair?.id === 'string' && /^[a-f0-9]{24}$/.test(repair.id),
+    }),
   }
 }
 
@@ -492,7 +505,9 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const reviewed = consistent && action === 'review'
     const counts = reviewed ? reviewCounts(result) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
-      ...(reviewed && result.status === 'revise' && reviewEvidence(result.issues ?? [], result.repair)),
+      ...(computed && action === 'series' && result.scope === 'diagnostic' && { scope: 'diagnostic' as const }),
+      ...(consistent && result.status === 'revise' && (reviewed || action === 'analyze' || action === 'series') &&
+        issueSummary(result.issues ?? [], reviewed, result.repair)),
       ...(trial?.state && trial.step ? { trial } : {}), ...(discovery && { discovery }),
       ...(counts && { reviewCounts: counts }),
       ...((restartReason === 'resume' || restartReason === 'objectives') && { restartReason }),
@@ -522,7 +537,7 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
       studyReviews = 0
       counts = undefined
     }
-    if ((action === 'analyze' || action === 'series') && status === 'computed' && failed === false) {
+    if ((action === 'analyze' || action === 'series') && status === 'computed' && failed === false && !call.scope) {
       const { rows, valid } = call.statistics ?? {}
       if (typeof rows === 'number' && typeof valid === 'number' && Number.isSafeInteger(rows) &&
           Number.isSafeInteger(valid) && rows >= valid && valid > 0) studyAnalyses++
