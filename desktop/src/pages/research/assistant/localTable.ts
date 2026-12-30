@@ -169,17 +169,23 @@ function repeatedInstant(text: string, index: number) {
   return false
 }
 
-// Only infer roles from a unique, literal observation/estimate pair and
-// an open request. A named variable, filter, weighting or other question
-// must go through the explicit comparison parser instead.
+// The same literal column roles apply to a header-only proposal and its
+// later calculation. A header cannot establish units, numeric values or keys.
+export function headerPair(names: readonly string[]): Comparison | undefined {
+  const tokens = names.map(fold)
+  if (new Set(tokens).size !== names.length || tokens.filter(name => timeField.test(name)).length > 1) return
+  const fields = names.filter((_, i) => ![timeField, calendarField, identifier].some(rule => rule.test(tokens[i]!)))
+  if (fields.length !== 2) return
+  const reference = fields.find(name => /^(?:obs|observed|observation|reference|[观觀][测測][值]?|[实實][测測][值]?|[参參]考[值]?)$/u.test(fold(name)))
+  const estimate = fields.find(name => /^(?:sim|simulation|simulated|estimate|estimated|prediction|predicted|forecast|[预預][报報测測][值]?|模[拟擬][值]?|估[计計][值]?)$/u.test(fold(name)))
+  if (reference && estimate) return { reference, estimate }
+}
+
 function initialCheck(columns: Inventory['columns'], request: string): Comparison | 'ambiguous' | undefined {
   if (!openTableStudy(request)) return
-  const fields = columns.filter(c => ![timeField, calendarField, identifier].some(rule => rule.test(fold(c.name))))
-  if (fields.length !== 2 || fields.some(field => !field.numeric)) return 'ambiguous'
-  const reference = fields.find(c => /^(?:obs|observed|observation|reference|[观觀][测測][值]?|[实實][测測][值]?|[参參]考[值]?)$/u.test(fold(c.name)))
-  const estimate = fields.find(c => /^(?:sim|simulation|simulated|estimate|estimated|prediction|predicted|forecast|[预預][报報测測][值]?|模[拟擬][值]?|估[计計][值]?)$/u.test(fold(c.name)))
-  if (!reference || !estimate) return 'ambiguous'
-  return { reference: reference.name, estimate: estimate.name }
+  const pair = headerPair(columns.map(column => column.name))
+  if (!pair || columns.some(c => (c.name === pair.reference || c.name === pair.estimate) && !c.numeric)) return 'ambiguous'
+  return pair
 }
 
 function verifiedPair(

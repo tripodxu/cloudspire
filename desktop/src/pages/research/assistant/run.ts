@@ -7,6 +7,7 @@ import {
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
+import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
 import { requestsFolderRows, requestsTrial, sourceReadingScope, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsQuality, requestsTimeChange } from './tableScope'
@@ -16,6 +17,7 @@ import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
 
 type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
 type GitHub = Awaited<ReturnType<typeof openAssistantGitHub>>
+type FolderTable = Extract<FolderInventory['entries'][number], { kind: 'table' }>
 export type Loaded = {
   titles: string[]
   readable: number
@@ -94,6 +96,7 @@ export class ResearchSession {
   private excerpts: RunInput['materials'] = []
   private localOnly = false
   private folderSelection?: string[]
+  private proposal?: { source: FolderTable; reference: string; estimate: string }
   private results: BoundRun[] = []
   client?: BrainstormClient
   selection?: SelectionView
@@ -102,6 +105,7 @@ export class ResearchSession {
   // Keep paths out of rendered progress. A follow-up uses the selected
   // files, never a fresh enumeration of a directory that may have changed.
   get folderTables() { return this.folderSelection?.slice() }
+  get folderHypothesis() { return this.proposal }
 
   // Use the latest in-session review on the next tree request. A result from
   // another run or a stale tab cannot replace the current selection.
@@ -129,6 +133,7 @@ export class ResearchSession {
     if (!this.release) {
       this.controller.abort()
       this.folderSelection = undefined
+      this.proposal = undefined
       this.tables.clear()
       this.paperOverview = undefined
       this.release = this.dispose()
@@ -222,7 +227,16 @@ export class ResearchSession {
       } else if (paths.length) {
         folder = await readFolder(paths, more, signal)
         signal.throwIfAborted()
-        if (!more && folder.entries.every(item => item.kind === 'table')) this.folderSelection = paths
+        if (!more && folder.entries.every(item => item.kind === 'table')) {
+          this.folderSelection = paths
+          // Never choose between tables, or let a data suggestion stand in
+          // for a paper study. Keep the identity of the exact visible entry.
+          const source = folder.entries[0]
+          if (!papers.length && paths.length === 1 && source && !source.quoted) {
+            const pair = headerPair(source.fields)
+            if (pair) this.proposal = { source, ...pair }
+          }
+        }
         if (!papers.length) return update('ready')
       }
     }
@@ -249,6 +263,15 @@ export class ResearchSession {
       update('reading')
       tables = await summarizeTables(request.samples, request.question, signal, this.tables)
       signal.throwIfAborted()
+      if (request.tableFollowUp && this.proposal) {
+        // A file can change between a header lookup and the first permitted
+        // row read. Never report results for a silently substituted pair.
+        const { name, fields } = this.proposal.source
+        const [table] = tables
+        if (tables.length !== 1 || !table || table.name !== name || table.columns.length !== fields.length ||
+            table.columns.some((column, index) => column.name !== fields[index])) changed()
+        this.proposal = undefined
+      }
       if (!joint) return report({ stage: 'ready', runs, tables })
     }
     if (request.reuse && !this.reusable) changed()

@@ -12,6 +12,7 @@ import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { inventoryGroups } from './inventoryScope'
+import { openTableStudy } from './intent'
 
 function numberLabel(value?: number | null, digits = 6) {
   if (value == null) return '—'
@@ -301,6 +302,12 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const folder = progress?.folder
   const headersOnly = !!heading || folder?.entries.every(entry => entry.kind === 'table')
   const lookup = request?.inventoryFollowUp ? request.question : undefined
+  const proposed = worker?.folderHypothesis
+  const hypothesis = !busy && !progress?.error && progress?.stage === 'ready' && !selected && !progress.runs.length &&
+    folder && !folder.more && folder.entries.length === 1 && proposed?.source === folder.entries[0] &&
+    request?.localOnly && (request.inventoryFollowUp || request.folderScope) &&
+    /假[设設]|\bhypothes[ie]s\b/iu.test(request.question) && openTableStudy(request.question) === 'propose'
+      ? proposed : undefined
   const combined = !!progress?.paperReading && !!progress.tables?.length
   const isDataset = !!request?.dataset || !!request?.tableHeader || !!heading || !!progress?.dataset ||
     !!folder || (busy && request?.folderScope === 'data') ||
@@ -366,6 +373,14 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} question={lookup} />}
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
       {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
+      {hypothesis && <section className="space-y-1.5 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 text-[13px] leading-5">
+        <h3 className="font-semibold">{t('research.assistant.proposalTitle')}</h3>
+        <p><bdi className="font-medium">{hypothesis.estimate} − {hypothesis.reference}</bdi>
+          {' · '}{t('research.assistant.proposalClaim')}</p>
+        <p>{t('research.assistant.proposalCheck')}</p>
+        <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.proposalNext')}</p>
+        <code className="select-all font-medium">{t('research.assistant.proposalCommand')}</code>
+      </section>}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
         {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&

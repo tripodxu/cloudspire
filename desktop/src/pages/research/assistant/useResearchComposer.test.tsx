@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { t } from '@/i18n'
+import { preloadAllLocales, t, translate } from '@/i18n'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { clearResearch, useResearchChannel } from './channel'
 import type { ResearchSession } from './run'
@@ -46,6 +46,28 @@ it('uses the same composer to suggest another source after an inventory and rest
   expect(result.current.plan('Explain a front', [])).toBeUndefined()
   act(() => { clearResearch('chat') })
   expect(result.current.placeholder).toBeUndefined()
+})
+
+it('routes each displayed hypothesis command back to the current local table only', async () => {
+  await preloadAllLocales()
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const file = '/workspace/private/wind.tsv'
+  const worker = { folderTables: [file], closed: false, close: async () => {} } as ResearchSession
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, worker, progress: { stage: 'ready', runs: [], folder: {
+      entries: [{ kind: 'table', name: 'wind.tsv', fields: ['time', 'forecast', 'obs'] }], more: false,
+    } },
+  } })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  for (const locale of ['zh', 'zh-TW', 'en', 'jp', 'kr'] as const) {
+    const text = translate(locale, 'research.assistant.proposalCommand')
+    expect(result.current.protectDraft(text), locale).toBe(true)
+    expect(result.current.plan(text, []), locale).toMatchObject({
+      type: 'local', tableFollowUp: true, localOnly: true, samples: [file], papers: [], repositories: [],
+    })
+  }
 })
 
 it.each([false, true])('keeps folder inventory questions local and uses only the listed tables for a calculation (%s)', enabled => {

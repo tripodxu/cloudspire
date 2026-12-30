@@ -3,7 +3,7 @@ import { hasDatasetName, type ResearchDatasetMetadata } from '@/lib/desktopHost/
 import { AssistantSourceError } from './sources'
 import { tableHeaderFields } from './tableHeader'
 
-type Table = { name: string; fields: string[] }
+type Table = { name: string; fields: string[]; quoted?: true }
 type Dataset = { name: string; metadata: ResearchDatasetMetadata }
 export type Inventory = { tableHeader: Table } | { dataset: Dataset }
 export type FolderInventory = {
@@ -16,7 +16,7 @@ const filename = (path: string) => path.split(/[\\/]/).at(-1) || ''
 
 // Single files and directories share the same bounded host operations. A
 // missing or invalid header never authorizes a fallback to a full file read.
-export async function readInventory(path: string, table: boolean, signal: AbortSignal): Promise<Inventory> {
+export async function readInventory(path: string, table: boolean, signal: AbortSignal, folderEntry = false): Promise<Inventory> {
   signal.throwIfAborted()
   const name = filename(path)
   if (!name || (table ? !tableFile.test(name) : !hasDatasetName(name))) {
@@ -29,7 +29,9 @@ export async function readInventory(path: string, table: boolean, signal: AbortS
     if (!header) throw new AssistantSourceError('research.assistant.datasetError')
     const fields = tableHeaderFields(header, /\.tsv$/i.test(name) ? '\t' : ',')
     if (!fields) throw new AssistantSourceError('research.assistant.tableHeaderFormat')
-    return { tableHeader: { name, fields } }
+    // Quoted headers display correctly, but the row verifier accepts only
+    // unquoted tables. Keep that distinction for a later folder proposal.
+    return { tableHeader: { name, fields, ...(folderEntry && header.includes('"') && { quoted: true as const }) } }
   }
   const metadata = await host.inspectResearchDataset(path).catch(() => null)
   signal.throwIfAborted()
@@ -59,7 +61,7 @@ export async function readFolder(paths: string[], more: boolean, signal: AbortSi
   const entries: FolderInventory['entries'] = []
   for (const path of paths) {
     try {
-      const item = await readInventory(path, tableFile.test(path), signal)
+      const item = await readInventory(path, tableFile.test(path), signal, true)
       entries.push('tableHeader' in item ? { kind: 'table', ...item.tableHeader } : { kind: 'dataset', ...item.dataset })
     } catch (error) {
       signal.throwIfAborted()

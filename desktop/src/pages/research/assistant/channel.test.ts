@@ -178,6 +178,7 @@ test.each([false, true])('a folder study keeps the paper and exact table selecti
   const worker = active()?.worker
   expect(worker?.restricted).toBe(true)
   expect(worker?.folderTables).toEqual([file])
+  expect(worker?.folderHypothesis).toBeUndefined()
   const check = (sample: string) => turn({
     samples: [sample], tableFollowUp: true, papers: [], localOnly: true, innovate, question: '提出并检验假设',
   })
@@ -252,6 +253,76 @@ test('never derives statistics from a truncated selection, traverses subdirector
   await vi.waitFor(() => expect(active()).toBeUndefined())
   expect(readHeader).toHaveBeenCalledTimes(4)
   for (const fn of [list, read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
+})
+
+test.each([false, true])('proposes a paired check on a live header and reads rows only for an explicit test (%s)', async innovate => {
+  const file = '/private/wind.tsv'
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('time\tforecast\tobs')
+  read.mockResolvedValue({ name: 'wind.tsv', data: btoa('time\tforecast\tobs\na\t4\t2\nb\t1\t2') })
+  expect(startResearch('chat', turn({
+    folders: ['/private'], folderScope: 'data', papers: [], localOnly: true, innovate,
+  }))).toBe(true)
+  await done()
+  const { worker, progress } = active()!
+  const prompt = planResearch({
+    text: '提出假设', pendingFolder: true, pendingInventory: ['time', 'forecast', 'obs'],
+    workDir: '/project', enabled: innovate, attachments: [], reuse: false,
+  })
+  if (prompt?.type !== 'local' || !prompt.inventoryFollowUp) throw new Error('Expected a local header question')
+  expect(startResearch('chat', { request: prompt, language: 'zh' })).toBe(true)
+  expect(active()?.progress).toBe(progress)
+  expect(worker?.folderHypothesis?.source).toBe(progress?.folder?.entries[0])
+  expect(worker?.folderHypothesis).toMatchObject({ reference: 'obs', estimate: 'forecast' })
+  expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)
+  expect(read).not.toHaveBeenCalled()
+  expect(startResearch('chat', turn({
+    samples: [file], papers: [], tableFollowUp: true, localOnly: true, innovate, question: '检验假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.tables?.[0]?.pair).toMatchObject({
+    automatic: true, reference: 'obs', estimate: 'forecast', review: { verified: true, signRobustness: 'sensitive' },
+  })
+  expect(worker?.folderHypothesis).toBeUndefined()
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
+  expect(listData).toHaveBeenCalledOnce()
+  for (const fn of [create, library, list, inspect, repositories]) expect(fn).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['time,obs,forecast', 2], ['time,obs,forecast', 5], ['obs,forecast,qc', 1], ['obs,forecast,predicted', 1],
+  ['time,valid_time,obs,forecast', 1], ['observed,reference', 1], ['temperature,humidity', 1],
+  ['"obs","forecast"', 1], ['obs,forecast,station,STATION', 1], ['', 1],
+] as const)('keeps ambiguous or unsupported inventory %s with %i files descriptive', async (header, count) => {
+  listData.mockResolvedValue(Array.from({ length: count }, (_, i) => '/private/data' + i + '.csv'))
+  readHeader.mockResolvedValue(header)
+  expect(startResearch('chat', turn({
+    folders: ['/private'], folderScope: 'data', papers: [], localOnly: true, question: '提出假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.folder).toBeDefined()
+  expect(active()?.worker?.folderHypothesis).toBeUndefined()
+  expect(read).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('refuses to test a different header substituted at the same path after a proposal', async () => {
+  const file = '/private/data.csv'
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('time,obs,sim')
+  read.mockResolvedValue({ name: 'data.csv', data: btoa('time,observed,estimated\na,1,2\nb,2,4') })
+  expect(startResearch('chat', turn({
+    folders: ['/private'], folderScope: 'data', papers: [], localOnly: true, question: '提出假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.worker?.folderHypothesis).toMatchObject({ reference: 'obs', estimate: 'sim' })
+  expect(startResearch('chat', turn({
+    samples: [file], papers: [], tableFollowUp: true, localOnly: true, question: '检验假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(active()?.progress?.tables).toBeUndefined()
+  expect(create).not.toHaveBeenCalled()
 })
 
 test('calculates only on the same complete table selection after the inventory', async () => {

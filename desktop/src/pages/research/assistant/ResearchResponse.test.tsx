@@ -169,6 +169,44 @@ it('lets each dataset expand independently and leaves a format failure visible',
   expect(container).not.toHaveTextContent('private')
 })
 
+it.each([false, true])('shows a falsifiable proposal on request only for the active table header (innovation %s)', enabled => {
+  const source = { kind: 'table' as const, name: 'wind.csv', fields: ['time', 'forecast', 'obs'] }
+  const progress: Progress = { stage: 'ready', runs: [], folder: { more: false, entries: [source] } }
+  const worker = {
+    folderHypothesis: { source, reference: 'obs', estimate: 'forecast' }, close: release,
+  } as unknown as ResearchSession
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled, progress, worker } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  const heading = () => screen.queryByRole('heading', { name: 'Hypothesis to test' })
+  expect(heading()).toBeNull()
+  const ask = (text: string) => {
+    const request = planResearch({
+      text, enabled, workDir: '/project', attachments: [], reuse: false, pendingInventory: source.fields, pendingFolder: true,
+    })
+    if (request?.type !== 'local' || !request.inventoryFollowUp) throw new Error('Expected a local header question')
+    act(() => { expect(startResearch('chat', { request, language: 'en' })).toBe(true) })
+  }
+  ask('提出假设')
+  expect(heading()).toBeVisible()
+  expect(container).toHaveTextContent('forecast − obs')
+  expect(container).toHaveTextContent(/zero.*remove.*sign/i)
+  expect(container).toHaveTextContent(/fewer than two/i)
+  expect(screen.getByText('Test the hypothesis')).toBeVisible()
+  expect(screen.getByText(/no data rows were read/i)).toBeVisible()
+  expect(screen.queryByText('RMSE')).toBeNull()
+  for (const text of ['只看前 2 行，提出假设', '有哪些字段？', '给这个目录做研究']) {
+    ask(text)
+    expect(heading()).toBeNull()
+  }
+  ask('Propose a testable hypothesis')
+  expect(heading()).toBeVisible()
+  act(() => useResearchChannel.setState(({ active }) => ({ active: {
+    ...active!, progress: { ...progress, folder: { more: false, entries: [{ ...source }] } },
+  } })))
+  expect(heading()).toBeNull()
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it.each([false, true])('focuses a folder lookup on the same local snapshot without reading rows (innovation %s)', enabled => {
   const fields = Array.from({ length: 20 }, (_, i) => 'field_' + i)
   const progress: Progress = { stage: 'ready', runs: [], folder: { more: false, entries: [
