@@ -248,6 +248,9 @@ export class ResearchSession {
       this.excerpts = request.materials
     }
     this.localOnly ||= request.localOnly
+    // A scan without searchable text cannot support a paper study. Keep
+    // the independent data inventory and its read-only follow-ups usable.
+    if (folder && this.papers && !this.papers.readable) return update('ready')
     if (tables) {
       // Recheck the selected editions on every table turn. Never reinterpret
       // a local table as model input or as confirmation of a paper's claim.

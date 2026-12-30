@@ -351,6 +351,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
         )}
         {!busy && !progress?.error && !progress?.paperReading && !request?.innovate && selected.readable > 0 &&
           <p>{t('research.assistant.imported')}</p>}
+        {!busy && folder && !!selected.titles.length && !selected.readable &&
+          <p>{t('research.assistant.noText')}</p>}
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
       {progress?.error && <p role="alert" className="text-sm leading-6 text-[var(--color-error)]">{t(progress.error)}</p>}
