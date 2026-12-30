@@ -588,6 +588,31 @@ describe('one composer for research', () => {
     expect(route('不要导入 D:\\data\\no.pdf', false)).toBeUndefined()
     expect(route('~~~\nD:\\data\\no.pdf\n~~~', false)).toBeUndefined()
   })
+
+  it('does not infer a study from a directory name in an ordinary quoted output path', () => {
+    for (const path of ['/tmp/app-research-ui/session/build.txt', '/work/study/cache/output.log', 'D:\\研究\\build\\index.ts']) {
+      const text = 'Build options ' + JSON.stringify({ output: { path }, log: path })
+      expect(route(text, false), path).toBeUndefined()
+      expect(hasResearchSource(text)).toBe(true)
+      expect(route(text, true)).toMatchObject({ type: 'error' })
+      expect(route('Verify this hypothesis ' + text, false)).toMatchObject({ type: 'error' })
+      expect(route('仅本机处理 ' + text, false)).toMatchObject({ type: 'error' })
+      expect(route(text, false, [{ name: 'private.pdf', data: 'bytes' }])).toMatchObject({ type: 'error' })
+    }
+  })
+
+  it('keeps research sources and ambiguous paths in structured text out of ordinary chat', () => {
+    expect(route(JSON.stringify({ path: '/tmp/study/private.csv' }), false)).toMatchObject({
+      type: 'local', localOnly: true, samples: ['/tmp/study/private.csv'],
+    })
+    for (const path of ['/tmp/research/paper.pdf', '/tmp/research/raw.nc', '/tmp/study/observations', '/tmp/study/../log.txt']) {
+      expect(route(JSON.stringify({ path }), false), path).toMatchObject({ type: 'error' })
+    }
+    const options = JSON.stringify({ path: '/tmp/research/build.log', task: 'study the observations' })
+    expect(route(options, false)).toMatchObject({ type: 'error' })
+    expect(route('Output "/tmp/research/build.log" and /tmp/private', false)).toMatchObject({ type: 'error' })
+    expect(route('Verify"/tmp/research/build.log"', false)).toMatchObject({ type: 'error' })
+  })
   it('never forwards a local table when analysis or reading has been declined', () => {
     for (const enabled of [false, true]) {
       for (const question of ['禁止读取', '不要分析', '别分析', 'Do not analyse this file',

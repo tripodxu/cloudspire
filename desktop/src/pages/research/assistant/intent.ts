@@ -290,6 +290,20 @@ const buildFailure = /(?:构建|编译|安装|运行)(?:报错|失败)|\b(?:buil
 // A selected file can be the subject of a study even when the user never
 // names a column, statistic or threshold. Do not require a domain keyword.
 const studyIntent = /假[设設]|[证證][据據]|反[证證]|[复復][核驗验]|[验驗][证證]|[检檢][验驗]|研究|科[研學学]|替代解[释釋]|交付|[报報]告|\b(?:hypothes[ie]s|counterevidence|falsif\w*|research|study|replicate|reproduce|verify|validate|alternative explanations?|deliverables?|report)\b/iu
+// A directory in a quoted file argument can be named "research" or "study".
+// Ignore only its directory for this intent check. Keep the original for all
+// source, privacy and local-only checks, including any ambiguous second path.
+function studyInstruction(text: string, attachments: ComposerSource[]) {
+  if (!studyIntent.test(text)) return false
+  if (attachments.length || fileMention.test(text) || datasetFile.test(text)) return true
+  const instructions = text.replace(/(["'\x60])((?:[a-z]:[\\/]|\/(?!\/))[^"'\x60\r\n]+)\1/giu,
+    (raw, quote: string, path: string) => {
+      if (!/\.[a-z][a-z0-9]{0,7}$/i.test(path) || !location(path, '')) return raw
+      return quote + path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) + quote
+    })
+  return pathMarker.test(instructions) || studyIntent.test(instructions)
+}
+
 const tableSubject = /(?:[数數][据據]|[观觀][测測]|[结結]果|[记記][录錄]|[样樣]本|表格|表中|附件|[资資]料)|\b(?:tables?|data(?:sets?)?|observations?|samples?|measurements?|values?|results?|files?)\b/iu
 const studyCommand = /^(?:[请請]|[帮幫]我|[继繼][续續]|[接然]后|先|再|please\s+)*(?:(?:提出|生成|[检檢][验驗]|[验驗][证證]|[证證][伪偽])(?:一个|[几幾]个|可[检檢][验驗]的?)?假[设設]|[复復][核驗验](?:一下)?(?:[结結]果)?(?:$|[，。,.！!])|(?:formulate|propose|test|verify|falsify)\s+(?:(?:a|the|testable)\s+)*hypothes[ie]s\b)/iu
 
@@ -689,7 +703,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
   const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput ||
-    (!!source && (enabled || study && studyIntent.test(commands)))
+    (!!source && (enabled || study && studyInstruction(commands, attachments)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(text)
   if (!enabled && !source && !followUp && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
