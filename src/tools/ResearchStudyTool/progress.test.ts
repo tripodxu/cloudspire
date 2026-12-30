@@ -783,7 +783,7 @@ test('a failed or missing review supersedes earlier completion and repair remind
 })
 
 test('a structurally rejected review asks for the complete plan before delivery without replaying any identifiers', () => {
-  for (const reason of ['resume', 'objectives']) {
+  for (const reason of ['resume', 'objectives', 'references']) {
     const failed = (id: string) => pair(id, 'ResearchStudy', { action: 'review' }, JSON.stringify({
       action: 'review', status: 'revise', restart: { reason, required: ['private_identifier'] },
     }))

@@ -3,7 +3,7 @@ import { nativeWriter } from '../../query/studyWriter.js'
 import { flattenActionUnionSchema } from '../ScheduledTaskTool/schema.js'
 import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
-import { baseStudyInput, runStudyAction, studyInput } from './study.js'
+import { baseStudyInput, runStudyAction, studyInvocation } from './study.js'
 
 const guidance = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
 1. Plan once after a brief inventory. Group related metrics under a small number of falsifiable objectives with stable IDs and competing explanations. Choose literature for evidence in papers (including quantitative findings reported there), analysis for tests you will execute on data, design for protocols. Set matchFields when testing agreement or skill between physical measurements. A descriptive calculation on raw values alone does not test agreement. Set deliverable only for an explicitly requested file. Reserve write, readback, review and answer turns. A plan grants no file permissions.
@@ -16,7 +16,7 @@ For a program test, first read the entire script. If execution was requested and
 Use trial for a command outcome. Start with a control. Name one change and its parent for repairs, sensitivity and replication. To reproduce an analyze metric, read the original table and program before invoking it with the table path. Have it compute one JSON object with sourceHash (first 12 SHA-256 hex digits of input UTF-8 text), metric and value. Pass the calculation id and metric as reproduce. Verify the implementation. A match on the same input is not independent evidence.
 Before citing script results or writing a report, check each number. ${resultCheck}
 For a named program result, include definition {label, code} when one exact output label occurs in its defining code. Quote the corresponding output line. Use the returned line numbers to cite both. A located label cannot validate the method.
-4. Review every objective in one short call. If given repair.id, set resume to it and send only the flagged replacements. For other calculations cite the result id, metric path inside statistics and, if known, exact value. Follow via on each reviewed link. A value copied from a report is not a recomputation. For a paper use the original read id, a short unique verbatim body quote and paper {title, doi} from that header. For a preprint use its exact printed arXiv identifier and version. Use {title, author, year} if no article identifier is verified. Copy the exact title. Keep bibliographic details out of claim. Other evidence needs id and exact quote. For literature synthesis use papers instead of basis/check (up to 8 per claim and 32 total). Include id, exact quote, paper, relation and a shared cohort for reused samples. Use scopeQuote for a separate definition in the same paper. Bind each number to what was counted, over which samples and interval, and how it was summarized. A located quotation alone cannot confirm your interpretation. Preserve contrary and incomparable findings. Definite verdicts require corroboration from distinct evidence groups. One source can document what it reports, not independently confirm it: use inconclusive with basis and limitation. Use blocked with limitation for missing tests. Correct and rerun before reversing a decision.
+4. Review every objective in one short call. If given repair.id, set resume to it and send only the flagged replacements. Copy any applicable diagnostic link verbatim into basis or check for an inconclusive finding with a limitation. Never use a file hash as an id. For other calculations cite the result id, metric path inside statistics and, if known, exact value. Follow via on each reviewed link. A value copied from a report is not a recomputation. For a paper use the original read id, a short unique verbatim body quote and paper {title, doi} from that header. For a preprint use its exact printed arXiv identifier and version. Use {title, author, year} if no article identifier is verified. Copy the exact title. Keep bibliographic details out of claim. Other evidence needs id and exact quote. For literature synthesis use papers instead of basis/check (up to 8 per claim and 32 total). Include id, exact quote, paper, relation and a shared cohort for reused samples. Use scopeQuote for a separate definition in the same paper. Bind each number to what was counted, over which samples and interval, and how it was summarized. A located quotation alone cannot confirm your interpretation. Preserve contrary and incomparable findings. Definite verdicts require corroboration from distinct evidence groups. One source can document what it reports, not independently confirm it: use inconclusive with basis and limitation. Use blocked with limitation for missing tests. Correct and rerun before reversing a decision.
 5. Distinguish sampling intervals, durations, gaps defining events and total observation windows. Report measured facts, inferences, limits and reproducible steps with source locations. Never invent citations, expose receipt IDs or call an incomplete review proof.`
 
 export const ResearchStudyTool = buildTool({
@@ -24,7 +24,7 @@ export const ResearchStudyTool = buildTool({
   searchHint: 'scientific research evidence receipts literature review find papers citations synthesis verification hypotheses meteorology experiment reproduction forecast comparison validation CSI ETS',
   shouldDefer: true,
   maxResultSizeChars: 20_000,
-  inputSchema: studyInput,
+  inputSchema: studyInvocation,
   // The main query advertises staging only when the built-in writer is available.
   inputJSONSchema: flattenActionUnionSchema(baseStudyInput),
   isReadOnly: () => true,
@@ -37,9 +37,9 @@ export const ResearchStudyTool = buildTool({
     if (input.action === 'stage' && !nativeWriter(context.options.tools)) {
       return { data: { action: input.action, status: 'unavailable', saved: false, next: 'Use the currently available delivery tools.' } }
     }
-    return { data: runStudyAction(studyInput.parse(input), context.messages, context.agentId) }
+    return { data: runStudyAction(studyInvocation.parse(input), context.messages, context.agentId) }
   },
   mapToolResultToToolResultBlockParam(data, toolUseID) {
     return { type: 'tool_result', tool_use_id: toolUseID, content: JSON.stringify(data) }
   },
-} satisfies ToolDef<typeof studyInput, Record<string, unknown>>)
+} satisfies ToolDef<typeof studyInvocation, Record<string, unknown>>)

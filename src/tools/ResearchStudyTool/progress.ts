@@ -320,7 +320,7 @@ export function withStudyReminder(
     })
   const previous = checkpoints.at(-2)
   const restartReview = !pending && status === 'revise' && action === 'review' &&
-    (restart?.reason === 'resume' || restart?.reason === 'objectives')
+    (restart?.reason === 'resume' || restart?.reason === 'objectives' || restart?.reason === 'references')
   const repeated = !restartReview && !pending && !recent.length && [previous, latest].every(entry => {
     const result = entry?.result as { action?: string, status?: string } | undefined
     return result?.action === 'review' && result.status === 'revise'

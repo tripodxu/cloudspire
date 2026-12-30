@@ -847,6 +847,71 @@ test('raw point arithmetic under a physical objective cannot become a score, eve
   expect(s.run(analyze)).toMatchObject({ status: 'computed', statistics: { paired: { mae: 2 } } })
 })
 
+test('a disputed comparison offers exact diagnostic links for correction without treating them as independent scores', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const source = s.readTable('wind', 'clock,x,y\n2024-03-02T11:00Z,5,9\n2024-03-02T12:00Z,7,2')
+  const observe = (utc: string) => s.run({ action: 'series', objective: 'a', source, series: {
+    time: 'clock', stamp: 'instant', stepMinutes: 60, value: 'x', at: [utc],
+    combine: { column: 'y', operation: 'difference' },
+  } })
+  const before = observe('2024-03-02T11:00Z')
+  const after = observe('2024-03-02T12:00Z')
+  const link = (id: unknown) => ({ id, metric: 'combined.value' })
+  const basis = link(after.id), check = link(before.id)
+  const proposed = s.run(review({ basis, check }))
+  expect(proposed).toMatchObject({ status: 'revise', issues: expect.arrayContaining([
+    expect.objectContaining({ code: 'dependent' }), expect.objectContaining({ code: 'alignment' }),
+  ]), repairs: [{ objective: 'a', calculations: [], diagnostics: [
+    { row: 2, link: basis, operation: 'difference' }, { row: 1, link: check, operation: 'difference' },
+  ] }] })
+  expect(JSON.stringify(proposed.repairs)).not.toMatch(/clock|2024-03|wind|,x,y|5,9/)
+  const limited = { basis, check, verdict: 'inconclusive', limitation: 'One sample with a reversal. Measure another site.' }
+  expect(s.run(review(limited))).toMatchObject({ status: 'partial', assessments: [{ links: [
+    { id: after.id, value: 5, scope: 'diagnostic' }, { id: before.id, value: -4, scope: 'diagnostic' },
+  ] }] })
+  s.readTable('wind', 'clock,x,y\n2024-03-02T11:00Z,5,1\n2024-03-02T12:00Z,6,8')
+  const expired = s.run(review(limited))
+  expect(expired.status).toBe('revise')
+  expect(JSON.stringify(expired.repairs)).not.toContain(String(after.id))
+  expect(JSON.stringify(expired.repairs)).not.toContain(String(before.id))
+})
+
+test('mistyped evidence IDs lead to a bounded fresh review with suggestions for the same goal only', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const source = s.readTable('private-site', 'rain,model\n2,5\n3,8')
+  const score = (objective: string) => s.run({ action: 'analyze', objective, source,
+    columns: { reference: 'rain', estimate: 'model' } })
+  const a = score('a'), b = score('b')
+  const claim = { verdict: 'inconclusive', claim: 'Uncertain difference.', limitation: 'No second sample.' }
+  const row = (id: string, reference: unknown) => ({ ...claim, id, basis: { id: reference, metric: 'paired.mae' } })
+  const input = (id: unknown) => ({ action: 'review', assessments: [row('a', id), row('b', b.id)] })
+  const typo = 'private-site/' + String(a.id).slice(0, -1)
+  const request = input(typo)
+  expect(studyInput.safeParse(request).success).toBe(false)
+  expect(ResearchStudyTool.inputJSONSchema).toMatchObject({ properties: { assessments: {
+    items: { properties: { basis: { properties: { id: { pattern: '^[a-f0-9]{24}$' } } } } },
+  } } })
+  const parsed = ResearchStudyTool.inputSchema.parse(request)
+  const result = runStudyAction(parsed, s.rows as Message[])
+  expect(result).toMatchObject({ status: 'revise', restart: { reason: 'references', required: ['a', 'b'] },
+    issues: [{ code: 'source', objective: 'a', link: 'basis' }],
+    repairs: [{ objective: 'a', calculations: [{ id: a.id, metrics: expect.arrayContaining(['paired.mae']) }] }] })
+  expect(result).not.toHaveProperty('repair')
+  expect(JSON.stringify(result)).not.toContain(String(b.id))
+  expect(JSON.stringify(result)).not.toContain('private-site')
+  expect(JSON.stringify(result)).not.toContain('rain,model')
+  s.record('ResearchStudy', request, JSON.stringify(result), false, result)
+  expect(s.run(input(a.id))).toMatchObject({ status: 'partial' })
+  for (const id of ['x'.repeat(129), null, { id: a.id }]) {
+    expect(ResearchStudyTool.inputSchema.safeParse(input(id)).success).toBe(false)
+  }
+  expect(ResearchStudyTool.inputSchema.safeParse({ ...input(a.id), resume: 'typo' }).success).toBe(false)
+  expect(ResearchStudyTool.inputSchema.safeParse({ action: 'analyze', objective: 'a', source: 'typo',
+    columns: { reference: 'rain', estimate: 'model' } }).success).toBe(false)
+})
+
 test('a diagnostic only handles one instant on the bound original, respecting metadata and event scope', () => {
   const s = session()
   const utc = '2020-04-03T12:00Z'

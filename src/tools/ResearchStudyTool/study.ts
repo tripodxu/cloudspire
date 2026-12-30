@@ -14,7 +14,7 @@ import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type Time
 import { discoverySummary } from './discovery.js'
 import { recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
-import { fullReview, note, objective, review, reviewRepair, type ReviewLink } from './review.js'
+import { fullReview, note, objective, review, reviewInvocation, reviewRepair, type ReviewLink } from './review.js'
 import { auditLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
 const plan = z.strictObject({
@@ -36,11 +36,13 @@ const analyze = z.strictObject({
   action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
   time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
 })
-export const baseStudyInput = z.discriminatedUnion('action', [
+const steps = [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
-  compare, analyze, timelineInput, trial, review,
-])
-export const studyInput = z.discriminatedUnion('action', [...baseStudyInput.options, section])
+  compare, analyze, timelineInput, trial,
+] as const
+export const baseStudyInput = z.discriminatedUnion('action', [...steps, review])
+export const studyInput = z.discriminatedUnion('action', [...steps, review, section])
+export const studyInvocation = z.discriminatedUnion('action', [...steps, reviewInvocation, section])
 type StudyAction = z.infer<typeof studyInput>
 type Plan = z.infer<typeof plan>
 type Assessment = z.infer<typeof review>['assessments'][number]
@@ -561,20 +563,32 @@ function numericPaths(item: StudySource) {
   return paths
 }
 
+// A diagnostic can locate arithmetic even while physical alignment is unresolved.
+// Replayed calculation metadata only. Do not expose raw cells or infer a verdict.
+function diagnosticLink(item: StudySource) {
+  const { combined, points } = JSON.parse(item.text)
+  if (combined?.status !== 'computed' || !Number.isFinite(combined.value) || points?.p0?.status !== 'ok') return []
+  return [{ row: points.p0.row, operation: combined.operation, sourceHash: item.sourceHash,
+    link: { id: item.id, metric: 'combined.value' } }]
+}
+
 function reviewRepairs(state: State, issues: Issue[]) {
   if (state.plan.purpose !== 'analysis') return []
   const objectives = new Set(issues.flatMap(issue =>
-    issue.objective && issue.link && ['objective', 'quote', 'source'].includes(issue.code) ? [issue.objective] : []))
+    issue.objective && ((issue.link && ['objective', 'quote', 'source'].includes(issue.code)) ||
+      ['dependent', 'alignment', 'execution'].includes(issue.code)) ? [issue.objective] : []))
   if (!objectives.size) return []
   const results = [...state.sources.values()].filter(item =>
-    item.kind === 'calculation' && !item.scope && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
+    item.kind === 'calculation' && usableForCheck(item) && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
     .sort((a, b) => b.index - a.index)
   // The full tool response must stay below the transport's 20k character
   // limit even when an entire multi-objective review has to be revised.
   let budget = Math.min(7500, 16_000 - JSON.stringify(issues).length)
   if (budget <= 0) return []
   return [...objectives].map(objective => {
-    const candidates = alignment(state, objective) ? [] : results.filter(item => item.objective === objective)
+    const current = results.filter(item => item.objective === objective)
+    const diagnostics = current.filter(item => item.scope === 'diagnostic').flatMap(diagnosticLink).slice(0, 2)
+    const candidates = alignment(state, objective) ? [] : current.filter(item => !item.scope)
     const calculations = candidates.slice(0, 2).map(item => {
       const metrics = numericPaths(item)
       const size = JSON.stringify(metrics).length
@@ -582,13 +596,32 @@ function reviewRepairs(state: State, issues: Issue[]) {
       if (size <= budget) budget -= size
       return { id: item.id, sourceHash: item.sourceHash, ...hint }
     })
-    return { objective, calculations }
+    return { objective, calculations, ...(diagnostics.length && { diagnostics }) }
   })
 }
 
+const diagnosticAdvice = 'Copy a matching diagnostics.link exactly into basis or check. Check the row and operation. Use inconclusive with a limitation. Raw arithmetic cannot confirm a physical claim or independent replication.'
+
 function reviewStudy(request: z.infer<typeof review>, state: State, history: History) {
-  const input = fullReview(history, request)
   const required = state.plan.objectives.map(item => item.id)
+  // Return a correction, never a checkpoint or reusable ticket for malformed evidence.
+  const mistaken: Issue[] = []
+  for (const row of request.assessments) {
+    for (const link of ['basis', 'check'] as const) {
+      if (row[link] && !receiptId.safeParse(row[link].id).success) {
+        mistaken.push({ code: 'source', link, ...(required.includes(row.id) && { objective: row.id }),
+          advice: 'Copy the exact 24-character lowercase hex receipt id. A sourceHash, objective name or abbreviated ID cannot identify evidence.' })
+      }
+    }
+  }
+  if (mistaken.length) {
+    const repairs = reviewRepairs(state, mistaken)
+    return { status: 'revise', issues: mistaken, restart: { reason: 'references', required },
+      ...(repairs.length && { repairs }),
+      next: 'Submit every planned objective again without resume. Inspect original receipts if needed. Never guess an ID. Omit unverified links and specify the limitation.' +
+        (repairs.some(row => row.diagnostics) ? ' ' + diagnosticAdvice : '') }
+  }
+  const input = fullReview(history, request)
   // Never carry claims from a malformed review or echo an unplanned identifier.
   // A rejected repair consumes its ticket. Start again from the original plan.
   if (!input) return {
@@ -647,6 +680,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     const repair = reviewRepair(history, input, issues)
     const next = [
       !repair && 'No repair ticket. Submit all objectives without resume. Correct or remove invalid evidence links.',
+      repairs.some(row => row.diagnostics) && diagnosticAdvice,
       repairs.length && 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.',
     ].filter(Boolean).join(' ')
     return { status: 'revise', issues, blocked, ...(repair && { repair }), ...(repairs.length && { repairs }), ...(next && { next }) }

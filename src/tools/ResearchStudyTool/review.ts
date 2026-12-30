@@ -5,18 +5,26 @@ import { evidenceLink, paperFinding, receiptId } from './sources.js'
 
 export const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
 export const note = z.string().trim().min(2).max(600)
-export const review = z.strictObject({
-  action: z.literal('review'),
-  resume: receiptId.optional().describe('Use the most recent repair.id to replace only flagged assessments. Omit for a complete review.'),
-  assessments: z.array(z.strictObject({
-    id: objective, verdict: z.enum(['supported', 'refuted', 'inconclusive', 'blocked']),
-    reuse: z.enum(['basis', 'check']).optional().describe('Only with resume. Keep the listed original paper link for this objective and omit that field. It will be rechecked.'),
-    papers: z.array(paperFinding).min(1).max(8).optional()
-      .describe('Literature only. Use instead of basis/check to compare original papers against the same claim.'),
-    claim: note, basis: evidenceLink.optional(), check: evidenceLink.optional(), limitation: note.optional(), change: note.optional(),
-  })).min(1).max(8),
-  deliveries: z.array(z.strictObject({ write: receiptId, read: receiptId })).max(12).optional(),
-})
+function reviewSchema(link: typeof evidenceLink) {
+  return z.strictObject({
+    action: z.literal('review'),
+    resume: receiptId.optional().describe('Use the most recent repair.id to replace only flagged assessments. Omit for a complete review.'),
+    assessments: z.array(z.strictObject({
+      id: objective, verdict: z.enum(['supported', 'refuted', 'inconclusive', 'blocked']),
+      reuse: z.enum(['basis', 'check']).optional().describe('Only with resume. Keep the listed original paper link for this objective and omit that field. It will be rechecked.'),
+      papers: z.array(paperFinding).min(1).max(8).optional()
+        .describe('Literature only. Use instead of basis/check to compare original papers against the same claim.'),
+      claim: note, basis: link.optional(), check: link.optional(), limitation: note.optional(), change: note.optional(),
+    })).min(1).max(8),
+    deliveries: z.array(z.strictObject({ write: receiptId, read: receiptId })).max(12).optional(),
+  })
+}
+
+export const review = reviewSchema(evidenceLink)
+// Only the invocation boundary can pass a mistyped ID to targeted feedback.
+// Provider schemas, successful reviews and all history replay stay strict.
+export const reviewInvocation = reviewSchema(evidenceLink.extend({ id: z.string().max(128) }))
+
 type History = ReturnType<typeof collectStudyReceipts>
 type Review = z.infer<typeof review>
 type Side = 'basis' | 'check'

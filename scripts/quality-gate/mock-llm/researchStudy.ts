@@ -133,7 +133,7 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     change: { from: '2020-10-30T00:00:00Z', to: '2020-10-30T10:00:00+08:00' },
   } })
   const basis = { id: score.id, quote: '"mseSkill":' + score.statistics.mseSkill }
-  type Check = { id: string } & ({ quote: string } | { observation: { column: string, utc: string, value: number } })
+  type Check = { id: string } & ({ quote: string } | { metric: string } | { observation: { column: string, utc: string, value: number } })
   const linked = response(rows, 'commands')?.receipts?.find((row: { programRead?: string }) => row.programRead)
   const review = (key: string, check: Check) => call(key, {
     action: 'review', assessments: [
@@ -185,7 +185,13 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     if (!seen('commands')) return call('commands', { action: 'inspect' })
   }
   if (!seen('misquote')) return review('misquote', { id: holdout.id, quote: basis.quote })
-  if (!seen('review')) return review('review', { id: holdout.id, quote: '"mseSkill":' + holdout.statistics.mseSkill })
+  if (!seen('mistyped')) return review('mistyped', { id: holdout.sourceHash, metric: 'mseSkill' })
+  const correction = response(rows, 'mistyped')
+  if (correction?.restart?.reason !== 'references') return done
+  const candidates = correction.repairs?.find((item: { objective: string }) => item.objective === 'fit')
+    ?.calculations?.filter((calc: { sourceHash: string, metrics?: string[] }) =>
+      calc.sourceHash === holdout.sourceHash && calc.metrics?.includes('mseSkill'))
+  if (!seen('review') && candidates?.length === 1) return review('review', { id: candidates[0].id, metric: 'mseSkill' })
   return done
 }
 
@@ -289,6 +295,11 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     const issue = get('misquote').issues[0]
     assert.deepEqual([issue.code, issue.objective, issue.link], ['quote', 'fit', 'check'])
     assert.match(issue.advice, /verbatim/)
+    const correction = get('mistyped')
+    assert.equal(correction?.status, 'revise')
+    assert.deepEqual(correction.restart, { reason: 'references', required: ['fit', 'transfer'] })
+    assert.equal(correction.repair, undefined)
+    assert.doesNotMatch(JSON.stringify(correction), /study_check|obs,estimate,control/)
     assert.equal(get('draft')?.saved, false)
     assert.equal(get('draft')?.bytes, Buffer.byteLength(intro))
     assert.equal(readFileSync(files[3]!, 'utf8'), template)
@@ -322,7 +333,8 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.doesNotMatch(JSON.stringify(review), /study_check|console\.log/)
     assert.deepEqual(fit.links.map((link: { id: string }) => link.id), [get('score').id, get('holdout').id])
     assert.notEqual(get('score').id, get('holdout').id)
-    assert.doesNotMatch(JSON.stringify(review), /obs,estimate,control|mseSkill/)
+    assert.deepEqual([fit.links[1].metric, fit.links[1].value], ['mseSkill', -3])
+    assert.doesNotMatch(JSON.stringify(review), /obs,estimate,control|"mseSkill":/)
     writeFileSync(papers[0]!, 'Northern sample\n10.5555/north\nResults\nThe gain was positive.')
     writeFileSync(papers[1]!, 'Southern sample\narXiv:2410.00001v1\nResults\nThe gain was negative.')
     const study = await turn(JSON.stringify([...papers, 'literature']))
