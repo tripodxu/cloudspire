@@ -7,6 +7,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { reviewCounts } from '../../../src/shared/researchReview'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
@@ -433,25 +434,6 @@ function reviewEvidence(issues: { code?: unknown, advice?: unknown }[], repair?:
   }
 }
 
-// Only a complete native review returns one verdict per objective, including
-// the retained rows of a repaired review. Never count the submitted patch.
-function reviewCounts(result: { status: string, blocked?: number, assessments?: unknown }) {
-  const rows = result.assessments
-  if ((result.status !== 'reviewed' && result.status !== 'partial') ||
-      !Array.isArray(rows) || !rows.length || rows.length > 8) return
-  const ids = new Set<string>()
-  let blocked = 0, inconclusive = 0
-  for (const row of rows) {
-    if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,24}$/.test(row.id) || ids.has(row.id)) return
-    ids.add(row.id)
-    if (row.verdict === 'blocked') blocked++
-    else if (row.verdict === 'inconclusive') inconclusive++
-    else if (row.verdict !== 'supported' && row.verdict !== 'refuted') return
-  }
-  if (blocked !== result.blocked || (blocked + inconclusive > 0) !== (result.status === 'partial')) return
-  return { objectives: rows.length, blocked, inconclusive }
-}
-
 // Results and requests can contain private quotes, hypotheses or tool inputs.
 // Only computed analyses can expose their projected measurements.
 export function summarizeStudyResult(requested: unknown, content: unknown, failed = false, details?: unknown) {
@@ -466,14 +448,14 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
         (result.issues !== undefined && !Array.isArray(result.issues)) ||
         (result.receipts !== undefined && !Array.isArray(result.receipts)) ||
         (result.blocked !== undefined && (!Number.isSafeInteger(result.blocked) || result.blocked < 0))) return empty
-    const computed = (action === 'analyze' || action === 'series') && result.status === 'computed'
+    const consistent = details === undefined || isDeepStrictEqual(details, result)
+    const computed = consistent && (action === 'analyze' || action === 'series') && result.status === 'computed'
     const statistics = !computed ? undefined : action === 'series'
       ? projectSeries(result.statistics) : projectStatistics(result.statistics, analysisFields)
     const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
-    const consistent = details === undefined || isDeepStrictEqual(details, result)
     const trial = consistent && action === 'trial' && result.status === 'recorded'
       ? projectStatistics(result.trial, trialFields) : undefined
     const discovery = consistent && action === 'inspect' && result.status === 'working'
@@ -515,6 +497,13 @@ export function summarizeStudyProgress(calls: readonly StudyCall[]) {
       const { rows, valid } = call.statistics ?? {}
       if (typeof rows === 'number' && typeof valid === 'number' && Number.isSafeInteger(rows) &&
           Number.isSafeInteger(valid) && rows >= valid && valid > 0) studyAnalyses++
+    }
+    // Follow currentStudyReview: a later study checkpoint changes the scope.
+    // Keep historical counts of calls but retire the earlier review projection.
+    if (reviewStatus !== 'unplanned' && failed === false &&
+        (action === 'analyze' || action === 'series' || action === 'trial' || action === 'compare')) {
+      reviewStatus = 'missing'
+      counts = undefined
     }
     if (action !== 'review' || reviewStatus === 'unplanned') continue
     counts = undefined

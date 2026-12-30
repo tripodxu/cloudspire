@@ -429,6 +429,27 @@ test('review counts require a complete current result without exposing objective
   ]) expect(progress(review, later)).not.toHaveProperty('reviewCounts')
 })
 
+test('only the latest verified review contributes evidence methods, even if earlier calculations succeeded', () => {
+  const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
+  const analysis = { ...plan, action: 'analyze', status: 'computed', statistics: { rows: 4, valid: 4 } }
+  const trial = { ...plan, action: 'trial', status: 'recorded' }
+  const report = { action: 'review', status: 'partial', blocked: 0, assessments: [
+    { id: 'private_objective', verdict: 'inconclusive', links: [
+      { via: 'excerpt', start: 0, end: 7, id: 'a'.repeat(24) },
+    ] },
+  ] }
+  const call = { tool: 'ResearchStudy', failed: false, ...summarizeStudyResult('review', JSON.stringify(report), false, report) }
+  const summarize = (...calls: Parameters<typeof summarizeStudyProgress>[0]) => summarizeStudyProgress([plan, analysis, call, ...calls])
+  expect(summarize()).toMatchObject({ studyAnalyses: 1, reviewCounts: { methods: { excerpts: 1, calculations: 0 } } })
+  expect(JSON.stringify(summarize())).not.toMatch(/private|aaaaaa/)
+  for (const after of [trial, analysis, { ...call, failed: true }, { ...call, status: 'revise' }]) {
+    expect(summarize(after)).not.toHaveProperty('reviewCounts')
+  }
+  const mismatch = summarizeStudyResult('analyze', JSON.stringify({ ...analysis, sourceHash: 'f'.repeat(12) }), false, {})
+  expect(mismatch).not.toHaveProperty('statistics')
+  expect(mismatch).not.toHaveProperty('sourceHash')
+})
+
 test('a review keeps quality exclusions separate from missing measurements and withholds source flags', () => {
   for (const action of ['series', 'analyze']) {
     const result = summarizeStudyResult(action, JSON.stringify({ action, status: 'computed',

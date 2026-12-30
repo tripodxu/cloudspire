@@ -1,0 +1,69 @@
+// This projection is shared by the desktop timeline and the isolated study
+// runner. Only bounded counts leave it. Review links describe the method of
+// checking a value, never the number of independent data sets.
+const receipt = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
+const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+
+function methodsFor(rows: { links?: unknown }[]) {
+  const counts = { calculations: 0, programs: 0, observations: 0, excerpts: 0, papers: 0, sameInput: 0 }
+  for (const row of rows) {
+    if (!Array.isArray(row.links) || row.links.length > 8) return
+    for (const link of row.links) {
+      if (!receipt(link?.id) || (link.sameInputRun !== undefined && link.via !== 'calculation')) return
+      switch (link.via) {
+        case 'observation':
+          if (!positive(link.row) || !Number.isFinite(link.value) || typeof link.utc !== 'string' ||
+              typeof link.metric !== 'string' || !/^points\.p\d+\.value$/.test(link.metric)) return
+          counts.observations++
+          break
+        case 'calculation':
+          if (!Number.isFinite(link.value) || typeof link.metric !== 'string' || link.metric.length > 96 ||
+              !/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/.test(link.metric) || link.metric.startsWith('points.')) return
+          counts.calculations++
+          if (link.sameInputRun !== undefined) {
+            if (!receipt(link.sameInputRun) || link.sameInputRun === link.id) return
+            counts.sameInput++
+          }
+          break
+        case 'paper':
+          if (link.paper !== 'located' || link.section !== 'body' ||
+              !positive(link.line) || !positive(link.endLine) || link.line > link.endLine) return
+          counts.papers++
+          break
+        case 'program':
+          if (!receipt(link.programRead) || link.programRead === link.id || !positive(link.outputLine)) return
+          counts.programs++
+          break
+        case 'excerpt':
+          if (!Number.isSafeInteger(link.start) || link.start < 0 || !positive(link.end) || link.end <= link.start) return
+          counts.excerpts++
+          break
+        default:
+          return
+      }
+    }
+  }
+  if (Object.values(counts).some(Boolean)) return counts
+}
+
+// Only a complete native review returns one verdict per objective, including
+// the retained rows of a repaired review. Never count the submitted patch.
+export function reviewCounts(result: unknown) {
+  if (!result || typeof result !== 'object' || !('status' in result) ||
+      !('blocked' in result) || !('assessments' in result)) return
+  const rows = result.assessments
+  if ((result.status !== 'reviewed' && result.status !== 'partial') ||
+      !Array.isArray(rows) || !rows.length || rows.length > 8) return
+  const ids = new Set<string>()
+  let blocked = 0, inconclusive = 0
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,24}$/.test(row.id) || ids.has(row.id)) return
+    ids.add(row.id)
+    if (row.verdict === 'blocked') blocked++
+    else if (row.verdict === 'inconclusive') inconclusive++
+    else if (row.verdict !== 'supported' && row.verdict !== 'refuted') return
+  }
+  if (blocked !== result.blocked || (blocked + inconclusive > 0) !== (result.status === 'partial')) return
+  const methods = methodsFor(rows)
+  return { objectives: rows.length, blocked, inconclusive, ...(methods && { methods }) }
+}
