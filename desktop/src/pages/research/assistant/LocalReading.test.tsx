@@ -27,8 +27,23 @@ const reading: PaperReading = {
 }
 
 it('reports only the terms actually searched, even when there is no match', () => {
-  render(<OriginalPassages reading={{ papers: [], incomplete: false, queries: ['dry spells', 'storms'] }} />)
+  const empty = { papers: [{ title: 'Source', items: [] }], incomplete: false, queries: ['dry spells', 'storms'] }
+  const { rerender } = render(<OriginalPassages reading={empty} />)
   expect(screen.getByText('Searched the selected papers separately for dry spells · storms.')).toBeVisible()
+  expect(screen.getByText('No matching passages')).toBeVisible()
+  expect(screen.queryByText(/Some passages|Check the surrounding text/)).toBeNull()
+  rerender(<OriginalPassages reading={{ ...empty, incomplete: true }} />)
+  expect(screen.queryByText('No matching passages')).toBeNull()
+  expect(screen.getByText('No verified passage')).toBeVisible()
+  expect(screen.getByText(/Some passages/)).toBeVisible()
+})
+
+it('marks the exact local query while preserving the original line break and source', () => {
+  const { container } = render(<OriginalPassages reading={{ ...reading, queries: ['vertical gradient'] }} />)
+  const mark = container.querySelector('mark')
+  expect(mark?.textContent).toBe('verti-\ncal  gradient')
+  expect(mark?.closest('figure')).toHaveTextContent('Page 9 · ¶ 2')
+  expect(mark?.closest('blockquote')?.textContent).toBe(reading.papers[1]!.items[0]!.text)
 })
 
 it('surfaces exact terms across papers, preserving source text, anchors and access to every other passage', () => {

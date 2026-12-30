@@ -19,7 +19,8 @@ export function SourceVersion({ label, version }: { label: string; version: stri
 
 export function OriginalPassages({ reading, question }: { reading: PaperReading, question?: string }) {
   const t = useTranslation()
-  const match = passageMatcher(question)
+  const match = passageMatcher(question, reading.queries)
+  const completeLookup = !!reading.queries?.length && !reading.incomplete
   const all = sections.flatMap(section => reading.papers.flatMap(({ title, items, version }) => items
     .filter(item => item.section === section)
     .map(item => ({ ...item, title, version, section, hit: match?.(item.text) }))))
@@ -58,7 +59,7 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
     </p>}
     {reading.papers.some(row => row.version)
       ? !!all.length && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.mixedContext')}</p>
-      : <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length
+      : !reading.queries && <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length
         ? 'research.assistant.passageNoMatch' : 'research.assistant.passageHint')}</p>}
     {!!hits.length && <section className="space-y-1.5">
       <h3 className="font-semibold">{t('research.assistant.passageMatches')}</h3>
@@ -71,7 +72,8 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
       {remaining}
     </details> : remaining}
     {reading.papers.filter(p => !p.items.length).map((paper, index) =>
-      <div key={index}><bdi>{paper.title}</bdi> · <span>{t(paper.version ? 'research.assistant.mixedUnrelated' : 'research.assistant.noPassage')}</span>
+      <div key={index}><bdi>{paper.title}</bdi> · <span>{t(paper.version ? 'research.assistant.mixedUnrelated'
+        : completeLookup ? 'research.library.reader.empty' : 'research.assistant.noPassage')}</span>
         {paper.version && <SourceVersion label="PDF" version={paper.version} />}
       </div>)}
     {reading.incomplete && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.passagesPartial')}</p>}

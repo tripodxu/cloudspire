@@ -165,8 +165,10 @@ it('searches only selected original text, resolves the passage once and refuses 
   expect(reading.papers[0]?.items).toMatchObject([{ text: 'Dry spells', page: 14, paragraph: 3 }])
   expect(reading.queries).toEqual(terms)
   section = 'references'
-  expect((await result.readEvidence(terms)).papers[0]?.items).toEqual([])
+  expect(await result.readEvidence(terms)).toMatchObject({ incomplete: false, papers: [{ items: [] }] })
   refs = []
+  expect(await result.readEvidence(terms)).toMatchObject({ queries: terms, incomplete: false, papers: [{ items: [] }] })
+  expect(await result.readEvidence([])).toMatchObject({ queries: [], incomplete: true })
   const missing = await result.readEvidence([...terms, 'observations', 'pressure', 'not searched'])
   expect(missing.queries).toEqual([...terms, 'observations', 'pressure'])
   expect(missing.incomplete).toBe(true)

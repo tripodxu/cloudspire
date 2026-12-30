@@ -8,6 +8,7 @@ export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple
   const { paired, baseline } = statistics
   if (!review.verified || !paired || !baseline) return null
   const { scope, results, wins, limits } = tripleFindings(triple, t)
+  const roles = [t('research.assistant.tripleBaseline'), t('research.assistant.tripleCandidate')]
   return (
     <section className="min-w-0 space-y-1.5 tabular-nums">
       <h4 className="font-medium">
@@ -27,7 +28,10 @@ export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple
             {[baseline, paired].map((item, i) => (
               <tr key={item.compare}>
                 <th scope="row" className="py-1 pe-2 text-start font-normal">
-                  {t(i ? 'research.assistant.tripleCandidate' : 'research.assistant.tripleBaseline')} <bdi>{item.compare}</bdi>
+                  {roles[i]!.toLowerCase() !== item.compare.toLowerCase() && (
+                    <span className="text-[var(--color-text-secondary)]">{roles[i]} </span>
+                  )}
+                  <bdi>{item.compare}</bdi>
                 </th>
                 <td>{numberLabel(item.mae)}</td>
                 <td className="px-2">{numberLabel(item.rmse)}</td>

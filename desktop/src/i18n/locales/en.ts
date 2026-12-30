@@ -1015,7 +1015,7 @@ export const en = {
   'research.assistant.triplePerfect': "The baseline is perfect on these rows. Its zero MSE makes the skill score undefined.",
   'research.assistant.tripleSkill': "MSE skill",
   'research.assistant.tripleChanged': "Removing data row {row} is the first deletion that changes the sign of the skill score or makes it undefined.",
-  'research.assistant.tripleWins': "Same-row recheck · Candidate had smaller absolute error on {improved} rows, equal on {tied} and larger on {worsened}",
+  'research.assistant.tripleWins': "Row counts for the candidate · Smaller absolute error {improved} · Equal {tied} · Larger {worsened}",
   'research.assistant.tripleDeletion': "Leaving out one valid row at a time gave {positive} positive, {negative} negative, {zero} zero and {unavailable} undefined skill scores.",
   'research.assistant.tripleSingle': "Only one common row is available, so a deletion check is impossible.",
   'research.assistant.tripleLimit': "Bias is forecast minus observation. Skill is 1 − candidate MSE / baseline MSE. Its sign uses unrounded squared errors. Check variable, units, sites and lead time. The deletion check measures sensitivity and provides no independent evidence.",

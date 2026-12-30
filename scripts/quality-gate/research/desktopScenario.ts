@@ -531,8 +531,9 @@ async function localPaperComparison(response: string, off: Status, composerOff: 
       composerOff, contains(ready, summary), '!' + contains(ready, home!),
       '!' + one(ready + ' [data-testid="research-assistant-details"]'),
       ...(index === 0
-        ? [contains(ready + ' blockquote', term), contains(ready + ' figcaption', location)]
-        : [contains(ready, translate('en', 'research.assistant.noPassage')), '!' + one(ready + ' blockquote')]),
+        ? [contains(ready + ' blockquote mark', term), contains(ready + ' figcaption', location)]
+        : [contains(ready, translate('en', 'research.library.reader.empty')), '!' + one(ready + ' blockquote'),
+          '!' + contains(ready, translate('en', 'research.assistant.passagesPartial'))]),
     ].join(' && '))
     const stage = index === 0 ? 'lookup' : 'lookup-miss'
     await observe('assistant ' + stage, { ...off, papers: true })

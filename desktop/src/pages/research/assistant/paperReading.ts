@@ -89,6 +89,8 @@ export async function readPaperEvidence(
   api.signal.throwIfAborted()
   return {
     papers, ...('queries' in page && { queries: page.queries }),
-    incomplete: page.incomplete || papers.some(row => !row.items.length || row.items.some(item => item.ocr)),
+    // Zero hits after a complete search of readable text is a valid result.
+    incomplete: page.incomplete || papers.some((row, i) =>
+      (!row.items.length && (!terms || !picks[i]?.sourceRevision)) || row.items.some(item => item.ocr)),
   }
 }

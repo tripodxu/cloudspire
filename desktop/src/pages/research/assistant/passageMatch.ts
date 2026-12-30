@@ -86,9 +86,8 @@ function matchRange(text: string, term: string): Range | undefined {
   }
 }
 
-export function passageMatcher(question?: string) {
-  if (!question) return
-  const terms = questionTerms(question)
+export function passageMatcher(question?: string, queries?: readonly string[]) {
+  const terms = queries?.map(term => [term, 1] as const) ?? (question ? questionTerms(question) : [])
   if (!terms.length) return
   return (text: string) => {
     let range: Range | undefined
