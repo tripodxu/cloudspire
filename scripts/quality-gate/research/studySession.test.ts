@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { startMockLlmServer } from '../mock-llm/server'
-import type { MockReply } from '../mock-llm/scriptedModel'
+import { interruptedReply, type MockReply } from '../mock-llm/scriptedModel'
 import { createStudyStreamTrace, parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
 import { computeColumn, createStudyTools, studyNames } from './studySessionTools'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
@@ -841,6 +841,51 @@ for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' me
     f.cleanup()
   }
 }, 60_000)
+
+test('real CLI can recover an interrupted literature review before the reserved report turn', async () => {
+  const f = fixture()
+  const turns: string[] = []
+  const mock = startMockLlmServer((request): MockReply => {
+    turns.push(JSON.stringify(request.messages?.at(-1)))
+    const call = (name: string, input: Record<string, unknown>): MockReply => ({
+      kind: 'message', stopReason: 'tool_use',
+      content: [{ type: 'tool_use', name, id: 'step' + turns.length, input }],
+    })
+    if (turns.length === 1) return call('ResearchStudy', {
+      action: 'plan', purpose: 'literature', objectives: [
+        { id: 'basis', question: 'Who reported this?', test: 'Read the methods', alternative: 'A cited observation' },
+      ],
+    })
+    if (turns.length === 2) return call('mcp__study__read', { name: 'input/excerpt.txt' })
+    if (turns.length === 3) return interruptedReply('thinking')
+    if (turns.length === 4) return call('ResearchStudy', { action: 'review', assessments: [{
+      id: 'basis', verdict: 'blocked', claim: 'The excerpt lacks attribution.', limitation: 'Locate the original paper.',
+    }] })
+    return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'The author remains unknown.' }] }
+  })
+  try {
+    writeFileSync(f.question, 'Check the attribution in the available literature.')
+    writeFileSync(join(f.source, 'excerpt.txt'), 'Private passage without a paper header.')
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '5']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(record).toMatchObject({ status: 'completed', truncatedReplies: [3], evidence: {
+      reviewStatus: 'partial', studyReviews: 1, failedCalls: 0,
+    } })
+    if (!('requests' in record)) throw Error('Missing study requests')
+    expect(record.requests.map(row => row.forcedNoTools)).toEqual([false, false, false, false, true])
+    expect(record.requests[3]?.recovery).toBe('restart')
+    expect(turns[3]).toContain('one compact literature review')
+    expect(turns[3]).not.toMatch(/Private passage|Who reported/)
+    expect(turns[4]).not.toContain('one compact literature review')
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
 
 test('real CLI prompts for a compact plan after inventory without replacing the active toolset', async () => {
   const f = fixture()
