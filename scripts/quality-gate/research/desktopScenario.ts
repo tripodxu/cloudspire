@@ -15,7 +15,8 @@ import {
 import { appearanceCases, appearanceSetup, paper, releaseBody, viewports, type Appearance } from './desktopShell'
 import {
   assistantFileName, assistantQuestion, columns, draftExcerpt, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  dataFolder, folderPrompt, folderQuestion, headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantPrompts,
+  dataFolder, folderPrompt, folderQuestion, headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion,
+  proposalFolder, verifyAssistantPrompts,
 } from './desktopAssistant'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
@@ -331,6 +332,60 @@ async function localChanges(response: string, off: Status, composerOff: string) 
   await wait('!' + one(response) + ' && ' + composerOff)
 }
 
+// Keep the folder open. A proposal reuses the header; only the displayed
+// follow-up may read the rows. Observe the bridge without clearing its log.
+async function localProposal(response: string, off: Status, composerOff: string) {
+  const { translate } = await import('../../../desktop/src/i18n/catalog')
+  const ready = response + '[data-stage="ready"]'
+  const proposal = ready + ' > section + section'
+  const command = translate('en', 'research.assistant.proposalCommand')
+  const calls = 'window.desktopHost.files.smokeReads()'
+  const before = Number((await step('eval', calls + '.length')).stdout.trim())
+  assert.ok(Number.isSafeInteger(before) && before > 0)
+  const reads = calls + '.slice(' + before + ').join(",")'
+  const local = [
+    composerOff, contains(ready + ' h3', proposalFolder.table), '!' + contains(ready, home!),
+    '!' + one(ready + ' :is(form,input,textarea,select,[role="textbox"],[contenteditable="true"])'),
+    '!' + one(ready + ' [data-testid="research-assistant-details"]'),
+  ]
+  const inventory = [
+    ...local, reads + '==="directory,header"', '!' + one(ready + ' dd'), '!' + contains(ready, 'RMSE'),
+    contains(ready + ' h2', translate('en', 'research.assistant.datasetTitle')),
+  ]
+  await submitLocal(folderPrompt(home!, proposalFolder.name))
+  await wait([...inventory, '!' + one(proposal),
+    all(ready + ' li bdi') + '.map(el=>el.textContent).join(",")==="time,forecast,obs"',
+  ].join(' && '))
+  await observe('assistant paired header', off)
+  await submitLocal(proposalFolder.question)
+  await wait([
+    ...inventory, contains(ready, translate('en', 'research.assistant.headerSnapshot')),
+    contains(proposal + ' h3', translate('en', 'research.assistant.proposalTitle')),
+    contains(proposal + ' bdi', 'forecast − obs'), one(proposal + ' code') + '?.innerText===' + quote(command),
+    contains(proposal, translate('en', 'research.assistant.proposalClaim')),
+    contains(proposal, translate('en', 'research.assistant.proposalCheck')),
+    contains(proposal, translate('en', 'research.assistant.proposalNext')),
+  ].join(' && '))
+  await observe('assistant hypothesis without rows', off)
+  await shot('assistant-hypothesis')
+  await submitLocal(command)
+  await wait([
+    ...local, reads + '==="directory,header,file"', '!' + one(proposal),
+    contains(ready + ' h2', translate('en', 'research.assistant.tableTitle')),
+    contains(ready, translate('en', 'research.assistant.pairAuto')),
+    contains(ready, translate('en', 'research.assistant.tablePairs', { valid: 2, rows: 2 })),
+    contains(ready, translate('en', 'research.assistant.pairCheck', { excluded: 0 })),
+    contains(ready, translate('en', 'research.assistant.pairSensitive')),
+    all(ready + ' dl dt') + '.some(el=>el.getClientRects().length && el.innerText===' +
+      quote(translate('en', 'research.assistant.tableBias')) + ' && el.nextElementSibling?.innerText==="0.5")',
+  ].join(' && '))
+  await observe('assistant hypothesis checked locally', off)
+  await shot('assistant-hypothesis-tested')
+  await click(translate('en', 'common.close'), ready)
+  await wait('!' + one(response) + ' && ' + composerOff + ' && ' + reads + '==="directory,header,file"')
+  await observe('assistant hypothesis closed', off)
+}
+
 // The provider only admits the previous proposal and critique, then the
 // ordinary title. None of these local turns has a model allowance.
 async function localPaperComparison(response: string, off: Status, composerOff: string) {
@@ -513,6 +568,7 @@ async function assistant() {
   await observe('assistant default', off)
   await localInventories(response, off, composerOff)
   await localChanges(response, off, composerOff)
+  await localProposal(response, off, composerOff)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked && ' + mainOnly + ' && ' +
     contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))
@@ -572,6 +628,7 @@ async function assistant() {
   await wait(contains('body', 'Echo: ' + ordinaryPrompt) + ' && ' +
     contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName) +
     ' && !' + contains('body', dataFolder.name) + ' && !' + contains('body', folderQuestion) +
+    ' && !' + contains('body', proposalFolder.table) + ' && !' + contains('body', proposalFolder.question) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)

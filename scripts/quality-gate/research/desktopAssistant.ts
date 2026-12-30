@@ -19,8 +19,19 @@ export const dataFolder = {
   dataset: 'analysis-q84.nc', variable: 'estimated_q84',
 }
 export const folderQuestion = 'Which units were declared for ' + dataFolder.fields[1] + ' and ' + dataFolder.variable + '?'
-export function folderPrompt(home: string) {
-  return 'Data folder: "' + join(home, dataFolder.name) + '"'
+export function folderPrompt(home: string, name = dataFolder.name) {
+  return 'Data folder: "' + join(home, name) + '"'
+}
+
+// A separate, unambiguous header. The two differences are +2 and −1.
+// Their positive mean changes sign when the first pair is removed.
+const pairHeader = 'time\tforecast\tobs'
+export const proposalFolder = {
+  name: 'isolated-pairs-j63', table: 'measurements-j63.tsv', header: pairHeader,
+  question: 'Please propose a testable hypothesis.',
+  data: Buffer.from([
+    pairHeader, '2018-01-01T00:00Z\t24.125\t22.125', '2018-01-01T01:00Z\t6.625\t7.625',
+  ].join('\n')).toString('base64'),
 }
 
 // Distinct literal flags, a nearby accepted reading and an unobserved label.
@@ -69,13 +80,15 @@ export function assistantReader(file: AssistantFile) {
   return 'async path => path === ' + literal(file.path) + ' ? ' + literal({ name: assistantFileName, data: file.data }) + ' : null'
 }
 
-// The inventory-only files have no bytes. The separate signal fixture is
-// reread for each local comparison. Record operations, never path contents.
+// Only the signal and paired tables have rows. Record operations, never
+// path contents. Keep the mixed inventory strictly header-only.
 export function assistantFiles(file: AssistantFile) {
   const folder = dirname(file.path)
   const directory = join(folder, dataFolder.name)
   const table = join(directory, dataFolder.table)
   const dataset = join(directory, dataFolder.dataset)
+  const paired = join(folder, proposalFolder.name)
+  const sample = join(paired, proposalFolder.table)
   const units = 'hours since 2003-01-01'
   const metadata = (variable: string): ResearchDatasetMetadata => ({
     format: 'CDF-2', status: 'ok', dimensions: [{ name: 'time', size: 3, unlimited: false }],
@@ -92,6 +105,7 @@ export function assistantFiles(file: AssistantFile) {
       smokeReads: () => calls.slice(),
       listResearchData: async path => {
         calls.push('directory')
+        if (path === ${literal(paired)}) return ${literal([sample])}
         return path === ${literal(directory)} ? ${literal([table, dataset])} : null
       },
       listResearchPapers: async () => {
@@ -100,6 +114,7 @@ export function assistantFiles(file: AssistantFile) {
       },
       readResearchFile: async path => {
         calls.push('file')
+        if (path === ${literal(sample)}) return ${literal({ name: proposalFolder.table, data: proposalFolder.data })}
         if (path === ${literal(join(folder, signalTable.name))}) {
           return ${literal({ name: signalTable.name, data: signalTable.data })}
         }
@@ -107,6 +122,7 @@ export function assistantFiles(file: AssistantFile) {
       },
       readResearchTableHeader: async path => {
         calls.push('header')
+        if (path === ${literal(sample)}) return ${literal(proposalFolder.header)}
         if (path === ${literal(table)}) return ${literal(dataFolder.fields.join('\t'))}
         return path === ${literal(join(folder, columns.name))} ? ${literal(columns.fields.join(','))} : null
       },
@@ -123,6 +139,7 @@ export function assistantFiles(file: AssistantFile) {
 export function verifyNoInventory(raw: string) {
   const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
     dataFolder.name, dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
+    proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }

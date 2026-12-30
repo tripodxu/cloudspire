@@ -6,7 +6,7 @@ import { parse } from './desktop.js'
 import { shell } from './desktopShell.js'
 import {
   assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
-  dataFolder, folderPrompt, folderQuestion,
+  dataFolder, folderPrompt, folderQuestion, proposalFolder,
   headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory, verifyAssistantPrompts,
 } from './desktopAssistant.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
@@ -138,6 +138,43 @@ test('the header follow-up focuses the second column without a new source or a f
   expect(rest).toEqual([columns.fields[0]!])
 })
 
+test('a single-table folder proposes from its header, then the displayed command tests the same pair', async () => {
+  const { planResearch, requestsFolderRows } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { headerPair, inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const home = process.platform === 'win32' ? 'D:\\test folder' : '/test folder'
+  const folder = join(home, proposalFolder.name)
+  const path = join(folder, proposalFolder.table)
+  const options = { enabled: false, reuse: false, workDir: join(home, 'project'), attachments: [] }
+  expect(planResearch({ ...options, text: folderPrompt(home, proposalFolder.name) })).toMatchObject({
+    type: 'local', localOnly: true, folders: [folder], folderScope: 'data', samples: [],
+  })
+  const script = assistantFiles({ path: join(home, assistantFileName), data: 'Zml4dHVyZQ==' })
+  const files: DesktopHost['files'] & { smokeReads(): string[] } = new Function('return ' + script)()
+  expect(await files.listResearchData(folder)).toEqual([path])
+  const header = await files.readResearchTableHeader(path)
+  const pendingInventory = header!.split('\t')
+  expect(headerPair(pendingInventory)).toEqual({ estimate: 'forecast', reference: 'obs' })
+  expect(requestsFolderRows(proposalFolder.question)).toBe(false)
+  expect(planResearch({ ...options, text: proposalFolder.question, pendingFolder: true, pendingInventory })).toMatchObject({
+    type: 'local', localOnly: true, inventoryFollowUp: true, samples: [], folders: [],
+  })
+  expect(files.smokeReads()).toEqual(['directory', 'header'])
+  const text = en['research.assistant.proposalCommand']
+  expect(requestsFolderRows(text)).toBe(true)
+  const run = planResearch({ ...options, text, attachments: [{ path }] })
+  expect(run).toMatchObject({ type: 'local', localOnly: true, samples: [path], question: text })
+  const file = await files.readResearchFile(path)
+  expect(files.smokeReads()).toEqual(['directory', 'header', 'file'])
+  const bytes = atob(file!.data)
+  expect(bytes.split('\n')[0]).toBe(header)
+  expect(inspectLocalTable(bytes, text).pair).toMatchObject({
+    automatic: true, estimate: 'forecast', reference: 'obs',
+    statistics: { valid: 2, paired: { biasCompareMinusColumn: 0.5, mae: 1.5 } },
+    review: { verified: true, signRobustness: 'sensitive', excludedRows: 0 },
+  })
+  expect(await files.readResearchFile(join(home, proposalFolder.table))).toBeNull()
+})
+
 test('assistant table dialogue distinguishes a rejected code, absent label and exact change in one local selection', async () => {
   const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
   const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
@@ -242,6 +279,7 @@ test('ordinary transcript checks reject inventory markers and original excerpts 
   ]
   for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields, headerQuestion,
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
+    proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
@@ -285,6 +323,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   expect((await draftProvider('paper').respond(request('paper', assistantQuestion + ' ' + assistantFileName))).status).toBe(400)
   for (const marker of [grid.variable, columns.fields[0]!, headerQuestion, signalTable.name, signalTable.restricted, signalTable.data,
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
+    proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)
