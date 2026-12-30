@@ -817,9 +817,19 @@ async function* queryLoop(
           // flow. Keep projected contexts and restricted retries unchanged.
           mayResumeReport = !!filter && !activeStudy && !projection && !retryStudy &&
             !toolUseContext.agentId && !!nativeStudyTool(modelTools)
-          const promptMessages = mayResumeReport
+          let promptMessages = mayResumeReport
             ? withStudyPlanning(requestMessages, remaining, maxOutputTokensRecoveryCount > 0)
             : requestMessages
+          // A discarded write can close a recovery turn early. On delivery,
+          // replace only our own continuation immediately before the reminder.
+          // Leave the transcript, source text and ordinary prose resumes intact.
+          if (delivery && (discardedWrite || state.studyReasoningCutoff) &&
+              state.transition?.reason === 'max_output_tokens_recovery') {
+            const recovery = messages.at(-1)
+            if (recovery?.type === 'user' && recovery.isMeta && promptMessages.at(-2) === recovery) {
+              promptMessages = promptMessages.with(-2, createUserMessage({ content: studyHandoff, isMeta: true }))
+            }
+          }
           const responseStream = deps.callModel({
             messages: prependUserContext(promptMessages, userContext),
             systemPrompt: fullSystemPrompt,

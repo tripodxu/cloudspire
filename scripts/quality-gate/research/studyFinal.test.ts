@@ -58,6 +58,8 @@ for (const cutoff of ['text', 'thinking'] as const) test(
       expect(record).not.toHaveProperty('rejectedBy')
       if (!('requests' in record)) throw Error('Missing study requests')
       expect(record.requests).toHaveLength(4)
+      expect(record.requests[2]).toMatchObject({ reportHint: true, forcedNoTools: false })
+      expect(record.requests[1]).not.toHaveProperty('reportHint')
       expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
       expect(record.requests.at(-1)).toMatchObject({
         deliveryControls: { cli: { effort: cutoff === 'text' ? 'low' : 'omitted' } },
@@ -75,7 +77,10 @@ for (const cutoff of ['text', 'thinking'] as const) test(
     }
   }, 30_000)
 
-for (const maxTurns of [4, 8]) test('reasoning-only stops restart a bounded task from receipts and preserve the last report slot: ' + maxTurns, async () => {
+for (const [maxTurns, first, second] of [
+  [3, 'thinking', 'report'], [4, 'thinking', 'thinking'], [8, 'thinking', 'thinking'],
+  [8, 'thinking', 'write'], [8, 'text', 'write'],
+] as const) test(`study recovery preserves the report after ${first} then ${second}: ${maxTurns}`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'cs-study-restart-'))
   const source = join(root, 'public')
   const question = join(root, 'question.txt')
@@ -89,7 +94,13 @@ for (const maxTurns of [4, 8]) test('reasoning-only stops restart a bounded task
         objectives: [{ id: 'a', question: 'Can the result be reproduced?', test: 'Hold back one sample', alternative: 'Shared sources' }],
       } },
     ] }
-    if (requests.length < 4) return interruptedReply('thinking')
+    if (requests.length === 2) return interruptedReply(first)
+    if (requests.length === 3 && second !== 'report') return second === 'thinking' ? interruptedReply('thinking') : {
+      kind: 'message', stopReason: 'max_tokens', content: [
+        { type: 'tool_use', name: 'mcp__study__write', id: 'unfinished',
+          input: { name: 'pending.py', text: 'discarded payload' } },
+      ],
+    }
     return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: answer }] }
   })
   try {
@@ -98,6 +109,7 @@ for (const maxTurns of [4, 8]) test('reasoning-only stops restart a bounded task
     writeFileSync(join(source, 'measurements.csv'), 'x\n1\n2')
     const record = await runStudy(parseStudyArgs([
       '--input', source, '--question', question, '--out', out, '--allow-live', '--max-turns', String(maxTurns),
+      ...(second === 'write' ? ['--drafts'] : []),
     ]), async () => ({
       model: 'mock-model', close() {},
       async send(body, signal) {
@@ -109,19 +121,30 @@ for (const maxTurns of [4, 8]) test('reasoning-only stops restart a bounded task
     }))
     if (!('requests' in record)) throw Error('Missing study requests')
     expect(record).toMatchObject({
-      status: 'completed', resultError: false, truncatedReplies: [2, 3],
+      status: 'completed', resultError: false, truncatedReplies: second === 'report' ? [2] : [2, 3],
       evidence: { reviewStatus: 'missing', filesCreated: 0, scriptsExecuted: 0 },
     })
-    expect(requests).toHaveLength(4)
+    expect(requests).toHaveLength(second === 'report' ? 3 : 4)
     const last = (i: number) => JSON.stringify(JSON.parse(requests[i]!).messages.at(-1))
-    expect(last(2)).toContain('Restart from confirmed receipts')
-    expect(last(3)).toContain('short progress report')
-    expect(record.requests.slice(2).map(request => request.recovery)).toEqual(['restart', 'handoff'])
+    if (second !== 'report') {
+      expect(last(2)).toContain(first === 'thinking' ? 'Restart from confirmed receipts' : 'Pick up mid-thought')
+      expect(record.requests[2]?.recovery).toBe(first === 'thinking' ? 'restart' : 'continue')
+    }
+    const report = last(requests.length - 1)
+    expect(report).not.toMatch(/Restart from confirmed receipts|Pick up mid-thought/)
+    expect(report).toContain('short progress report')
+    expect(record.requests.at(-1)?.recovery).toBe('handoff')
     for (const request of requests.slice(2)) {
-      expect(request).not.toContain('Pick up mid-thought')
+      if (first === 'thinking') expect(request).not.toContain('Pick up mid-thought')
       expect(request).toContain('Can the result be reproduced?')
     }
-    expect(record.requests.at(-1)?.forcedNoTools).toBe(maxTurns === 4)
+    if (second === 'write') {
+      expect(record.evidence).toMatchObject({ draftParts: 0 })
+      expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, fileStop: true, toolCount: 0 })
+      expect(report).toContain('last file call was truncated and discarded')
+      expect(requests[3]).not.toContain('discarded payload')
+      expect(JSON.parse(requests[3]!)).toMatchObject({ tools: [], max_tokens: JSON.parse(requests[2]!).max_tokens })
+    } else expect(record.requests.at(-1)?.forcedNoTools).toBe(maxTurns === requests.length)
     expect(record.calls.map(c => c.action)).toEqual(['plan'])
     expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
   } finally {

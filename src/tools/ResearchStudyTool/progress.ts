@@ -152,8 +152,19 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
   const prompt = parts(user).find(part => part.type === 'text')?.text
   if (!prompt || !currentResearchRequest(prompt)) return rows
   const history = collectStudyReceipts(rows)
-  if (!history.available || history.truncated ||
-      history.checkpoints.some(row => (row.result as { status?: string }).status === 'planned')) return rows
+  if (!history.available || history.truncated) return rows
+  if (history.checkpoints.some(row => (row.result as { status?: string }).status === 'planned')) {
+    // Allow an answer before the last request. Keep the tools, full record
+    // and original budget available if another check is needed.
+    if (recovering || !remaining || remaining > 3) return rows
+    const result = reviewProgress(rows, history)
+    if (!result || !reportReady(result)) return rows
+    const note = 'Research report. The latest review has ' + result.unresolved + '/' + result.ids.length + ' unresolved. ' +
+      'Lead with the best supported answer or the decisive gap. Give one short finding per objective before expanding. ' +
+      'Use the latest checked links. Keep each value with its own sample, units and interval. Include exceptions and one next test. ' +
+      'Avoid repeating the review history.'
+    return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + note + '\n</system-reminder>' })]
+  }
   const inventoried = history.receipts.some(row => row.state === 'ok' &&
     (row.kind === 'discovery' || row.kind === 'read' || /^mcp__.+__(?:list|read)$/.test(row.tool))) ||
     history.checkpoints.some(row => (row.result as { action?: string }).action === 'inspect')

@@ -208,7 +208,7 @@ function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
-  let draftReminder = false
+  let draftReminder = false, reportHint = false
   let recovery: ReturnType<typeof recoveryKinds.get>
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
@@ -229,6 +229,9 @@ function deliveryFlags(body: StudyRequest) {
       if (block === tail && (result || resume?.text === continuation) && block?.type === 'text' &&
           typeof block.text === 'string' && block.text.startsWith('<system-reminder>\nResearch planning. ') &&
           block.text.trimEnd().endsWith('</system-reminder>')) planningReminder = true
+      if (result && block === tail && block?.type === 'text' && typeof block.text === 'string' &&
+          block.text.startsWith('<system-reminder>\nResearch report. ') &&
+          block.text.trimEnd().endsWith('</system-reminder>')) reportHint = true
       // A malformed or displaced file report cannot fall through to the
       // ordinary final-turn marker, even in the very last budget slot.
       if (block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(filePrefix)) {
@@ -250,6 +253,7 @@ function deliveryFlags(body: StudyRequest) {
     forcedNoTools: body.tool_choice?.type === 'none', studyReminder: studyReminder || resumed || fileStop,
     finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
     ...(planningReminder && { planningReminder: true }),
+    ...(reportHint && { reportHint: true }),
     ...(draftReminder && { draftReminder: true }),
     ...(fileStop && { fileStop: true }),
     ...(invalidFileStop && { invalidFileStop: true }),

@@ -550,6 +550,32 @@ test('ordinary chats, historical plans, restricted toolsets, subagents and forge
   expect(withStudyReminder(active, tools, 'child')).toBe(active)
 })
 
+test('a near-budget report hint needs a fresh complete assessment and keeps actions and source history intact', () => {
+  const start = { ...user, message: { content: withResearchGuidance('Private question') } }
+  const assessment = { id: 'a', verdict: 'blocked', claim: 'Private claim', limitation: 'Missing source' }
+  const review = pair('v', 'ResearchStudy', { action: 'review', assessments: [assessment] }, JSON.stringify({
+    action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 'a', verdict: 'blocked', links: [] }],
+  }))
+  const rows = [start, ...planned, ...read, ...review] as Message[]
+  const before = JSON.stringify(rows)
+  const prompt = withStudyPlanning(rows, 3)
+  expect(prompt.slice(0, -1)).toEqual(rows)
+  expect(prompt.at(-1)).toMatchObject({ type: 'user', isMeta: true })
+  expect(JSON.stringify(prompt.at(-1))).toContain('1/1 unresolved')
+  expect(JSON.stringify(prompt.at(-1))).not.toMatch(/private|instrument|missing source|without tools/i)
+  expect(JSON.stringify(rows)).toBe(before)
+  expect(withStudyPlanning(rows, 1)).toBe(rows)
+  expect(withStudyPlanning(rows, 4)).toBe(rows)
+  expect(withStudyPlanning(rows, 2, true)).toBe(rows)
+  for (const sample of [
+    [user, ...planned, ...review],
+    [start, ...filePlan.slice(1), ...review],
+    [...rows, ...pair('extra', 'Read', {}, '1\tAdditional source')],
+    [...rows, ...denied('failed', 'ResearchStudy', { action: 'review' })],
+    [...rows, ...pair('changed', 'ResearchStudy', { action: 'review' }, '{"status":"revise","action":"review"}')],
+  ] as Message[][]) expect(withStudyPlanning(sample, 2)).toBe(sample)
+})
+
 test('preparation requires a current explicit study, never copied data, earlier turns, or failed inventory alone', () => {
   const start = { ...user, message: { content: withResearchGuidance('Private question') } }
   const inventory = [start, ...read] as Message[]
