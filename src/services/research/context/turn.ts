@@ -14,7 +14,7 @@ import { calculateTokenWarningState, estimateFallbackFixedContextTokens, getAuto
 import { isOpenAIResponsesModel } from '../../openaiAuth/models.js'
 import { roughContextTokenCountEstimation as estimate, roughTokenCountEstimationForMessages } from '../../tokenEstimation.js'
 import type { ContextEngine, Meter } from './engine.js'
-import { containsLookupKey, excerpt, fingerprint, type HistoryRow, isRecallPrompt, parts, promptText } from './history.js'
+import { containsLookupKey, excerpt, fingerprint, hasMedia, type HistoryRow, isRecallPrompt, parts, promptText } from './history.js'
 import { foldCandidates, projectHistory, type WindowBudget } from './projection.js'
 
 export function modelBudget(model: string): WindowBudget {
@@ -58,6 +58,7 @@ export class ContextTurn {
   private readonly run
   private initialPins?: { digests: Set<string>; priority?: string }
   private ranked?: { key: string; refs: EvidenceRef[] }
+  private compactedQuestion?: { summaryId: string; prompt: HistoryRow }
   private tool?: ReturnType<typeof contextTool>
   private authorizedNow: () => boolean = () => false
 
@@ -83,6 +84,7 @@ export class ContextTurn {
   withdraw() {
     this.withdrawn = true
     this.ranked = undefined
+    this.compactedQuestion = undefined
     this.initialPins = undefined
     if (this.tool) getToolSchemaCache().delete(this.tool.tool.name)
     this.reads.abort()
@@ -142,7 +144,28 @@ export class ContextTurn {
     }
   }
 
-  private async recall(messages: HistoryRow[], folded: Set<string>, limit: number) {
+  private recallAnchor(messages: readonly HistoryRow[]) {
+    const tail = messages.findLastIndex(isRecallPrompt)
+    const saved = this.compactedQuestion
+    if (tail >= 0 || !saved) return { tail, prompt: messages[tail] }
+    const summary = messages.findLastIndex(row => row.type === 'user' && row.isCompactSummary)
+    if (messages[summary]?.uuid === saved.summaryId) return { tail: summary, prompt: saved.prompt }
+    return { tail: -1, prompt: undefined }
+  }
+
+  // Native compaction can consume the very question that triggered this turn.
+  // Keep it only as a local lookup key, bound to this turn's generated summary.
+  // Neither a summary from a previous turn nor its text can initiate a search.
+  afterCompact(before: readonly HistoryRow[], after: readonly HistoryRow[]) {
+    if (!this.authorized || this.withdrawn || this.signal.aborted) return
+    const { prompt } = this.recallAnchor(before)
+    this.compactedQuestion = undefined
+    if (!prompt || hasMedia([prompt]) || after.some(isRecallPrompt)) return
+    const summary = after.findLast(row => row.type === 'user' && row.isCompactSummary)
+    if (summary) this.compactedQuestion = { summaryId: summary.uuid, prompt }
+  }
+
+  private async recall(messages: HistoryRow[], folded: Set<string>, limit: number, prompt?: HistoryRow) {
     // The local source can be busy or moved to a slow filesystem. A delayed
     // read is never allowed to hold up the user's next ordinary request.
     let timeout: ReturnType<typeof setTimeout> | undefined
@@ -151,7 +174,7 @@ export class ContextTurn {
       const expired = new Promise<undefined>(resolve => {
         timeout = setTimeout(() => resolve(undefined), 100)
       })
-      const result = await Promise.race([this.collect(messages, folded, limit), expired])
+      const result = await Promise.race([this.collect(messages, folded, limit, prompt), expired])
       if (result && performance.now() - start <= 100) return result
       this.withdraw()
     } finally {
@@ -196,13 +219,14 @@ export class ContextTurn {
     return [...leading, priority, ...older]
   }
 
-  private async collect(messages: HistoryRow[], folded: Set<string>, limit: number) {
+  private async collect(messages: HistoryRow[], folded: Set<string>, limit: number, prompt?: HistoryRow) {
     const existing = new Set(messages.map(m => m.uuid))
+    if (prompt) existing.add(prompt.uuid)
     const refs: EvidenceRef[] = []
     const quotes: { source: string; exchange: number; text: string }[] = []
     let addition: { type: 'text'; text: string } | undefined
     let tokens = 0
-    const input = promptText(messages)
+    const input = prompt && promptText([prompt])
     let ranked: EvidenceRef[] = []
     const hidden = (ref: EvidenceRef) => {
       if (ref.kind !== 'session') return true
@@ -241,7 +265,7 @@ export class ContextTurn {
       (item.kind === 'constraint' || item.kind === 'decision'))
     const candidates = priority ? this.orderWithPriority(ranked, priority.ref, input ?? '') : [...ranked]
     candidates.push(...saved.filter(item => item !== priority).slice(0, priority ? 7 : 8).map(item => item.ref))
-    const review = this.engine.history.reviewAmendments(messages.findLast(isRecallPrompt))
+    const review = this.engine.history.reviewAmendments(prompt)
     const checked = new Set<string>()
     const readLimit = 5 + Math.min(8, saved.length)
     for (let ref of candidates) {
@@ -352,13 +376,13 @@ export class ContextTurn {
         tools = estimate(JSON.stringify(schema)) + 1
         if (tools > remaining / 2) return
         tool = adapter.tool
+        const { tail, prompt } = this.recallAnchor(next)
         const material = await this.recall(next, new Set(projected.folded.map(g => g.key)),
-          Math.min(1024, Math.floor(remaining / 10)))
+          Math.min(1024, Math.floor(remaining / 10)), prompt)
         if (!material || !allowed()) return
         const enriched: HistoryRow[] = []
         // Apply the readback to the actual paired tool_result, never as an
         // instruction or by mutating mutableMessages / cache-safe parameters.
-        const tail = next.findLastIndex(isRecallPrompt)
         // Keep the prior prompt stable when a later tool retrieves the same
         // passage. Its receipt still carries the precise handle and offset.
         const emitted = new Map<string, string>()
@@ -372,7 +396,7 @@ export class ContextTurn {
           const content = parts(row)
           for (const [i, part] of content.entries()) {
             if (part.type !== 'tool_result' || typeof part.content !== 'string') continue
-            const result = await adapter.render(part.content, part.tool_use_id, emitted, next[tail])
+            const result = await adapter.render(part.content, part.tool_use_id, emitted, prompt)
             if (!result) continue
             replaced += estimate(JSON.stringify(part))
             content[i] = { ...part, content: result.content }

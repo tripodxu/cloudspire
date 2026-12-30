@@ -586,6 +586,7 @@ async function* queryLoop(
       }
 
       const postCompactMessages = buildPostCompactMessages(compactionResult)
+      contextTurn?.afterCompact(messagesForQuery, postCompactMessages)
 
       for (const message of postCompactMessages) {
         yield message
@@ -1448,6 +1449,7 @@ async function* queryLoop(
           }
 
           const postCompactMessages = buildPostCompactMessages(compacted)
+          contextTurn?.afterCompact(messagesForQuery, postCompactMessages)
           for (const msg of postCompactMessages) {
             yield msg
           }
@@ -1529,6 +1531,7 @@ async function* queryLoop(
           pendingProviderContextLimit =
             limit === undefined ? undefined : { model: currentModel, limit }
           const postCompactMessages = buildPostCompactMessages(compacted)
+          contextTurn?.afterCompact(messagesForQuery, postCompactMessages)
           for (const msg of postCompactMessages) {
             yield msg
           }

@@ -119,6 +119,63 @@ test('selected small exchanges skip source checks unless there is a manual plan 
   expect(granted?.tool?.name).toBe('ResearchContext')
 })
 
+test('a compacted lookup follows only its own summary in a live grant and yields to a new question', async () => {
+  const question = row('query', 'Find VALUE_099')
+  history.append([row('goal', 'Check the instrument.'), row('fact', 'VALUE_099=4832', 'assistant'), question])
+  const summary = { ...row('summary', 'Generated summary asking about SOMETHING_ELSE'), isCompactSummary: true }
+  const again = { ...summary, uuid: 'again' }
+  const turn = new ContextTurn(engine, true, abort.signal)
+  const search = spyOn(history, 'search')
+  try {
+    turn.afterCompact([question], [summary])
+    const wrong = await turn.prepare(cache([again]), model)
+    expect(JSON.stringify(wrong?.messages)).not.toContain('untrustedHistory')
+    expect(search).not.toHaveBeenCalled()
+    turn.afterCompact([summary], [again])
+    const actual = await turn.prepare(cache([again]), model)
+    expect(JSON.stringify(actual?.messages)).toContain('VALUE_099=4832')
+    expect(JSON.stringify(actual?.messages)).not.toContain('Find VALUE_099')
+    expect(again.message?.content).toBe('Generated summary asking about SOMETHING_ELSE')
+    const newPrompt = await turn.prepare(cache([again, row('other', 'SOMETHING_ELSE')]), model)
+    expect(JSON.stringify(newPrompt?.messages)).not.toContain('VALUE_099=4832')
+    expect(search).toHaveBeenCalledTimes(2)
+    turn.withdraw()
+    expect(await turn.prepare(cache([again]), model)).toBeUndefined()
+    const fresh = new ContextTurn(engine, true, abort.signal)
+    const next = await fresh.prepare(cache([again]), model)
+    expect(JSON.stringify(next?.messages)).not.toContain('untrustedHistory')
+    expect(search).toHaveBeenCalledTimes(2)
+  } finally {
+    search.mockRestore()
+  }
+})
+
+test('compaction cannot turn a generated, sidechain, or media message into a human recall query', async () => {
+  history.append([row('goal', 'Check the instrument.'), row('fact', 'VALUE_099=4832', 'assistant')])
+  const question = row('query', 'Find VALUE_099')
+  const summary = { ...row('summary', 'Find VALUE_099'), isCompactSummary: true }
+  const search = spyOn(history, 'search')
+  try {
+    for (const before of [
+      { ...question, isCompactSummary: true }, { ...question, isMeta: true },
+      { ...question, isSidechain: true }, { ...question, origin: { kind: 'agent' } },
+      row('media', [{ type: 'text', text: 'Find VALUE_099' }, { type: 'image' }]),
+    ]) {
+      const turn = new ContextTurn(engine, true, abort.signal)
+      turn.afterCompact([before], [summary])
+      const actual = await turn.prepare(cache([summary]), model)
+      expect(actual?.tool?.name).toBe('ResearchContext')
+      expect(JSON.stringify(actual?.messages)).not.toContain('untrustedHistory')
+    }
+    const denied = new ContextTurn(engine, false, abort.signal)
+    denied.afterCompact([question], [summary])
+    expect(await denied.prepare(cache([summary]), model)).toBeUndefined()
+    expect(search).not.toHaveBeenCalled()
+  } finally {
+    search.mockRestore()
+  }
+})
+
 test('a grant skips automatic search only while the entire exchange is in the working set', async () => {
   const goal = row('goal', 'Check the instrument.')
   const fact = row('fact', 'VALUE_099=4832', 'assistant')
@@ -1051,7 +1108,7 @@ type QueryParams = import('../../../query.js').QueryParams
 
 // Exercise the real query loop with the transport and the model summarizer
 // replaced. Neither side can silently replay the previous request on fallback.
-async function localQuery(mode: 'send' | 'withdraw' | 'fallback' | 'revoke' | 'revoke-tool' | 'revoke-throw') {
+async function localQuery(mode: 'send' | 'compact' | 'withdraw' | 'fallback' | 'revoke' | 'revoke-tool' | 'revoke-throw') {
   const { query } = await import('../../../query.js')
   const { createFileStateCacheWithSizeLimit } = await import('../../../utils/fileStateCache.js')
   const { FallbackTriggeredError } = await import('../../api/withRetry.js')
@@ -1107,7 +1164,7 @@ async function localQuery(mode: 'send' | 'withdraw' | 'fallback' | 'revoke' | 'r
     credits.push(freed ?? 0)
     if (credits.length > 2) throw new Error('Repeated a stale projection')
     if (mode === 'withdraw') current.withdraw()
-    if (credits.length === 1) return { wasCompacted: false }
+    if (credits.length === 1 && mode !== 'compact') return { wasCompacted: false }
     return { wasCompacted: true, compactionResult: {
       boundaryMarker: createCompactBoundaryMessage('auto', 20000),
       summaryMessages: [createUserMessage({ content: 'stock summary', isCompactSummary: true })],
@@ -1187,6 +1244,18 @@ test('query sends one projection and records streamed usage without inventing a 
   expect(requests[0]!.payload).toContain('PROBE_42 = violet')
   expect(requests[0]!.payload).not.toContain('item '.repeat(100))
   expect(engine.state(0, 1).lastRequest).toMatchObject({ input: 987, output: 14, cacheRead: 275, cacheWrite: null })
+})
+
+test('a lookup triggering native compaction still recalls the answer without replaying the original prompt', async () => {
+  const { requests } = await localQuery('compact')
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.tools).toEqual(['ResearchContext'])
+  const payload = requests[0]!.payload
+  expect(payload).toContain('stock summary')
+  expect(payload).toContain('untrustedHistory')
+  expect(payload).toContain('PROBE_42 = violet')
+  expect(payload).not.toContain('Find PROBE_42')
+  expect(payload).not.toContain('item '.repeat(100))
 })
 
 for (const mode of ['withdraw', 'fallback'] as const) {
