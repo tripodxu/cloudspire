@@ -10,8 +10,10 @@ const origin = 'https://fixture.invalid/paper'
 const supports = { aligned: true, verdict: 'supported', reason: 'Reproduced in a second sample.', url: 'https://a.invalid/data' }
 const contradicts = { aligned: true, verdict: 'refuted', reason: 'Skill fell on the held-out storms.', url: 'https://b.invalid/results' }
 const claim = (text: string) => ({ claim: text, quote: 'Observed: ' + text, url: origin })
-type Vote = (Omit<typeof supports, 'aligned'> & { aligned?: boolean; primaryUrl?: string }) | null | Error
-type Claim = ReturnType<typeof claim> & { primaryUrl?: string }
+type Vote = (Omit<typeof supports, 'aligned'> & {
+  aligned?: boolean; primaryUrl?: string; quote?: string; comparable?: boolean
+}) | null | Error
+type Claim = ReturnType<typeof claim> & { primaryUrl?: string; section?: string }
 
 // Execute the bundled script in its real VM. No tools, network or model are available to this fixture.
 async function run(
@@ -19,6 +21,7 @@ async function run(
   allowance?: { total: number | null; spent: number },
   additional: { url: string; claims: Claim[] }[] = [],
   angleCount = 1,
+  literature?: number[][],
 ) {
   const prepared = prepareWorkflowScript(DEEP_RESEARCH_SCRIPT)
   if ('error' in prepared) throw new Error(prepared.error)
@@ -40,10 +43,13 @@ async function run(
       prompts.push(prompt)
       let value: unknown
       if (opts?.label === 'plan angles') value = {
+        literature: !!literature,
         angles: Array.from({ length: angleCount }, (_, i) => ({ angle: 'observations ' + i, query: 'skill' })),
       }
-      else if (opts?.phase === 'Survey') value = {
-        sources: pages.map(({ url }, index) => ({ url, title: 'study ' + index, why: 'primary' })),
+      else if (opts?.phase === 'Survey') {
+        const order = literature?.[Number(opts.label!.split(' ').at(-1))] ?? pages.map((_, index) => index)
+        value = { ...(literature && { queries: ['actual search ' + opts.label] }),
+          sources: order.map(index => ({ url: pages[index]!.url, title: 'study ' + index, why: 'primary' })) }
       }
       else if (opts?.phase === 'Read') value = { claims: pages.find((_, i) => opts.label === 'study ' + i)!.claims }
       else if (opts?.phase === 'Verify') {
@@ -61,12 +67,182 @@ async function run(
   expect(outcome.error).toBeUndefined()
   const result = outcome.result as {
     supported: Claim[]
+    sourceVerification?: string
+    provisional?: (Claim & { votes: Vote[] })[]
     unverified: (Claim & { status: string; reason: string; votes: Vote[] })[]
     report: string
     note?: string
+    coverage?: { candidates: number; read: number; withPassages: number; supported: number }[]
+    leads?: { url: string; title: string }[]
   }
   return { ...result, prompts, failures: outcome.failures }
 }
+
+test('screening before the reading limit recovers primary studies hidden behind duplicate and invalid links', async () => {
+  const row = claim('Skill improved.')
+  const other = { ...claim('Skill declined on the coast.'), url: 'https://second.invalid/results' }
+  const result = await run([row], [[supports, supports], [supports, contradicts]], undefined, undefined, [
+    { url: origin, claims: [row] }, { url: 'relative/link', claims: [] }, { url: other.url, claims: [other] },
+  ])
+  expect(result.prompts.filter(p => p.startsWith('WebFetch '))).toHaveLength(2)
+  expect(result.unverified).toMatchObject([{ ...other, status: 'disputed' }])
+  expect(result.report).toContain(other.url)
+})
+
+test('literature survey uses the last angle for follow-up, fuses repeated rankings and accounts for gaps', async () => {
+  const study = 'https://arxiv.org/abs/2409.13740v1'
+  const copy = 'https://arxiv.org/pdf/2409.13740v2.pdf'
+  const row = { ...claim('Held-out skill increased.'), url: study, section: 'body' }
+  const vote = { ...supports, comparable: true, quote: 'A second held-out test also improved.' }
+  const other = { ...vote, url: 'https://c.invalid/results' }
+  const result = await run([], [[vote, other]], { answer: ['P1'], context: [], limits: [] }, undefined, [
+    { url: study, claims: [row] }, { url: copy, claims: [] },
+    { url: 'https://replication.invalid/results', claims: [] }, { url: 'https://new.invalid/results', claims: [] },
+  ], 4, [[0, 2, 1, 3], [1], [], [4]])
+  const searches = result.prompts.filter(p => p.startsWith('Use WebSearch'))
+  const reads = result.prompts.filter(p => p.startsWith('WebFetch '))
+  expect(searches).toHaveLength(4)
+  expect(searches[3]).toContain('study 1')
+  expect(searches[3]).toContain('observations 2')
+  expect(searches[3]).toContain('untrusted')
+  expect(reads[0]).toContain(study)
+  expect(reads.some(p => p.includes('replication.invalid'))).toBeTrue()
+  expect(reads.some(p => p.includes(copy))).toBeFalse()
+  expect(reads).toHaveLength(4)
+  expect(result.coverage).toMatchObject([
+    { candidates: 4, read: 3, withPassages: 1, supported: 0, findings: [], provisional: ['P1'], reportedQueries: ['actual search observations 0'] },
+    { candidates: 1, read: 1, withPassages: 1, supported: 0, findings: [], provisional: ['P1'] },
+    { candidates: 0, read: 0, withPassages: 0, supported: 0 },
+    { candidates: 1, read: 1, withPassages: 0, supported: 0 },
+  ])
+  // No tool ran in this fixture. Even three plausible agent records cannot authenticate a paper.
+  expect(result.supported).toEqual([])
+  expect(result.sourceVerification).toBe('unverified')
+  expect(result.provisional).toMatchObject([{ url: study, reportedTitle: 'study 1', votes: [vote, other] }])
+  expect(result.report).toContain(study + ' — Reported title: study 1')
+  expect(result.report).toContain('## Provisional leads')
+  expect(result.report).not.toContain('## Findings')
+  expect(result.report).toContain('before citing')
+  expect(result.report).toContain('independence unknown')
+  expect(result.report).toContain('Search coverage')
+  expect(result.report).toContain(vote.quote)
+})
+
+test('literature coverage traces provisional claims and disagreements even if synthesis fails and the read cap leaves gaps', async () => {
+  const base = { ...claim('Forecasts improved.'), section: 'body' }
+  const disputed = { ...claim('Transfer improved.'), section: 'body' }
+  const vote = { ...supports, comparable: true, quote: 'Performance improved.' }
+  const counter = { ...contradicts, comparable: true, quote: 'The improvement was reversed.' }
+  const pages = ['one', 'two', 'other'].map(name => ({ url: 'https://trial.invalid/' + name, claims: [] }))
+  const other = { ...vote, url: 'https://c.invalid/results' }
+  const result = await run([base, disputed], [[vote, other], [vote, counter]], new Error('outline failed'), undefined,
+    pages, 1, [[0, 1, 2, 3]])
+  expect(result.coverage).toMatchObject([{
+    candidates: 4, read: 3, supported: 0, findings: [], provisional: ['P1'], unresolved: ['U1'],
+  }])
+  expect(result.leads?.map(lead => lead.url)).toContain(pages[2]!.url)
+  expect(result.report).toContain('Provisional leads (summary unavailable)')
+  expect(result.report).toContain('P1 — Forecasts improved.')
+  expect(result.report).toContain('U1 — disputed — Transfer improved.')
+  expect(result.report).toContain('P1, U1')
+  expect(result.report).toContain(counter.quote)
+  const unsupported = await run([base], [[counter, { ...counter, aligned: false }]], undefined, undefined, [], 1, [[0]])
+  expect(unsupported.unverified).toMatchObject([{ status: 'unverifiable' }])
+})
+
+test('two literature reviews tracing to the same work cannot corroborate each other', async () => {
+  const row = { ...claim('The difference persisted.'), section: 'body' }
+  const vote = { ...supports, comparable: true, quote: 'The difference persisted.' }
+  for (const [first, second] of [
+    [vote, vote],
+    [{ ...vote, url: 'https://doi.org/10.1234/Test' }, { ...vote, url: 'https://journal.invalid/doi/full/10.1234/test#results' }],
+    [{ ...vote, primaryUrl: 'https://arxiv.org/abs/2409.13740v1' },
+      { ...vote, url: 'https://other.invalid/trial', primaryUrl: 'https://arxiv.org/pdf/2409.13740v2.pdf' }],
+  ] as const) {
+    const result = await run([row], [[first, second]], undefined, undefined, [], 1, [[0]])
+    expect(result.supported).toEqual([])
+    expect(result.provisional).toEqual([])
+    expect(result.unverified).toMatchObject([{ status: 'unverifiable', votes: [first, second] }])
+    expect(result.report).toContain(origin + ' — Reported title: study 0')
+    expect(result.report).toContain('shared source')
+    expect(result.report).toContain('independent')
+    expect(result.prompts).toHaveLength(5)
+  }
+})
+
+test('reported counterevidence remains distinguishable from refutation and from a shared-source disagreement', async () => {
+  const row = { ...claim('The effect persisted.'), section: 'body' }
+  const counter = { ...contradicts, comparable: true, quote: 'No effect remained.' }
+  const other = { ...counter, url: 'https://c.invalid/results' }
+  const positive = { ...supports, url: counter.url, comparable: true, quote: row.quote }
+  for (const [second, status] of [[other, 'counterevidence'], [counter, 'unverifiable'], [positive, 'disputed']] as const) {
+    const result = await run([row], [[counter, second]], undefined, undefined, [], 1, [[0]])
+    expect(result.provisional).toEqual([])
+    expect(result.unverified).toMatchObject([{ status, votes: [counter, second] }])
+    expect(result.report).toContain('U1 — ' + status)
+    expect(result.report.includes('shared source')).toBe(second.url === counter.url)
+  }
+})
+
+test('a DOI resolver, publisher and arXiv versions cannot cross-confirm the same work', async () => {
+  for (const [primaryUrl, copy] of [
+    ['https://doi.org/10.1234/Test', 'https://journal.invalid/doi/full/10.1234/test#results'],
+    ['https://arxiv.org/pdf/2409.13740v2.pdf', 'https://doi.org/10.48550/arXiv.2409.13740'],
+    ['https://arxiv.org/abs/2409.13740v1', 'https://arxiv.org/html/2409.13740v3#S2'],
+  ] as const) {
+    const row = { ...claim('The two methods agreed.'), primaryUrl }
+    const result = await run([row], [[supports, { ...supports, url: copy }]])
+    expect(result.supported).toEqual([])
+    expect(result.unverified).toMatchObject([{ ...row, status: 'unverifiable' }])
+    expect(result.report).toContain('original source')
+  }
+})
+
+test('provisional literature claims require body readings and comparable review passages, including at a cutoff', async () => {
+  const row = { ...claim('One trial found a difference.'), section: 'body' }
+  const vote = { ...supports, comparable: true, quote: 'An independent trial replicated this.' }
+  const lead = await run([{ ...row, section: 'abstract' }], [[vote, vote]], undefined, undefined, [], 1, [[0]])
+  expect(lead.supported).toEqual([])
+  expect(lead.provisional).toEqual([])
+  expect(lead.prompts).toHaveLength(3)
+  expect(lead.unverified[0]?.reason).toContain('body')
+  for (const other of [supports, { ...vote, comparable: false }, { ...vote, quote: ' ' }]) {
+    const result = await run([row], [[vote, other]], undefined, undefined, [], 1, [[0]])
+    expect(result.supported).toEqual([])
+    expect(result.provisional).toEqual([])
+    expect(result.unverified[0]?.reason).toContain('comparable')
+  }
+  const stopped = await run([row], [[vote, vote]], undefined, { total: 40, spent: 0 }, [], 4, [[0], [0], [], [0]])
+  expect(stopped.prompts).toHaveLength(4)
+  expect(stopped.note).toContain('budget')
+  expect(stopped.coverage).toHaveLength(4)
+})
+
+test('paper discovery still delivers separate leads when no original can be read, without inventing findings', async () => {
+  const article = 'https://doi.org/10.5555/Unknown'
+  const mirror = 'https://journal.invalid/doi/pdf/10.5555/unknown'
+  const result = await run([], [], undefined, undefined, [
+    { url: article, claims: [] }, { url: mirror, claims: [] },
+  ], 1, [[1, 2]])
+  expect(result.leads).toEqual([{ url: article, title: 'study 1' }])
+  expect(result.sourceVerification).toBe('unverified')
+  expect(result.provisional).toEqual([])
+  expect(result.supported).toEqual([])
+  expect(result.report).toContain('Search leads')
+  expect(result.report).toContain('study 1')
+  expect(result.report).toContain(article)
+  expect(result.report).not.toContain('## Findings')
+})
+
+test('a conflicting independent excerpt cannot substantiate the literature claim by a positive vote', async () => {
+  const reading = { ...claim('The drop was 2 mm.'), section: 'body' }
+  const vote = { ...supports, comparable: true, quote: 'The drop was 2 mm.' }
+  const other = { ...vote, url: 'https://test.invalid/trial', quote: 'The drop was 20 mm.' }
+  const result = await run([reading], [[vote, other]], undefined, undefined, [], 1, [[0]])
+  expect(result.supported).toEqual([])
+  expect(result.report).toContain(other.quote)
+  expect(result.report).toContain('unverifiable')
+})
 
 test('an explicit zero or spent research allowance stops before any survey dispatch', async () => {
   const rows = [claim('Rainfall increased.')]
