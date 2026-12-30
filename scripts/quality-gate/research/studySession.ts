@@ -502,23 +502,65 @@ function knownStopReason(value: unknown) {
   return typeof value === 'string' && stopReasons.has(value) ? value : 'unknown'
 }
 
+// Counts describe CLI-visible framing only. A filtered block, commit marker
+// or authorization decision cannot be inferred from the absence of an event.
+function blockCounts() {
+  return { text: 0, thinking: 0, study: 0, write: 0, 'other-tool': 0, unknown: 0 }
+}
+type BlockCounts = ReturnType<typeof blockCounts>
+type BlockEvents = { starts: BlockCounts, stops: BlockCounts, invalid: number }
+type StudyStreamEvent = {
+  type?: string
+  index?: number
+  content_block?: { type?: string, name?: string }
+  delta?: { stop_reason?: unknown }
+}
+
 // SDK result.stop_reason can describe a synthetic error. Keep only the
 // observed last stream's delta, with no fallback across missing replies.
 export function createStudyStreamTrace() {
   let replies = 0, open = false
   let reason: string | undefined
+  let starts = blockCounts(), stops = blockCounts(), invalid = 0
+  // A closed index stays reserved. No input, identifier or block text is kept.
+  const blocks = new Map<number, keyof BlockCounts | null>()
   return {
     get replies() { return replies },
-    observe(event?: { type?: string, delta?: { stop_reason?: unknown } }) {
+    observe(event?: StudyStreamEvent): BlockEvents | undefined {
       if (event?.type === 'message_start') {
         replies++
         open = true
         reason = undefined
+        blocks.clear()
+        starts = blockCounts()
+        stops = blockCounts()
+        invalid = 0
       }
       if (event?.type === 'message_stop') open = false
-      if (open && event?.type === 'message_delta' && event.delta?.stop_reason != null) {
+      if (!open) return
+      if (event?.type === 'content_block_start') {
+        const kind = streamBlock(event.content_block)
+        starts[kind]++
+        const index = event.index
+        if (index === undefined || !Number.isSafeInteger(index) || index < 0 || blocks.has(index)) invalid++
+        else {
+          if (index !== blocks.size) invalid++
+          blocks.set(index, kind)
+        }
+      }
+      if (event?.type === 'content_block_stop') {
+        const index = event.index
+        const kind = index === undefined ? undefined : blocks.get(index)
+        if (index === undefined || !kind) invalid++
+        else {
+          stops[kind]++
+          blocks.set(index, null)
+        }
+      }
+      if (event?.type === 'message_delta' && event.delta?.stop_reason != null) {
         const stop = knownStopReason(event.delta.stop_reason)
         reason = reason && reason !== stop ? 'unknown' : stop
+        if (stop === 'max_tokens') return { starts: { ...starts }, stops: { ...stops }, invalid }
       }
     },
     last(requests: number) {
@@ -527,9 +569,9 @@ export function createStudyStreamTrace() {
   }
 }
 
-// Last block observed at the wire boundary, never a guess about the cause.
+// Last visible CLI block, never a guess about the cause.
 // Neither model arguments nor user-provided tool names belong in a summary.
-function streamBlock(block?: { type?: string, name?: string }) {
+function streamBlock(block?: StudyStreamEvent['content_block']): keyof BlockCounts {
   if (block?.type === 'text') return 'text'
   if (block?.type === 'thinking' || block?.type === 'redacted_thinking') return 'thinking'
   if (block?.type === 'tool_use') {
@@ -575,11 +617,11 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     let answer = '', malformed = false
     let stopReason = 'no_result', resultError = false
     // Count streamed replies, not turns. Recovery may reuse the same logical turn.
-    const truncations: { reply: number, lastBlock: string }[] = []
+    const truncations: { reply: number, lastBlock: string, events?: BlockEvents }[] = []
     const stream = createStudyStreamTrace()
     let lastBlock = 'unknown'
-    function recordLimit() {
-      if (!limitCounted) truncations.push({ reply: stream.replies || gateway.receipts.length, lastBlock })
+    function recordLimit(events?: BlockEvents) {
+      if (!limitCounted) truncations.push({ reply: stream.replies || gateway.receipts.length, lastBlock, ...(events && { events }) })
       limitCounted = true
     }
     let limitCounted = false
@@ -602,7 +644,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         // The completed assistant block precedes message_delta. A later retry
         // can succeed, so the final result alone hides earlier truncations.
         if (frame.type === 'stream_event') {
-          stream.observe(frame.event)
+          const events = stream.observe(frame.event)
           if (frame.event?.type === 'message_start') {
             const id = frame.event.message?.id
             streamId = typeof id === 'string' && id ? id : undefined
@@ -610,7 +652,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
             lastBlock = 'unknown'
           }
           if (frame.event?.type === 'content_block_start') lastBlock = streamBlock(frame.event.content_block)
-          if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens') recordLimit()
+          if (frame.event?.type === 'message_delta' && frame.event.delta?.stop_reason === 'max_tokens') recordLimit(events)
           continue
         }
         if (frame.type === 'system' && frame.subtype === 'init') {

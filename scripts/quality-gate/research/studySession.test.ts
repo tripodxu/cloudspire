@@ -1144,6 +1144,9 @@ for (const scenario of ['shorter', 'twice', 'cutText', 'mixed', 'penultimate', '
       expect(record.status).toBe(success ? 'completed' : 'failed')
       expect(record).not.toHaveProperty('rejectedBy')
       expect(record.truncatedReplies).toEqual(secondCut ? [2, 3] : [2])
+      if (scenario === 'mixed') expect(record.truncations[0]?.events).toMatchObject({
+        starts: { study: 1, write: 1 }, stops: { study: 1, write: 1 }, invalid: 0,
+      })
       expect(record).toMatchObject({
         truncations: [
           { reply: 2, lastBlock: scenario === 'mixed' ? 'write' : 'study' },
@@ -1265,7 +1268,9 @@ for (const behavior of ['report', 'another-write', 'empty'] as const) test(
       expect(record).toMatchObject({
         status: behavior === 'report' ? 'completed' : 'failed',
         evidence: { filesCreated: 0, draftParts: 0, scriptsExecuted: 0, reviewStatus: 'missing' },
-        truncations: [{ reply: 2, lastBlock: 'write' }], output: [], tools: [],
+        truncations: [{ reply: 2, lastBlock: 'write', events: {
+          starts: { text: 1, write: 1, study: 0 }, stops: { text: 1, write: 1 }, invalid: 0,
+        } }], output: [], tools: [],
       })
       if (!('requests' in record)) throw Error('Missing requests')
       expect(record.calls.map(call => call.tool)).toEqual(['ResearchStudy'])
