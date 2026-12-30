@@ -54,8 +54,8 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/workspace/WorkspaceDiffSurface.tsx': ['diff --git'], // the git header, read to screen readers
   'features/pets/PetSettings.tsx': ['px', 'moon-cat'], // unit, example ID
   'pages/MemorySettings.tsx': ['Markdown'], // file format
-  'pages/settings/AboutSettings.tsx': [ // product, repository and author; example proxy
-    'cloudspire', 'GitHub', 'tripodxu/cloudspire', '程序员阿江-Relakkes', 'http://127.0.0.1:7890',
+  'pages/settings/AboutSettings.tsx': [ // product, repository and example proxy
+    'cloudspire', 'GitHub', 'tripodxu/cloudspire', 'http://127.0.0.1:7890',
   ],
   'pages/settings/ChatAppearanceSettings.tsx': ['px', '${}px'], // unit
   'pages/settings/GeneralSettings.tsx': ['http://127.0.0.1:7890', 'tvly-...'], // example proxy, key format

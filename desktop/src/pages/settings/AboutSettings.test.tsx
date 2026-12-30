@@ -39,6 +39,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('shows the package maintainer and opens the corresponding GitHub profile', async () => {
+  const open = vi.spyOn(getDesktopHost().shell, 'open').mockResolvedValue(undefined)
+  await renderAboutSettings()
+  const author = screen.getByRole('button', { name: /tripodxu.*xd040402@gmail\.com/ })
+  fireEvent.click(author)
+  expect(open).toHaveBeenCalledWith('https://github.com/tripodxu')
+  expect(screen.queryByText(/Bilibili|Douyin|Xiaohongshu/)).not.toBeInTheDocument()
+})
+
 it('displays 1.01 for the installed build while retaining the version of a later update', async () => {
   vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue('1.0.1')
   useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })

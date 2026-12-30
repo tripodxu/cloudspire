@@ -309,7 +309,7 @@ describe('release desktop workflow', () => {
       .toBeLessThan(indexOf('Upload artifacts'))
   })
 
-  test('desktop package includes Linux deb metadata required by electron-builder', () => {
+  test('desktop package and Linux deb metadata identify the Cloudspire maintainer', () => {
     const desktopPackage = JSON.parse(readFileSync('desktop/package.json', 'utf8')) as {
       description?: string
       homepage?: string
@@ -326,9 +326,9 @@ describe('release desktop workflow', () => {
 
     expect(desktopPackage.description).toBeTruthy()
     expect(desktopPackage.homepage).toBe('https://github.com/tripodxu/cloudspire')
-    expect(desktopPackage.author?.name).toBe('NanmiCoder')
-    expect(desktopPackage.author?.email).toBe('relakkes@gmail.com')
-    expect(desktopPackage.build?.linux?.maintainer).toBe('NanmiCoder <relakkes@gmail.com>')
+    expect(desktopPackage.author?.name).toBe('tripodxu')
+    expect(desktopPackage.author?.email).toBe('xd040402@gmail.com')
+    expect(desktopPackage.build?.linux?.maintainer).toBe('tripodxu <xd040402@gmail.com>')
   })
 
   test('release workflow requires macOS Gatekeeper launch approval for signed builds', () => {

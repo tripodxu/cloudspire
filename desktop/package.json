@@ -5,8 +5,8 @@
   "description": "Desktop coding agent workbench for cloudspire.",
   "homepage": "https://github.com/tripodxu/cloudspire",
   "author": {
-    "name": "NanmiCoder",
-    "email": "relakkes@gmail.com"
+    "name": "tripodxu",
+    "email": "xd040402@gmail.com"
   },
   "type": "module",
   "main": "electron-dist/main.cjs",
@@ -120,7 +120,7 @@
       ],
       "icon": "src-tauri/icons",
       "category": "Development",
-      "maintainer": "NanmiCoder <relakkes@gmail.com>",
+      "maintainer": "tripodxu <xd040402@gmail.com>",
       "artifactName": "cloudspire-${version}-Linux-${arch}.${ext}"
     },
     "publish": [
