@@ -734,7 +734,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.tree.agent': "担当エージェント",
   'research.tree.run': "実行 ID",
   'research.tree.askSource': "この根拠から問いを続ける",
-  'research.tree.limits': "今回の上限",
+  'research.tree.limits': "今回の上限 · 呼び出し {calls} 回 · {tokens} トークン",
   'research.tree.directions': "並行する研究の方向",
   'research.tree.directionsHint': "1 行に 1 件、最大 4 件。モデル利用時は空欄で自動分解します。",
   'research.tree.context': "今回の問いと共有メモ",

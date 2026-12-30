@@ -137,7 +137,7 @@ export function ExploreForm({ tree, selected, model, source, change, followUp }:
       {previous && <p className={muted}>{t('research.tree.reuse')} · {previous.kinds.join(' · ')}</p>}
       <details>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] text-[13px] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
-          {t('research.tree.limits')} · {budget.calls || 0} / {budget.tokens || 0} token
+          {t('research.tree.limits', { calls: budget.calls || 0, tokens: budget.tokens || 0 })}
         </summary>
         <div className="mt-2 grid min-w-0 gap-2 @[300px]:grid-cols-2">
           {keys.map(key => <Input key={key} type="number" size="md" step={1} min={limits[key][0]} max={limits[key][1]}

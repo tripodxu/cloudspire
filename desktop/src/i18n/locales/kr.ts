@@ -734,7 +734,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.tree.agent': "담당 에이전트",
   'research.tree.run': "실행 ID",
   'research.tree.askSource': "이 근거에 대해 더 묻기",
-  'research.tree.limits': "실행 한도",
+  'research.tree.limits': "실행 한도 · 호출 {calls}회 · 토큰 {tokens}개",
   'research.tree.directions': "병렬 연구 방향",
   'research.tree.directionsHint': "한 줄에 하나씩 최대 4개. 모델 사용 시 비워 두면 자동으로 분해합니다.",
   'research.tree.context': "이번 질문과 공유 단서",

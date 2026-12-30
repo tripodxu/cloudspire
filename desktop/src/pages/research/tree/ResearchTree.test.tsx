@@ -199,6 +199,7 @@ it('uses the current verified edition, handles follow-up from evidence and expli
   expect(screen.getByLabelText('Use checked sources')).toHaveValue('job')
   expect(button('Start exploration')).toBeDisabled()
   fireEvent.click(screen.getByRole('switch', { name: /Explore and review/ }))
+  expect(screen.getByText('Limits for this run · Calls 12 · Tokens 196608')).toBeVisible()
   change(/Research directions/, 'Wetlands\nWetlands')
   expect(button('Start exploration')).toBeDisabled()
   change(/Research directions/, 'Wetlands\nRivers')

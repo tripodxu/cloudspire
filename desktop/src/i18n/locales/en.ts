@@ -732,7 +732,7 @@ export const en = {
   'research.tree.agent': "Agent",
   'research.tree.run': "Run ID",
   'research.tree.askSource': "Follow up on this source",
-  'research.tree.limits': "Limits for this run",
+  'research.tree.limits': "Limits for this run · Calls {calls} · Tokens {tokens}",
   'research.tree.directions': "Research directions",
   'research.tree.directionsHint': "Up to four, one per line. With a model, leave blank for automatic planning.",
   'research.tree.context': "Question and shared notes for this run",

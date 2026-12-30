@@ -734,7 +734,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.tree.agent': "执行者",
   'research.tree.run': "运行编号",
   'research.tree.askSource': "沿这条证据追问",
-  'research.tree.limits': "本轮投入上限",
+  'research.tree.limits': "本轮投入上限 · {calls} 次调用 · {tokens} token",
   'research.tree.directions': "并行方向",
   'research.tree.directionsHint': "每行一个方向，最多 4 个。启用模型后可留空，由智能体拆解。",
   'research.tree.context': "本轮问题和共享线索",
