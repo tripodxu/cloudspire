@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { createResearchRun } from '../../../../services/research/run.js'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { MAX_EVIDENCE_CHARS, type EvidenceRef, type EvidenceLink, type ResearchPage, type ResearchSelection } from '../../../../shared/research.js'
-import { PAPER_TOOL_RESULT_BYTES } from '../../../../tools/ResearchLibraryTool/input.js'
+import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import type { Operation } from './ingest.js'
-import { originalRange, PAPER_READER_PAGE_SIZE, projectionFor } from './textMatch.js'
+import { fullTextProjection, originalRange, PAPER_READER_PAGE_SIZE, projectionFor, searchableText } from './textMatch.js'
 import { card, catalogText, matchesFilter, type CatalogFilter, type CatalogMatch, type Note, type Paper, type SourceSelection, withoutRaw } from './model.js'
 import { groundedNote } from './noteCitations.js'
 import type { PaperUnit } from './pdf.js'
@@ -145,6 +145,90 @@ function bindSource(op: PaperAccess, review?: string) {
 
 export function paperRun(op: PaperAccess) {
   return boundRun(op)
+}
+
+type Candidate = Pick<PaperUnit, 'page' | 'section' | 'method'> & {
+  ref: EvidenceRef; workId: string; queries: number[]
+}
+
+// Reserve the first body round for different works. Within a round prefer
+// a still-uncovered term (e.g. a null result) to another common match.
+function shortlist(candidates: Candidate[], phrases: string[], limit: number) {
+  const section = (hit: Candidate) => hit.section === 'references' ? 0 : hit.section === 'abstract' ? 1 : 2
+  const pool = candidates.map(hit => ({ hit, terms: [...new Set(hit.queries.map(i => phrases[i - 1]!))] }))
+  const covered = new Set<string>()
+  const counts = new Map<string, number>()
+  const round = (hit: Candidate) => counts.get(hit.workId) ?? 0
+  const fresh = (terms: string[]) => terms.filter(term => !covered.has(term)).length
+  const chosen: Candidate[] = []
+  while (pool.length && chosen.length < limit) {
+    pool.sort((a, b) => section(b.hit) - section(a.hit) || round(a.hit) - round(b.hit) ||
+      fresh(b.terms) - fresh(a.terms) || b.terms.length - a.terms.length ||
+      Number(a.hit.method === 'ocr') - Number(b.hit.method === 'ocr'))
+    const { hit, terms } = pool.shift()!
+    counts.set(hit.workId, round(hit) + 1)
+    for (const term of terms) covered.add(term)
+    chosen.push(hit)
+  }
+  return chosen
+}
+
+// Use the same per-source search and revision checks as literal search, but
+// ration the candidate window per phrase AND per attachment. Only references
+// leave this call. An agent still needs resolve before quoting any text.
+export async function discoverPapers(op: PaperAccess, input: Extract<PaperToolRequest, { action: 'discover' }>) {
+  const { offset = 0, limit = 12 } = input
+  const ids = [...new Set(input.sourceIds)]
+  const review = evidenceReview(op)
+  const records = ids.map(id => selected(op, id))
+  const page = ids.slice(offset, offset + 8)
+  const next = offset + page.length
+  const phrases = input.queries.map(fullTextProjection)
+  const metadataOnly: string[] = []
+  const truncated = new Map<string, string[]>()
+  const candidates = new Map<string, Candidate>()
+  const seen = new Set<string>()
+  let incomplete = next < ids.length
+  for (const [index, sourceId] of page.entries()) {
+    const { paper, attachment } = records[offset + index]!
+    if (!attachment) { metadataOnly.push(sourceId); continue }
+    for (const [i, query] of input.queries.entries()) {
+      if (phrases.indexOf(phrases[i]!) !== i) continue
+      const result = await review.run.search('papers', 'paper', { query, sourceIds: [sourceId], limit: 6 })
+      review.check()
+      if (result.status !== 'ok') return result
+      incomplete ||= result.page.incomplete
+      const phrase = phrases[i]!
+      if (result.page.nextCursor) truncated.set(phrase, [...truncated.get(phrase) ?? [], sourceId])
+      for (const ref of result.page.refs) {
+        if (seen.has(ref.digest)) continue
+        seen.add(ref.digest)
+        const unit = op.store.unit(sourceId, ref.unitId)
+        if (!unit) return { status: 'unavailable' as const }
+        const view = searchableText(unit.text.slice(ref.start, ref.end))
+        const queries = phrases.flatMap((term, n) => term && view.includes(term) ? [n + 1] : [])
+        // Two terms can fall in disjoint windows of one long paragraph.
+        // Retain both resolvable ranges, merging identical term coverage.
+        const key = JSON.stringify([sourceId, ref.unitId, queries])
+        if (candidates.has(key)) continue
+        const { page, section, method } = unit
+        candidates.set(key, { ref, workId: paper.workId, queries, page, section, method })
+      }
+    }
+  }
+  review.check()
+  for (const id of ids) selected(op, id)
+  const all = [...candidates.values()]
+  const hits = shortlist(all, phrases, limit)
+  const coverage = phrases.map((phrase, i) => {
+    const count = (rows: Candidate[]) => new Set(rows.filter(r => r.queries.includes(i + 1)).map(r => r.workId)).size
+    const moreIn = truncated.get(phrase)
+    return { query: i + 1, works: count(all), shown: count(hits), truncated: !!moreIn, ...(moreIn && { moreIn }) }
+  })
+  return {
+    status: 'ok' as const, hits, coverage, metadataOnly, ...(next < ids.length && { next }),
+    incomplete: incomplete || !!truncated.size || !!metadataOnly.length || seen.size > hits.length,
+  }
 }
 
 function boundRun(op: PaperAccess, review?: string) {

@@ -168,6 +168,87 @@ test('managed PDF fingerprint, chapter reads, excerpts, evidence links, referenc
   expect((await visibleNotes(l.op, current)).notes).toEqual([])
 })
 
+test('discovery finds a rare contrary result behind repeated hits, balances works and exposes only resolvable locations', async () => {
+  using l = library()
+  const a = await l.add('primary', '10.1234/primary', createSyntheticPdf([[
+    'Methods', ...Array.from({ length: 10 }, (_, i) => 'Rainfall at site ' + i + ' was recorded.'),
+  ]]))
+  const b = await l.add('contrary', '10.1234/contrary', createSyntheticPdf([[
+    'Results', 'Rainfall did not improve at 冷站.', 'References', 'Rainfall method comparison',
+  ]]))
+  const metadata = await l.add('metadata', '10.1234/lead')
+  const outside = await l.add('outside', '10.1234/outside', createSyntheticPdf([['Results', 'Rainfall outside.']]))
+  const ids = l.pick(a, b, metadata)
+  const literal = await paperRun(l.op).search('papers', 'paper', { sourceIds: ids.slice(0, 2), query: 'rainfall', limit: 2 })
+  if (literal.status !== 'ok') throw Error('Expected literal matches')
+  expect(literal.page.refs.map(r => r.sourceId)).toEqual([ids[0], ids[0]])
+  const input = paperToolRequestSchema.parse({
+    action: 'discover', queries: ['rainfall', '冷站', 'nothing similar'], sourceIds: ids, limit: 2,
+  })
+  const result = await executePaperTool(l.op, input)
+  if (!('hits' in result)) throw Error('No discovery result')
+  expect(result).toMatchObject({
+    incomplete: true, metadataOnly: [ids[2]],
+    coverage: [{ works: 2, shown: 2, truncated: true }, { works: 1, shown: 1, truncated: false }, { works: 0, shown: 0 }],
+    hits: [
+      { workId: b.workId, queries: [1, 2], section: 'results', ref: { sourceId: ids[1] } },
+      { workId: a.workId, queries: [1], section: 'methods', ref: { sourceId: ids[0] } },
+    ],
+  })
+  expect(JSON.stringify(result)).not.toMatch(/Rainfall|冷站|outside|nothing similar/)
+  expect(JSON.stringify(result)).not.toContain(outside.attachments[0]!.sourceId)
+  const ref = result.hits[0]!.ref
+  expect(await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'resolve', ref })))
+    .toMatchObject({ status: 'verified', workId: b.workId, quote: 'Rainfall did not improve at 冷站.' })
+  expect(await resolveWithAnchor(l.op, result.hits[1]!.ref))
+    .toMatchObject({ status: 'verified', quote: 'Rainfall at site 0 was recorded.' })
+  l.pick(a)
+  await expect(executePaperTool(l.op, input)).rejects.toThrow('unavailable')
+})
+
+test('discovery covers a new phrase before repeating one and keeps far apart windows of a single paragraph', async () => {
+  using l = library()
+  const first = await l.add('main', '10.1234/a', createSyntheticPdf([['Results', 'A gain here.']]))
+  const second = await l.add('similar', '10.1234/b', createSyntheticPdf([['Results', 'Another gain.']]))
+  const other = await l.add('other', '10.1234/c', createSyntheticPdf([[
+    'Results', 'Null effect. ' + 'limit '.repeat(55) + 'There was a reversal.',
+  ]]))
+  const sourceIds = l.pick(first, second, other)
+  const queries = ['gain', 'null effect', 'reversal']
+  const action = 'discover'
+  const result = await executePaperTool(l.op, { action, sourceIds, queries, limit: 2 })
+  expect(result).toMatchObject({
+    hits: [{ workId: first.workId }, { workId: other.workId }],
+    coverage: [{ works: 2, shown: 1 }, { works: 1, shown: 1 }, { works: 1, shown: 0 }],
+  })
+  const all = await executePaperTool(l.op, { action, sourceIds: [sourceIds[2]!], queries })
+  if (!('hits' in all)) throw Error('No discovery')
+  expect(all.hits.map(hit => hit.queries)).toEqual([[2], [3]])
+  expect(all.hits[0]!.ref.unitId).toBe(all.hits[1]!.ref.unitId)
+  expect(await resolveWithAnchor(l.op, all.hits[1]!.ref)).toMatchObject({ quote: expect.stringContaining('reversal') })
+  const pending = executePaperTool(l.op, { action, sourceIds, queries })
+  l.controller.abort(new Error('cancelled'))
+  await expect(pending).rejects.toThrow('cancelled')
+})
+
+test('discovery pages the authorized sources and never inflates coverage from alternate editions or repeated terms', async () => {
+  using l = library('scope', false)
+  const a = await l.add('first', 'arXiv:2401.00001v1', createSyntheticPdf([['Results', 'Our baseline improved.']]))
+  const b = await l.add('copy', 'arXiv:2401.00001v2', createSyntheticPdf([['Results', 'The revised baseline improved.']]))
+  const others = []
+  for (let i = 0; i < 6; i++) others.push(await l.add('lead' + i, '10.1111/metadata' + i))
+  const c = await l.add('last', '10.1111/final', createSyntheticPdf([['Discussion', 'Another baseline.']]))
+  const sourceIds = l.pick(a, b, ...others, c)
+  const input = { action: 'discover' as const, queries: ['baseline', 'BASELINE'], sourceIds }
+  const first = await executePaperTool(l.op, paperToolRequestSchema.parse(input))
+  expect(first).toMatchObject({ next: 8, incomplete: true, coverage: [{ works: 1, shown: 1 }, { works: 1, shown: 1 }] })
+  if (!('hits' in first)) throw Error('Unreachable discovery')
+  expect(first.hits.map(hit => hit.workId)).not.toContain(c.workId)
+  const last = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...input, offset: first.next }))
+  expect(last).toMatchObject({ hits: [{ workId: c.workId }] })
+  expect(last).not.toHaveProperty('next')
+})
+
 test('every evidence path distinguishes recognized text from a native text layer', async () => {
   using l = library()
   const bytes = createSyntheticPdf([['Methods', 'We measured rainfall.', 'References', '10.1234/scan']])
@@ -194,7 +275,7 @@ test('every evidence path distinguishes recognized text from a native text layer
     expect(citations[0]).toMatchObject({ identifier: '10.1234/scan', method: 'ocr' })
     for (const { ref } of [extracts[0]!, citations[0]!]) {
       const request = paperToolRequestSchema.parse({ action: 'resolve', ref })
-      expect(await executePaperTool(l.op, request)).toMatchObject({ status: 'verified', ref, method: 'ocr', minOcrConfidence: 0 })
+      expect(await executePaperTool(l.op, request)).toMatchObject({ status: 'verified', ref, workId: paper.workId, method: 'ocr', minOcrConfidence: 0 })
       expect(await resolveWithAnchor(l.op, ref)).toMatchObject({ anchor: { method: 'ocr', page: 1, minOcrConfidence: 0 } })
     }
     expect(await executePaperTool(l.op, { action: 'read', sourceId: ids[0]!, limit: 1 }))

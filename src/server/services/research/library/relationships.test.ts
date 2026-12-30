@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveResearchSelection } from '../../../../shared/research.js'
 import { importPaper, importSchema } from './ingest.js'
+import { executePaperTool } from './operations.js'
 import { createSyntheticPdf } from './pdfFixture.js'
 import { paperOverview, resolveWithAnchor, type PaperAccess } from './reading.js'
-import { comparePapers } from './relationships.js'
+import { comparePapers, relatedPapers } from './relationships.js'
 import { PaperStore } from './storage.js'
 
 type Comparison = Awaited<ReturnType<typeof comparePapers>>
@@ -163,6 +164,90 @@ test('reference links drop unmatched punctuation, preserve DOI parentheses and o
       })
     }
   })
+})
+
+test('related traces a selected seed in both directions, groups editions and keeps resolvable citation anchors', async () => {
+  await compareFixture([
+    'References', '[1] arXiv:2401.00001v2', '[2] arXiv:2401.00001v1', '[3] doi:10.1234/extra',
+  ], ['2401.00001v2', '2401.00001v1', '10.1234/extra'], async (op, paper, ids) => {
+    const [draft, earlier, outside] = ids
+    op.picks = op.picks.filter(p => p.sourceId !== outside)
+    const result = await executePaperTool(op, { action: 'related', sourceIds: [paper.sourceId] })
+    if (!('neighbors' in result)) throw Error('Missing discovery')
+    expect(result.neighbors).toHaveLength(1)
+    const neighbor = result.neighbors[0]!
+    expect(neighbor).toMatchObject({
+      seed: paper.sourceId, sourceId: draft, relation: 'cited-by-seed', quality: 'metadata',
+      citation: { identifier: '2401.00001v2', to: draft },
+    })
+    expect(JSON.stringify(result)).not.toContain(outside!)
+    expect(await resolveWithAnchor(op, neighbor.citation!.ref)).toMatchObject({
+      status: 'verified', anchor: { page: 1, paragraph: 2 },
+    })
+    const reverse = await relatedPapers(op, [draft!])
+    expect(reverse.neighbors).toMatchObject([{
+      seed: draft, sourceId: paper.sourceId, relation: 'cites-seed',
+      citation: { to: draft, ref: neighbor.citation!.ref },
+    }])
+    expect(reverse.discovery).toMatchObject({ incomplete: true, missingReferences: 1 })
+    expect(JSON.stringify(reverse)).not.toContain(earlier!)
+  })
+})
+
+test('related prioritizes incoming citations over lexical matches without widening the seed comparison', async () => {
+  await compareFixture(['References', '[1] DOI:10.1234/seed'], [
+    '@article{a,title={强降水预报},doi={10.1234/seed}}',
+    '@article{b,title={降水预报评估},doi={10.1234/lexical}}',
+    '@article{c,title={Other},doi={10.1234/other}}',
+  ], async (op, paper, ids) => {
+    const seeds = [ids[0]!, ids[2]!]
+    const related = await relatedPapers(op, seeds)
+    expect(related).toMatchObject(await comparePapers(op, seeds))
+    expect(related.neighbors.map(n => [n.sourceId, n.relation])).toEqual([
+      [paper.sourceId, 'cites-seed'], [ids[1], 'lexical'],
+    ])
+    expect(related.neighbors[1]!.common).toContain('降水')
+    expect(related.neighbors[1]!.citation).toBeUndefined()
+    expect(related.neighbors[1]!.score).toBeGreaterThan(related.neighbors[0]!.score)
+  })
+})
+
+test('related ignores English function words in titles while keeping topical matches', async () => {
+  await compareFixture(['Results', 'Sample'], [
+    '@article{a,title={The weather in winter},doi={10.1234/a}}',
+    '@article{b,title={The influence of heat in circuits},doi={10.1234/b}}',
+    '@article{c,title={Weather forecasting},doi={10.1234/c}}',
+  ], async (op, _, ids) => {
+    const related = await relatedPapers(op, [ids[0]!])
+    expect(related.neighbors.map(n => n.sourceId)).toEqual([ids[2]!])
+    expect(related.neighbors[0]!.common).toEqual(['weather'])
+  })
+})
+
+test('related can resume an empty incoming page and rejects a revoked source during discovery', async () => {
+  await compareFixture(['References', ...Array(65).fill('Entry without identifier'), '10.1234/seed'],
+    ['10.1234/seed'], async (op, paper, ids) => {
+      const result = await relatedPapers(op, ids)
+      expect(result.neighbors).toEqual([])
+      expect(result.nextCursor).toBeUndefined()
+      const next = result.discovery.nextReferences!
+      expect(next.sourceIds).toEqual([...ids, paper.sourceId])
+      expect(await executePaperTool(op, next)).toMatchObject({ references: [
+        { sourceId: ids[0], citations: [] },
+        { sourceId: paper.sourceId, citations: [{ to: ids[0] }] },
+      ] })
+      const read = op.store.units.bind(op.store)
+      const scan = spyOn(op.store, 'units').mockImplementation((...args) => {
+        const page = read(...args)
+        op.picks = op.picks.filter(p => p.sourceId !== paper.sourceId)
+        return page
+      })
+      try {
+        await expect(relatedPapers(op, ids)).rejects.toThrow('Source unavailable')
+      } finally {
+        scan.mockRestore()
+      }
+    })
 })
 
 test('a longer or malformed token cannot create a citation by matching a valid identifier inside it', async () => {

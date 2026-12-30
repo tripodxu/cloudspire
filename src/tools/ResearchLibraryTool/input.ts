@@ -26,6 +26,11 @@ const reads = [
     limit,
   }),
   researchQuerySchema.extend({ action: z.literal('search') }),
+  z.strictObject({
+    action: z.literal('discover'), sourceIds: sources, offset, limit,
+    queries: z.array(researchQuerySchema.shape.query).min(1).max(4)
+      .describe('Short literal phrases, including synonyms, methods or counterexamples. Results refer to these by 1-based position.'),
+  }),
   z.strictObject({ action: z.literal('resolve'), ref: paperRef }),
   z.strictObject({
     action: z.literal('read'),

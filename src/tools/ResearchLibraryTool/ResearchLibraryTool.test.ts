@@ -138,6 +138,7 @@ test('only host inputs accept requestId and no action can select a library, file
   expect(JSON.stringify(schema)).not.toContain('github')
   const samples: PaperToolInput[] = [
     { action: 'catalog' }, { action: 'search', query: '证据', sourceIds: ['s'], limit: 5 },
+    { action: 'discover', queries: ['证据', 'replication'], sourceIds: ['s', 't'], limit: 2 },
     { action: 'resolve', ref }, { action: 'read', sourceId: 's', page: 1 },
     { action: 'compare', sourceIds: ['s', 't'] }, { action: 'references', sourceIds: ['s'], cursor: '0.4.81.abc' },
     { action: 'related', sourceIds: ['s'] }, { action: 'notes', id: 'e' },
@@ -159,6 +160,9 @@ test('only host inputs accept requestId and no action can select a library, file
     { action: 'enable' }, { action: 'catalog', selection: { papers: true } },
     { action: 'read', sourceId: '../file' }, { action: 'compare', sourceIds: ['a', 'a'] },
     { action: 'search', sourceIds: [], query: 'paper', limit: 1 },
+    { action: 'discover', sourceIds: [], queries: ['one'] },
+    { action: 'discover', sourceIds: ['s'], queries: ['one', 'two', 'three', 'four', 'five'] },
+    { action: 'discover', sourceIds: ['s'], queries: ['one'], network: true },
     { action: 'references', sourceIds: ['s'], cursor: '../path' },
     { action: 'resolve', ref: { ...ref, kind: 'github' } }, { ...note, links: [] },
     { action: 'resolve', ref: { ...ref, end: ref.start } },
@@ -308,21 +312,84 @@ test('the fixed VM workflow deduplicates verified locations, preserves disputes,
     review: {
       duplicates: 1, incomplete: true,
       claims: [
-        { claimId: 'c1', supports: [0], contradicts: [2], conflictingRelations: true },
-        { claimId: 'c2', missingSupport: true, unresolved: [3] },
+        { claimId: 'c1', supports: [0], contradicts: [2], conflictingRelations: true,
+          samePassageConflicts: [[0, 2]], crossWorkConflict: false,
+          works: { supports: 0, contradicts: 0, background: 0, unknown: [0, 2] } },
+        { claimId: 'c2', missingSupport: true, unresolved: [3], works: { supports: 0, unknown: [] } },
       ],
     },
   })
   expect(JSON.stringify(result.data)).not.toContain('证据')
 })
 
+test('a same-length substitution cannot contribute a verified passage or an independent work', async () => {
+  respond = () => Response.json({ status: 'verified', ref, quote: '替换', workId: 'work-x' })
+  const result = await call({ action: 'audit', links: [link, link] })
+  expect(calls).toHaveLength(1)
+  expect(result.data).toMatchObject({
+    checks: [{ status: 'unavailable' }, { status: 'unavailable' }],
+    review: { incomplete: true, claims: [{ missingSupport: true, unresolved: [0, 1], works: { supports: 0 } }] },
+  })
+  expect(JSON.stringify(result.data)).not.toMatch(/替换|work-x/)
+})
+
+test('audit groups editions by host work and separates conflicting labels from cross-work disagreement', async () => {
+  const passage = (sourceId: string) => ({
+    ...createEvidenceRef({
+      scopeId: 'test', kind: 'paper', sourceId, revision: 'v1', unitId: 'page.1.part.1', text: '证据',
+    }, 0, 2),
+    kind: 'paper' as const,
+  })
+  const draft = passage('draft')
+  const published = passage('published')
+  const other = passage('other')
+  const unknown = passage('unknown')
+  const links = [
+    { ...link, ref: draft }, { ...link, ref: published },
+    { ...link, ref: other, relation: 'contradicts' as const },
+    { ...link, ref: other, relation: 'background' as const },
+    { ...link, claimId: 'editions', ref: draft },
+    { ...link, claimId: 'editions', ref: published, relation: 'contradicts' as const },
+    { ...link, claimId: 'unclear', ref: draft },
+    { ...link, claimId: 'unclear', ref: unknown, relation: 'contradicts' as const },
+    { ...link, claimId: 'ambiguous', ref: draft },
+    { ...link, claimId: 'ambiguous', ref: draft, relation: 'contradicts' as const },
+    { ...link, claimId: 'ambiguous', ref: other },
+  ]
+  for (const forged of [{ ...link, workId: 'claimed' }, { ...link, ref: { ...ref, workId: 'claimed' } }]) {
+    expect(tool.inputSchema.safeParse({ action: 'audit', links: [forged] }).success).toBeFalse()
+  }
+  respond = body => {
+    const item = body.ref as typeof ref
+    const workId = item.sourceId === 'unknown' ? '../invalid' : item.sourceId === 'other' ? 'work-b' : 'work-a'
+    return Response.json({ status: 'verified', ref: item, quote: '证据', workId })
+  }
+  const result = await call({ action: 'audit', links })
+  expect(calls).toHaveLength(4)
+  expect(result.data).toMatchObject({
+    review: {
+      kind: 'proposed-relations', independence: 'unknown',
+      claims: [
+        { claimId: 'c1', sources: 3, supports: [0, 1], contradicts: [2], background: [3],
+          works: { supports: 1, contradicts: 1, background: 1, unknown: [] },
+          samePassageConflicts: [], crossWorkConflict: true },
+        { claimId: 'editions', conflictingRelations: true, samePassageConflicts: [], crossWorkConflict: false },
+        { claimId: 'unclear', works: { supports: 1, contradicts: 0, unknown: [7] }, crossWorkConflict: 'unknown' },
+        { claimId: 'ambiguous', samePassageConflicts: [[8, 9]], crossWorkConflict: false },
+      ],
+    },
+  })
+  expect(JSON.stringify(result.data)).not.toMatch(/证据|work-a|work-b|invalid/)
+})
+
 test('an exact OCR transcription still needs a visual check before counting as support', async () => {
-  respond = () => Response.json({ status: 'verified', ref, quote: '证据', method: 'ocr' })
+  respond = () => Response.json({ status: 'verified', ref, quote: '证据', method: 'ocr', workId: 'work-a' })
   const result = await call({ action: 'audit', links: [link, link] })
   expect(calls).toHaveLength(1)
   expect(result.data).toMatchObject({
     checks: [{ status: 'review-ocr' }, { status: 'review-ocr' }],
-    review: { incomplete: true, claims: [{ supports: [], missingSupport: true, unresolved: [0, 1] }] },
+    review: { incomplete: true, claims: [{ supports: [], missingSupport: true, unresolved: [0, 1],
+      works: { supports: 0, unknown: [] } }] },
   })
   expect(JSON.stringify(result.data)).not.toContain('证据')
 })
@@ -334,7 +401,7 @@ test('audit rejects mismatched verification and stops on cancellation or mid-run
   const result = await call(input)
   expect(result.data).toMatchObject({
     checks: [{ status: 'unavailable' }, { status: 'unavailable' }],
-    review: { incomplete: true, claims: [{ missingSupport: true, unresolved: [0, 1] }] },
+    review: { incomplete: true, claims: [{ missingSupport: true, unresolved: [0, 1], works: { supports: 0, unknown: [] } }] },
   })
   respond = () => Response.json({ status: 'cancelled' })
   await expect(call(input)).rejects.toThrow('cancelled')

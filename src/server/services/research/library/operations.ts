@@ -5,10 +5,10 @@ import { migrationMaintenance } from '../../../migrationMaintenance.js'
 import { researchIdSchema as id } from '../../../../shared/research.js'
 import { type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { importRecords, importPaper, importSchema, type PdfImport } from './ingest.js'
-import { type PaperAccess, addNote, paperRun, selected, selectedCatalog, visibleNotes, readSection, resolveWithAnchor } from './reading.js'
+import { type PaperAccess, addNote, discoverPapers, paperRun, selected, selectedCatalog, visibleNotes, readSection, resolveWithAnchor } from './reading.js'
 import { fingerprint } from './model.js'
 import { type PaperHost } from './host.js'
-import { comparePapers, paperReferences } from './relationships.js'
+import { comparePapers, paperReferences, relatedPapers } from './relationships.js'
 import { exportSelection } from './bibliography.js'
 
 export const selectionSchema = z.array(z.strictObject({
@@ -28,11 +28,14 @@ export async function executePaperTool(op: PaperAccess, input: PaperToolRequest)
       const { action: _action, ...query } = input
       return paperRun(op).search('papers', 'paper', query)
     }
+    case 'discover':
+      return discoverPapers(op, input)
     case 'resolve': {
       const result = await resolveWithAnchor(op, input.ref)
       if (result.status !== 'verified') return result
+      const { workId } = selected(op, result.ref.sourceId).paper
       const { page, paragraph, section, method, minOcrConfidence } = result.anchor
-      return { status: result.status, ref: result.ref, quote: result.quote, page, paragraph, section, method, minOcrConfidence }
+      return { status: result.status, ref: result.ref, quote: result.quote, workId, page, paragraph, section, method, minOcrConfidence }
     }
     case 'read':
       return readSection(op, input)
@@ -45,6 +48,7 @@ export async function executePaperTool(op: PaperAccess, input: PaperToolRequest)
       return addNote(op, input, 'agent')
     }
     case 'related':
+      return relatedPapers(op, input.sourceIds)
     case 'compare':
       return comparePapers(op, input.sourceIds)
     case 'references':

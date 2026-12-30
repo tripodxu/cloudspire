@@ -1,5 +1,7 @@
+import { z } from 'zod/v4'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
-import { evidenceRefSchema } from '../../shared/research.js'
+import { matchesEvidenceQuote } from '../../services/research/evidence.js'
+import { evidenceRefSchema, researchIdSchema } from '../../shared/research.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import { createWorkflowRunId } from '../../utils/workflows/paths.js'
 import { executeWorkflowScript, prepareWorkflowScript } from '../../utils/workflows/runtime.js'
@@ -8,12 +10,49 @@ import type { createPaperClient } from './bridge.js'
 import type { PaperToolInput } from './input.js'
 import { PAPER_REVIEW_SCRIPT } from './workflow.js'
 
+type AuditLinks = Extract<PaperToolInput, { action: 'audit' }>['links']
+
+// Join only the VM's deduplicated, resolved indices to host-issued work IDs.
+// Neither editions of one work nor different works establish independence.
+function workCoverage(result: unknown, links: AuditLinks, byDigest: Map<string, string>) {
+  const indices = z.array(z.int().min(0).max(links.length - 1))
+  const review = z.looseObject({
+    kind: z.literal('proposed-relations'),
+    claims: z.array(z.looseObject({ supports: indices, contradicts: indices, background: indices })),
+  }).parse(result)
+  const ref = (i: number) => links[i]!.ref
+  const work = (i: number) => byDigest.get(ref(i).digest)
+  const count = (items: number[]) => new Set(items.map(work).filter(Boolean)).size
+  const claims = review.claims.map(claim => {
+    const { supports, contradicts, background } = claim
+    const works = {
+      supports: count(supports), contradicts: count(contradicts), background: count(background),
+      unknown: [...supports, ...contradicts, ...background].filter(i => !work(i)),
+    }
+    // Resolve a passage assigned both labels before attributing disagreement
+    // to different works. Keep both original relations for inspection.
+    const samePassageConflicts = supports.flatMap(i =>
+      contradicts.filter(j => ref(i).digest === ref(j).digest).map(j => [i, j]))
+    const ambiguous = new Set(samePassageConflicts.flat())
+    let crossWorkConflict: boolean | 'unknown' = false
+    for (const i of supports) for (const j of contradicts) {
+      if (ambiguous.has(i) || ambiguous.has(j) || ref(i).sourceId === ref(j).sourceId) continue
+      const a = work(i)
+      const b = work(j)
+      if (a && b && a !== b) crossWorkConflict = true
+      else if ((!a || !b) && !crossWorkConflict) crossWorkConflict = 'unknown'
+    }
+    return { ...claim, works, samePassageConflicts, crossWorkConflict }
+  })
+  return { ...review, claims, independence: 'unknown' }
+}
+
 /**
  * Check distinct passages sequentially against the current grant. Never pass
  * quotes, search terms, credentials, or other tools across the VM boundary.
  */
 export async function auditPaperLinks(
-  links: Extract<PaperToolInput, { action: 'audit' }>['links'],
+  links: AuditLinks,
   incomplete: boolean,
   client: ReturnType<typeof createPaperClient>,
   context: ToolUseContext,
@@ -40,6 +79,7 @@ export async function auditPaperLinks(
   )
   if (permission.behavior !== 'allow') throw new Error('Paper review was denied')
   const statuses = new Map<string, 'verified' | 'review-ocr' | 'stale' | 'unavailable'>()
+  const works = new Map<string, string>()
   const checks = []
   const unresolved = []
   for (const [index, { ref }] of links.entries()) {
@@ -51,11 +91,14 @@ export async function auditPaperLinks(
       if (result.status === 'cancelled') throw new Error('Paper review cancelled')
       const parsed = evidenceRefSchema.safeParse(result.ref)
       status = result.status === 'verified' && parsed.success && JSON.stringify(parsed.data) === key &&
-        typeof result.quote === 'string' && result.quote.length === ref.end - ref.start &&
-        result.quote.isWellFormed() && result.quote.trim()
+        typeof result.quote === 'string' && matchesEvidenceQuote(ref, result.quote)
         ? 'verified' : result.status === 'stale' ? 'stale' : 'unavailable'
       // A matching digest verifies the transcription, not the glyphs in the scan.
       if (status === 'verified' && result.method === 'ocr') status = 'review-ocr'
+      if (status === 'verified') {
+        const id = researchIdSchema.safeParse(result.workId)
+        if (id.success) works.set(ref.digest, id.data)
+      }
       statuses.set(key, status)
     }
     if (status !== 'verified') unresolved.push(index)
@@ -78,5 +121,5 @@ export async function auditPaperLinks(
   if (outcome.error || outcome.agentCount || outcome.failures.length) {
     throw new Error('Paper review failed')
   }
-  return { checks, review: outcome.result }
+  return { checks, review: workCoverage(outcome.result, links, works) }
 }

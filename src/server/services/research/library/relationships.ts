@@ -38,16 +38,21 @@ function embedding(words: Set<string>) {
   return vector.map(v => v / norm)
 }
 
+function overlap(a: Set<string>, b: Set<string>) {
+  const common = [...a].filter(t => b.has(t))
+  return { common: common.slice(0, 12), score: common.length / Math.max(1, a.size + b.size - common.length) }
+}
+
 function similarity(records: { paper: Paper; sourceId: string }[], embed: boolean) {
   const features = records.map(r => tokens(r.paper))
   const vectors = embed ? features.map(embedding) : []
   return records.flatMap((a, i) => records.slice(i + 1).map((b, k) => {
     const j = i + k + 1
-    const common = [...features[i]!].filter(t => features[j]!.has(t))
+    const lexical = overlap(features[i]!, features[j]!)
     const score = embed
       ? vectors[i]!.reduce((sum, x, p) => sum + x * vectors[j]![p]!, 0)
-      : common.length / Math.max(1, features[i]!.size + features[j]!.size - common.length)
-    return { from: a.sourceId, to: b.sourceId, common: common.slice(0, 12), score }
+      : lexical.score
+    return { from: a.sourceId, to: b.sourceId, common: lexical.common, score }
   })).filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 64)
 }
 
@@ -81,12 +86,11 @@ function* identifiers(text: string) {
     const prefix = match[1] ?? ''
     const raw = trimDoi(match[2] ?? match[0])
     // An arXiv DOI has two lookup keys, but the paper cited it only once.
-    const arxiv = normalizeArxiv(prefix.endsWith('/') ? 'https://' + prefix + raw : raw)
-    const identifier = prefix ? arxiv : normalizeDoi(raw)
+    const identifier = prefix ? normalizeArxiv(prefix.endsWith('/') ? 'https://' + prefix + raw : raw) : normalizeDoi(raw)
     if (!identifier || seen.has(identifier)) continue
     seen.add(identifier)
     const start = match.index! + prefix.length
-    yield { identifier, arxiv, start, end: start + raw.length }
+    yield { identifier, start, end: start + raw.length }
   }
 }
 
@@ -94,10 +98,19 @@ type Edition = ReturnType<typeof selected> & { sourceId: string }
 type Citation = Pick<PaperUnit, 'method'> & { identifier: string; to?: string; ref: ReturnType<typeof paperRef> }
 type Position = { index: number; row: number; start: number }
 
+function citationTarget(neighbors: Edition[], identifier: string) {
+  let matches = neighbors.filter(r => r.paper.citation.doi === identifier)
+  if (!matches.length) {
+    const arxiv = normalizeArxiv(identifier)
+    if (arxiv) matches = neighbors.filter(r => r.paper.citation.arxiv === arxiv)
+  }
+  return matches.length === 1 ? matches[0]!.sourceId : undefined
+}
+
 // Page by the reference paragraph and the next identifier's original offset.
 // A paragraph may hold many citations, or a page may have none. Never use
 // the number of links returned as the location of the next paragraph.
-function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string) {
+function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string, maxDocuments = Infinity) {
   const binding = JSON.stringify([op.store.scopeId, op.grantId,
     records.map(r => [r.sourceId, r.paper.revision, r.attachment?.revision])])
   const token = (at: Position) => {
@@ -117,8 +130,11 @@ function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string) {
   let nextCursor: string | undefined
   return {
     get nextCursor() { return nextCursor },
-    includes(index: number) {
-      return !nextCursor && index >= from.index && records[index]!.attachment?.sections.includes('references')
+    begin(index: number) {
+      if (nextCursor || index < from.index || !records[index]!.attachment?.sections.includes('references')) return false
+      if (remainingRows && maxDocuments-- > 0) return true
+      nextCursor = token({ index, row: 0, start: 0 })
+      return false
     },
     collect(index: number, output: Citation[]) {
       const { paper, sourceId, attachment } = records[index]!
@@ -132,7 +148,7 @@ function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string) {
           return
         }
         remainingRows--
-        for (const { identifier, arxiv, start, end } of identifiers(unit.text)) {
+        for (const { identifier, start, end } of identifiers(unit.text)) {
           if (index === from.index && row === from.row && start < from.start) continue
           if (!remainingLinks) {
             nextCursor = token({ index, row, start })
@@ -142,9 +158,7 @@ function referenceWindow(op: PaperAccess, records: Edition[], cursor?: string) {
             kind: 'paper', scopeId: op.store.scopeId, sourceId, revision: attachment!.revision,
             unitId: unit.unitId, text: unit.text,
           }, [start, end])
-          let matches = neighbors.filter(r => r.paper.citation.doi === identifier)
-          if (!matches.length && arxiv) matches = neighbors.filter(r => r.paper.citation.arxiv === arxiv)
-          output.push({ identifier, method: unit.method, to: matches.length === 1 ? matches[0]!.sourceId : undefined, ref })
+          output.push({ identifier, method: unit.method, to: citationTarget(neighbors, identifier), ref })
           remainingLinks--
         }
       }
@@ -166,6 +180,12 @@ function timelineItem({ sourceId, paper, attachment }: Edition) {
     missing: [] as string[],
     quality: attachment?.quality ?? 'metadata',
   }
+}
+
+async function checkOriginal(op: PaperAccess, sourceId: string) {
+  op.check()
+  const source = op.store.source(sourceId)
+  if (!source || !await originalBytes(op.store, source, op.external, op.signal)) throw ApiError.notFound('Original unavailable')
 }
 
 async function readSelection(op: PaperAccess, ids: string[], compare: boolean, cursor?: string) {
@@ -195,10 +215,9 @@ async function readSelection(op: PaperAccess, ids: string[], compare: boolean, c
   for (const [index, record] of records.entries()) {
     const { sourceId, attachment } = record
     const item = timelineItem(record)
-    const trace = window.includes(index)
+    const trace = window.begin(index)
     if (attachment && (compare || trace)) {
-      const source = op.store.source(sourceId)
-      if (!source || !await originalBytes(op.store, source, op.external, op.signal)) throw ApiError.notFound('Original unavailable')
+      await checkOriginal(op, sourceId)
       selected(op, sourceId)
       if (trace) window.collect(index, item.citations)
       if (compare) {
@@ -243,9 +262,96 @@ export async function paperReferences(op: PaperAccess, ids: string[], cursor?: s
 /** Explicit, one-hop comparisons over the grant only. Excerpts are original
  * data, labels are user annotations, all lexical neighbors are suggestions. */
 export async function comparePapers(op: PaperAccess, ids: string[], embed = false) {
-  const { timeline, incomplete, nextCursor, records } = await readSelection(op, ids, true)
+  return comparison(await readSelection(op, ids, true), embed)
+}
+
+function comparison({ timeline, incomplete, nextCursor, records }: Awaited<ReturnType<typeof readSelection>>, embed: boolean) {
   const gaps = records.flatMap(({ sourceId, paper }) => paper.labels.questions.map(question => ({
     sourceId, question, status: 'hypothesis' as const,
   })))
   return { timeline, gaps, similar: similarity(records, embed), metric: embed ? 'feature-hash-cosine' : 'jaccard', incomplete, nextCursor }
+}
+
+// Exclude function words from discovery only. Existing comparison scores
+// remain comparable to earlier runs over the same selection.
+const filler = new Set('an and are as at be by for from in into is it of on or the to was were with'.split(' '))
+function topicalTerms(paper: Paper) {
+  const words = tokens(paper)
+  for (const word of filler) words.delete(word)
+  return words
+}
+
+/** Find one-hop leads, not evidence. Keep the seed comparison and its cursor
+ * unchanged. Incoming citations use a separate page, with the seeds first
+ * in its binding so references can still identify the cited edition on resume. */
+export async function relatedPapers(op: PaperAccess, ids: string[]) {
+  const reading = await readSelection(op, ids, true)
+  const seeds = reading.records
+  const seedWorks = new Set(seeds.map(r => r.paper.workId))
+  const candidates = op.picks.flatMap(({ sourceId }) => {
+    if (ids.includes(sourceId)) return []
+    const other = selected(op, sourceId)
+    return seedWorks.has(other.paper.workId) ? [] : [{ sourceId, ...other }]
+  })
+  const records = [...seeds, ...candidates]
+  const hasIdentifier = (r: Edition) => !!(r.paper.citation.doi || r.paper.citation.arxiv)
+  const links = new Map<string, Citation>()
+  for (const { sourceId, id, citations } of reading.timeline) {
+    const peers = records.filter(r => r.paper.id !== id)
+    for (const citation of citations) {
+      const to = citationTarget(peers, citation.identifier)
+      if (to) links.set(sourceId + ':' + to, { ...citation, to })
+    }
+  }
+
+  const incoming = referenceWindow(op, records, undefined, 12)
+  if (seeds.some(hasIdentifier)) {
+    for (let i = seeds.length; i < records.length; i++) {
+      if (!incoming.begin(i)) continue
+      const { sourceId } = records[i]!
+      await checkOriginal(op, sourceId)
+      selected(op, sourceId)
+      const citations: Citation[] = []
+      incoming.collect(i, citations)
+      for (const c of citations) if (c.to && ids.includes(c.to)) links.set(sourceId + ':' + c.to, c)
+    }
+  }
+  for (const { sourceId } of records) selected(op, sourceId)
+
+  // Rank only seed-to-candidate pairs. A dense cluster of non-seed papers
+  // must not crowd out the relevant neighbors. Keep an exact edition per work.
+  const terms = seeds.map(r => topicalTerms(r.paper))
+  const matches = candidates.flatMap(({ sourceId, paper, attachment }) => {
+    const words = topicalTerms(paper)
+    return seeds.flatMap(({ sourceId: seed }, i) => {
+      const { common, score } = overlap(terms[i]!, words)
+      const cited = links.get(seed + ':' + sourceId)
+      const citation = cited ?? links.get(sourceId + ':' + seed)
+      if (!citation && !score) return []
+      const { title, year } = paper.citation
+      return [{
+        seed, sourceId, workId: paper.workId, title: title && title.length <= 240 ? title : undefined,
+        year, quality: attachment?.quality ?? 'metadata',
+        relation: cited ? 'cited-by-seed' : citation ? 'cites-seed' : 'lexical',
+        citation, common: common.filter(term => term.length <= 48).slice(0, 6), score,
+      }]
+    })
+  }).sort((a, b) => Number(!!b.citation) - Number(!!a.citation) || b.score - a.score)
+  const works = new Set<string>()
+  const neighbors = matches.filter(match => {
+    if (works.has(match.workId)) return false
+    works.add(match.workId)
+    return true
+  }).slice(0, 12)
+  const missingIdentifiers = records.filter(r => !hasIdentifier(r)).length
+  const missingReferences = records.filter(r => !r.attachment?.sections.includes('references')).length
+  const omittedWorks = works.size - neighbors.length
+  const nextReferences = incoming.nextCursor ? {
+    action: 'references' as const, sourceIds: records.map(r => r.sourceId), cursor: incoming.nextCursor,
+  } : undefined
+  const incomplete = !!(reading.nextCursor || nextReferences || missingIdentifiers || missingReferences ||
+    omittedWorks || records.some(r => r.attachment?.quality !== 'text'))
+  return { ...comparison(reading, false), neighbors, discovery: {
+    incomplete, missingIdentifiers, missingReferences, omittedWorks, nextReferences,
+  } }
 }

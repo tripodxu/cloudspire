@@ -155,6 +155,8 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
           const note = { action: 'note', id, kind: 'claim', links, expectedRevision: paper.revision }
           steps.push(
             ['catalog_selected', { action: 'catalog' }],
+            ['discover_selected', { action: 'discover', queries: [selectedText, 'unseen'], sourceIds: [sourceId], limit: 2 }],
+            ['related_selected', { action: 'related', sourceIds: [sourceId] }],
             ['search_selected', { action: 'search', ...query }],
             ['read_selected', { action: 'read', sourceId, page: 2 }],
             ['resolve_selected', { action: 'resolve', ref }],
@@ -186,10 +188,14 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             const history = selected.at(-1)!.messages!.flatMap(m => Array.isArray(m.content) ? m.content : [])
             const result = (name: string) => history.find(b => b.type === 'tool_result' && b.tool_use_id === name)
             assert.match(JSON.stringify(result('catalog_selected')?.content), /Synthetic publication/)
+            const discovered = JSON.stringify(result('discover_selected')?.content)
+            assert.ok(discovered.includes(ref.digest) && discovered.includes('coverage') && !discovered.includes(selectedText))
+            assert.match(JSON.stringify(result('related_selected')?.content), /neighbors/)
             assert.ok(JSON.stringify(result('search_selected')?.content).includes(ref.digest))
             assert.ok(JSON.stringify(result('read_selected')?.content).includes(selectedText))
             assert.ok(JSON.stringify(result('resolve_selected')?.content).includes(selectedText))
             assert.match(JSON.stringify(result('audit_selected')?.content), /verified/)
+            assert.match(JSON.stringify(result('audit_selected')?.content), /crossWorkConflict/)
             assert.equal(result('outside_selection')?.is_error, true)
             assert.equal(result('reject_note')?.is_error, true)
             assert.match(JSON.stringify(result('save_note')?.content), /noteId/)
