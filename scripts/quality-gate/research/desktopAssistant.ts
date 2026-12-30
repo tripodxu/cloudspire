@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { basename, dirname, join } from 'node:path'
 import type { ResearchDatasetMetadata } from '../../../desktop/src/lib/desktopHost/researchDataset'
+import { reportFolder, reportPrivate } from './desktopTableReport'
 
 export const assistantFileName = 'outside project study.pdf'
 export const assistantQuestion = 'Can this rainfall event reach 35 mm in 24 hours?'
@@ -81,7 +82,7 @@ export function assistantReader(file: AssistantFile) {
   return 'async path => path === ' + literal(file.path) + ' ? ' + literal({ name: assistantFileName, data: file.data }) + ' : null'
 }
 
-// Only the signal and paired tables have rows. Record operations, never
+// Only the signal, paired and report tables have rows. Record operations, never
 // path contents. Keep the mixed inventory strictly header-only.
 export function assistantFiles(file: AssistantFile) {
   const folder = dirname(file.path)
@@ -90,6 +91,8 @@ export function assistantFiles(file: AssistantFile) {
   const dataset = join(directory, dataFolder.dataset)
   const paired = join(folder, proposalFolder.name)
   const sample = join(paired, proposalFolder.table)
+  const comparison = join(folder, reportFolder.name)
+  const forecasts = join(comparison, reportFolder.table)
   const units = 'hours since 2003-01-01'
   const metadata = (variable: string): ResearchDatasetMetadata => ({
     format: 'CDF-2', status: 'ok', dimensions: [{ name: 'time', size: 3, unlimited: false }],
@@ -107,6 +110,7 @@ export function assistantFiles(file: AssistantFile) {
       listResearchData: async path => {
         calls.push('directory')
         if (path === ${literal(paired)}) return ${literal([sample])}
+        if (path === ${literal(comparison)}) return ${literal([forecasts])}
         return path === ${literal(directory)} ? ${literal([table, dataset])} : null
       },
       listResearchPapers: async () => {
@@ -116,6 +120,7 @@ export function assistantFiles(file: AssistantFile) {
       readResearchFile: async path => {
         calls.push('file')
         if (path === ${literal(sample)}) return ${literal({ name: proposalFolder.table, data: proposalFolder.data })}
+        if (path === ${literal(forecasts)}) return ${literal({ name: reportFolder.table, data: reportFolder.data })}
         if (path === ${literal(join(folder, signalTable.name))}) {
           return ${literal({ name: signalTable.name, data: signalTable.data })}
         }
@@ -124,6 +129,7 @@ export function assistantFiles(file: AssistantFile) {
       readResearchTableHeader: async path => {
         calls.push('header')
         if (path === ${literal(sample)}) return ${literal(proposalFolder.header)}
+        if (path === ${literal(forecasts)}) return ${literal(reportFolder.header)}
         if (path === ${literal(table)}) return ${literal(dataFolder.fields.join('\t'))}
         return path === ${literal(join(folder, columns.name))} ? ${literal(columns.fields.join(','))} : null
       },
@@ -142,6 +148,7 @@ export function verifyNoInventory(raw: string) {
     dataFolder.name, dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    ...reportPrivate, reportFolder.table, reportFolder.digest,
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }

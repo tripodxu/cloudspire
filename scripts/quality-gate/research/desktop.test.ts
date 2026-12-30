@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { DesktopHost } from '../../../desktop/src/lib/desktopHost/types.js'
 import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
@@ -9,6 +10,7 @@ import {
   dataFolder, folderPrompt, folderQuestion, proposalFolder,
   headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion, verifyAssistantHistory, verifyAssistantPrompts,
 } from './desktopAssistant.js'
+import { captureReport, reportFolder } from './desktopTableReport.js'
 import { draftExcerpt, draftProvider, draftQuestion } from './desktopDraft.js'
 import { correction, directions, findings, treeProvider, treeQuestion } from './desktopTree.js'
 import { capturePlan } from './desktopCompute.js'
@@ -182,6 +184,70 @@ test('a single-table folder proposes from its header, then the displayed command
   expect(await files.readResearchFile(join(home, proposalFolder.table))).toBeNull()
 })
 
+test('the assistant report uses common rows and captures only its verified Markdown download', async () => {
+  const { planResearch, requestsFolderRows, tableReportRequest } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
+  const { tableReportContent } = await import('../../../desktop/src/pages/research/assistant/tableReportContent.js')
+  const { translate } = await import('../../../desktop/src/i18n/catalog.js')
+  const home = process.platform === 'win32' ? 'D:\\test folder' : '/test folder'
+  const folder = join(home, reportFolder.name)
+  const path = join(folder, reportFolder.table)
+  const text = folderPrompt(home, reportFolder.name) + '\n' + reportFolder.question
+  const request = planResearch({ text, enabled: false, reuse: false, workDir: join(home, 'project'), attachments: [] })
+  expect(request).toMatchObject({ type: 'local', localOnly: true, folders: [folder], folderScope: 'data',
+    question: reportFolder.question, samples: [] })
+  expect(requestsFolderRows(reportFolder.question)).toBeTrue()
+  const script = assistantFiles({ path: join(home, assistantFileName), data: 'Zml4dHVyZQ==' })
+  const files: DesktopHost['files'] & { smokeReads(): string[] } = new Function('return ' + script)()
+  expect(await files.listResearchData(folder)).toEqual([path])
+  const sample = await files.readResearchFile(path)
+  expect(files.smokeReads()).toEqual(['directory', 'file'])
+  expect(await files.readResearchFile(join(home, reportFolder.table))).toBeNull()
+  const bytes = Buffer.from(sample!.data, 'base64')
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(reportFolder.digest)
+  const analysis = tableReportRequest(reportFolder.question)!.analysis
+  const result = inspectLocalTable(bytes.toString('utf8'), analysis)
+  expect(result.triple).toMatchObject({
+    statistics: { valid: 2, rows: 5, missing: 2, qualityRejected: 1, mseSkill: .5 },
+    review: { verified: true, leaveOneOut: { firstChangedRow: 3, positive: 1, negative: 1 } },
+  })
+  const report = tableReportContent({ name: sample!.name, ...result }, reportFolder.digest,
+    (key, params) => translate('en', key, params))
+  const name = 'research-' + reportFolder.digest.slice(0, 12) + '.md'
+  const capture = new Function('document', 'location', 'URL', 'button', 'return ' + captureReport('button'))
+  const origin = 'http://127.0.0.1:1'
+  async function check(markdown: string, download = name, type = 'text/markdown;charset=utf-8') {
+    let listener: ((event: unknown) => void) | undefined
+    let cancelled = false
+    const create = (_blob: Blob) => 'blob:' + origin + '/report'
+    const api = { createObjectURL: create }
+    const doc = {
+      addEventListener(_: string, fn: typeof listener) { listener = fn },
+      removeEventListener(_: string, fn: typeof listener) { if (fn === listener) listener = undefined },
+    }
+    try {
+      return await capture(doc, { origin }, api, { async click() {
+        // The production button rechecks the bytes before creating the Blob.
+        await Promise.resolve()
+        const href = api.createObjectURL(new Blob([markdown], { type }))
+        listener!({ target: { closest: () => ({ download, href }) }, preventDefault() { cancelled = true } })
+      } })
+    } finally {
+      expect(cancelled).toBeTrue()
+      expect(listener).toBeUndefined()
+      expect(api.createObjectURL).toBe(create)
+    }
+  }
+  const markdown = report!.markdown
+  expect(await check(markdown)).toBeTrue()
+  for (const altered of [markdown.replace('MAE 1.5', 'MAE 2'), markdown.replace(reportFolder.digest, 'old'),
+    markdown + path, markdown + 'private-r18-c,1003.15625']) {
+    await expect(check(altered)).rejects.toThrow('Report content mismatch')
+  }
+  await expect(check(markdown, 'old.md')).rejects.toThrow('Unexpected report download')
+  await expect(check(markdown, name, 'text/plain')).rejects.toThrow('Unexpected report download')
+})
+
 test('assistant table dialogue distinguishes a rejected code, absent label and exact change in one local selection', async () => {
   const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
   const { inspectLocalTable } = await import('../../../desktop/src/pages/research/assistant/localTable.js')
@@ -277,6 +343,7 @@ test('the ordinary input must reach prompt history without any inventory turns',
   expect(() => verifyAssistantPrompts([ordinary, { display: headerQuestion }])).toThrow()
   const leaked = { ...ordinary, attachment: { path: join('/sandbox', dataFolder.name) } }
   expect(() => verifyAssistantPrompts([leaked])).toThrow()
+  expect(() => verifyAssistantPrompts([{ ...ordinary, attachment: { path: join('/sandbox', reportFolder.name) } }])).toThrow()
 })
 
 test('ordinary transcript checks reject inventory markers and original excerpts even outside user chat bubbles', () => {
@@ -288,6 +355,7 @@ test('ordinary transcript checks reject inventory markers and original excerpts 
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    reportFolder.name, reportFolder.table, reportFolder.question, reportFolder.data, 'private-r18-c', '1003.15625',
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
@@ -333,6 +401,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
     proposalFolder.point, '7.625', '6.625',
+    reportFolder.name, reportFolder.table, reportFolder.question, reportFolder.data, 'private-r18-e', '1088.15625',
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)

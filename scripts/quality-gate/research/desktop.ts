@@ -23,7 +23,8 @@ No arguments only shows this text. --self-test parses fixture code without start
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
 --assistant checks local NetCDF, table headers, mixed data folder follow-ups, a header-only hypothesis and its
-  explicit local test, a two-column difference at one timestamp, filtered endpoint changes, PDF critique,
+  explicit local test, a two-column difference at one timestamp, filtered endpoint changes, a common-sample
+  forecast comparison with an inline report and in-memory Markdown export, PDF critique,
   tree exploration, resource reservation, joint paper and table follow-ups with the switch off, ordinary chat
   isolation and a narrow dark-mode reload of the saved tree without renewing paper access.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
@@ -100,6 +101,8 @@ async function selfTest() {
     assert.ok(withReader?.includes(reader) && !script.includes(reader))
   }
   js.transformSync(withReader!)
+  const { captureReport } = await import('./desktopTableReport')
+  js.transformSync(captureReport('button'))
   js.transformSync(viteSource)
   const cases = await appearanceCases()
   assert.equal(cases.length, 10)
@@ -111,7 +114,7 @@ async function selfTest() {
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
   for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts', 'desktopAssistant.ts', 'desktopDraft.ts',
-    'desktopTree.ts', 'desktopCompute.ts']) {
+    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)

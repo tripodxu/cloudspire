@@ -18,6 +18,7 @@ import {
   dataFolder, folderPrompt, folderQuestion, headerQuestion, paperTerms, paperTermsFollowUp, paperTermsQuestion,
   proposalFolder, verifyAssistantPrompts,
 } from './desktopAssistant'
+import { captureReport, reportFolder, reportPrivate, reportVisible } from './desktopTableReport'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -48,7 +49,7 @@ const env = {
   AGENT_BROWSER_CONFIG: join(home, 'browser-config.json'),
   AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1,localhost',
   AGENT_BROWSER_DEFAULT_TIMEOUT: '16000',
-  ...(trialOnly ? { AGENT_BROWSER_DOWNLOAD_PATH: project } : {}),
+  ...(trialOnly || assistantOnly ? { AGENT_BROWSER_DOWNLOAD_PATH: project } : {}),
 }
 mkdirSync(env.AGENT_BROWSER_SOCKET_DIR)
 mkdirSync(profile)
@@ -402,6 +403,39 @@ async function localProposal(response: string, off: Status, composerOff: string)
   await observe('assistant hypothesis closed', off)
 }
 
+// One composer turn selects a folder, names the forecasts and asks for a
+// report. Only the user's export click should trigger the verification read.
+async function localTableReport(response: string, off: Status, composerOff: string) {
+  const { en } = await import('../../../desktop/src/i18n/locales/en')
+  const ready = response + '[data-stage="ready"]'
+  const report = ready + ' section'
+  const trigger = button(en['research.assistant.reportExport'], report)
+  const calls = 'window.desktopHost.files.smokeReads()'
+  const before = Number((await step('eval', calls + '.length')).stdout.trim())
+  assert.ok(Number.isSafeInteger(before) && before > 0)
+  const reads = calls + '.slice(' + before + ').join(",")'
+  await submitLocal(folderPrompt(home!, reportFolder.name) + '\n' + reportFolder.question)
+  await wait([
+    composerOff, reads + '==="directory,file"', contains(ready + ' h3', reportFolder.table), '!' + contains(ready, home!),
+    contains(report + ' header h3', en['research.assistant.reportTitle']),
+    contains(report + ' h4 bdi', 'obs'), '!!(' + trigger + ')?.getClientRects().length',
+    JSON.stringify(reportVisible) + '.every(value=>' + one(report) + '.innerText.includes(value))',
+    '!' + JSON.stringify(reportPrivate) + '.some(value=>' + one(report) + '.textContent.includes(value))',
+    all(report + ' table tbody tr') + '.map(row=>[row.querySelector("th bdi").textContent,' +
+      '...[...row.querySelectorAll("td")].map(el=>el.textContent)].join("|")).join(";")' +
+      '==="baseline|2|2.23607|1;candidate|1.5|1.58114|0.5"',
+    all(report + ' details code') + '.some(el=>el.textContent===' + quote(reportFolder.digest) + ')',
+  ].join(' && '))
+  await observe('assistant three-column report', off)
+  await shot('assistant-table-report')
+  const exported = await step('eval', captureReport(trigger))
+  assert.equal(exported.stdout.trim(), 'true', 'Markdown download and report checks')
+  await wait(reads + '==="directory,file,file" && ' + composerOff)
+  await observe('assistant Markdown export verified', off)
+  await click(en['common.close'], ready)
+  await wait('!' + one(response) + ' && ' + composerOff)
+}
+
 // The provider only admits the previous proposal and critique, then the
 // ordinary title. None of these local turns has a model allowance.
 async function localPaperComparison(response: string, off: Status, composerOff: string) {
@@ -585,6 +619,7 @@ async function assistant() {
   await localInventories(response, off, composerOff)
   await localChanges(response, off, composerOff)
   await localProposal(response, off, composerOff)
+  await localTableReport(response, off, composerOff)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked && ' + mainOnly + ' && ' +
     contains('body', 'Desktop UI Smoke (isolated) · mock-opus'))
@@ -646,6 +681,7 @@ async function assistant() {
     ' && !' + contains('body', dataFolder.name) + ' && !' + contains('body', folderQuestion) +
     ' && !' + contains('body', proposalFolder.table) + ' && !' + contains('body', proposalFolder.question) +
     ' && !' + contains('body', proposalFolder.point) +
+    ' && !' + contains('body', reportFolder.table) + ' && !' + contains('body', reportFolder.question) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)
