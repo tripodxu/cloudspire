@@ -3,6 +3,7 @@ import type { Message } from '../../types/message.js'
 import { stripLineNumberPrefix } from '../../utils/file.js'
 import { PERSISTED_OUTPUT_TAG, TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
 import { FILE_UNCHANGED_STUB } from '../FileReadTool/prompt.js'
+import { visibleSearch } from './discovery.js'
 import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
@@ -29,6 +30,8 @@ export type StudyReceipt = {
   versionChanged?: boolean
   /** A matching built-in write started before this read finished in this turn. */
   generated?: boolean
+  /** Search positions and opaque work keys are screening leads only. */
+  search?: ReturnType<typeof visibleSearch>
   /** Internal only: expected Read text of a complete Write, and that Write's id on a later Read. */
   writtenDigest?: string
   writtenBy?: string
@@ -291,7 +294,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
 
 /** Collect only completed protocol pairs within the current main human turn.
  * Result order and start order both matter: calls in one batch cannot verify each other. */
-export function collectStudyReceipts(messages: readonly Message[], agentId?: string): StudyHistory {
+export function collectStudyReceipts(messages: readonly Message[], agentId?: string, screen = false): StudyHistory {
   const history: StudyHistory = { available: false, receipts: [], truncated: false, checkpoints: [] }
   if (agentId) return history
   const rows: readonly Row[] = messages
@@ -412,6 +415,9 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
       writes.set(artifact, { first: Math.min(prior?.first ?? Infinity, call.started), latest: receipt })
     } else if (call.tool === 'Read' && prior && prior.latest.index < call.started && prior.latest.writtenDigest) {
       receipt.writtenBy = prior.latest.id
+    }
+    if (screen && call.tool === 'WebSearch' && result.state === 'ok' && record(metadata)) {
+      receipt.search = visibleSearch(text, call.input.query, metadata)
     }
     history.receipts.push(receipt)
   }

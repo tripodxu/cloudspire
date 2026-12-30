@@ -288,7 +288,7 @@ export function inspectTable(
 export function parseSample(
   text: string,
   { reference, estimate, baseline, missing: fill, keys, quality }: Selection,
-  axis?: TimeAxis,
+  axis?: Pick<TimeAxis, 'column'>,
 ) {
   const names = [reference, ...estimate ? [estimate] : [], ...baseline ? [baseline] : []]
   const { fields, records, cells } = table(text, [...names, ...keys ?? [], ...quality ? [quality.column] : []])
@@ -462,7 +462,7 @@ function ordering({ reference, estimate }: Sample) {
   return { concordant, discordant, tiedReference, tiedEstimate, tiedBoth, pairs }
 }
 
-function score(sample: Sample, columns: Columns) {
+export function scoreSample(sample: Sample, columns: Columns) {
   const { stats, ...comparison } = summarize(sample, columns)
   const reference = distribution(sample.reference)
   function compare(values: number[]) {
@@ -490,7 +490,7 @@ function score(sample: Sample, columns: Columns) {
 export function scoreTable(text: string, columns: Columns, time?: TimeAxis, window?: TimeWindow) {
   const selected = columnSpec.parse(columns)
   const { sample, timestamps } = parseSample(text, selected, time)
-  const stats = score(sample, selected)
+  const stats = scoreSample(sample, selected)
   if (!time) return { ...stats, aggregate: undefined }
   const { groups, labels, interval, reduction } = groupTimeAxis(time, timestamps, window)
   const reduce = (values: number[]) => groups.map(indices => {
@@ -498,7 +498,7 @@ export function scoreTable(text: string, columns: Columns, time?: TimeAxis, wind
     for (const index of indices) total.add(values[index]!)
     return total.value(reduction === 'mean' ? indices.length : 1)
   })
-  const aggregate = score({
+  const aggregate = scoreSample({
     reference: reduce(sample.reference), estimate: reduce(sample.estimate),
     baseline: selected.baseline ? reduce(sample.baseline) : [],
     ordinals: groups.map((_, index) => index + 1), rows: groups.length,

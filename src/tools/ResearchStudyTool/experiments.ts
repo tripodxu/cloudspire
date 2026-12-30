@@ -1,0 +1,148 @@
+import { z } from 'zod/v4'
+import { auditLink, evidenceLink, receiptId, type StudySources } from './sources.js'
+import { eventBranch, type EventCase } from './weather.js'
+import { note, objective } from './review.js'
+
+const metric = evidenceLink.shape.metric.unwrap()
+const report = z.strictObject({ sourceHash: z.string().regex(/^[a-f0-9]{12}$/), metric, value: z.number() })
+export const trial = z.strictObject({
+  action: z.literal('trial'), objective, source: receiptId,
+  step: z.enum(['control', 'repair', 'sensitivity', 'replication'])
+    .describe('Record one observed command after planning. Use repair after a failure, sensitivity for one change or replication for a separate case.'),
+  parent: receiptId.optional().describe('Prior recorded command ID. Omit only for control.'),
+  change: note.optional().describe('One specific correction, factor or new case. Omit for control.'),
+  reproduce: z.strictObject({ id: receiptId, metric }).optional()
+    .describe('Optional earlier analyze ID and path. The new command must emit one JSON object with sourceHash, metric and numeric value computed from the same input.'),
+})
+type Request = z.infer<typeof trial>
+type Mismatch = 'format' | 'sample' | 'metric' | 'value'
+type Entry = Pick<Request, 'objective' | 'source' | 'parent' | 'step' | 'reproduce'> & {
+  state: 'observed' | 'failed' | 'mismatch'
+  repairs: number
+  reason?: Mismatch
+  programRead?: string
+  verification?: 'matched'
+}
+export type Trials = Map<string, { entry: Entry, index: number }>
+type Context = { plan: { purpose: string }, index: number, trials: Trials, sources: StudySources,
+  samples: ReadonlyMap<string, { expired?: boolean, event?: EventCase }> }
+const maxTrials = 8
+const maxRepairs = 2
+
+function mismatch(text: string, hash: string, path: string, expected: number): Mismatch | undefined {
+  let output: z.infer<typeof report>
+  try { output = report.parse(JSON.parse(text)) } catch { return 'format' }
+  if (output.sourceHash !== hash) return 'sample'
+  if (output.metric !== path) return 'metric'
+  // Permit rounding differences in independent floating-point implementations.
+  if (Math.abs(expected - output.value) > 32 * Number.EPSILON * Math.max(Math.abs(expected), Math.abs(output.value))) return 'value'
+}
+
+function guidance(entry: Entry, remaining: number) {
+  if (entry.verification) return 'The value agrees on this input. A linked invocation does not establish how the program used the data. Inspect the implementation and check a separate case.'
+  if (entry.state === 'observed' && !entry.programRead) return 'Command observed without a checked program. Read the program and inputs before rerunning. This entry cannot establish a scientific result.'
+  if (entry.state === 'observed') return 'Check completion markers, actual output times, units and sample counts. Compare with the control and keep negative findings. A command receipt alone cannot certify a scientific result.'
+  if (entry.repairs >= maxRepairs || !remaining) return 'Stop debugging this branch. Report the execution blocker and what remains untested.'
+  if (entry.reason) return 'Reproduction mismatch. Check the reported field, input bytes, mask, units and formula. Repair and rerun on the same target.'
+  return 'Read the error. Check paths, environment, input shape and time units. Repair one cause and rerun a small sample. Failure is not negative evidence.'
+}
+
+// A terminal command is an observation about execution. Neither a submitted
+// job nor a successful process is a judgment on the scientific hypothesis.
+export function recordTrial({ plan, index, trials, sources, samples }: Context, input: Request, started = Infinity) {
+  const { objective, source, step, parent, change } = input
+  const reject = (advice: string) => ({
+    status: 'revise' as const, issues: [{ code: 'execution', objective, advice }],
+  })
+  const receipt = sources.get(source)
+  if (plan.purpose !== 'analysis' || receipt?.kind !== 'command' ||
+      receipt.started <= index || receipt.index >= started || trials.has(source)) {
+    return reject('Use inspect for a new main-turn Bash, PowerShell or associated TaskOutput result after the analysis plan.')
+  }
+  if (receipt.state === 'pending') return { status: 'waiting' as const, next: 'Check the existing job with TaskOutput. Do not relaunch it.' }
+  if (receipt.state === 'partial') return { status: 'incomplete' as const, next: 'Recover complete output and terminal status before recording a run.' }
+
+  const previous = parent ? trials.get(parent) : undefined
+  const attempts = [...trials.values()].filter(row => row.entry.objective === objective)
+  if (attempts.length >= maxTrials) return reject('Stop after eight recorded attempts on this objective. Report remaining uncertainty.')
+  if (step === 'control') {
+    if (attempts.length || parent || change) return reject('Start with one control per objective. Attach later attempts to their parent.')
+  } else {
+    if (!previous || previous.entry.objective !== objective || !change || receipt.started <= previous.index) {
+      return reject('Record the parent first, then run one change on this objective and name it.')
+    }
+    if (step === 'repair') {
+      if (previous.entry.state === 'observed' || previous.entry.repairs >= maxRepairs ||
+          attempts.some(row => row.entry.parent === parent)) {
+        return reject('Repair a failed leaf only, at most twice in sequence. If still blocked, report the failure and missing check.')
+      }
+    } else if (previous.entry.state !== 'observed') {
+      return reject('Resolve the execution failure before interpreting the science or varying a factor.')
+    } else if (step === 'replication' && sources.get(previous.entry.source)?.requestDigest === receipt.requestDigest) {
+      return reject('A repeat of the same command cannot establish another case. Identify the separate input in the invocation.')
+    }
+  }
+  const inherited = step === 'repair' ? previous?.entry.reproduce : undefined
+  const reproduce = input.reproduce ?? inherited
+  const target = previous?.entry.reproduce
+  if (target && (step === 'sensitivity' || step === 'replication')) {
+    const prior = samples.get(target.id)
+    if (!reproduce || reproduce.metric !== target.metric || !prior || prior.expired) {
+      return reject('Keep the original metric and a current calculation on each verified branch.')
+    }
+    if (prior.event) {
+      const next = samples.get(reproduce.id)?.event
+      if (!next) return reject('Use a weather calculation for this experiment.')
+      const problem = eventBranch(prior.event, next, step)
+      if (problem) return reject(problem)
+    }
+  }
+  let reason: Mismatch | undefined
+  if (reproduce) {
+    if (inherited && (inherited.id !== reproduce.id || inherited.metric !== reproduce.metric)) {
+      return reject('Keep the same input and metric when repairing a reproduction.')
+    }
+    const calc = sources.get(reproduce.id)
+    const proof = auditLink(reproduce, sources)
+    if (calc?.kind !== 'calculation' || !calc.sourceHash || calc.objective !== objective ||
+        calc.index >= receipt.started || samples.get(calc.id)?.expired || 'code' in proof || proof.value === undefined) {
+      return reject('Run the script after a current calculation for this objective. Specify its exact finite metric path.')
+    }
+    // A printed identifier or matching number alone cannot establish which
+    // file was passed. Retain the failure branch for a genuine repair.
+    if (receipt.state === 'ok') {
+      if (!receipt.programRead || !receipt.programOutput || !calc.fileKey || !calc.parentDigest ||
+          !receipt.argumentFiles?.includes(calc.fileKey) || !receipt.argumentDigests?.includes(calc.parentDigest)) {
+        return reject('Read the exact program and original local table first. Invoke the program directly with that input path and inspect its completed output.')
+      }
+      reason = mismatch(receipt.text, calc.sourceHash, reproduce.metric, proof.value)
+    }
+  }
+  const repairs = step === 'repair' && previous ? previous.entry.repairs + 1 : 0
+  const entry: Entry = { objective, source, step, ...(parent && { parent }), repairs,
+    state: receipt.state === 'failed' ? 'failed' : reason ? 'mismatch' : 'observed',
+    ...(receipt.programRead && { programRead: receipt.programRead }),
+    ...(reproduce && { reproduce }), ...(reason && { reason }),
+    ...(reproduce && receipt.state === 'ok' && !reason && { verification: 'matched' as const }) }
+  const remaining = maxTrials - attempts.length - 1
+  return { status: 'recorded' as const, trial: entry, remaining, next: guidance(entry, remaining) }
+}
+
+// A repaired attempt retains its scientific role. Changing only a factor on
+// the control case cannot turn it into corroboration on a second case.
+export function trialCase(trials: Trials, id: string) {
+  let entry = trials.get(id)?.entry
+  while (entry && entry.step !== 'replication' && entry.parent) entry = trials.get(entry.parent)?.entry
+  return entry
+}
+
+export function unresolvedMismatch(trials: Trials, objective: string) {
+  const pending = new Set<string>()
+  for (const { entry } of trials.values()) {
+    if (entry.objective !== objective || !entry.reproduce) continue
+    const key = entry.reproduce.id + ':' + entry.reproduce.metric
+    if (entry.state === 'mismatch') pending.add(key)
+    if (entry.verification === 'matched') pending.delete(key)
+  }
+  return pending.size > 0
+}

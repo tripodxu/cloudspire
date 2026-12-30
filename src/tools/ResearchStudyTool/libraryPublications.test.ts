@@ -23,7 +23,7 @@ function session() {
       } },
     ] as Message[])
   }
-  const catalog = (citation = paper) => call({ action: 'catalog' }, {
+  const catalog = (citation: object = paper) => call({ action: 'catalog' }, {
     records: [{ sourceId, sourceRevision: 'r1', citation, id: 'e', revision: 'v1', quality: 'text' }],
   })
   const read = (titleBlock = passage(header, 1)) =>
@@ -42,7 +42,7 @@ test('an isolated paper chat verifies catalog fields against the selected origin
   s.read()
   expect(s.apply(citation)).toBe(citation)
   expect(s.apply(statement)).not.toContain(quote)
-  const block = passage(quote, 2)
+  const block = { ...passage(quote, 2), section: 'results' }
   s.call({ action: 'resolve', ref: block.ref }, { ...block, status: 'verified' })
   expect(s.apply(statement)).toBe(statement)
   expect(s.apply(statement.replace('lower', 'higher'))).not.toContain('higher')
@@ -52,6 +52,59 @@ test('an isolated paper chat verifies catalog fields against the selected origin
   s.call({ action: 'resolve', ref: block.ref }, { status: 'stale' })
   expect(s.apply(citation)).not.toContain(paper.doi)
   expect(s.apply(statement)).not.toContain(quote)
+})
+
+test('selected papers keep catalog identity separate from body evidence on read and resolve', () => {
+  const statement = 'The paper reported “' + quote + '”'
+  for (const section of ['references', 'abstract', 'unknown', undefined, 'results', 'body']) {
+    for (const action of ['read', 'resolve']) {
+      const s = session()
+      s.catalog()
+      s.read()
+      const block = { ...passage(quote, 2), section }
+      if (action === 'read') s.call({ action, sourceId, page: 2 }, { records: [block] })
+      else s.call({ action, ref: block.ref }, { ...block, status: 'verified' })
+      expect(s.apply(paper.doi)).toBe(paper.doi)
+      expect(s.apply(statement).includes(quote)).toBe(section === 'results' || section === 'body')
+    }
+  }
+})
+
+test('body labels do not turn a mixed first page or an embedded bibliography into quotation evidence', () => {
+  const s = session()
+  s.catalog()
+  const first = { ...passage(header + '\n' + quote, 1), section: 'body' }
+  s.read(first)
+  expect(s.apply(paper.doi)).toBe(paper.doi)
+  const statement = 'The paper reported “' + quote + '”'
+  expect(s.apply(statement)).not.toContain(quote)
+  s.call({ action: 'read', sourceId, page: 2 }, {
+    records: [{ ...passage('Results\nNegative result.\nReferences\n' + quote, 2), section: 'results' }],
+  })
+  expect(s.apply(statement)).not.toContain(quote)
+})
+
+test('selected preprints bind their arXiv version to page one and keep unrelated catalog aliases out of the answer', () => {
+  const arxiv = '2409.13740v2'
+  const url = 'https://arxiv.org/abs/' + arxiv
+  const front = [paper.title, 'arXiv:' + arxiv, 'Abstract', 'Summary.'].join('\n')
+  const s = session()
+  s.catalog({ title: paper.title, arxiv })
+  s.read(passage(front, 1))
+  expect(s.apply(url)).toBe(url)
+  expect(s.apply('[arXiv:' + arxiv + '](' + url + ')')).toBe('[arXiv:' + arxiv + '](' + url + ')')
+  expect(s.apply('[arXiv:2409.13740v1](' + url + ')')).not.toContain(arxiv)
+  expect(s.apply(url + '?q=different')).not.toContain(arxiv)
+  expect(s.apply(url.replace('v2', 'v1'))).toContain('unverified citation')
+  const wrong = session()
+  wrong.catalog({ title: paper.title, arxiv })
+  wrong.read(passage(front.replace('v2', 'v3'), 1))
+  expect(wrong.apply(url)).toContain('unverified citation')
+  const published = session()
+  published.catalog({ ...paper, arxiv })
+  published.read()
+  expect(published.apply(paper.doi)).toBe(paper.doi)
+  expect(published.apply(url)).toContain('unverified citation')
 })
 
 test('wrong revision, OCR, swapped source, overwritten quote, unrelated metadata and an unpaired result fail closed', () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
-import { normalizeDoi } from '../../shared/researchIdentifiers.js'
+import { normalizeArxiv, normalizeDoi } from '../../shared/researchIdentifiers.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { type StudyReceipt, verifiedReadBack } from './receipts.js'
 import { knownInstant } from './timeAxis.js'
@@ -8,10 +8,11 @@ import { knownInstant } from './timeAxis.js'
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
 const paper = z.strictObject({
   title: z.string().trim().min(4).max(512),
-  doi: z.string().trim().max(512).optional(),
+  doi: z.string().trim().min(1).max(512).optional(),
+  arxiv: z.string().trim().min(1).max(128).optional().describe('Exact arXiv ID including the printed version, e.g. 2409.13740v2'),
   author: z.string().trim().min(2).max(200).optional(),
   year: z.int().min(1000).max(9999).optional(),
-}).describe('Exact title plus DOI or author and year from the same original document header. Omit guesses.')
+}).describe('Exact title plus DOI, arXiv ID or author and year from the same original document header. Omit guesses.')
 const quoteLength = 'Use a unique verbatim passage of 6 to 640 characters after trimming.'
 export const evidenceLink = z.strictObject({
   id: receiptId,
@@ -28,6 +29,12 @@ export const evidenceLink = z.strictObject({
     column: z.string().min(1).max(128), utc: z.string().min(1).max(32), value: z.number(),
   }).optional().describe('For an observed series.at point use the exact value column, ISO instant with offset and measured number instead of metric or quote.'),
   paper: paper.optional(),
+})
+export const paperFinding = z.strictObject({
+  id: receiptId, quote: evidenceLink.shape.quote.unwrap(), paper,
+  relation: z.enum(['supports', 'contradicts', 'background', 'incomparable']),
+  cohort: z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/).optional()
+    .describe('Use the same short ID for papers known to reuse a sample or dataset. Omit when unknown.'),
 })
 export type EvidenceLink = z.infer<typeof evidenceLink>
 export type StudySource = Omit<StudyReceipt, 'kind'> & {
@@ -250,6 +257,20 @@ function headerDoi(lines: string[], standaloneOnly = false) {
   return { own, printed, ambiguous: ids.size > 1 }
 }
 
+// arXiv PDF stamps often precede the title, with a subject class and date.
+// An inline citation or an arbitrary URL containing an ID cannot be a stamp.
+const stamp = /^((?:arxiv\s*:\s*|https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf|html)\/)\S+)(?:\s+\[[a-z.-]+\])?(?:\s+\d{1,2}\s+[a-z]{3,9}\s+\d{4})?$/iu
+function headerArxiv(lines: string[]) {
+  const ids = new Set<string>()
+  for (const line of lines) {
+    const token = stamp.exec(line)?.[1]
+    if (!token || /[?#]/u.test(token)) continue
+    const id = normalizeArxiv(token)
+    if (id) ids.add(id)
+  }
+  return { own: ids.values().next().value, ambiguous: ids.size > 1 }
+}
+
 function hasField(line: string, value: string) {
   const start = line.indexOf(value)
   return start >= 0 && !/[\p{L}\p{N}]/u.test(line[start - 1] ?? '') &&
@@ -257,7 +278,7 @@ function hasField(line: string, value: string) {
 }
 
 function afterMasthead(line: string) {
-  return /^(?:journal\b|proceedings\b|volume\b|vol\.)/iu.test(line) || !!headerDoi([line], true).own
+  return /^(?:journal\b|proceedings\b|volume\b|vol\.)/iu.test(line) || !!headerDoi([line], true).own || !!headerArxiv([line]).own
 }
 
 function titleRange(lines: string[], title: string) {
@@ -287,7 +308,7 @@ function titleRange(lines: string[], title: string) {
 function bylineText(lines: string[]) {
   // Restrict the match to the byline, including wrapped author lists.
   // A name in an affiliation or a later citation does not establish authorship.
-  const i = lines.findIndex(line => /\p{L}/u.test(line.replace(identifier, '').replace(/^doi\s*[:：]?/iu, '')))
+  const i = lines.findIndex(line => !stamp.test(line) && /\p{L}/u.test(line.replace(identifier, '').replace(/^doi\s*[:：]?/iu, '')))
   if (i < 0) return ''
   let line = lines[i]!
   for (const next of lines.slice(i + 1, i + 8)) {
@@ -304,7 +325,7 @@ function bylineText(lines: string[]) {
 function publicationYear(lines: string[]) {
   const explicit = new Set<number>(), possible = new Set<number>()
   for (const line of lines) {
-    const metadata = line.replace(identifier, '')
+    const metadata = line.replace(stamp, (match, token: string) => match.slice(token.length)).replace(identifier, '')
     for (const token of metadata.matchAll(/(?<![\p{Script=Latin}\d])\d{4}(?![\p{Script=Latin}\d])/gu)) {
       const label = metadata.slice(0, token.index).split(/[;；|]|\d{4}/u).at(-1)!
       if (/\b(?:published|publication date)\b|出版|發行|発行|발행/iu.test(label)) explicit.add(Number(token[0]))
@@ -337,10 +358,14 @@ function identityIssue(error: string) {
   return { code: 'identity' as const, error }
 }
 
-function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start: number) {
+function sectionLayout(throughQuote: string) {
   // Mask only heading decorations, one UTF-16 code unit at a time. All
   // source offsets and the text used for identity and quote checks stay raw.
-  const layout = throughQuote.replace(/[*_\u0060~【】[\]]/gu, ' ').replace(/\f/g, '\n')
+  return throughQuote.replace(/[*_\u0060~【】[\]]/gu, ' ').replace(/\f/g, '\n')
+}
+
+function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start: number) {
+  const layout = sectionLayout(throughQuote)
   if (bibliography.test(layout)) return identityIssue('Choose a body passage before the references in the same paper.')
   const title = compact(input.title)
   const sections = layout.matchAll(heading)
@@ -360,11 +385,21 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
   const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
   const doi = headerDoi(metadata)
   if (doi.ambiguous) return identityIssue('Multiple DOIs in the header. Use an original with one unambiguous article identifier.')
+  const preprint = headerArxiv(metadata)
+  const doiPreprint = doi.own && normalizeArxiv(doi.own)
+  // A resolver DOI may omit the version of a printed preprint stamp.
+  if (preprint.ambiguous || (doiPreprint && preprint.own && doiPreprint !== preprint.own &&
+      doiPreprint !== preprint.own.replace(/v\d+$/, ''))) {
+    return identityIssue('Conflicting arXiv identifiers. Use a single original and its exact printed version.')
+  }
+  if (input.arxiv && (!preprint.own || normalizeArxiv(input.arxiv) !== preprint.own)) {
+    return identityIssue('Copy the exact arXiv identifier and version from the header of this original.')
+  }
   if (input.doi) {
     if (!doi.own) return identityIssue('No verified article DOI in this header. Check the original byline and publication year.')
     if (normalizeDoi(input.doi) !== doi.own) return identityIssue('DOI does not match this article. Check the read ID and the printed article DOI.')
-  } else if (!input.author || !input.year) {
-    return identityIssue('Supply the article DOI or both author and publication year from this header.')
+  } else if (!input.arxiv && (!input.author || !input.year)) {
+    return identityIssue('Supply the article DOI, exact arXiv identifier or both author and publication year from this header.')
   }
   const byline = bylineText(lines.slice(range.end))
   const date = publicationYear(metadata)
@@ -372,7 +407,7 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
   if (input.year && input.year !== date.year) return identityIssue('Check the publication year in this header. Exclude submission and revision dates.')
   const year = input.year ?? (date.printed ? date.year : undefined)
 
-  return { title, layout, first, sections, doi, byline, year }
+  return { title, layout, first, sections, doi, byline, year, preprint, doiPreprint }
 }
 
 export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start = 3600) {
@@ -380,18 +415,7 @@ export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQu
   return 'code' in header ? false : header
 }
 
-function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number): 'body' | 'abstract' | ReturnType<typeof identityIssue> {
-  const throughQuote = text.slice(0, end)
-  const header = checkHeader(input, throughQuote, start)
-  if ('code' in header) return header
-  const { title, layout, first, sections, doi } = header
-  // Running headers may repeat the same DOI. In-prose mentions of other
-  // identifiers are citations, not standalone document identifiers.
-  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r\n?|\n|\f/u).map(compact)
-  const repeated = headerDoi(body, true)
-  if (repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
-    return identityIssue('Another paper may start before the quote. Use one original per read.')
-  }
+function passageSection(layout: string, start: number, first: RegExpExecArray, sections: Iterable<RegExpExecArray>) {
   let summary = abstract.test(first[3]!) ? first : undefined
   for (const section of sections) {
     if (abstract.test(section[3]!)) {
@@ -401,7 +425,32 @@ function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, st
       summary = undefined
     }
   }
-  return summary ? 'abstract' : 'body'
+  return summary ? 'abstract' as const : 'body' as const
+}
+
+function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, start: number, end: number) {
+  const throughQuote = text.slice(0, end)
+  const header = checkHeader(input, throughQuote, start)
+  if ('code' in header) return header
+  const { title, layout, first, sections, doi, preprint, doiPreprint } = header
+  // Running headers may repeat the same DOI. In-prose mentions of other
+  // identifiers are citations, not standalone document identifiers.
+  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r\n?|\n|\f/u).map(compact)
+  const repeated = headerDoi(body, true)
+  const other = headerArxiv(body)
+  if (other.ambiguous || (other.own && other.own !== preprint.own) ||
+      repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
+    return identityIssue('Another paper may start before the quote. Use one original per read.')
+  }
+  const section = passageSection(layout, start, first, sections)
+  if (typeof section !== 'string') return section
+  // Group using the actual document even when the model cites only a byline.
+  // Collapse versions here only. Publication links retain the exact version.
+  const workKeys = [fingerprint(['title', title.toLowerCase()])]
+  if (doi.own) workKeys.push(fingerprint(['doi', doi.own]))
+  const arxiv = preprint.own ?? doiPreprint
+  if (arxiv) workKeys.push(fingerprint(['arxiv', arxiv.replace(/v\d+$/, '')]))
+  return { section, workKeys }
 }
 
 // Never accept a fragment of a signed quantity, decimal or exponent.
@@ -415,16 +464,10 @@ function clipped(text: string, start: number, end: number) {
   return false
 }
 
-export function samePaper(a: EvidenceLink, b: EvidenceLink) {
-  if (!a.paper || !b.paper) return false
-  const id = a.paper.doi && normalizeDoi(a.paper.doi)
-  return (id && b.paper.doi && id === normalizeDoi(b.paper.doi)) ||
-    compact(a.paper.title).toLowerCase() === compact(b.paper.title).toLowerCase()
-}
-
 type Passage = {
   id: string, start?: number, end?: number, metric?: string, value?: number, row?: number, utc?: string,
   paper?: 'located', section?: 'body' | 'abstract', line?: number, endLine?: number,
+  workKeys?: string[],
   programRead?: string, outputLine?: number, definition?: { status: 'located', line: number, endLine: number },
 }
 type LinkResult = (Passage & { error?: never }) | { error: string, code: 'source' | 'quote' | 'identity' }
@@ -488,6 +531,18 @@ export function passage(text: string, quote: string, paper: boolean) {
   return matches.length === 1 ? matches[0] : undefined
 }
 
+// A library unit already classified as body can still include a printed
+// abstract or references. Keep the original offsets for numeric boundaries.
+export function bodyPassage(text: string, quote: string) {
+  const match = passage(text, quote, true)
+  if (!match || clipped(text, match.start, match.end)) return false
+  const layout = sectionLayout(text.slice(0, match.end))
+  if (bibliography.test(layout)) return false
+  const sections = layout.matchAll(heading)
+  const first = sections.next().value
+  return !first || passageSection(layout, match.start, first, sections) === 'body'
+}
+
 // Coordinates refer to the decoded receipt, never to inferred PDF pages.
 function receiptPoint(text: string, offset: number) {
   let line = 1, first = 0
@@ -517,7 +572,10 @@ function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnT
   }
   const bounds = ranges.flatMap(({ start, end }) => {
     if (/\f|\n[^\S\n]*\n/u.test(text.slice(start, end).replace(/\r\n?/g, '\n'))) return []
-    if (paper && locatePaper(paper, text, start, end) !== 'body') return []
+    if (paper) {
+      const found = locatePaper(paper, text, start, end)
+      if ('code' in found || found.section !== 'body') return []
+    }
     const from = receiptPoint(text, start)
     return [{ first: from.first, range: `${from.position}–${receiptPoint(text, end - 1).position}` }]
   })
@@ -604,8 +662,8 @@ export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult
   if (item.kind === 'command' && !link.paper) return outputLocation(item, sources, link, start, end)
   if (!link.paper) return { id: item.id, start, end }
   if (item.kind !== 'read' || !item.complete) return identityIssue('Use the complete original read containing the paper header and body.')
-  const section = locatePaper(link.paper, item.text, start, end)
-  if (typeof section !== 'string') return section
-  return { id: item.id, start, end, paper: 'located', section,
+  const located = locatePaper(link.paper, item.text, start, end)
+  if ('code' in located) return located
+  return { id: item.id, start, end, paper: 'located', ...located,
     line: receiptPoint(item.text, start).line, endLine: receiptPoint(item.text, end - 1).line }
 }

@@ -1,6 +1,6 @@
 import type { Message } from '../../types/message.js'
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
-import { normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
+import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
@@ -63,7 +63,7 @@ function reviewedPapers(history: History, start: number): Paper[] {
   return linkedPapers(result.claims, result.results, studySources(history.receipts), result.started)
 }
 
-type Assessment = { id: string, verdict: string, basis?: EvidenceLink, check?: EvidenceLink }
+type Assessment = { id: string, verdict: string, basis?: EvidenceLink, check?: EvidenceLink, papers?: EvidenceLink[] }
 type AssessmentProof = { id: string, verdict: string, links?: unknown }
 
 function linkedPapers(
@@ -73,7 +73,7 @@ function linkedPapers(
   for (const row of claims) {
     const item = results.find(r => r?.id === row.id && r.verdict === row.verdict)
     if (!Array.isArray(item?.links)) continue
-    for (const link of [row.basis, row.check]) {
+    for (const link of row.papers ?? [row.basis, row.check]) {
       if (!link?.paper || !link.quote) continue
       const source = sources.get(link.id)
       if (!source || source.index >= before) continue
@@ -176,9 +176,14 @@ function isArticle(url: URL) {
 
 // Only canonical resolvers may supply a clickable identifier. A different
 // host containing an approved DOI in its path or query is not that paper.
-function matchingDoi(raw: string, paper: Paper) {
+function matchingIdentifier(raw: string, paper: Paper) {
+  const url = /^(?:(?:https?:)?\/\/|(?:dx\.)?doi\.org\/|(?:www\.)?arxiv\.org\/)/iu.test(raw) ? citationUrl(raw) : undefined
+  if (url ? /^(?:www\.)?arxiv\.org$/iu.test(url.hostname) : /^arxiv\b/iu.test(raw)) {
+    if (!paper.arxiv || url?.port || url?.search) return false
+    const id = normalizeArxiv(url?.href ?? raw.replace(/^arxiv\s*:?\s*/iu, ''))
+    return !!id && id === normalizeArxiv(paper.arxiv)
+  }
   if (!paper.doi) return false
-  const url = /^(?:(?:https?:)?\/\/|(?:dx\.)?doi\.org\/)/iu.test(raw) ? citationUrl(raw) : undefined
   if (url && (!/^(?:dx\.|www\.)?doi\.org$/iu.test(url.hostname) || url.port || url.search)) return false
   const id = normalizeDoi(url?.href ?? raw.replace(/\s+/gu, '').replace(/%2f/iu, '/'))
   return !!id && id === normalizeDoi(paper.doi)
@@ -259,8 +264,8 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       mark(m.index, m[0], 'ordinary')
       continue
     }
-    const matches = papers.filter(p => matchingDoi(m[2]!, p) &&
-      (compact(p.title) === label || sameByline(p, label) || referenceLabel.test(label) ||
+    const matches = papers.filter(p => matchingIdentifier(m[2]!, p) &&
+      (compact(p.title) === label || sameByline(p, label) || referenceLabel.test(label) || matchingIdentifier(label, p) ||
         byline.some(s => s.matches?.includes(p) && compact(text.slice(s.start, s.end)) === label)))
     mark(m.index, m[0], 'link', matches)
   }
@@ -279,7 +284,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
       } else if (pattern === bareDoi && /^10\.\d+\/\d+$/u.test(value) && /^\s*=/.test(text.slice(m.index + value.length))) {
         continue
       }
-      mark(m.index, value, 'identifier', papers.filter(p => matchingDoi(value, p)))
+      mark(m.index, value, 'identifier', papers.filter(p => matchingIdentifier(value, p)))
     }
   }
   for (const m of text.matchAll(titles)) {
@@ -395,12 +400,17 @@ function referenceItem(raw: string, papers: Paper[], notice: string) {
         !/^(?:$|[\s\p{P}])/u.test(parts[1]!)) continue
     const outside = parts.join(' ')
     const doi = paper.doi && normalizeDoi(paper.doi)
-    const ids = [...outside.matchAll(bareDoi)]
-    if (ids.some(m => !doi || !matchingDoi(m[0].replace(/[.,;:|)\]]+$/u, ''), paper))) continue
+    const arxiv = paper.arxiv && normalizeArxiv(paper.arxiv)
+    const articleLinks = [...outside.matchAll(urls)].filter(m => {
+      const url = citationUrl(m[0])
+      return url && isArticle(url)
+    })
+    const ids = [...outside.matchAll(bareDoi), ...outside.matchAll(identifiers), ...articleLinks]
+    if (ids.some(m => !matchingIdentifier(m[0].replace(/[.,;:|)\]]+$/u, ''), paper))) continue
     if (paper.year && [...outside.matchAll(/[（(](\d{4})[）)]/gu)].some(m => Number(m[1]) !== paper.year)) continue
-    if (outside.search(identifiers) >= 0) continue
     const author = paper.author && compact(paper.author)
-    const fields = [author, paper.year && '(' + paper.year + ')', '《' + title + '》', doi && 'https://doi.org/' + doi]
+    const fields = [author, paper.year && '(' + paper.year + ')', '《' + title + '》',
+      doi && 'https://doi.org/' + doi, arxiv && 'https://arxiv.org/abs/' + arxiv]
     const entry = fields.filter(Boolean).join(' ')
     if (/[\r\n<>|\u0060]|\]\s*\(/u.test(entry)) continue
     matches.add(entry)

@@ -11,8 +11,11 @@ import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
-import { fullReview, note, objective, review, reviewRepair } from './review.js'
-import { auditLink, receiptId, samePaper, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
+import { discoverySummary } from './discovery.js'
+import { recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
+import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
+import { fullReview, note, objective, review, reviewRepair, type ReviewLink } from './review.js'
+import { auditLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
@@ -21,6 +24,7 @@ const plan = z.strictObject({
     .describe('Only if the user requested a file, identify the primary output. Omit for chat or read-only work.'),
   objectives: z.array(z.strictObject({
     id: objective, question: note, test: note, alternative: note,
+    event: eventSpec.optional().describe('Analysis only. Predeclare event skill for a common forecast window, one station or cell per row.'),
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
   })).min(1).max(8),
 })
@@ -34,42 +38,48 @@ const analyze = z.strictObject({
 })
 export const baseStudyInput = z.discriminatedUnion('action', [
   plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
-  compare, analyze, timelineInput, review,
+  compare, analyze, timelineInput, trial, review,
 ])
 export const studyInput = z.discriminatedUnion('action', [...baseStudyInput.options, section])
 type StudyAction = z.infer<typeof studyInput>
 type Plan = z.infer<typeof plan>
 type Assessment = z.infer<typeof review>['assessments'][number]
 type History = ReturnType<typeof collectStudyReceipts>
+type Statistics = ReturnType<typeof scoreTable> & { event?: ReturnType<typeof scoreEventTable>['event'] }
 type State = {
   plan: Plan
   index: number
   sources: StudySources
+  trials: Trials
+  disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
-    bound: boolean, expired?: boolean, clock?: string, anchors?: string[],
+    bound: boolean, expired?: boolean, clock?: string, anchors?: string[], event?: EventCase, binding?: string,
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
 }
 type IssueCode = 'plan' | 'objective' | 'alignment' | 'coverage' | 'table' | 'source' | 'quote' | 'identity' |
-  'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation'
-type Issue = { code: IssueCode, objective?: string, link?: 'basis' | 'check', advice: string }
+  'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation' | 'conflict'
+type Issue = { code: IssueCode, objective?: string, link?: ReviewLink, advice: string }
 const revise = (code: IssueCode, advice: string, id?: string) =>
   ({ status: 'revise' as const, issues: [{ code, advice, ...(id && { objective: id }) }] })
 
-function unique(input: Plan) {
-  return new Set(input.objectives.map(row => row.id)).size === input.objectives.length
+function validPlan(input: Plan) {
+  return new Set(input.objectives.map(row => row.id)).size === input.objectives.length &&
+    (input.purpose === 'analysis' || !input.objectives.some(row => row.event))
 }
 
 function alignment(state: State, id: string) {
   const current = state.comparisons.get(id)
+  const goal = state.plan.objectives.find(row => row.id === id)
   if (current) {
     const result = compareMeasurements(current.input.comparison)
     if (result.status !== 'compatible') return result.issues.map(row => row.advice).filter((value, i, all) => all.indexOf(value) === i).slice(0, 3).join(' ')
     if (result.conversion?.scale !== 1 || result.conversion.offset !== 0) {
       return 'Apply the reported conversion to the data and compare the aligned units before scoring.'
     }
-  } else if (state.plan.objectives.find(row => row.id === id)?.matchFields) {
+    if (goal?.event && !current.input.source) return 'Bind the event comparison to the exact table source.'
+  } else if (goal?.matchFields || goal?.event) {
     return 'No comparison for this objective. Include comparison with analyze or compare this exact objective first.'
   }
 }
@@ -79,7 +89,10 @@ function alignment(state: State, id: string) {
 // cannot identify a table, so it invalidates the entire objective.
 function bindComparison(state: State, id: string, input: z.infer<typeof compare>, index: number) {
   const source = input.source && state.sources.get(input.source)
+  const binding = source && fingerprint([source.digest, input.comparison])
   for (const [key, sample] of state.samples) {
+    // A change of forecast column can share the comparison and control.
+    if (binding && sample.binding === binding) continue
     const score = state.sources.get(key)
     if (score?.objective === id && (!source || !sample.bound || score.parentDigest === source.digest ||
         (source.artifact && source.artifact === score.artifact))) sample.expired = true
@@ -105,6 +118,13 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
   }
   try {
     const pair = state.comparisons.get(input.objective)?.input.comparison
+    const event = state.plan.objectives.find(item => item.id === input.objective)?.event
+    const columns = event ? eventColumns(input.columns, event) : input.columns
+    if (event) {
+      const error = eventAlignment(event, pair, columns)
+      if (error) return revise('alignment', error, input.objective)
+      if (input.time) return revise('alignment', 'Use one common verification window per event table. Aggregate separately before scoring.', input.objective)
+    }
     if (input.time && pair && (input.time.stamp === 'instant') !== (pair.left.statistic === 'instant')) {
       return revise('alignment', 'Match point observations to instant stamps. Use start or end stamps for interval measurements, or complete calendar days or months.')
     }
@@ -113,7 +133,8 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
       return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
     }
     // Alignment already requires both fields to cover the same UTC range.
-    const statistics = scoreTable(source.text, input.columns, input.time, pair?.left)
+    const statistics: Statistics = event && pair ? scoreEventTable(source.text, columns, event, pair.left.end)
+      : scoreTable(source.text, columns, input.time, pair?.left)
     if (pair && (pair.left.coverage?.expected !== statistics.rows || pair.right.coverage?.expected !== statistics.rows ||
         pair.left.coverage?.valid !== statistics.valid || pair.right.coverage?.valid !== statistics.valid)) {
       return revise('coverage', 'Measured row counts disagree with declared coverage. Reconcile gaps on a common sample. Check the requested source hash and scope, then compare again.')
@@ -121,7 +142,7 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     // Keep the recheck inside this calculation. It inherits the same source,
     // comparison validity and receipt ID, including during history replay.
     const recheck = input.columns.baseline ? reviewBaseline : reviewPairs
-    const raw = recheck(source.text, input.columns, { ...statistics, aggregate: undefined })
+    const raw = recheck(source.text, columns, { ...statistics, aggregate: undefined })
     if (!raw?.verified) {
       const reason = raw ? 'Disagreement on ' + raw.discrepancies.join(', ') + '.' : 'Could not reproduce the raw pairs.'
       return revise('table', reason + ' Check the common rows and numerical precision before using these scores.', input.objective)
@@ -130,9 +151,13 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     const check = { ...raw, scope: 'raw', independent: false,
       tolerance: 'absolute difference <= ' + pairReviewRelativeTolerance + ' times the larger magnitude' +
         (input.columns.baseline ? '. For MSE skill use max(1, absolute recomputed skill).' : '') }
-    return { status: 'computed' as const, id: fingerprint([input, source.digest]).slice(0, 24), sourceHash: source.sourceHash,
+    // Include separately supplied forecast metadata in the calculation identity.
+    const identity = event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
+    return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
       statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
-      next: 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
+      next: statistics.event
+        ? eventAdvice(statistics.event) + ' The raw arithmetic check is on the same inputs. It does not verify event skill independently.'
+        : 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
         ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
         (input.columns.baseline
           ? ' Compare absolute errors on common triples. skillSign uses squared residuals before rounding the skill. A perfect baseline makes it undefined. firstChangedRow is the first raw row whose removal changes sign or availability. A small positive skill need not be meaningful. This is sensitivity, not independent evidence.'
@@ -192,18 +217,33 @@ function restore(history: History, sources: StudySources) {
     const input = parsed.data
     const output = entry.result as Record<string, unknown>
     if (output.action !== input.action) continue
-    if (input.action === 'plan' && output.status === 'planned' && unique(input) && !state) {
-      state = { plan: input, index: entry.index, sources, samples: new Map(), comparisons: new Map(), verdicts: new Map() }
+    if (input.action === 'plan' && output.status === 'planned' && validPlan(input) && !state) {
+      state = { plan: input, index: entry.index, sources, trials: new Map(), disputes: new Map(),
+        samples: new Map(), comparisons: new Map(), verdicts: new Map() }
     }
     if (!state) continue
+    if (input.action === 'trial' && output.status === 'recorded' && output.trial &&
+        state.plan.objectives.some(row => row.id === input.objective)) {
+      const result = recordTrial(state, input, entry.started)
+      if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
+        state.trials.set(input.source, { entry: result.trial, index: entry.index })
+      }
+    }
     if (input.action === 'compare' && output.status === compareMeasurements(input.comparison).status) {
       for (const id of [input.objective, ...input.alsoFor ?? []]) {
         bindComparison(state, id, input, entry.index)
       }
     }
-    if (input.action === 'review' && (output.status === 'reviewed' || output.status === 'partial')) {
+    if (input.action === 'review') {
       const resolved = fullReview(history, input, entry.started)
-      for (const row of resolved?.assessments ?? []) state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
+      for (const row of resolved?.assessments ?? []) {
+        if (output.status === 'reviewed' || output.status === 'partial') {
+          state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
+        }
+        if (state.plan.purpose === 'literature' && row.papers && !row.basis && !row.check) {
+          rememberDispute(state, row.id, row.papers, entry.started)
+        }
+      }
     }
     if (input.action !== 'analyze' && input.action !== 'series') continue
     if (input.action === 'analyze' && output.status === 'revise') bindAnalysis(state, input, entry.index)
@@ -228,13 +268,24 @@ function restore(history: History, sources: StudySources) {
     // same bytes or re-submitting a score cannot turn it into a new test.
     // Choosing different labels from the same series cannot turn a prior
     // calculation into a new experiment for a verdict reversal.
+    const spec = state.plan.objectives.find(row => row.id === input.objective)?.event
     const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest,
       { ...input.series, at: undefined }])
-      : fingerprint([input.objective, original.digest, input.columns, input.time])
+      : fingerprint([input.objective, original.digest, spec ? eventColumns(input.columns, spec) : input.columns, input.time])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
-    state.samples.set(result.id, input.action === 'series' ? bindSeries(input, state, original, entry.started)
-      : { text: original.text, columns: input.columns, time: input.time?.column,
-          bound: state.comparisons.get(input.objective)?.input.source === input.source })
+    if (input.action === 'series') {
+      state.samples.set(result.id, bindSeries(input, state, original, entry.started))
+    } else {
+      const columns = spec ? eventColumns(input.columns, spec) : input.columns
+      const comparison = state.comparisons.get(input.objective)?.input
+      const event = 'event' in result.statistics ? result.statistics.event : undefined
+      state.samples.set(result.id, { text: original.text, columns, time: input.time?.column,
+        bound: comparison?.source === input.source,
+        ...(event && comparison && {
+          event: eventCase(comparison.comparison, columns, event, original.digest, original.text),
+          binding: fingerprint([original.digest, comparison.comparison]),
+        }) })
+    }
     const text = JSON.stringify(recorded)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
@@ -261,6 +312,15 @@ function sharesInput(a: StudySource, b: StudySource) {
 
 function distinct(a: StudySource, b: StudySource, state: State) {
   if (sharesInput(a, b) || sharesInput(b, a)) return false
+  // A linked recheck still uses the original sample, including any
+  // dependencies that cannot be inferred from the command line alone.
+  const target = (item: StudySource) => {
+    const id = state.trials.get(item.id)?.entry.reproduce?.id
+    return id ? state.sources.get(id) ?? item : item
+  }
+  a = target(a)
+  b = target(b)
+  if (sharesInput(a, b) || sharesInput(b, a)) return false
   if (a.requestDigest === b.requestDigest || a.digest === b.digest || (a.artifact && a.artifact === b.artifact) ||
       (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
   const dependsOn = (item: StudySource, other: StudySource) => state.samples.get(item.id)?.anchors?.some(
@@ -276,18 +336,86 @@ function execution(row: StudySource, since: number) {
   return (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead)) && row.started > since
 }
 
+type Located = { section?: string, workKeys?: string[] }
+const samePaper = (a?: Located, b?: Located) => a?.workKeys?.some(key => b?.workKeys?.includes(key))
+
+// Group by observed dependence, never by agreement. A revision can connect two
+// previously separate groups (same article as one, same sample as the other).
+function synthesize(papers: z.infer<typeof paperFinding>[], links: Located[], state: State) {
+  const groups: number[][] = []
+  const leads: number[] = []
+  for (const [i, paper] of papers.entries()) {
+    if (links[i]?.section !== 'body') { leads.push(i); continue }
+    const connected = (j: number) => {
+      const other = papers[j]!
+      return (paper.cohort && paper.cohort === other.cohort) || samePaper(links[i], links[j]) ||
+        !distinct(state.sources.get(paper.id)!, state.sources.get(other.id)!, state)
+    }
+    const group = [i]
+    for (let j = groups.length - 1; j >= 0; j--) {
+      if (groups[j]!.some(connected)) group.unshift(...groups.splice(j, 1)[0]!)
+    }
+    groups.push(group.sort((a, b) => a - b))
+  }
+  groups.sort((a, b) => a[0]! - b[0]!)
+  const count = (relation: string) => groups.filter(group => group.some(i => papers[i]!.relation === relation)).length
+  const supports = count('supports'), contradicts = count('contradicts')
+  return { groups, leads, supports, contradicts, background: count('background'), incomparable: count('incomparable'),
+    conflict: supports > 0 && contradicts > 0 }
+}
+
+function invalidReproduction(state: State, id: string) {
+  const trial = state.trials.get(id)?.entry
+  return trial?.state === 'mismatch' || (trial?.reproduce && state.samples.get(trial.reproduce.id)?.expired)
+}
+
+// A later abbreviated review must not erase an already located counterexample.
+// Keep only receipt identifiers and directions, never raw quotes in state.
+function rememberDispute(state: State, objective: string, papers: z.infer<typeof paperFinding>[], before: number) {
+  if (!papers.some(row => row.relation === 'supports') || !papers.some(row => row.relation === 'contradicts')) return
+  const found: [string, string][] = []
+  for (const row of papers) {
+    if (row.relation !== 'supports' && row.relation !== 'contradicts') continue
+    const source = state.sources.get(row.id)
+    if (!source || source.index >= before) continue
+    const link = auditLink(row, state.sources)
+    if (!('code' in link) && link.section === 'body') found.push([row.id, row.relation])
+  }
+  if (new Set(found.map(([, direction]) => direction)).size < 2) return
+  const dispute = state.disputes.get(objective) ?? { since: before, evidence: new Map<string, string>() }
+  for (const [id, direction] of found) dispute.evidence.set(id + ':' + direction, id)
+  dispute.since = before
+  state.disputes.set(objective, dispute)
+}
+
+function unresolvedDispute(state: State, row: Assessment) {
+  const dispute = state.disputes.get(row.id)
+  if (!dispute) return false
+  const direction = row.verdict === 'supported' ? 'supports' : 'contradicts'
+  const opposite = direction === 'supports' ? 'contradicts' : 'supports'
+  // Scope exclusions must be explicit and accompanied by a fresh check.
+  const papers = row.papers
+  if (!row.change || !papers?.some(link => link.relation === direction &&
+      (state.sources.get(link.id)?.started ?? -1) > dispute.since)) return true
+  return [...dispute.evidence].some(([key, id]) => key.endsWith(':' + opposite) &&
+    !papers.some(link => link.id === id && link.relation === 'incomparable'))
+}
+
 function assess(row: Assessment, state: State, issues: Issue[]) {
   const warn = (code: IssueCode, advice: string, link?: Issue['link']) =>
     issues.push({ objective: row.id, code, advice, ...(link && { link }) })
   const decisive = row.verdict === 'supported' || row.verdict === 'refuted'
-  const evidence = [row.basis, row.check]
+  const evidence = row.papers ?? [row.basis, row.check]
+  if (row.papers && (state.plan.purpose !== 'literature' || row.basis || row.check)) {
+    warn('objective', 'Use papers only for a literature objective and omit basis and check.')
+  }
   const prose = [row.claim, row.change ?? '', row.limitation ?? '']
   if (!groundedResearchText(prose, () => evidence.flatMap(link => link?.paper ? [link.paper.title] : []))) {
     warn('citation', 'Remove unsupported bibliographic claims and inline identifiers. Put original paper details on the corresponding evidence link.')
   }
   const links = evidence.flatMap((link, index) => {
     if (!link) return []
-    const role = index ? 'check' : 'basis'
+    const role: Issue['link'] = row.papers ? `papers[${index}]` : index ? 'check' : 'basis'
     const item = state.sources.get(link.id)
     if (item?.kind === 'calculation') {
       if (item.objective !== row.id) {
@@ -297,20 +425,52 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       }
     }
     // A bad metric and a stale or misplaced receipt are independent errors.
+    if (item && invalidReproduction(state, item.id)) {
+      warn('execution', 'This reproduction disagrees with the calculation or uses superseded metadata. Repair and recheck the same sample.', role)
+    }
     const proof = auditLink(link, state.sources)
     if ('code' in proof) { warn(proof.code, proof.error, role); return [] }
     if (decisive && proof.section === 'abstract') warn('identity', 'Locate evidence in the body of the paper. An abstract alone is a lead.', role)
-    return [proof]
+    return [{ ...proof, ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
+  const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state) : undefined
   if (!decisive) {
     if (!row.limitation) warn('limitation', 'Name the missing evidence or uncertainty and the next discriminating check.')
   } else {
     const a = row.basis && state.sources.get(row.basis.id)
     const b = row.check && state.sources.get(row.check.id)
-    if (!a || !b || !distinct(a, b, state) || (row.basis && row.check && samePaper(row.basis, row.check))) {
+    const primary = a && trialCase(state.trials, a.id)
+    const secondary = b && trialCase(state.trials, b.id)
+    if ((primary && primary.objective !== row.id) || (secondary && secondary.objective !== row.id)) {
+      warn('objective', 'Use the execution recorded for this objective.')
+    }
+    if (primary && primary === secondary) {
+      warn('dependent', 'A sensitivity run or repair on one case is not an independent replication.')
+    }
+    if (unresolvedMismatch(state.trials, row.id)) {
+      warn('conflict', 'Reconcile the recorded code mismatch against the same calculation or keep the finding inconclusive.')
+    }
+    const event = state.plan.objectives.find(item => item.id === row.id)?.event
+    if (event) {
+      const cases = [...state.samples].flatMap(([id, sample]) =>
+        sample.event && !sample.expired && state.sources.get(id)?.objective === row.id ? [sample.event] : [])
+      const problem = eventReview(event, cases, a && state.samples.get(a.id)?.event, b && state.samples.get(b.id)?.event,
+        row.basis?.metric, row.check?.metric, row.verdict === 'supported')
+      if (problem) warn('conflict', problem)
+    }
+    if (!synthesis?.conflict && unresolvedDispute(state, row)) {
+      warn('conflict', 'Earlier body evidence disagreed. Retain the opposing source. If its scope is incomparable, give the reason in change and add a new check. Otherwise keep the finding inconclusive.')
+    }
+    if (row.papers) {
+      if (synthesis?.conflict) {
+        warn('conflict', 'Preserve both directions. Use inconclusive and compare the methods, samples and scope before resolving this claim.')
+      } else if (synthesis && (row.verdict === 'supported' ? synthesis.supports : synthesis.contradicts) < 2) {
+        warn('dependent', 'Locate two distinct body evidence groups in the stated direction. Background, reused samples and incomparable results cannot corroborate a claim.')
+      }
+    } else if (!a || !b || !distinct(a, b, state) || samePaper(links[0], links[1])) {
       warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
     }
-    if (state.plan.purpose === 'literature' && (!row.basis?.paper || !row.check?.paper)) {
+    if (state.plan.purpose === 'literature' && !row.papers && (!row.basis?.paper || !row.check?.paper)) {
       warn('identity', 'Locate each paper in original text with title and identifier before citing findings.')
     }
     const issue = alignment(state, row.id)
@@ -323,12 +483,16 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       }
     }
     const earlier = state.verdicts.get(row.id)
-    if (earlier && earlier.verdict !== row.verdict && (!row.change || ![a, b].some(item =>
+    const decisiveSources = row.papers?.filter(link => link.relation === (row.verdict === 'supported' ? 'supports' : 'contradicts'))
+      .map(link => state.sources.get(link.id)) ?? [a, b]
+    if (earlier && earlier.verdict !== row.verdict && (!row.change || !decisiveSources.some(item =>
       item && (state.plan.purpose === 'analysis' ? execution(item, earlier.index) : item.started > earlier.index)))) {
       warn('reversal', 'Explain what changed and repeat the test with new evidence before reversing the verdict.')
     }
   }
-  return { id: row.id, verdict: row.verdict, links }
+  const cases = links.flatMap(link => state.samples.get(link.id)?.event?.summary ?? [])
+  return { id: row.id, verdict: row.verdict, links: links.map(({ workKeys: _, ...link }) => link),
+    ...(synthesis && { synthesis }), ...(cases.length > 0 && { cases }) }
 }
 
 // Recovery is a projection of successful calculations reconstructed above.
@@ -381,6 +545,9 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   if (!input) return {
     ...revise('objective', 'The repair could not be applied. Omit resume and send every required assessment once in a new review.'),
     restart: { reason: 'resume', required },
+  }
+  if (input.assessments.reduce((n, row) => n + (row.papers?.length ?? 0), 0) > 32) {
+    return revise('coverage', 'Use at most 32 paper findings across this review. Disclose omitted evidence and retain contrary findings.')
   }
   const ids = input.assessments.map(item => item.id)
   const missing = required.filter(id => !ids.includes(id))
@@ -439,13 +606,19 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   const citesBody = assessments.some(row => row.links.some(link => link.section === 'body'))
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
     next: (citesRun ? resultCheck + ' ' : '') +
-      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Cite short exact quotes by receipt lines (line–endLine, one-based). Never infer printed pages. Match each number to its population, variable, aggregation and time span. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
+      (assessments.some(row => row.synthesis)
+        ? 'Synthesis groups and leads use zero-based link indices. Relations are proposed. Compare methods, samples, baselines and uncertainty. Groups do not prove independence. '
+        : '') +
+      (assessments.some(row => row.cases)
+        ? 'Report event counts, missed events, tradeoffs and deletion sensitivity. Limit conclusions to the observed windows. Different windows can share a weather system. '
+        : '') +
+      (citesBody ? 'Give each cited original its exact title, year and printed DOI when present. Cite short exact quotes by receipt lines (line–endLine, one-based). Never infer printed pages. Match each number to its population, variable, aggregation and time span. Distinguish sampling, event separation, duration and reporting windows. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
       (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 
 export function runStudyAction(input: StudyAction, messages: readonly Message[], agentId?: string): Record<string, unknown> {
-  const history = collectStudyReceipts(messages, agentId)
+  const history = collectStudyReceipts(messages, agentId, input.action === 'inspect' && !input.offset)
   const { action } = input
   if (!history.available) return { action, status: 'unavailable', next: 'No intact main research turn. Re-read sources in the main conversation.' }
   const sources = studySources(history.receipts)
@@ -457,17 +630,21 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
       ...(drafts.length > 0 && { drafts }),
+      ...(!offset && state?.trials.size && { trials: [...state.trials.values()].slice(-8).map(row => row.entry) }),
+      ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated) }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
       receipts: items.slice(offset, offset + 32).map(row => ({
-        id: row.id, tool: row.tool, kind: row.kind, state: row.state, usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired,
+        id: row.id, tool: row.tool, kind: row.kind, state: row.state,
+        usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired && !(state && invalidReproduction(state, row.id)),
+        ...(state?.samples.get(row.id)?.event && { event: state.samples.get(row.id)?.event?.summary }),
         ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
         ...(row.programRead && { programRead: row.programRead }),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
       })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
   }
   if (input.action === 'plan') {
-    if (!unique(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
-      return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Record corrections and negative results in review.') }
+    if (!validPlan(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
+      return { action, ...revise('plan', 'Keep the original plan and unique objective IDs. Use events only in analysis. Record corrections and negative results in review.') }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),
       ...(input.deliverable && { delivery: input.deliverable === 'program'
@@ -477,8 +654,13 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       next: input.deliverable === 'program'
         ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
         : input.purpose === 'literature'
-        ? 'Read original papers. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
-        : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs, then review every objective.' }
+        ? 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
+        : input.purpose === 'design'
+          ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Do not run the experiment.'
+          : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs. Record command outcomes with trial. ' +
+            (input.objectives.some(row => row.event)
+              ? 'Use analyze for one common valid time per table. Specify a baseline and unique site keys. Verify units, issue time, lead and accumulation resets before scoring. '
+              : '') + 'Review every objective, including failures and negative evidence.' }
   }
   if (!state) return { action, ...revise('plan', 'Start by recording one plan with stable objective IDs.') }
   if (input.action === 'stage') return stageSection(input, history, state.index)
@@ -495,6 +677,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     }
     return { action, objectives: ids, ...compareMeasurements(input.comparison) }
   }
+  if (input.action === 'trial') return { action, ...recordTrial(state, input) }
   if (input.action === 'series') return { action, ...calculateSeries(input, state) }
   return { action, ...calculate(input, state) }
 }

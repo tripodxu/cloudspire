@@ -5,6 +5,7 @@ import { studyInput, runStudyAction } from './study.js'
 import { ResearchStudyTool } from './ResearchStudyTool.js'
 import { fileStep } from './fileStep.js'
 import { collectStudyReceipts } from './receipts.js'
+import { studyPublicationFilter } from './publications.js'
 
 const plan = { action: 'plan', purpose: 'analysis', objectives: [
   { id: 'a', question: 'Is this transferable?', test: 'Test held-out data', alternative: 'Temporal leakage' },
@@ -40,6 +41,17 @@ function session() {
     record(name, input, quote, failed)
     return { id: last(), quote }
   }
+  const tables = new Map<string, string>()
+  const readTable = (name: string, content: string) => {
+    const filePath = '/data/' + name + '.csv'
+    const lines = content.split('\n')
+    record('Read', { file_path: filePath }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'), false, {
+      type: 'text', file: { filePath, startLine: 1, numLines: lines.length, totalLines: lines.length, content },
+    })
+    const id = last()
+    tables.set(id, filePath)
+    return id
+  }
   const readScript = (filePath: string, content: string) => {
     record('Read', { file_path: filePath }, '1\t' + content, false, { type: 'text',
       file: { filePath, startLine: 1, numLines: 1, totalLines: 1, content } })
@@ -54,7 +66,14 @@ function session() {
     readScript(file, 'from analysis import ' + name + ' as method; method()')
     return command('python3 ' + file, quote)
   }
-  return { rows, record, run, inspect, last, tool, readScript, command, calculate }
+  const compute = (source: string, output: string, script = 'independent') => {
+    const path = '/analysis/' + script + '.py'
+    const input = tables.get(source)
+    if (!input) throw Error('Missing table fixture')
+    readScript(path, 'from verify import score; score()')
+    return command('python3 ' + path + ' ' + input, output)
+  }
+  return { rows, record, run, inspect, last, tool, readScript, command, calculate, readTable, compute }
 }
 
 test('program labels accept Unicode locally without publishing JS-only validation flags to providers', () => {
@@ -420,6 +439,175 @@ test('a late TaskOutput cannot revive an old execution or retire a newer verifie
   const repeated = poll('first', 'Count is 12')
   expect(s.inspect().receipts[0]).toMatchObject({ usable: false })
   expect(s.run(review({ basis: repeated, verdict: 'inconclusive', limitation: 'Only a previous output.' })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
+})
+
+test('literature inspection fuses visible search hits by work and distinct query without turning leads into evidence', async () => {
+  const { WebSearchTool } = await import('../WebSearchTool/WebSearchTool.js')
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  const preprint = 'https://arxiv.org/abs/2409.13740v1'
+  const shared = 'https://doi.org/10.1111/Shared'
+  const privateText = 'Private term that should not appear in the inspection'
+  const hits = (urls: string[]) => urls.map(url => ({ url, title: privateText, summary: 'not original text' }))
+  const search = (query: string, urls: string[]) => {
+    const results = [{ tool_use_id: 'search', content: hits(urls) }]
+    const output = { query, results, durationSeconds: 1 }
+    const block = WebSearchTool.mapToolResultToToolResultBlockParam(output, 'test')
+    s.record('WebSearch', { query }, String(block.content), false, output)
+    return s.last()
+  }
+  const first = search('primary trials', [preprint, 'https://arxiv.org/pdf/2409.13740v2.pdf', shared])
+  search('primary trials', [preprint])
+  const second = search('negative results', ['https://example.invalid/doi/abs/10.1111/shared', 'https://example.invalid/extra'])
+  s.record('WebSearch', { query: 'no results' }, 'No links found. An empty search does not establish that the claim is false.',
+    false, { query: 'no results', results: [{ content: [] }] })
+  s.record('WebSearch', { query: 'failure' }, 'Web search failed.', true)
+  s.record('WebSearch', { query: 'mismatch' }, 'Links: ' + JSON.stringify(hits(['https://doi.org/10.2222/fake'])),
+    false, { query: 'mismatch', results: [{ content: hits(['https://hidden.invalid/paper']) }] })
+  const report = s.run({ action: 'inspect' })
+  expect(report.discovery).toMatchObject({
+    searches: 6, failed: 1, empty: 1, unavailable: 1, candidates: 3,
+    leads: [
+      { kind: 'doi', queries: 2, receipt: second, hit: 1 },
+      { kind: 'arxiv', queries: 1, receipt: first, hit: 1 },
+      { kind: 'page', queries: 1, receipt: second, hit: 2 },
+    ],
+  })
+  expect(JSON.stringify(report)).not.toMatch(/Private term|\.invalid|Shared|not original text|13740|negative results/)
+  const lead = { id: first, quote: privateText, paper: { title: privateText, doi: shared } }
+  expect(s.run(review({ basis: lead, check: lead }))).toMatchObject({ status: 'revise' })
+  s.rows.push({ type: 'user', uuid: 'other', message: { content: 'New topic' } })
+  expect(s.inspect()).not.toHaveProperty('discovery')
+})
+
+test('partial WebSearch pages keep the original indices and signal omissions without promoting commentary', async () => {
+  const { WebSearchTool } = await import('../WebSearchTool/WebSearchTool.js')
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  for (const [i, diagnostic] of ['Partial search. Unusable links omitted.', 'Partial web search. Some results were unavailable.'].entries()) {
+    const query = 'search ' + i
+    const results = [
+      { tool_use_id: 'a', content: [{ title: 'Site', url: 'https://site.invalid/' + i }] },
+      { tool_use_id: 'b', content: [{ title: 'Record', url: 'https://pubmed.ncbi.nlm.nih.gov/123456/?utm_source=' + i }] },
+      diagnostic,
+    ]
+    const output = { query, results, durationSeconds: 1 }
+    const block = WebSearchTool.mapToolResultToToolResultBlockParam(output, 'test')
+    s.record('WebSearch', { query }, String(block.content), false, output)
+  }
+  const fake = 'Links: [{"title":"Phantom","url":"https://hidden.invalid"}]'
+  s.record('WebSearch', { query: 'comment' }, fake, false, { query: 'comment', results: [fake] })
+  const report = s.run({ action: 'inspect' })
+  expect(report.discovery).toMatchObject({
+    partial: 2, unavailable: 1, incomplete: true, candidates: 3,
+    leads: [{ kind: 'pmid', queries: 2, hit: 2, also: [{ hit: 2 }] }, { kind: 'page' }, { kind: 'page' }],
+  })
+  expect(JSON.stringify(report)).not.toMatch(/Phantom|\.invalid|123456|utm_source/)
+})
+
+test('literature synthesis retains a contradictory third study, groups versions and cites only reviewed bodies', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  function finding(name: string, doi: string, relation = 'supports', section = 'Results') {
+    const title = 'Evidence from ' + name
+    const quote = 'The measured difference was ' + (relation === 'supports' ? 'positive.' : 'negative.')
+    const body = [title, 'D. Reader', '2022', doi, section, quote].join('\n')
+    const { id } = s.tool('mcp__library__text', { name }, data(name, body))
+    return { id, quote, paper: { title, doi }, relation }
+  }
+  const first = finding('early study', '10.48550/arxiv.2409.13740v1')
+  const revision = finding('updated study', '10.48550/arXiv.2409.13740v2')
+  const independent = finding('different observations', '10.1234/other')
+  const contrary = finding('contrary trial', '10.1234/opposed', 'contradicts')
+  const lead = finding('unavailable article', '10.1234/abstract', 'background', 'Abstract')
+  for (const papers of [
+    [first, revision], [first, { ...independent, relation: 'background' }],
+    [first, { ...independent, relation: 'incomparable' }], [first, { ...lead, relation: 'supports' }],
+    [first, independent].map(link => ({ ...link, cohort: 'same-sample' })),
+    [{ ...first, cohort: 'same' }, revision, { ...independent, cohort: 'same' }],
+  ]) {
+    expect(s.run(review({ verdict: 'supported', papers }))).toMatchObject({ status: 'revise' })
+  }
+  expect(s.run(review({ verdict: 'supported', papers: [first, revision, independent] }))).toMatchObject({
+    status: 'reviewed', assessments: [{ synthesis: { supports: 2, contradicts: 0, groups: [[0, 1], [2]] } }],
+  })
+  const papers = [first, revision, independent, contrary]
+  expect(s.run(review({ verdict: 'supported', papers }))).toMatchObject({ status: 'revise', issues: [{ code: 'conflict' }] })
+  // A shorter retry must not erase already located contrary evidence.
+  expect(s.run(review({ verdict: 'supported', papers: [first, independent] }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]),
+  })
+  const side = ({ id, paper, quote }: typeof first) => ({ id, paper, quote })
+  expect(s.run(review({ verdict: 'supported', basis: side(first), check: side(independent) }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]),
+  })
+  expect(s.run(review({ verdict: 'supported', papers: [first, independent, { ...contrary, relation: 'background' }] })))
+    .toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]) })
+  const request = { verdict: 'inconclusive', limitation: 'Compare the measurement windows.', papers: [...papers, lead] }
+  const report = s.run(review(request))
+  expect(report).toMatchObject({
+    status: 'partial', assessments: [{
+      synthesis: { supports: 2, contradicts: 1, conflict: true, groups: [[0, 1], [2], [3]], leads: [4] },
+    }],
+  })
+  expect(JSON.stringify(report)).not.toMatch(/measured difference|10\.1234|Reader|contrary trial/)
+  const filter = studyPublicationFilter(s.rows as Message[])!
+  for (const { paper } of papers) expect(filter(paper.doi)).toBe(paper.doi)
+  expect(filter(lead.paper.doi)).not.toContain(lead.paper.doi)
+  const invalid = { ...contrary, quote: 'A different result.' }
+  expect(s.run(review({ ...request, papers: [first, independent, invalid] }))).toMatchObject({
+    status: 'revise', issues: [{ code: 'quote', link: 'papers[2]' }],
+  })
+  expect(studyPublicationFilter(s.rows as Message[])!(contrary.paper.doi)).not.toContain(contrary.paper.doi)
+  const { relation: _relation, ...basis } = first
+  expect(s.run(review({ ...request, basis }))).toMatchObject({ status: 'revise' })
+
+  // A scope correction must retain the conflicting result and include a fresh check.
+  const excluded = { ...contrary, relation: 'incomparable' }
+  const change = 'The contrary study measured a different interval. Restrict this comparison to the original interval.'
+  const conflict = { status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]) }
+  expect(s.run(review({ verdict: 'supported', change, papers: [first, independent, excluded] }))).toMatchObject(conflict)
+  const followUp = finding('follow-up observations', '10.1234/additional')
+  const reassessed = [first, independent, excluded, followUp]
+  expect(s.run(review({ verdict: 'supported', papers: reassessed }))).toMatchObject(conflict)
+  expect(s.run(review({ verdict: 'supported', change, papers: [first, independent, followUp] }))).toMatchObject(conflict)
+  expect(s.run(review({ verdict: 'supported', change, papers: reassessed }))).toMatchObject({
+    status: 'reviewed', assessments: [{ synthesis: { supports: 3, incomparable: 1, conflict: false } }],
+  })
+})
+
+test('preprint families are grouped from the originals even when the model omits IDs, but citations stay version-specific', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  const arxiv = '2409.13740v2'
+  function article(title: string, marker: string) {
+    const quote = 'The held-out error was lower.'
+    const body = [title, 'N. Writer', '2024', marker, 'Results', quote].join('\n')
+    const { id } = s.tool('mcp__papers__read', { title }, data(title, body))
+    return { id, quote, paper: { title, author: 'N. Writer', year: 2024 } }
+  }
+  const basis = article('Early observations', 'doi:10.48550/arXiv.2409.13740v1')
+  const check = article('Final observations', 'arXiv:' + arxiv)
+  expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  const cited = { ...check, paper: { title: check.paper.title, arxiv }, relation: 'supports' }
+  expect(s.run(review({ verdict: 'inconclusive', limitation: 'Compare a second dataset.', papers: [
+    { ...basis, relation: 'supports' }, cited,
+  ] }))).toMatchObject({ status: 'partial', assessments: [{ synthesis: { groups: [[0, 1]], supports: 1 } }] })
+  const show = studyPublicationFilter(s.rows as Message[])!
+  const url = 'https://arxiv.org/abs/' + arxiv
+  expect(show('References\n- Early observations ' + url)).toContain('unverified citation')
+  for (const valid of ['arXiv:' + arxiv, url, '[Final observations](' + url + ')', '[arXiv:' + arxiv + '](' + url + ')']) {
+    expect(show(valid)).toBe(valid)
+  }
+  for (const wrong of [url + '?q=other', url.replace('v2', 'v3'), 'arXiv:2409.13740', '[Early observations](' + url + ')',
+    '[Final observations](https://other.invalid/abs/' + arxiv + ')', 'https://doi.org/10.48550/arXiv.' + arxiv,
+    '[arXiv:2409.13740v1](' + url + ')']) {
+    expect(show(wrong)).toContain('unverified citation')
+  }
+  expect(show('References\n- Final observations arXiv:' + arxiv)).toBe('References\n- (2024) 《Final observations》 ' + url)
+  s.tool('mcp__papers__read', { title: check.paper.title }, data(check.paper.title, 'Source changed.'))
+  expect(s.run(review({ verdict: 'inconclusive', limitation: 'Recheck originals.', papers: [cited] })))
     .toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
 })
 
@@ -1284,4 +1472,330 @@ test('baseline sensitivity is citable only after exact replay of the recorded ra
       })
     }
   }
+})
+
+const trial = (source: string, step = 'control', parent?: string) => ({
+  action: 'trial', objective: 'a', source, step,
+  ...(parent && { parent, change: 'Correct the UTC origin in the loader.' }),
+})
+
+test('experiment ledger binds real post-plan runs, retains failed parents and separates repair from replication', () => {
+  const s = session()
+  const before = s.tool('Bash', { command: 'old' }, 'Old output')
+  s.run(plan)
+  expect(s.run(trial(before.id))).toMatchObject({ status: 'revise' })
+  const failed = s.tool('PowerShell', { command: 'private command' }, 'private error', true)
+  const stale = s.tool('Bash', { command: 'parallel' }, 'Parallel output')
+  s.record('ResearchStudy', trial(failed.id), '{"action":"trial","status":"recorded"}')
+  expect(s.inspect()).not.toHaveProperty('trials')
+  expect(s.run(trial(failed.id))).toMatchObject({ status: 'recorded', trial: { state: 'failed', step: 'control' } })
+  expect(s.run(trial(stale.id, 'repair', failed.id))).toMatchObject({ status: 'revise' })
+  const fix = s.tool('Bash', { command: 'check-hour' }, 'One valid field')
+  expect(s.run(trial(fix.id, 'replication', failed.id))).toMatchObject({ status: 'revise' })
+  expect(s.run(trial(fix.id, 'repair', failed.id))).toMatchObject({
+    status: 'recorded', trial: { state: 'observed', step: 'repair', parent: failed.id },
+  })
+  expect(s.run(trial(fix.id, 'repair', failed.id))).toMatchObject({ status: 'revise' })
+  const alt = s.tool('Bash', { command: 'run --hour 00' }, 'Control is stronger')
+  expect(s.run(trial(alt.id, 'repair', fix.id))).toMatchObject({ status: 'revise' })
+  expect(s.run(trial(alt.id, 'sensitivity', fix.id))).toMatchObject({ status: 'recorded' })
+  const other = s.tool('Bash', { command: 'run --case july' }, 'A second result')
+  expect(s.run(trial(other.id, 'replication', fix.id))).toMatchObject({ status: 'recorded' })
+  expect(s.inspect()).toMatchObject({ trials: [
+    { source: failed.id, state: 'failed' }, { source: fix.id, parent: failed.id },
+    { source: alt.id, parent: fix.id }, { source: other.id, parent: fix.id },
+  ] })
+  expect(JSON.stringify(s.inspect())).not.toMatch(/private|UTC origin|stronger/)
+  expect(s.run(review({ basis: fix, check: alt }))).toMatchObject({ status: 'revise' })
+  expect(s.run(review({ basis: fix, check: other }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'execution' })]),
+  })
+})
+
+test('experiment ledger refuses pending and partial results, repeated jobs and unbounded repairs', () => {
+  const s = session()
+  s.run(plan)
+  s.record('Bash', { command: 'run', run_in_background: true }, 'Background', false, { backgroundTaskId: 'run' })
+  expect(s.run(trial(s.last()))).toMatchObject({ status: 'waiting' })
+  s.record('TaskOutput', { task_id: 'run' }, 'unconfirmed', false, {
+    retrieval_status: 'success', task: { task_type: 'local_bash', task_id: 'run', status: 'completed' },
+  })
+  expect(s.run(trial(s.last()))).toMatchObject({ status: 'incomplete' })
+  s.record('TaskOutput', { task_id: 'run' }, 'error', false, {
+    retrieval_status: 'success', task: { task_type: 'local_bash', task_id: 'run', status: 'failed', exitCode: 2 },
+  })
+  const root = s.last()
+  expect(s.run(trial(root))).toMatchObject({ status: 'recorded', trial: { state: 'failed' } })
+  let parent = root
+  for (let i = 1; i <= 3; i++) {
+    const fresh = s.tool('PowerShell', { command: 'try' + i }, 'still broken', true)
+    expect(s.run(trial(fresh.id, 'repair', parent))).toMatchObject({ status: i === 3 ? 'revise' : 'recorded' })
+    parent = fresh.id
+  }
+  expect(s.run(trial(parent))).toMatchObject({ status: 'revise' })
+  expect(s.run(trial(parent, 'repair', root))).toMatchObject({ status: 'revise' })
+  const design = session()
+  design.run({ ...plan, purpose: 'design' })
+  expect(design.run(trial(design.tool('Bash', { command: 'x' }, 'No run').id))).toMatchObject({ status: 'revise' })
+})
+
+
+const rain = {
+  variable: 'precipitation_amount', unit: 'mm', statistic: 'accumulation', durationHours: 24,
+  operator: 'gte', threshold: 25, validTime: 'valid', metric: 'csi',
+}
+const weather = (event = {}) => ({ ...plan, objectives: [
+  { ...plan.objectives[0], question: 'Does the scheme improve heavy rain skill?', event: { ...rain, ...event } },
+] })
+const rainRows = ['A,25,25,21,0', 'B,30,23,25,28', 'C,2,0,28,2', 'D,1,3,4,0']
+const rainColumns = { reference: 'obs', estimate: 'exp', baseline: 'ctl', keys: ['site'] }
+function rainCase(s: ReturnType<typeof session>, name: string, start: string, end: string, rows = rainRows, issuedAt = start) {
+  const body = ['valid,site,obs,exp,ctl,alt', ...rows.map(row => end + ',' + row)].join('\n')
+  const source = s.readTable(name, body)
+  const obs = { variable: rain.variable, unit: 'mm', statistic: 'accumulation', start, end,
+    level: { type: 'surface' }, space: { support: 'station', id: 'network' },
+    coverage: { valid: rows.length, expected: rows.length }, kind: 'observation' }
+  return { action: 'analyze', objective: 'a', source, columns: rainColumns,
+    comparison: { left: obs, right: { ...obs, kind: 'forecast', issuedAt } } }
+}
+const day1 = '2024-06-01T00:00Z', day2 = '2024-06-02T00:00Z', day3 = '2024-06-03T00:00Z'
+const eventLink = (result: Record<string, unknown>) => ({ id: result.id, metric: 'event.delta.csi' })
+
+test('weather experiment uses one fixed physical threshold, reports paired changes and requires another valid window', () => {
+  const s = session()
+  expect(s.run(weather())).toMatchObject({ status: 'planned' })
+  expect(s.run(weather({ threshold: 20 }))).toMatchObject({ status: 'revise' })
+  expect(s.inspect()).toMatchObject({ pendingComparisons: ['a'] })
+  const first = rainCase(s, 'first', day1, day2)
+  const score = s.run(first)
+  expect(score).toMatchObject({ status: 'computed', statistics: { event: {
+    observed: 2, total: 4, baseRate: 0.5,
+    estimate: { hits: 1, misses: 1, falseAlarms: 0, correctNegatives: 2, pod: .5, far: 0, csi: .5, frequencyBias: .5, ets: 1 / 3 },
+    baseline: { hits: 1, misses: 1, falseAlarms: 1, correctNegatives: 1, pod: .5, far: .5, csi: 1 / 3, ets: 0 },
+    changes: { recoveredMisses: 1, lostHits: 1, removedFalseAlarms: 1, newFalseAlarms: 0 },
+    delta: { csi: .5 - 1 / 3, ets: 1 / 3 },
+  } } })
+  const basis = eventLink(score)
+  const alternative = s.run({ ...first, columns: { ...rainColumns, estimate: 'alt' } })
+  expect(alternative.status).toBe('computed')
+  const assess = (check: object, verdict = 'supported') =>
+    s.run(review({ claim: 'The scheme improves CSI.', basis, check, verdict }))
+  expect(assess(eventLink(alternative))).toMatchObject({ status: 'revise' })
+  const next = rainCase(s, 'next', day2, day3, ['A,30,25,23,0', 'D,0,0,0,0'])
+  const check = eventLink(s.run(next))
+  expect(assess({ ...check, metric: 'paired.rmse' })).toMatchObject({ status: 'revise' })
+  expect(assess(check, 'refuted')).toMatchObject({ status: 'revise' })
+  // Different station sets and a reversal under deletion are material limitations.
+  expect(assess(check)).toMatchObject({ status: 'revise', issues: expect.arrayContaining([
+    expect.objectContaining({ code: 'conflict' }),
+  ]) })
+  expect(s.run(review({ basis, check, verdict: 'inconclusive', limitation: 'The station sets differ.' }))).toMatchObject({
+    status: 'partial', assessments: [{ links: [{ value: .5 - 1 / 3 }, { value: 1 }] }],
+  })
+  const opposite = s.run(rainCase(s, 'counterexample', day3, '2024-06-04T00:00Z', ['E,25,0,25,0', 'D,0,0,0,0']))
+  expect(assess(check)).toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]) })
+  expect(s.run(review({ basis, check: eventLink(opposite), verdict: 'inconclusive', limitation: 'Opposite signs across storms' })))
+    .toMatchObject({ status: 'partial' })
+})
+
+test('weather experiment rejects changed units, interval, valid stamps, coverage, missing controls and shared windows', () => {
+  const s = session()
+  expect(s.run({ ...weather(), purpose: 'literature' })).toMatchObject({ status: 'revise' })
+  s.run(weather())
+  const first = rainCase(s, 'first', day1, day2)
+  const { left, right } = first.comparison
+  for (const changes of [
+    { comparison: undefined },
+    { comparison: { left: { ...left, unit: 'cm' }, right: { ...right, unit: 'cm' } } },
+    { comparison: { left: { ...left, start: day1.replace('00:00', '12:00') }, right: { ...right, start: day1.replace('00:00', '12:00') } } },
+    { comparison: { left: { ...left, start: day2, end: day3 }, right: { ...right, start: day2, end: day3 } } },
+    { columns: { ...rainColumns, baseline: undefined } }, { columns: { ...rainColumns, keys: undefined } },
+    { comparison: { left, right: left } },
+  ]) expect(s.run({ ...first, ...changes }).status).toBe('revise')
+  expect(s.run(rainCase(s, 'missing', day1, day2, ['A,25,NA,24,0'])).status).toBe('revise')
+  expect(s.run(rainCase(s, 'fill', day1, day2, ['A,-999,25,24,0'])).status).toBe('revise')
+  const basis = eventLink(s.run(first))
+  const overlap = s.run(rainCase(s, 'overlap', '2024-06-01T12:00Z', '2024-06-02T12:00Z', ['A,30,25,23,0', 'B,0,0,0,0']))
+  const newLead = s.run(rainCase(s, 'lead', day2, day3, ['A,35,25,23,0', 'B,0,0,0,0'], day1))
+  for (const item of [overlap, newLead]) {
+    expect(item.status).toBe('computed')
+    expect(s.run(review({ basis, check: eventLink(item), verdict: 'supported' }))).toMatchObject({ status: 'revise' })
+  }
+  const run = s.tool('Bash', { command: 'check' }, 'Successful run')
+  expect(s.run(review({ basis, check: run, verdict: 'supported' }))).toMatchObject({ status: 'revise' })
+})
+
+test('weather experiment distinguishes undefined rates, zero scores and no observed events', () => {
+  const s = session()
+  s.run(weather({ operator: 'gt' }))
+  const dry = s.run(rainCase(s, 'dry', day1, day2, ['A,25,25,25,0', 'B,0,0,0,0']))
+  expect(dry).toMatchObject({ status: 'computed', statistics: { event: {
+    observed: 0, estimate: { csi: null, far: null, pod: null, ets: null, frequencyBias: null },
+    delta: { csi: null, ets: null },
+  } } })
+  const miss = s.run(rainCase(s, 'miss', day2, day3, ['A,26,25,26,0', 'B,0,0,0,0']))
+  expect(miss).toMatchObject({ statistics: { event: { estimate: { hits: 0, pod: 0, csi: 0, far: null }, delta: { csi: -1 } } } })
+  expect(s.run(review({ basis: eventLink(dry), check: eventLink(miss) })).status).toBe('revise')
+})
+
+test('code reproduction compares a fresh command result to the exact sample and metric, without double counting it', () => {
+  const s = session()
+  s.run(plan)
+  const source = s.readTable('wind', text)
+  const command = (result: object) => s.compute(source, JSON.stringify(result))
+  const late = command({ value: 2 })
+  const analyze = { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } }
+  const score = s.run(analyze)
+  s.record('ResearchStudy', analyze, JSON.stringify({ action: 'analyze', status: 'computed', id: score.id }))
+  const reproduce = { id: score.id, metric: 'paired.mae' }
+  const output = { sourceHash: score.sourceHash, metric: reproduce.metric, value: 2 }
+  expect(s.run({ ...trial(late.id), reproduce })).toMatchObject({ status: 'revise' })
+  const unsupported = s.tool('Bash', { command: 'unrelated' }, JSON.stringify(output))
+  const unbound = s.calculate(JSON.stringify(output), 'unbound')
+  const different = s.compute(s.readTable('other', text.replace('3,6', '3,10')), JSON.stringify(output))
+  for (const result of [unsupported, unbound, different]) {
+    expect(s.run({ ...trial(result.id), reproduce })).toMatchObject({ status: 'revise' })
+  }
+  const wrong = command({ ...output, value: 1.9 })
+  expect(s.run({ ...trial(wrong.id), reproduce })).toMatchObject({ status: 'recorded', trial: { state: 'mismatch', reason: 'value' } })
+  const external = s.calculate('Reference check', 'independent_data')
+  expect(s.run(review({ basis: reproduce, check: external }))).toMatchObject({ status: 'revise' })
+  expect(s.run(review({ basis: wrong, check: external }))).toMatchObject({ status: 'revise' })
+  const shifted = command({ ...output, sourceHash: 'a'.repeat(12) })
+  expect(s.run({ ...trial(shifted.id, 'repair', wrong.id), reproduce: { ...reproduce, metric: 'paired.rmse' } }))
+    .toMatchObject({ status: 'revise' })
+  expect(s.run(trial(shifted.id, 'repair', wrong.id))).toMatchObject({ status: 'recorded', trial: { state: 'mismatch', reason: 'sample' } })
+  const corrected = command(output)
+  expect(s.run(trial(corrected.id, 'repair', shifted.id))).toMatchObject({
+    status: 'recorded', trial: { state: 'observed', reproduce, verification: 'matched' },
+  })
+  expect(s.run(review({ basis: reproduce, check: corrected }))).toMatchObject({ status: 'revise' })
+  expect(s.run(review({ basis: reproduce, check: external }))).toMatchObject({ status: 'reviewed' })
+})
+
+test('code reproduction cannot replace execution with inline results or accept a malformed or misnamed metric', () => {
+  const s = session()
+  s.run(weather())
+  const input = rainCase(s, 'first', day1, day2)
+  const score = s.run(input)
+  const reproduce = eventLink(score)
+  expect(studyInput.safeParse({ ...trial(input.source), reproduce, value: 0.1 }).success).toBe(false)
+  const bad = s.compute(input.source, 'OK, CSI improved')
+  expect(s.run({ ...trial(bad.id), reproduce })).toMatchObject({ trial: { state: 'mismatch', reason: 'format' } })
+  const wrong = s.compute(input.source, JSON.stringify({
+    sourceHash: score.sourceHash, metric: 'event.delta.ets', value: 1 / 3,
+  }))
+  expect(s.run(trial(wrong.id, 'repair', bad.id))).toMatchObject({ trial: { state: 'mismatch', reason: 'metric' } })
+  const correct = s.compute(input.source, JSON.stringify({
+    sourceHash: score.sourceHash, metric: 'event.delta.csi', value: 1 / 6,
+  }))
+  expect(s.run(trial(correct.id, 'repair', wrong.id))).toMatchObject({ trial: { state: 'observed', verification: 'matched' } })
+  expect(JSON.stringify(s.inspect())).not.toContain('CSI improved')
+})
+
+test('weather experiment distinguishes fragile gains from consistent results on matched sites', () => {
+  const s = session()
+  s.run(weather())
+  const first = s.run(rainCase(s, 'first', day1, day2))
+  const second = s.run(rainCase(s, 'second', day2, day3))
+  expect(first).toMatchObject({ statistics: { event: { validTime: day2, leaveOneOut: {
+    higher: 2, lower: 1, tied: 1, unavailable: 0, minimum: -.5, maximum: 1, reversals: 1, firstReversal: 1,
+  } } } })
+  expect(s.run(review({ claim: 'Higher CSI in these samples.', verdict: 'supported',
+    basis: eventLink(first), check: eventLink(second) }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]),
+  })
+  const stable = session()
+  stable.run(weather())
+  const before = stable.run(rainCase(stable, 'before', day1, day2, [
+    'A,35,32,18,20', 'B,39,34,12,25', 'C,27,29,28,24', 'D,5,9,28,3', 'E,0,4,30,1', 'F,8,7,8,5',
+  ]))
+  const after = stable.run(rainCase(stable, 'after', day2, day3, [
+    'F,6,4,3,2', 'E,1,4,26,2', 'D,3,6,31,4', 'C,26,30,27,22', 'B,36,35,11,20', 'A,32,29,15,18',
+  ]))
+  expect(stable.run(review({ claim: 'Higher CSI in these observed windows.', verdict: 'supported',
+    basis: eventLink(before), check: eventLink(after) }))).toMatchObject({
+    status: 'reviewed', assessments: [{ cases: [
+      { validTime: day2, reversals: 0, independence: 'unverified' },
+      { validTime: day3, reversals: 0, independence: 'unverified' },
+    ] }],
+  })
+})
+
+test('weather experiment cannot split the same station using equivalent UTC offsets', () => {
+  const s = session()
+  s.run(weather())
+  const field = rainCase(s, 'example', day1, day2, ['A,25,27,22,0', 'B,1,3,4,0'])
+  const duplicate = 'valid,site,obs,exp,ctl,alt\n2024-06-02T00:00Z,A,25,27,22,0\n2024-06-02T08:00+08:00,A,25,27,22,0'
+  const source = s.tool('mcp__docs__get', { name: 'copy' }, data('copy', duplicate)).id
+  const columns = { ...rainColumns, keys: ['site', 'valid'] }
+  expect(s.run({ ...field, source, columns })).toMatchObject({ status: 'revise' })
+  expect(s.run({ ...field, columns })).toMatchObject({ status: 'computed', statistics: {
+    event: { leaveOneOut: { unavailable: 1, higher: 1, reversals: 0 } },
+  } })
+})
+
+test('weather experiment handles inclusive and strict frost events, single instants and undefined ETS', () => {
+  const body = 'valid,site,obs,exp,ctl\n2024-06-02T08:00+08:00,A,0,0,2\n2024-06-02T00:00Z,B,2,3,4'
+  const spec = { variable: 'air_temperature', statistic: 'instant', unit: 'degC' }
+  const obs = { ...field, ...spec, end: day2, kind: 'observation' }
+  const comparison = { left: obs, right: { ...obs, kind: 'forecast', issuedAt: day1 } }
+  function analyze(operator: string) {
+    const s = session()
+    s.run(weather({ ...spec, durationHours: 0, threshold: 0, operator, metric: 'ets' }))
+    const source = s.tool('mcp__docs__get', { name: 'frost' }, data('frost', body)).id
+    return s.run({ action: 'analyze', objective: 'a', source, columns: rainColumns, comparison })
+  }
+  expect(analyze('lte')).toMatchObject({ statistics: { event: {
+    observed: 1, delta: { ets: 1 }, leaveOneOut: { unavailable: 2 },
+  } } })
+  expect(analyze('lt')).toMatchObject({ statistics: { event: {
+    observed: 0, delta: { ets: null }, leaveOneOut: { unavailable: 2, minimum: null, maximum: null },
+  } } })
+})
+
+test('weather experiment checks one-factor and replication branches against the reproduced cases', () => {
+  const s = session()
+  s.run(weather())
+  function checked(input: ReturnType<typeof rainCase>, name: string) {
+    const result = s.run(input)
+    const delta = (result.statistics as { event: { delta: { csi: number } } }).event.delta.csi
+    const command = s.compute(input.source,
+      JSON.stringify({ metric: 'event.delta.csi', sourceHash: result.sourceHash, value: delta }), name)
+    return { source: command.id, reproduce: eventLink(result) }
+  }
+  const first = rainCase(s, 'june-1', day1, day2)
+  const root = checked(first, 'control')
+  expect(s.run({ ...trial(root.source), reproduce: root.reproduce })).toMatchObject({ trial: { verification: 'matched' } })
+  const alt = checked({ ...first, columns: { ...rainColumns, estimate: 'alt' } }, 'alternate')
+  const record = (step: string, run: typeof root) => s.run({ ...trial(run.source, step, root.source),
+    change: step === 'sensitivity' ? 'Switch scheme' : 'Use the second storm', reproduce: run.reproduce })
+  expect(record('replication', alt).status).toBe('revise')
+  expect(record('sensitivity', alt)).toMatchObject({ status: 'recorded', trial: { verification: 'matched' } })
+  const second = checked(rainCase(s, 'june-2', day2, day3), 'second')
+  expect(record('sensitivity', second).status).toBe('revise')
+  expect(s.run(trial(second.source, 'replication', root.source)).status).toBe('revise')
+  expect(record('replication', second)).toMatchObject({ status: 'recorded', trial: { verification: 'matched' } })
+})
+
+test('weather experiment invalidates the old reproduction when a separate comparison changes the forecast lead', () => {
+  const s = session()
+  s.run(weather())
+  const { comparison, ...analysis } = rainCase(s, 'first', day1, day2)
+  const bind = (issuedAt: string) => s.run({ action: 'compare', source: analysis.source, objective: 'a',
+    comparison: { ...comparison, right: { ...comparison.right, issuedAt } } })
+  bind(day1)
+  const first = s.run(analysis)
+  const run = s.compute(analysis.source, JSON.stringify({
+    sourceHash: first.sourceHash, metric: 'event.delta.csi', value: 1 / 6,
+  }))
+  expect(s.run({ ...trial(run.id), reproduce: eventLink(first) })).toMatchObject({ trial: { verification: 'matched' } })
+  bind('2024-05-31T12:00Z')
+  const revised = s.run(analysis)
+  expect(revised.status).toBe('computed')
+  expect(revised.id).not.toBe(first.id)
+  const receipts = s.inspect().receipts
+  expect(receipts.find(item => item.id === first.id)).toMatchObject({ usable: false })
+  expect(receipts.find(item => item.id === run.id)).toMatchObject({ usable: false })
+  expect(receipts.find(item => item.id === revised.id)).toMatchObject({ usable: true, event: { leadHours: 36 } })
 })

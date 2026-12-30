@@ -38,6 +38,43 @@ test('paper positions follow decoded receipt lines across wrapping, with no infe
   }
 })
 
+test('arXiv evidence binds the exact front-matter version and the printed line range', () => {
+  const arxiv = '2409.13740v2'
+  const marker = 'arXiv:' + arxiv + ' [cs.IR] 7 Sep 2024'
+  const header = { title: paper.title, arxiv }
+  const text = [marker, paper.title, paper.author, 'Results', quote.replace('exceeded the', 'exceeded\r\nthe')].join('\r\n')
+  const read = (doc: string, fields = header) => audit({ paper: fields }, file(doc))
+  expect(read(text)).toMatchObject({ section: 'body', line: 5, endLine: 6 })
+  expect(read(text.replace(marker, 'https://arxiv.org/pdf/' + arxiv + '.pdf'))).toMatchObject({ section: 'body' })
+  const family = '10.48550/arXiv.2409.13740'
+  expect(audit({ paper: { ...header, doi: family } }, file(family + '\n' + text))).toMatchObject({ section: 'body' })
+  expect(audit({ paper: { ...header, author: paper.author, year: 2024 } }, file(text))).toMatchObject({ section: 'body' })
+  for (const changed of [
+    text.replace('v2', 'v1'), text.replace(marker, 'See also ' + marker),
+    text.replace(marker, 'https://example.invalid/abs/' + arxiv),
+    text.replace(marker, 'arXiv:2409.13741v2\n' + marker),
+    text.replace('Results', 'Results\narXiv:2409.13741v2'),
+    text.replace(marker, 'doi:10.48550/arXiv.2409.13741v2\n' + marker), family + 'v1\n' + text,
+  ]) expect(read(changed)).toMatchObject({ code: 'identity' })
+  expect(read(text, { ...header, arxiv: '2409.13740' })).toMatchObject({ code: 'identity' })
+})
+
+test('printed arXiv versions share a family even if the title changed and the review used only author and year', () => {
+  function keys(title: string, identifier: string) {
+    const byline = { title, author: paper.author, year: paper.year }
+    const text = [title, identifier, paper.author, String(paper.year), 'Results', quote].join('\n')
+    const proof = audit({ paper: byline }, file(text))
+    if ('code' in proof || !proof.workKeys) throw Error('Expected located work')
+    return proof.workKeys
+  }
+  const first = keys('A model evaluation', 'arXiv:2101.12345v1')
+  const revised = keys('An updated model evaluation', 'doi:10.48550/arXiv.2101.12345v2')
+  const separate = keys('An unrelated comparison', 'arXiv:2101.12346v1')
+  expect(first.some(key => revised.includes(key))).toBeTrue()
+  expect(first.some(key => separate.includes(key))).toBeFalse()
+  expect(JSON.stringify(first)).not.toMatch(/model evaluation|2101\.12345/)
+})
+
 test('wrapped hyphenated titles and affiliation marks do not obscure verified names or permit approximate matches', () => {
   const title = 'Testing temperature-dependent residuals'
   const front = ['Hydrology bulletin 2021', paper.doi, '', 'Testing temperature-', 'dependent residuals', '',
@@ -110,7 +147,7 @@ test('a failed paper link identifies the first unverified field without echoing 
     [section([paper.title, paper.author, '2021', ...result]), /no .*article DOI/i],
     [section(article, { author: 'Untrusted name' }), /author.*byline/i],
     [section(article, { year: 2022 }), /publication year/i],
-    [section(article, { doi: undefined, author: undefined }), /DOI or .*author.*year/i],
+    [section(article, { doi: undefined, author: undefined }), /DOI, exact arXiv identifier or .*author.*year/i],
     [section([...header, related[3]!, ...result]), /multiple DOIs/i],
     [section([...header, quote]), /section heading/i],
     [section([...header, 'Results', 'References', quote]), /before .*references/i],

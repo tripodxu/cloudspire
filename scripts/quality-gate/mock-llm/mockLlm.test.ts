@@ -68,6 +68,50 @@ describe('scripted model', () => {
     expect(decideReply({ messages: [prompt] })).toMatchObject({ content: [{ text: 'Mock title' }] })
   })
 
+  test('the literature research script pairs original Read IDs with opposing findings in receipt order', () => {
+    const prompt = { role: 'user', content: 'MOCK_RESEARCH_STUDY ["north.txt","south.txt","literature"]' }
+    const tools = [...AGENT_TOOLS, { name: 'ResearchStudy' }]
+    const run = (complete: boolean) => decideReply({ tools, messages: [prompt, { role: 'user', content: [
+      ...['plan', 'paper_plan', 'positive', 'negative'].map(key =>
+        ({ type: 'tool_result', tool_use_id: 'toolu_study_' + key, content: 'ok' })),
+      { type: 'tool_result', tool_use_id: 'toolu_study_screen', content: JSON.stringify({ receipts: [
+        { tool: 'WebSearch', id: 'search', usable: false },
+        { tool: 'Read', id: 'south', complete, usable: true },
+        { tool: 'Read', id: 'north', complete: true, usable: true },
+      ] }) },
+    ] }] })
+    expect(run(true)).toMatchObject({ content: [{ name: 'ResearchStudy', input: {
+      action: 'review', assessments: [{ verdict: 'inconclusive', papers: [
+        { id: 'north', relation: 'supports' }, { id: 'south', relation: 'contradicts' },
+      ] }],
+    } }] })
+    expect(run(false)).toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  test('the weather research script only scores the latest complete case and cites both calculated deltas', () => {
+    const prompt = { role: 'user', content: 'MOCK_RESEARCH_STUDY ["storm-a.csv","storm-b.csv","weather"]' }
+    const tools = [...AGENT_TOOLS, { name: 'ResearchStudy' }]
+    const inputs = new Map<string, object>()
+    const run = () => decideReply({ tools, messages: [prompt, { role: 'user', content: [...inputs].map(([key, value]) => ({
+      type: 'tool_result', tool_use_id: 'toolu_study_rain_' + key, content: JSON.stringify(value),
+    })) }] })
+    expect(run()).toMatchObject({ content: [{ input: { action: 'plan', objectives: [{ event: { threshold: 25, metric: 'csi' } }] } }] })
+    const first = { id: 'a', tool: 'Read', usable: true, complete: true }
+    inputs.set('plan', {}).set('0', {}).set('0_ids', { receipts: [first] })
+    inputs.set('0_score', { id: 'firstScore', status: 'computed' }).set('1', {})
+    inputs.set('1_ids', { receipts: [{ ...first, id: 'b', complete: false }, first] })
+    expect(run()).toMatchObject({ stopReason: 'end_turn' })
+    inputs.set('1_ids', { receipts: [{ ...first, id: 'b' }, first] })
+    expect(run()).toMatchObject({ content: [{ input: { action: 'analyze', source: 'b', comparison: {
+      left: { end: '2024-07-03T00:00Z' }, right: { issuedAt: '2024-07-02T00:00Z' },
+    } } }] })
+    inputs.set('1_score', { id: 'secondScore', status: 'computed' }).set('claim', { status: 'revise' })
+    expect(run()).toMatchObject({ content: [{ input: { action: 'review', assessments: [{
+      verdict: 'inconclusive', basis: { id: 'firstScore', metric: 'event.delta.csi' },
+      check: { id: 'secondScore', metric: 'event.delta.csi' },
+    }] } }] })
+  })
+
   test('sends task ownership requests and exposes rejected assignment results', () => {
     const messages: MockRequest['messages'] = [{ role: 'user', content: 'MOCK_TEAM_OWNER {"tool":"TaskUpdate","input":{"taskId":"1","owner":"patcher"}}' }]
     const request = { ...agentRequest(messages), tools: [...AGENT_TOOLS, { name: 'TaskUpdate' }] }

@@ -52,6 +52,62 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
   const spec = prompt.slice(studyTrigger.length)
   if (spec === 'fresh') return seen('fresh') ? done : call('fresh', { action: 'inspect' })
   const [first, second, destination, draftSource] = JSON.parse(spec)
+  if (destination === 'weather') {
+    const event = { variable: 'precipitation_amount', unit: 'mm', statistic: 'accumulation', durationHours: 24,
+      validTime: 'valid', operator: 'gte', threshold: 25, metric: 'csi' }
+    if (!seen('rain_plan')) return call('rain_plan', { action: 'plan', purpose: 'analysis', objectives: [
+      { id: 'rain', question: 'Does the scheme improve CSI?', test: 'Check two storms', alternative: 'Regime dependence', event },
+    ] })
+    const ids: string[] = []
+    for (const [i, path] of [first, second].entries()) {
+      const key = 'rain_' + i
+      if (!seen(key)) return call(key, { file_path: path }, 'Read')
+      if (!seen(key + '_ids')) return call(key + '_ids', { action: 'inspect' })
+      const reads = response(rows, key + '_ids')?.receipts?.filter((item: Receipt) => item.tool === 'Read')
+      if (reads?.length !== i + 1 || !reads[0].usable || !reads[0].complete) return done
+      if (!seen(key + '_score')) {
+        const start = '2024-07-0' + (i + 1) + 'T00:00Z'
+        const left = { variable: event.variable, unit: event.unit, statistic: event.statistic, start,
+          end: '2024-07-0' + (i + 2) + 'T00:00Z', kind: 'observation', level: { type: 'surface' },
+          space: { support: 'station', id: 'network' }, coverage: { valid: 3, expected: 3 } }
+        return call(key + '_score', { action: 'analyze', objective: 'rain', source: reads[0].id,
+          columns: { reference: 'obs', estimate: 'scheme', baseline: 'control', keys: ['site'] },
+          comparison: { left, right: { ...left, kind: 'forecast', issuedAt: start } } })
+      }
+      const score = response(rows, key + '_score')
+      if (score?.status !== 'computed') return done
+      ids.push(score.id)
+    }
+    const metric = 'event.delta.csi'
+    const claim = { id: 'rain', claim: 'The scheme improves CSI across storms.',
+      basis: { id: ids[0], metric }, check: { id: ids[1], metric } }
+    if (!seen('rain_claim')) return call('rain_claim', { action: 'review', assessments: [{ ...claim, verdict: 'supported' }] })
+    if (!seen('rain_review')) return call('rain_review', { action: 'review', assessments: [
+      { ...claim, verdict: 'inconclusive', limitation: 'Opposite score differences across storms.' },
+    ] })
+    return done
+  }
+  if (destination === 'literature') {
+    if (!seen('paper_plan')) return call('paper_plan', { action: 'plan', purpose: 'literature', objectives: [
+      { id: 'gain', question: 'Is there a gain?', test: 'Compare estimates', alternative: 'Site effects' },
+    ] })
+    if (!seen('positive')) return call('positive', { file_path: first }, 'Read')
+    if (!seen('negative')) return call('negative', { file_path: second }, 'Read')
+    if (!seen('screen')) return call('screen', { action: 'inspect' })
+    const [negative, positive] = response(rows, 'screen')?.receipts?.filter((r: Receipt) =>
+      r.tool === 'Read' && r.complete && r.usable) ?? []
+    if (!positive || !negative) return done
+    if (!seen('synthesis')) return call('synthesis', { action: 'review', assessments: [{
+      id: 'gain', claim: 'The estimate improves at both sites.', verdict: 'inconclusive', limitation: 'Match the sites before pooling.',
+      papers: [
+        { id: positive.id, paper: { title: 'Northern sample', doi: '10.5555/north' }, quote: 'The gain was positive.', relation: 'supports' },
+        { id: negative.id, paper: { title: 'Southern sample', arxiv: '2410.00001v1' }, quote: 'The gain was negative.', relation: 'contradicts' },
+      ],
+    }] })
+    return { kind: 'message', stopReason: 'end_turn', content: [
+      { type: 'text', text: 'Study fixture complete. Results conflict across sites. DOI: 10.5555/north. See arXiv:2410.00001v1. DOI: 10.5555/unverified-fixture.' },
+    ] }
+  }
   if (!seen('plan')) return call('plan', {
     action: 'plan', purpose: 'analysis', objectives: [
       { id: 'fit', question: 'Is the estimate better?', test: 'Compare MSE on two splits', alternative: 'Missing pairs' },
@@ -141,6 +197,8 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
   assert.ok([process.execPath, path].every(value => /^[\p{L}\p{M}\p{N} ._:/\\+-]+$/u.test(value)),
     'The research fixture needs literal executable and script paths')
   const command = (windows ? '& ' : '') + "'" + process.execPath + "' '" + path + "'"
+  const papers = [join(ctx.workRoot, 'study-north.txt'), join(ctx.workRoot, 'study-south.txt')]
+  const storms = [join(ctx.workRoot, 'storm-a.csv'), join(ctx.workRoot, 'storm-b.csv')]
   const socket = await ctx.openSocket(await ctx.createSession())
   async function turn(spec: string) {
     const start = socket.messages.length
@@ -148,7 +206,7 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     socket.send({ type: 'user_message', content: studyTrigger + spec })
     let end = await socket.waitFor(frame => ['message_complete', 'error', 'permission_request'].includes(frame.type),
       ctx.stepTimeoutMs, 'main conversation study completes', start)
-    if (spec !== 'fresh') {
+    if (programs.has(spec)) {
       assert.equal(end.type, 'permission_request', 'Staging must lead to an ordinary Write approval')
       assert.equal(end.toolName, 'Write')
       assert.deepEqual(end.input, { file_path: files[2], content: intro + limits })
@@ -175,6 +233,10 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     else {
       assert.doesNotMatch(visible, /10\.5555\/unverified-fixture/)
       assert.match(visible, /unverified citation/)
+      if (spec.includes('"literature"')) {
+        assert.match(visible, /10\.5555\/north/)
+        assert.match(visible, /arXiv:2410\.00001v1/)
+      }
     }
     const rows = readResults().slice(since).filter(row => row.tool_use_id?.startsWith(prefix))
     for (const row of rows) assert.ok(!row.is_error, row.tool_use_id + ': ' + text(row).slice(0, 250))
@@ -260,12 +322,31 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.deepEqual(fit.links.map((link: { id: string }) => link.id), [get('score').id, get('holdout').id])
     assert.notEqual(get('score').id, get('holdout').id)
     assert.doesNotMatch(JSON.stringify(review), /obs,estimate,control|mseSkill/)
+    writeFileSync(papers[0]!, 'Northern sample\n10.5555/north\nResults\nThe gain was positive.')
+    writeFileSync(papers[1]!, 'Southern sample\narXiv:2410.00001v1\nResults\nThe gain was negative.')
+    const study = await turn(JSON.stringify([...papers, 'literature']))
+    const synthesis = response(study, 'synthesis')
+    assert.equal(synthesis?.status, 'partial')
+    assert.equal(synthesis.assessments[0].synthesis.conflict, true)
+    assert.deepEqual(synthesis.assessments[0].synthesis.groups, [[0], [1]])
+    assert.doesNotMatch(JSON.stringify(synthesis), /The gain was|Northern sample|Southern sample/)
+    for (const [i, path] of storms.entries()) {
+      const rows = [i ? 'A,25,24,30' : 'A,25,25,24', 'B,6,6,6', 'C,0,0,0']
+      writeFileSync(path, ['valid,site,obs,scheme,control', ...rows.map(row => '2024-07-0' + (i + 2) + 'T00:00Z,' + row)].join('\n'))
+    }
+    const weather = await turn(JSON.stringify([...storms, 'weather']))
+    assert.equal(response(weather, 'rain_0_score')?.statistics.event.delta.csi, 1)
+    assert.equal(response(weather, 'rain_1_score')?.statistics.event.changes.lostHits, 1)
+    assert.equal(response(weather, 'rain_claim')?.status, 'revise')
+    const rain = response(weather, 'rain_review')
+    assert.equal(rain?.status, 'partial')
+    assert.deepEqual(rain.assessments[0].links.map((link: { value: number }) => link.value), [1, -1])
     const fresh = response(await turn('fresh'), 'fresh')
     assert.equal(fresh?.status, 'idle')
     assert.deepEqual(fresh.receipts, [])
   } finally {
     if (programs.delete(spec)) rmSync(path, { force: true })
     socket.close()
-    for (const path of files) rmSync(path, { force: true })
+    for (const path of [...files, ...papers, ...storms]) rmSync(path, { force: true })
   }
 }
