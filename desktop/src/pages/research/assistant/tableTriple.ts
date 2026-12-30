@@ -4,7 +4,9 @@ import { reviewBaseline } from '../../../../../src/tools/ResearchStudyTool/pairR
 import { withoutLocalDirectives } from './intent'
 import { qualityColumn } from './tableScope'
 
-export type Triple = { reference: string, baseline: string, estimate: string }
+type Columns = { reference: string, baseline: string, estimate: string }
+type Metric = 'MAE' | 'RMSE' | 'MSE' | 'bias'
+export type Triple = Columns & { metrics: Metric[] }
 export type TripleResult = Triple & {
   statistics: ReturnType<typeof scoreTable>
   review: NonNullable<ReturnType<typeof reviewBaseline>>
@@ -16,7 +18,7 @@ const words = {
   baseline: /基[线線]|[对對]照|\b(?:baseline|control)\b/u,
   estimate: /候[选選]|\b(?:candidate|estimate)\b/u,
 }
-const roles = (Object.keys(words) as (keyof Triple)[]).map(role => {
+const roles = (Object.keys(words) as (keyof Columns)[]).map(role => {
   const label = '(?:' + words[role].source + ')(?:列|\\s+column)?'
   return {
     role,
@@ -26,6 +28,14 @@ const roles = (Object.keys(words) as (keyof Triple)[]).map(role => {
     suffix: new RegExp('^\\s*(?:作?[为為]|是|\\b(?:as|is)\\s+(?:(?:the|a)\\s+)?)\\s*' + label, 'u'),
   }
 })
+
+const metricNames = {
+  MAE: /平均[绝絕][对對][误誤]差|\b(?:mae|mean absolute errors?)\b/u,
+  RMSE: /均方根[误誤]差|\b(?:rmse|root mean squared? errors?)\b/u,
+  MSE: /均方[误誤]差|\b(?:mse(?: skill)?|mean squared? errors?)\b/u,
+  bias: /平均(?:偏差|差[值異异]?|[误誤]差)|偏差|\b(?:(?:mean )?bias|mean (?:signed )?(?:differences?|errors?))\b/u,
+}
+const metricWord = new RegExp(Object.values(metricNames).map(pattern => pattern.source).join('|'), 'gu')
 
 // Consume the role declarations around *literal* column mentions. Never
 // infer a control from column order, performance or the remaining columns.
@@ -39,9 +49,9 @@ export function selectTriple(text: string, mentions: Mention[]): Triple | 'tripl
   if (count !== 3) return 'tripleRoles'
   const gaps = mentions.map(({ start }, i) => text.slice(mentions[i - 1]?.end ?? 0, start))
   gaps.push(text.slice(mentions[mentions.length - 1]!.end))
-  const bound: Partial<Triple> = {}
+  const bound: Partial<Columns> = {}
   for (const [i, { name }] of mentions.entries()) {
-    const possible = new Set<keyof Triple>()
+    const possible = new Set<keyof Columns>()
     const token = name.normalize('NFKC').toLowerCase()
     const left = gaps[i]!, right = gaps[i + 1]!
     for (const { role, literal, prefix, suffix } of roles) {
@@ -65,11 +75,19 @@ export function selectTriple(text: string, mentions: Mention[]): Triple | 'tripl
   if (!reference || !control || !estimate || new Set([reference, control, estimate]).size !== 3) return 'tripleRoles'
   // Unconsumed modifiers can change the requested sample or statistic. A
   // seasonal, weighted or thresholded comparison cannot use raw row errors.
+  const metrics = new Set<Metric>()
   const rest = withoutLocalDirectives(gaps.join(' '))
-    .replace(/(?:[请請]|[帮幫]我|以|用|把|[将將]|[和与與及的]|比[较較]|[对對]比|比[对對]|[两兩]者|分[别別]|[计計]算|求|平均[绝絕][对對][误誤]差|均方根[误誤]差|[误誤]差|偏差)/gu, ' ')
-    .replace(/\b(?:please|compute|calculate|assess|compare|show|report|using|use|with|and|the|of|for|versus|vs|errors?|bias|mae|rmse|mse skill|mean absolute error|root mean square error)\b/gu, ' ')
+    .replace(metricWord, word => {
+      // Only consume metric names outside the literal column declarations.
+      const metric = (Object.keys(metricNames) as Metric[]).find(key => metricNames[key].test(word))
+      if (metric) metrics.add(metric)
+      return ' '
+    })
+    .replace(/(?:[请請]|[帮幫]我|以|用|把|[将將]|[和与與及的]|比[较較]|[对對]比|比[对對]|[两兩]者|分[别別]|[计計]算|求|[误誤]差)/gu, ' ')
+    .replace(/\b(?:please|compute|calculate|assess|compare|show|report|using|use|with|and|the|of|for|versus|vs|errors?)\b/gu, ' ')
   if (!/^[\s,、.。?!]*$/u.test(rest)) return 'unsupported'
-  return { reference, baseline: control, estimate }
+  if (!metrics.size) metrics.add('MSE')
+  return { reference, baseline: control, estimate, metrics: [...metrics] }
 }
 
 const site = /^(?:station|site|sensor)(?:[_ -]?(?:id|code|no|number))?$|^站[号號点點]?$|^站[点點]?[编編][号號]$/iu
@@ -79,7 +97,7 @@ const separate = /(?:^|[_ -])(?:units?|variable|element|lead|level|time|date|tim
 // Require one common measurement context. A site can disambiguate a time,
 // but a different unit, variable or lead is not another observation key.
 export function verifyTriple(
-  text: string, roles: Triple, clocks: string[], calendar: string[], missing: number[], quality?: ColumnQuality,
+  text: string, { metrics, ...roles }: Triple, clocks: string[], calendar: string[], missing: number[], quality?: ColumnQuality,
 ): TripleResult | 'tripleInvalid' | 'verification' {
   const { fields, cells, records } = table(text)
   // The existing paired trial format has both issue and valid times. They
@@ -126,7 +144,8 @@ export function verifyTriple(
   }
   const columns = { ...roles, missing, quality, keys: keys.length ? keys : undefined }
   const statistics = scoreTable(text, columns)
-  const review = reviewBaseline(text, columns, statistics)
-  if (!review?.verified) return 'verification'
-  return { ...roles, statistics, review }
+  const absolute = metrics.includes('MAE')
+  const review = reviewBaseline(text, columns, statistics, absolute)
+  if (!review?.verified || (absolute && !review.absolute)) return 'verification'
+  return { ...roles, metrics, statistics, review }
 }

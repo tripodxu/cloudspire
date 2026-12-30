@@ -7,7 +7,7 @@ export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple
   const { reference, review, statistics } = triple
   const { paired, baseline } = statistics
   if (!review.verified || !paired || !baseline) return null
-  const { scope, direction, change, wins, deletion, limits } = tripleFindings(triple, t)
+  const { scope, results, wins, limits } = tripleFindings(triple, t)
   return (
     <section className="min-w-0 space-y-1.5 tabular-nums">
       <h4 className="font-medium">
@@ -37,15 +37,17 @@ export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple
           </tbody>
         </table>
       </div>
-      <p>{direction}</p>
-      {change && <p>{change}</p>}
-      <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
+      {results.map(({ metric, direction, change }) => <div key={metric}>
+        <p>{direction}</p>
+        {change && <p>{change}</p>}
+      </div>)}
+      {wins && <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {wins}
         </summary>
-        <p>{deletion}</p>
+        {results.map(({ metric, deletion }) => deletion && <p key={metric}>{deletion}</p>)}
         <p>{limits}</p>
-      </details>
+      </details>}
     </section>
   )
 }

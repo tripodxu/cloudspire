@@ -394,11 +394,27 @@ it('shows two forecasts on the same rows and the first influential source row', 
   expect(await screen.findByText(/2 of 3 rows.*1 missing/i)).toBeVisible()
   expect(screen.getByRole('row', { name: /baseline baseline/i })).toHaveTextContent(/3.*3\.60555/)
   expect(screen.getByRole('row', { name: /candidate candidate/i })).toHaveTextContent(/2.*2\.23607/)
+  expect(screen.getByText(/candidate has lower MAE on these rows/i)).toBeVisible()
   expect(screen.getByText(/data row 2/i)).toBeVisible()
   fireEvent.click(screen.getByText(/smaller absolute error/i))
   expect(screen.getByText(/1 positive.*1 negative/i)).toBeVisible()
   expect(screen.getByText(/independent evidence/i)).toBeVisible()
-  expect(container).not.toHaveTextContent(/private|Pearson|Saved to the local library/i)
+  expect(container).not.toHaveTextContent(/private|Pearson|Saved to the local library|MSE skill|lower MSE/i)
+})
+
+it.each([
+  ['0,0,1\n1,1,1', /baseline has lower MAE/i, /0 positive.*1 negative.*1 zero/i],
+  ['0,0,0\n1,1,1', /same MAE/i, /0 positive.*0 negative.*2 zero/i],
+  ['1,1,1', /same MAE/i, /only one common row/i],
+] as const)('keeps MAE defined for a perfect baseline on %s', async (rows, direction, deletion) => {
+  const question = 'Compare MAE of candidate and baseline against obs'
+  const result = inspectLocalTable('obs,baseline,candidate\n' + rows, question)
+  ready({ tables: [{ name: 'summary.csv', ...result }] })
+  const { container } = show('D:\\private\\summary.csv\n' + question)
+  expect(await screen.findByText(direction)).toBeVisible()
+  fireEvent.click(screen.getByText(/smaller absolute error/i))
+  expect(screen.getByText(deletion)).toBeVisible()
+  expect(container).not.toHaveTextContent(/undefined|MSE skill/i)
 })
 
 it('distinguishes a perfect baseline from zero skill and suppresses unrelated column means', async () => {
@@ -407,6 +423,7 @@ it('distinguishes a perfect baseline from zero skill and suppresses unrelated co
   ready({ tables: [{ name: 'summary.csv', ...result }] })
   const { container } = show('D:\\private\\summary.csv\n' + question)
   expect(await screen.findByText(/baseline is perfect.*undefined/i)).toBeVisible()
+  expect(screen.getByText(/baseline has lower RMSE on these rows/i)).toBeVisible()
   fireEvent.click(screen.getByText(/smaller absolute error/i))
   expect(screen.getByText(/only one common row/i)).toBeVisible()
   expect(container).not.toHaveTextContent(/88761|MSE skill 0|private/i)

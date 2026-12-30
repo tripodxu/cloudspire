@@ -36,12 +36,12 @@ export function TableReport({ source, table, children }: {
       </header>
       {failed && <p role="alert" className="text-xs text-[var(--color-error)]">{t('research.assistant.reportFailed')}</p>}
       <p className="font-medium">{report.question}</p>
-      <p>{report.claim}</p>
+      {report.claim && <p>{report.claim}</p>}
       {report.pair ? <>
         <p className="tabular-nums">{report.pair.scope}</p>
         <p className="font-medium tabular-nums">{report.pair.metrics}</p>
       </> : children}
-      <p>{report.finding}</p>
+      {report.finding && <p>{report.finding}</p>}
       {report.pair && <div className="space-y-1 text-xs text-[var(--color-text-secondary)]">
         <p>{report.pair.criterion}</p>
         <p>{report.pair.limits}</p>

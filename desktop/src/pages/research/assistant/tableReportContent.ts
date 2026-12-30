@@ -3,6 +3,7 @@ import type { LocalTable } from './trials'
 
 type Translate = ReturnType<typeof useTranslation>
 type Pair = NonNullable<LocalTable['pair']>
+type Triple = NonNullable<LocalTable['triple']>
 type Metrics = NonNullable<Pair['statistics']['paired']>
 
 export function numberLabel(value?: number | null, digits = 6) {
@@ -24,24 +25,61 @@ function label(table: LocalTable, name: string) {
     ? '#' + (table.columns.findIndex(column => column.name === name) + 1) : name
 }
 
-export function tripleFindings(triple: NonNullable<LocalTable['triple']>, t: Translate) {
+function metricFinding(triple: Triple, metric: Triple['metrics'][number], t: Translate) {
   const { review, statistics } = triple
-  const { leaveOneOut, skillSign } = review
+  if (metric === 'bias') return {
+    metric, question: t('research.assistant.reportBiasQuestion'),
+    direction: t('research.assistant.tripleBias', {
+      baseline: numberLabel(statistics.baseline?.biasCompareMinusColumn),
+      candidate: numberLabel(statistics.paired?.biasCompareMinusColumn),
+    }),
+  }
+  // RMSE is monotone in MSE. MAE has its own exact direction and deletions,
+  // including when the baseline has zero error. Never rank rounded values.
+  const absolute = metric === 'MAE'
+  const sign = absolute ? review.absolute!.direction : review.skillSign
+  const removed = absolute ? review.absolute!.leaveOneOut : review.leaveOneOut
+  const prefix = triple.metrics.length > 1 ? metric + ' · ' : ''
+  const question = metric === 'MSE' ? t('research.assistant.reportTripleQuestion')
+    : t('research.assistant.reportMetricQuestion', { metric })
+  const claim = metric === 'MSE' ? t('research.assistant.reportTripleClaim')
+    : t('research.assistant.reportMetricClaim', { metric })
+  // With a perfect baseline the skill ratio is undefined. The raw error
+  // still ties at zero or favors the baseline if any candidate row missed.
+  const rank = sign === 'undefined' ? (review.worsened ? 'negative' : 'zero') : sign
+  const direction = metric === 'MSE' ? t(rank === 'positive' ? 'research.assistant.triplePositive'
+      : rank === 'negative' ? 'research.assistant.tripleNegative' : 'research.assistant.tripleEqual')
+    : t(rank === 'positive' ? 'research.assistant.tripleMetricPositive' : rank === 'negative'
+      ? 'research.assistant.tripleMetricNegative' : 'research.assistant.tripleMetricEqual', { metric })
+  const score = absolute ? '' : statistics.mseSkill == null ? ' ' + t('research.assistant.triplePerfect')
+    : ' · ' + t('research.assistant.tripleSkill') + ' ' + numberLabel(statistics.mseSkill, 12)
+  const finding = !removed ? t('research.assistant.tripleSingle')
+    : sign !== 'positive' ? t('research.assistant.reportRejected')
+    : t(removed.firstChangedRow ? 'research.assistant.reportTripleUnstable' : 'research.assistant.reportTripleStable')
+  const change = removed?.firstChangedRow && prefix + t(absolute
+    ? 'research.assistant.tripleMaeChanged' : 'research.assistant.tripleChanged', { row: removed.firstChangedRow })
+  const deletion = !removed ? t('research.assistant.tripleSingle')
+    : absolute ? t('research.assistant.tripleMaeDeletion', {
+      positive: removed.positive, negative: removed.negative, zero: removed.zero,
+    }) : t('research.assistant.tripleDeletion', {
+      positive: removed.positive, negative: removed.negative, zero: removed.zero, unavailable: review.leaveOneOut!.undefinedCount,
+    })
+  return { metric, question, claim, direction: direction + score, finding: prefix + finding, change, deletion: prefix + deletion }
+}
+
+export function tripleFindings(triple: Triple, t: Translate) {
+  const { review, statistics, metrics } = triple
   const scope = t('research.assistant.tripleSample', {
     valid: review.pairedRows, rows: statistics.rows, excluded: review.excludedRows,
     missing: statistics.missing, rejected: statistics.qualityRejected ?? 0,
   })
-  const direction = skillSign === 'positive' ? t('research.assistant.triplePositive')
-    : skillSign === 'negative' ? t('research.assistant.tripleNegative')
-    : skillSign === 'zero' ? t('research.assistant.tripleEqual') : t('research.assistant.triplePerfect')
-  const score = statistics.mseSkill == null ? '' : ' · ' + t('research.assistant.tripleSkill') + ' ' + numberLabel(statistics.mseSkill, 12)
-  const change = leaveOneOut?.firstChangedRow && t('research.assistant.tripleChanged', { row: leaveOneOut.firstChangedRow })
-  const wins = t('research.assistant.tripleWins', { improved: review.improved, tied: review.tied, worsened: review.worsened })
-  const deletion = leaveOneOut ? t('research.assistant.tripleDeletion', {
-    positive: leaveOneOut.positive, negative: leaveOneOut.negative, zero: leaveOneOut.zero, unavailable: leaveOneOut.undefinedCount,
-  }) : t('research.assistant.tripleSingle')
-  const limits = t('research.assistant.tripleLimit')
-  return { scope, direction: direction + score, change, wins, deletion, limits }
+  const results = metrics.map(metric => metricFinding(triple, metric, t))
+  const wins = metrics.some(metric => metric !== 'bias') && t('research.assistant.tripleWins', {
+    improved: review.improved, tied: review.tied, worsened: review.worsened,
+  })
+  const limits = t(!wins ? 'research.assistant.tableCaution' : metrics.some(metric => metric === 'MSE' || metric === 'RMSE')
+    ? 'research.assistant.tripleLimit' : 'research.assistant.tripleMaeLimit')
+  return { scope, results, wins, limits }
 }
 
 function metricLine(table: LocalTable, reference: string, values: Metrics, t: Translate) {
@@ -71,18 +109,17 @@ export function tableReportContent(table: LocalTable, version: string, t: Transl
   if (triple) {
     const { paired, baseline } = triple.statistics
     if (!triple.review.verified || !paired || !baseline) return
-    const question = t('research.assistant.reportTripleQuestion')
-    const claim = t('research.assistant.reportTripleClaim')
-    const { scope, direction, change, wins, deletion, limits } = tripleFindings(triple, t)
+    const { scope, results, wins, limits } = tripleFindings(triple, t)
+    const question = results.map(row => row.question).join(' ')
+    const claim = results.map(row => row.claim).filter(Boolean).join(' ')
+    const finding = results.map(row => row.finding).filter(Boolean).join(' ')
     const inputs = inputBlock(table, version, t,
       t('research.assistant.tripleBaseline') + ' · ' + metricLine(table, triple.reference, baseline, t),
       t('research.assistant.tripleCandidate') + ' · ' + metricLine(table, triple.reference, paired, t))
-    const { leaveOneOut, skillSign } = triple.review
-    const finding = !leaveOneOut ? t('research.assistant.tripleSingle')
-      : skillSign !== 'positive' ? t('research.assistant.reportRejected')
-      : t(leaveOneOut.firstChangedRow ? 'research.assistant.reportTripleUnstable' : 'research.assistant.reportTripleStable')
     const markdown = [
-      '# ' + title, question, claim, scope, inputs, direction, finding, change, wins, leaveOneOut && deletion, limits,
+      '# ' + title, question, claim, scope, inputs,
+      ...results.flatMap(row => [row.direction, row.finding, row.change, triple.review.pairedRows > 1 && row.deletion]),
+      wins, limits,
     ].filter(Boolean).join('\n\n') + '\n'
     return { title, question, claim, finding, markdown }
   }

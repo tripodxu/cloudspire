@@ -106,6 +106,54 @@ it('reports baseline and candidate on the same rows, preserving the exclusions a
   expect(fetch).not.toHaveBeenCalled()
 })
 
+const opposite = 'obs,candidate,baseline,QC\nNA,5,7,01\n0,0,50,00\n0,0,NA,01\n0,NA,8,01\n10,16,7,01\n10,10,13,01\n10,10,8,01'
+
+it.each([false, true])('keeps the requested MAE direction and deletion counts through follow-up and export (%s)', async enabled => {
+  read.mockResolvedValue(input(opposite))
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  await ask('Keep only QC = 01, compare MAE of candidate and baseline against obs', false, enabled)
+  expect(screen.getByText(/candidate has lower MAE/i)).toBeVisible()
+  expect(screen.getByText(/data row 6/i)).toBeVisible()
+  expect(container).not.toHaveTextContent(/MSE skill|lower MSE|data row 5/i)
+  await ask('Export a Markdown report', true, enabled)
+  expect(screen.getByText(/Which forecast has lower MAE/i)).toBeVisible()
+  fireEvent.click(button())
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalledOnce())
+  const markdown = vi.mocked(downloadTextFile).mock.calls[0]![0]
+  expect(markdown).toMatch(/candidate has lower MAE/i)
+  expect(markdown).toMatch(/1 positive.*1 negative.*1 zero/i)
+  expect(markdown).toContain('data row 6')
+  expect(markdown).toContain('does not survive every deletion')
+  expect(markdown).not.toMatch(/MSE skill|lower MSE|mean squared error|data row 5|10,16,7/)
+})
+
+it('separates opposite MAE and RMSE directions, hypotheses and first changed rows in the UI and export', async () => {
+  read.mockResolvedValue(input(opposite))
+  render(<ResearchResponse sessionId="chat" />)
+  await ask('只保留 QC 为 01，比较 obs、baseline 和 candidate 的平均绝对误差和均方根误差并交付报告')
+  expect(screen.getByText(/candidate has lower MAE on these rows/i)).toBeVisible()
+  expect(screen.getByText(/baseline has lower RMSE on these rows/i)).toBeVisible()
+  fireEvent.click(button())
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalledOnce())
+  const markdown = vi.mocked(downloadTextFile).mock.calls[0]![0]
+  expect(markdown).toMatch(/MAE[^\n]*data row 6/i)
+  expect(markdown).toMatch(/RMSE[^\n]*data row 5/i)
+  expect(markdown).toMatch(/MAE[^\n]*does not survive every deletion/i)
+  expect(markdown).toMatch(/RMSE[^\n]*rules out the hypothesis/i)
+})
+
+it('reports signed mean differences without declaring a better forecast or a robustness claim', async () => {
+  read.mockResolvedValue(input(opposite))
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  await ask('只保留 QC 为 01，比较 obs、baseline 和 candidate 的平均差并交付报告')
+  expect(container).toHaveTextContent(/baseline −0\.666667|baseline -0\.666667/i)
+  fireEvent.click(button())
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalledOnce())
+  const markdown = vi.mocked(downloadTextFile).mock.calls[0]![0]
+  expect(markdown).toMatch(/mean difference.*baseline -0\.666667.*candidate 2/i)
+  expect(markdown).not.toMatch(/hypothesis|advantage|MSE skill|lower MSE|lower MAE|smaller absolute error/i)
+})
+
 it('can report a previous three-column comparison without adding a threshold or a second sample', async () => {
   read.mockResolvedValue(input('obs,baseline,candidate\n0,0,1\n1,1,1'))
   render(<ResearchResponse sessionId="chat" />)

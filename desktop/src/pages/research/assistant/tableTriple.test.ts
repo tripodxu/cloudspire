@@ -17,6 +17,33 @@ const renamed = 'stamp,reading,a_old,a\nday1,6,5,3\nday2,2,5,1'
 
 describe('local forecast errors on a common sample', () => {
   it.each([
+    ['平均绝对误差', ['MAE']], ['mean absolute error', ['MAE']], ['MAE 和 RMSE', ['MAE', 'RMSE']],
+    ['均方根误差和平均绝对误差', ['RMSE', 'MAE']], ['MSE', ['MSE']], ['误差', ['MSE']],
+    ['均方误差和平均差', ['MSE', 'bias']], ['偏差', ['bias']], ['mean difference', ['bias']],
+  ] as const)('preserves the requested metrics independently of the forecast column names for %s', (metric, metrics) => {
+    const data = 'obs,baseline,candidate\n10,7,16\n10,13,10\n10,8,10'
+    const result = inspectLocalTable(data, '比较 baseline 和 candidate 相对于 obs 的 ' + metric)
+    expect(result.triple?.metrics).toEqual(metrics)
+    expect(result.triple?.review.skillSign).toBe('negative')
+    if (metrics.some(name => name === 'MAE')) {
+      expect(result.triple?.review.absolute).toMatchObject({
+        direction: 'positive', leaveOneOut: { positive: 1, negative: 1, zero: 1, firstChangedRow: 2 },
+      })
+    }
+  })
+
+  it('treats MAE in a role declaration as a literal field, and preserves deleted source ordinals for the requested metric', () => {
+    const data = 'obs,candidate,baseline,QC\nNA,5,7,01\n0,0,50,00\n0,0,NA,01\n0,NA,8,01\n10,16,7,01\n10,10,13,01\n10,10,8,01'
+    const result = inspectLocalTable(data, 'QC=01，比较 obs、baseline 和 candidate 的 MAE 和 RMSE')
+    expect(result.triple?.review).toMatchObject({
+      pairedRows: 3, excludedRows: 4, skillSign: 'negative', leaveOneOut: { firstChangedRow: 5 },
+      absolute: { direction: 'positive', leaveOneOut: { firstChangedRow: 6, positive: 1, negative: 1, zero: 1 } },
+    })
+    expect(inspectLocalTable(data.replace('candidate', 'MAE'),
+      '以 obs 为参考，baseline 为基线，MAE 为候选，比较 RMSE').triple?.metrics).toEqual(['RMSE'])
+  })
+
+  it.each([
     query,
     'Keep only QC = 01, exclude -9999, compare MAE of candidate and baseline against obs',
     '缺测码为 -9999，QC=01，比较 obs、baseline 和 candidate 的 MAE 和 RMSE',
