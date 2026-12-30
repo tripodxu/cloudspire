@@ -84,6 +84,9 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
   for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote),
     valid + '\n\nThe methods differ (p. 82).',
+    valid + '\n\nThe samples overlap (pp. 93, 95–99).',
+    valid + '\n\nThis estimate is disputed. 〔reviewed body L94〕',
+    '- Fixture, A., Invented, B. **First fixture study**. DOI: ' + first.doi,
     '“' + basis.quote + '” (Fixture, 2020, p. 99)', '“' + basis.quote + '” (〔unverified page · L42〕)']) {
     publish(bad)
     const rejected = s.run(review)
@@ -399,6 +402,51 @@ test('bulleted author-year articles use a single verified record even without a 
   expect(checked(finding)).toBe(finding)
 })
 
+test('a surname-first reference with a trailing date retains only verified fields and reviewed body lines', () => {
+  const s = reviewed(true)
+  const checked = studyPublicationFilter(s.rows)!
+  const source = '- Fixture, A., Invented, D., 等：**' + first.title + '**, *Unchecked Journal* 13, 23–39, 2020, DOI: ' + first.doi + '。'
+  const safe = checked(source)
+  expect(safe).toContain(first.author)
+  expect(safe).toContain(first.title)
+  expect(safe).toContain(first.doi)
+  expect(safe).toContain('复核正文 L6')
+  expect(safe).not.toMatch(/Invented|Unchecked|23–39|body finding|\.txt/u)
+  expect(checked(safe)).toBe(safe)
+  for (const bad of [source.replace(first.doi, other.doi), source.replace(first.title, 'An invented title')]) {
+    expect(checked(bad)).not.toMatch(/Invented|invented|test-[ab]|L6/u)
+  }
+  s.read({ ...first, doi: '10.0000/updated' })
+  expect(studyPublicationFilter(s.rows)!(safe)).not.toMatch(/L6|test-a|Fixture/u)
+})
+
+test('a bibliography groups each reviewed passage and its definition only within a single original', () => {
+  const s = turn()
+  s.run({ ...s.plan, objectives: [s.objective, { ...s.objective, id: 'b' }] })
+  const method = 'We include only matched winters.'
+  const extra = 'Missing observations were excluded.'
+  const basis = s.read(first, false, '2020', [method, 'No other records.', extra])
+  const review = (second: typeof basis) => s.run({ action: 'review', assessments: [
+    { id: 'a', verdict: 'inconclusive', claim: 'One record.', basis: { ...basis, scopeQuote: method }, limitation: 'No replication.' },
+    { id: 'b', verdict: 'inconclusive', claim: 'One method.', basis: { ...second, quote: extra }, limitation: 'No comparison.' },
+  ] })
+  expect(review(basis).status).toBe('partial')
+  const item = '- Fixture, A. **' + first.title + '**. DOI: ' + first.doi
+  const checked = studyPublicationFilter(s.rows)!
+  const safe = checked(item)
+  expect(safe).toContain('〔reviewed body L6, L7, L9〕')
+  expect(safe).not.toMatch(/winters|observations|records|L8/u)
+  expect(checked(safe.replace('L7', 'L77'))).toBe(safe)
+  const claim = 'The estimates are identical. 〔reviewed body L6, L7, L9〕'
+  expect(checked(claim)).toBe('The estimates are identical. 〔unverified citation〕')
+  expect(checked('~~~txt\n' + claim + '\n~~~')).toBe('~~~txt\n' + claim + '\n~~~')
+  const otherRead = s.read(first, false, '2020', [method, 'No other records.', extra])
+  expect(review(otherRead).status).toBe('partial')
+  const ambiguous = studyPublicationFilter(s.rows)!(safe)
+  expect(ambiguous).toContain(first.doi)
+  expect(ambiguous).not.toMatch(/L\d+|reviewed body/u)
+})
+
 test('consecutive rejected citation items omit orphan page locators without losing a mixed finding', () => {
   const s = turn()
   s.run(s.plan)
@@ -418,7 +466,7 @@ test('consecutive rejected citation items omit orphan page locators without losi
     const out = checked(text)
     const notice = '- 〔未核验的引证已省略〕'
     const expected = findings.slice()
-    expected[0] = expected[0]!.replace(unknown, '〔引文未核验〕').replace('第 39 页', '〔页码未核验〕')
+    expected[0] = expected[0]!.replace(unknown + '（第 39 页）', '〔引文未核验〕')
     expected[3] = expected[3]!.replace(unknown, '〔引文未核验〕')
     // Preserve the literal marker. It does not vouch for an adjacent page.
     expected[expected.length - 1] = '- 〔引文未核验〕（同上，〔页码未核验〕）'
@@ -479,6 +527,38 @@ test('standalone print pages in findings never acquire the nearest quotation’s
   const shown = checked(mixed)
   expect(shown).toBe(mixed.replace('p. 45', '〔页码未核验 · L6〕').replace(/p\. \d+|第 24 页/gu, '〔页码未核验〕'))
   expect(checked(shown)).toBe(shown)
+})
+
+test('a page list is a single unverified locator and only the exact accompanying words can supply lines', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const claim = '| 估计量 | 差异为 3 mm，见 pp.82、97。 |'
+  const text = [claim, '参见pp. 18, 24–27。', '“' + assessment.basis.quote + '”（pp. 12、18）。',
+    '原文：“This claim is not in either paper.”（pp. 13, 17）。',
+    '原文：“This claim is not in either paper.”（p. 91，尚需复核）。'].join('\n')
+  const safe = checked(text)
+  expect(safe).toBe([claim.replace('pp.82、97', '〔页码未核验〕'), '参见〔页码未核验〕。',
+    '“' + assessment.basis.quote + '”（〔页码未核验 · L6〕）。', '原文：〔引文未核验〕。',
+    '原文：〔引文未核验〕（〔页码未核验〕，尚需复核）。'].join('\n'))
+  expect(checked(safe)).toBe(safe)
+  for (const ordinary of ['pp. 11–19', 'pp. 11, 19 mm', 'p. 1,234.', '~~~text\npp. 11, 19\n~~~']) {
+    expect(checked(ordinary)).toBe(ordinary)
+  }
+})
+
+test('a page list cannot detach a quotation from its named author', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const quote = '“' + assessment.basis.quote + '”'
+  for (const text of [
+    'Fixture et al. (2020), pp. 16, 19: ' + quote,
+    quote + ' (Fixture, 2020, pp. 16, 19)',
+  ]) {
+    expect(checked(text)).toBe(text.replace('pp. 16, 19', '〔unverified page · L6〕'))
+    const swapped = checked(text.replace(assessment.basis.quote, assessment.check.quote))
+    expect(swapped).not.toMatch(/Second fixture|L6|16|19/u)
+    expect(swapped).toContain('unverified quotation')
+  }
 })
 
 test('a print page split across provider blocks stays out of both the preview and the transcript', () => {

@@ -635,7 +635,8 @@ test('preprint families are grouped from the originals even when the model omits
     '[arXiv:2409.13740v1](' + url + ')']) {
     expect(show(wrong)).toContain('unverified citation')
   }
-  expect(show('References\n- Final observations arXiv:' + arxiv)).toBe('References\n- (2024) 《Final observations》 ' + url)
+  expect(show('References\n- Final observations arXiv:' + arxiv))
+    .toBe('References\n- (2024) 《Final observations》 ' + url + ' 〔reviewed body L6〕')
   s.tool('mcp__papers__read', { title: check.paper.title }, data(check.paper.title, 'Source changed.'))
   expect(s.run(review({ verdict: 'inconclusive', limitation: 'Recheck originals.', papers: [cited] })))
     .toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })

@@ -10,9 +10,11 @@ import { auditLink, paperHeader, studySources, type EvidenceLink } from './sourc
 // complete action schema once we have a research checkpoint to inspect.
 const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
 
-type ReceiptLines = { id: string; line: number; endLine: number }
+type Lines = { line: number; endLine: number }
+type ReceiptLines = Lines & { id: string }
 type Paper = NonNullable<EvidenceLink['paper']> & {
   facts?: ReturnType<typeof paperFacts>
+  reviewed?: ReceiptLines & { scope?: Lines }
   locates: (quote: string) => boolean | ReceiptLines
 }
 type History = ReturnType<typeof collectStudyReceipts>
@@ -84,12 +86,13 @@ function linkedPapers(
       if (!source || source.index >= before) continue
       const proof = auditLink(link, sources)
       if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
-      if (item.links.some((p: Record<string, unknown>) => {
+      const recorded = item.links.find((p: Record<string, unknown>) => {
         const scope = p?.scope as Record<string, unknown> | undefined
         return p?.id === link.id && p.paper === 'located' && p.section === 'body' &&
           p.start === proof.start && p.end === proof.end &&
           (proof.scope ? scope?.start === proof.scope.start && scope?.end === proof.scope.end : scope === undefined)
-      })) {
+      })
+      if (recorded) {
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
         const checked = new Map<string, boolean | ReceiptLines>()
@@ -98,7 +101,11 @@ function linkedPapers(
         const author = link.paper.author ?? (header ? leadName(header.byline) : undefined)
         const year = link.paper.year ?? (header ? header.year : undefined)
         const doi = link.paper.doi ?? (header ? header.doi.printed : undefined)
-        papers.push({ ...link.paper, author, year, doi, facts: paperFacts(proof, sources), locates(quote) {
+        const { line, endLine, scope } = proof
+        const reviewed = line && endLine && recorded.line === line && recorded.endLine === endLine &&
+          (!scope || (recorded.scope.line === scope.line && recorded.scope.endLine === scope.endLine))
+          ? { id: link.id, line, endLine, scope } : undefined
+        papers.push({ ...link.paper, author, year, doi, reviewed, facts: paperFacts(proof, sources), locates(quote) {
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known
@@ -141,17 +148,17 @@ const pageNumber = String.raw`\d+(?:[ \t]*[-–—][ \t]*\d+)?`
 const receiptLabel = String.raw`〔(?:unverified page|页码未核验|頁碼未核驗|ページ未確認|미확인 페이지) · L[1-9]\d{0,7}(?:–[1-9]\d{0,7})?〕`
 const lineLabel = String.raw`(?:L\d+(?:[ \t]*[-–—][ \t]*L?\d+)?|[Ll]ines?[ \t]+${pageNumber}|第[ \t]*${pageNumber}[ \t]*行)`
 const attachedLines = new RegExp('^' + lineLabel + '$', 'u')
-const pageLabel = String.raw`(?:${receiptLabel}|${lineLabel}|[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
+const pageList = String.raw`[Pp]{2}\.[ \t]*${pageNumber}(?:[ \t]*[,，、][ \t]*${pageNumber})+`
+const pageLabel = String.raw`(?:${receiptLabel}|${lineLabel}|${pageList}|[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
 const quoteLocator = String.raw`[\s*,，_]*${pageLabel}[\s,，:>*_]*`
 const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
 const notePage = new RegExp(String.raw`^([,，;；][ \t]*)(${pageLabel})[ \t]*$`, 'u')
 const beforeQuote = new RegExp(String.raw`(?:^|[\s,，*_])(${pageLabel})[\s,，:>*_]*$`, 'u')
-const pageList = String.raw`[Pp]{2}\.[ \t]*${pageNumber}(?:[ \t]*[,，、][ \t]*${pageNumber})+`
 const pageEnd = String.raw`(?=[ \t*_]*(?:$|[)\r\n；;。!?！？|]|[,，、](?![ \t]*\d)|\.(?!\d)))`
-const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t*_]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel}|${pageList})${pageEnd}`, 'u')
-// Only a standalone, singular print-page label. Leave bibliography ranges,
+const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t*_]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel})${pageEnd}`, 'u')
+// An explicit list of pages is one locator. Keep bibliography ranges,
 // statistical p-values and numbers followed by units alone.
-const prosePage = new RegExp(String.raw`(?:(?<=^|[\s(,，;；:：、|*_])[Pp]\.[ \t]*\d+|第[ \t]*\d+[ \t]*[页頁])${pageEnd}`, 'gu')
+const prosePage = new RegExp(String.raw`(?:(?<=^|[\s(,，;；:：、|*_\p{Script=Han}])(?:[Pp]\.[ \t]*\d+|${pageList})|第[ \t]*\d+[ \t]*[页頁])${pageEnd}`, 'gu')
 const shortPageCitation = new RegExp(
   String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
 )
@@ -227,12 +234,16 @@ function locatedLines(phrase: string, matches: Paper[] | undefined) {
   return location
 }
 
+function lineRange({ line, endLine }: Lines) {
+  return 'L' + line + (endLine === line ? '' : '–' + endLine)
+}
+
 function checkedLocator(label: string, notice: string, location?: ReceiptLines) {
   const lines = attachedLines.test(label)
   if (!location) return lines ? notice.replace('page', 'line').replace('页码', '行号').replace('頁碼', '行號')
     .replace('ページ', '行').replace('페이지', '행') : notice
   const { line, endLine } = location
-  const canonical = 'L' + line + (endLine === line ? '' : '–' + endLine)
+  const canonical = lineRange(location)
   if (!lines) return notice.slice(0, -1) + ' · ' + canonical + '〕'
   const [from, through = from] = label.match(/\d+/gu)!.map(Number)
   return from === line && through === endLine ? label : canonical
@@ -266,6 +277,10 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     const span: Span = { start, end: start + value.length, kind, matches }
     spans.push(span)
     return span
+  }
+  // A bibliography marker copied into prose cannot certify a claim.
+  if (literature) {
+    for (const m of text.matchAll(new RegExp(bodyMarker, 'gu'))) mark(m.index, m[0], 'locator', [])
   }
   const bylines = [authorYearCitation, narrativeCitation, reportingCitation]
   if (literature) bylines.push(shortPageCitation)
@@ -438,6 +453,16 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
         [span.end, afterQuote.exec(text.slice(span.end, span.end + 96))]] as const) {
         if (!match) continue
         const start = base + match.index + match[0].indexOf(match[1]!)
+        // A parenthesis containing only the rejected quote's own locator
+        // needs no second warning. Keep bylines and any commentary intact.
+        if (!span.matches?.length && base === span.end && /^[ \t]*\(/u.test(match[0])) {
+          const end = start + match[1]!.length
+          const close = /^[ \t]*\)/u.exec(text.slice(end, end + 96))
+          if (close) {
+            changes.push({ start: span.end, end: end + close[0].length, replacement: '' })
+            continue
+          }
+        }
         attached.push({ start, end: start + match[1]!.length })
       }
       for (const { start, end } of attached) {
@@ -480,16 +505,38 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
 const referencesHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)\s*[:：]?\s*$/iu
 const listItem = /^([ \t]*(?:[-*+]|\[\d+\]|\d+[.)])\s+)/u
 const bylineEntry = /^[\p{L}\p{M}.,&'’ -]{2,100}[（(]\d{4}[）)][.,，。]\s*\S/u
+const invertedByline = /^\p{Lu}[\p{L}\p{M}'’ -]{0,64},\s*\p{Lu}\./u
 const referenceTable = /[|][^|\r\n]*[|]/u
+const bodyLabels: Record<string, string> = {
+  '〔文献未核验〕': '复核正文', '〔文獻未核驗〕': '經核驗的正文', '〔出典未確認〕': '照合済みの本文',
+  '〔미확인 문헌〕': '확인된 본문', '〔unverified citation〕': 'reviewed body',
+}
+const bodyMarker = new RegExp('〔(?:' + Object.values(bodyLabels).join('|') + ') L[^〕\\r\\n]*〕', 'u')
+
+// Index only the passages accepted in the review, at the bibliography
+// entry for their own original. Never attach these lines to a failed quote
+// or pool coordinates from different reads of the same publication.
+function reviewedLocations(records: Paper[], notice: string) {
+  const id = records[0]?.reviewed?.id
+  const lines: Lines[] = []
+  for (const { reviewed } of records) {
+    if (!reviewed || reviewed.id !== id) return ''
+    lines.push(reviewed)
+    if (reviewed.scope) lines.push(reviewed.scope)
+  }
+  lines.sort((a, b) => a.line - b.line || a.endLine - b.endLine)
+  return ' 〔' + bodyLabels[notice] + ' ' + [...new Set(lines.map(lineRange))].join(', ') + '〕'
+}
 
 // A citation list may contain fields (journal, pages, author initials) we
 // have no evidence for. Render the located record from the receipt instead
 // of approving the rest of a line because its DOI happened to be genuine.
-function referenceItem(raw: string, papers: Paper[], notice: string) {
+function referenceItem(raw: string, papers: Paper[], notice: string, showLines: boolean) {
   const prefix = listItem.exec(raw)?.[0] ?? ''
   const suffix = raw.slice(raw.trimEnd().length)
   const text = compact(raw.slice(prefix.length).replace(/[\p{Cf}*\u0060]/gu, ''))
   const matches = new Set<string>()
+  const records: Paper[] = []
   for (const paper of papers) {
     const title = compact(paper.title)
     const parts = text.split(title)
@@ -511,10 +558,12 @@ function referenceItem(raw: string, papers: Paper[], notice: string) {
     const entry = fields.filter(Boolean).join(' ')
     if (/[\r\n<>|\u0060]|\]\s*\(/u.test(entry)) continue
     matches.add(entry)
+    records.push(paper)
   }
   const approved = matches.size === 1 && filterProse(text, papers, notice) === text
     ? matches.values().next().value : undefined
-  return prefix + (approved ?? notice) + suffix
+  const locations = approved && (showLines || bodyMarker.test(raw)) ? reviewedLocations(records, notice) : ''
+  return prefix + (approved ?? notice) + locations + suffix
 }
 
 function startsReference(line: string, inList: boolean) {
@@ -522,6 +571,8 @@ function startsReference(line: string, inList: boolean) {
   const plain = line.slice(item?.length ?? 0).replace(/[*_\u0060]/gu, '').trim()
   if (inList && (item || /\d{4}|[《『]/u.test(plain))) return true
   if (item?.includes('[') && /\b\d{4}\b/u.test(plain)) return true
+  if (plain.includes('《') && bodyMarker.test(plain)) return true
+  if (item && invertedByline.test(plain) && (plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0)) return true
   if (bylineEntry.test(plain) && (/,\s*\p{Lu}\./u.test(plain) || (item && plain.search(bareDoi) >= 0))) return true
   // Consecutive Markdown cells in the same bibliographic row are one
   // record even if an unverified journal name interrupts the fields.
@@ -567,7 +618,7 @@ function display(text: string, papers: Paper[], literature: boolean, showLines =
   let fence = '', references = false, paragraph = '', entry = ''
   const output: string[] = []
   function flush() {
-    if (entry) output.push(referenceItem(entry, papers, notice))
+    if (entry) output.push(referenceItem(entry, papers, notice, literature && showLines))
     if (paragraph) output.push(filterProse(paragraph, papers, notice, literature, showLines))
     entry = paragraph = ''
   }
