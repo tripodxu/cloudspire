@@ -4,6 +4,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../scripts/pr/test-environment.js'
+import type { StreamEvent } from '../types/message.js'
 import type { ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 import type { EffortValue } from '../utils/effort.js'
@@ -120,6 +121,15 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             calls.push({ thinkingConfig, tools: tools.length, toolChoice: options.toolChoice, effort: options.effortValue,
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
             if (retryFile === 'cutoff') {
+              if (maxTurns === 1) {
+                const event = (event: object) => ({ type: 'stream_event', event }) as StreamEvent
+                const text = 'Unfinished research claim'
+                yield event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+                yield event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })
+                yield createAssistantMessage({ content: text })
+                yield event({ type: 'content_block_stop', index: 0 })
+                yield event({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 512 } })
+              }
               yield createOutputLimitErrorMessage({ stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: false })
               return
             }
@@ -155,11 +165,20 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       }
       const run = query(params)
       const failures: string[] = []
+      const visible: string[] = []
       for await (const row of run) {
+        if (row.type === 'assistant' || row.type === 'stream_event') {
+          visible.push(JSON.stringify(row.type === 'assistant' ? row.message.content : row.event))
+        }
         if (row.type === 'assistant' && row.isApiErrorMessage) failures.push(JSON.stringify(row.message.content))
         if (row.type === 'assistant' && retryFile === 'file') {
           expect(JSON.stringify(row.message.content)).not.toContain('Unconfirmed file success.')
         }
+      }
+      if (maxTurns === 1 && active === true && !retryFile) expect(visible.join('')).toContain('Unresolved.')
+      if (maxTurns === 1 && retryFile === 'cutoff') {
+        expect(visible.join('')).not.toContain('Unfinished research claim')
+        expect(visible.join('')).toContain('"output_tokens":512')
       }
       const attempts = retryFile === 'cutoff' ? Math.min(4, maxTurns) : 1
       expect(calls).toHaveLength(retryFile === 'review' ? 3 : retryFile === 'file' ? 2 : attempts)

@@ -8,8 +8,8 @@ import { startMockLlmServer } from '../mock-llm/server'
 import { parseStudyArgs, runStudy } from './studySession'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
 
-for (const cutoff of ['text', 'thinking'] as const) test(
-  'the final study request can resume after partial review and truncated ' + cutoff, async () => {
+for (const [cutoff, capped] of [['text', false], ['thinking', false], ['thinking', true]] as const) test(
+  'the final study request ' + (capped ? 'reports failure' : 'can resume') + ' after partial review and truncated ' + cutoff, async () => {
     const root = mkdtempSync(join(tmpdir(), 'cs-study-final-'))
     const source = join(root, 'public')
     const question = join(root, 'question.txt')
@@ -34,6 +34,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
         } },
       ] }
       if (replies === 3) return interruptedReply(cutoff)
+      if (capped) return interruptedReply('text')
       return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: answer }] }
     })
     try {
@@ -52,8 +53,10 @@ for (const cutoff of ['text', 'thinking'] as const) test(
         },
       }))
       expect(record).toMatchObject({
-        status: 'completed', resultError: false, maxTokenStops: 1, truncatedReplies: [3],
-        truncations: [{ reply: 3, lastBlock: cutoff }], evidence: { reviewStatus: 'partial' },
+        status: capped ? 'failed' : 'completed', resultError: capped, maxTokenStops: capped ? 2 : 1,
+        truncatedReplies: capped ? [3, 4] : [3],
+        truncations: [{ reply: 3, lastBlock: cutoff }, ...(capped ? [{ reply: 4, lastBlock: 'text' }] : [])],
+        evidence: { reviewStatus: 'partial' },
       })
       expect(record).not.toHaveProperty('rejectedBy')
       if (!('requests' in record)) throw Error('Missing study requests')
@@ -70,7 +73,7 @@ for (const cutoff of ['text', 'thinking'] as const) test(
         expect(recoveryText).toContain('Start with the shortest complete answer')
         expect(recoveryText).not.toMatch(/mid-thought|No original|Obtain the source|Unfinished note/)
       } else expect(recoveryText).toContain('Resume directly')
-      expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(answer)
+      expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(capped ? '' : answer)
     } finally {
       await mock.stop()
       removeTestSandbox(root, 'study-final')

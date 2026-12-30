@@ -782,7 +782,6 @@ async function* queryLoop(
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
           studyResponse = activeStudy && !retryStudy ? createStudyResponseTrace() : undefined
           const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep
-          const display = filter && createStudyDisplay(filter, canDiscard)
           const sharedAttempts = toolUseContext.apiAttemptBudget
           const retryTool = retryStudy && activeStudy && remaining && remaining >= 2 &&
             (!sharedAttempts || sharedAttempts.remaining >= 2)
@@ -804,6 +803,9 @@ async function* queryLoop(
           // turn in which to answer. Only an active main study reserves it.
           delivery = activeStudy && remaining === 1
           const guard = delivery ? createStudyDeliveryGuard() : undefined
+          // A closed text block can precede a length stop. A final report
+          // has no remaining request to complete that fragment.
+          const display = filter && createStudyDisplay(filter, canDiscard || delivery)
           // Spend the last, tool-free request on visible output. Adapters can
           // require thinking or suppress effort independently. Keep explicit
           // opt-outs and provider-specific numeric values intact.
@@ -1100,7 +1102,9 @@ async function* queryLoop(
             attemptWithFallback = true
             continue
           }
-          if (display && !contextRevoked) yield* display.finish()
+          if (display && !contextRevoked) {
+            yield* display.finish(delivery && isWithheldMaxOutputTokens(assistantMessages.at(-1)))
+          }
           const emptyReport = discardedWrite && !assistantMessages.some(row =>
             row.message.content.some(block => block.type === 'text' && block.text.trim()))
           if ((guard?.blocked || emptyReport) && !assistantMessages.at(-1)?.isApiErrorMessage &&
