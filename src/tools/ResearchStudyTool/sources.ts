@@ -46,6 +46,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   superseded?: boolean
   parentDigest?: string
   observedColumn?: string
+  scope?: 'diagnostic'
   programRead?: string
   argumentDigests?: string[]
   objective?: string

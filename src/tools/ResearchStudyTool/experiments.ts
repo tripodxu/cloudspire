@@ -104,7 +104,7 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
     }
     const calc = sources.get(reproduce.id)
     const proof = auditLink(reproduce, sources)
-    if (calc?.kind !== 'calculation' || !calc.sourceHash || calc.objective !== objective ||
+    if (calc?.kind !== 'calculation' || calc.scope === 'diagnostic' || !calc.sourceHash || calc.objective !== objective ||
         calc.index >= receipt.started || samples.get(calc.id)?.expired || 'code' in proof || proof.value === undefined) {
       return reject('Run the script after a current calculation for this objective. Specify its exact finite metric path.')
     }

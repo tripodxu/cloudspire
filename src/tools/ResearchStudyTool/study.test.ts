@@ -801,6 +801,80 @@ test('explicit-offset single-field records stay traceable to the original rows a
   expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'Verify the source.' }))).toMatchObject({ status: 'revise' })
 })
 
+test('raw point arithmetic under a physical objective cannot become a score, even after alignment', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const utc = '2024-03-02T12:00Z'
+  const source = s.readTable('field', 'stamp,ref,model\n2024-03-02T11:00Z,2,3\n' + utc + ',7,4')
+  const series = { time: 'stamp', value: 'model', stepMinutes: 60, stamp: 'instant', at: [utc],
+    combine: { column: 'ref', operation: 'difference' } }
+  const request = { action: 'series', objective: 'a', source, series }
+  const analyze = { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } }
+  const point = s.run(request)
+  expect(point).toMatchObject({ status: 'computed', scope: 'diagnostic',
+    statistics: { combined: { value: -3 }, points: { p0: { row: 2, value: 4 } } },
+    settings: { combine: { left: 4, right: 7 } } })
+  expect(Object.keys(point.statistics as object).sort()).toEqual(['combined', 'points'])
+  const basis = { id: point.id, metric: 'combined.value', value: -3 }
+  const limited = review({ basis, verdict: 'inconclusive', claim: 'The two recorded values differ.',
+    limitation: 'Check the sampling footprints before using this difference for verification.' })
+  const copy = structuredClone(s.rows)
+  const row = copy.at(-1) as { toolUseResult: { scope?: string }, message: { content: { content: string }[] } }
+  delete row.toolUseResult.scope
+  row.message.content[0]!.content = JSON.stringify(row.toolUseResult)
+  expect(runStudyAction(studyInput.parse(limited), copy as Message[]).status).toBe('revise')
+  expect(s.inspect()).toMatchObject({ pendingComparisons: ['a'],
+    receipts: expect.arrayContaining([expect.objectContaining({ id: point.id, scope: 'diagnostic' })]) })
+  expect(s.run(limited)).toMatchObject({ status: 'partial', assessments: [{ links: [
+    { via: 'calculation', scope: 'diagnostic', metric: basis.metric, value: -3 },
+  ] }] })
+  expect(s.run(analyze)).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.run({ ...compare({ space: { support: 'station', id: 'Elsewhere' } }), source }).status).toBe('conditional')
+  expect(s.run(limited)).toMatchObject({ status: 'revise', issues: [{ code: 'objective' }] })
+  expect(s.run(request)).toMatchObject({ status: 'computed', scope: 'diagnostic' })
+  expect(s.run(analyze).status).toBe('revise')
+  expect(s.run({ ...compare(), source }).status).toBe('compatible')
+  const fresh = s.run(request)
+  expect(fresh).toMatchObject({ id: point.id, scope: 'diagnostic' })
+  const replay = s.compute(source, JSON.stringify({ sourceHash: fresh.sourceHash, metric: basis.metric, value: -3 }))
+  expect(s.run({ ...trial(replay.id), reproduce: { id: fresh.id, metric: basis.metric } }))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'execution' }] })
+  const check = s.calculate('A separate run rejected the claim.', 'holdout')
+  for (const links of [{ basis, check }, { basis: check, check: basis }]) {
+    expect(s.run(review(links))).toMatchObject({ status: 'revise',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
+  }
+  expect(s.run(analyze)).toMatchObject({ status: 'computed', statistics: { paired: { mae: 2 } } })
+})
+
+test('a diagnostic only handles one instant on the bound original, respecting metadata and event scope', () => {
+  const s = session()
+  const utc = '2020-04-03T12:00Z'
+  const series = { time: 'stamp', value: 'a', stepMinutes: 60, stamp: 'instant', at: [utc],
+    combine: { column: 'b', operation: 'sum' } }
+  s.run(plan)
+  const source = s.readTable('timed', 'stamp,a,b\n' + utc + ',1,2')
+  const request = { action: 'series', objective: 'a', source, series }
+  const original = s.run(request)
+  expect(original).not.toHaveProperty('scope')
+  s.run({ ...compare(), source })
+  expect(s.run(request).id).not.toBe(original.id)
+  const other = s.readTable('other', 'stamp,a,b\n' + utc + ',7,4')
+  expect(s.run({ ...request, source: other })).toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
+  for (const change of [{ combine: undefined }, { threshold: { op: 'gte', value: 1 } },
+    { change: { from: '2020-04-03T11:00Z', to: utc } }]) {
+    expect(s.run({ ...request, series: { ...series, ...change } })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  const local = s.readTable('unzoned', 'stamp,a,b\n2020-04-03 12:00,1,2')
+  s.run({ ...compare(), source: local })
+  expect(s.run({ ...request, source: local, series: { ...series, zone: 'Z' } }))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'alignment', advice: expect.stringContaining('offset') }] })
+  const event = session()
+  event.run(weather())
+  const grid = event.readTable('raw', 'stamp,a,b\n' + utc + ',3,2')
+  expect(event.run({ ...request, source: grid })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+})
+
 test('a derived number is recalculated from the original pair and remains dependent on either operand', () => {
   const s = session()
   s.run(plan)

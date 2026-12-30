@@ -171,8 +171,17 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
 }
 
 function calculateSeries(input: TimelineInput, state: State, before = Infinity) {
-  if (state.comparisons.has(input.objective) || state.plan.objectives.find(item => item.id === input.objective)?.matchFields) {
-    return revise('alignment', 'A single series cannot test paired measurements. Use analyze on the aligned columns.', input.objective)
+  const goal = state.plan.objectives.find(item => item.id === input.objective)
+  const comparison = state.comparisons.get(input.objective)
+  const diagnostic = !!(comparison || goal?.matchFields)
+  // A raw difference can describe two fields even when their footprints
+  // differ. It cannot stand in for a paired score or an event test.
+  if (goal?.event || (diagnostic && (!input.series.combine || input.series.change || input.series.threshold))) {
+    return revise('alignment', 'A single series cannot test paired measurements. Use analyze on aligned columns.' +
+      (goal?.event ? '' : ' To describe two raw values only, use series.at with one instant and series.combine. Omit change and threshold.'), input.objective)
+  }
+  if (comparison?.input.source && input.source !== comparison.input.source) {
+    return revise('source', 'The comparison covers another source. Check this table separately.', input.objective)
   }
   const table = state.sources.get(input.source)
   if (!table || !usable(table) || table.kind !== 'read' || !table.complete || table.index >= before) {
@@ -184,6 +193,17 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
   }
   try {
     const { statistics, settings } = measuredSeries(table.text, input)
+    if (diagnostic) {
+      if (!('combined' in statistics) || !statistics.points) {
+        return revise('alignment', 'Use one exact instant and two fields for raw arithmetic.', input.objective)
+      }
+      return { status: 'computed' as const, scope: 'diagnostic' as const,
+        id: fingerprint([input, table.digest, 'diagnostic']).slice(0, 24), sourceHash: table.sourceHash,
+        statistics: { points: statistics.points, combined: statistics.combined }, settings,
+        next: 'Raw arithmetic only. Check both field definitions, their units and the row at this UTC instant. ' +
+          'Use metric combined.value only if computed, with verdict inconclusive and a limitation. ' +
+          'The calculation does not establish comparability, skill, persistence or independent evidence.' }
+    }
     return { status: 'computed' as const, id: fingerprint([input, table.digest]).slice(0, 24), sourceHash: table.sourceHash,
       statistics, settings, next: (input.series.at
         ? 'Check points in request order. For each cited reading use observation with this value column, the returned utc and its observed value. Never transfer a value between columns or timestamps. '
@@ -259,6 +279,8 @@ function restore(history: History, sources: StudySources) {
     if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
     const result = input.action === 'series' ? calculateSeries(input, state, entry.started) : calculate(input, state, entry.started)
     if ('settings' in result && fingerprint(result.settings) !== fingerprint(output.settings ?? null)) continue
+    const scope = 'scope' in result ? result.scope : undefined
+    if (scope !== output.scope) continue
     if (result.status !== 'computed' || result.id !== output.id || !output.statistics || typeof output.statistics !== 'object') continue
     // Older three-column receipts have no baseline recheck. Recompute all
     // scores and match their original payload before accepting any metric.
@@ -295,6 +317,7 @@ function restore(history: History, sources: StudySources) {
     const text = JSON.stringify(recorded)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
+      ...(scope && { scope }),
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
       parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
       fileKey: original.fileKey, objective: input.objective })
@@ -339,7 +362,8 @@ function distinct(a: StudySource, b: StudySource, state: State) {
 }
 
 function execution(row: StudySource, since: number) {
-  return (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead)) && row.started > since
+  return row.scope !== 'diagnostic' && row.started > since &&
+    (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead))
 }
 
 type Located = { section?: string, workKeys?: string[] }
@@ -436,6 +460,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (item?.kind === 'calculation') {
       if (item.objective !== row.id) {
         warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
+      } else if (decisive && item.scope === 'diagnostic') {
+        warn('alignment', 'Raw point arithmetic cannot support or refute a physical comparison. Use a qualified finding or run an aligned test.', role)
       } else if (state.samples.get(item.id)?.expired) {
         warn('objective', 'A subsequent comparison or change of time support superseded this calculation. Check the definitions and recompute.', role)
       }
@@ -452,7 +478,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const via = proof.row !== undefined ? 'observation' : proof.metric ? 'calculation'
       : proof.programRead ? 'program' : proof.section === 'body' ? 'paper' : 'excerpt'
     const run = via === 'calculation' && proof.metric && sameInputRun(state, proof.id, proof.metric)
-    return [{ ...proof, via, ...(run && { sameInputRun: run }),
+    return [{ ...proof, via, ...(item?.scope && { scope: item.scope }), ...(run && { sameInputRun: run }),
       ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
   const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state) : undefined
@@ -540,7 +566,7 @@ function reviewRepairs(state: State, issues: Issue[]) {
     issue.objective && issue.link && ['objective', 'quote', 'source'].includes(issue.code) ? [issue.objective] : []))
   if (!objectives.size) return []
   const results = [...state.sources.values()].filter(item =>
-    item.kind === 'calculation' && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
+    item.kind === 'calculation' && !item.scope && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
     .sort((a, b) => b.index - a.index)
   // The full tool response must stay below the transport's 20k character
   // limit even when an entire multi-objective review has to be revised.
@@ -662,6 +688,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
         usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired && !(state && invalidReproduction(state, row.id)),
         ...(state?.samples.get(row.id)?.event && { event: state.samples.get(row.id)?.event?.summary }),
         ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
+        ...(row.scope && { scope: row.scope }),
         ...(row.programRead && { programRead: row.programRead }),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
       })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
