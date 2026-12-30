@@ -138,6 +138,29 @@ test('a bare directory with papers and data keeps the inventory and the paper st
   expect(JSON.stringify(create.mock.calls)).not.toMatch(/station_secret|private\.csv/)
 })
 
+test.each([false, true])('an unreadable paper leaves a mixed folder available for a local field lookup (%s)', async innovate => {
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue(['D:\\Papers\\local.csv'])
+  readHeader.mockResolvedValue('ts,signal')
+  library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
+  expect(startResearch('chat', turn({ innovate, folderScope: 'auto', folders: ['D:\\Papers'], papers: [] }))).toBe(true)
+  await done()
+  const snapshot = active()?.progress
+  expect(snapshot).toMatchObject({ stage: 'ready', loaded: { readable: 0, titles: ['Scan'] }, runs: [],
+    folder: { entries: [{ kind: 'table', name: 'local.csv', fields: ['ts', 'signal'] }] },
+  })
+  expect(snapshot?.error).toBeUndefined()
+  expect(startResearch('chat', turn({
+    innovate, question: '有 signal 吗？', inventoryFollowUp: true, papers: [], localOnly: true,
+  }))).toBe(true)
+  expect(active()?.progress).toBe(snapshot)
+  expect(active()?.worker?.folderTables).toBeUndefined()
+  expect(readHeader).toHaveBeenCalledOnce()
+  expect(read).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+})
+
 test('a directory containing only tables enters the existing local calculation on explicit request', async () => {
   const paths = ['D:\\private\\data.csv']
   listData.mockResolvedValue(paths)

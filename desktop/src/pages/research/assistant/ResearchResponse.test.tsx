@@ -129,6 +129,19 @@ it('keeps a limited folder inventory beside paper excerpts and isolates an unrea
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
+it('shows a missing paper text notice alongside usable folder fields', () => {
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, progress: {
+      stage: 'ready', runs: [], loaded: { ...loaded, titles: ['Scan'], readable: 0 },
+      folder: { more: false, entries: [{ kind: 'table', name: 'obs.csv', fields: ['ts', 'signal'] }] },
+    },
+  } })
+  render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByText(/No verifiable text is available/)).toBeVisible()
+  expect(screen.getByText('signal')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 it('lets each dataset expand independently and leaves a format failure visible', () => {
   useResearchChannel.setState({ active: {
     sessionId: 'chat', enabled: false, progress: {
