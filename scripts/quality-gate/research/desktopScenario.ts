@@ -2,7 +2,7 @@
 // only reads the local session after an action, never changing its selection.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   agentBrowserCommand, buildDesktopSmokeBrowserEnv, cleanupAgentBrowserSession, cleanupBrowserProfileProcesses,
   DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR, getPort, pipeToFile, runLoggedCommand,
@@ -1136,9 +1136,12 @@ async function sources() {
   const importer = named(dialog, 'Import')
   await step('upload', importer + ' input[type="file"]', pdf!)
   await click('Import', importer)
-  await wait(contains(importer, 'Evidence fixture'))
+  // Import reports filenames and counts. The extracted title belongs to
+  // the library entry, which is visible once the dialog has closed.
+  await wait(contains(importer, basename(pdf!)) + ' && ' +
+    contains(importer, 'Added 1 · Updated 0 · Unchanged 0'))
   await click('Close', importer)
-  await wait('!' + one(importer))
+  await wait('!' + one(importer) + ' && ' + contains(papers, 'Evidence fixture'))
   await click('Select and read', papers)
   await wait(contains(papers, paper))
   await observe('picked', picked)
