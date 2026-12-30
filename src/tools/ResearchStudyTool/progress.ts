@@ -1,4 +1,4 @@
-import { isRecallPrompt, parts } from '../../services/research/context/history.js'
+import { fingerprint, isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { currentResearchRequest } from '../../shared/researchRequest.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
@@ -81,8 +81,85 @@ function interruptedStudy(text: string, goals: number, history: ReturnType<typeo
     `Full reads confirmed for ${count} distinct original source${count === 1 ? '' : 's'} this turn. Review status could not be confirmed.`
 }
 
-// Keep the upstream error and terminal state. Only verified counts may
-// accompany it. Never replay prose from a truncated response.
+function reviewLabels(text: string) {
+  if (/[ぁ-ヿ]/u.test(text)) return {
+    note: '最終報告は未提出です。以下は確認時の判定と本文の位置です。目標は計画順、資料は全文を読み終えた順（再読を含む）、L は 1 から始まる原文の行番号です。',
+    objective: '目標', source: '資料', scope: '範囲', supported: '支持', refuted: '反証', inconclusive: '未確定', blocked: '確認不能',
+  }
+  if (/[가-힣]/u.test(text)) return {
+    note: '최종 보고서는 전달되지 않았습니다. 검토 당시의 판정과 본문 위치입니다. 목표는 계획 순서, 자료는 다시 읽기를 포함한 전체 읽기 완료 순서입니다. L은 1부터 시작하는 원문 행 번호입니다.',
+    objective: '목표', source: '자료', scope: '범위', supported: '지지', refuted: '반박', inconclusive: '근거 부족', blocked: '검토 불가',
+  }
+  if (/[論驗證據]/u.test(text)) return {
+    note: '最終報告未交付。以下僅列複核時的判定與正文位置。目標按計畫順序，來源按本輪完整讀入原件的順序編號（含重讀）。L 為原文行號，從 1 起。',
+    objective: '目標', source: '來源', scope: '範圍', supported: '支持', refuted: '反駁', inconclusive: '證據不足', blocked: '受阻',
+  }
+  if (/\p{Script=Han}/u.test(text)) return {
+    note: '最终报告未交付。以下仅列复核时的判定与正文位置。目标按计划顺序，来源按本轮完整读入原件的顺序编号（含重读）。L 为原文行号，从 1 起。',
+    objective: '目标', source: '来源', scope: '范围', supported: '支持', refuted: '反驳', inconclusive: '证据不足', blocked: '受阻',
+  }
+  return {
+    note: 'Final report not delivered. These are the review decisions and body locations. Objectives follow plan order. Sources follow full reads completed this turn, including rereads. L counts original text lines from 1.',
+    objective: 'Objective', source: 'Source', scope: 'scope', supported: 'supported', refuted: 'refuted', inconclusive: 'inconclusive', blocked: 'blocked',
+  }
+}
+
+function lineRange({ line, endLine }: { line?: unknown, endLine?: unknown }) {
+  if (typeof line !== 'number' || typeof endLine !== 'number' || !Number.isSafeInteger(line) ||
+      !Number.isSafeInteger(endLine) || line < 1 || endLine < line) return
+  return line === endLine ? 'L' + line : 'L' + line + '–' + endLine
+}
+
+// Only a terminal error can use this projection. Never run it while building
+// a prompt or deciding whether to recover. The review can span a repair.
+function literatureProgress(rows: readonly Message[], result: NonNullable<ReturnType<typeof reviewProgress>>, text: string) {
+  const { plan, history, review, ids } = result
+  if (!review || !reportReady(result) || (plan.input as { purpose?: string }).purpose !== 'literature') return
+  // Replay a single bounded literature review, never a numerical analysis,
+  // experiment or delivery history. Keep the old counts on any discrepancy.
+  if (history.checkpoints.length > 32 || history.receipts.some(row => row.kind === 'write') ||
+      history.checkpoints.some(row => !['plan', 'inspect', 'review'].includes(String((row.input as { action?: string }).action)))) return
+  const checks = history.checkpoints.filter(row => row.started === review.started)
+  if (checks.length !== 1) return
+  // Like verifiedStudyPlan, defer schema access until query initialization is complete.
+  const { studyInput, runStudyAction } = require('./study.js') as typeof import('./study.js')
+  const input = studyInput.safeParse(checks[0]!.input)
+  if (!input.success || input.data.action !== 'review') return
+  const replay = runStudyAction(input.data, rows.slice(0, review.started))
+  if (fingerprint(replay) !== fingerprint(checks[0]!.result)) return
+
+  const documents = new Map<string, number>()
+  for (const item of studySources(history.receipts).values()) {
+    if (item.kind === 'read' && item.complete && item.sourceHash && item.index < review.started) {
+      documents.set(item.id, documents.size + 1)
+    }
+  }
+  const label = reviewLabels(text)
+  const lines = [label.note]
+  let located = false
+  for (const [i, id] of ids.entries()) {
+    const claim = review.claims.find(row => row.id === id)
+    const links = review.results.find(row => row.id === id)?.links
+    if (!claim || !Array.isArray(links)) return
+    const positions = new Set<string>()
+    for (const link of links) {
+      const source = documents.get(link.id)
+      const body = lineRange(link)
+      if (!source || !body || link.via !== 'paper' || link.paper !== 'located' || link.section !== 'body') return
+      const scope = link.scope && lineRange(link.scope)
+      if (link.scope && !scope) return
+      const context = scope ? (label.scope === 'scope' ? ' (scope ' + scope + ')' : '（' + label.scope + ' ' + scope + '）') : ''
+      positions.add(label.source + ' ' + source + ' ' + body + context)
+    }
+    located ||= positions.size > 0
+    lines.push([label.objective + ' ' + (i + 1), label[claim.verdict], ...[...positions].slice(0, 2)].join(' · ') +
+      (positions.size > 2 ? ' …' : ''))
+  }
+  if (located) return lines.join('\n')
+}
+
+// Keep the upstream error and terminal state. Never replay prose from a
+// truncated response or copy free text from plans, sources or assessments.
 export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
   const block = error.message.content[0]
   if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
@@ -104,7 +181,11 @@ export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[
     : /\p{Script=Han}/u.test(text)
     ? `最终报告已截断。最近一次复核的 ${n} 项中有 ${unresolved} 项仍待核实。`
     : `The final report was cut off. Unresolved objectives at the last review ${unresolved}/${n}.`
-  return { ...error, message: { ...error.message, content: [{ ...block, text: block.text + '\n\n' + notice }] } }
+  let details: string | undefined
+  try { details = literatureProgress(rows, result, text) } catch { /* The original failure must still reach the user. */ }
+  return { ...error, message: { ...error.message, content: [{ ...block,
+    text: block.text + '\n\n' + notice + (details ? '\n' + details : ''),
+  }] } }
 }
 
 export function studyDeliveryFailure(rows: readonly Message[], discardedWrite = false) {
