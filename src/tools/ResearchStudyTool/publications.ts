@@ -9,7 +9,8 @@ import { auditLink, paperHeader, studySources, type EvidenceLink } from './sourc
 // complete action schema once we have a research checkpoint to inspect.
 const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
 
-type Paper = NonNullable<EvidenceLink['paper']> & { locates: (quote: string) => boolean }
+type ReceiptLines = { id: string; line: number; endLine: number }
+type Paper = NonNullable<EvidenceLink['paper']> & { locates: (quote: string) => boolean | ReceiptLines }
 type History = ReturnType<typeof collectStudyReceipts>
 const compact = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[\s\S]{0,4096}?\r?\n<\/research-brainstorm-request>\r?\n\r?\n\s*\S/u
@@ -83,7 +84,7 @@ function linkedPapers(
           p.section === 'body' && p.start === proof.start && p.end === proof.end)) {
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
-        const checked = new Map<string, boolean>()
+        const checked = new Map<string, boolean | ReceiptLines>()
         const header = (!link.paper.author || !link.paper.year || !link.paper.doi) &&
           paperHeader(link.paper, source.text.slice(0, proof.end), proof.start)
         const author = link.paper.author ?? (header ? leadName(header.byline) : undefined)
@@ -94,7 +95,8 @@ function linkedPapers(
           const known = checked.get(quote)
           if (known !== undefined) return known
           const match = auditLink({ ...link, quote }, sources)
-          const found = !('code' in match) && match.section === 'body'
+          const found = 'code' in match || match.section !== 'body' ? false
+            : match.line && match.endLine ? { id: match.id, line: match.line, endLine: match.endLine } : true
           if (checked.size < 128) checked.set(quote, found)
           return found
         } })
@@ -124,12 +126,16 @@ const attribution = /(?:\b(?:writes?|wrote|states?|stated|reported|reports|says?
 // In a literature answer a short surname and year may introduce a quoted
 // passage via a page label. A station name and year alone remain ordinary data.
 const pageNumber = String.raw`\d+(?:[ \t]*[-–—][ \t]*\d+)?`
-const pageLabel = String.raw`(?:[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
+// Recheck only our own bounded locator syntax, leaving ordinary line
+// numbers, statistical values and section references alone.
+const receiptLabel = String.raw`〔(?:unverified page|页码未核验|頁碼未核驗|ページ未確認|미확인 페이지) · L[1-9]\d{0,7}(?:–[1-9]\d{0,7})?〕`
+const pageLabel = String.raw`(?:${receiptLabel}|[Pp]{1,2}\.[ \t]*${pageNumber}|第[ \t]*${pageNumber}[ \t]*[页頁])`
 const quoteLocator = String.raw`[\s*,，_]*${pageLabel}[\s,，:>*_]*`
 const pageAttribution = new RegExp('^' + quoteLocator + '$', 'u')
 const notePage = new RegExp(String.raw`^([,，;；][ \t]*)(${pageLabel})[ \t]*$`, 'u')
 const beforeQuote = new RegExp(String.raw`(?:^|[\s,，*_])(${pageLabel})[\s,，:>*_]*$`, 'u')
-const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t]*)?(${pageLabel})(?=[ \t]*(?:$|[)；;。!?！？]|\.(?!\d)))`, 'u')
+const pageList = String.raw`[Pp]{2}\.[ \t]*${pageNumber}(?:[ \t]*[,，、][ \t]*${pageNumber})+`
+const afterQuote = new RegExp(String.raw`^[ \t*_]*(?:[(,，][ \t]*)?(?:(?:同上|[Ii]bid\.?|상동)[,，][ \t]*)?(${pageLabel}|${pageList})(?=[ \t]*(?:$|[)；;。!?！？]|\.(?!\d)))`, 'u')
 const shortPageCitation = new RegExp(
   String.raw`(?<![\p{L}\p{M}])\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+\d{4}[a-z]?` + '(?=' + quoteLocator + '[“"«「])', 'gu',
 )
@@ -189,7 +195,23 @@ function matchingIdentifier(raw: string, paper: Paper) {
   return !!id && id === normalizeDoi(paper.doi)
 }
 
-type Span = { start: number; end: number; kind: string; matches?: Paper[] }
+type Range = { start: number; end: number }
+type Span = Range & { kind: string; matches?: Paper[]; quote?: { phrase: string; pages: Range[] } }
+
+// A location belongs to the actual words in the report. Distinct findings
+// can cite the same read. Two different reads with the same words are
+// ambiguous unless the accompanying citation has resolved the attribution.
+function locatedPageNotice(notice: string, phrase: string, matches: Paper[] | undefined) {
+  let location: ReceiptLines | undefined
+  for (const paper of matches ?? []) {
+    const found = paper.locates(phrase)
+    if (typeof found === 'boolean' || (location && location.id !== found.id)) return notice
+    location = found
+  }
+  if (!location) return notice
+  const { line, endLine } = location
+  return notice.slice(0, -1) + ' · L' + line + (endLine === line ? '' : '–' + endLine) + '〕'
+}
 
 function adjacentFields(gap: string) {
   if (gap.length > 96 || /\n\s*(?:[-*+]\s|\d+[.)]\s|#)/u.test(gap)) return false
@@ -197,7 +219,7 @@ function adjacentFields(gap: string) {
   return !label || /^(?:的|the)?(?:doi|数字对象标识符|文献标识符)(?:为|是|is)?$/iu.test(label)
 }
 
-function filterProse(raw: string, papers: Paper[], notice: string, literature = false) {
+function filterProse(raw: string, papers: Paper[], notice: string, literature = false, showLines = false) {
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
   const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：]/gu, c => c.normalize('NFKC'))
@@ -216,7 +238,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
   const changes: { start: number, end: number, replacement: string }[] = []
   const unverifiedPage = pageWarning(notice)
   function mark(start: number, value: string, kind: string, matches?: Paper[]) {
-    const span = { start, end: start + value.length, kind, matches }
+    const span: Span = { start, end: start + value.length, kind, matches }
     spans.push(span)
     return span
   }
@@ -300,6 +322,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     const trailing = literature && (m[3] || m[5]) ? spans.find(s => s.kind === 'author' &&
       s.start >= end && s.start - end <= 8 && text[s.start] === '(' && /^[ \t*_]*$/u.test(text.slice(end, s.start))) : undefined
     const markQuote = () => {
+      const attached: Range[] = []
       if (literature) {
         const leading = spans.findLast(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 48 &&
           (adjacentFields(text.slice(s.end, m.index)) || attribution.test(text.slice(s.end, m.index))))
@@ -309,12 +332,12 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
           if (!page) continue
           author.matches = page.matches
           pages.delete(author)
-          changes.push({ start: page.start, end: page.end, replacement: unverifiedPage })
+          attached.push(page)
         }
       }
       const matches = (trailing?.matches ?? papers).filter(p => p.locates(phrase))
       if (trailing) trailing.matches = matches
-      mark(m.index, m[0], 'quote', matches)
+      mark(m.index, m[0], 'quote', matches).quote = { phrase, pages: attached }
     }
     if (m[5]) {
       if (literature && attribution.test(nearby)) markQuote()
@@ -356,15 +379,24 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     previous = span
     if (span.matches?.length === 0) {
       changes.push({ start: span.start, end: span.end, replacement: span.kind === 'quote' ? quoteWarning(notice) : notice })
-    } else if (literature && span.kind === 'quote') {
-      // A verified quote has text offsets, not a printed page. Only mark
-      // attached locators after resolving the byline against the same paper.
+    }
+    if (literature && span.quote) {
+      // A rejected quotation must not leave its page claim behind. A
+      // verified one has receipt coordinates, never an inferred print page.
+      const { phrase, pages: attached } = span.quote
       const from = Math.max(0, span.start - 96)
       for (const [base, match] of [[from, beforeQuote.exec(text.slice(from, span.start))],
         [span.end, afterQuote.exec(text.slice(span.end, span.end + 96))]] as const) {
         if (!match) continue
         const start = base + match.index + match[0].indexOf(match[1]!)
-        changes.push({ start, end: start + match[1]!.length, replacement: unverifiedPage })
+        attached.push({ start, end: start + match[1]!.length })
+      }
+      for (const { start, end } of attached) {
+        // Saved reports are checked, not annotated. Revalidate an existing
+        // line marker on every pass, including after a source was replaced.
+        const replacement = showLines || text[start] === '〔'
+          ? locatedPageNotice(unverifiedPage, phrase, span.matches) : unverifiedPage
+        changes.push({ start, end, replacement })
       }
     }
     cursor = span.end
@@ -440,6 +472,7 @@ function compactOmissions(raw: string, safe: string, notice: string) {
   const lines = safe.split(/(?<=\n)/u)
   if (before.length !== lines.length) return safe
   const quote = quoteWarning(notice)
+  const page = pageWarning(notice)
   const omission = warning(raw, true)
   const output: string[] = []
   let previous = ''
@@ -448,7 +481,7 @@ function compactOmissions(raw: string, safe: string, notice: string) {
     const prefix = listItem.exec(line)?.[0]
     if (prefix && source !== line && source.startsWith(prefix) && !source.includes('|') &&
         !source.includes(notice) && !source.includes(quote) && (line.includes(notice) || line.includes(quote))) {
-      const rest = line.slice(prefix.length).replaceAll(notice, '').replaceAll(quote, '').trim()
+      const rest = line.slice(prefix.length).replaceAll(notice, '').replaceAll(quote, '').replaceAll(page, '').trim()
         .replace(/^[（(]|[）)][。.]?$/gu, '').trim().replace(/^(?:同上|ibid\.?|상동)\s*[,，]?\s*/iu, '')
       if (!rest || /^(?:pp?\.\s*\d+(?:\s*[-–—,，、]\s*\d+)*|第\s*\d+\s*[页頁]|\d+\s*(?:쪽|ページ))$/iu.test(rest)) {
         const family = prefix.replace(/\d+/u, '#')
@@ -464,13 +497,13 @@ function compactOmissions(raw: string, safe: string, notice: string) {
   return output.join('')
 }
 
-function display(text: string, papers: Paper[], literature: boolean) {
+function display(text: string, papers: Paper[], literature: boolean, showLines = false) {
   const notice = warning(text)
   let fence = '', references = false, paragraph = '', entry = ''
   const output: string[] = []
   function flush() {
     if (entry) output.push(referenceItem(entry, papers, notice))
-    if (paragraph) output.push(filterProse(paragraph, papers, notice, literature))
+    if (paragraph) output.push(filterProse(paragraph, papers, notice, literature, showLines))
     entry = paragraph = ''
   }
   function literal(value: string) {
@@ -552,5 +585,5 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
   if (!plan && !explicit) return
   const papers = plan ? reviewedPapers(history, plan.index) : []
   const literature = (plan?.input as { purpose?: string } | undefined)?.purpose === 'literature'
-  return text => display(text, papers, literature)
+  return text => display(text, papers, literature, true)
 }

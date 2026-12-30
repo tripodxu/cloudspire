@@ -24,9 +24,9 @@ function turn() {
     add('ResearchStudy', input, result)
     return result
   }
-  function read(paper: typeof first, abstract = false, date = String(paper.year)) {
+  function read(paper: typeof first, abstract = false, date = String(paper.year), extra: string[] = []) {
     const quote = 'A distinct body finding in ' + paper.title + '.'
-    const text = [paper.title, paper.author, date, paper.doi, abstract ? 'Abstract' : 'Results', quote].join('\n')
+    const text = [paper.title, paper.author, date, paper.doi, abstract ? 'Abstract' : 'Results', quote, ...extra].join('\n')
     const name = paper.title + '.txt'
     const lines = text.split('\n')
     add('Read', { file_path: name }, {
@@ -82,7 +82,7 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   publish(valid)
   expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
   for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote),
-    '“' + basis.quote + '” (Fixture, 2020, p. 99)']) {
+    '“' + basis.quote + '” (Fixture, 2020, p. 99)', '“' + basis.quote + '” (〔unverified page · L42〕)']) {
     publish(bad)
     const rejected = s.run(review)
     expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
@@ -416,7 +416,7 @@ test('consecutive rejected citation items omit orphan page locators without losi
     const out = checked(text)
     const notice = '- 〔未核验的引证已省略〕'
     expect(out).toBe([notice, ...findings.map((line, i) =>
-      i === 0 || i === 3 ? line.replace(unknown, '〔引文未核验〕') : line), notice].join(newline))
+      i === 0 || i === 3 ? line.replace(unknown, '〔引文未核验〕').replace('第 39 页', '〔页码未核验〕') : line), notice].join(newline))
     expect(checked(out)).toBe(out)
   }
 })
@@ -435,12 +435,64 @@ test('omission notices are local to a list, language and indentation, including 
   }
 })
 
+test('a rejected quote cannot retain an attached page number or acquire a receipt location', () => {
+  const { rows, assessment } = reviewed()
+  const checked = studyPublicationFilter(rows)!
+  const unknown = '“A different finding not printed in the paper.”'
+  for (const text of [
+    'The estimate was 13.1 mm. ' + unknown + ' (p. 345).',
+    'The estimate was 13.1 mm. Fixture et al. (2020), pp. 345–347: “' + assessment.check.quote + '”',
+    '13.1 mm。原文：' + unknown + '（第 345 页）。',
+    '13.1 mm。原文：' + unknown + '（同上，p. 345）。',
+    '13.1 mm. ' + unknown + ' (Ibid., pp. 345, 347).',
+    '| 13.1 mm | ' + unknown + ' (p. 345) |',
+  ]) {
+    const shown = checked(text)
+    expect(shown).toContain('13.1 mm')
+    expect(shown).toMatch(/unverified quotation|引文未核验/u)
+    expect(shown).not.toMatch(/345|347|L\d+|different finding|Second fixture/u)
+    expect(checked(shown)).toBe(shown)
+  }
+  for (const text of [
+    unknown + ' (p. 0.05)', unknown + ' p. 23–28 mm', unknown + '. See p. 42 for instructions.',
+  ]) expect(checked(text)).toBe(text.replace(unknown, '〔unverified quotation〕'))
+  const literal = '~~~txt\n' + unknown + ' (p. 345)\n~~~'
+  expect(checked(literal)).toBe(literal)
+})
+
+test('a local locator uses this exact quotation, not the reviewed seed, an inline page label or another edition', () => {
+  const s = turn()
+  s.run(s.plan)
+  const basis = s.read(first, false, '2020', [
+    '[PDF 8 | Journal 243]', 'Comparison at matched sites', 'excluded incomplete winters.',
+    'A second definition is possible.', 'A second definition is possible.',
+  ])
+  const check = s.read(other)
+  expect(s.run({ action: 'review', assessments: [
+    { id: 'a', verdict: 'supported', claim: 'Both report findings.', basis, check },
+  ] }).status).toBe('reviewed')
+  const filter = studyPublicationFilter(s.rows)!
+  const exact = '“Comparison at matched sites excluded incomplete winters.”'
+  const requested = exact + ' (p. 243)'
+  const located = exact + ' (〔unverified page · L8–9〕)'
+  expect(filter(exact)).toBe(exact)
+  expect(filter(requested)).toBe(located)
+  expect(filter(located)).toBe(located)
+  expect(filter(located.replace('L8–9', 'L42'))).toBe(located)
+  expect(filter('“A second definition is possible.” (p. 12)')).not.toMatch(/possible|12|L\d+/u)
+  const ambiguous = '“A distinct body finding in”'
+  expect(filter(ambiguous + ' (p. 243)')).toBe(ambiguous + ' (〔unverified page〕)')
+  expect(filter(ambiguous + ' (Fixture, 2020, p. 243)')).toBe(ambiguous + ' (Fixture, 2020, 〔unverified page · L6〕)')
+  s.read({ ...first, doi: '10.0000/new-edition' })
+  expect(studyPublicationFilter(s.rows)!(located)).not.toMatch(/L8|matched sites/u)
+})
+
 test('a trailing parenthetical attribution must match the quoted body in the same item', () => {
   const { rows, assessment } = reviewed()
   const checked = studyPublicationFilter(rows)!
   for (const tail of [' (Fixture, 2020)', '（Fixture, 2020, p. 6）', ' (Fixture et al., 2020)']) {
     const valid = '“' + assessment.basis.quote + '”' + tail
-    expect(checked(valid)).toBe(valid.replace('p. 6', '〔unverified page〕'))
+    expect(checked(valid)).toBe(valid.replace('p. 6', '〔unverified page · L6〕'))
     const wrong = checked('“' + assessment.check.quote + '”' + tail)
     expect(wrong).not.toMatch(/Second fixture study|Fixture|2020|p\. 6/u)
     expect(wrong).toMatch(/quotation|引文/u)
@@ -459,7 +511,7 @@ test('unverified pages neither authorize a locator nor erase the verified quotat
   const checked = studyPublicationFilter(rows)!
   const quote = '“' + assessment.basis.quote + '”'
   for (const locator of ['p. 999', 'p. 1234', 'pp. 1234–1235', '第 1234 页']) {
-    const notice = locator.includes('页') ? '〔页码未核验〕' : '〔unverified page〕'
+    const notice = locator.includes('页') ? '〔页码未核验 · L6〕' : '〔unverified page · L6〕'
     for (const text of [
       quote + ' (Fixture, 2020, ' + locator + ')',
       'Fixture et al. (2020, ' + locator + ') reported ' + quote,
@@ -473,7 +525,7 @@ test('unverified pages neither authorize a locator nor erase the verified quotat
     }
   }
   const withPage = quote + ' (Fixture, 2020, p. 1234), DOI: '
-  expect(checked(withPage + first.doi)).toBe(withPage.replace('p. 1234', '〔unverified page〕') + first.doi)
+  expect(checked(withPage + first.doi)).toBe(withPage.replace('p. 1234', '〔unverified page · L6〕') + first.doi)
   expect(checked(withPage + other.doi)).not.toContain(other.doi)
   for (const bad of ['Fixture, 2020, 2021', 'Fixture, 2020, p. 1234, 2021',
     'Fixture, 2020, p. 12, DOI: ' + other.doi, 'Example, 2021, p. 1234', 'Fixture, 2019, p. 999']) {
@@ -493,7 +545,7 @@ test('a formatted page attribution binds the quotation to that paper, including 
   const checked = studyPublicationFilter(rows)!
   for (const locator of ['Fixture et al. (2020), p. 8: ', 'Fixture 2020，p. 8：  \n  > ', 'Fixture 2020，第 8 页：']) {
     const valid = locator + '“' + assessment.basis.quote + '”'
-    expect(checked(valid)).toBe(valid.replace(/p\. 8|第 8 页/u, locator.includes('页') ? '〔页码未核验〕' : '〔unverified page〕'))
+    expect(checked(valid)).toBe(valid.replace(/p\. 8|第 8 页/u, locator.includes('页') ? '〔页码未核验 · L6〕' : '〔unverified page · L6〕'))
     const wrong = checked(locator + '“' + assessment.check.quote + '”')
     expect(wrong).not.toContain(assessment.check.quote)
     expect(wrong).toMatch(/quotation|引文/)
@@ -511,7 +563,7 @@ test('Markdown code marks around cited words do not turn a fabricated or swapped
     ['Fixture et al. (2020) wrote: \x60', '\x60'],
   ]) {
     const valid = open + assessment.basis.quote + close
-    expect(checked(valid)).toBe(valid.replace('p. 8', '〔unverified page〕'))
+    expect(checked(valid)).toBe(valid.replace('p. 8', '〔unverified page · L6〕'))
     for (const falseQuote of [assessment.check.quote, 'A quite different result.', assessment.basis.quote.replace('distinct', 'dis-tinct')]) {
       const result = checked(open + falseQuote + close)
       expect(result).not.toContain(falseQuote)
