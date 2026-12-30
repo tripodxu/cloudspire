@@ -61,7 +61,9 @@ export function migrateTrees(db: Database) {
     } else {
       // Preserve extensions when upgrading notebooks that predate resource tracking.
       const update = db.query('UPDATE trees SET document=? WHERE owner=? AND id=?')
-      for (const row of db.query<{ owner: string, id: string, document: string }, []>('SELECT owner,id,document FROM trees').iterate()) {
+      // A failed migration must not leave a cached cursor partway through the next retry.
+      using rows = db.prepare<{ owner: string, id: string, document: string }, []>('SELECT owner,id,document FROM trees')
+      for (const row of rows.iterate()) {
         const old = JSON.parse(row.document)
         if (old.version !== 1 || old.id !== row.id) changed()
         const next = storedTreeSchema.parse({ ...old, version: 2, resources: old.resources ?? emptyResources() })
