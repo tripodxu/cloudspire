@@ -13,7 +13,7 @@ import { type Paper, type SourceSelection } from './model.js'
 import { executePaperTool } from './operations.js'
 import * as pdf from './pdf.js'
 import { createSyntheticPdf } from './pdfFixture.js'
-import { addNote, annotationRef, catalog, details, grantedPaperSource, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, selectedCatalog, visibleNotes, type PaperAccess } from './reading.js'
+import { addNote, annotationRef, catalog, details, grantedPaperSource, paperOverview, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, selectedCatalog, visibleNotes, type PaperAccess } from './reading.js'
 import { comparePapers } from './relationships.js'
 import { PaperStore } from './storage.js'
 
@@ -166,6 +166,59 @@ test('managed PDF fingerprint, chapter reads, excerpts, evidence links, referenc
   l.pick(current)
   expect(await resolveWithAnchor(l.op, ref)).toEqual({ status: 'stale' })
   expect((await visibleNotes(l.op, current)).notes).toEqual([])
+})
+
+test('paper overview prioritizes a direct citation beyond the sample without following a second hop', async () => {
+  using l = library()
+  const add = (id: string, lines: string[]) => l.add(id, '10.1234/' + id, createSyntheticPdf([['Results', ...lines]]))
+  const seed = await add('seed', ['Rainfall changed in winter.', 'References', '10.1234/outside', '10.1234/target'])
+  const unrelated = []
+  for (let i = 0; i < 11; i++) unrelated.push(await add('other' + i, ['A calibration example for instrument ' + i + '.']))
+  const target = await add('target', ['Under independent sampling the change vanished.', 'References', '10.1234/next'])
+  const next = await add('next', ['A second hop should stay out of the sample.'])
+  const outside = await add('outside', ['This paper was never selected.'])
+  const ids = l.pick(seed, ...unrelated, target, next)
+  const search = await paperRun(l.op).search('papers', 'paper', { query: 'rainfall', sourceIds: ids, limit: 8 })
+  if (search.status !== 'ok') throw Error('No selected match')
+  expect(search.page.refs.map(ref => ref.sourceId)).toEqual([ids[0]!])
+  const ordinary = await paperOverview(l.op)
+  expect(ordinary.refs.map(ref => ref.sourceId)).toEqual(ids.slice(0, 12))
+  const references = await paperRun(l.op).search('papers', 'paper', { query: 'target', sourceIds: [ids[0]!], limit: 8 })
+  if (references.status !== 'ok' || !references.page.refs.length) throw Error('Expected a bibliography match')
+  expect(await paperOverview(l.op, references.page.refs)).toEqual(ordinary)
+  const hit = search.page.refs[0]!
+  for (const invalid of [{ ...hit, revision: 'previous' }, { ...hit, digest: 'a'.repeat(64) }]) {
+    expect(await paperOverview(l.op, [invalid])).toEqual(ordinary)
+  }
+  const inspected = spyOn(l.store, 'managed')
+  try {
+    const sample = await paperOverview(l.op, search.page.refs)
+    expect(sample.refs[0]?.sourceId).toBe(ids[12])
+    expect(sample.refs).toHaveLength(12)
+    expect(sample.incomplete).toBeTrue()
+    expect(inspected).toHaveBeenCalledTimes(12)
+    expect(sample.refs.some(ref => ref.sourceId === ids[13] || ref.sourceId === outside.attachments[0]!.sourceId)).toBeFalse()
+    expect(await resolveWithAnchor(l.op, sample.refs[0]!)).toMatchObject({
+      status: 'verified', quote: 'Under independent sampling the change vanished.',
+    })
+    l.pick(seed, ...unrelated, next)
+    expect((await paperOverview(l.op, search.page.refs)).refs.map(ref => ref.sourceId)).toEqual(ids.slice(0, 12))
+  } finally {
+    inspected.mockRestore()
+  }
+  // A non-sampled edition still participates in deciding whether a DOI
+  // has a unique target. Losing it changes the grant during this read.
+  l.pick(seed, ...unrelated, target, next)
+  const read = l.store.units.bind(l.store)
+  const selection = spyOn(l.store, 'units').mockImplementationOnce((...args) => {
+    l.op.picks = l.op.picks.slice(0, -1)
+    return read(...args)
+  })
+  try {
+    await expect(paperOverview(l.op, [hit])).rejects.toThrow()
+  } finally {
+    selection.mockRestore()
+  }
 })
 
 test('discovery finds a rare contrary result behind repeated hits, balances works and exposes only resolvable locations', async () => {

@@ -55,7 +55,7 @@ type Access<K extends Kind = Kind> = {
   scopeId: string
   sourceIds: readonly string[]
   source: Required<ResearchSource> & { kind: K; readUnit: ReadPaperUnit }
-  overview?(signal: AbortSignal): Promise<ResearchPage>
+  overview?(signal: AbortSignal, matches?: readonly EvidenceRef[]): Promise<ResearchPage>
   locate?(ref: EvidenceRef, signal: AbortSignal): Promise<GitHubAnchor>
 }
 
@@ -409,7 +409,9 @@ export async function withSources<T>(
           }
           if (overview && !missing.has('unavailable') && !missing.has('stale')) {
             check(signal)
-            const page = researchPageSchema.parse(await overview(signal))
+            const page = researchPageSchema.parse(kind === 'paper' && hits.length
+              ? await overview(signal, hits.map(hit => hit.ref))
+              : await overview(signal))
             check(signal)
             pages++
             if (page.incomplete) missing.add('incomplete')

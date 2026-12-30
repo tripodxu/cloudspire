@@ -10,6 +10,7 @@ import { card, catalogText, matchesFilter, type CatalogFilter, type CatalogMatch
 import { groundedNote } from './noteCitations.js'
 import type { PaperUnit } from './pdf.js'
 import { isSectionHeading } from './pdfLayout.js'
+import { referenceWindow, type Citation } from './references.js'
 import type { StoredSource } from './storage.js'
 import { createPaperSource, originalBytes, paperRef, storageReader } from './source.js'
 
@@ -57,15 +58,22 @@ export function grantedPaperSource(op: PaperAccess) {
 
 const overviewSections = ['abstract', 'methods', 'results', 'discussion', 'conclusion', 'experiments', 'introduction']
 
+function matchedBody(op: PaperAccess, ref: EvidenceRef) {
+  const { kind, scopeId, sourceId, revision, unitId, start, end, digest } = ref
+  const unit = op.store.unit(sourceId, unitId)
+  return unit && unit.section !== 'references' && end <= unit.text.length &&
+    createEvidenceRef({ kind, scopeId, sourceId, revision, unitId, text: unit.text }, start, end).digest === digest
+}
+
 // Headings and the language of the question need not match. Sample actual
 // paragraphs, using distributed windows for PDFs without recognized sections.
 // Only original anchors leave the owner. A consumer still has to resolve them.
-export async function paperOverview(op: PaperAccess): Promise<ResearchPage> {
+export async function paperOverview(op: PaperAccess, matches: readonly EvidenceRef[] = []): Promise<ResearchPage> {
   const documents = op.picks.filter(pick => pick.sourceRevision)
-  const perDocument: EvidenceRef[][] = []
+  const samples = new Map<string, EvidenceRef[]>()
   const limit = 12
   let incomplete = documents.length > limit
-  for (const { sourceId } of documents.slice(0, limit)) {
+  async function sampleDocument(sourceId: string) {
     const { attachment } = selected(op, sourceId)
     const source = op.store.source(sourceId)
     if (!attachment || !source || !await originalBytes(op.store, source, op.external, op.signal)) {
@@ -108,9 +116,40 @@ export async function paperOverview(op: PaperAccess): Promise<ResearchPage> {
         sample(op.store.units(sourceId, offset, Math.min(stride, 12)))
       }
     }
-    perDocument.push(excerpts)
+    samples.set(sourceId, excerpts)
   }
-  for (const { sourceId } of documents.slice(0, limit)) selected(op, sourceId)
+
+  // Spend the same overview allowance on the verified hits and their direct
+  // citations. Only the caller's literal matches can seed the reference window.
+  const expected = matches.length && documents.length > 1 ? op.picks.map(pick => ({ ...pick })) : undefined
+  if (expected) {
+    const cited = new Set<string>()
+    const records = expected.map(pick => ({ sourceId: pick.sourceId, ...selectedRecord(op, pick) }))
+    const window = referenceWindow(op, records)
+    const hits = matches.slice(0, 8)
+    for (const [index, { sourceId, paper, attachment }] of records.entries()) {
+      const matched = hits.filter(ref => ref.kind === 'paper' && ref.scopeId === op.store.scopeId &&
+        ref.sourceId === sourceId && ref.revision === attachment?.revision)
+      if (!matched.length || !window.begin(index)) continue
+      await sampleDocument(sourceId)
+      if (!matched.some(ref => matchedBody(op, ref))) continue
+      const links: Citation[] = []
+      window.collect(index, links)
+      for (const { to } of links) {
+        if (to && records.some(r => r.sourceId === to && r.attachment && r.paper.workId !== paper.workId)) cited.add(to)
+      }
+    }
+    incomplete ||= !!window.nextCursor
+    documents.sort((a, b) => Number(cited.has(b.sourceId)) - Number(cited.has(a.sourceId)))
+  }
+  for (const { sourceId } of documents) {
+    if (samples.size === limit) break
+    if (!samples.has(sourceId)) await sampleDocument(sourceId)
+  }
+  // Uniqueness also depended on editions outside the returned sample.
+  if (expected) reviewPicks(op, expected)
+  else for (const sourceId of samples.keys()) selected(op, sourceId)
+  const perDocument = documents.flatMap(({ sourceId }) => samples.has(sourceId) ? [samples.get(sourceId)!] : [])
   const refs: EvidenceRef[] = []
   // Give each selected document a turn before adding a second passage.
   for (let round = 0; perDocument.some(rows => rows.length > round); round++) {

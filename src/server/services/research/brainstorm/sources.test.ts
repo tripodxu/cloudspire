@@ -117,6 +117,32 @@ function fixture(ids = ['same'], privateIds: string[] = []) {
 }
 
 describe('borrow only the explicitly selected, currently owned sources', () => {
+  test('paper overview receives only verified literal anchors and adds checked background within one page', async () => {
+    const f = fixture()
+    const hit = f.ref('paper')
+    const lead = f.ref('paper', 'second')
+    const owner = f.ports.paperHost!
+    let calls = 0
+    f.ports.paperHost = { withSource: (input, use) => owner.withSource(input, access => use({
+      ...access,
+      async overview(signal, hits) {
+        calls++
+        expect(signal.aborted).toBeFalse()
+        expect(hits).toEqual([hit])
+        return { refs: [hit, lead], incomplete: false }
+      },
+    })) }
+    await f.use(async readers => {
+      expect((await readers.search('paper', ['ABI'])).hits).toHaveLength(1)
+      expect(calls).toBe(0)
+      const result = await readers.search('paper', ['ABI', 'fixture'], true)
+      expect(result.coverage).toEqual({ kind: 'paper', pages: 3, verified: 2, gaps: [] })
+      expect(result.hits.map(row => [row.ref, row.overview])).toEqual([[hit, undefined], [lead, true]])
+      expect(readers.networkRequests()).toBe(0)
+      expect(calls).toBe(1)
+    })
+  })
+
   test('only model excerpts hide suspect notation, even for a cropped anchor or duplicate source', async () => {
     const f = fixture()
     const text = '🧪 4ab yields 6xy.'

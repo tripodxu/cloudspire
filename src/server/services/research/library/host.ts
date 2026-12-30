@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
-import { resolveResearchSelection, type ResearchSelection } from '../../../../shared/research.js'
+import { resolveResearchSelection, type EvidenceRef, type ResearchSelection } from '../../../../shared/research.js'
 import { getClaudeConfigHomeDir } from '../../../../utils/envUtils.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import { migrationMaintenance } from '../../../migrationMaintenance.js'
@@ -18,7 +18,7 @@ export type ScopedPaperSource = {
   scopeId: string
   sourceIds: readonly string[]
   source: ReturnType<typeof grantedPaperSource>
-  overview?: (signal: AbortSignal) => ReturnType<typeof paperOverview>
+  overview?: (signal: AbortSignal, matches?: readonly EvidenceRef[]) => ReturnType<typeof paperOverview>
 }
 
 export type PaperWorkspace = {
@@ -358,9 +358,9 @@ export class PaperHost {
     try {
       const output = await use({
         scopeId, sourceIds: Object.freeze(sourceIds),
-        overview: cancel => migrationMaintenance.track(read(cancel, access => {
+        overview: (cancel, matches) => migrationMaintenance.track(read(cancel, access => {
           reviewPicks(access, expectedPicks)
-          return paperOverview(access)
+          return paperOverview(access, matches)
         })),
         source: {
           kind: 'paper',
