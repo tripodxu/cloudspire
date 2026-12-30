@@ -149,6 +149,7 @@ const studyStatuses: Record<string, string[]> = {
   compare: ['compatible', 'conditional', 'incompatible', 'incomplete', 'revise'],
   analyze: ['computed', 'revise'],
   series: ['computed', 'revise'],
+  trial: ['recorded', 'waiting', 'incomplete', 'revise'],
   review: ['reviewed', 'partial', 'revise'],
 }
 
@@ -158,13 +159,17 @@ function safeAction(value: unknown) {
 
 const issueLabels = new Set([
   'plan', 'objective', 'alignment', 'coverage', 'table', 'source', 'quote', 'identity', 'execution', 'dependent',
-  'reversal', 'limitation', 'delivery', 'truncated', 'citation',
+  'reversal', 'limitation', 'delivery', 'truncated', 'citation', 'conflict',
   'timestamp', 'interval', 'level', 'variable', 'unit', 'variable_unit', 'statistic_unit', 'forecast_type',
   'lead', 'footprint', 'grid', 'validity', 'projection', 'resolution', 'longitude', 'sampling', 'overlap',
   'chronology', 'holdout', 'lookahead', 'split', 'statistic', 'dimension',
 ])
 
 const choices = {
+  eventMetric: ['csi', 'ets'], eventOperator: ['gt', 'lt', 'gte', 'lte'],
+  trialStep: ['control', 'repair', 'sensitivity', 'replication'],
+  trialState: ['observed', 'failed', 'mismatch'], mismatch: ['format', 'sample', 'metric', 'value'],
+  verification: ['matched'],
   skillSign: ['positive', 'negative', 'zero', 'undefined'],
   raw: ['raw'], sign: ['positive', 'negative', 'sensitive', 'zero'],
   stamp: ['start', 'end', 'instant'], comparison: ['gt', 'gte', 'lt', 'lte', 'eq'],
@@ -205,8 +210,29 @@ const seriesSettings: Projection = {
 }
 const halfFields = numbers('count', 'mae', 'bias')
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const contingency: Projection = {
+  hits: count, misses: count, falseAlarms: count, correctNegatives: count,
+  ...numbers('pod', 'far', 'frequencyBias', 'csi', 'ets'),
+}
+const trialFields: Projection = {
+  step: 'trialStep', state: 'trialState', reason: 'mismatch', verification: 'verification', repairs: count,
+}
+const discoveryFields: Projection = {
+  searches: count, failed: count, empty: count, unavailable: count, partial: count, candidates: count,
+  omitted: count, incomplete: 'boolean',
+}
 const analysisFields: Projection = {
   ...statsFields, aggregate: statsFields,
+  event: {
+    metric: 'eventMetric', operator: 'eventOperator', total: count, observed: count,
+    ...numbers('durationHours', 'threshold', 'baseRate'), estimate: contingency, baseline: contingency,
+    delta: numbers('csi', 'ets'),
+    changes: { recoveredMisses: count, lostHits: count, newFalseAlarms: count, removedFalseAlarms: count },
+    leaveOneOut: {
+      higher: count, lower: count, tied: count, unavailable: count, reversals: count,
+      firstReversal: value => count(value) && value !== 0, ...numbers('minimum', 'maximum'),
+    },
+  },
   pairReview: {
     ...numbers('pairedRows', 'excludedRows'), verified: 'boolean', independent: 'boolean', scope: 'raw',
     signRobustness: 'sign', firstHalf: halfFields, secondHalf: halfFields,
@@ -300,7 +326,8 @@ const validationFields = new Set([
   'baseline', 'keys', 'missing', 'time', 'series', 'quality', 'column', 'value', 'at', 'from', 'to',
   'resume', 'assessments', 'id', 'claim', 'verdict', 'basis', 'check', 'limitation', 'change',
   'quote', 'metric', 'observation', 'utc', 'paper', 'title', 'doi', 'author', 'year', 'deliveries', 'write', 'read',
-  'name', 'offset', 'text', 'compare', 'stage', 'after', 'commit',
+  'name', 'offset', 'text', 'compare', 'stage', 'after', 'commit', 'arxiv', 'papers', 'relation', 'cohort',
+  'step', 'parent', 'reproduce', 'event', 'validTime', 'operator', 'threshold', 'durationHours',
 ])
 
 function knownIssueCodes(issues: { code?: unknown }[]) {
@@ -374,6 +401,9 @@ const reviewAdvice = {
     ['Multiple DOIs in the header.', 'doi'],
     ['No verified article DOI in this header.', 'doi'],
     ['DOI does not match this article.', 'doi'],
+    ['Conflicting arXiv identifiers.', 'arxiv'],
+    ['Copy the exact arXiv identifier and version from the header of this original.', 'arxiv'],
+    ['Supply the article DOI, exact arXiv identifier or both author and publication year from this header.', 'missingIdentity'],
     ['Supply the article DOI or both author and publication year from this header.', 'missingIdentity'],
     ['Locate each paper in original text with title and identifier before citing findings.', 'missingIdentity'],
     ['Check the author against the byline of this paper.', 'author'],
@@ -443,10 +473,16 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
-    const reviewed = action === 'review' && (details === undefined || isDeepStrictEqual(details, result))
+    const consistent = details === undefined || isDeepStrictEqual(details, result)
+    const trial = consistent && action === 'trial' && result.status === 'recorded'
+      ? projectStatistics(result.trial, trialFields) : undefined
+    const discovery = consistent && action === 'inspect' && result.status === 'working'
+      ? projectStatistics(result.discovery, discoveryFields) : undefined
+    const reviewed = consistent && action === 'review'
     const counts = reviewed ? reviewCounts(result) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
       ...(reviewed && result.status === 'revise' && reviewEvidence(result.issues ?? [], result.repair)),
+      ...(trial?.state && trial.step ? { trial } : {}), ...(discovery && { discovery }),
       ...(counts && { reviewCounts: counts }),
       ...((restartReason === 'resume' || restartReason === 'objectives') && { restartReason }),
       ...(sourceHash && { sourceHash }), ...(statistics && { statistics }), ...(settings && { settings }),

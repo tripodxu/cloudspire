@@ -244,6 +244,42 @@ test('review diagnostic distinguishes a rejected resume from missing objectives 
   }
 })
 
+test('research diagnostics keep tested event scores and attempts separate from arbitrary tool text', () => {
+  const summary = (data: { action: string } & Record<string, unknown>) =>
+    summarizeStudyResult(data.action, JSON.stringify(data), false, data)
+  const event = {
+    metric: 'ets', operator: 'lte', durationHours: 12, threshold: -1, total: 5, observed: 3, baseRate: 0.6,
+    estimate: { hits: 2, misses: 1, falseAlarms: 1, correctNegatives: 1, csi: 0.5, ets: 1 / 11 },
+    baseline: { hits: 1 }, changes: { recoveredMisses: 1 }, delta: { csi: 0.25, ets: null },
+    leaveOneOut: { higher: 3, lower: 2, unavailable: 0, reversals: 2, firstReversal: 4 },
+  }
+  const data = { action: 'analyze', status: 'computed', statistics: { event: {
+    ...event, unit: 'private', validTime: 'private', table: 'private', stations: [12],
+    changes: { ...event.changes, unexpected: 'private', lostHits: -1, newFalseAlarms: 0.1 },
+  } } }
+  expect(summary(data)).toHaveProperty('statistics.event', event)
+  expect(summary({ ...data, status: 'revise' })).not.toHaveProperty('statistics')
+  const run = { action: 'trial', status: 'recorded', trial: {
+    step: 'repair', state: 'mismatch', reason: 'metric', repairs: 1, source: 'private', reproduce: { value: 4 },
+  } }
+  expect(summary(run)).toEqual({
+    action: 'trial', status: 'recorded', trial: { step: 'repair', state: 'mismatch', reason: 'metric', repairs: 1 },
+    issueCodes: [], issueCount: 0, receiptCount: 0, blocked: 0,
+  })
+  expect(summary({ ...run, trial: { state: 'private', step: 'private' } })).not.toHaveProperty('trial')
+  expect(summary({ ...run, status: 'waiting' })).not.toHaveProperty('trial')
+  const look = summary({ action: 'inspect', status: 'working', discovery: {
+    searches: 2, candidates: 3, partial: -3, incomplete: true, leads: [{ url: 'private' }],
+  } })
+  expect(look).toHaveProperty('discovery', { searches: 2, candidates: 3, incomplete: true })
+  const claim = summary({ action: 'review', status: 'revise', issues: [
+    { code: 'identity', advice: 'Conflicting arXiv identifiers. Use a single original and its exact printed version.' },
+    { code: 'conflict', advice: 'private' },
+  ] })
+  expect(claim).toMatchObject({ issueCodes: ['identity', 'conflict'], evidenceIssues: { arxiv: 1 } })
+  expect(JSON.stringify([summary(data), summary(run), claim, look])).not.toContain('private')
+})
+
 test('only fixed issue codes survive, including repeated diagnoses and an unknown code with private content', () => {
   const result = summarizeStudyResult('review', JSON.stringify({
     action: 'review', status: 'revise', statistics: { mean: 100 }, sourceHash: 'abcde1234567',
