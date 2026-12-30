@@ -204,7 +204,8 @@ export class ResearchSession {
       signal.throwIfAborted()
       report({ stage, loaded: this.loaded, runs: [...runs], model,
         ...(stage === 'ready' && folder && { folder }),
-        ...(stage === 'ready' && tables && { tables, paperReading }) })
+        ...(stage === 'ready' && tables && { tables }),
+        ...(stage === 'ready' && paperReading && { paperReading }) })
     }
     signal.throwIfAborted()
     if (request.tree || request.atNode) {
@@ -378,16 +379,24 @@ export class ResearchSession {
         return update('ready')
       }
     }
-    if ((!request.innovate || request.implicitReading === 'github') && !request.samples.length) {
-      const scope = request.implicitReading ?? sourceReadingScope(request.question)
+    const scope = request.samples.length ? undefined : request.implicitReading ?? sourceReadingScope(request.question)
+    const lookup = scope === 'papers' && paperSearch.test(request.question)
+    const localLookup = this.localOnly && lookup
+    if ((!request.innovate || request.implicitReading === 'github' || localLookup) && !request.samples.length) {
       if (!scope) return update('ready')
       update('reading')
-      const terms = scope === 'papers' && paperSearch.test(request.question) ? paperLookupTerms(request.question) : undefined
-      const paperReading = scope !== 'github' ? await this.papers?.readEvidence(terms) : undefined
+      const terms = lookup ? paperLookupTerms(request.question) : undefined
+      paperReading = scope !== 'github' ? await this.papers?.readEvidence(terms) : undefined
       signal.throwIfAborted()
-      const repositoryReading = scope !== 'papers' ? await this.github?.readEvidence() : undefined
-      signal.throwIfAborted()
-      return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading, ...(folder && { folder }) })
+      if (scope === 'papers') {
+        // Keep directed hits visible with innovation enabled. No match means
+        // there is no basis to start a general study in place of the lookup.
+        if (!request.innovate || !paperReading?.papers.some(row => row.items.length)) return update('ready')
+      } else {
+        const repositoryReading = await this.github?.readEvidence()
+        signal.throwIfAborted()
+        return report({ stage: 'ready', loaded: this.loaded, runs, paperReading, repositoryReading, ...(folder && { folder }) })
+      }
     }
     const trials = request.samples.length && !tables
       ? await prepareAssistantTrials(request.samples, request.question, language, signal, request.tableFollowUp ? this.tables : undefined)
@@ -404,10 +413,10 @@ export class ResearchSession {
     signal.throwIfAborted()
     if (trials && selection.localTrialVersion !== 1) changed()
     const inputs = trials ?? [prepareStudy({
-      ...request, materials: this.excerpts, localOnly: this.localOnly,
+      ...request, materials: localLookup ? [] : this.excerpts, localOnly: this.localOnly,
       // A mixed question can itself contain private field names and values.
       ...(tables && { question: '' }),
-    }, language, selection, this.papers, this.github, target,
+    }, language, selection, this.papers, localLookup ? undefined : this.github, target,
     t(this.papers?.readable && this.github?.ids.length ? 'research.assistant.mixedQuestion'
       : this.papers?.readable ? 'research.assistant.paperQuestion' : 'research.assistant.repoQuestion'))]
     const label = inputs[0]?.model ? selection.model?.label : undefined

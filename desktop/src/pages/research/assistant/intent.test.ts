@@ -502,6 +502,10 @@ describe('one composer for research', () => {
         '离线检索已选论文中的“水汽收支”',
         '检索离线文献中的强降水反例',
         '僅用本機已授權資料，追溯論文中的降水假說',
+        '请在本地检索论文中的水汽收支',
+        '在本机搜索“storm surge”相关论文',
+        '只查本地文献库中的“海温”',
+        'Search my local PDFs for “storm surge”',
         'Search offline for papers about vertical shear',
         'Only search the local library for papers on extremes',
       ]) {
@@ -518,11 +522,31 @@ describe('one composer for research', () => {
           loaded: { readable: 0, repositories: ['team/project'] } }), text).toMatchObject({ type: 'error' })
       }
     }
+    const ordinary = 'Find opening hours of the local library'
+    expect(hasResearchSource(ordinary, true)).toBe(false)
+    expect(route(ordinary, false, [], true)).toBeUndefined()
     expect(route('查找水汽收支相关论文', true)).toEqual({ type: 'agent' })
     expect(route('查找水汽收支相关论文', false)).toBeUndefined()
     expect(route('检索“rain shadow”', false, [{ path: 'D:\\team\\study.pdf' }])).toMatchObject({
       type: 'local', implicitReading: 'papers', sync: false,
     })
+  })
+
+  it.each([true, false])('does not replace the selection or invert boolean filters on a local lookup (%s)', enabled => {
+    for (const text of [
+      '只查本地文献库，检索 DOI:10.1234/abc',
+      'Search offline for DOI:10.1234/abc in my selected papers',
+      '本地检索论文中的 https://arxiv.org/abs/2001.12345',
+      '离线检索已选论文中的“wind” AND “rain” NOT “snow”',
+      'Search my local PDFs for "dry" OR "moderate"',
+      'Search my local PDFs for "wind" but not "rain"',
+    ]) {
+      expect(route(text, enabled, [], true), text).toEqual({ type: 'error', key: 'research.assistant.lookupFormat' })
+    }
+    expect(route('离线检索已选论文中的“wind AND rain”', enabled, [], true)).toMatchObject({
+      type: 'local', reuse: true, papers: [], localOnly: true,
+    })
+    expect(route('DOI:10.1234/abc', enabled)).toMatchObject({ type: 'local', papers: [{ identifier: '10.1234/abc' }] })
   })
 
   it('keeps informal offline instructions and incompletely formatted excerpts out of ordinary chat', () => {

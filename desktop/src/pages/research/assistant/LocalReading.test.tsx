@@ -26,6 +26,11 @@ const reading: PaperReading = {
   ],
 }
 
+it('reports only the terms actually searched, even when there is no match', () => {
+  render(<OriginalPassages reading={{ papers: [], incomplete: false, queries: ['dry spells', 'storms'] }} />)
+  expect(screen.getByText('Searched the selected papers separately for dry spells · storms.')).toBeVisible()
+})
+
 it('surfaces exact terms across papers, preserving source text, anchors and access to every other passage', () => {
   const question = 'Does SENSOR_4 capture the “vertical gradient” at private-site-23?'
   const { container } = render(<OriginalPassages reading={reading} question={question} />)

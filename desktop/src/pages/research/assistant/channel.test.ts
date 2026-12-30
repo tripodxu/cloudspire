@@ -827,6 +827,41 @@ test('a directed lookup in the current library searches the selected terms witho
   expect(repositories).not.toHaveBeenCalled()
 })
 
+test.each([true, false])('local paper lookup keeps the matching passages and never sends a model request (%s)', async enabled => {
+  const evidence = { incomplete: false, papers: [{ title: 'Paper', items: [{
+    text: 'storm surge', section: 'results', page: 4, paragraph: 2, ocr: false,
+  }] }] }
+  const readEvidence = vi.fn(async () => evidence)
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  const request = planResearch({ text: '只查本地文献库，检索“storm surge”', attachments: [{ path }],
+    workDir: '', reuse: false, enabled })
+  if (request?.type !== 'local') throw Error('Lost local lookup')
+  startResearch('chat', turn(request))
+  await done()
+  expect(readEvidence).toHaveBeenCalledWith(['storm surge'])
+  expect(active()?.progress?.paperReading).toEqual(evidence)
+  if (enabled) {
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]![0]).toMatchObject({ budget: { calls: 0, tokens: 0 }, chosen: { online: false } })
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('model')
+  } else expect(create).not.toHaveBeenCalled()
+})
+
+test('an empty local lookup cannot substitute a paper overview or a repository for a missing match', async () => {
+  const evidence = { incomplete: true, papers: [{ title: 'Paper', items: [] }] }
+  const readEvidence = vi.fn(async () => evidence)
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  const request = planResearch({ text: 'Search my local PDFs for "observations"', attachments: [{ path }],
+    workDir: '', reuse: false, enabled: true })
+  if (request?.type !== 'local') throw Error('Lost local lookup')
+  startResearch('chat', turn(request))
+  await done()
+  expect(readEvidence).toHaveBeenCalledWith(['observations'])
+  expect(active()?.progress?.paperReading).toEqual(evidence)
+  expect(create).not.toHaveBeenCalled()
+  expect(repositories).not.toHaveBeenCalled()
+})
+
 test('opening a repository event requires an exact fresh match even after it was shown', async () => {
   const item = { url: 'https://github.com/org/x/issues/12', date: '2024-05-01', text: 'New measurements' }
   const evidence = [{ name: 'org/x', incomplete: false, items: [item] }]

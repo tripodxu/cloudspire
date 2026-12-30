@@ -13,6 +13,7 @@ export type PaperPassage = {
 export type PaperReading = {
   papers: { title: string, items: PaperPassage[], version?: string }[]
   incomplete: boolean
+  queries?: string[]
 }
 
 function changed(): never { throw new ApiError(409, null) }
@@ -25,10 +26,11 @@ async function searchPaperText(api: Reader, expectedPicks: SourceSelection[], te
   const sourceIds = expectedPicks.filter(pick => pick.sourceRevision).map(pick => pick.sourceId)
   const refs = new Map<string, EvidenceRef>()
   let incomplete = terms.length > 4
-  if (!sourceIds.length || !terms.length) return { refs: [], incomplete: true }
+  const queries = sourceIds.length ? terms.slice(0, 4) : []
+  if (!queries.length) return { refs: [], incomplete: true, queries }
   await api.post('review', { expectedPicks })
   const limit = 5
-  for (const query of terms.slice(0, 4)) {
+  for (const query of queries) {
     api.signal.throwIfAborted()
     const result = await api.post<ResearchSearchResult>('search', { query, sourceIds, limit })
     if (result.status !== 'ok') changed()
@@ -41,7 +43,7 @@ async function searchPaperText(api: Reader, expectedPicks: SourceSelection[], te
       refs.set(key, ref)
     }
   }
-  return { refs: [...refs.values()], incomplete }
+  return { refs: [...refs.values()], incomplete, queries }
 }
 
 // Return display text only. No file names from other editions, locators,
@@ -75,6 +77,7 @@ export async function readPaperEvidence(
             !quote.trim() || !Number.isInteger(anchor.page) || anchor.page < 1 ||
             !Number.isInteger(anchor.paragraph) || anchor.paragraph < 1 ||
             (anchor.method !== 'text' && anchor.method !== 'ocr')) changed()
+        if (terms && anchor.section === 'references') continue
         papers[index]!.items.push({
           text: quote, section: anchor.section, page: anchor.page, paragraph: anchor.paragraph, ocr: anchor.method === 'ocr',
         })
@@ -84,5 +87,8 @@ export async function readPaperEvidence(
   // No partial page should be published across a concurrent selection change.
   await api.post('review', { expectedPicks })
   api.signal.throwIfAborted()
-  return { papers, incomplete: page.incomplete || papers.some(row => !row.items.length || row.items.some(item => item.ocr)) }
+  return {
+    papers, ...('queries' in page && { queries: page.queries }),
+    incomplete: page.incomplete || papers.some(row => !row.items.length || row.items.some(item => item.ocr)),
+  }
 }

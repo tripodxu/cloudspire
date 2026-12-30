@@ -930,6 +930,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.assistant.tablePapersLimit': "論文與表格僅在本機處理，未呼叫模型。請核對變數、單位和時間範圍，數值吻合不足以證明獨立驗證。",
   'research.assistant.passageMatches': "與問題用詞相符的摘錄",
   'research.assistant.passageOthers': "其餘摘錄（{count}）",
+  'research.assistant.lookupFormat': "本機搜尋會逐一查找詞組。請用引號標示最多 4 個詞組，移除布林運算子。匯入 DOI 或 arXiv 編號請另發訊息。",
+  'research.assistant.lookupSummary': "已在選取的論文中分別查找 {terms}。",
   'research.assistant.passageNoMatch': "本次摘錄未找到相符的用詞，可依頁碼查閱原文。",
   'research.assistant.tableFormat': "請使用 UTF-8 編碼、不含引號的簡單 CSV 或 TSV 檔案。欄名不得重複，每列欄數須與標題列一致。",
   'research.assistant.tableHeaderCount': "{count} 欄",

@@ -930,6 +930,8 @@ export const kr: Record<TranslationKey, string> = {
   'research.assistant.tablePapersLimit': "모델을 호출하지 않고 이 기기에서 논문과 표를 처리했습니다. 변수와 단위, 기간을 확인하세요. 수치가 일치해도 독립적으로 검증되었다고 볼 수 없습니다.",
   'research.assistant.passageMatches': "질문의 용어와 일치하는 발췌문",
   'research.assistant.passageOthers': "나머지 발췌문({count}개)",
+  'research.assistant.lookupFormat': "로컬 검색은 각 구문을 따로 찾습니다. 논리 연산자 없이 최대 4개 구문을 따옴표로 묶으세요. DOI 또는 arXiv 번호 가져오기는 별도 메시지로 요청하세요.",
+  'research.assistant.lookupSummary': "선택한 논문에서 {terms} 구문을 각각 검색했습니다.",
   'research.assistant.passageNoMatch': "이번 발췌문에서 일치하는 용어를 찾지 못했습니다. 표시된 페이지에서 원문을 확인하세요.",
   'research.assistant.tableFormat': "따옴표가 없는 간단한 UTF-8 CSV 또는 TSV 파일을 사용하세요. 열 이름은 중복되지 않아야 하며 각 행의 열 수는 머리글과 같아야 합니다.",
   'research.assistant.tableHeaderCount': "열 {count}개",

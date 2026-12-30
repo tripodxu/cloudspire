@@ -928,6 +928,8 @@ export const en = {
   'research.assistant.tablePapersLimit': "Papers and tables were processed locally without a model. Check the variables, units and time windows. Agreement alone cannot establish independent verification.",
   'research.assistant.passageMatches': "Excerpts matching your terms",
   'research.assistant.passageOthers': "Other excerpts ({count})",
+  'research.assistant.lookupFormat': "Local search checks phrases separately. Use up to four quoted phrases without Boolean operators. Send DOI or arXiv imports separately.",
+  'research.assistant.lookupSummary': "Searched the selected papers separately for {terms}.",
   'research.assistant.passageNoMatch': "No matching terms in these excerpts. Check the cited pages in the original.",
   'research.assistant.tableFormat': "Use a simple UTF-8 CSV or TSV file without quotes. Column names must be unique and every row must have the same number of fields as the header.",
   'research.assistant.tableHeaderCount': "{count} columns",

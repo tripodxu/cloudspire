@@ -930,6 +930,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.assistant.tablePapersLimit': "论文与表格仅在本机处理，未调用模型。请核对变量、单位和时间范围，数值吻合不足以证明独立验证。",
   'research.assistant.passageMatches': "与问题用词匹配的摘录",
   'research.assistant.passageOthers': "其余摘录（{count}）",
+  'research.assistant.lookupFormat': "本机检索会逐个查找词组。请用引号标出最多 4 个词组，去掉布尔运算符。导入 DOI 或 arXiv 编号请另发一条消息。",
+  'research.assistant.lookupSummary': "已在选中论文中分别查找 {terms}。",
   'research.assistant.passageNoMatch': "本次摘录未匹配到问题用词，可按页码回查原文。",
   'research.assistant.tableFormat': "请使用 UTF-8 编码、不含引号的简单 CSV 或 TSV 文件。列名须唯一，每行列数须与表头一致。",
   'research.assistant.tableHeaderCount': "{count} 列",

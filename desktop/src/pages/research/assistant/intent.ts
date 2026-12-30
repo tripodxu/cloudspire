@@ -2,6 +2,7 @@ import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
 import { inventoryQuestion, rowMetric } from './inventoryScope'
+import { hasBooleanLookup } from './passageMatch'
 import { exactStamp, requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
@@ -78,9 +79,10 @@ const repositoryCommand = /^(?:请|請|帮我|幫我|追踪|追蹤|跟踪|跟蹤
 const localDirectives = [
   // Keep the reading verb available to scope the request after the local
   // restriction has been recognized, even without a new path or attachment.
-  /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻][库庫]|[论論]文[库庫]))/gu,
+  /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻]|[论論]文|[检檢]索|搜[索尋]|查找|追溯))/gu,
   /[离離][线線](?=\s*(?:[检檢]索|搜[索尋]|查找|追溯|文[献獻]))|(?<=[检檢]索|查找|搜索)[离離][线線]/gu,
-  /\b(?:offline|local)(?=\s+(?:papers?|library|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline\b/giu,
+  /\b(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline\b/giu,
+  /(?<=\bsearch\s+(?:(?:the|my|our)\s+)?)local(?=\s+library\b)/giu,
   /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
   /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
   /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
@@ -279,7 +281,7 @@ const paperSubject = /[论論]文|文[献獻]|文章|[这這那两兩几幾\d]�
 const repositorySubject = /[仓倉][库庫]|提交记录|发布记录|\b(?:github|repos?|repositor(?:y|ies)|commits?|pull requests?|releases?)\b/iu
 const materialSubject = /[资資]料|材料|原文|附件|\b(?:materials?|sources?|documents?)\b/iu
 const selectedSubject = /刚才|刚刚|之前|前面|上面|上述|已[读讀选選]|已导入|[这這那](?:[一两兩几幾\d]+)?(?:篇|份|批|[个個]|些|[仓倉][库庫])|\b(?:this|these|those|that|both|previous|earlier|selected|imported)\b/iu
-export const paperSearch = /[检檢]索|搜[索尋]|查找|追溯|查(?:本[机機地])?文[献獻]|\b(?:search|find|look up|trace)\b/iu
+export const paperSearch = /[检檢]索|搜[索尋]|查找|追溯|查(?:本[机機地])?\s*文[献獻]|\b(?:search|find|look up|trace)\b/iu
 const readingAction = /[阅閱研解通]读|总结|概括|归纳|梳理|汇总|摘录|分析|调研|[对對]比|比[较較]|\b(?:read|summari[sz]e|review|analy[sz]e|compare|contrast)\b/iu
 const readingTopic = /方法|数据|证据|摘要|结果|结论|发现|讲了|主要内容|异同|不同|区别|差异|更新|变更|变化|发布|\b(?:methods?|data|evidence|results?|conclusions?|findings?|say|about|differ\w*|updates?|changes?|changed|releases?)\b/iu
 const howToRead = /(?:怎么|如何)(?:使用|通过)?(?:阅读|读取|总结|分析|对比|比较|更新|拉取|同步)|\bhow (?:to|can i|do i) (?:read|summari[sz]e|analy[sz]e|compare|update|pull|sync)\b/iu
@@ -840,6 +842,12 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const hasGitHub = request.repositories.length > 0
   const hasSamples = request.samples.length > 0
   if (mixedInput && !hasSamples) return problem()
+  // A local lookup must not replace the current selection with an imported
+  // identifier, or treat a Boolean exclusion as an additional search term.
+  if (!hasSamples && localOnly && paperSearch.test(request.question) &&
+      (request.papers.some(paper => 'identifier' in paper) || hasBooleanLookup(withoutLocalDirectives(request.question)))) {
+    return problem('research.assistant.lookupFormat')
+  }
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
   const wantsFollow = follow.test(request.question)
   const paperFiles = request.folders.length > 0 || request.papers.some(paper => 'path' in paper)

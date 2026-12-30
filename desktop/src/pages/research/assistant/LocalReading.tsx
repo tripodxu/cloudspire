@@ -53,6 +53,9 @@ export function OriginalPassages({ reading, question }: { reading: PaperReading,
     </section>
   })
   return <div className="min-w-0 space-y-3 text-[13px] leading-5">
+    {!!reading.queries?.length && <p className="break-words text-xs text-[var(--color-text-secondary)]">
+      {t('research.assistant.lookupSummary', { terms: reading.queries.join(' · ') })}
+    </p>}
     {reading.papers.some(row => row.version)
       ? !!all.length && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.mixedContext')}</p>
       : <p className="text-xs text-[var(--color-text-secondary)]">{t(match && all.length && !hits.length

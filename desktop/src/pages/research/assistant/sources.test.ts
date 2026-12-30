@@ -142,7 +142,7 @@ it('imports sequentially, chooses the exact PDF and keeps an identifier-only edi
 it('searches only selected original text, resolves the passage once and refuses stale or unavailable searches', async () => {
   const ref = { kind: 'paper', version: 1, sourceId: 'pdf', revision: 'pages', scopeId: 'local',
     unitId: 'para', start: 0, end: 10, digest: 'c'.repeat(64) }
-  let refs = [ref], status = 'ok'
+  let refs = [ref], status = 'ok', section = 'results'
   const { calls } = serve('papers', ({ route, body }) => {
     if (route === 'import') return { items: [receipt] }
     if (route === 'paper') return edition
@@ -155,7 +155,7 @@ it('searches only selected original text, resolves the passage once and refuses 
     if (route === 'locate') {
       expect(body).toEqual({ refs })
       return { status: 'verified', records: [{ status: 'verified', ref, quote: 'Dry spells',
-        anchor: { page: 14, paragraph: 3, section: 'results', method: 'text' } }] }
+        anchor: { page: 14, paragraph: 3, section, method: 'text' } }] }
     }
   })
   const result = await openAssistantPapers('chat', [input], new AbortController().signal, vi.fn())
@@ -163,8 +163,14 @@ it('searches only selected original text, resolves the passage once and refuses 
   const reading = await result.readEvidence(terms)
   expect(calls.slice(-5).map(c => c.route)).toEqual(['review', 'search', 'search', 'locate', 'review'])
   expect(reading.papers[0]?.items).toMatchObject([{ text: 'Dry spells', page: 14, paragraph: 3 }])
-  refs = []
+  expect(reading.queries).toEqual(terms)
+  section = 'references'
   expect((await result.readEvidence(terms)).papers[0]?.items).toEqual([])
+  refs = []
+  const missing = await result.readEvidence([...terms, 'observations', 'pressure', 'not searched'])
+  expect(missing.queries).toEqual([...terms, 'observations', 'pressure'])
+  expect(missing.incomplete).toBe(true)
+  expect(missing.papers[0]?.items).toEqual([])
   refs = [{ ...ref, revision: 'stale' }]
   await expect(result.readEvidence(terms)).rejects.toThrow()
   refs = [ref]

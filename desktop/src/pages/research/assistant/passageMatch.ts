@@ -19,15 +19,26 @@ const generic = new Set((
 const words = new Intl.Segmenter('und', { granularity: 'word' })
 const termLimit = 8
 
-function questionTerms(question: string) {
+const quotedPhrase = /"[^"\n]{1,96}"|“[^”\n]{1,96}”|「[^」\n]{1,96}」|\x60[^\x60\n]{1,96}\x60|(?<!\w)'[^'\n]{1,96}'(?!\w)/gu
+
+// These searches are independent literal matches. Treating a negated term
+// as a positive alternative would silently reverse the requested scope.
+export function hasBooleanLookup(question: string) {
+  const outside = question.normalize('NFKC').replace(quotedPhrase, ' ')
+  return /\b(?:AND|OR)\b|&&|\|\|/.test(outside) ||
+    /\b(?:not|without|exclude|excluding)\b|排除|不包含/iu.test(outside)
+}
+
+function questionTerms(question: string, lookup = false) {
   const candidates = new Map<string, number>()
   function add(raw: string, priority: number) {
     const term = fullTextProjection(raw).trim()
-    if (term.length < 2 || term.length > 96 || !/\p{L}/u.test(term) || generic.has(term)) return
+    if (term.length < 2 || term.length > 96 || !/\p{L}/u.test(term)) return
+    if (generic.has(term) && !(lookup && priority === 3)) return
     candidates.set(term, Math.max(candidates.get(term) ?? 0, priority))
   }
   const rest = question.slice(0, 1024).normalize('NFKC')
-    .replace(/"[^"\n]{1,96}"|“[^”\n]{1,96}”|「[^」\n]{1,96}」|\x60[^\x60\n]{1,96}\x60|(?<!\w)'[^'\n]{1,96}'(?!\w)/gu, raw => {
+    .replace(quotedPhrase, raw => {
       add(raw.slice(1, -1), 3)
       return ' '
     })
@@ -45,12 +56,12 @@ function questionTerms(question: string) {
 }
 
 const lookupWords = new Set((
-  'search find local offline library selected authorized trace look query through sources within ' +
+  'search find local offline library selected authorized trace look query through sources within pdfs documents ' +
   '只用 只查 本地 本机 本機 离线 離線 查找 追溯 检索 檢索 搜索 搜尋 资料 資料 已选 已選 授权 授權 文献库 文獻庫'
 ).split(' '))
 
 export function paperLookupTerms(question: string) {
-  const terms = questionTerms(question)
+  const terms = questionTerms(question, true)
   const explicit = terms.some(([, priority]) => priority === 3)
   return terms.filter(([term, priority]) => explicit ? priority === 3 : !lookupWords.has(term))
     .map(([term]) => term)

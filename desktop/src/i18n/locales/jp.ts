@@ -930,6 +930,8 @@ export const jp: Record<TranslationKey, string> = {
   'research.assistant.tablePapersLimit': "論文と表はモデルを使わず端末内で処理しました。変数、単位、対象期間を確認してください。数値の一致だけでは独立した検証になりません。",
   'research.assistant.passageMatches': "質問の用語に一致する抜粋",
   'research.assistant.passageOthers': "その他の抜粋（{count} 件）",
+  'research.assistant.lookupFormat': "ローカル検索では語句を個別に探します。論理演算子を使わず、最大 4 つの語句を引用符で囲んでください。DOI や arXiv 番号の取り込みは別のメッセージで行ってください。",
+  'research.assistant.lookupSummary': "選択した論文で {terms} を個別に検索しました。",
   'research.assistant.passageNoMatch': "今回の抜粋には該当する用語がありません。記載のページで原文を確認してください。",
   'research.assistant.tableFormat': "引用符のない UTF-8 の簡単な CSV または TSV を使用してください。列名は重複を避け、各行の列数を見出し行と揃えてください。",
   'research.assistant.tableHeaderCount': "{count} 列",

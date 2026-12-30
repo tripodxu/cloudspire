@@ -54,6 +54,7 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/workspace/WorkspaceDiffSurface.tsx': ['diff --git'], // the git header, read to screen readers
   'features/pets/PetSettings.tsx': ['px', 'moon-cat'], // unit, example ID
   'pages/MemorySettings.tsx': ['Markdown'], // file format
+  'pages/research/assistant/LocalReading.tsx': ['PDF', '· SHA-256'], // file format and digest algorithm
   'pages/research/assistant/TableReport.tsx': ['· SHA-256'], // digest algorithm
   'pages/research/assistant/TripleCheck.tsx': ['MAE', 'RMSE'], // standard metric symbols
   'pages/settings/AboutSettings.tsx': [ // product, repository and example proxy
