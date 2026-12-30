@@ -23,9 +23,9 @@ No arguments only shows this text. --self-test parses fixture code without start
 --trial-paired checks one synthetic UTF-8 TSV in a narrow Chinese dark-mode window.
 --trial-draft uses a loopback proposal and critique, then starts a separate offline calculation.
 --assistant checks local NetCDF, table headers, mixed data folder follow-ups, a header-only hypothesis and its
-  explicit local test, filtered endpoint changes, PDF critique, tree exploration, resource reservation, joint paper
-  and table follow-ups with the switch off, ordinary chat isolation and a narrow dark-mode reload of the saved
-  tree without renewing paper access.
+  explicit local test, a two-column difference at one timestamp, filtered endpoint changes, PDF critique,
+  tree exploration, resource reservation, joint paper and table follow-ups with the switch off, ordinary chat
+  isolation and a narrow dark-mode reload of the saved tree without renewing paper access.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
 --tree checks a question-only project with parallel loopback investigators, reviews, a correction and a recheck.
 --full uses installed agent-browser and a local Chromium browser, no downloads.

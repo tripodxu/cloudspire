@@ -381,8 +381,24 @@ async function localProposal(response: string, off: Status, composerOff: string)
   ].join(' && '))
   await observe('assistant hypothesis checked locally', off)
   await shot('assistant-hypothesis-tested')
+
+  // Reverse the previous comparison for one timestamp, without resending the path.
+  const point = ready + ' section'
+  const reread = reads + '==="directory,header,file,file"'
+  await submitLocal(proposalFolder.point)
+  await wait([
+    ...local, reread, '!' + one(ready + ' dd'),
+    contains(ready, translate('en', 'research.assistant.tableShape', { rows: 2, columns: 3 })),
+    all(point + ' h4') + '.some(el=>el.getClientRects().length && el.textContent==="obs − forecast = 1")',
+    contains(point, 'obs = '), contains(point, 'forecast = '),
+    '!!' + one(point + ' time[datetime="2018-01-01T01:00:00.000Z"]'),
+    contains(point, translate('en', 'research.assistant.tableRow', { row: 2 })),
+    contains(point, translate('en', 'research.assistant.pointLimit')),
+  ].join(' && '))
+  await observe('assistant exact-time difference', off)
+  await shot('assistant-table-point')
   await click(translate('en', 'common.close'), ready)
-  await wait('!' + one(response) + ' && ' + composerOff + ' && ' + reads + '==="directory,header,file"')
+  await wait('!' + one(response) + ' && ' + composerOff + ' && ' + reread)
   await observe('assistant hypothesis closed', off)
 }
 
@@ -629,6 +645,7 @@ async function assistant() {
     contains('body', 'Ordinary chat check') + ' && !' + contains('body', assistantFileName) +
     ' && !' + contains('body', dataFolder.name) + ' && !' + contains('body', folderQuestion) +
     ' && !' + contains('body', proposalFolder.table) + ' && !' + contains('body', proposalFolder.question) +
+    ' && !' + contains('body', proposalFolder.point) +
     ' && !' + contains('body', signalTable.name) + ' && !' + contains('body', draftExcerpt) +
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)

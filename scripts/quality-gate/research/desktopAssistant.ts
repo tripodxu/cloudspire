@@ -29,6 +29,7 @@ const pairHeader = 'time\tforecast\tobs'
 export const proposalFolder = {
   name: 'isolated-pairs-j63', table: 'measurements-j63.tsv', header: pairHeader,
   question: 'Please propose a testable hypothesis.',
+  point: 'What is obs minus forecast at 2018-01-01T01:00Z?',
   data: Buffer.from([
     pairHeader, '2018-01-01T00:00Z\t24.125\t22.125', '2018-01-01T01:00Z\t6.625\t7.625',
   ].join('\n')).toString('base64'),
@@ -140,6 +141,7 @@ export function verifyNoInventory(raw: string) {
   const markers = [grid.name, grid.variable, columns.name, ...columns.fields,
     dataFolder.name, dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
+    proposalFolder.point, '7.625', '6.625',
     signalTable.name, signalTable.data, signalField, signalDay, '7314.625', excerptPrompt, paperTerms.absent]
   assert.ok(markers.every(value => !raw.includes(value)), 'Local inventory left the research panel')
 }

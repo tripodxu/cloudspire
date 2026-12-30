@@ -172,6 +172,13 @@ test('a single-table folder proposes from its header, then the displayed command
     statistics: { valid: 2, paired: { biasCompareMinusColumn: 0.5, mae: 1.5 } },
     review: { verified: true, signRobustness: 'sensitive', excludedRows: 0 },
   })
+  const point = proposalFolder.point
+  expect(planResearch({ ...options, text: point, pendingTable: [path], pendingColumns: [pendingInventory] })).toMatchObject({
+    type: 'local', localOnly: true, tableFollowUp: true, samples: [path], question: point,
+  })
+  expect(inspectLocalTable(bytes, point).point?.result).toMatchObject({
+    status: 'computed', utc: '2018-01-01T01:00:00.000Z', row: 2, left: 7.625, right: 6.625, value: 1,
+  })
   expect(await files.readResearchFile(join(home, proposalFolder.table))).toBeNull()
 })
 
@@ -280,6 +287,7 @@ test('ordinary transcript checks reject inventory markers and original excerpts 
   for (const leak of [grid.name, columns.name, grid.variable, ...columns.fields, headerQuestion,
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
+    proposalFolder.point, '7.625', '6.625',
     signalTable.name, signalTable.absent, signalTable.data, '7314.625', draftExcerpt, assistantQuestion,
     paperTerms.match, paperTerms.absent, paperTermsQuestion, paperTermsFollowUp]) {
     const raw = [...rows, { type: 'attachment', text: leak }].map(row => JSON.stringify(row)).join('\n')
@@ -324,6 +332,7 @@ test('assistant mode admits a verified paper excerpt only and protects the next 
   for (const marker of [grid.variable, columns.fields[0]!, headerQuestion, signalTable.name, signalTable.restricted, signalTable.data,
     folderPrompt('/sandbox'), dataFolder.table, dataFolder.dataset, dataFolder.variable, ...dataFolder.fields,
     proposalFolder.name, proposalFolder.table, proposalFolder.question, proposalFolder.data, '24.125',
+    proposalFolder.point, '7.625', '6.625',
     '7314.625', paperTermsQuestion, paperTermsFollowUp, paperTerms.absent]) {
     const leak = request('paper', assistantQuestion, undefined, 'No tools ' + marker)
     expect((await draftProvider('paper').respond(leak)).status).toBe(400)
