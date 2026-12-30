@@ -106,6 +106,22 @@ it('reports baseline and candidate on the same rows, preserving the exclusions a
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it('keeps exact decimal ties in the displayed and exported rankings', async () => {
+  read.mockResolvedValue(input('obs,candidate,baseline\n.2,.3,.1\n2.5,2.75,2.25'))
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  await ask('比较 obs、baseline 和 candidate 的 MAE 和 RMSE 并交付报告')
+  expect(container).toHaveTextContent('Both forecasts have the same MAE')
+  expect(container).toHaveTextContent('Both forecasts have the same RMSE')
+  expect(container).not.toHaveTextContent(/has lower (?:MAE|RMSE) on these rows|Removing data row/i)
+  fireEvent.click(button())
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalledOnce())
+  const markdown = vi.mocked(downloadTextFile).mock.calls[0]![0]
+  expect(markdown).toContain('MSE skill 0')
+  expect(markdown).toContain('Smaller absolute error 0 · Equal 2 · Larger 0')
+  expect(markdown).not.toMatch(/data row|skill -|e-\d+/i)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
 const opposite = 'obs,candidate,baseline,QC\nNA,5,7,01\n0,0,50,00\n0,0,NA,01\n0,NA,8,01\n10,16,7,01\n10,10,13,01\n10,10,8,01'
 
 it.each([false, true])('keeps the requested MAE direction and deletion counts through follow-up and export (%s)', async enabled => {

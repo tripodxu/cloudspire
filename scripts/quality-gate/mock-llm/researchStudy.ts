@@ -257,7 +257,9 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
       '100,0,1,1,2020-10-30T01:30:00Z',
       '5,7,5,01,2020-10-30T02:00:00Z',
     ].join('\n'))
-    writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5')
+    // The last two rows keep the skill at -3. Symmetric decimal forecasts
+    // must count as a tie even when subtraction in binary would favor one.
+    writeFileSync(files[1]!, 'obs,estimate,control\n4,6,5\n6,8,5\n0.2,0.3,0.1\n0.6,0.8,0.55')
     writeFileSync(files[3]!, template, { flag: 'wx' })
     writeFileSync(path, program, { flag: 'wx' })
     programs.set(spec, { path, command })
@@ -292,6 +294,8 @@ export async function runResearchStudy(ctx: LiveContext, readResults: () => Resu
     assert.notEqual(reads[0].id, source.id)
     assert.equal(reads[1].id, source.id)
     assert.equal(get('holdout')?.statistics.mseSkill, -3)
+    const holdout = get('holdout').statistics.baselineReview
+    assert.deepEqual([holdout.verified, holdout.improved, holdout.tied, holdout.worsened], [true, 0, 1, 3])
     assert.equal(get('misquote')?.status, 'revise')
     const issue = get('misquote').issues[0]
     assert.deepEqual([issue.code, issue.objective, issue.link], ['quote', 'fit', 'check'])

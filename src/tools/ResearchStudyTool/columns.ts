@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { ForecastResiduals } from './forecastResiduals.js'
 import { groupTimeAxis, knownInstant, type TimeAxis, type TimeWindow } from './timeAxis.js'
 
 const name = z.string().trim().min(1).max(128)
@@ -17,7 +18,10 @@ export const columnSpec = z.strictObject({
   ![reference, estimate, baseline, ...keys ?? []].includes(quality.column), 'Use a separate quality column')
 type Columns = z.infer<typeof columnSpec>
 export type ColumnQuality = NonNullable<Columns['quality']>
-type Sample = { reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number, qualityRejected?: number }
+type Sample = {
+  reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number,
+  qualityRejected?: number, residuals?: ForecastResiduals,
+}
 type Selection = Partial<Columns> & { reference: string }
 
 function finite(value: number) {
@@ -317,6 +321,7 @@ export function parseSample(
   const keyIndices = keys?.map(key => fields.indexOf(key))
   const seen = new Set<string>()
   const sample: Sample = { reference: [], estimate: [], baseline: [], ordinals: [], rows: records.length }
+  if (baseline) sample.residuals = new ForecastResiduals()
   const timestamps: string[] = []
   for (const [index, row] of records.entries()) {
     const values = cells(row)
@@ -342,7 +347,10 @@ export function parseSample(
     sample.ordinals.push(index + 1)
     sample.reference.push(numbers[0]!)
     if (estimate) sample.estimate.push(numbers[1]!)
-    if (baseline) sample.baseline.push(numbers[2]!)
+    if (baseline) {
+      sample.baseline.push(numbers[2]!)
+      sample.residuals!.add(values[indices[0]!]!, values[indices[1]!]!, values[indices[2]!]!)
+    }
   }
   if (!sample.reference.length) throw Error('No usable rows on the common sample')
   if (quality) sample.qualityRejected = rejected
@@ -363,16 +371,20 @@ function summarize(sample: Sample, { reference, estimate, baseline, keys }: Sele
     sum.add(value)
     minimum = Math.min(minimum, value)
     maximum = Math.max(maximum, value)
-    if (estimate) model.add(sample.estimate[index]! - value)
-    if (baseline) control.add(sample.baseline[index]! - value)
+    if (estimate) model.add(sample.residuals?.estimate[index] ?? sample.estimate[index]! - value)
+    if (baseline) control.add(sample.residuals?.baseline[index] ?? sample.baseline[index]! - value)
   }
+  const scores = sample.residuals?.scores()
   const stats = {
     column: reference, ...sampleCounts(sample),
     minimum, maximum, sum: sum.value(), mean: sum.value() / valid,
-    ...(estimate && { paired: model.finish(estimate, valid) }),
+    ...(estimate && { paired: { ...model.finish(estimate, valid), ...scores?.estimate } }),
   }
   return { stats, uniqueKeys: keys ? true : null,
-    ...(baseline && { baseline: control.finish(baseline, valid), mseSkill: skill(model, control, valid) }) }
+    ...(baseline && {
+      baseline: { ...control.finish(baseline, valid), ...scores?.baseline },
+      mseSkill: scores ? scores.mseSkill : skill(model, control, valid),
+    }) }
 }
 
 export function computeColumn(text: string, column: string, compare?: string) {
@@ -407,7 +419,7 @@ function signedDifferences(sample: Sample) {
   let maximum = { value: -Infinity, row: 0 }
   for (const [index, ref] of sample.reference.entries()) {
     const estimate = sample.estimate[index]!
-    const value = estimate - ref
+    const value = sample.residuals?.estimate[index] ?? estimate - ref
     const row = sample.ordinals[index]!
     if (value < 0) negative++
     if (value > 0) positive++
@@ -473,21 +485,21 @@ function ordering({ reference, estimate }: Sample) {
 export function scoreSample(sample: Sample, columns: Columns) {
   const { stats, ...comparison } = summarize(sample, columns)
   const reference = distribution(sample.reference)
-  function compare(values: number[]) {
+  function compare(values: number[], residuals?: number[]) {
     const series = distribution(values)
     const product = accumulator()
     let maxAbsoluteError = 0
     for (let i = 0; i < values.length; i++) {
       product.add(reference.centered(i) * series.centered(i))
-      maxAbsoluteError = Math.max(maxAbsoluteError, Math.abs(values[i]! - sample.reference[i]!))
+      maxAbsoluteError = Math.max(maxAbsoluteError, Math.abs(residuals?.[i] ?? values[i]! - sample.reference[i]!))
     }
     const norm = Math.sqrt(reference.energy * series.energy)
     const pearson = values.length < 2 || !norm ? null : Math.max(-1, Math.min(1, product.value() / norm))
     return { ...series.stats, pearson, maxAbsoluteError }
   }
   return { ...stats, ...comparison, differences: signedDifferences(sample), ordering: ordering(sample), diagnostics: {
-    reference: reference.stats, estimate: compare(sample.estimate),
-    ...(columns.baseline && { baseline: compare(sample.baseline) }),
+    reference: reference.stats, estimate: compare(sample.estimate, sample.residuals?.estimate),
+    ...(columns.baseline && { baseline: compare(sample.baseline, sample.residuals?.baseline) }),
   } }
 }
 
@@ -509,6 +521,7 @@ export function scoreTable(text: string, columns: Columns, time?: TimeAxis, wind
   const aggregate = scoreSample({
     reference: reduce(sample.reference), estimate: reduce(sample.estimate),
     baseline: selected.baseline ? reduce(sample.baseline) : [],
+    residuals: sample.residuals?.aggregate(groups, reduction),
     ordinals: groups.map((_, index) => index + 1), rows: groups.length,
   }, selected)
   return { ...stats, aggregate: { ...aggregate, first: labels[0], last: labels[labels.length - 1], interval, reduction } }

@@ -95,16 +95,24 @@ export function reviewPairs(
   return reviewSample(sample, selected.data, statistics)
 }
 
-function reviewSample(sample: Sample, columns: Columns, statistics: ReturnType<typeof scoreTable>): PairReview | undefined {
+function reviewSample(
+  sample: Sample, columns: Columns, statistics: ReturnType<typeof scoreTable>, series: 'estimate' | 'baseline' = 'estimate',
+): PairReview | undefined {
   if (!statistics.paired || !statistics.diagnostics?.reference || !statistics.diagnostics.estimate) return
   const n = sample.reference.length, middle = Math.floor(n / 2)
+  let decimalSigned = 0n, decimalAbsolute = 0n
   const first = partial(), last = partial()
   const references: Bins = new Map(), estimates: Bins = new Map()
   let low = Infinity, high = -Infinity, minimum = Infinity, maximum = -Infinity
   let scaleShift = -1, scale = 0, squares = 0, correction = 0
   for (let i = 0; i < n; i++) {
     const x = sample.reference[i]!, y = sample.estimate[i]!
-    const error = y - x
+    const error = sample.residuals?.[series][i] ?? y - x
+    if (sample.residuals) {
+      const value = sample.residuals.units(i)[series]
+      decimalSigned += value
+      decimalAbsolute += magnitude(value)
+    }
     if (!Number.isFinite(error)) return
     add(references, x)
     add(estimates, y)
@@ -158,8 +166,8 @@ function reviewSample(sample: Sample, columns: Columns, statistics: ReturnType<t
   compare('referenceMean', statistics.diagnostics.reference.mean, referenceMean)
   compare('estimateMean', statistics.diagnostics.estimate.mean, average(total(estimates), n))
   compare('maxAbsoluteError', statistics.diagnostics.estimate.maxAbsoluteError, Math.max(-low, high))
-  compare('bias', statistics.paired.biasCompareMinusColumn, average(signed, n))
-  compare('mae', statistics.paired.mae, average(absolute, n))
+  compare('bias', statistics.paired.biasCompareMinusColumn, sample.residuals?.mean(decimalSigned) ?? average(signed, n))
+  compare('mae', statistics.paired.mae, sample.residuals?.mean(decimalAbsolute) ?? average(absolute, n))
   compare('rmse', statistics.paired.rmse, scale * Math.sqrt(squares / n))
 
   const result: PairReview = { verified: !discrepancies.length, discrepancies, pairedRows: n, excludedRows }
@@ -174,13 +182,6 @@ function reviewSample(sample: Sample, columns: Columns, statistics: ReturnType<t
       signed < exact(low) ? 'negative' : 'sensitive'
   }
   return result
-}
-
-// Squared errors in common units of 2^-2148. Square only the significand
-// before shifting. A direct e*e can underflow to zero or overflow to infinity.
-function squared(value: number) {
-  const { units, shift } = parts(value)
-  return units * units << BigInt(shift * 2)
 }
 
 function magnitude(n: bigint) {
@@ -211,23 +212,23 @@ export function reviewBaseline(
   } catch {
     return
   }
+  const { residuals } = sample
+  if (!residuals) return
   const model = reviewSample(sample, selected.data, statistics)
   const control = reviewSample({ ...sample, estimate: sample.baseline },
     { ...selected.data, estimate: selected.data.baseline }, {
       ...statistics, paired: statistics.baseline,
       diagnostics: { ...statistics.diagnostics, estimate: statistics.diagnostics.baseline },
-    })
+    }, 'baseline')
   if (!model || !control) return
   const discrepancies = [...model.discrepancies, ...control.discrepancies.map(key => 'baseline.' + key)]
-  function at(i: number) {
-    const reference = sample.reference[i]!
-    const baseError = sample.baseline[i]! - reference
-    const modelError = sample.estimate[i]! - reference
-    const baseline = squared(baseError)
-    // Convert each residual before subtraction. A rounded row difference
-    // can lose the entire margin when large errors cancel across rows.
-    const absolute = includeAbsolute ? exact(Math.abs(baseError)) - exact(Math.abs(modelError)) : 0n
-    return { baseline, gain: baseline - squared(modelError), absolute }
+  const at = (i: number) => {
+    // Both errors use the same decimal scale for every retained row.
+    // Form the margins before any conversion to a displayed number.
+    const { baseline: baseError, estimate: modelError } = residuals.units(i)
+    const baseline = baseError * baseError
+    const absolute = includeAbsolute ? magnitude(baseError) - magnitude(modelError) : 0n
+    return { baseline, gain: baseline - modelError * modelError, absolute }
   }
   const { pairedRows, excludedRows } = model
   let energy = 0n, gain = 0n, absoluteGain = 0n

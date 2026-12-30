@@ -155,6 +155,85 @@ test('checks only the original pairs when the caller explicitly omits a calendar
 
 const triple = { ...pair, baseline: 'z' }
 
+test('symmetric decimal forecasts tie even after QC filtering, scientific notation and row deletion', () => {
+  const text = 'x,y,z,q\n1,2,3,B\n.2,0.300,1E-1,A\nNA,1,0,A\n-.6,-.7,-5e-1,A\n1,1,2,A'
+  const columns = { ...triple, quality: { column: 'q', allow: ['A'] } }
+  const stats = scoreTable(text, columns)
+  expect(reviewBaseline(text, columns, stats, true)).toMatchObject({
+    verified: true, improved: 1, tied: 2, worsened: 0, excludedRows: 2,
+    skillSign: 'positive', leaveOneOut: { firstChangedRow: 5, positive: 2, zero: 1 },
+    absolute: { direction: 'positive', leaveOneOut: { firstChangedRow: 5, positive: 2, zero: 1 } },
+  })
+})
+
+test('opposing decimal margins cancel exactly without flattening real differences or inventing a perfect control', () => {
+  const text = 'x,y,z\n0.2,0.3,0.4\n1.2,1.4,1.1'
+  const stats = scoreTable(text, triple)
+  const deletion = { positive: 1, negative: 1, zero: 0, firstChangedRow: 1 }
+  expect(stats.mseSkill).toBe(0)
+  expect(reviewBaseline(text, triple, stats, true)).toMatchObject({
+    verified: true, improved: 1, tied: 0, worsened: 1,
+    skillSign: 'zero', leaveOneOut: deletion, absolute: { direction: 'zero', leaveOneOut: deletion },
+  })
+  const close = 'x,y,z\n1,1.00000000000000001,1.00000000000000002'
+  const precise = scoreTable(close, triple)
+  expect(precise).toMatchObject({
+    mseSkill: 0.75, paired: { mae: 1e-17 }, baseline: { mae: 2e-17 },
+    differences: { positive: 1, maximum: { value: 1e-17, row: 1 } },
+    diagnostics: { estimate: { maxAbsoluteError: 1e-17 }, baseline: { maxAbsoluteError: 2e-17 } },
+  })
+  expect(reviewBaseline(close, triple, precise, true)).toMatchObject({
+    verified: true, improved: 1, skillSign: 'positive', absolute: { direction: 'positive' },
+  })
+})
+
+test('decimal means are rounded after summing, including exact cancellation and a narrow MAE margin', () => {
+  const text = 'x,y,z\n0,0.1,0\n0,0.2,0\n0,-0.3,0'
+  const stats = scoreTable(text, triple)
+  expect(stats.paired?.biasCompareMinusColumn).toBe(0)
+  expect(reviewBaseline(text, triple, stats, true)?.verified).toBe(true)
+  const small = 'x,y,z\n0,1.0000000000000001,1\n0,1e-16,1.5e-16'
+  const scores = scoreTable(small, triple)
+  expect(scores.paired?.mae).toBe(0.5000000000000001)
+  expect(scores.paired!.mae).toBeGreaterThanOrEqual(scores.baseline!.mae)
+  expect(reviewBaseline(small, triple, scores, true)).toMatchObject({ verified: true, absolute: { direction: 'negative' } })
+  expect(scoreTable('x,y,z\n0,9,10', triple).mseSkill).toBe(1 - 81 / 100)
+})
+
+test('calendar reductions retain within-row differences even when endpoints round to the same binary value', () => {
+  const months = Array.from({ length: 12 }, (_, i) => '2012-' + String(i + 1).padStart(2, '0'))
+  const text = ['date,x,y,z', ...months.map(month => month + ',1,1.00000000000000001,1.00000000000000002')].join('\n')
+  for (const reduction of ['mean', 'sum'] as const) {
+    const stats = scoreTable(text, triple, { column: 'date', cadence: 'month', aggregate: 'year', reduction })
+    expect(stats.mseSkill).toBe(0.75)
+    expect(stats.aggregate).toMatchObject({
+      mseSkill: 0.75, paired: { mae: reduction === 'mean' ? 1e-17 : 1.2e-16 },
+    })
+  }
+})
+
+test('monthly means weight each completed month once and skip no leap day', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => {
+    const day = new Date(Date.UTC(2016, 0, i + 1)).toISOString().slice(0, 10)
+    return day + (i < 31 ? ',1,1.2,1.1' : ',1,0.8,0.9')
+  })
+  const text = ['date,x,y,z', ...rows.reverse()].join('\n')
+  const calendar = { column: 'date', cadence: 'day', aggregate: 'month' } as const
+  expect(scoreTable(text, triple, { ...calendar, reduction: 'mean' }).aggregate).toMatchObject({
+    valid: 2, mseSkill: -3, paired: { biasCompareMinusColumn: 0, mae: 0.2 },
+    baseline: { biasCompareMinusColumn: 0, mae: 0.1 },
+  })
+  expect(scoreTable(text, triple, { ...calendar, reduction: 'sum' }).aggregate).toMatchObject({
+    valid: 2, mseSkill: -3, paired: { biasCompareMinusColumn: 0.2, mae: 6 },
+  })
+})
+
+test('an unrepresentable nonzero residual never becomes a perfect control', () => {
+  expect(() => scoreTable('x,y,z\n1e-323,2e-323,1.1e-323', triple)).toThrow('numeric range')
+  expect(() => scoreTable('x,y,z\n1,2,0.' + '7'.repeat(800), triple)).toThrow('precision')
+  expect(scoreTable('x,y,z\n0e999999,1,+2.00', triple).mseSkill).toBe(0.75)
+})
+
 test('MAE and MSE can favor opposite forecasts on the same QC-filtered triples', () => {
   const text = 'x,y,z,q\nNA,5,7,A\n0,0,50,R\n0,0,NA,A\n0,NA,8,A\n10,16,7,A\n10,10,13,A\n10,10,8,A'
   const columns = { ...triple, quality: { column: 'q', allow: ['A'] } }
