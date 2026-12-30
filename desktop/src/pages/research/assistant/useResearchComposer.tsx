@@ -76,8 +76,9 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     ? [...metadata.variables, ...metadata.dimensions].map(item => item.name)
     : slot?.progress?.tableHeader?.fields ?? folder?.entries.flatMap(item => item.kind === 'table' ? item.fields
       : item.kind === 'dataset' ? [...item.metadata.variables, ...item.metadata.dimensions].map(field => field.name) : [])
-  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && !hasResearchSource(text) &&
-    (!!slot?.worker?.folderTables || inventoryQuestion(text, pendingInventory ?? []))
+  // Whether a computation belongs to the visible folder is independent of
+  // whether the selection is complete enough to perform it.
+  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && !hasResearchSource(text)
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
     if (!available || !visible) {

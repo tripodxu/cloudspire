@@ -65,15 +65,57 @@ it.each([false, true])('keeps folder inventory questions local and uses only the
   expect(result.current.plan('temp_321 的单位是什么？', [])).toMatchObject({
     type: 'local', inventoryFollowUp: true, samples: [], localOnly: true,
   })
-  expect(result.current.plan('统计 obs_322 的均值', [])).toMatchObject({
-    type: 'local', tableFollowUp: true, samples: files, folders: [], localOnly: true,
-  })
-  expect(result.current.protectDraft('统计 obs_322 的均值')).toBe(true)
+  for (const text of ['统计 obs_322 的均值', '求 temp_321 的最大值']) {
+    expect(result.current.plan(text, []), text).toMatchObject({
+      type: 'local', tableFollowUp: true, samples: files, folders: [], localOnly: true,
+    })
+    expect(result.current.protectDraft(text)).toBe(true)
+  }
   expect(result.current.plan('只看列名，不要计算', [])).not.toMatchObject({ samples: files })
+  for (const text of ['如何计算均值？', '什么是平均气温？', '写一段介绍平均气温的文字', 'Explain the meaning of bias']) {
+    expect(result.current.plan(text, []), text).toEqual(enabled ? { type: 'agent' } : undefined)
+  }
+  expect(result.current.plan('如何计算 obs_322 的均值？', [])).toMatchObject({
+    type: 'local', inventoryFollowUp: true, samples: [], localOnly: true,
+  })
   expect(result.current.plan('请盘点 /project/new.nc 的变量', [])).toMatchObject({ dataset: '/project/new.nc' })
   expect(result.current.plan('Explain a front', [])).toEqual(enabled ? { type: 'agent' } : undefined)
   act(() => clearResearch('chat'))
   expect(result.current.protectDraft('统计 obs_322 的均值')).toBe(false)
+})
+
+it.each([false, true])('keeps calculations on incomplete or mixed inventories off the provider (%s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const worker = { reusable: false, closed: false, close: async () => {} } as ResearchSession
+  const table = { kind: 'table' as const, name: 'a.csv', fields: ['secretobs', 'secretpred'] }
+  for (const more of [false, true]) {
+    const entries = more ? ['a', 'b', 'c', 'd'].map(file => ({ ...table, name: file + '.csv' })) : [
+      table, { kind: 'dataset' as const, name: 'wind.nc', metadata: {
+        format: 'CDF-2' as const, status: 'ok' as const, dimensions: [], variables: [],
+        time: { source: 'unknown' as const, reason: 'absent' as const },
+      } },
+    ]
+    act(() => useResearchChannel.setState({ active: {
+      sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder: { entries, more } },
+    } }))
+    for (const text of ['统计均值', 'secretobs 和 secretpred 的相关系数是多少？', 'RMSE of secretobs and secretpred?',
+      'QC="01"', '求 secretobs 的最大值']) {
+      expect(result.current.protectDraft(text), text).toBe(true)
+      expect(result.current.plan(text, []), text).toMatchObject({
+        type: 'error', key: more ? 'research.assistant.limit' : 'research.assistant.pathError',
+      })
+    }
+    for (const text of ['这个目录有多少文件？', '哪些文件有 secretobs？', 'How many files?', '解释 secretobs 的中位数']) {
+      expect(result.current.protectDraft(text), text).toBe(true)
+      expect(result.current.plan(text, []), text).toMatchObject({
+        type: 'local', inventoryFollowUp: true, samples: [], localOnly: true,
+      })
+    }
+    expect(result.current.plan('Explain the meaning of bias', [])).toEqual(enabled ? { type: 'agent' } : undefined)
+  }
 })
 
 it.each([false, true])('keeps explicit inventory follow-ups in the local panel until it closes (innovation %s)', enabled => {

@@ -1,7 +1,7 @@
 import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
-import { inventoryQuestion } from './inventoryScope'
+import { inventoryQuestion, rowMetric } from './inventoryScope'
 import { requestsQuality, requestsTimeChange } from './tableScope'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
@@ -148,13 +148,14 @@ function singleDataLocation(extension: string) {
 const datasetLocation = singleDataLocation(datasetExtension)
 const tableLocation = singleDataLocation(String.raw`\.[ct]sv`)
 const inspectData = /[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:variables?|dimensions?|coordinates?|timestamps?|metadata|inventory|inspect)\b/iu
-const declineData = /(?:别|別|不准|不必|不|不要|禁止|请勿)\s*(?:[读讀]取?|分析|[计計]算|[处處]理)|\b(?:do not|don['’]t|never)\s+(?:analyse|process|calculate)\b/iu
+// “分别计算” requests separate calculations. “别计算” denies them.
+const declineData = /(?:(?<!分)[别別]|不准|不必|不|不要|禁止|请勿)\s*(?:[读讀]取?|分析|[计計]算|[处處]理)|\b(?:do not|don['’]t|never)\s+(?:analyse|process|calculate)\b/iu
 const withoutWebLinks = (text: string) => text.replace(/(?:https?:\/\/|(?<![\w./\\-])(?:www\.|github\.com\/))[^\s，。；、]+/giu, ' ')
 
 // Keep a positive, narrow request separate from general analysis. An
 // additional instruction must not widen "headers only" to a full read.
 const headerSubject = /(?:列名|字段名|[栏欄]位名)(?:[称稱])?|表[头頭]|\b(?:(?:column|field) names?|(?:column )?headers?)\b/iu
-const forbidReading = /(?:别|別|不准|不许|不必|不用|不需要|不|不要|禁止|请勿|勿)\s*(?:[读讀]取?|[阅閱][读讀]|打[开開])|\b(?:do not|don['’]t|never)\s+(?:read|open)\b/iu
+const forbidReading = /(?:(?<!分)[别別]|不准|不许|不必|不用|不需要|不|不要|禁止|请勿|勿)\s*(?:[读讀]取?|[阅閱][读讀]|打[开開])|\b(?:do not|don['’]t|never)\s+(?:read|open)\b/iu
 function headerRequest(question: string) {
   if (!headerSubject.test(question)) return
   const plain = question.replace(/(?:不(?:要|用|需要)?|无需|無需|别|別|请勿|禁止)\s*(?:[计計]算|[统統][计計])|\b(?:(?:do not|don['’]t|never)\s+(?:compute|calculate)|no calculations?)\b/giu, ' ')
@@ -374,8 +375,8 @@ const dataFolderLabel = /^(?:我的|[这這]些)?(?:[观觀][测測]|[实實][�
 const dataPlacement = /^(?:(?:我的|[这這]些)?(?:[观觀][测測]|[实實][验驗])?(?:[数數][据據](?:集)?|表格|[样樣]本)(?:都|就)?(?:存放|存|放)?在了?|(?:(?:my|the|these)[ \t]+)?(?:data(?:sets?)?|observations?|measurements?|tables?)[ \t]+(?:is|are)[ \t]+(?:(?:stored|located)[ \t]+)?(?:in|at|under)\b)(?=[ \t:：@“‘"'\x60./~\\]|[a-z]:)/imu
 const folderAction = /同步|上[传傳]|[发發]送|分享|移[动動]|复制|新建|创建|写入|[运運]行|[执執]行|\b(?:sync|upload|share|send|move|copy|create|write|run|execute)\b/iu
 const folderInventory = /[盘盤][点點]|目[录錄]|文件|清[单單]|字段|[栏欄]位|列[数數]|(?:多少|[几幾哪])列|[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:inventory|directory|files?|fields?|how many columns|variables?|dimensions?|coordinates?|metadata|schema)\b/iu
-const rowMetric = /[统統][计計]|缺[测測失]|平均|均[值方]|[误誤]差|偏差|差值|相[关關]系[数數]|行[数數]|[复復]算|重算|\b(?:statistics?|missing (?:values?|rows?)|averages?|means?|bias|mae|mse|rmse|correlation|pearson|recalculate|recompute)\b/iu
 const folderDenial = /不(?:要|用|必|准|许|需要|得)|勿|(?:^|[请請\s，,。；;])[别別]|禁止|无需|無需|\b(?:no|not|never|don['’]t|without)\b/iu
+const metricExplanation = /什[么麼]是|如何|怎[么麼样樣]|含[义義]|意[义義]|[定释釋][义義]|原理|公式|[计計]算方法|介[绍紹]|解[释釋]|撰[写寫]|[写寫](?:一[段篇]|个|個)|\b(?:explain|define|describe|definition|meaning|formula|how (?:to|do|does|can|is|are)|what (?:does|do) .+ mean)\b|^what is (?:an? |the )?[a-z]+[?？.]?$/iu
 
 function ambiguousDirectory(path: string) {
   return /^(?:[a-z]:|\.)?[\\/]+$|[\s,，、](?:[a-z]:[\\/]|\/|\.{1,2}[\\/]|~[\\/])|[&$?？]/iu.test(path)
@@ -393,7 +394,7 @@ export function requestsFolderRows(question: string): boolean {
   const text = trimLabel(withoutLocalDirectives(question))
   if (!text || headerSubject.test(text) || folderInventory.test(text) || folderDenial.test(text) ||
       forbidReading.test(question) || declineData.test(text) || negative.test(text) || folderCommand(text) ||
-      /^what (?:does|do) .+ mean\s*[?？.]?$/iu.test(text)) return false
+      metricExplanation.test(text)) return false
   return rowMetric.test(text) || requestsQuality(text) || trialAction.test(text) ||
     (requestsTimeChange(text) && /[变變]化|[增降]幅|差|比[较較]|\b(?:delta|change|difference|compare)\b/iu.test(text))
 }
@@ -641,7 +642,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       // A comma is legal inside a folder name. Only split an unquoted
       // location when the following clause is itself a reading request.
       const comma = !suffix && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
-      if (comma > 0 && sourceReadingScope(path.slice(comma + 2), 'papers')) {
+      if (comma > 0 && (sourceReadingScope(path.slice(comma + 2), 'papers') ||
+          (!prefix && folderDataQuestion(path.slice(comma + 2))))) {
         suffix = path.slice(comma + 2).trim()
         path = path.slice(0, comma).trim()
       }
@@ -676,6 +678,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (line.trim()) fragments.push(line.trim())
   }
   request.question = fragments.join('\n').trim()
+  // Pasting a folder beside a data question has the same scope as dropping
+  // it on the composer. Do not let the paper importer take the question.
+  if (implicitFolder && !attachments.length && !paperSubject.test(request.question) && folderDataQuestion(request.question)) {
+    if (invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
+        request.samples.length || request.repositories.length) return problem()
+    return dataFolderRequest(request.question, withoutLocalDirectives(request.question),
+      [{ path: request.folders[0], isDirectory: true }], workDir, enabled, false) ?? problem()
+  }
   if (bareFolder) {
     const folder = request.folders[0]
     const dropped = attachments[0]

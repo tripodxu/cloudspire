@@ -36,6 +36,10 @@ describe('one composer for research', () => {
     for (const enabled of [false, true]) {
       for (const [text, path, question] of [
         ['数据目录：D:\\obs', 'D:\\obs', ''],
+        ['D:\\obs，统计均值', 'D:\\obs', '统计均值'],
+        ['D:\\obs，分别计算 x 和 y 的均值', 'D:\\obs', '分别计算 x 和 y 的均值'],
+        ['D:\\obs\n盘点数据', 'D:\\obs', '盘点数据'],
+        ['/work/set A, calculate the mean of x', '/work/set A', 'calculate the mean of x'],
         ['我的观测数据在 /work/obs，盘点字段', '/work/obs', '盘点字段'],
         ['Data folder: "D:\\set A, 2020"\nList the column names', 'D:\\set A, 2020', 'List the column names'],
         ['My measurements are in /work/run A, calculate the mean of x', '/work/run A', 'calculate the mean of x'],
@@ -84,13 +88,16 @@ describe('one composer for research', () => {
   })
   it('only requests directory rows for affirmative computations, never for headers or conflicting constraints', () => {
     for (const text of ['统计缺测', '分别计算 x 和 y 的均值', '只保留 QC 为 01', 'QC="01"', '复算', 'Compare x and y by RMSE',
+      '求 obs 的最大值', 'What is the minimum of daily_t?', '统计最低值与最高值',
       'change in x from 2020-01-01T00:00Z to 2020-01-02T00:00Z']) {
       expect(requestsFolderRows(text), text).toBe(true)
     }
     for (const text of ['', '盘点数据', '分析表格', '列出文件', '只看表头', '只看列名，不要计算', '只看列名并计算均值',
       'List headers and compute the mean', 'What does x mean?', '不要统计缺测', '不读取表格，QC=01',
       '只看元数据，计算均值', '统计有多少文件', '统计有多少列', '2020-01-01 到 2020-02-01', '只看时间坐标，QC=01',
-      'git status\ncompute the mean', '写脚本计算均值']) {
+      '请别计算 x 和 y 的均值', '別計算平均值',
+      'git status\ncompute the mean', '写脚本计算均值', '如何计算均值？', '解释相关系数的含义',
+      '什么是平均气温？', '写一段介绍平均气温的文字', 'How do I calculate the mean?', 'Explain the meaning of bias', 'What is bias?']) {
       expect(requestsFolderRows(text), text).toBe(false)
     }
   })
