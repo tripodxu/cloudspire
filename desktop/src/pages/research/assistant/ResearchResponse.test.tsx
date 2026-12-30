@@ -526,6 +526,22 @@ it('expands the selected papers and closes a local import without exposing its p
   expect(release).toHaveBeenCalledTimes(1)
 })
 
+it('offers the tree alongside a local inventory only while innovation is enabled', () => {
+  const worker = { client: {}, selection: { treeVersion: 1 }, restricted: true, close: release } as unknown as ResearchSession
+  const progress: Progress = { stage: 'ready', runs: [], folder: {
+    entries: [{ kind: 'table', name: 'gauge.csv', fields: ['time', 'rain'] }], more: false,
+  } }
+  const active = { sessionId: 'chat', enabled: true, worker, progress }
+  useResearchChannel.setState({ active })
+  render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByRole('button', { name: 'Research tree' })).toBeVisible()
+  expect(screen.getByText('gauge.csv')).toBeVisible()
+  act(() => useResearchChannel.setState({ active: { ...active, enabled: false } }))
+  expect(screen.queryByRole('button', { name: 'Research tree' })).toBeNull()
+  expect(screen.getByText('gauge.csv')).toBeVisible()
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('stops an active read and ignores its late progress without turning off research', async () => {
   let finish!: () => void
   execute.mockImplementationOnce((_request, _locale, _target, update) => new Promise<void>(resolve => {

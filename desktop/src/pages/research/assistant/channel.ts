@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Locale } from '@/i18n'
-import type { ResearchRequest } from './intent'
+import type { RunView } from '@/pages/research/brainstorm/client'
+import { validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
 import type { Progress, ResearchSession } from './run'
 import type { ResearchTarget } from './study'
 
@@ -14,6 +15,7 @@ type Active = {
   enabled: boolean
   turn?: Turn
   worker?: ResearchSession
+  index?: TreeIndex
   progress?: Progress
   busy?: boolean
 }
@@ -44,10 +46,19 @@ export function setResearchEnabled(sessionId: string, enabled: boolean) {
   })
 }
 
+// Only opaque identifiers survive a closed tree in this live chat. A delayed
+// close from an old worker must not redirect a new tab's follow-up.
+export function rememberTree(worker: ResearchSession, index?: TreeIndex) {
+  const { active } = useResearchChannel.getState()
+  if (active?.worker !== worker || worker.closed || active.busy || !active.enabled) return
+  useResearchChannel.setState({ active: { ...active, index } })
+}
+
 export function startResearch(sessionId: string, turn: Turn) {
   const { active } = useResearchChannel.getState()
   if (active?.sessionId === sessionId && active.busy) return false
   const { request } = turn
+  if ((request.tree || request.atNode) && !validTreeRequest(request)) return false
   if (request.inventoryFollowUp) {
     // The current read-only snapshot is the entire scope. Never dispatch
     // this follow-up to a worker or reopen a table to read its rows.
@@ -60,7 +71,10 @@ export function startResearch(sessionId: string, turn: Turn) {
     useResearchChannel.setState({ active: { ...active, turn } })
     return true
   }
-  const previous = (request.reuse || request.tableFollowUp) && active?.sessionId === sessionId ? active.worker : undefined
+  const previous = (request.reuse || request.tableFollowUp || request.atNode) && active?.sessionId === sessionId ? active.worker : undefined
+  const { atNode } = request
+  if (atNode && (!previous || previous.closed || !active?.enabled ||
+      active.index?.id !== atNode.id || !active.index.nodeIds.includes(atNode.nodeId))) return false
   if (request.reuse && !previous?.reusable) return false
   if (request.tableFollowUp) {
     if (!previous || previous.closed || !request.localOnly || !request.samples.length || active?.progress?.stage !== 'ready' ||
@@ -74,9 +88,17 @@ export function startResearch(sessionId: string, turn: Turn) {
   if (!previous && active) clearResearch(active.sessionId)
   useResearchChannel.setState({ active: {
     sessionId, enabled: request.innovate, turn, worker: previous, busy: !request.confirmFollow,
+    index: previous ? active?.index : undefined,
   } })
   if (!request.confirmFollow) void dispatch(sessionId, turn)
   return true
+}
+
+export function updateResearchReview(worker: ResearchSession, view: RunView) {
+  const { active } = useResearchChannel.getState()
+  if (active?.worker !== worker || active.busy || !active.progress) return
+  const runs = worker.acceptReview(view)
+  if (runs) useResearchChannel.setState({ active: { ...active, progress: { ...active.progress, runs } } })
 }
 
 export function confirmFollow(sessionId: string) {

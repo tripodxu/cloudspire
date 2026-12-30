@@ -5,7 +5,8 @@ import { IconButton } from '@/components/ui/IconButton'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
 import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
-import { clearResearch, confirmFollow, useResearchChannel } from './channel'
+import { ResearchTreeLauncher } from '@/pages/research/tree/ResearchTree'
+import { clearResearch, confirmFollow, rememberTree, updateResearchReview, useResearchChannel } from './channel'
 import type { Progress } from './run'
 import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity } from './LocalReading'
@@ -294,6 +295,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const waiting = request?.confirmFollow
   const label = current?.status === 'running' ? t(`research.brainstorm.stage.${current.stage}`) : progress?.stage === 'github' ? t('research.assistant.github')
     : progress?.stage === 'reading' ? t('research.assistant.reading') : t('research.brainstorm.connecting')
+  const target = slot.turn?.target
+  const modelMatches = !!target && !!worker?.selection?.model?.label.startsWith(target.provider + ' · ' + target.model + ' · ')
   const heading = progress?.tableHeader
   const folder = progress?.folder
   const headersOnly = !!heading || folder?.entries.every(entry => entry.kind === 'table')
@@ -304,7 +307,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
     progress?.error === 'research.assistant.emptyDataFolder' || progress?.error === 'research.assistant.emptySourceFolder' ||
     progress?.error === 'research.assistant.datasetError'
   const Icon = isDataset ? Database : BookOpen
-  const title = isDataset ? t('research.assistant.datasetTitle')
+  const title = request?.tree ? t('research.tree.title')
+    : isDataset ? t('research.assistant.datasetTitle')
     : combined ? t('research.assistant.tablePapers')
     : progress?.paperReading ? t('research.assistant.passages')
     : progress?.repositoryReading ? t('research.github.title')
@@ -351,7 +355,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
         )}
         {!busy && !progress?.error && !progress?.paperReading && !request?.innovate && selected.readable > 0 &&
           <p>{t('research.assistant.imported')}</p>}
-        {!busy && folder && !!selected.titles.length && !selected.readable &&
+        {!busy && (folder || !!progress?.tables?.length) && !!selected.titles.length && !selected.readable &&
           <p>{t('research.assistant.noText')}</p>}
       </div>}
       {busy && <LoadingState label={label} variant="inline" size="sm" />}
@@ -371,10 +375,16 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && folder && progress?.paperReading && <h3 className="text-sm font-semibold">{t('research.assistant.passages')}</h3>}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
+      {!busy && !progress?.error && slot.enabled && worker?.client && worker.selection?.treeVersion === 1 && <ResearchTreeLauncher
+        client={worker.client} selection={worker.selection} runs={progress?.runs.map(run => run.view) ?? []}
+        initialQuestion={request?.tree ? request.question : undefined} openInitially={request?.tree}
+        atNode={request?.atNode} onReturn={index => rememberTree(worker, index)}
+        allowModel={modelMatches && !worker.restricted} />}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">
           {run.label && <h3 className="text-sm font-semibold">{run.label}</h3>}
-          <BrainstormWorkspace client={worker.client!} selection={worker.selection!} embedded={run} />
+          <BrainstormWorkspace client={worker.client!} selection={worker.selection!} embedded={run}
+            onReviewed={view => updateResearchReview(worker, view)} />
         </div>
       ))}
     </section>

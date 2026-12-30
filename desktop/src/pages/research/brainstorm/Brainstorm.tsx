@@ -27,6 +27,7 @@ import {
 import { ScopeForm, TrialDraftDialog } from '@/pages/research/brainstorm/ScopeForm'
 import { OriginalDialog, ReportView } from '@/pages/research/brainstorm/ReportView'
 import { formatRecord, readTrial, type Quote } from '@/pages/research/brainstorm/record'
+import { ResearchTreeLauncher } from '@/pages/research/tree/ResearchTree'
 import { trialDelta } from './TrialChanges'
 
 const PaperOriginal = lazy(() => import('./PaperOriginal'))
@@ -89,12 +90,14 @@ function Status({ view, children, compact = false }: { view: RunView; children?:
   )
 }
 
-export function BrainstormWorkspace({ selection: initial, client, embedded }: {
+export function BrainstormWorkspace({ selection: initial, client, embedded, onReviewed }: {
   selection: SelectionView
   client: BrainstormClient
   embedded?: { view: RunView; model?: RunInput['model'] }
+  onReviewed?: (next: RunView) => void
 }) {
   const [selection, setSelection] = useState(initial)
+  const [treeGeneration, setTreeGeneration] = useState(0)
   const t = useTranslation()
   const language = useSettingsStore(state => state.locale)
   const [view, setView] = useState<RunView | undefined>(embedded?.view)
@@ -127,6 +130,7 @@ export function BrainstormWorkspace({ selection: initial, client, embedded }: {
   const currentRun = useRef<string | undefined>(embedded?.view.runId)
   // In chat the parent owns the watch and invalidates the whole bound response.
   useLayoutEffect(() => embedded ? undefined : client.onSourceLoss(({ kind, sourceId, runs }) => {
+    setTreeGeneration(value => value + 1)
     if (kind === 'paper') setSelection(old => ({ ...old, papers: undefined }))
     if (kind === 'github') setSelection(old => ({
       ...old, github: sourceId && old.github
@@ -151,6 +155,7 @@ export function BrainstormWorkspace({ selection: initial, client, embedded }: {
     if (!client.current(next.runId)) return
     const { runId, stage, status, restoreRequired } = next
     currentRun.current = runId
+    if (embedded?.view.runId === runId && next.revision > embedded.view.revision) onReviewed?.(next)
     setComparison(old => old?.runId === runId ? old : undefined)
     setDraft(undefined)
     setSource(undefined)
@@ -317,6 +322,9 @@ export function BrainstormWorkspace({ selection: initial, client, embedded }: {
 
   const workspace = (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {!embedded && selection.treeVersion === 1 && <ResearchTreeLauncher key={treeGeneration}
+        client={client} selection={selection} runs={view && (!localTrial || showTrial) ? [view] : []}
+        disabled={busy || !!draft || view?.status === 'running'} allowModel />}
       {error && <ErrorState title={t(error)} size="sm" retryLabel={t('common.retry')}
         onRetry={view && !restoring ? () => void act(() => client.get(view.runId)) : undefined} />}
       {!view && recent.length > 0 && (

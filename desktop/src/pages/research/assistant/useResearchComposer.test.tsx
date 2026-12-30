@@ -65,7 +65,13 @@ it.each([false, true])('keeps folder inventory questions local and uses only the
   expect(result.current.plan('temp_321 的单位是什么？', [])).toMatchObject({
     type: 'local', inventoryFollowUp: true, samples: [], localOnly: true,
   })
-  for (const text of ['统计 obs_322 的均值', '求 temp_321 的最大值']) {
+  for (const text of ['基于这些资料提出可检验的假设', '提出假设']) {
+    expect(result.current.protectDraft(text), text).toBe(true)
+    expect(result.current.plan(text, []), text).toMatchObject({
+      type: 'local', inventoryFollowUp: true, localOnly: true, samples: [],
+    })
+  }
+  for (const text of ['统计 obs_322 的均值', '求 temp_321 的最大值', '提出并检验假设', '仅在本地，提出假设并复核']) {
     expect(result.current.plan(text, []), text).toMatchObject({
       type: 'local', tableFollowUp: true, samples: files, folders: [], localOnly: true,
     })
@@ -101,7 +107,7 @@ it.each([false, true])('keeps calculations on incomplete or mixed inventories of
     act(() => useResearchChannel.setState({ active: {
       sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder: { entries, more } },
     } }))
-    for (const text of ['统计均值', 'secretobs 和 secretpred 的相关系数是多少？', 'RMSE of secretobs and secretpred?',
+    for (const text of ['提出并检验假设', '统计均值', 'secretobs 和 secretpred 的相关系数是多少？', 'RMSE of secretobs and secretpred?',
       'QC="01"', '求 secretobs 的最大值']) {
       expect(result.current.protectDraft(text), text).toBe(true)
       expect(result.current.plan(text, []), text).toMatchObject({
@@ -186,6 +192,42 @@ it('keeps a repository follow-up offline and cannot use the repository as a pape
   expect(plan('总结刚才这篇论文', [])).toMatchObject({ type: 'error' })
 })
 
+it('reserves explicit tree operations for the current session after a switch or a source change', () => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const question = '#2: compare the mean of private_obs'
+  const worker = { reusable: false, closed: false, close: async () => {} } as ResearchSession
+  act(() => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, worker, index: { id: 'project', nodeIds: ['root', 'second'] },
+    progress: { stage: 'ready', runs: [] },
+  } }))
+  expect(result.current.plan(question, [])).toMatchObject({
+    type: 'local', tree: true, localOnly: true, atNode: { id: 'project', nodeId: 'second' },
+  })
+  act(() => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true,
+    worker: { reusable: false, closed: false, close: async () => {} } as ResearchSession,
+    progress: { stage: 'ready', runs: [], folder: {
+      entries: [{ kind: 'table', name: 'a.csv', fields: ['private_obs'] }], more: true,
+    } },
+  } }))
+  expect(result.current.plan(question, [])).toEqual({ type: 'error', key: 'research.tree.noNode' })
+  expect(result.current.plan('研究树：比较平均值', [])).toMatchObject({
+    type: 'local', tree: true, localOnly: true, samples: [],
+  })
+  expect(result.current.plan('private_obs 的单位是什么？', [])).toMatchObject({ inventoryFollowUp: true })
+  act(() => clearResearch('chat'))
+  for (const text of ['研究树：本地问题', '研究树 #2：私有备注', question, '＃2']) {
+    expect(result.current.protectDraft(text), text).toBe(true)
+    expect(result.current.protectDraft('/btw ' + text), text).toBe(true)
+    expect(result.current.plan(text, []), text).toMatchObject({ type: 'error' })
+  }
+  expect(result.current.protectDraft('#2: fix the bug')).toBe(false)
+  expect(result.current.plan('研究树状结构如何表示？', [])).toBeUndefined()
+})
+
 it.each([true, false])('never falls back to chat when local research is unavailable (visible=%s)', visible => {
   useServerConnectionStore.setState({ activeMode: visible ? 'remote' : 'local', switching: false })
   try {
@@ -195,6 +237,11 @@ it.each([true, false])('never falls back to chat when local research is unavaila
     const text = '分析 D:\\lab\\private.csv 的字段'
     expect(plan(text, [])).toMatchObject({ type: 'error' })
     expect(protectDraft(text)).toBe(true)
+    for (const draft of ['研究树：私有课题', 'Research tree #2: verify this', '#2: Compare stations', '＃2']) {
+      expect(protectDraft(draft), draft).toBe(true)
+      expect(protectDraft('/btw ' + draft), draft).toBe(true)
+      expect(plan(draft, []), draft).toMatchObject({ type: 'error' })
+    }
     const table = [{ path: 'D:\\lab\\private.tsv' }]
     expect(plan('只看列名，不要计算', table)).toMatchObject({ type: 'error' })
     expect(protectDraft('只看列名，不要计算', table)).toBe(true)

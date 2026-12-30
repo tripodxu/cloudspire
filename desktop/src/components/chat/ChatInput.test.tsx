@@ -504,6 +504,50 @@ describe('ChatInput file mentions', () => {
       expect(mocks.researchRun).not.toHaveBeenCalled()
     })
 
+    it.each(['button', 'prefix'])('opens a local research tree via %s without sending the question to chat or prompt history', async route => {
+      render(<ChatInput compact />)
+      const question = 'How do wetland label definitions vary by region?'
+      fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      const tree = screen.getByRole('button', { name: 'Research tree' })
+      if (route === 'button') {
+        fireEvent.click(tree)
+        expect(tree).toHaveAttribute('aria-pressed', 'true')
+      }
+      setComposerText(route === 'button' ? question : '研究树：' + question)
+      expect(screen.getByTestId('prompt-optimize-button')).toBeDisabled()
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+        type: 'local', tree: true, localOnly: true, question, papers: [], materials: [],
+      })
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(tree).toHaveAttribute('aria-pressed', 'false')
+      expect(getComposerText()).toBe('')
+    })
+
+    it.each([
+      { draft: '研究树：未公开的课题', enabled: false, streaming: false },
+      { draft: '/btw 研究树 #2：未公开的站点', enabled: false, streaming: false },
+      { draft: '#2: private station list', enabled: true, streaming: false },
+      { draft: '＃2：未公开的站点', enabled: true, streaming: true },
+    ])('keeps an unavailable or stale tree request out of chat and history ($draft)', ({ draft, enabled, streaming }) => {
+      if (streaming) renderStreamingChat()
+      else {
+        render(<ChatInput compact />)
+        if (enabled) fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      }
+      setComposerText(draft, draft.length)
+      expect(screen.getByTestId('prompt-optimize-button')).toBeDisabled()
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(getComposerText()).toBe(draft)
+      expect(mocks.sideOpen).not.toHaveBeenCalled()
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages ?? []).toEqual([])
+    })
+
     it('holds a bare GitHub link for confirmation without a chat send or automatic follow', async () => {
       render(<ChatInput compact />)
       expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).not.toBeChecked()
@@ -741,10 +785,9 @@ describe('ChatInput file mentions', () => {
       expect(mocks.researchRun).not.toHaveBeenCalled()
     })
 
-    it('keeps a local source in the queue editor without overwriting the pending chat message', () => {
+    it.each(['D:\\私有 资料\\降水.pdf', '/btw 研究树 #2：未公开的站点'])('keeps %s in the queue editor without overwriting the pending chat message', path => {
       renderStreamingChat('Explain the forecast')
       fireEvent.click(screen.getByRole('button', { name: /Edit queued message/i }))
-      const path = 'D:\\私有 资料\\降水.pdf'
       fireEvent.change(screen.getByLabelText('Queued message text'), { target: { value: path } })
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 

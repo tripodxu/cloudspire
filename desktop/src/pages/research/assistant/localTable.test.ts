@@ -20,6 +20,7 @@ describe('local observation quality and exact time labels', () => {
       'compare obs and sim, keep only QC = 01 or G',
       'QC=01,G, compare obs and sim',
       '比较 obs 和 sim，QC="01", "G"',
+      '只保留 QC 为 01、G，提出并检验假设',
     ]) {
       const result = inspectLocalTable(text, ask)
       expect(result.issue, ask).toBeUndefined()
@@ -45,6 +46,7 @@ describe('local observation quality and exact time labels', () => {
       '比较 obs 和 sim，QC=01，清除质量筛选', '比较 obs 和 sim，QC=',
       '比较 obs 和 sim，QC ≠ 01', '只保留 QC 为 NA，比较 obs 和 sim',
       '比较 obs 和 sim，QC=01 或', '比较 obs 和 sim，QC=01 或 01',
+      '只保留 QC 为 01 且 obs > 5，提出并检验假设',
     ]) {
       const result = inspectLocalTable(text, ask)
       expect(result.issue, ask).toBe('quality')
@@ -110,6 +112,16 @@ describe('an on-device consistency check with a known column direction', () => {
       statistics: { paired: { biasCompareMinusColumn: -0.75 } }, review: { verified: true } })
     expect(inspectLocalTable(input, '').pair).toBeUndefined()
     expect(inspectLocalTable(input, '统计列名').pair).toBeUndefined()
+    for (const text of ['提出并检验假设', '先盘点资料，再提出假设并验证', 'Propose and test a hypothesis',
+      'Formulate a hypothesis, then verify it']) {
+      expect(inspectLocalTable(input, text).pair, text).toMatchObject({
+        automatic: true, reference: 'obs', estimate: 'sim', review: { verified: true, pairedRows: 4 },
+      })
+    }
+    for (const text of ['给这个目录做研究', '仅盘点，提出可检验的假设', '只看前 2 行，提出并检验假设',
+      '检验湿度变化假设', '提出并检验分组的假设', 'Propose and test a hypothesis using only the first week']) {
+      expect(inspectLocalTable(input, text).pair, text).toBeUndefined()
+    }
     for (const text of ['检验气温和湿度的关系', '不要分析，只解释假设', '只看前 2 行，提出假设', '请复核加权平均']) {
       expect(inspectLocalTable(input, text).pair).toBeUndefined()
     }

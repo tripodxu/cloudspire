@@ -12,7 +12,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import Brainstorm from '@/pages/research/brainstorm/Brainstorm'
 import { report, source, view } from '@/pages/research/brainstorm/report.fixture'
-import type { RunInput, RunView, SelectionView } from '@/pages/research/brainstorm/client'
+import { BrainstormClient, type RunInput, type RunView, type SelectionView } from '@/pages/research/brainstorm/client'
 import { createEvidenceRef } from '../../../../../src/services/research/evidence'
 import { runInput } from '../../../../../src/server/services/research/brainstorm/contracts'
 import { evaluateLocalTrial } from '../../../../../src/server/services/research/brainstorm/localTrial'
@@ -101,6 +101,40 @@ afterEach(() => {
   setAuthToken(null)
   setBaseUrl(getDefaultBaseUrl())
   Reflect.deleteProperty(window, 'desktopHost')
+})
+
+it('checks project identity and discards a late snapshot when a bound source is withdrawn', async () => {
+  const prefix = '/api/research/brainstorm/trees'
+  const input = { requestId: 'start', question: 'Which labels changed?' }
+  const project = { id: 'tree', version: 2, question: input.question, sources: {},
+    nodes: [{ id: 'root', kind: 'question', text: input.question }] }
+  let finish!: (response: Response) => void
+  const deferred = new Promise<Response>(resolve => { finish = resolve })
+  const { notify } = mockServer((path, init) => {
+    if (path === prefix && init.method !== 'POST') return Response.json([])
+    if (path === prefix) {
+      expect(JSON.parse(String(init.body))).toEqual(input)
+      return Response.json(project)
+    }
+    if (path === prefix + '/another') return Response.json(project)
+    expect(path).toBe(prefix + '/tree')
+    return deferred
+  }, { ...selection, treeVersion: 1 })
+  const client = new BrainstormClient('first', vi.fn())
+  try {
+    await client.enable()
+    expect(await client.trees()).toEqual([])
+    expect(await client.createTree(input)).toEqual(project)
+    await expect(client.tree('another')).rejects.toMatchObject({ status: 409 })
+    const pending = client.tree('tree')
+    notify({ type: 'source-revoked', kind: 'run', runs: ['job'] })
+    await waitFor(() => expect(client.current('job')).toBe(false))
+    finish(Response.json({ ...project, sources: { ['a'.repeat(64)]: 'job' } }))
+    await expect(pending).rejects.toMatchObject({ status: 409 })
+    expect(client.closed).toBe(false)
+  } finally {
+    await client.close()
+  }
 })
 
 function trialRun(runId: string, input: RunInput): RunView {

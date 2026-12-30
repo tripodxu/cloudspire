@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { Network } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
 import { Switch } from '@/components/ui/Switch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useTranslation } from '@/i18n'
@@ -11,7 +13,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
-import { hasResearchSource, planResearch, requestsFolderRows, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 
 type Options = {
@@ -36,9 +38,11 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const providers = useProviderStore(s => s.providers)
   const slot = useResearchChannel(s => sessionId && s.active?.sessionId === sessionId ? s.active : undefined)
   const [armedDraft, armDraft] = useState<string>()
-  const scope = JSON.stringify([generation, profile, workDir])
+  const [treeScope, chooseTree] = useState<string>()
+  const scope = JSON.stringify([generation, profile, workDir, sessionId])
   const owner = useRef<{ id: string; scope: string }>()
   const enabled = available && (sessionId ? !!slot?.enabled : armedDraft === scope)
+  const tree = enabled && treeScope === scope
   const selection = !available ? null : runtime ?? resolveActiveProviderRuntimeSelection(
     providerId, providerName, providers, defaultModel,
   )
@@ -78,9 +82,14 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       : item.kind === 'dataset' ? [...item.metadata.variables, ...item.metadata.dimensions].map(field => field.name) : [])
   // Whether a computation belongs to the visible folder is independent of
   // whether the selection is complete enough to perform it.
-  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && !hasResearchSource(text)
+  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && (!hasResearchSource(text) || isFolderStudy(text))
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
+    // Resolve explicit tree operations before the folder metric shortcut,
+    // including after the local scope or its node index has been cleared.
+    if (isTreeRequest(text)) {
+      return planResearch({ text, attachments, workDir, enabled: enabled && visible, reuse, index: slot?.index })
+    }
     if (!available || !visible) {
       if (!attachments.length && !hasResearchSource(text)) return
       // Switching profile or losing access to a local worker must not turn
@@ -105,12 +114,13 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
-      pendingInventory,
+      pendingInventory, pendingFolder: !!folder, tree, index: slot?.index,
     })
   }
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
     const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
+    if (tree || isTreeRequest(message) || (folder && isFolderStudy(message))) return true
     if (pendingTrial || pendingTable || (!attachments.length && asksForRows(message)) || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
     return enabled || !!plan(message, attachments)
@@ -120,12 +130,17 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     if (!available || !visible || useTabStore.getState().activeTabId !== id ||
         useServerConnectionStore.getState().activeProfileId !== profile ||
         useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
-    if ((request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== useResearchChannel.getState().active?.progress) return false
+    const current = useResearchChannel.getState().active
+    if ((request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== current?.progress) return false
+    if (request.tree && sessionId && (!current?.enabled || current.sessionId !== id ||
+        slot?.worker !== current.worker || slot?.index !== current.index)) return false
     const bound = useSessionRuntimeStore.getState().selections[id]
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
+    if (!startResearch(id, { request, language, target })) return false
     if (!sessionId) armDraft(undefined)
-    return startResearch(id, { request, language, target })
+    chooseTree(undefined)
+    return true
   }
 
   const title = t('research.brainstorm.title')
@@ -134,6 +149,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       <span className="inline-flex shrink-0 items-center px-1.5">
         <Switch size="sm" checked={enabled} label={title} labelHidden={compact}
           onChange={value => {
+            chooseTree(undefined)
             if (sessionId) setResearchEnabled(sessionId, value)
             else armDraft(value ? scope : undefined)
           }} />
@@ -143,11 +159,16 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const notice = enabled && (
     <div className="mx-1 mb-1 rounded-[var(--radius-control)] bg-[var(--color-brand-soft)] px-2.5 py-1.5 text-xs leading-5 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
       {compact && <span className="font-medium text-[var(--color-text-primary)]">{title} · </span>}
-      <span>{target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
+      <span>{tree ? t('research.tree.prompt') : target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
+      <Button size="sm" variant={tree ? 'tonal' : 'ghost'} aria-pressed={tree} disabled={!!slot?.busy}
+        icon={<Network size={14} strokeWidth={1.75} aria-hidden="true" />} onClick={() => chooseTree(tree ? undefined : scope)}>
+        {t('research.tree.title')}
+      </Button>
     </div>
   )
   // The inventory can answer questions only about the already displayed metadata.
   const placeholder = !available || !visible ? undefined
+    : tree ? t('research.tree.ask')
     : pendingTable ? t('research.assistant.tableFollowup')
     : pendingTrial ? t('research.assistant.trialFollowup')
     : slot?.progress?.dataset || slot?.progress?.tableHeader || folder ? t('research.assistant.nextSource')

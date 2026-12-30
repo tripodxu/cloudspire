@@ -2,7 +2,7 @@ import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { RunInput, SelectionView } from '@/pages/research/brainstorm/client'
 import { resolveResearchSelection } from '../../../../../src/shared/research'
-import { clearResearch, confirmFollow, setResearchEnabled, startResearch, useResearchChannel } from './channel'
+import { clearResearch, confirmFollow, rememberTree, setResearchEnabled, startResearch, updateResearchReview, useResearchChannel } from './channel'
 import { planResearch, type ResearchRequest } from './intent'
 import { ResearchSession } from './run'
 
@@ -81,7 +81,7 @@ beforeEach(() => {
   })
   create.mockImplementation(async () => {
     events.push('create')
-    return { status: 'completed', runId: 'result' }
+    return { status: 'completed', runId: 'result', revision: 1 }
   })
   close.mockImplementation(async () => { events.push('release study') })
 })
@@ -154,11 +154,67 @@ test.each([false, true])('an unreadable paper leaves a mixed folder available fo
     innovate, question: '有 signal 吗？', inventoryFollowUp: true, papers: [], localOnly: true,
   }))).toBe(true)
   expect(active()?.progress).toBe(snapshot)
-  expect(active()?.worker?.folderTables).toBeUndefined()
+  expect(active()?.worker?.folderTables).toEqual(['D:\\Papers\\local.csv'])
   expect(readHeader).toHaveBeenCalledOnce()
   expect(read).not.toHaveBeenCalled()
   expect(create).not.toHaveBeenCalled()
   expect(events).not.toContain('selection')
+})
+
+test.each([false, true])('a folder study keeps the paper and exact table selection local through verification (%s)', async innovate => {
+  const folder = 'D:\\Papers'
+  const file = folder + '\\obs.csv'
+  const readEvidence = vi.fn(async () => ({ items: [], incomplete: false }))
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue([file])
+  readHeader.mockResolvedValue('time,obs,sim')
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('time,obs,sim\nslot-one,2,4\nslot-two,4,1') })
+  expect(startResearch('chat', turn({
+    papers: [], folders: [folder], folderScope: 'auto', localOnly: true, innovate, question: '提出可检验的假设',
+  }))).toBe(true)
+  await done()
+  expect(read).not.toHaveBeenCalled()
+  const worker = active()?.worker
+  expect(worker?.restricted).toBe(true)
+  expect(worker?.folderTables).toEqual([file])
+  const check = (sample: string) => turn({
+    samples: [sample], tableFollowUp: true, papers: [], localOnly: true, innovate, question: '提出并检验假设',
+  })
+  expect(startResearch('chat', check(folder + '\\other.csv'))).toBe(false)
+  expect(startResearch('chat', check(file))).toBe(true)
+  await done()
+  expect(active()?.worker).toBe(worker)
+  expect(active()?.progress).toMatchObject({
+    stage: 'ready', loaded: { readable: 1 }, tables: [{ pair: {
+      automatic: true, review: { verified: true, pairedRows: 2 }, reference: 'obs', estimate: 'sim',
+    } }],
+  })
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
+  for (const fn of [library, list, listData]) expect(fn).toHaveBeenCalledOnce()
+  expect(readEvidence).toHaveBeenCalled()
+  expect(create).toHaveBeenCalledTimes(innovate ? 1 : 0)
+  expect(JSON.stringify(create.mock.calls)).not.toMatch(/slot-one|obs\.csv|D:\\|slot-two/)
+  if (innovate) expect(create.mock.calls[0]![0].model).toBeUndefined()
+})
+
+test('an explicit folder study checks a complete table locally even when the PDF is a scan', async () => {
+  const file = 'D:\\Papers\\obs.csv'
+  list.mockResolvedValue([path])
+  listData.mockResolvedValue([file])
+  read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,3\n3,1') })
+  library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
+  expect(startResearch('chat', turn({
+    papers: [], folders: ['D:\\Papers'], folderScope: 'auto', localOnly: true, question: '提出并检验假设',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({
+    stage: 'ready', loaded: { readable: 0 }, tables: [{ pair: { review: { verified: true, pairedRows: 2 } } }],
+  })
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(create).not.toHaveBeenCalled()
+  expect(readHeader).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledExactlyOnceWith(file)
 })
 
 test('a directory containing only tables enters the existing local calculation on explicit request', async () => {
@@ -208,6 +264,7 @@ test('calculates only on the same complete table selection after the inventory',
   }))).toBe(true)
   await done()
   expect(active()?.worker?.folderTables).toEqual([file])
+  expect(active()?.worker?.restricted).toBe(true)
   expect(read).not.toHaveBeenCalled()
   const calculate = (sample: string) => turn({
     samples: [sample], tableFollowUp: true, papers: [], localOnly: true, question: '统计 obs 的均值',
@@ -363,6 +420,77 @@ test('a failed inventory stays local and a closed session discards late headers'
   await Promise.resolve()
   expect(active()).toBeUndefined()
   expect(events).toEqual([])
+})
+
+test('a tree starts without reading local files, creating a model run or persisting an implicit grant', async () => {
+  selection.treeVersion = 1
+  expect(startResearch('chat', turn({ tree: true, question: 'Why?', localOnly: true, papers: [] }))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({ stage: 'ready', runs: [] })
+  expect(events).toEqual(['selection'])
+  expect(active()?.worker?.reusable).toBe(false)
+  lose()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(active()?.worker).toBeUndefined()
+})
+
+test('never accepts a source operation disguised as a tree or a stale node after a source change', async () => {
+  selection.treeVersion = 1
+  const open = turn({ tree: true, papers: [], localOnly: true })
+  for (const extra of [{ dataset: '/private/data.nc' }, { samples: ['/private/data.csv'] },
+    { inventoryFollowUp: true as const }, { innovate: false }, { localOnly: false }]) {
+    expect(startResearch('chat', turn({ ...open.request, ...extra }))).toBe(false)
+  }
+  expect(active()).toBeUndefined()
+  expect(events).toEqual([])
+  expect(startResearch('chat', open)).toBe(true)
+  await done()
+  const old = active()!.worker!
+  const index = { id: 'project', nodeIds: ['root'] }
+  rememberTree(old, index)
+  readHeader.mockResolvedValueOnce('station,temp')
+  expect(startResearch('chat', turn({ tableHeader: '/private/other.csv', papers: [], localOnly: true }))).toBe(true)
+  await done()
+  rememberTree(old, index)
+  expect(active()?.index).toBeUndefined()
+  expect(startResearch('chat', turn({ ...open.request, atNode: { id: 'project', nodeId: 'root' } }))).toBe(false)
+  expect(active()?.progress?.tableHeader?.fields).toEqual(['station', 'temp'])
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('a numbered follow-up keeps a question-only worker alive and rejects a stale tab or a switched project', async () => {
+  selection.treeVersion = 1
+  const first = turn({ tree: true, papers: [], localOnly: true })
+  const atNode = { id: 'project', nodeId: 'wetland' }
+  const next = turn({ ...first.request, atNode, question: 'Which population?' })
+  expect(startResearch('chat', next)).toBe(false)
+  startResearch('chat', first)
+  await done()
+  const worker = active()!.worker!
+  const index = { id: 'project', nodeIds: ['root', 'wetland'] }
+  rememberTree(worker, index)
+  expect(startResearch('other', next)).toBe(false)
+  expect(startResearch('chat', turn({ ...next.request, atNode: { ...atNode, id: 'other' } }))).toBe(false)
+  expect(startResearch('chat', next)).toBe(true)
+  await done()
+  expect(active()?.worker).toBe(worker)
+  expect(events).toEqual(['selection'])
+  clearResearch('chat', true)
+  rememberTree(worker, index)
+  expect(active()?.index).toBeUndefined()
+  expect(startResearch('chat', next)).toBe(false)
+})
+
+test('reopening the tree keeps the current material selection and never broadens a local-only study', async () => {
+  selection.treeVersion = 1
+  startResearch('chat', turn({ localOnly: true }))
+  await done()
+  startResearch('chat', turn({ tree: true, papers: [], reuse: true, localOnly: true }))
+  await done()
+  expect(events).toEqual(['papers', 'selection', 'create'])
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(active()?.progress?.runs.map(r => r.view.runId)).toEqual(['result'])
+  expect(create.mock.calls[0]?.[0].model).toBeUndefined()
 })
 
 test('a folder and a repository are resolved before selection, then a question reuses only the selected versions', async () => {
@@ -793,4 +921,24 @@ test('stopping while resolving a folder prevents any late file import', async ()
   finish([path])
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(library).not.toHaveBeenCalled()
+})
+
+test('the current chat and subsequent tree pick up reviews without rerunning the original study', async () => {
+  selection.treeVersion = 1
+  startResearch('chat', turn({ localOnly: true }))
+  await done()
+  const worker = active()!.worker!
+  const original = active()!.progress!.runs[0]!.view
+  updateResearchReview(worker, { ...original, runId: 'another', revision: 2 })
+  expect(active()?.progress?.runs[0]?.view.revision).toBe(1)
+  updateResearchReview(worker, { ...original, revision: 2 })
+  updateResearchReview(worker, original)
+  expect(active()?.progress?.runs[0]?.view.revision).toBe(2)
+  startResearch('chat', turn({ tree: true, papers: [], reuse: true, localOnly: true }))
+  await done()
+  expect(active()?.progress?.runs[0]?.view.revision).toBe(2)
+  expect(create).toHaveBeenCalledTimes(1)
+  lose()
+  updateResearchReview(worker, { ...original, revision: 3 })
+  expect(active()?.progress?.runs).toEqual([])
 })

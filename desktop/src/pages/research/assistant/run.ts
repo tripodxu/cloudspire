@@ -8,7 +8,7 @@ import {
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
-import { requestsFolderRows, requestsTrial, sourceReadingScope, type ResearchRequest } from './intent'
+import { requestsFolderRows, requestsTrial, sourceReadingScope, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import type { RepositoryReading } from './repositoryReading'
@@ -94,6 +94,7 @@ export class ResearchSession {
   private excerpts: RunInput['materials'] = []
   private localOnly = false
   private folderSelection?: string[]
+  private results: BoundRun[] = []
   client?: BrainstormClient
   selection?: SelectionView
   constructor(private readonly id: string, private readonly onLost: () => void) {}
@@ -101,7 +102,21 @@ export class ResearchSession {
   // Keep paths out of rendered progress. A follow-up uses the selected
   // files, never a fresh enumeration of a directory that may have changed.
   get folderTables() { return this.folderSelection?.slice() }
+
+  // Use the latest in-session review on the next tree request. A result from
+  // another run or a stale tab cannot replace the current selection.
+  acceptReview(view: RunView) {
+    const item = this.results.find(run => run.view.runId === view.runId)
+    if (!item || this.closed || view.status !== 'completed' || view.revision <= item.view.revision ||
+      !this.client?.current(view.runId)) return
+    const reviewed = { ...item, view }
+    if (this.paperOverview === item) this.paperOverview = reviewed
+    this.results = this.results.map(run => run === item ? reviewed : run)
+    return this.results
+  }
+
   get closed() { return this.controller.signal.aborted }
+  get restricted() { return this.localOnly }
   get reusable() { return !this.closed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
 
   private lost = () => {
@@ -126,6 +141,7 @@ export class ResearchSession {
     await this.github?.close()
     await this.papers?.close()
     this.excerpts = []
+    this.results = []
     this.loaded = this.selection = this.papers = this.github = this.client = undefined
   }
 
@@ -165,6 +181,17 @@ export class ResearchSession {
         ...(stage === 'ready' && tables && { tables, paperReading }) })
     }
     signal.throwIfAborted()
+    if (request.tree || request.atNode) {
+      if (!validTreeRequest(request) || (request.reuse && !this.reusable)) changed()
+      update('starting')
+      const { client, selection } = await this.connect()
+      signal.throwIfAborted()
+      if (selection.treeVersion !== 1) changed()
+      client.onSourceLoss(this.lost)
+      if (request.reuse) runs.push(...this.results)
+      return update('ready')
+    }
+    this.localOnly ||= request.localOnly
     const inventory = request.dataset ?? request.tableHeader
     if (inventory) {
       if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.folderScope || request.papers.length ||
@@ -184,17 +211,18 @@ export class ResearchSession {
       const papers = request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : []
       signal.throwIfAborted()
       if (!paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
-      request = { ...request, papers, folders: [], folderScope: undefined, localOnly: !!paths.length || request.localOnly }
+      this.localOnly ||= !!paths.length
+      request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
       // A directory is an inventory, not permission to load every table.
       // A calculation needs an explicit request and the entire selection.
-      if (paths.length && tablesOnly && !papers.length && requestsFolderRows(request.question)) {
+      if (tablesOnly && requestsFolderRows(request.question)) {
         if (more) throw new AssistantSourceError('research.assistant.limit')
         this.folderSelection = paths
         request.samples = paths
       } else if (paths.length) {
         folder = await readFolder(paths, more, signal)
         signal.throwIfAborted()
-        if (!papers.length && !more && folder.entries.every(item => item.kind === 'table')) this.folderSelection = paths
+        if (!more && folder.entries.every(item => item.kind === 'table')) this.folderSelection = paths
         if (!papers.length) return update('ready')
       }
     }
@@ -202,14 +230,12 @@ export class ResearchSession {
     if (request.samples.length && (request.sync || request.reuse || request.confirmFollow ||
         request.repositories.length || request.materials.length || (selectsPapers && !request.localOnly) ||
         request.papers.some(item => 'identifier' in item))) changed()
-    if (request.tableFollowUp && this.folderSelection && !this.tables.size) {
-      if (selectsPapers || !request.localOnly || request.samples.length !== this.folderSelection.length ||
-          request.samples.some((path, index) => path !== this.folderSelection?.[index])) changed()
-      request = { ...request, tableFollowUp: undefined }
-    }
     if (request.tableFollowUp) {
-      if (selectsPapers || !this.tables.size || this.tables.size !== request.samples.length ||
-          request.samples.some(path => !this.tables.has(path))) changed()
+      // The first computation after an inventory must use the exact paths
+      // listed in that snapshot. Keep any already-open paper editions bound.
+      const selected = this.tables.size ? [...this.tables.keys()] : this.folderSelection
+      if (selectsPapers || !request.localOnly || !selected || selected.length !== request.samples.length ||
+          request.samples.some((path, index) => path !== selected[index])) changed()
     } else {
       this.tables.clear()
       this.paperOverview = undefined
@@ -247,10 +273,9 @@ export class ResearchSession {
       }
       this.excerpts = request.materials
     }
-    this.localOnly ||= request.localOnly
     // A scan without searchable text cannot support a paper study. Keep
     // the independent data inventory and its read-only follow-ups usable.
-    if (folder && this.papers && !this.papers.readable) return update('ready')
+    if ((folder || tables) && this.papers && !this.papers.readable) return update('ready')
     if (tables) {
       // Recheck the selected editions on every table turn. Never reinterpret
       // a local table as model input or as confirmation of a paper's claim.
@@ -312,7 +337,8 @@ export class ResearchSession {
       runs.push({ view, model: input.model, label: trials ? input.materials[0]?.title : undefined })
       if (view.status !== 'completed') break
     }
-    if (tables && runs[0]?.view.status === 'completed') this.paperOverview = runs[0]
+    if ((tables || folder) && this.papers && runs[0]?.view.status === 'completed') this.paperOverview = runs[0]
+    this.results = runs
     update('ready', label)
   }
 }

@@ -6,6 +6,7 @@ import { getDesktopHost } from '@/lib/desktopHost'
 import { isLoopbackHostname } from '@/lib/desktopRuntime'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { evidenceRefSchema, researchIdSchema } from '../../../../../src/shared/research'
+import type { TreeCommand, TreeCreate, TreeHeader, TreeView } from '../../../../../src/shared/researchTree'
 import type {
   Original, ResumeInput, ReviewInput, RunInput, RunView, SelectionView, SourceLoss,
 } from '../../../../../src/server/services/research/brainstorm/contracts'
@@ -15,7 +16,7 @@ export type {
 } from '../../../../../src/server/services/research/brainstorm/contracts'
 
 const pinned = { pinServer: true, timeout: 30_000 }
-const path = '/api/research/brainstorm/runs'
+const path = '/api/research/brainstorm/'
 const sourceLoss = z.strictObject({
   type: z.literal('source-revoked'), kind: z.enum(['paper', 'github', 'run']),
   sourceId: researchIdSchema.optional(), runs: z.array(researchIdSchema).max(32),
@@ -26,6 +27,7 @@ export function messageFor(error: unknown) {
     if (error.status === 400 || error.status === 413) return 'research.brainstorm.invalid'
     if (error.status === 409) return 'research.brainstorm.changed'
     if (error.status === 429) return 'research.brainstorm.quota'
+    if (error.status === 507) return 'research.tree.full'
     if (error.status === 503) return 'research.brainstorm.reason.unavailable'
     if (error.status === 403 || error.status === 404) return 'research.brainstorm.expired'
   }
@@ -135,6 +137,7 @@ export class BrainstormClient {
     return {
       version, sessionId, revision: this.revision, available, selection, recent, guide, model, papers, github,
       ...(view.localTrialVersion === 1 ? { localTrialVersion: 1 } : {}),
+      ...(view.treeVersion === 1 ? { treeVersion: 1 } : {}),
     }
   }
 
@@ -201,10 +204,10 @@ export class BrainstormClient {
     }
   }
 
-  private async request<T>(suffix: string, input?: unknown, id?: string | null) {
+  private async request<T>(suffix: string, input?: unknown, id?: string | null, family: 'runs' | 'trees' = 'runs') {
     this.check()
     if (!this.ready || !this.revision) expired()
-    const url = path + suffix + '?' + new URLSearchParams({ sessionId: this.sessionId, revision: this.revision })
+    const url = path + family + suffix + '?' + new URLSearchParams({ sessionId: this.sessionId, revision: this.revision })
     const options = { ...pinned, signal: id ? this.access(id).signal : this.controller.signal }
     try {
       const result = await (input === undefined ? api.get<T>(url, options) : api.post<T>(url, input, options))
@@ -216,6 +219,18 @@ export class BrainstormClient {
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) this.revoke()
       throw error
     }
+  }
+
+  trees() { return this.request<TreeHeader[]>('', undefined, null, 'trees') }
+
+  createTree(input: TreeCreate) { return this.request<TreeView>('', input, null, 'trees') }
+
+  async tree(id: string, input?: TreeCommand) {
+    const view = await this.request<TreeView>('/' + researchIdSchema.parse(id), input, null, 'trees')
+    if (view.version !== 2 || view.id !== id || Object.values(view.sources).some(key => !this.current(key))) {
+      throw new ApiError(409, null)
+    }
+    return view
   }
 
   private async run(id: string | null, suffix: string, input?: unknown) {

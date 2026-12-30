@@ -4,7 +4,7 @@ import { compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/
 import { exactChange, tableConditions, type QualitySelection } from './tableConditions'
 import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
-import { isColumnPair, requestsTrial } from './intent'
+import { isColumnPair, openTableStudy, requestsTrial } from './intent'
 
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
@@ -173,12 +173,7 @@ function repeatedInstant(text: string, index: number) {
 // an open request. A named variable, filter, weighting or other question
 // must go through the explicit comparison parser instead.
 function initialCheck(columns: Inventory['columns'], request: string): Comparison | 'ambiguous' | undefined {
-  const work = /假[设設]|[复復]核|反[证證]|\b(?:hypothes[ie]s|counterevidence|verify|recheck|review)\b/u
-  if (!work.test(request)) return
-  const rest = request
-    .replace(/(?:[请請]|[帮幫]我|[先再]|然后|接着|基[于於]|根据|[刚剛]才|[这這]份|上述|上面|的|[数數][据據]|[结結]果|提出|制定|可[检檢][验驗]|假[设設]|[执執]行|[复復]核|[验驗][证證]|寻找|反[证證]|[并並且和及]|交付|生成|[报報]告)/gu, '')
-    .replace(/\b(?:please|then|and|propose|formulate|a|the|testable|hypothes[ie]s|test|execute|recheck|review|verify|look for|counterevidence|using|these|observations|data|results|above|deliver|report)\b/gu, '')
-  if (!/^[\s\p{P}]*$/u.test(rest)) return
+  if (!openTableStudy(request)) return
   const fields = columns.filter(c => ![timeField, calendarField, identifier].some(rule => rule.test(fold(c.name))))
   if (fields.length !== 2 || fields.some(field => !field.numeric)) return 'ambiguous'
   const reference = fields.find(c => /^(?:obs|observed|observation|reference|[观觀][测測][值]?|[实實][测測][值]?|[参參]考[值]?)$/u.test(fold(c.name)))

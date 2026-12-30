@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { requestsQuality, requestsTimeChange } from './tableScope'
-import { hasResearchSource, planResearch, requestsFolderRows, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
+import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -8,6 +8,70 @@ function route(text: string, enabled = true, attachments: ComposerSource[] = [],
 }
 
 describe('one composer for research', () => {
+  it('opens a local project only on explicit intent and never imports ambiguous attachments into the question', () => {
+    expect(route('研究树：跨区域分类差异')).toMatchObject({
+      type: 'local', tree: true, localOnly: true, question: '跨区域分类差异', reuse: false,
+    })
+    for (const text of ['研究樹', 'Research tree', '研究ツリー', '연구 트리']) {
+      expect(route(text, true, [], true)).toMatchObject({ tree: true, question: '', reuse: true })
+    }
+    expect(route('研究树', false)).toEqual({ type: 'error', key: 'research.tree.unavailable' })
+    expect(route('研究树状结构如何优化？')).toEqual({ type: 'agent' })
+    expect(route('研究树：观测差异', true, [{ path: './source.pdf' }])).toEqual({ type: 'error', key: 'research.tree.questionOnly' })
+    expect(route('研究树：./source.pdf')).toEqual({ type: 'error', key: 'research.tree.questionOnly' })
+    expect(planResearch({ enabled: true, tree: true, text: 'Why?', workDir: cwd, attachments: [], reuse: false }))
+      .toMatchObject({ type: 'local', tree: true, question: 'Why?' })
+  })
+
+  it('binds a numbered follow-up only to the project returned to this chat, never to a newly opened tree', () => {
+    const index = { id: 'coastal', nodeIds: ['root', 'station', 'season'] }
+    const follow = (text: string, tree = false) => planResearch({
+      text, tree, index, enabled: true, workDir: cwd, attachments: [], reuse: false,
+    })
+    for (const prefix of ['研究树 #2：', '研究樹＃2：', 'Research tree #2: ', '研究ツリー #2：', '연구 트리 #2:']) {
+      expect(follow(prefix + 'Compare seasonal bias')).toMatchObject({
+        type: 'local', tree: true, atNode: { id: 'coastal', nodeId: 'station' },
+        localOnly: true, question: 'Compare seasonal bias', sync: false,
+      })
+    }
+    expect(follow('#3', true)).toMatchObject({ atNode: { nodeId: 'season' }, question: '' })
+    expect(follow('研究树 #2')).toMatchObject({ atNode: { nodeId: 'station' }, question: '' })
+    expect(follow('#2: Compare stations')).toMatchObject({
+      type: 'local', tree: true, atNode: { id: 'coastal', nodeId: 'station' }, question: 'Compare stations',
+    })
+    expect(follow('＃2')).toMatchObject({ atNode: { nodeId: 'station' } })
+    for (const text of ['#2: fix the bug', 'Review pull request #2', '修复 GitHub issue #2', '#2: 修复仓库里的 bug']) {
+      expect(follow(text), text).toEqual({ type: 'agent' })
+    }
+    expect(follow('研究树 #1：./data.csv')).toMatchObject({ type: 'error' })
+    for (const input of ['研究树 #0', '研究树 #4', '研究树 #2x', '研究树 #2.5', '研究树 #']) {
+      expect(follow(input)).toEqual({ type: 'error', key: 'research.tree.noNode' })
+    }
+    expect(route('研究树 #2：不能发往其他会话')).toEqual({ type: 'error', key: 'research.tree.noNode' })
+    for (const enabled of [false, true]) {
+      for (const text of ['研究树 #2：只在研究模式生效', '#2', '＃2：比较测站', '#2: Compare stations']) {
+        expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+      }
+    }
+  })
+
+  it('keeps material-bound follow-ups in their original local workflow when the tree button is armed', () => {
+    const current = { enabled: true, tree: true, workDir: cwd, attachments: [], reuse: false }
+    expect(planResearch({ ...current, pendingInventory: ['station'], text: 'station 的单位是什么？' }))
+      .toMatchObject({ type: 'local', inventoryFollowUp: true, localOnly: true })
+    expect(planResearch({ ...current, pendingTable: ['D:\\obs.csv'], text: '统计气温均值' }))
+      .toMatchObject({ type: 'local', tableFollowUp: true, localOnly: true })
+    expect(planResearch({ ...current, pendingTrial: { samples: ['D:\\obs.csv'], question: '24 小时累计降雨' }, text: '20 mm' }))
+      .toMatchObject({ type: 'local', samples: ['D:\\obs.csv'], localOnly: true })
+    for (const text of ['对比刚才两篇论文的方法', 'What changed in this repository?']) {
+      const route = planResearch({ ...current, reuse: true, text, loaded: { readable: 2, repositories: ['owner/repo'] } })
+      expect(route, text).toMatchObject({ type: 'local', reuse: true, sync: false })
+      expect(route).not.toHaveProperty('tree')
+    }
+    expect(planResearch({ ...current, pendingTable: ['D:\\obs.csv'], text: '研究树：比较气温均值' }))
+      .toMatchObject({ type: 'local', tree: true, localOnly: true, samples: [] })
+  })
+
   it('treats a literal path alone as a library import, even with the switch off', () => {
     const path = 'E:\\资料\\郑州 7.20\\文章.pdf'
     expect(route('"' + path + '"', false)).toMatchObject({
@@ -66,6 +130,52 @@ describe('one composer for research', () => {
       }
     }
   })
+  it.each([false, true])('keeps a research goal with its one local directory, independently of innovation (%s)', enabled => {
+    const folder = { path: '/work/field notes', isDirectory: true }
+    const expected = {
+      type: 'local', innovate: enabled, folders: [folder.path], folderScope: 'auto', localOnly: true,
+      reuse: false, sync: false, confirmFollow: false, samples: [], papers: [], repositories: [],
+    }
+    for (const question of ['给这个资料目录做研究', '提出可检验的假设', '提出并检验假设',
+      '先提出假设，然后执行、复核并交付报告', 'Propose and test a hypothesis', '研究这些资料的可靠性']) {
+      expect(route(question, enabled, [folder], true), question).toMatchObject({ ...expected, question })
+      expect(route(folder.path + '\n' + question, enabled, [], true), question).toMatchObject({ ...expected, question })
+      expect(route('数据目录：' + folder.path + '\n' + question, enabled), question)
+        .toMatchObject({ ...expected, folderScope: 'data', question })
+    }
+    expect(route('资料目录："/work/field notes"，提出并检验假设', enabled))
+      .toMatchObject({ ...expected, question: '提出并检验假设' })
+    expect(route('资料目录：/work/field notes', enabled)).toMatchObject({ ...expected, question: '' })
+    expect(route('请研究 "/work/field notes"', enabled)).toMatchObject({ ...expected, question: '请研究' })
+    expect(route('基于 "/work/field notes" 提出并验证假设', enabled))
+      .toMatchObject({ ...expected, question: '基于 提出并验证假设' })
+    expect(route('/work/field notes, propose and test a hypothesis', enabled))
+      .toMatchObject({ ...expected, question: 'propose and test a hypothesis' })
+    for (const source of [{ ...folder, data: 'unresolved bytes' }, { isDirectory: true }, { path: '../private', isDirectory: true }]) {
+      expect(route('提出并检验假设', enabled, [source])).toMatchObject({ type: 'error' })
+    }
+    for (const text of ['不要读取，提出假设', '提出并检验假设，上传到云端', '研究资料\npython run.py', '提出假设\n/work/another']) {
+      expect(route(text, enabled, [folder]), text).toMatchObject({ type: 'error' })
+    }
+  })
+  it.each([false, true])('keeps inventory follow-ups on their existing directory without claiming row access (%s)', enabled => {
+    const current = { enabled, workDir: cwd, reuse: false, attachments: [], pendingInventory: ['x'], pendingFolder: true }
+    for (const text of ['继续研究这些资料', '给这个目录做研究', '请提出可检验的假设', 'Propose a testable hypothesis',
+      '只看前 2 行，提出并检验假设']) {
+      expect(isFolderStudy(text), text).toBe(true)
+      expect(planResearch({ ...current, text }), text).toMatchObject({
+        type: 'local', inventoryFollowUp: true, localOnly: true, samples: [], folders: [], reuse: false, question: text,
+      })
+    }
+    for (const text of ['什么是科学研究？', 'What is a hypothesis?', '调研其他地区的冰雹', '修复研究代码', '读这篇论文']) {
+      expect(isFolderStudy(text), text).toBe(false)
+    }
+    expect(planResearch({ ...current, pendingFolder: false, text: '提出可检验的假设' })?.type).not.toBe('local')
+    expect(planResearch({ ...current, text: '提出并检验假设' })).toMatchObject({ type: 'error' })
+    expect(planResearch({ ...current, text: '提出假设，同时上传到云端' })).toMatchObject({ type: 'error' })
+    expect(planResearch({ ...current, text: '资料目录：/work/second\n提出假设' }))
+      .toMatchObject({ type: 'local', folders: ['/work/second'], reuse: false })
+  })
   it('does not widen a data directory to other sources, commands, parents or chat', () => {
     for (const enabled of [false, true]) {
       for (const text of ['数据目录：../private', 'Data directory: hidden', '数据目录：/work/../secret',
@@ -87,6 +197,17 @@ describe('one composer for research', () => {
     expect(hasResearchSource('Data directory: hidden')).toBe(true)
   })
   it('only requests directory rows for affirmative computations, never for headers or conflicting constraints', () => {
+    for (const text of ['提出并检验假设', '给这个资料目录提出并检验假设', '先盘点资料，再提出假设并验证', '针对这些数据提出并复核假设',
+      '先提出假设，然后执行、复核并交付报告', '請提出並檢驗假設', 'Propose and test a hypothesis',
+      'Formulate a hypothesis, then verify it', 'Propose and test a hypothesis using this folder',
+      '不出域，提出并检验假设', 'QC="01"，提出并检验假设']) {
+      expect(requestsFolderRows(text), text).toBe(true)
+    }
+    for (const text of ['给这个目录做研究', '请提出可检验的假设', '检验气温和湿度之间的关系', '只看前 2 行，提出并检验假设',
+      '先只看表头，再检验假设', '提出假设，不要检验', '不读取文件，请验证假设', '请检验假设并执行脚本',
+      'Propose a testable hypothesis', 'How to test a hypothesis?', 'Propose a hypothesis without testing it']) {
+      expect(requestsFolderRows(text), text).toBe(false)
+    }
     for (const text of ['统计缺测', '分别计算 x 和 y 的均值', '只保留 QC 为 01', 'QC="01"', '复算', 'Compare x and y by RMSE',
       '求 obs 的最大值', 'What is the minimum of daily_t?', '统计最低值与最高值',
       'change in x from 2020-01-01T00:00Z to 2020-01-02T00:00Z']) {
@@ -682,7 +803,7 @@ describe('one composer for research', () => {
       const follow = (text: string) => planResearch({
         text, workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: [path],
       })
-      for (const text of [study, '基于刚才的数据提出假设并复核', '研究这份数据的稳定性',
+      for (const text of [study, '提出并检验假设', 'Propose and test a hypothesis', '基于刚才的数据提出假设并复核', '研究这份数据的稳定性',
         '复核上面的结果', 'Test the hypothesis using these observations', 'Review the results above']) {
         expect(follow(text), text).toMatchObject({ type: 'local', samples: [path], question: text, tableFollowUp: true, localOnly: true })
       }
