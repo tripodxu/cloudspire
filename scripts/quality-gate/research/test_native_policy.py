@@ -43,6 +43,13 @@ def inspection(status="idle"):
     ]}
 
 
+def trial_frames():
+    fields = {"objective": "private_target", "source": "a" * 24, "step": "control"}
+    entry = {**fields, "state": "observed", "repairs": 0, "programRead": "b" * 24}
+    return ({"action": "trial", **fields},
+            {"action": "trial", "status": "recorded", "trial": entry, "remaining": 7, "next": TEXT})
+
+
 class TestNativePolicy(unittest.TestCase):
     def setUp(self):
         self.p = Policy({SCRIPT, "/work/input/a b.csv"}, COMMAND)
@@ -298,6 +305,102 @@ class TestNativePolicy(unittest.TestCase):
         self.assertEqual(after["verdicts"], {"supported": 1, "blocked": 1, "inconclusive": 2})
         self.assertEqual(pending["status"], "pending")
         self.assertNotIn(TEXT, json.dumps(self.p.summary()))
+
+    def test_study_observations_are_redacted_and_do_not_verify_the_program(self):
+        self.run_program()
+        args, data = trial_frames()
+        self.p.accept(call("ResearchStudy", "private-trial", **args))
+        self.p.accept(result("private-trial", data, json.dumps(data)))
+        self.p.accept(call("ResearchStudy", "private-review", action="review"))
+        review = {"action": "review", "status": "revise", "issues": [
+            {"code": "conflict", "objective": args["objective"], "advice": TEXT},
+            {"code": "execution", "advice": "conflict"}]}
+        self.p.accept(result("private-review", review, json.dumps(review)))
+        summary = self.p.summary()
+        trial, review = summary["operations"][-2:]
+        self.assertEqual((trial["operation"], trial["status"]), ("trial", "recorded"))
+        self.assertEqual(trial["trial"], {"step": "control", "state": "observed", "repairs": 0})
+        self.assertEqual((review["issueCount"], review["conflictCount"]), (2, 1))
+        self.assertEqual((summary["successfulRuns"], summary["reviewStatus"]), (1, "revise"))
+        self.assertFalse(summary["programRead"])
+        for secret in ("unpublished", "private", args["source"], "b" * 24, "verification", SCRIPT):
+            self.assertNotIn(secret, json.dumps(summary))
+
+    def test_failure_and_repair_remain_distinct_from_physical_runs(self):
+        self.run_program(exitCode=1)
+        args, data = trial_frames()
+        data["trial"]["state"] = "failed"
+        self.p.accept(call("ResearchStudy", "failed-control", **args))
+        self.p.accept(result("failed-control", data, json.dumps(data)))
+        self.p.accept(call("Bash", "second", command=COMMAND))
+        self.decide(True, "Bash", "second", command=COMMAND)
+        self.p.accept(result("second", {"interrupted": False, "stdout": "count=1"}, "count=1"))
+        change = {"step": "repair", "source": "c" * 24, "parent": args["source"]}
+        self.p.accept(call("ResearchStudy", "repair", **{**args, **change, "change": TEXT}))
+        data["trial"].update(**change, state="observed", repairs=1)
+        data["remaining"] = 6
+        self.p.accept(result("repair", data, json.dumps(data)))
+        summary = self.p.summary()
+        trials = [row["trial"] for row in summary["operations"] if "trial" in row]
+        self.assertEqual(trials, [{"step": "control", "state": "failed", "repairs": 0},
+                                  {"step": "repair", "state": "observed", "repairs": 1}])
+        self.assertEqual(summary["successfulRuns"], 1)
+        self.assertNotIn("parent", json.dumps(summary))
+
+    def test_rejected_trial_reports_status_without_a_record_or_review_conflict(self):
+        args, _ = trial_frames()
+        self.p.accept(call("ResearchStudy", "missing-input", **args))
+        refusal = {"action": "trial", "status": "revise", "issues": [{"code": "execution", "advice": TEXT}]}
+        self.p.accept(result("missing-input", refusal, json.dumps(refusal)))
+        summary = self.p.summary()
+        event = summary["operations"][0]
+        self.assertEqual((event["operation"], event["status"]), ("trial", "revise"))
+        self.assertNotIn("trial", event)
+        self.assertNotIn("conflictCount", event)
+        self.assertEqual((summary["successfulRuns"], summary["reviewStatus"]), (0, "missing"))
+
+    def test_audit_does_not_grant_trial_or_conflict_permissions(self):
+        args, data = trial_frames()
+        self.p.accept(call("ResearchStudy", "denied", **args))
+        self.decide(False, "ResearchStudy", "denied", **args)
+        self.p.accept(result("denied", data, json.dumps(data), failed=True))
+        self.decide(False, "ResearchStudy", "conflict", action="conflict")
+        self.decide(False, "ResearchStudy", "early", **args)
+        self.p.accept(call("ResearchStudy", "early", **args))
+        with self.assertRaisesRegex(ValueError, "without approval"):
+            self.p.accept(result("early", data, json.dumps(data)))
+        log = self.p.summary()["operations"]
+        self.assertEqual(log[0]["failure"], "denied")
+        self.assertTrue(all(row["operation"] == "unknown" for row in log))
+
+    def test_unmatched_invalid_and_replayed_results_produce_no_trial_or_conflict_diagnostics(self):
+        self.run_program()
+        args, data = trial_frames()
+        with self.assertRaisesRegex(ValueError, "Unmatched"):
+            self.p.accept(result("absent", data, json.dumps(data)))
+        self.p.accept(call("ResearchStudy", "pending", **args))
+        self.p.accept({**result("pending", data, json.dumps(data)), "isReplay": True})
+        for i, changes in enumerate([{"source": "c" * 24}, {"objective": "other"}, {"step": "repair"},
+                                     {"state": TEXT}, {"repairs": False}, {"verification": "matched"}]):
+            uid = str(i)
+            self.p.accept(call("ResearchStudy", uid, **args))
+            wrong = {**data, "trial": {**data["trial"], **changes}}
+            self.p.accept(result(uid, wrong, json.dumps(wrong)))
+        review = {"action": "review", "status": "revise", "issues": [{"code": "conflict"}]}
+        self.decide(True, "ResearchStudy", "not-announced", action="review")
+        self.p.accept(result("not-announced", review, json.dumps(review)))
+        for uid, request_args, details, visible in [
+            ("trial-details", args, {}, data),
+            ("review-details", {"action": "review"}, {}, review),
+            ("wrong-action", args, review, review),
+            ("wrong-status", {"action": "review"}, {**review, "status": "partial"}, {**review, "status": "partial"}),
+        ]:
+            self.p.accept(call("ResearchStudy", uid, **request_args))
+            self.p.accept(result(uid, details, json.dumps(visible)))
+        for event in self.p.summary()["operations"]:
+            self.assertNotEqual(event["operation"], "trial")
+            self.assertNotIn("trial", event)
+            self.assertNotIn("conflictCount", event)
 
     def test_operation_diagnostics_never_relay_untrusted_labels_or_messages(self):
         self.p.accept(call("ResearchStudy", "bad", action="review"))

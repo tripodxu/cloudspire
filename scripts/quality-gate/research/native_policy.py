@@ -37,6 +37,22 @@ def _digest(text):
     return hashlib.sha256(text.encode()).digest()
 
 
+def _trial_key(fields):
+    if not isinstance(fields, dict):
+        return None
+    objective, source, step, parent = (fields.get(k) for k in ("objective", "source", "step", "parent"))
+    if (not isinstance(objective, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,24}", objective)
+            or not isinstance(source, str) or not re.fullmatch("[a-f0-9]{24}", source)
+            or step not in ("control", "repair", "sensitivity", "replication")):
+        return None
+    if step == "control":
+        if "parent" in fields:
+            return None
+    elif not isinstance(parent, str) or not re.fullmatch("[a-f0-9]{24}", parent):
+        return None
+    return _digest(json.dumps([objective, source, step, parent]))
+
+
 def _text(block):
     value = block.get("content")
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict) and value[0].get("type") == "text":
@@ -59,6 +75,29 @@ class _Call:
     program_read: bool = False
     program_hash: str | None = None
     commands: int = 0
+    trial_key: bytes | None = None
+
+
+def _observe_trial(call, data):
+    # ResearchStudy can return directly through the SDK. Never add trial to
+    # STATUSES: that mapping also decides explicit permission requests.
+    status = data.get("status")
+    if status in ("revise", "incomplete", "unavailable") and "trial" not in data:
+        call.event.update(operation="trial", status=status)
+        return
+    entry = data.get("trial")
+    if status != "recorded" or _trial_key(entry) != call.trial_key:
+        return
+    step, state, repairs = entry["step"], entry.get("state"), entry.get("repairs")
+    # The pinned command has no input argument or alternate invocation.
+    # It cannot attest numerical reproduction or an independent replication.
+    if (step == "replication" or state not in ("observed", "failed")
+            or "verification" in entry or "reason" in entry
+            or state == "observed" and "reproduce" in entry
+            or type(repairs) is not int or repairs not in ((1, 2) if step == "repair" else (0,))):
+        return
+    call.event.update(operation="trial", status=status,
+                      trial={"step": step, "state": state, "repairs": repairs})
 
 
 def _whole_read(call, details, visible):
@@ -232,6 +271,11 @@ class Policy:
             data = json.loads(text)
         except ValueError:
             return
+        if call.trial_key is not None:
+            if (call.approved is None and isinstance(data, dict) and data.get("action") == "trial"
+                    and data == details):
+                _observe_trial(call, data)
+            return
         if not isinstance(data, dict) or data.get("action") != call.action:
             return
         status = data.get("status")
@@ -240,6 +284,10 @@ class Policy:
         call.event["status"] = status
         if isinstance(data.get("issues"), list):
             call.event["issueCount"] = len(data["issues"])
+            if call.announced and call.action == "review" and status == "revise":
+                conflicts = sum(isinstance(issue, dict) and issue.get("code") == "conflict" for issue in data["issues"])
+                if conflicts:
+                    call.event["conflictCount"] = conflicts
         if call.action == "review":
             for key in ("blocked", "readBack"):
                 if type(data.get(key)) is int and 0 <= data[key] <= 256:
@@ -354,6 +402,8 @@ class Policy:
                 if call.announced:
                     raise ValueError("Repeated SDK tool announcement")
                 call.announced = True
+                if call.tool == "ResearchStudy" and isinstance(args, dict) and args.get("action") == "trial":
+                    call.trial_key = _trial_key(args)
                 # Freeze the prerequisites at announcement, not when a late
                 # result arrives after other calls in the same batch.
                 if call.tool == "Read" and isinstance(args, dict):
