@@ -5,11 +5,21 @@ const receipt = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v
 const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 
 function methodsFor(rows: { links?: unknown }[]) {
+  let scopes = 0
   const counts = { calculations: 0, programs: 0, observations: 0, excerpts: 0, papers: 0, sameInput: 0 }
   for (const row of rows) {
     if (!Array.isArray(row.links) || row.links.length > 8) return
     for (const link of row.links) {
       if (!receipt(link?.id) || (link.sameInputRun !== undefined && link.via !== 'calculation')) return
+      if (link.scope !== undefined) {
+        const scope = link.scope
+        if (link.via !== 'paper' || !scope ||
+            !Number.isSafeInteger(scope.start) || scope.start < 0 || !positive(scope.end) || scope.end <= scope.start ||
+            !Number.isSafeInteger(link.start) || link.start < 0 || !positive(link.end) || link.end <= link.start ||
+            !positive(scope.line) || !positive(scope.endLine) || scope.endLine < scope.line ||
+            !(scope.end <= link.start && scope.endLine <= link.line || link.end <= scope.start && link.endLine <= scope.line)) return
+        scopes++
+      }
       switch (link.via) {
         case 'observation':
           if (!positive(link.row) || !Number.isFinite(link.value) || typeof link.utc !== 'string' ||
@@ -43,7 +53,7 @@ function methodsFor(rows: { links?: unknown }[]) {
       }
     }
   }
-  if (Object.values(counts).some(Boolean)) return counts
+  if (Object.values(counts).some(Boolean)) return { ...counts, ...(scopes && { scopes }) }
 }
 
 // Only a complete native review returns one verdict per objective, including

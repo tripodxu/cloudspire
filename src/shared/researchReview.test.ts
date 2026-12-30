@@ -26,6 +26,18 @@ test('display counts describe reviewed links, not independent claims or free tex
   expect(JSON.stringify(result)).not.toMatch(/private|paired|2020|cccc|bbbb/)
 })
 
+test('a second definition passage is visible only as context for a single located paper', () => {
+  const scope = { start: 12, end: 28, line: 3, endLine: 4, quote: 'private definition' }
+  const proof = { via: 'paper', id, section: 'body', paper: 'located', start: 40, end: 58, line: 9, endLine: 9, scope }
+  const counts = reviewCounts(report([proof]))
+  expect(counts?.methods).toMatchObject({ papers: 1, scopes: 1 })
+  expect(JSON.stringify(counts)).not.toMatch(/private|definition|cccc/)
+  for (const bad of [null, { ...scope, end: 42 }, { ...scope, line: 5 }, { ...scope, start: -1 }]) {
+    expect(reviewCounts(report([{ ...proof, scope: bad }]))?.methods).toBeUndefined()
+  }
+  expect(reviewCounts(report([{ ...score, scope }]))?.methods).toBeUndefined()
+})
+
 test('legacy, inconsistent and partial method records cannot acquire a calculation or match label', () => {
   const excerpt = { id, via: 'excerpt', start: 1, end: 8 }
   for (const link of [

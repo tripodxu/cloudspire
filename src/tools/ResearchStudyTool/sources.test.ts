@@ -25,6 +25,24 @@ test('identifies a located passage without certifying the paper or exposing any 
   expect(audit({ paper: { ...paper, doi: undefined } })).toEqual(actual)
 })
 
+test('pairs a reported result with its own definition without asserting semantic agreement', () => {
+  const scopeQuote = 'Only daytime samples were averaged for each station.'
+  const prefix = 'Abstract\nShort overview.\n2 Methods\n' + scopeQuote.replace(' averaged ', '\n averaged ') + '\nResults'
+  const body = raw.replace('Abstract', prefix)
+  const result = audit({ scopeQuote }, file(body))
+  expect(result).toMatchObject({ id: link.id, line: 12, endLine: 12, scope: {
+    start: body.indexOf('Only daytime'), end: body.indexOf('station.') + 'station.'.length, line: 9, endLine: 10,
+  } })
+  expect(JSON.stringify(result)).not.toContain('daytime')
+  expect(audit({ scopeQuote: 'Only night samples were averaged.' }, file(body))).toMatchObject({ code: 'quote' })
+  expect(audit({ scopeQuote: 'Short overview.' }, file(body))).toMatchObject({ code: 'identity' })
+  expect(audit({ scopeQuote: 'Other work (2022)' }, file(body))).toMatchObject({ code: 'identity' })
+  expect(audit({ scopeQuote: 'The second estimate' }, file(body))).toMatchObject({ code: 'quote' })
+  expect(audit({ scopeQuote, paper: undefined }, file(body))).toMatchObject({ code: 'quote' })
+  expect(audit({ scopeQuote, quote: 'Short overview.' }, file(body))).toMatchObject({ code: 'identity' })
+  expect(audit({ scopeQuote }, file(body.replace('Results', 'Results\n' + scopeQuote)))).toMatchObject({ code: 'quote' })
+})
+
 test('paper positions follow decoded receipt lines across wrapping, with no inferred page', () => {
   for (const newline of ['\n', '\r\n', '\r']) {
     const wrapped = quote.replace(' exceeded ', newline + '   exceeded ')

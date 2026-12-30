@@ -506,6 +506,36 @@ test('partial WebSearch pages keep the original indices and signal omissions wit
   expect(JSON.stringify(report)).not.toMatch(/Phantom|\.invalid|123456|utm_source/)
 })
 
+test('one quoted definition gives its result context without adding a second paper or an independent check', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'literature' })
+  const paper = { title: 'Seasonal variability in surface observations', doi: '10.1234/surface' }
+  const quote = 'The largest deviation was 4.5 K.'
+  const scopeQuote = 'Differences were evaluated within individual stations.'
+  const body = [paper.title, 'T. Reader', '2021', paper.doi, 'Methods', scopeQuote, 'Results', quote].join('\n')
+  const { id } = s.tool('mcp__library__text', { name: 'observations' }, data('observations', body))
+  const basis = { id, paper, quote, scopeQuote }
+  const finding = { ...basis, relation: 'supports' }
+  const assessment = { verdict: 'inconclusive', claim: 'One study reported a maximum deviation.',
+    limitation: 'An independent sample is missing.' }
+  expect(s.run(review({ verdict: 'supported', papers: [finding] })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+  for (const evidence of [{ basis }, { papers: [finding] }]) {
+    const result = s.run(review({ ...assessment, ...evidence }))
+    expect(result).toMatchObject({ status: 'partial', assessments: [{ links: [
+      { via: 'paper', line: 8, scope: { line: 6, endLine: 6 } },
+    ] }] })
+    expect(JSON.stringify(result)).not.toContain(scopeQuote)
+    const display = studyPublicationFilter(s.rows as Message[])!
+    expect(display(paper.doi)).toBe(paper.doi)
+    expect(display('“' + scopeQuote + '” (p. 42)')).toContain('unverified page · L6')
+  }
+  const wrong = { ...finding, scopeQuote: 'All stations were pooled before calculating deviations.' }
+  expect(s.run(review({ ...assessment, papers: [wrong] })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'papers[0]' }] })
+  expect(studyPublicationFilter(s.rows as Message[])!(paper.doi)).not.toContain(paper.doi)
+})
+
 test('literature synthesis retains a contradictory third study, groups versions and cites only reviewed bodies', () => {
   const s = session()
   s.run({ ...plan, purpose: 'literature' })

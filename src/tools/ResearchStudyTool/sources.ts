@@ -14,14 +14,17 @@ const paper = z.strictObject({
   year: z.int().min(1000).max(9999).optional(),
 }).describe('Exact title plus DOI, arXiv ID or author and year from the same original document header. Omit guesses.')
 const quoteLength = 'Use a unique verbatim passage of 6 to 640 characters after trimming.'
+const quoteText = z.string().trim().min(6, quoteLength).max(640, quoteLength)
+const scopeQuote = quoteText.optional().describe('If the paper defines the population, interval or statistic elsewhere, copy that separate body passage verbatim from the same read.')
 export const evidenceLink = z.strictObject({
   id: receiptId,
-  quote: z.string().trim().min(6, quoteLength).max(640, quoteLength).optional().describe('Unique verbatim passage or execution output'),
+  quote: quoteText.optional().describe('Unique verbatim passage or execution output'),
+  scopeQuote,
   definition: z.strictObject({
     // JSON Schema has no JS /u flag. Keep Unicode identifier matching
     // local rather than sending a nonportable pattern to a model endpoint.
     label: z.string().min(1).max(80).refine(value => /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value)),
-    code: z.string().trim().min(6, quoteLength).max(640, quoteLength),
+    code: quoteText,
   }).optional().describe('With a linked command quote, locate the output label in one line and in a unique code excerpt from the same program. This locates text only.'),
   metric: z.string().regex(/^[a-zA-Z]\w*(?:\.[a-zA-Z]\w*){0,4}$/).max(96).optional()
     .describe('For an analyze receipt, use an exact numeric path instead of quote, e.g. paired.rmse or aggregate.paired.mae'),
@@ -32,7 +35,7 @@ export const evidenceLink = z.strictObject({
   paper: paper.optional(),
 })
 export const paperFinding = z.strictObject({
-  id: receiptId, quote: evidenceLink.shape.quote.unwrap(), paper,
+  id: receiptId, quote: quoteText, paper, scopeQuote,
   relation: z.enum(['supports', 'contradicts', 'background', 'incomparable']),
   cohort: z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/).optional()
     .describe('Use the same short ID for papers known to reuse a sample or dataset. Omit when unknown.'),
@@ -468,6 +471,7 @@ function clipped(text: string, start: number, end: number) {
 type Passage = {
   id: string, start?: number, end?: number, metric?: string, value?: number, row?: number, utc?: string,
   paper?: 'located', section?: 'body' | 'abstract', line?: number, endLine?: number,
+  scope?: { start: number, end: number, line: number, endLine: number },
   workKeys?: string[],
   programRead?: string, outputLine?: number, definition?: { status: 'located', line: number, endLine: number },
 }
@@ -614,6 +618,27 @@ function outputLocation(item: StudySource, sources: StudySources, link: Evidence
 }
 
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
+  const finding = auditSingle(link, sources)
+  if ('code' in finding || link.scopeQuote === undefined) return finding
+  if (!link.paper || !link.quote || finding.start === undefined || finding.end === undefined) {
+    return { code: 'quote', error: 'Use scopeQuote only alongside a quotation from an original paper.' }
+  }
+  // Both locations must survive the same identity, section and version checks.
+  // The additional passage supplies context, never a second vote or proof of meaning.
+  const context = auditSingle({ id: link.id, paper: link.paper, quote: link.scopeQuote }, sources)
+  if ('code' in context) return { ...context, error: 'scopeQuote: ' + context.error }
+  const { start, end, line, endLine } = context
+  if (context.section !== 'body' || finding.section !== 'body' ||
+      start === undefined || end === undefined || !line || !endLine) {
+    return identityIssue('Locate both the finding and its definition in the body of the same paper.')
+  }
+  if (start < finding.end && end > finding.start) {
+    return { code: 'quote', error: 'Use a separate scopeQuote. Omit it if the result passage already contains the definition.' }
+  }
+  return { ...finding, scope: { start, end, line, endLine } }
+}
+
+function auditSingle(link: EvidenceLink, sources: StudySources): LinkResult {
   const item = sources.get(link.id)
   if (item?.superseded && item.kind === 'command') {
     return { code: 'source', error: 'A later attempt at the same command lacked a verified result. Use a verified result from that attempt or a newer one, or disclose the gap. Do not retry a denied command.' }

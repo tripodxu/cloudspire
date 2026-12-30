@@ -80,8 +80,12 @@ function linkedPapers(
       if (!source || source.index >= before) continue
       const proof = auditLink(link, sources)
       if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
-      if (item.links.some((p: Record<string, unknown>) => p?.id === link.id && p.paper === 'located' &&
-          p.section === 'body' && p.start === proof.start && p.end === proof.end)) {
+      if (item.links.some((p: Record<string, unknown>) => {
+        const scope = p?.scope as Record<string, unknown> | undefined
+        return p?.id === link.id && p.paper === 'located' && p.section === 'body' &&
+          p.start === proof.start && p.end === proof.end &&
+          (proof.scope ? scope?.start === proof.scope.start && scope?.end === proof.scope.end : scope === undefined)
+      })) {
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
         const checked = new Map<string, boolean | ReceiptLines>()
@@ -94,7 +98,9 @@ function linkedPapers(
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known
-          const match = auditLink({ ...link, quote }, sources)
+          // The claim's paired passages were checked above. A displayed
+          // quotation may be the definition itself, or part of either passage.
+          const match = auditLink({ id: link.id, paper: link.paper, quote }, sources)
           const found = 'code' in match || match.section !== 'body' ? false
             : match.line && match.endLine ? { id: match.id, line: match.line, endLine: match.endLine } : true
           if (checked.size < 128) checked.set(quote, found)

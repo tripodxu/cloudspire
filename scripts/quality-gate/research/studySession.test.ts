@@ -298,8 +298,8 @@ test('review evidence diagnostics classify native advice without keeping excerpt
   const paper = { title: 'Sample manuscript on measurement', doi: '10.1234/example' }
   const passage = 'The measured shift was -12.7 units.'
   const text = [paper.title, 'Q. Researcher', '2021', paper.doi, 'Results', passage, 'Repeated phrase. Repeated phrase.'].join('\n')
-  const issue = (quote: string, identity: { title: string, doi?: string } = paper) => {
-    const result = auditLink({ id, quote, paper: identity }, new Map([[id, {
+  const issue = (quote: string, identity: { title: string, doi?: string } = paper, scopeQuote?: string) => {
+    const result = auditLink({ id, quote, paper: identity, scopeQuote }, new Map([[id, {
       id, started: 0, index: 1, tool: 'Read', kind: 'read', state: 'ok', complete: true, text,
       digest: 'private-digest', requestDigest: 'private-input', sourceHash: 'b'.repeat(64),
     }]]))
@@ -310,7 +310,7 @@ test('review evidence diagnostics classify native advice without keeping excerpt
     issue('No matching excerpt'), issue('Another unmatched excerpt'), issue('Repeated phrase'),
     issue('12.7 units.'), issue(passage, { ...paper, title: 'Different manuscript' }),
     issue(passage, { ...paper, doi: '10.1234/another' }), issue(passage, { title: paper.title }),
-    issue(paper.title), issue('------'),
+    issue(paper.title), issue('------'), issue(passage, paper, 'private missing context'),
   ]
   expect(issues[2]?.advice).toContain('line:column')
   const data = { action: 'review', status: 'revise', issues,
@@ -318,7 +318,7 @@ test('review evidence diagnostics classify native advice without keeping excerpt
   const result = summarizeStudyResult('review', JSON.stringify(data), false, data)
   expect(result).toEqual({
     action: 'review', status: 'revise', issueCodes: ['quote', 'identity'], issueCount: issues.length,
-    evidenceIssues: { noExactMatch: 2, multiple: 1, clippedValue: 1, title: 1, doi: 1, missingIdentity: 1, bodyHeader: 1, other: 1 },
+    evidenceIssues: { noExactMatch: 2, multiple: 1, clippedValue: 1, title: 1, doi: 1, missingIdentity: 1, bodyHeader: 1, other: 1, scope: 1 },
     repairAvailable: true, blocked: 0, receiptCount: 0,
   })
 })

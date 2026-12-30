@@ -326,7 +326,7 @@ const validationFields = new Set([
   'objective', 'source', 'comparison', 'left', 'right', 'alsoFor', 'columns', 'reference', 'estimate',
   'baseline', 'keys', 'missing', 'time', 'series', 'quality', 'column', 'value', 'at', 'from', 'to',
   'resume', 'assessments', 'id', 'claim', 'verdict', 'basis', 'check', 'limitation', 'change',
-  'quote', 'metric', 'observation', 'utc', 'paper', 'title', 'doi', 'author', 'year', 'deliveries', 'write', 'read',
+  'quote', 'scopeQuote', 'metric', 'observation', 'utc', 'paper', 'title', 'doi', 'author', 'year', 'deliveries', 'write', 'read',
   'name', 'offset', 'text', 'compare', 'stage', 'after', 'commit', 'arxiv', 'papers', 'relation', 'cohort',
   'step', 'parent', 'reproduce', 'event', 'validTime', 'operator', 'threshold', 'durationHours',
 ])
@@ -387,6 +387,9 @@ function failureSummary(action: string, content: unknown, details: unknown) {
 // source offsets, so neither the advice nor a substring becomes a key.
 const reviewAdvice = {
   quote: [
+    ['scopeQuote: ', 'scope'],
+    ['Use scopeQuote only alongside', 'scope'],
+    ['Use a separate scopeQuote.', 'scope'],
     ['No exact match.', 'noExactMatch'],
     ['This phrase occurs more than once.', 'multiple'],
     ['A quote boundary cuts through a number.', 'clippedValue'],
@@ -398,6 +401,8 @@ const reviewAdvice = {
     ['Use observation with the same value column, UTC timestamp and numeric value', 'other'],
   ],
   identity: [
+    ['scopeQuote: ', 'scope'],
+    ['Locate both the finding and its definition', 'scope'],
     ['Copy the exact title from this header,', 'title'],
     ['Multiple DOIs in the header.', 'doi'],
     ['No verified article DOI in this header.', 'doi'],
