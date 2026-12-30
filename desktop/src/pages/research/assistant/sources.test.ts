@@ -139,6 +139,41 @@ it('imports sequentially, chooses the exact PDF and keeps an identifier-only edi
   expect(lost).not.toHaveBeenCalled()
 })
 
+it('searches only selected original text, resolves the passage once and refuses stale or unavailable searches', async () => {
+  const ref = { kind: 'paper', version: 1, sourceId: 'pdf', revision: 'pages', scopeId: 'local',
+    unitId: 'para', start: 0, end: 10, digest: 'c'.repeat(64) }
+  let refs = [ref], status = 'ok'
+  const { calls } = serve('papers', ({ route, body }) => {
+    if (route === 'import') return { items: [receipt] }
+    if (route === 'paper') return edition
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+    if (route === 'review') return [{ sourceId: 'pdf' }]
+    if (route === 'search') {
+      expect(body?.sourceIds).toEqual(['pdf'])
+      return { status, page: { refs, incomplete: false } }
+    }
+    if (route === 'locate') {
+      expect(body).toEqual({ refs })
+      return { status: 'verified', records: [{ status: 'verified', ref, quote: 'Dry spells',
+        anchor: { page: 14, paragraph: 3, section: 'results', method: 'text' } }] }
+    }
+  })
+  const result = await openAssistantPapers('chat', [input], new AbortController().signal, vi.fn())
+  const terms = ['dry spells', 'spells']
+  const reading = await result.readEvidence(terms)
+  expect(calls.slice(-5).map(c => c.route)).toEqual(['review', 'search', 'search', 'locate', 'review'])
+  expect(reading.papers[0]?.items).toMatchObject([{ text: 'Dry spells', page: 14, paragraph: 3 }])
+  refs = []
+  expect((await result.readEvidence(terms)).papers[0]?.items).toEqual([])
+  refs = [{ ...ref, revision: 'stale' }]
+  await expect(result.readEvidence(terms)).rejects.toThrow()
+  refs = [ref]
+  status = 'unavailable'
+  await expect(result.readEvidence(terms)).rejects.toThrow()
+  expect(calls.some(c => c.route === 'overview' || c.route === 'chat')).toBe(false)
+  await result.close()
+})
+
 it('reads only original passages in the selected revision and suppresses stale or reordered evidence', async () => {
   const ref = { kind: 'paper', version: 1, sourceId: 'pdf', revision: 'pages', scopeId: 'local',
     unitId: 'para', start: 0, end: 10, digest: 'c'.repeat(64) }

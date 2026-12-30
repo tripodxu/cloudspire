@@ -811,6 +811,22 @@ test('an explicit reading request uses the active local evidence without a model
   expect(active()).toBeUndefined()
 })
 
+test('a directed lookup in the current library searches the selected terms without sending the question to a model', async () => {
+  const readEvidence = vi.fn(async () => ({ papers: [], incomplete: false }))
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  startResearch('chat', turn({ innovate: false, question: '' }))
+  await done()
+  const route = planResearch({ text: '只查本地文献库，检索“Dry spells”和“water balance”的相反证据',
+    enabled: false, attachments: [], workDir: '', reuse: true, loaded: { readable: 1, repositories: [] } })
+  if (route?.type !== 'local') throw Error('An offline search left the paper grant')
+  startResearch('chat', turn(route))
+  await done()
+  expect(readEvidence).toHaveBeenCalledWith(['dry spells', 'water balance'])
+  expect(library).toHaveBeenCalledTimes(1)
+  expect(create).not.toHaveBeenCalled()
+  expect(repositories).not.toHaveBeenCalled()
+})
+
 test('opening a repository event requires an exact fresh match even after it was shown', async () => {
   const item = { url: 'https://github.com/org/x/issues/12', date: '2024-05-01', text: 'New measurements' }
   const evidence = [{ name: 'org/x', incomplete: false, items: [item] }]

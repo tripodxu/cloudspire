@@ -9,10 +9,10 @@ import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from '
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
-import { openTableStudy, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
+import { openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
-import { comparisonPassages } from './passageMatch'
+import { comparisonPassages, paperLookupTerms } from './passageMatch'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
 
@@ -382,7 +382,8 @@ export class ResearchSession {
       const scope = request.implicitReading ?? sourceReadingScope(request.question)
       if (!scope) return update('ready')
       update('reading')
-      const paperReading = scope !== 'github' ? await this.papers?.readEvidence() : undefined
+      const terms = scope === 'papers' && paperSearch.test(request.question) ? paperLookupTerms(request.question) : undefined
+      const paperReading = scope !== 'github' ? await this.papers?.readEvidence(terms) : undefined
       signal.throwIfAborted()
       const repositoryReading = scope !== 'papers' ? await this.github?.readEvidence() : undefined
       signal.throwIfAborted()

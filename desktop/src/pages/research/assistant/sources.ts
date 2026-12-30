@@ -182,7 +182,8 @@ export async function openAssistantPapers(
     const api = libraryApi(sessionId, state.revision, base, lifetime.signal)
     const selection = await choosePapers(api, inputs)
     lifetime.signal.throwIfAborted()
-    return { ...selection, close, readEvidence: () => readPaperEvidence(api, selection.picks, selection.titles) }
+    return { ...selection, close, readEvidence: (terms?: readonly string[]) =>
+      readPaperEvidence(api, selection.picks, selection.titles, terms) }
   } catch (error) {
     await close()
     signal.throwIfAborted()

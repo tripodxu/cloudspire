@@ -73,9 +73,14 @@ const paperLabel = /^(?:(?:我的|这篇|这份|这些|這篇|這份|這些)?(?:
 const follow = /^(?:[请請]?(?:帮我|幫我)?|please\s+)\s*(?:追踪|追蹤|跟踪|跟蹤|订阅|訂閱|[关關]注(?!点|度)|追跡|フォロー|구독|팔로우|\b(?:follow|subscribe|track|watch)\b)/imu
 const sync = /同步|拉取|更新|最新|调研|調研|分析|調べ|同期|동기화|\b(?:sync|latest|fetch|review|analy[sz]e)\b/iu
 const trialAction = /复算|重算|本[机機地](?:试算|試算|计算|計算)|再計算|재계산|\blocal trial\b/i
-const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
+const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|[检檢]索|搜[索尋]|查找|追溯|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|search|find|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
 const repositoryCommand = /^(?:请|請|帮我|幫我|追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|同步|更新|拉取|并|並|和|仓库|倉庫|追跡|フォロー|同期|구독|팔로우|동기화|\b(?:github|please|follow|subscribe|track|watch|sync|fetch|and|repository|repo)\b|[\s:：，,。；;.])+$/iu
 const localDirectives = [
+  // Keep the reading verb available to scope the request after the local
+  // restriction has been recognized, even without a new path or attachment.
+  /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻][库庫]|[论論]文[库庫]))/gu,
+  /[离離][线線](?=\s*(?:[检檢]索|搜[索尋]|查找|追溯|文[献獻]))|(?<=[检檢]索|查找|搜索)[离離][线線]/gu,
+  /\b(?:offline|local)(?=\s+(?:papers?|library|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline\b/giu,
   /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
   /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
   /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
@@ -274,6 +279,7 @@ const paperSubject = /[论論]文|文[献獻]|文章|[这這那两兩几幾\d]�
 const repositorySubject = /[仓倉][库庫]|提交记录|发布记录|\b(?:github|repos?|repositor(?:y|ies)|commits?|pull requests?|releases?)\b/iu
 const materialSubject = /[资資]料|材料|原文|附件|\b(?:materials?|sources?|documents?)\b/iu
 const selectedSubject = /刚才|刚刚|之前|前面|上面|上述|已[读讀选選]|已导入|[这這那](?:[一两兩几幾\d]+)?(?:篇|份|批|[个個]|些|[仓倉][库庫])|\b(?:this|these|those|that|both|previous|earlier|selected|imported)\b/iu
+export const paperSearch = /[检檢]索|搜[索尋]|查找|追溯|查(?:本[机機地])?文[献獻]|\b(?:search|find|look up|trace)\b/iu
 const readingAction = /[阅閱研解通]读|总结|概括|归纳|梳理|汇总|摘录|分析|调研|[对對]比|比[较較]|\b(?:read|summari[sz]e|review|analy[sz]e|compare|contrast)\b/iu
 const readingTopic = /方法|数据|证据|摘要|结果|结论|发现|讲了|主要内容|异同|不同|区别|差异|更新|变更|变化|发布|\b(?:methods?|data|evidence|results?|conclusions?|findings?|say|about|differ\w*|updates?|changes?|changed|releases?)\b/iu
 const howToRead = /(?:怎么|如何)(?:使用|通过)?(?:阅读|读取|总结|分析|对比|比较|更新|拉取|同步)|\bhow (?:to|can i|do i) (?:read|summari[sz]e|analy[sz]e|compare|update|pull|sync)\b/iu
@@ -342,6 +348,7 @@ export function sourceReadingScope(value: string, supplied?: 'papers' | 'github'
   const github = repositorySubject.test(question)
   if (github && buildFailure.test(question)) return
   const subject = papers || github || materialSubject.test(question)
+  if (!github && paperSearch.test(question) && (subject || supplied === 'papers')) return 'papers'
   const compare = /^(?:请|帮我|请帮我|please\s+)?(?:对比|比较|compare\b|contrast\b)\s*(?:和|与|and|vs\.?)?/iu
   const remainder = question.replace(compare, '')
   const comparing = remainder !== question && (!remainder || readingTopic.test(remainder))
@@ -360,6 +367,7 @@ export function requestsSourceReading(question: string) {
 }
 
 function followUpScope(text: string) {
+  if (withoutLocalDirectives(text) !== text && paperSearch.test(text) && sourceReadingScope(text, 'papers') === 'papers') return 'papers'
   if (selectedSubject.test(text) && (paperSubject.test(text) || repositorySubject.test(text) || materialSubject.test(text))) {
     return sourceReadingScope(text)
   }
@@ -665,7 +673,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   // The button applies to a new question. It does not take over a pending
   // inventory, table calculation, trial correction or selected source inquiry.
-  if (tree && !(reuse && followUpScope(commands))) return treeRequest(text, enabled, attachments, reuse, index)
+  if (tree && !(reuse && followUpScope(text))) return treeRequest(text, enabled, attachments, reuse, index)
   const localOnly = commands !== text
   const slash = /^\/[\w-]+(?:\s|$)/.test(text)
   const source = attachments.length || fileMention.test(text) ||
@@ -681,7 +689,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput ||
     (!!source && (enabled || study && studyIntent.test(commands)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
-  const followUp = reuse && !source && followUpScope(commands)
+  const followUp = reuse && !source && followUpScope(text)
   if (!enabled && !source && !followUp && !/doi[.:]|arxiv[:.]|10\.\d{4,9}\/|github/iu.test(text) && !follow.test(text)) {
     return protectedTurn ? problem() : undefined
   }
@@ -842,6 +850,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     request.implicitReading = supplied
     if (supplied === 'github') request.localOnly = true
   }
+  if (followUp === 'papers' && localOnly && paperSearch.test(commands)) request.implicitReading = 'papers'
   const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
   if ((hasGitHub || unresolvedLink) && !hasPapers && !hasSamples && !pasted &&
       (ordinaryTask.test(request.question) || codingTask.test(request.question) ||

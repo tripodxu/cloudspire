@@ -1,8 +1,8 @@
 import { fullTextProjection, originalRange } from '../../../../../src/server/services/research/library/textMatch'
 import type { PaperReading } from './paperReading'
 
-// Keep the query in the renderer. Match only the excerpts already returned
-// by the local reader, never the paper title or the contents of a table.
+// Keep the question in the renderer. A directed search may pass literal
+// terms to the local paper grant. Never derive terms from raw table cells.
 const generic = new Set((
   'an and are as at be by can did do for how if in is it may of on or so the to was we who why you ' +
   'what when where which whether could would should that this with from into these those above about your ' +
@@ -42,6 +42,18 @@ function questionTerms(question: string) {
     if (isWordLike && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(segment)) add(segment, 1)
   }
   return [...candidates].sort((a, b) => b[1] - a[1]).slice(0, termLimit)
+}
+
+const lookupWords = new Set((
+  'search find local offline library selected authorized trace look query through sources within ' +
+  '只用 只查 本地 本机 本機 离线 離線 查找 追溯 检索 檢索 搜索 搜尋 资料 資料 已选 已選 授权 授權 文献库 文獻庫'
+).split(' '))
+
+export function paperLookupTerms(question: string) {
+  const terms = questionTerms(question)
+  const explicit = terms.some(([, priority]) => priority === 3)
+  return terms.filter(([term, priority]) => explicit ? priority === 3 : !lookupWords.has(term))
+    .map(([term]) => term)
 }
 
 type Range = [number, number]

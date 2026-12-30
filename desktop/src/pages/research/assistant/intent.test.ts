@@ -494,6 +494,37 @@ describe('one composer for research', () => {
     expect(route('Do not import this paper', true, [{ path }])).toMatchObject({ type: 'error' })
     expect(route('不要把论文发给其他人\n' + path)).toMatchObject({ type: 'error' })
   })
+  it('keeps offline literature searches inside the active paper grant, including follow-ups and prompt optimization', () => {
+    for (const enabled of [false, true]) {
+      for (const text of [
+        '只用本地已授权资料，查找与垂直风切变有关的论文',
+        '只查本地文献库中有关水汽通量的研究',
+        '离线检索已选论文中的“水汽收支”',
+        '检索离线文献中的强降水反例',
+        '僅用本機已授權資料，追溯論文中的降水假說',
+        'Search offline for papers about vertical shear',
+        'Only search the local library for papers on extremes',
+      ]) {
+        expect(hasResearchSource(text), text).toBe(true)
+        expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+        expect(route(text, enabled, [], true), text).toMatchObject({
+          type: 'local', innovate: enabled, localOnly: true, reuse: true, sync: false,
+        })
+        expect(route(text, enabled, [{ path: 'D:\\team\\study.pdf' }]), text).toMatchObject({
+          type: 'local', innovate: enabled, localOnly: true, reuse: false, sync: false,
+          papers: [{ path: 'D:\\team\\study.pdf' }],
+        })
+        expect(planResearch({ text, enabled, workDir: cwd, reuse: true, attachments: [],
+          loaded: { readable: 0, repositories: ['team/project'] } }), text).toMatchObject({ type: 'error' })
+      }
+    }
+    expect(route('查找水汽收支相关论文', true)).toEqual({ type: 'agent' })
+    expect(route('查找水汽收支相关论文', false)).toBeUndefined()
+    expect(route('检索“rain shadow”', false, [{ path: 'D:\\team\\study.pdf' }])).toMatchObject({
+      type: 'local', implicitReading: 'papers', sync: false,
+    })
+  })
+
   it('keeps informal offline instructions and incompletely formatted excerpts out of ordinary chat', () => {
     const path = 'D:\\私有\\rain.pdf'
     for (const enabled of [false, true]) {

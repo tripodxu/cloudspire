@@ -1,6 +1,6 @@
 import { ApiError } from '../../../api/client'
 import type { LibraryApi, Located, SourceSelection } from '@/components/research/library/libraryApi'
-import { researchPageSchema } from '../../../../../src/shared/research'
+import { researchPageSchema, type EvidenceRef, type ResearchSearchResult } from '../../../../../src/shared/research'
 import { PAPER_READER_PAGE_SIZE } from '../../../../../src/server/services/research/library/textMatch'
 
 export type PaperPassage = {
@@ -17,14 +17,42 @@ export type PaperReading = {
 
 function changed(): never { throw new ApiError(409, null) }
 
+type Reader = Pick<LibraryApi, 'signal' | 'post'>
+
+// Search only this grant. A missing or stale response must never turn into
+// a sample of unrelated papers. Recheck the full selection after locating.
+async function searchPaperText(api: Reader, expectedPicks: SourceSelection[], terms: readonly string[]) {
+  const sourceIds = expectedPicks.filter(pick => pick.sourceRevision).map(pick => pick.sourceId)
+  const refs = new Map<string, EvidenceRef>()
+  let incomplete = terms.length > 4
+  if (!sourceIds.length || !terms.length) return { refs: [], incomplete: true }
+  await api.post('review', { expectedPicks })
+  const limit = 5
+  for (const query of terms.slice(0, 4)) {
+    api.signal.throwIfAborted()
+    const result = await api.post<ResearchSearchResult>('search', { query, sourceIds, limit })
+    if (result.status !== 'ok') changed()
+    const page = researchPageSchema.parse(result.page)
+    if (page.refs.length > limit) changed()
+    incomplete ||= page.incomplete || !!page.nextCursor
+    for (const ref of page.refs) {
+      const key = JSON.stringify([ref.kind, ref.scopeId, ref.sourceId, ref.revision, ref.unitId, ref.start, ref.end])
+      if (refs.has(key) && refs.get(key)!.digest !== ref.digest) changed()
+      refs.set(key, ref)
+    }
+  }
+  return { refs: [...refs.values()], incomplete }
+}
+
 // Return display text only. No file names from other editions, locators,
 // credentials, or passages from an earlier selection go into another request.
 export async function readPaperEvidence(
-  api: Pick<LibraryApi, 'signal' | 'post'>, picks: SourceSelection[], titles: string[],
+  api: Reader, picks: SourceSelection[], titles: string[], terms?: readonly string[],
 ): Promise<PaperReading> {
   api.signal.throwIfAborted()
   const expectedPicks = picks
-  const page = researchPageSchema.parse(await api.post('overview', { expectedPicks }))
+  const page = terms ? await searchPaperText(api, expectedPicks, terms)
+    : researchPageSchema.parse(await api.post('overview', { expectedPicks }))
   const bySource = new Map(picks.map((pick, index) => [pick.sourceId, { pick, index }]))
   const papers = titles.map(title => ({ title, items: [] as PaperPassage[] }))
   for (const ref of page.refs) {
