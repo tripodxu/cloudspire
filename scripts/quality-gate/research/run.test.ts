@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +33,31 @@ test('the Linux research soak has a separate opt-in gate and short wiring check'
   expect(jobs(['--full', 'soak', '--smoke'])).toEqual([])
   for (const lane of ['mock', 'verify', 'agent-repeat']) {
     expect(jobs(['--full', lane]).some(job => job.id === 'soak')).toBeFalse()
+  }
+})
+
+test.skipIf(process.platform !== 'linux')('nested browser probes fit Linux socket paths and leave no temporary profiles', async () => {
+  const output = await mkdtemp(join(tmpdir(), 'long-research-checkout-and-outer-test-environment-'))
+  const previous = process.env.TMPDIR
+  try {
+    process.env.TMPDIR = output
+    for (const lane of ['ui', 'appearance', 'insights']) {
+      const [probe] = jobs(['--full', lane])
+      const result = await execute({
+        ...probe!, record: true,
+        command: [process.execPath, '--no-env-file', '-e', 'console.log(require("node:os").tmpdir())'],
+      }, output)
+      expect(result.code).toBe(0)
+      const dir = (await readFile(join(output, lane + '.stdout.log'), 'utf8')).trim()
+      const nested = lane === 'insights' ? 'cs-insights-XXXXXX/probe' : 'cloudspire-qa-research-ui-XXXXXX'
+      expect(dir).toStartWith('/')
+      expect(Buffer.byteLength(join(dir, nested, 'tmp/org.chromium.Chromium.XXXXXX/SingletonSocket'))).toBeLessThan(108)
+      expect(existsSync(dir)).toBeFalse()
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+    await removeSandboxDirectory(output)
   }
 })
 

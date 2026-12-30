@@ -10,7 +10,7 @@ const folder = 'scripts/quality-gate/research/'
 const mock = 'scripts/quality-gate/mock-llm/'
 const bun = [process.execPath, '--no-env-file']
 const test = [...bun, 'test', '--max-concurrency=1']
-type Job = { id: string; command: string[]; desktop?: boolean; record?: boolean; env?: Record<string, string> }
+type Job = { id: string; command: string[]; desktop?: boolean; browser?: boolean; record?: boolean; env?: Record<string, string> }
 const check = (id: string): Job => ({ id, command: [...bun, 'run', 'check:' + id], env: { PR_BASE_REF: RESEARCH_BASE } })
 const tests = (id: string, ...files: string[]): Job => ({ id, command: [...test, ...files] })
 const brainstorm = './src/server/services/research/brainstorm/'
@@ -65,7 +65,7 @@ const groups: Record<string, Job[]> = {
     { id: 'tool-output', command: [...bun, 'src/services/research/context/__tests__/toolOutput.bench.ts', '--full'] },
     { id: 'compaction', command: [...bun, mock + 'researchContextPressure.ts', '--full'] },
   ],
-  insights: [{ id: 'insights', command: [...bun, folder + 'insights.ts', '--full'] }],
+  insights: [{ id: 'insights', browser: true, command: [...bun, folder + 'insights.ts', '--full'] }],
   soak: [{ id: 'soak', command: [...bun, folder + 'soak.ts', '--full'] }],
   papers: [
     ...[0, 1, 4].map(size => ({
@@ -89,8 +89,8 @@ const groups: Record<string, Job[]> = {
   mock: ['research-context', 'paper-library', 'github-review'].map(name => ({
     id: 'mock-' + name, command: [...bun, 'run', mock + 'index.ts', '--only', 'mock-' + name],
   })),
-  ui: [{ id: 'ui', command: [...bun, folder + 'desktop.ts', '--full'] }],
-  appearance: [{ id: 'appearance', command: [...bun, folder + 'desktop.ts', '--full', '--only', 'appearance'] }],
+  ui: [{ id: 'ui', browser: true, command: [...bun, folder + 'desktop.ts', '--full'] }],
+  appearance: [{ id: 'appearance', browser: true, command: [...bun, folder + 'desktop.ts', '--full', '--only', 'appearance'] }],
   // The repository's verify lane can build native products. It is never
   // implied by any benchmark, UI, mock, or non-native group.
   verify: [{ id: 'verify', command: [...bun, 'run', 'verify'], env: { PR_BASE_REF: RESEARCH_BASE } }],
@@ -117,7 +117,11 @@ export function jobs(args: string[]): Job[] {
 }
 
 export async function execute(job: Job, evidence: string) {
-  const home = await mkdtemp(join(tmpdir(), 'cs-research-'))
+  // Chromium appends its own directory and SingletonSocket below a second
+  // sandbox. Linux AF_UNIX allows 107 pathname bytes plus the trailing NUL.
+  // Keep the outer private home short without sharing any profile or sockets.
+  const home = await mkdtemp(job.browser && process.platform === 'linux'
+    ? '/tmp/csr-' : join(tmpdir(), 'cs-research-'))
   try {
     const env = createSandboxedTestEnvironment(home, {
       npm_config_offline: 'true', npm_config_audit: 'false', npm_config_fund: 'false',
