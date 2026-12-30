@@ -36,11 +36,14 @@ describe('WebSearch backend resolver', () => {
   })
 
   test('DeepSeek native search retains unsupported-endpoint fallback', () => {
-    const model = 'deepseek-fixture-unsupported'
+    // Unsupported models are remembered for the process lifetime. Each repeat
+    // needs its own first request, without resetting the resolver under test.
+    const model = 'deepseek-fixture-unsupported-' + crypto.randomUUID()
     expect(resolveWebSearchProvider(model, { mode: 'auto' }).provider).toBe('anthropic')
     markAnthropicNativeUnsupported(model)
     expect(resolveWebSearchProvider(model, { mode: 'auto', tavilyApiKey: 'fake' }).provider).toBe('tavily')
     expect(resolveWebSearchProvider(model, { mode: 'auto' }).provider).toBe('disabled')
+    expect(resolveWebSearchProvider(model + '-other', { mode: 'auto' }).provider).toBe('anthropic')
   })
 
   test('detects Claude models by model name instead of provider URL', () => {
