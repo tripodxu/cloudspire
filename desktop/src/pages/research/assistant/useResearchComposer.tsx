@@ -13,8 +13,9 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
-import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
+import { requestsPoint, requestsTimeChange } from './tableScope'
 
 type Options = {
   eligible: boolean
@@ -82,7 +83,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       : item.kind === 'dataset' ? [...item.metadata.variables, ...item.metadata.dimensions].map(field => field.name) : [])
   // Whether a computation belongs to the visible folder is independent of
   // whether the selection is complete enough to perform it.
-  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) && (!hasResearchSource(text) || isFolderStudy(text))
+  const asksForRows = (text: string) => !!folder && requestsFolderRows(text) &&
+    (!hasResearchSource(text) || isFolderStudy(text) || (requestsPoint(text) && !hasResearchSource(withoutLocalDirectives(text))))
   const reuse = !!slot?.worker?.reusable
   function plan(text: string, attachments: ComposerSource[]) {
     // Resolve explicit tree operations before the folder metric shortcut,
@@ -105,6 +107,9 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       const paths = slot?.worker?.folderTables
       if (!paths || folder?.more) return { type: 'error', key: folder?.more
         ? 'research.assistant.limit' : 'research.assistant.pathError' } as const
+      if (requestsPoint(text) && (paths.length !== 1 || slot?.progress?.loaded)) {
+        return { type: 'error', key: 'research.assistant.pointIssue' } as const
+      }
       const route = planResearch({ text, attachments: paths.map(path => ({ path })), workDir, enabled, reuse: false })
       if (route?.type === 'local' && route.localOnly && route.samples.length === paths.length) {
         return { ...route, tableFollowUp: true as const }
@@ -120,7 +125,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
     const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
-    if (tree || isTreeRequest(message) || (folder && isFolderStudy(message))) return true
+    if (tree || isTreeRequest(message) || (folder && isFolderStudy(message)) ||
+        (pendingInventory && (requestsPoint(message) || requestsTimeChange(message)))) return true
     if (pendingTrial || pendingTable || (!attachments.length && asksForRows(message)) || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
     return enabled || !!plan(message, attachments)

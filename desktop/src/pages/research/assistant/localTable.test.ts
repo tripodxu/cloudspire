@@ -91,6 +91,82 @@ describe('local observation quality and exact time labels', () => {
   })
 })
 
+describe('two literal columns at one exact timestamp', () => {
+  const data = [
+    'time,north,east,QC,station_id',
+    '2024-01-01T00:00Z,4,3,01,9',
+    '2024-01-01T00:13Z,0,-3,1,9',
+    '2024-01-01T03:05Z,4,-999,01,9',
+    '2024-01-01T04:00Z,0,0,01,9',
+  ].join('\n')
+  const at = '2024-01-01T00:00Z'
+  it.each([
+    ['在 2024-01-01T08:00+08:00，计算 east 减去 north', 'difference', -1],
+    ['What is east minus north at ' + at + '?', 'difference', -1],
+    ['求 ' + at + ' 时 east 除以 north', 'ratio', 0.75],
+    ['Calculate the ratio of east to north at ' + at, 'ratio', 0.75],
+    ['At ' + at + ', calculate east + north', 'sum', 7],
+    [at + ' 时 east 与 north 的乘积是多少？', 'product', 12],
+    ['在 ' + at + ' 求 east 与 north 的模长', 'magnitude', 5],
+    ['What is the vector magnitude of east and north at ' + at + '?', 'magnitude', 5],
+    ['在 ' + at + '，求东向分量 east 和北向分量 north 的去向方位角', 'directionTo', 36.86989764584402],
+    ['Direction of origin for eastward east and northward north at ' + at, 'directionFrom', 216.86989764584402],
+  ] as const)('uses the requested operand order for %s', (question, operation, expected) => {
+    const answer = inspectLocalTable(data, question)
+    expect(answer.issue).toBeUndefined()
+    expect(answer.point).toMatchObject({
+      time: 'time', value: 'east', combine: { operation, column: 'north' },
+      result: { status: 'computed', row: 1, utc: '2024-01-01T00:00:00.000Z', left: 3, right: 4 },
+    })
+    const point = answer.point?.result
+    if (point?.status !== 'computed') throw new Error('Expected one computed point')
+    expect(point.value).toBeCloseTo(expected, 10)
+    expect(answer.pair || answer.calendar || answer.change).toBeUndefined()
+  })
+
+  it('distinguishes missing, excluded, absent and undefined arithmetic without substituting a nearby row', () => {
+    for (const [text, status] of [
+      ['QC="01"，2024-01-01T00:13Z，east 减 north', 'qualityRejected'],
+      ['缺测码为 -999，2024-01-01T03:05Z，east 加 north', 'missing'],
+      ['east divided by north at 2024-01-01T00:13Z', 'zeroDivisor'],
+      ['2024-01-01T04:00Z，东向 east 和北向 north 的来向方位角', 'zeroVector'],
+      ['At 2024-01-01T00:14Z, east times north', 'absent'],
+    ] as const) {
+      const answer = inspectLocalTable(data, text)
+      expect(answer.point?.result.status, text).toBe(status)
+      expect(answer.point?.result).not.toHaveProperty('value')
+      expect(answer.pair).toBeUndefined()
+    }
+    const zero = inspectLocalTable(data, '求 2024-01-01T04:00Z 时 east 和 north 的模长')
+    expect(zero.point?.result).toMatchObject({ status: 'computed', value: 0 })
+  })
+
+  it('does not turn an incomplete or mixed expression into a whole-table score', () => {
+    for (const question of [
+      'east minus north at 2024-01-01T00:00', 'east minus north at 2024-02-30T00:00Z',
+      'east minus east at ' + at, 'east minus north2 at ' + at, 'station_id minus north at ' + at,
+      'QC minus east at ' + at, '在 ' + at + ' 计算 east 与 north 的方位角',
+      '方位角：东向 east 和北向 north 在 ' + at, 'direction of travel for northward north and eastward east at ' + at,
+      'compare east and north at ' + at, '求 ' + at + ' 时 east 和 north 的差值',
+      '在 ' + at + ' 求 east 减 north，按站点分组', 'east minus north at ' + at + ' for station 9',
+      'east minus north at ' + at + ', also calculate MAE', 'east minus north at ' + at + ' + 4',
+      'east minus north at ' + at + ' and 2024-01-01T00:13Z', 'QC=01，QC=1，' + at + '，east 减 north',
+    ]) {
+      const result = inspectLocalTable(data, question)
+      expect(result.issue, question).toBeTruthy()
+      expect(result.point || result.change || result.pair || result.calendar, question).toBeUndefined()
+    }
+    for (const table of [
+      data.replace('station_id', 'EAST'), data.replace('station_id', 'valid_time'),
+      data.replace('00:13Z', '08:00+08:00'), data.replaceAll('Z,', ','),
+    ]) {
+      const result = inspectLocalTable(table, 'east minus north at ' + at)
+      expect(result.issue, table).toBe('point')
+      expect(result.point || result.pair).toBeUndefined()
+    }
+  })
+})
+
 describe('an on-device consistency check with a known column direction', () => {
   const input = 'time,sim,obs\np,6,1\nq,1,3\nr,2,4\ns,3,1'
   it('tests whether an individual pair changes the bias direction and reports input-order halves', () => {

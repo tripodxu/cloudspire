@@ -901,6 +901,41 @@ test('a local table keeps quality rules across a change and blocks an incompatib
   expect(active()?.worker?.client).toBeUndefined()
 })
 
+test('rechecks a point against the same digest and preserves quality and missing codes', async () => {
+  const text = 'time,x,y,QC\n2024-01-01T00:00Z,12,4,01\n2024-01-01T00:15Z,8,1,1\n2024-01-01T00:30Z,7,-999,01'
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(text) })
+  const first = await localTurn(tablePath + '\n只保留 QC 为 01，缺测码为 -999，求 2024-01-01T00:00Z 时 x 除以 y')
+  expect(first?.point?.result).toMatchObject({ status: 'computed', row: 1, value: 3 })
+  expect((await localTurn('复核上面的结果'))?.point).toEqual(first?.point)
+  expect((await localTurn('x minus y at 2024-01-01T00:15Z'))?.point?.result.status).toBe('qualityRejected')
+  expect((await localTurn('x plus y at 2024-01-01T00:30Z'))?.point?.result.status).toBe('missing')
+  expect((await localTurn('Review the results above'))?.point?.result.status).toBe('missing')
+  read.mockResolvedValue({ name: 'private.csv', data: btoa(text + '\n') })
+  expect(await localTurn('复核结果')).toBeUndefined()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('never reads multiple files in a folder to resolve a single point expression', async () => {
+  listData.mockResolvedValue(['/private/x.csv', '/private/y.csv'])
+  expect(startResearch('chat', turn({
+    papers: [], localOnly: true, folders: ['/private'], folderScope: 'data', question: 'x minus y at 2024-01-01T00:15Z',
+  }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.assistant.pointIssue')
+  expect(read).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('repeating an incomplete point request does not switch to whole-table bias', async () => {
+  read.mockResolvedValue({ name: 'private.csv', data: btoa('time,obs,sim\n2024-01-01T00:00Z,1,2\n2024-01-01T01:00Z,3,4') })
+  expect((await localTurn(tablePath + '\nsim minus obs at 2024-01-01T00:00'))?.issue).toBe('point')
+  const repeated = await localTurn('复核结果')
+  expect(repeated?.issue).toBe('point')
+  expect(repeated?.pair).toBeUndefined()
+  expect(create).not.toHaveBeenCalled()
+})
+
 test('a combined threshold and quality request cannot start a trial or bypass the active mask', async () => {
   const text = 'time,obs,sim,QC\n2022-03-01T00:00Z,1,2,01\n2022-03-01T01:00Z,4,1,1'
   read.mockResolvedValue({ name: 'private.csv', data: btoa(text) })

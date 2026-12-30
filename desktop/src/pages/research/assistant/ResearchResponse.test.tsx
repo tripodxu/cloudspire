@@ -432,6 +432,31 @@ it('shows the UTC labels, original data rows and signed difference without imply
   expect(container).not.toHaveTextContent(/9876|same-row comparisons/i)
 })
 
+it('shows point operands, original row and direction convention without unrelated table statistics', async () => {
+  const data = 'time,x,y,other\n2024-01-01T00:00Z,0,1,9876\n2024-01-01T01:00Z,1,0,9876'
+  const ask = 'Direction of travel for eastward x and northward y at 2024-01-01T09:00+08:00'
+  ready({ tables: [{ name: 'components.csv', ...inspectLocalTable(data, ask) }] })
+  const { container } = show('D:\\private\\components.csv\n' + ask, false)
+  expect(await screen.findByText(/01:00:00 UTC/)).toBeVisible()
+  expect(screen.getByText(/Data row 2/i)).toBeVisible()
+  expect(container).toHaveTextContent(/direction of travel.*90°/i)
+  expect(container).toHaveTextContent(/x = 1.*y = 0/i)
+  expect(container).toHaveTextContent(/clockwise from north/i)
+  expect(container).not.toHaveTextContent(/9876|Mean |RMSE|same-row comparisons|private/i)
+})
+
+it.each([
+  ['x divided by y at 2024-01-01T00:00Z', /divisor is zero/i],
+  ['x minus y at 2024-01-01T02:00Z', /no matching row/i],
+  ['x minus y at 2024-01-01T00:00', /one timestamp with a UTC offset/i],
+] as const)('shows an actionable point failure without substitute values for %s', async (ask, message) => {
+  const data = 'time,x,y\n2024-01-01T00:00Z,9876,0'
+  ready({ tables: [{ name: 'point.csv', ...inspectLocalTable(data, ask) }] })
+  const { container } = show('D:\\private\\point.csv\n' + ask)
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(container).not.toHaveTextContent(/9876|Mean |RMSE|same-row comparisons|private/i)
+})
+
 it('distinguishes missing and rejected endpoints and never substitutes a table statistic', async () => {
   const { container } = showChange('2024-01-01T01:00Z', '2024-01-01T02:00Z')
   expect(await screen.findByText(/missing value/i)).toBeVisible()

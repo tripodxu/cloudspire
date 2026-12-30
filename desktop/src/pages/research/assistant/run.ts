@@ -10,7 +10,7 @@ import { listFolderData, readFolder, readInventory, type FolderInventory } from 
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, type LocalTable, type TableMemory } from './trials'
 import { requestsFolderRows, requestsTrial, sourceReadingScope, validTreeRequest, type ResearchRequest } from './intent'
-import { requestsQuality, requestsTimeChange } from './tableScope'
+import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
@@ -216,6 +216,8 @@ export class ResearchSession {
       const papers = request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : []
       signal.throwIfAborted()
       if (!paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
+      if (requestsPoint(request.question) && (!tablesOnly || paths.length !== 1 || more || papers.length ||
+          !requestsFolderRows(request.question))) throw new AssistantSourceError('research.assistant.pointIssue')
       this.localOnly ||= !!paths.length
       request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
       // A directory is an inventory, not permission to load every table.
@@ -255,10 +257,12 @@ export class ResearchSession {
       this.paperOverview = undefined
     }
     const joint = selectsPapers || (request.tableFollowUp && !!this.papers)
+    const point = !!request.samples.length && requestsPoint(request.question)
+    if (point && (joint || request.samples.length !== 1)) throw new AssistantSourceError('research.assistant.pointIssue')
     const trial = request.samples.length && requestsTrial(request.question)
     // A threshold trial cannot apply row filters, endpoint comparisons or
     // numeric fill codes. Keep those rules available for a corrected follow-up.
-    if (request.samples.length && (joint || !trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
+    if (request.samples.length && (joint || point || !trial || requestsQuality(request.question) || requestsTimeChange(request.question) ||
         [...this.tables.values()].some(row => row.missingValues?.length || row.quality))) {
       update('reading')
       tables = await summarizeTables(request.samples, request.question, signal, this.tables)

@@ -878,6 +878,36 @@ describe('one composer for research', () => {
     expect(requestsTimeChange('截至 2023-05-01T00:00Z')).toBe(false)
   })
 
+  it.each([false, true])('binds point arithmetic to one local source without reusing a trial or an ambiguous selection (%s)', enabled => {
+    const path = 'D:\\private\\readings.tsv'
+    const text = 'Calculate the magnitude of dx and dy at 2023-05-01T00:00Z'
+    const current = { workDir: cwd, enabled, reuse: false, attachments: [], pendingTable: [path] }
+    const expectTable = { type: 'local', samples: [path], localOnly: true, question: text, innovate: enabled }
+    expect(route(path + '\n' + text, enabled)).toMatchObject(expectTable)
+    expect(route(text, enabled, [{ path }])).toMatchObject(expectTable)
+    expect(planResearch({ ...current, text })).toMatchObject({ ...expectTable, tableFollowUp: true })
+    expect(route('数据目录：D:\\private\n' + text, enabled)).toMatchObject({
+      type: 'local', question: text, folderScope: 'data', localOnly: true,
+    })
+    expect(requestsFolderRows(text)).toBe(true)
+    expect(requestsFolderRows('只看表头，' + text)).toBe(false)
+    const threshold = '按 50 mm 比较，截至 2021-07-20T12:00Z'
+    expect(requestsFolderRows(threshold)).toBe(false)
+    expect(requestsTrial(threshold)).toBe(true)
+    expect(route(threshold, enabled, [{ path }])).toMatchObject({
+      type: 'local', samples: [path], question: threshold,
+    })
+    const other = 'D:\\private\\second.csv'
+    for (const candidate of [
+      planResearch({ ...current, text, pendingTable: [path, other] }),
+      planResearch({ ...current, text, pendingTable: undefined, pendingTrial: { samples: [path], question: '按 50 mm 比较' } }),
+      route(text, enabled, [{ path }, { path: other }]),
+      route(text, enabled, [{ path }, { path: 'D:\\other.pdf' }]),
+      route(text, enabled, [{ name: 'source.csv', data: 'private' }]),
+      planResearch({ ...current, text: '不要读取文件，' + text }),
+    ]) expect(candidate).toMatchObject({ type: 'error' })
+    expect(planResearch({ ...current, text: 'What is a ratio?' })?.type).not.toBe('local')
+  })
   it('keeps explicit and incomplete quality or time selections tied to a local table', () => {
     const path = 'D:\\weather\\hourly.tsv'
     const attached = [{ path, name: 'hourly.tsv', data: 'private-payload' }]

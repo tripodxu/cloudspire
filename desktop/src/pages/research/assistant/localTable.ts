@@ -1,10 +1,12 @@
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { inspectTable, scoreTable, table, type ColumnQuality } from '../../../../../src/tools/ResearchStudyTool/columns'
-import { compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/series'
+import { combineSeriesPoint, compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/series'
 import { exactChange, tableConditions, type QualitySelection } from './tableConditions'
+import { exactPoint } from './tablePoint'
+import { qualityColumn, requestsPoint } from './tableScope'
 import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
-import { isColumnPair, openTableStudy, requestsTrial } from './intent'
+import { isColumnPair, openTableStudy, requestsTrial, withoutLocalDirectives } from './intent'
 
 type Inventory = ReturnType<typeof inspectTable>
 type Comparison = { reference: string, estimate: string }
@@ -16,7 +18,8 @@ type Summary = Inventory & {
     timeColumn: string, cadence: CalendarCadence
     means: { period: CalendarPeriod, statistics: NonNullable<ReturnType<typeof scoreTable>['aggregate']> }[]
   }
-  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification' | 'quality' | 'timeChange'
+  issue?: 'ambiguous' | 'invalid' | 'unsupported' | 'calendar' | 'verification' | 'quality' | 'timeChange' | 'point'
+  point?: NonNullable<ReturnType<typeof exactPoint>> & { time: string, result: ReturnType<typeof combineSeriesPoint> }
   quality?: ColumnQuality
   change?: { time: string, value: string, from: string, to: string, result: ReturnType<typeof compareSeriesLabels> }
   missingValues?: number[]
@@ -59,7 +62,7 @@ const selection = [
   /\b(?:(?:first|last)\s+\d+|(?:for|at)\s+(?:station|site)\b|(?:station|site|sensor|region|id)\s*[:=])/,
 ]
 
-function sampleRequest(question: string, previous: readonly number[], calendar: boolean) {
+function sampleRequest(question: string, previous: readonly number[], calendar: boolean, point = false) {
   const clauses: string[] = []
   const missingValues = new Set<number>()
   let change: 'replace' | 'clear' | undefined
@@ -73,7 +76,9 @@ function sampleRequest(question: string, previous: readonly number[], calendar: 
     const codes = fillBefore.exec(clause)?.[1] ?? fillAfter.exec(clause)?.[1]
     if (!codes) {
       const filter = calendar ? calendarRequest(clause)?.question ?? clause : clause
-      if (selection.some(rule => rule.test(filter))) return
+      // Exact point expressions consume the entire clause, including the
+      // only permitted timestamp. Unparsed modifiers invalidate the point.
+      if (!point && selection.some(rule => rule.test(filter))) return
       clauses.push(clause)
       continue
     }
@@ -236,9 +241,12 @@ export function inspectLocalTable(
   const { fields } = table(text)
   const scope = tableConditions(question, fields, priorQuality)
   const { quality } = scope
-  const normalized = fold(scope.question)
-  const calendar = !!calendarRequest(normalized)
-  const parsed = sampleRequest(normalized, previous, calendar)
+  const point = requestsPoint(question)
+  // A timestamp after a numeric missing code begins a new clause even
+  // though both sides of the comma start with digits.
+  const normalized = fold(point ? withoutLocalDirectives(scope.question).replace(/[,，](?=\s*\d{4}-\d\d-\d\dT)/giu, ';') : scope.question)
+  const calendar = !point && !!calendarRequest(normalized)
+  const parsed = sampleRequest(normalized, previous, calendar, point)
   const missingValues = parsed?.missingValues ?? [...previous]
   const inventory: Summary = inspectTable(text, missingValues, quality)
   if (quality) inventory.quality = quality
@@ -248,10 +256,25 @@ export function inspectLocalTable(
       identifier.test(fold(quality.column)))) return { ...inventory, issue: 'quality' }
   if (requestsTrial(question)) return { ...inventory, issue: 'unsupported' }
   const inputs = inventory.columns.filter(c => c.name !== quality?.column)
-  if (scope.change) {
-    const fail: Summary = { ...inventory, issue: 'timeChange' }
-    if (!parsed || parsed.question.trim()) return fail
+  if (scope.change || point) {
     const labels = inputs.filter(c => timeField.test(fold(c.name)) || /^iso[_ -]time$/i.test(c.name))
+    if (point) {
+      const fail: Summary = { ...inventory, issue: 'point' }
+      if (!parsed || scope.change || labels.length !== 1) return fail
+      const time = labels[0]!.name
+      const names = inputs.map(c => c.name).filter(name => name !== time && !qualityColumn(name) &&
+        !calendarField.test(fold(name)) && !identifier.test(fold(name)))
+      const selected = exactPoint(parsed.question, names)
+      if (!selected) return fail
+      try {
+        const result = combineSeriesPoint(text, { ...selected, time, missing: missingValues, quality })
+        return { ...inventory, point: { time, ...selected, result } }
+      } catch {
+        return fail
+      }
+    }
+    const fail: Summary = { ...inventory, issue: 'timeChange' }
+    if (!scope.change || !parsed || parsed.question.trim()) return fail
     const selected = exactChange(scope.change, inputs.map(c => c.name))
     if (!selected || labels.length !== 1 || labels[0]!.name === selected.value) return fail
     const time = labels[0]!.name

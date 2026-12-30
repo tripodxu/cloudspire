@@ -130,10 +130,48 @@ function TableChange({ comparison }: { comparison: LabelChange }) {
   )
 }
 
+const pointOperators = { difference: '−', ratio: '÷', sum: '+', product: '×' } as const
+
+function TablePoint({ point }: { point: NonNullable<LocalTable['point']> }) {
+  const t = useTranslation()
+  const { value, combine: { column, operation }, result } = point
+  const angle = operation === 'directionTo' || operation === 'directionFrom'
+  const label = operation === 'directionTo' ? t('research.assistant.pointTo')
+    : operation === 'directionFrom' ? t('research.assistant.pointFrom')
+    : operation === 'magnitude' ? t('research.assistant.pointMagnitude') : undefined
+  const operator = operation === 'magnitude' || angle ? ',' : pointOperators[operation]
+  return (
+    <section className="space-y-1 tabular-nums">
+      <div className="space-y-1 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2">
+        <h4 className="font-medium">
+          {label && <>{label} · </>}<bdi>{value}</bdi>{' '}{operator}{' '}<bdi>{column}</bdi>
+          {result.status === 'computed' && <> = {angle ? result.value : numberLabel(result.value, 14)}{angle && '°'}</>}
+        </h4>
+        <p>
+          <bdi>{point.time}</bdi>{' · '}
+          <time dateTime={result.utc}>{result.utc.replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC')}</time>
+          {result.row !== undefined && <> · {t('research.assistant.tableRow', { row: result.row })}</>}
+        </p>
+        {result.status === 'computed'
+          ? <p><bdi>{value}</bdi> = {result.left} · <bdi>{column}</bdi> = {result.right}</p>
+          : <p>{t(result.status === 'absent' ? 'research.assistant.tableNoRow'
+            : result.status === 'qualityRejected' ? 'research.assistant.tableRejected'
+            : result.status === 'missing' ? 'research.assistant.tableMissing'
+            : result.status === 'zeroDivisor' ? 'research.assistant.pointDivisor'
+            : result.status === 'zeroVector' ? 'research.assistant.pointVector'
+            : 'research.assistant.pointOverflow')}</p>}
+      </div>
+      <p className="text-xs text-[var(--color-text-secondary)]">
+        {t(angle ? 'research.assistant.pointAngle' : 'research.assistant.pointLimit')}
+      </p>
+    </section>
+  )
+}
+
 function TableResult({ table }: { table: LocalTable }) {
   const t = useTranslation()
-  const { pair, calendar, columns, rows, issue, change, quality, qualityRejected } = table
-  const namesOnly = !!change || issue === 'quality' || issue === 'timeChange' || issue === 'unsupported'
+  const { pair, calendar, columns, rows, issue, change, point, quality, qualityRejected } = table
+  const namesOnly = !!point || !!change || issue === 'point' || issue === 'quality' || issue === 'timeChange' || issue === 'unsupported'
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -153,6 +191,7 @@ function TableResult({ table }: { table: LocalTable }) {
         </span>}
       </p>}
       {change && !issue && <TableChange comparison={change} />}
+      {point && !issue && <TablePoint point={point} />}
       {!namesOnly && pair && <>
         {calendar && <h4 className="font-medium">{t('research.assistant.rawPairs')}</h4>}
         {pair.automatic && <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.pairAuto')}</p>}
@@ -176,9 +215,10 @@ function TableResult({ table }: { table: LocalTable }) {
         : issue === 'calendar' ? 'research.assistant.calendarIssue'
         : issue === 'quality' ? 'research.assistant.tableQualityIssue'
         : issue === 'timeChange' ? 'research.assistant.tableChangeIssue'
+        : issue === 'point' ? 'research.assistant.pointIssue'
         : issue === 'verification' ? 'research.assistant.pairMismatch'
         : issue === 'unsupported' ? 'research.assistant.tableUnsupported' : 'research.assistant.tableInvalid')}</p>}
-      <details open={!pair && !calendar && !change && columns.length <= 8}>
+      <details open={!pair && !calendar && !change && !point && columns.length <= 8}>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t(namesOnly ? 'research.assistant.tableNames' : quality ? 'research.assistant.tableAccepted' : 'research.assistant.tableColumns')}
         </summary>
@@ -383,7 +423,8 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </section>}
       {!busy && !!progress?.tables?.length && <>
         {progress.tables.map((table, i) => <TableResult key={i} table={table} />)}
-        {progress.tables.some(table => !table.change && table.issue !== 'timeChange' && table.issue !== 'quality') &&
+        {progress.tables.some(table => !table.change && !table.point && table.issue !== 'timeChange' &&
+          table.issue !== 'point' && table.issue !== 'quality' && table.issue !== 'unsupported') &&
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
       {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}

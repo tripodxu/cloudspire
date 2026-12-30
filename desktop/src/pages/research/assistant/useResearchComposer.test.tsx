@@ -70,6 +70,29 @@ it('routes each displayed hypothesis command back to the current local table onl
   }
 })
 
+it.each([false, true])('requires a single current table for local point arithmetic (innovation %s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const files = ['/project/private/a.csv', '/project/private/b.tsv']
+  for (const count of [1, 2]) {
+    const selected = files.slice(0, count)
+    const worker = { reusable: false, closed: false, folderTables: selected, close: async () => {} } as ResearchSession
+    act(() => useResearchChannel.setState({ active: {
+      sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder: {
+        entries: selected.map(name => ({ kind: 'table', name, fields: ['time', 'u', 'v'] })), more: false,
+      } },
+    } }))
+    for (const text of ['仅本机处理，求 2024-01-01T00:00Z 时 u 和 v 的模长', 'u minus v at 2024-01-01T00:00Z']) {
+      expect(result.current.protectDraft(text)).toBe(true)
+      expect(result.current.plan(text, [])).toMatchObject(count === 1
+        ? { type: 'local', tableFollowUp: true, localOnly: true, samples: selected, question: text.replace(/^仅本机处理，/u, '') }
+        : { type: 'error' })
+    }
+  }
+})
+
 it.each([false, true])('keeps folder inventory questions local and uses only the listed tables for a calculation (%s)', enabled => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const { result } = renderHook(() => useResearchComposer({

@@ -3,6 +3,7 @@ import { getDesktopHost } from '@/lib/desktopHost'
 import { inspectLocalTable, type LocalTableSummary } from './localTable'
 import type { QualitySelection } from './tableConditions'
 import { rainBoundary } from './intent'
+import { requestsPoint } from './tableScope'
 import { localTrialBudget } from '@/pages/research/brainstorm/localTrialBudget'
 import type { LocalTrial, RunInput } from '@/pages/research/brainstorm/client'
 import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
@@ -146,7 +147,8 @@ export async function summarizeTables(paths: string[], question: string, signal:
       tables.push({ name, ...summary })
       next.set(path, { digest, missingValues: summary.missingValues?.slice(),
         quality: summary.issue === 'quality' ? 'unresolved' : summary.quality && structuredClone(summary.quality),
-        comparison: summary.pair || summary.calendar || summary.change ? goal : undefined })
+        // A failed point recheck must not become an automatic table comparison.
+        comparison: summary.pair || summary.calendar || summary.change || requestsPoint(goal) ? goal : undefined })
     } catch {
       throw new AssistantTrialError('research.assistant.tableFormat')
     }

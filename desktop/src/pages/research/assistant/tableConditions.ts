@@ -1,5 +1,5 @@
 import { columnSpec, type ColumnQuality } from '../../../../../src/tools/ResearchStudyTool/columns'
-import { requestsQuality, requestsTimeChange } from './tableScope'
+import { exactStamp, requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 
 // Only an explicit declaration can set a row rule. Case, width and leading
 // zeros are significant in the data. Parse this before folding the question.
@@ -15,7 +15,7 @@ const unquote = (value: string) => value.replace(/^(["'])(.+)\1$/u, '$2')
 // instruction still separates it from the rule, as does a line break.
 function* clauses(text: string) {
   for (const part of text.split(/[，。；;！？!?\n]/u)) {
-    const fields = part.split(/(?<!\d),|,(?!\s*[+-]?\d)/u)
+    const fields = part.split(/(?<!\d),|,(?!\s*[+-]?\d)|,(?=\s*\d{4}-\d\d-\d\dT)/iu)
     for (let i = 0; i < fields.length; i++) {
       let clause = fields[i]!.trim()
       if (requestsQuality(clause) && rule.test(clause)) {
@@ -31,7 +31,8 @@ function* clauses(text: string) {
 export function tableConditions(
   text: string, names: string[], previous?: QualitySelection,
 ): Conditions {
-  if (!requestsQuality(text) && !requestsTimeChange(text) && previous !== 'unresolved') {
+  const endpoints = requestsTimeChange(text) && !requestsPoint(text)
+  if (!requestsQuality(text) && !endpoints && previous !== 'unresolved') {
     return { question: text, quality: previous }
   }
   const rest: string[] = []
@@ -57,19 +58,19 @@ export function tableConditions(
       const parsed = columnSpec.shape.quality.safeParse({ column: fields[0], allow })
       if (!parsed.success || !parsed.data) return bad
       quality = parsed.data
-    } else if (requestsTimeChange(clause)) {
+    } else if (endpoints && requestsTimeChange(clause)) {
       if (change) multipleChanges = true
       change = clause
     } else rest.push(clause)
   }
   if (quality === 'unresolved' || (!assigned && requestsQuality(text))) return bad
-  if (multipleChanges || (!change && requestsTimeChange(text))) return { question: '', quality, issue: 'timeChange' }
+  if (multipleChanges || (!change && endpoints)) return { question: '', quality, issue: 'timeChange' }
   return { question: rest.join('，'), quality, change }
 }
 
 // Endpoint labels are not a sampling cadence. Require two absolute instants
 // and one named value, never treating an arbitrary range as a filter.
-const stamp = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)`
+const stamp = exactStamp.source
 const changePattern = new RegExp(
   '^(?:[请請]|please\\s+)?(?:比[较較]|[计計]算|看|求|(?:calculate\\s+)?(?:the\\s+)?(?:change|difference) in\\s+)?\\s*' +
   '(.+?)\\s*(?:[从從]|\\bfrom\\b)\\s*(' + stamp + ')\\s*(?:到|至|\\bto\\b)\\s*(' + stamp + ')' +

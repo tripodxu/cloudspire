@@ -2,7 +2,7 @@ import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
 import { inventoryQuestion, rowMetric } from './inventoryScope'
-import { requestsQuality, requestsTimeChange } from './tableScope'
+import { exactStamp, requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 
 export type ComposerSource = { path?: string; name?: string; data?: string; isDirectory?: boolean }
 export type PaperInput = { path: string } | { identifier: string }
@@ -238,7 +238,7 @@ function trimLabel(value: string) {
   return value.trim().replace(/^[，,。；;：:]+|[，,。；;：:]+$/gu, '').trim()
 }
 
-function withoutLocalDirectives(value: string) {
+export function withoutLocalDirectives(value: string) {
   return localDirectives.reduce((text, rule) => text.replace(rule, ' '), value)
 }
 
@@ -435,13 +435,14 @@ export function requestsFolderRows(question: string): boolean {
       metricExplanation.test(text)) return false
   if (openTableStudy(text) === 'verify') return true
   if (folderInventory.test(text)) return false
+  if (requestsPoint(text)) return exactStamp.test(text)
   return rowMetric.test(text) || requestsQuality(text) || trialAction.test(text) ||
     (requestsTimeChange(text) && /[变變]化|[增降]幅|差|比[较較]|\b(?:delta|change|difference|compare)\b/iu.test(text))
 }
 
 function folderDataQuestion(text: string) {
   return headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text) ||
-    requestsQuality(text) || requestsTimeChange(text) || trialAction.test(text) ||
+    requestsPoint(text) || requestsQuality(text) || requestsTimeChange(text) || trialAction.test(text) ||
     /[盘盤][点點]|字段|[栏欄]位|列出文件|\b(?:fields?|list files?)\b/iu.test(text) ||
     ((observation.test(text) || dataValues.test(text)) && (tableQuestion.test(text) || readingAction.test(text)))
 }
@@ -571,6 +572,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const table = tableAttachment || /\.[ct]sv\b/i.test(localText)
   const directory = dataFolderRequest(text, commands, attachments, workDir, enabled, table)
   if (directory) return directory
+  const point = requestsPoint(commands)
   // Guard the original submission even if a pathless attachment or a
   // conflicting command prevents the later source parser from resolving it.
   const mixedInput = table && (/\.pdf\b/i.test(text) || paperSubject.test(commands) || localText !== commands ||
@@ -578,9 +580,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     attachments.some(file => file.isDirectory || /\.pdf$/i.test(file.path ?? '') || /\.pdf$/i.test(file.name ?? '')))
   if (pendingInventory && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
       !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
-      (inventoryQuestion(commands, pendingInventory) || (pendingFolder && isFolderStudy(commands)))) {
+      (inventoryQuestion(commands, pendingInventory) || (pendingFolder && isFolderStudy(commands)) || point || requestsTimeChange(commands))) {
     // Reading rows needs the composer's exact live selection. A stale or
     // unavailable selection cannot be replaced with a fresh directory scan.
+    if (point) return problem('research.assistant.pointIssue')
+    if (requestsTimeChange(commands)) return problem('research.assistant.tableChangeIssue')
     if (pendingFolder && (requestsFolderRows(text) || folderCommand(commands))) return problem()
     if (text.length > 1024 || pathMarker.test(text) || commands !== localText ||
         /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[/imu.test(commands) ||
@@ -601,13 +605,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const observationTurn = previous && !pendingTrial && !isCommand(commands, true) &&
     !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
     (observationReference(commands) || (reuse && jointObservationQuestion(commands)))
-  const condition = observationTurn || ((table || previous) && (requestsQuality(commands) || requestsTimeChange(commands)) &&
+  const condition = observationTurn || ((table || previous) && (point || requestsQuality(commands) || requestsTimeChange(commands)) &&
     (tableAttachment || (!hasCommand(commands) && !codingTask.test(commands))))
   if (condition && ((!table && (!canReuse || text.length > 1024)) ||
       isCommand(commands, true) || codingTask.test(commands) || chatOnly.test(commands) ||
       negative.test(commands) || declineData.test(commands) || forbidReading.test(text))) return problem()
   if (samples && canReuse && text.length <= 1024 && !negative.test(commands) && !isCommand(text, true)) {
     if (headerRequest(commands)) return problem()
+    if (point && (pendingTrial || samples.length !== 1)) return problem('research.assistant.pointIssue')
     const amount = /\d\s*(?:mm\b|毫米|ミリメートル|밀리미터)|\bMAE\b/iu
     const date = /\d{4}-\d\d-\d\dT\d\d:\d\d/
     const prior = pendingTrial?.question ?? ''
@@ -818,6 +823,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (hasSamples) {
     request.localOnly = true
     if (request.question.length > 1024) return problem('research.brainstorm.invalid')
+    if (requestsPoint(request.question) && (hasPapers || request.samples.length !== 1)) return problem('research.assistant.pointIssue')
     if (hasGitHub || pasted || request.papers.some(paper => 'identifier' in paper)) return problem()
     if (hasPapers && (implicitFolder || !jointTableQuestion(request.question) ||
         attachments.some(file => !file.path || !absolute.test(file.path) ||
