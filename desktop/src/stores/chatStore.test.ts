@@ -205,6 +205,8 @@ vi.mock('./cliTaskStore', () => ({
 
 import { sessionsApi } from '../api/sessions'
 import { ApiResponseParseError } from '../api/client'
+import { connectionSignal, rotateConnectionScope } from '../api/connectionScope'
+import { beginMemoryChange } from '../api/sessionMemoryChange'
 import { withResearchGuidance } from '@/lib/researchRequest'
 import { t } from '../i18n'
 import type { ServerMessage } from '../types/chat'
@@ -439,6 +441,30 @@ describe('chatStore tool settlement', () => {
     })
     expect(session.chatState).toBe('idle')
   })
+})
+
+it('isolates pending memory saves by connection even when the session ID is reused', () => {
+  sendMock.mockReset()
+  useChatStore.setState({
+    ...initialState,
+    sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }) },
+  })
+  const send = useChatStore.getState().sendMessage
+  const finishOld = beginMemoryChange(connectionSignal(), TEST_SESSION_ID)
+  rotateConnectionScope('credential')
+  const finishNew = beginMemoryChange(connectionSignal(), TEST_SESSION_ID)
+  try {
+    finishOld()
+    expect(send(TEST_SESSION_ID, 'stale draft')).toBe(false)
+    expect(sendMock).not.toHaveBeenCalled()
+    finishNew()
+    expect(send(TEST_SESSION_ID, 'current draft')).toBe(true)
+    expect(sendMock).toHaveBeenCalledExactlyOnceWith(TEST_SESSION_ID,
+      expect.objectContaining({ content: 'current draft' }))
+  } finally {
+    finishNew()
+    useChatStore.setState(initialState, true)
+  }
 })
 
 describe('chatStore user message budget', () => {

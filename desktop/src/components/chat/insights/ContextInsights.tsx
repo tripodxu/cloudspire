@@ -10,7 +10,8 @@ import { Timeline } from '@/components/chat/insights/Timeline'
 import { failure, type Resource } from '@/components/chat/insights/useResource'
 import { useText } from '@/components/chat/insights/viewModel'
 import { WindowBreakdown } from '@/components/chat/insights/WindowBreakdown'
-import { pendingMemoryChange, useSessionMemoryDialog, watchSessionMemory } from '@/components/research/context/SessionMemoryDialog'
+import { pendingMemoryChange } from '@/api/sessionMemoryChange'
+import { useSessionMemoryDialog, watchSessionMemory } from '@/components/research/context/SessionMemoryDialog'
 import { TrajectoryStopButton } from '@/components/trajectory/TrajectoryStopButton'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -163,14 +164,16 @@ export default function ContextInsights({ sessionId, revision, onClose, embedded
     }
   }), [sessionId, update, revoke, owner])
 
-  // A parked tab is reattached by the first regular turn. Re-read the
-  // receipt at that boundary instead of leaving the in-chat badge pending
-  // or polling a dormant CLI while the user is only reading.
-  const priorChat = useRef(revision.chatState)
+  // The CLI can attach or lose its selection during a turn. If a read was
+  // already in flight at idle, check its receipt before keeping the badge.
+  const checkAfterTurn = useRef(false)
   useEffect(() => {
-    const before = priorChat.current
-    priorChat.current = revision.chatState
-    if (before !== 'idle' && revision.chatState === 'idle' && owner?.pending && !pending.current) void update()
+    if (revision.chatState !== 'idle') {
+      checkAfterTurn.current = true
+    } else if (checkAfterTurn.current && !pending.current) {
+      checkAfterTurn.current = false
+      if (owner?.selection.memory === 'billion-context') void update()
+    }
   }, [revision.chatState, owner, update])
 
   useEffect(() => {

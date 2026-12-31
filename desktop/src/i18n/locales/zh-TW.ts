@@ -4236,6 +4236,7 @@ export const zh: Record<TranslationKey, string> = {
   // Settings > Memory
   'settings.tab.memory': '記憶',
   'research.context.mode': '工作階段記憶模式',
+  "research.context.saveBeforeSend": "正在儲存上下文設定，完成後請重新傳送。",
   'research.context.session': '只套用到「{title}」。',
   'research.context.empty': '請先開啟本機工作階段，再選擇記憶模式。',
   'research.context.unsupported': '請選擇支援記憶模式的本機 CLI 工作階段。',

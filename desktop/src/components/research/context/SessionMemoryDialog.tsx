@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronRight, Clock3, MessageSquare, Shield, ShieldCheck } from 'lucide-react'
 import { ApiError, getAuthToken, getBaseUrl } from '@/api/client'
 import { connectionSignal } from '@/api/connectionScope'
+import { beginMemoryChange, pendingMemoryChange } from '@/api/sessionMemoryChange'
 import { ContextManager } from '@/components/research/context/ContextManager'
 import type { MemoryMode, SessionMemory } from '@/api/researchContext'
 import { Button } from '@/components/ui/Button'
@@ -48,22 +49,9 @@ type Target = Pick<SessionListItem, 'id' | 'workDir' | 'projectPath'> & {
   scope: AbortSignal
 }
 
-// A choice belongs to the session, not the page that opened the dialog.
-// Share only a completion barrier. A remounted reader must query the host
-// again; neither the chosen mode nor any one-shot grant is cached here.
-const saving = new WeakMap<AbortSignal, Map<string, Promise<void>>>()
-
-export function pendingMemoryChange(sessionId: string) {
-  return saving.get(connectionSignal())?.get(sessionId)
-}
-
 function trackChoice(target: Target, controller: AbortController, onCancel: () => void) {
   const { id, scope } = target
-  const changes = saving.get(scope) ?? new Map<string, Promise<void>>()
-  saving.set(scope, changes)
-  let done!: () => void
-  const completion = new Promise<void>(resolve => { done = resolve })
-  changes.set(id, completion)
+  const done = beginMemoryChange(scope, id)
   const abort = () => {
     controller.abort()
     onCancel()
@@ -81,12 +69,10 @@ function trackChoice(target: Target, controller: AbortController, onCancel: () =
   const stopConnection = useServerConnectionStore.subscribe(check)
   scope.addEventListener('abort', abort, { once: true })
   const finish = () => {
-    if (changes.get(id) !== completion) return
     stopSession()
     stopConnection()
     scope.removeEventListener('abort', abort)
     controller.signal.removeEventListener('abort', finish)
-    changes.delete(id)
     done()
   }
   controller.signal.addEventListener('abort', finish, { once: true })
@@ -287,13 +273,13 @@ function SessionMemoryDialog({ target, title, onClose }: {
   }, [])
 
   useEffect(() => {
-    // A turn can attach a cold CLI or consume a one-shot grant while this
-    // dialog stays open. Confirm the outcome once at idle, without polling.
+    // A turn can attach a CLI, consume a grant or fall back to Standard.
+    // Remember the boundary even if a previous read hasn't returned yet.
     if (pendingMessages) {
-      checkAfterTurn.current = !!(state?.pending || state?.authorized)
+      checkAfterTurn.current = true
     } else if (checkAfterTurn.current && !busy) {
       checkAfterTurn.current = false
-      if (state?.pending || state?.authorized) {
+      if (state?.memory === 'billion-context') {
         setState(null)
         void submit('read')
       }

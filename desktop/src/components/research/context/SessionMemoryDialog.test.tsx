@@ -3,6 +3,7 @@ import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, getDefaultBaseUrl, setBaseUrl } from '@/api/client'
 import { rotateConnectionScope } from '@/api/connectionScope'
+import { wsManager } from '@/api/websocket'
 import { Button } from '@/components/ui/Button'
 import { createDefaultSessionState, useChatStore } from '@/stores/chatStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
@@ -181,7 +182,7 @@ describe('session memory selection', () => {
     const queued = { id: 'q1', content: 'queued', displayContent: 'queued', createdAt: 1 }
     const processing = { ...idle, chatState: 'thinking' as const }
     useChatStore.setState({ sessions: { other: processing } })
-    vi.mocked(api.get).mockResolvedValueOnce(active)
+    vi.mocked(api.get).mockResolvedValue(active)
     render(<Host />)
     open()
     const allow = await screen.findByRole('button', { name: 'Allow for next message' })
@@ -202,10 +203,14 @@ describe('session memory selection', () => {
     }
     expect(api.post).not.toHaveBeenCalled()
     act(() => useChatStore.setState({ sessions: { [session.id]: idle } }))
-    expect(allow).toBeEnabled()
-    expect(allow).toHaveAccessibleDescription(/send relevant excerpts/)
-    expect(api.get).toHaveBeenCalledTimes(1)
-    fireEvent.click(allow)
+    // A canceled turn may have revoked the active mode. Wait for the host
+    // before offering a fresh grant even when the mode was not pending.
+    expect(allow).not.toBeInTheDocument()
+    const confirmed = await screen.findByRole('button', { name: 'Allow for next message' })
+    expect(confirmed).toBeEnabled()
+    expect(confirmed).toHaveAccessibleDescription(/send relevant excerpts/)
+    expect(api.get).toHaveBeenCalledTimes(2)
+    fireEvent.click(confirmed)
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1))
   })
 
@@ -306,6 +311,29 @@ describe('session memory selection', () => {
     expect(api.post).not.toHaveBeenCalled()
   })
 
+  it.each(['idle', 'streaming'] as const)('keeps a %s queue intact across a detached mode write, without replaying sends', async chatState => {
+    const send = vi.spyOn(wsManager, 'send').mockImplementation(() => {})
+    const store = useChatStore.getState()
+    useChatStore.setState({ sessions: { [session.id]: { ...createDefaultSessionState(), chatState } } })
+    const queued = store.queueUserMessage(session.id, { content: 'existing draft', displayContent: 'existing draft' })
+    let finish!: (value: unknown) => void
+    vi.mocked(api.patch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const page = render(<Host />)
+    open()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Billion Context' }))
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+    page.unmount()
+    expect(store.sendMessage(session.id, 'new draft')).toBe(false)
+    store.sendQueuedUserMessage(session.id, queued)
+    expect(useChatStore.getState().sessions[session.id]?.queuedUserMessages).toMatchObject([{ id: queued }])
+    expect(useChatStore.getState().sessions[session.id]?.messages).toHaveLength(0)
+    await act(async () => finish(active))
+    expect(send).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+    store.sendQueuedUserMessage(session.id, queued)
+    expect(send).toHaveBeenCalledExactlyOnceWith(session.id, expect.objectContaining({ type: 'user_message', content: 'existing draft' }))
+  })
+
   it.each(['project', 'credential', 'server', 'session'])('cancels a detached choice on a %s change', async change => {
     let finish!: (value: unknown) => void
     vi.mocked(api.patch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -335,6 +363,24 @@ describe('session memory selection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('button', { name: 'Allow for next message' })).toBeEnabled()
     expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('discards a confirmed mode if the turn was canceled while reading the receipt (in flight: %s)', async delayed => {
+    const idle = createDefaultSessionState()
+    let finish!: (value: unknown) => void
+    if (delayed) vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    else vi.mocked(api.get).mockResolvedValueOnce(active)
+    render(<Host />)
+    open()
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
+    if (!delayed) await screen.findByRole('radio', { name: 'Billion Context', checked: true })
+    act(() => useChatStore.setState({ sessions: { [session.id]: { ...idle, chatState: 'thinking' } } }))
+    act(() => useChatStore.setState({ sessions: { [session.id]: idle } }))
+    if (delayed) await act(async () => finish(active))
+    await screen.findByRole('radio', { name: 'Standard', checked: true })
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.post).not.toHaveBeenCalled()
+    expect(api.patch).not.toHaveBeenCalled()
   })
 
   it.each(['pending', 'authorized'])('rechecks a visible %s receipt when the active turn finishes', async status => {

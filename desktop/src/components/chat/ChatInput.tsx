@@ -12,7 +12,8 @@ import { normalizeSessionReferences } from '@/lib/sessionReferences'
 import { isComposerReferenceVisible, isComposerSlashCommandVisible } from '@/lib/composerCapabilityVisibility'
 import { formatBytes } from '@/lib/formatBytes'
 import { checkUserMessageBudget } from '@/lib/userMessageBudget'
-import { useState, useRef, useEffect, useCallback, useMemo, useId, useContext } from 'react'
+import { pendingMemoryChange, watchMemoryWrites } from '@/api/sessionMemoryChange'
+import { useState, useRef, useEffect, useCallback, useMemo, useId, useContext, useSyncExternalStore } from 'react'
 import { SwiftMode } from '@/components/layout/workspaceMode'
 import { useShallow } from 'zustand/react/shallow'
 import { ArrowUp, CornerDownRight, Cpu, Feather, Gauge, Pencil, Plus, ShieldCheck, Square, Trash2 } from 'lucide-react'
@@ -308,6 +309,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   })))
   const selectedTabId = useTabStore((s) => s.activeTabId)
   const activeTabId = sessionId ?? selectedTabId
+  const savingMemory = useSyncExternalStore(watchMemoryWrites, () =>
+    !!activeTabId && !!pendingMemoryChange(activeTabId))
   currentChatRef.current = activeTabId
   const activeTabType = useTabStore((s) =>
     s.tabs.find((tab) => tab.sessionId === (sessionId ?? s.activeTabId))?.type,
@@ -1432,7 +1435,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const handleSubmit = async () => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
     // slash-Enter, programmatic) funnels through here.
-    if (questionPending || research.busy) return
+    if (questionPending || research.busy || (activeTabId && pendingMemoryChange(activeTabId))) return
     const text = input.trim()
     if (isLean && resolvedPermissionMode === 'plan') {
       useUIStore.getState().addToast({ type: 'info', message: t('agentProfile.planUnavailable') })
@@ -1658,7 +1661,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     const targetChatState = useChatStore.getState().sessions[targetSessionId]?.chatState ?? 'idle'
-    if (route && !research.ownsSession(targetSessionId)) {
+    // Launch checks may have yielded to a mode change. Keep the draft and
+    // require a new submit rather than replaying it with later permissions.
+    if (pendingMemoryChange(targetSessionId) || (route && !research.ownsSession(targetSessionId))) {
       if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
       return
     }
@@ -1680,11 +1685,15 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         displayAttachments: visibleAttachmentPayload,
       })
     } else {
-      sendMessage(targetSessionId, contentForModel, attachmentPayload, {
+      const sent = sendMessage(targetSessionId, contentForModel, attachmentPayload, {
         sessionReferences,
         displayContent,
         displayAttachments: visibleAttachmentPayload,
       })
+      if (!sent) {
+        if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
+        return
+      }
     }
     if (!route && targetChatState === 'idle') clearResearch(targetSessionId, true)
     if (text && route?.type !== 'local') {
@@ -1983,7 +1992,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }
 
   const guideQueuedMessage = (messageId: string) => {
-    if (!activeTabId) return
+    if (!activeTabId || pendingMemoryChange(activeTabId)) return
     // A draft typed (or attachments/references added) after queueing is an edit
     // the user expects to guide the run with. Promote it to the queued message
     // instead of sending stale content and leaving the draft behind, which
@@ -2278,6 +2287,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
             : `flex flex-col ${isMobileComposer ? 'mx-0 max-w-none' : 'mx-auto max-w-[var(--chat-content-max-width)]'}`
         }
       >
+        {savingMemory && (
+          <p role="status" className="mb-1 px-2 text-xs text-[var(--color-text-secondary)]">
+            {t('research.context.saveBeforeSend')}
+          </p>
+        )}
         {!isMemberSession && activeTabId && queuedUserMessages.length > 0 && (
           // Docked top seam banner inset past the composer's 16px rounded top corners.
           <div
@@ -2344,7 +2358,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={questionPending}
+                        disabled={questionPending || savingMemory}
                         onClick={() => guideQueuedMessage(message.id)}
                         aria-label={hasDraftForGuide ? t('chat.pendingMessageGuideNowWithDraft') : t('chat.pendingMessageGuideNow')}
                         title={hasDraftForGuide ? t('chat.pendingMessageGuideNowWithDraft') : t('chat.pendingMessageGuideNow')}
@@ -2750,7 +2764,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 size="md"
                 shape="key"
                 onClick={showStopAction ? () => stopGeneration(activeTabId!) : handleSubmit}
-                disabled={showStopAction ? false : !canSubmit}
+                disabled={!showStopAction && (!canSubmit || savingMemory)}
                 aria-label={showStopAction ? t('common.stop') : isMemberSession ? t('common.send') : t('common.run')}
                 title={
                   showStopAction

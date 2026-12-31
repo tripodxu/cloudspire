@@ -190,7 +190,7 @@ export const en = {
   "research.sources.usePaper": "Use paper",
   "research.sources.useRepository": "Use repository",
   "research.sources.retry": "Retry after {time}",
-  "research.sources.status.ok": "{count} matches",
+  "research.sources.status.ok": "Matches · {count}",
   "research.sources.status.empty": "No matching candidates",
   "research.sources.status.rate": "Index rate limit reached",
   "research.sources.status.poll": "Waiting for the next search window",
@@ -4236,6 +4236,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   // Settings > Memory
   'settings.tab.memory': 'Memory',
   'research.context.mode': 'Session memory',
+  "research.context.saveBeforeSend": "Your context setting is being saved. Send again once it’s saved.",
   'research.context.session': 'Changes apply only to “{title}”.',
   'research.context.empty': 'Open a local session to choose its memory mode.',
   'research.context.unsupported': 'Choose a local CLI session that supports session memory.',

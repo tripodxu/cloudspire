@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { promptHistoryApi } from '@/api/promptHistory'
 import * as apiClient from '@/api/client'
+import { connectionSignal } from '@/api/connectionScope'
+import { beginMemoryChange } from '@/api/sessionMemoryChange'
 import { withResearchGuidance } from '@/lib/researchRequest'
 import { clearResearch, useResearchChannel } from '@/pages/research/assistant/channel'
 import { withAgentTeamRequest } from '@/lib/agentTeamRequest'
@@ -486,6 +488,39 @@ describe('ChatInput file mentions', () => {
     }
   }
 
+  it.each(['idle', 'streaming'] as const)('preserves an unsent %s draft until this session’s memory choice settles', async chatState => {
+    const session = useChatStore.getState().sessions[sessionId]!
+    useChatStore.setState({ sessions: { [sessionId]: { ...session, chatState } } })
+    const other = beginMemoryChange(connectionSignal(), 'other')
+    const finish = beginMemoryChange(connectionSignal(), sessionId)
+    try {
+      render(<ChatInput compact />)
+      const draft = 'Compare annual observations'
+      setComposerText(draft)
+      const run = screen.getByRole('button', { name: 'Run' })
+      expect(run).toBeDisabled()
+      expect(screen.getByText(/context setting is being saved/i)).toBeVisible()
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(getComposerText()).toBe(draft)
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages ?? []).toHaveLength(0)
+      await act(async () => finish())
+      expect(screen.queryByText(/context setting is being saved/i)).toBeNull()
+      expect(run).toBeEnabled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(getComposerText()).toBe('')
+      const sent = mocks.wsSend.mock.calls.filter(([, message]) => message.type === 'user_message')
+      expect(sent).toHaveLength(chatState === 'idle' ? 1 : 0)
+      expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages ?? []).toHaveLength(chatState === 'idle' ? 0 : 1)
+    } finally {
+      act(() => {
+        finish()
+        other()
+      })
+    }
+  })
+
   describe('research in an existing session', () => {
     beforeEach(() => {
       installElectronFileHost()
@@ -778,6 +813,23 @@ describe('ChatInput file mentions', () => {
       expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
       expect(mocks.researchRun).not.toHaveBeenCalled()
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('keeps the queued message and newer draft separate while a memory choice is being saved', () => {
+      renderStreamingChat('Original queued message')
+      setComposerText('Newer unsent draft')
+      const guide = screen.getByRole('button', { name: /Guide now/i })
+      let finish!: () => void
+      act(() => { finish = beginMemoryChange(connectionSignal(), sessionId) })
+      try {
+        expect(guide).toBeDisabled()
+        expect(getComposerText()).toBe('Newer unsent draft')
+        expect(screen.getByTestId('pending-user-message')).toHaveTextContent('Original queued message')
+      } finally {
+        act(() => finish())
+      }
+      expect(guide).toBeEnabled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
     })
 
     it('does not let Guide now replace a queued chat message with a private research draft', () => {

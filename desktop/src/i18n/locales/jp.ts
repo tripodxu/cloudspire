@@ -4237,6 +4237,7 @@ export const jp: Record<TranslationKey, string> = {
   // Settings > Memory
   'settings.tab.memory': 'メモリ',
   'research.context.mode': 'セッションのメモリ',
+  "research.context.saveBeforeSend": "コンテキスト設定を保存中です。保存後にもう一度送信してください。",
   'research.context.session': '「{title}」のみに適用されます。',
   'research.context.empty': 'ローカルセッションを開いてメモリモードを選択してください。',
   'research.context.unsupported': 'メモリ設定に対応したローカル CLI セッションを選択してください。',

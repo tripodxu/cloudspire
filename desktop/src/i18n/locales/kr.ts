@@ -4239,6 +4239,7 @@ export const kr: Record<TranslationKey, string> = {
   // Settings > Memory
   'settings.tab.memory': '메모리',
   'research.context.mode': '세션 메모리',
+  "research.context.saveBeforeSend": "컨텍스트 설정을 저장하고 있습니다. 저장이 끝나면 다시 보내세요.",
   'research.context.session': '‘{title}’에만 적용됩니다.',
   'research.context.empty': '로컬 세션을 연 후 메모리 모드를 선택하세요.',
   'research.context.unsupported': '세션 메모리를 지원하는 로컬 CLI 세션을 선택하세요.',

@@ -134,6 +134,28 @@ describe('sidebar memory changes alongside an open insights panel', () => {
     }
   })
 
+  it.each(['confirmed', 'delayed', 'standard'])('rechecks %s memory on return to idle after cancellation', async mode => {
+    let finish!: (value: unknown) => void
+    const first = receipt(mode === 'standard' ? 'standard' : 'billion-context', 's1', false, false)
+    let reads = 0
+    vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path !== selectionPath) return inspection as never
+      if (++reads > 1) return receipt('standard', 's1', false, false) as never
+      if (mode === 'delayed') return new Promise(resolve => { finish = resolve }) as never
+      return first as never
+    })
+    const panel = (chatState: 'idle' | 'streaming') =>
+      <ContextUsageIndicator onClosePanel={vi.fn()} sessionId="s1" messageCount={2} chatState={chatState} />
+    const view = render(panel('idle'))
+    await waitFor(() => expect(reads).toBe(1))
+    if (mode === 'confirmed') await screen.findByRole('button', { name: 'Billion Context' })
+    view.rerender(panel('streaming'))
+    view.rerender(panel('idle'))
+    if (mode === 'delayed') await act(async () => finish(first))
+    await screen.findByRole('button', { name: 'Standard' })
+    expect(reads).toBe(mode === 'standard' ? 1 : 2)
+  })
+
   async function setup(initial: string, id = 's1', insights = true) {
     let current = receipt(initial, 's1', false, insights)
     const get = vi.spyOn(api, 'get').mockImplementation(async path => {

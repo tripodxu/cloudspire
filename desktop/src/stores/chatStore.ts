@@ -9,6 +9,7 @@ import { normalizeSessionReferences, splitSessionReferenceContext } from '@/lib/
 import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL, didBoundActivityEvict } from '../lib/chatHistoryBudget'
 import { wsManager } from '../api/websocket'
+import { pendingMemoryChange } from '../api/sessionMemoryChange'
 import { oversizedRecordKey, sessionsApi, type OversizedRecordSummary, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
@@ -686,8 +687,8 @@ type ChatStore = {
   disconnectSession: (sessionId: string, options?: { keepTranscript?: boolean }) => void
   prewarmOnInput: (sessionId: string) => void
   /**
-   * Returns `false` when the frame is over the server's input budget: nothing
-   * was sent and an error row explains why, so the caller keeps its draft.
+   * Returns `false` during a session memory write or when the frame exceeds
+   * the server's input budget. Nothing was sent, so keep the draft.
    */
   sendMessage: (
     sessionId: string,
@@ -4480,6 +4481,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   sendMessage: (sessionId, content, attachments, options) => {
+    // No deferred send: the next message can claim a one-shot permission.
+    // The composer displays the save in progress and keeps its draft.
+    if (pendingMemoryChange(sessionId)) return false
     const isMemberSession = !!useTeamStore.getState().getMemberBySessionId(sessionId)
     const subagentTab = useTabStore.getState().tabs.find(
       (tab) => tab.sessionId === sessionId && tab.type === 'subagent',
@@ -6018,7 +6022,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   sendQueuedUserMessage: (sessionId, messageId) => {
     const session = get().sessions[sessionId]
     const queuedMessage = (session?.queuedUserMessages ?? []).find((message) => message.id === messageId)
-    if (!session || !queuedMessage) return
+    if (!session || !queuedMessage || pendingMemoryChange(sessionId)) return
 
     if (session.chatState === 'idle') {
       const sent = get().sendMessage(

@@ -4234,6 +4234,7 @@ export const zh: Record<TranslationKey, string> = {
   // Settings > Memory
   'settings.tab.memory': '记忆',
   'research.context.mode': '会话记忆模式',
+  "research.context.saveBeforeSend": "正在保存上下文设置，请在保存完成后重新发送。",
   'research.context.session': '仅对「{title}」生效。',
   'research.context.empty': '先打开一个本机会话，再选择记忆模式。',
   'research.context.unsupported': '请选择支持记忆模式的本机 CLI 会话。',
