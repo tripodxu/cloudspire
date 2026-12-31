@@ -9,6 +9,12 @@ import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
 
+export function currentPrompt(rows: readonly Message[]) {
+  const user = rows.findLast(isRecallPrompt)
+  // A restriction can be in a later text block of the same human turn.
+  return user && parts(user).filter(part => part.type === 'text').map(part => part.text).join('\n')
+}
+
 // Keep dependency checks usable while the CLI loads. The review schema
 // evaluates the source validators that initialize the query loop.
 type LinkedGoal = { id: string, basis?: { id: string }, check?: { id: string }, papers?: { id: string }[] }

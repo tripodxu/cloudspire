@@ -6,7 +6,7 @@ import { reviewCounts } from '../../shared/researchReview.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
-import { affectedGoals, collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { affectedGoals, collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
 import { inspectTable, table } from './columns.js'
@@ -14,7 +14,7 @@ import { knownInstant } from './timeAxis.js'
 import { empiricalNote, feasibilityNote, lastReviewNote, missingReviewNote, partialReviewNote,
   pointRowsNote, studyRestart } from './reportNotes.js'
 import { sourceGuidance, sourceReport } from './sourceGuidance.js'
-import { analysisGoal, currentPrompt, requestsAnalysis } from './analysisRequest.js'
+import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
@@ -296,9 +296,10 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   return {
     message: feasibilityNote(sources),
     current: (messages: Message[]) => !!turn && messages.findLast(isRecallPrompt)?.uuid === turn,
-    allows(input: { action?: string, objective?: string, source?: string }) {
+    allows(input: Record<string, unknown>) {
       return (input.action === 'analyze' || input.action === 'series') &&
-        ids.includes(input.objective ?? '') && sources.includes(input.source ?? '')
+        typeof input.objective === 'string' && ids.includes(input.objective) &&
+        typeof input.source === 'string' && sources.includes(input.source)
     },
   }
 }

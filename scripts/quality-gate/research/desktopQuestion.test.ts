@@ -5,7 +5,7 @@ import { discoverRepositories } from '../../../src/server/services/research/gith
 import { fixtureRuntime } from '../../../src/server/services/research/github/github.fixture'
 import { prepareDiscovery } from '../../../src/server/services/research/researchDiscovery'
 import { runStudyAction, studyInput } from '../../../src/tools/ResearchStudyTool/study'
-import { requestsAnalysis } from '../../../src/tools/ResearchStudyTool/analysisRequest'
+import { requestsAnalysis } from '../../../src/shared/analysisRequest'
 import type { Message } from '../../../src/types/message'
 import type { MockRequest } from '../mock-llm/scriptedModel'
 import {
