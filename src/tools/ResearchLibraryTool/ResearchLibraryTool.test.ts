@@ -303,7 +303,7 @@ test('the fixed VM workflow deduplicates verified locations, preserves disputes,
   respond = body => {
     expect(body.action).toBe('resolve')
     return Response.json((body.ref as typeof ref).revision === 'old'
-      ? { status: 'stale' } : { status: 'verified', ref, quote: '证据' })
+      ? { status: 'stale' } : { status: 'verified', ref, quote: '证据', method: 'text', section: 'methods' })
   }
   const result = await call({ action: 'audit', links })
   expect(calls).toHaveLength(2)
@@ -362,7 +362,7 @@ test('audit groups editions by host work and separates conflicting labels from c
   respond = body => {
     const item = body.ref as typeof ref
     const workId = item.sourceId === 'unknown' ? '../invalid' : item.sourceId === 'other' ? 'work-b' : 'work-a'
-    return Response.json({ status: 'verified', ref: item, quote: '证据', workId })
+    return Response.json({ status: 'verified', ref: item, quote: '证据', method: 'text', section: 'body', workId })
   }
   const result = await call({ action: 'audit', links })
   expect(calls).toHaveLength(4)
@@ -392,6 +392,45 @@ test('an exact OCR transcription still needs a visual check before counting as s
       works: { supports: 0, unknown: [] } }] },
   })
   expect(JSON.stringify(result.data)).not.toContain('证据')
+})
+
+test('matching text in an abstract or reference list cannot count as support or a rebuttal', async () => {
+  for (const location of [
+    { method: 'text', section: 'abstract' }, { method: 'text', section: 'references' },
+    { method: 'text', section: 'related-work' }, { method: 'text' }, { section: 'results' },
+  ]) {
+    respond = () => Response.json({ status: 'verified', ref, quote: '证据', workId: 'lead-work', ...location })
+    const { data } = await call({ action: 'audit', links: [link, { ...link, relation: 'contradicts' }] })
+    expect(data).toMatchObject({
+      checks: [{ status: 'lead-only' }, { status: 'lead-only' }],
+      review: { incomplete: true, claims: [{
+        supports: [], contradicts: [], unresolved: [0, 1], missingSupport: true, conflictingRelations: false,
+        works: { supports: 0, contradicts: 0 }, samePassageConflicts: [], crossWorkConflict: false,
+      }] },
+    })
+    expect(JSON.stringify(data)).not.toMatch(/证据|lead-work/)
+  }
+  expect(calls).toHaveLength(5)
+})
+
+test('a resolved body passage remains usable alongside a lead from a different work', async () => {
+  const bodyRef = { ...createEvidenceRef({
+    scopeId: 'test', kind: 'paper', sourceId: 'other', revision: 'new', unitId: 'page.3.part.2', text: '结果',
+  }, 0, 2), kind: 'paper' as const }
+  respond = body => Response.json((body.ref as typeof ref).sourceId === bodyRef.sourceId
+    ? { status: 'verified', ref: bodyRef, quote: '结果', method: 'text', section: 'results', workId: 'work-b' }
+    : { status: 'verified', ref, quote: '证据', method: 'text', section: 'abstract', workId: 'work-a' })
+  const { data } = await call({ action: 'audit', links: [
+    { ...link, ref: bodyRef }, { ...link, relation: 'contradicts' },
+  ] })
+  expect(data).toMatchObject({
+    checks: [{ status: 'verified' }, { status: 'lead-only' }],
+    review: { incomplete: true, independence: 'unknown', claims: [{
+      supports: [0], contradicts: [], unresolved: [1], missingSupport: false, conflictingRelations: false,
+      works: { supports: 1, contradicts: 0 }, crossWorkConflict: false,
+    }] },
+  })
+  expect(calls).toHaveLength(2)
 })
 
 test('audit rejects mismatched verification and stops on cancellation or mid-run workflow disable', async () => {

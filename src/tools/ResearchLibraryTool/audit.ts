@@ -11,6 +11,12 @@ import type { PaperToolInput } from './input.js'
 import { PAPER_REVIEW_SCRIPT } from './workflow.js'
 
 type AuditLinks = Extract<PaperToolInput, { action: 'audit' }>['links']
+type AuditStatus = 'verified' | 'lead-only' | 'review-ocr' | 'stale' | 'unavailable'
+
+// Match the body sections accepted by ResearchStudyTool/libraryPublications.
+// The resolver proves a location even for abstracts and reference lists.
+const bodySections = new Set(['body', 'introduction', 'methods', 'experiments', 'results',
+  'discussion', 'conclusion', 'figure', 'table', 'formula'])
 
 // Join only the VM's deduplicated, resolved indices to host-issued work IDs.
 // Neither editions of one work nor different works establish independence.
@@ -78,7 +84,7 @@ export async function auditPaperLinks(
     context, parentMessage, context.toolUseId ?? runId,
   )
   if (permission.behavior !== 'allow') throw new Error('Paper review was denied')
-  const statuses = new Map<string, 'verified' | 'review-ocr' | 'stale' | 'unavailable'>()
+  const statuses = new Map<string, AuditStatus>()
   const works = new Map<string, string>()
   const checks = []
   const unresolved = []
@@ -94,7 +100,12 @@ export async function auditPaperLinks(
         typeof result.quote === 'string' && matchesEvidenceQuote(ref, result.quote)
         ? 'verified' : result.status === 'stale' ? 'stale' : 'unavailable'
       // A matching digest verifies the transcription, not the glyphs in the scan.
-      if (status === 'verified' && result.method === 'ocr') status = 'review-ocr'
+      if (status === 'verified') {
+        if (result.method === 'ocr') status = 'review-ocr'
+        else if (result.method !== 'text' || typeof result.section !== 'string' || !bodySections.has(result.section)) {
+          status = 'lead-only'
+        }
+      }
       if (status === 'verified') {
         const id = researchIdSchema.safeParse(result.workId)
         if (id.success) works.set(ref.digest, id.data)
