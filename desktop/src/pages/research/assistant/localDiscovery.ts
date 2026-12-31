@@ -1,11 +1,14 @@
 import type { Catalog, LibraryApi } from '@/components/research/library/libraryApi'
 import type { Feed, GitHubClient, Subscription, SubscriptionList } from '@/pages/research/github/client'
 import { researchIdSchema } from '../../../../../src/shared/research'
+import {
+  hasResearchLiteral, researchConceptAliases, researchConcepts, researchSourceScope, withoutResearchSourceScope,
+} from '../../../../../src/shared/researchTopics'
 import { hasBooleanLookup, paperLookupTerms, passageMatcher } from './passageMatch'
 
 type Paper = { id: string; title: string }
 type Repository = { id: string; name: string }
-type Matches<T> = { status: 'ok' | 'empty' | 'unavailable'; items: T[]; incomplete: boolean }
+type Matches<T> = { status: 'ok' | 'empty' | 'unavailable' | 'excluded'; items: T[]; incomplete: boolean }
 export type LocalDiscovery = { papers: Matches<Paper>; repositories: Matches<Repository> }
 
 type Sources = {
@@ -18,31 +21,58 @@ const limit = 5
 const maxTerms = 4
 const pageSize = 16
 const unavailable = <T>(): Matches<T> => ({ status: 'unavailable', items: [], incomplete: true })
+const excluded = <T>(): Matches<T> => ({ status: 'excluded', items: [], incomplete: false })
 
 function ranked<T>(rows: Map<string, Ranked<T>>, incomplete: boolean): Matches<T> {
   const best = Array.from(rows.values()).sort((a, b) => b.score - a.score).slice(0, limit)
   return { status: best.length ? 'ok' : 'empty', items: best.map(row => row.item), incomplete: incomplete || rows.size > limit }
 }
 
-// Route only short terms to local indexes. Never forward the prompt, file
-// paths, attachment names or a model-generated instruction as an API command.
+// Share one set of concepts between the selected folder and the local indexes.
+// Literal searches must not be expanded, even by a separate public keyword hint.
+export function localTerms(question: string, hint = '') {
+  const words = paperLookupTerms(question)
+  if (hasResearchLiteral(question)) return { words, concepts: [] }
+  const text = question.normalize('NFKC').toLowerCase().replaceAll('_', ' ')
+  const keys = new Set([...researchConcepts(text), ...researchConcepts(hint)])
+  const concepts = [...keys].slice(0, 8).map(key => {
+    const aliases = researchConceptAliases(key)
+    const direct = aliases.find(alias => words.includes(alias)) ?? aliases.find(alias => text.includes(alias)) ?? key
+    const translated = aliases.filter(alias => /\p{Script=Han}/u.test(alias) !== /\p{Script=Han}/u.test(direct))
+    // Give local vocabulary a slot alongside the original and canonical
+    // heading. Prefer independent words over inflections or short acronyms.
+    const alternate = translated.find(alias => !alias.includes(key) && paperLookupTerms(alias).length) ?? translated[0]
+    return { key, aliases: [...new Set([direct, ...(alternate ? [alternate] : []), ...aliases])] }
+  })
+  // A multiword subject (e.g. sea surface temperature) is one match. Do
+  // not boost aliases, or match a less specific constituent by itself.
+  const all = new Set([...words, ...paperLookupTerms(hint)])
+  const literal = [...all].filter(word => !concepts.some(row => row.aliases.some(alias => alias.includes(word))))
+  return { words: literal, concepts }
+}
+
+// Interleave topics before spending the remaining literal lookup budget on
+// aliases. Only short terms, never the prompt or a path, reach the indexes.
 function terms(question: string, publicPhrase = '') {
   const clean = (text: string) => text.slice(0, 1024)
     .replace(/(?:https?:\/\/|[a-z]:[\\/]|\\\\|(?:^|\s)[~/])\S+/giu, ' ')
-  const original = paperLookupTerms(clean(question))
-  const alternate = paperLookupTerms(clean(publicPhrase))
-  const result = new Set<string>()
-  for (let i = 0; i < Math.max(original.length, alternate.length); i++) {
-    for (const term of [original[i], alternate[i]]) {
-      if (term && /^[\p{L}\p{M}\p{N} _+().-]+$/u.test(term)) result.add(term)
-    }
+  const { words, concepts } = localTerms(clean(question), clean(publicPhrase))
+  const literal = words.filter(term => /^[\p{L}\p{M}\p{N} _+().-]+$/u.test(term))
+  const groups = [...concepts.map(row => row.aliases), ...literal.map(word => [word])]
+  const queries = new Set<string>()
+  for (let i = 0; groups.some(group => i < group.length); i++) {
+    for (const group of groups) if (group[i]) queries.add(group[i]!)
   }
-  return [...result]
+  const exact = literal.map(term => passageMatcher(undefined, [term]))
+  function match(text: string, subject = text) {
+    const topics = concepts.length ? researchConcepts(subject.replaceAll('_', ' ')) : []
+    return concepts.filter(row => topics.includes(row.key)).length + exact.filter(test => test?.(text)).length
+  }
+  return { queries: [...queries], match }
 }
 
-async function readPapers(api: NonNullable<Sources['papers']>, queries: string[], signal: AbortSignal) {
+async function readPapers(api: NonNullable<Sources['papers']>, { queries, match }: ReturnType<typeof terms>, signal: AbortSignal) {
   const matches = new Map<string, Ranked<Paper>>()
-  const match = passageMatcher(undefined, queries)
   let incomplete = queries.length > maxTerms
   for (const query of queries.slice(0, maxTerms)) {
     signal.throwIfAborted()
@@ -58,7 +88,7 @@ async function readPapers(api: NonNullable<Sources['papers']>, queries: string[]
       }
       const { keywords, authors, journal, doi, arxiv } = row.citation
       const metadata = [title, ...(keywords ?? []), ...(authors ?? []), journal, doi, arxiv].filter(Boolean).join(' ')
-      const score = match?.(metadata)?.score
+      const score = match(metadata, [title, ...(keywords ?? [])].join(' '))
       // An unexposed label can match the catalog search. It is insufficient
       // to imply topical relevance to the user.
       if (!score) { incomplete = true; continue }
@@ -79,7 +109,7 @@ function followed(row: Subscription) {
     !row.gaps.some(gap => gap === 'revoked' || gap === 'missing' || gap === 'changed')
 }
 
-async function readRepositories(sources: Sources, queries: string[], signal: AbortSignal) {
+async function readRepositories(sources: Sources, { queries, match }: ReturnType<typeof terms>, signal: AbortSignal) {
   const { github, currentGitHub } = sources
   if (!github || !currentGitHub()) return unavailable<Repository>()
   const subscriptions = async () => {
@@ -92,12 +122,11 @@ async function readRepositories(sources: Sources, queries: string[], signal: Abo
   const matches = new Map<string, Ranked<Repository>>()
   if (!rows.length || !queries.length) return ranked(matches, false)
   const byId = new Map(rows.map(row => [row.id, row]))
-  const match = passageMatcher(undefined, queries)
   let incomplete = queries.length > maxTerms || rows.some(row => !row.lastSuccess || row.gaps.length > 0)
   function consider(row: Subscription, extra = '') {
     const name = row.target.value
     const key = name.toLowerCase()
-    const score = match?.(name + ' ' + name.replace(/[-_./]/gu, ' ') + ' ' + extra)?.score
+    const score = match(name + ' ' + name.replace(/[-_./]/gu, ' ') + ' ' + extra)
     if (score && score > (matches.get(key)?.score ?? 0)) matches.set(key, { item: { id: row.id, name }, score })
   }
   for (const row of rows) consider(row)
@@ -128,18 +157,24 @@ export async function discoverLocal(
   sources: Sources, question: string, signal: AbortSignal, publicPhrase?: string,
 ): Promise<LocalDiscovery> {
   signal.throwIfAborted()
+  const scope = researchSourceScope(question)
+  if (!scope.papers && !scope.repositories) return { papers: excluded(), repositories: excluded() }
+  const text = withoutResearchSourceScope(question)
   // Independent literal searches cannot honor negation or Boolean expressions.
-  if (hasBooleanLookup(question)) return { papers: unavailable(), repositories: unavailable() }
-  const queries = terms(question, publicPhrase)
-  if (!queries.length) return { papers: unavailable(), repositories: unavailable() }
-  const { papers: api } = sources
+  const lookup = !hasBooleanLookup(text) && terms(text, publicPhrase)
+  if (!lookup || !lookup.queries.length) return {
+    papers: scope.papers ? unavailable() : excluded(),
+    repositories: scope.repositories ? unavailable() : excluded(),
+  }
+  const api = scope.papers ? sources.papers : undefined
   const papers = api && !api.signal.aborted
-    ? await readPapers(api, queries, signal).catch(() => unavailable<Paper>()) : unavailable<Paper>()
+    ? await readPapers(api, lookup, signal).catch(() => unavailable<Paper>()) : unavailable<Paper>()
   signal.throwIfAborted()
-  const repositories = await readRepositories(sources, queries, signal).catch(() => unavailable<Repository>())
+  const repositories = scope.repositories
+    ? await readRepositories(sources, lookup, signal).catch(() => unavailable<Repository>()) : excluded<Repository>()
   signal.throwIfAborted()
   return {
-    papers: api && !api.signal.aborted ? papers : unavailable(),
-    repositories: sources.currentGitHub() ? repositories : unavailable(),
+    papers: !scope.papers ? excluded() : api && !api.signal.aborted ? papers : unavailable(),
+    repositories: scope.repositories && !sources.currentGitHub() ? unavailable() : repositories,
   }
 }

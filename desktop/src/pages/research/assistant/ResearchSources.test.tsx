@@ -37,6 +37,16 @@ function openSources() {
   fireEvent.click(screen.getByRole('button', { name: /候选资料/ }))
 }
 
+it('keeps an excluded local group distinct from a completed empty lookup', () => {
+  render(<ResearchSources local={{
+    papers: { status: 'empty', items: [], incomplete: false },
+    repositories: { status: 'excluded', items: [], incomplete: false },
+  }} />)
+  expect(screen.getByRole('status')).toHaveTextContent(/本机文献 0.*关注仓库 —/)
+  openSources()
+  expect(screen.getByText('本轮未纳入检索')).toBeVisible()
+})
+
 it('summarizes four source groups, preserves original titles and never opens a result without a gesture', () => {
   const paper = vi.fn()
   const repository = vi.fn()

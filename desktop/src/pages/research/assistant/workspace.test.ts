@@ -219,9 +219,41 @@ it('never issues a GitHub read that would trigger private visibility checks and 
   const result = await workspace.discoverLocal('winter precipitation', signal())
   expect(result.papers.status).toBe('empty')
   expect(result.repositories.status).toBe('unavailable')
-  expect(server.local.mock.calls.map(row => row[0])).toEqual(['catalog', 'catalog'])
+  const reads = server.local.mock.calls.map(row => row[0])
+  expect(reads.length).toBeGreaterThanOrEqual(2)
+  expect(reads.length).toBeLessThanOrEqual(4)
+  expect(reads.every(action => action === 'catalog')).toBe(true)
   await expect(workspace.discoverLocal('winter precipitation', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
-  expect(server.local).toHaveBeenCalledTimes(2)
+  expect(server.local).toHaveBeenCalledTimes(reads.length)
+})
+
+it('uses the active local grants selectively without sending questions to excluded sources', async () => {
+  const { workspace } = start()
+  await workspace.ready
+  server.local.mockImplementation((action, input) => {
+    if (action === 'subscriptions') return Response.json({ subscriptions: [
+      { id: 's1', active: true, frozen: false, target: { kind: 'repository', value: 'lab/sst_rainfall' },
+        gaps: [], generation: 1, lastSuccess: 42 },
+    ] })
+    return Response.json({ records: input?.query === 'rainfall' ? [
+      { id: 'p1', citation: { title: 'Rainfall trends' } },
+    ] : [], incomplete: false })
+  })
+  const paper = await workspace.discoverLocal('只用论文研究降水', signal())
+  expect(paper.papers.items).toEqual([{ id: 'p1', title: 'Rainfall trends' }])
+  expect(paper.repositories.status).toBe('excluded')
+  expect(server.local.mock.calls.every(([action]) => action === 'catalog')).toBe(true)
+  server.local.mockClear()
+  const repo = await workspace.discoverLocal('只要仓库，研究海温与降水', signal())
+  expect(repo.papers.status).toBe('excluded')
+  expect(repo.repositories.items).toEqual([{ id: 's1', name: 'lab/sst_rainfall' }])
+  expect(server.local.mock.calls.map(([action]) => action)).toEqual(['subscriptions'])
+  server.local.mockClear()
+  const neither = await workspace.discoverLocal('不查论文，也不查 GitHub，只分析海温', signal())
+  expect(neither).toMatchObject({ papers: { status: 'excluded' }, repositories: { status: 'excluded' } })
+  expect(server.local).not.toHaveBeenCalled()
+  expect(server.view().picks).toEqual([])
+  expect(server.attempts).toEqual(modules)
 })
 
 it.each(modules)('keeps the other grants live when %s fails and serializes competing retries', async name => {

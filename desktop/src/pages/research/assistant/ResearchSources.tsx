@@ -96,12 +96,12 @@ export function ResearchSources({ local, index, pending, onUsePaper, onUseReposi
   if (!local && !index && !pending) return null
   const labels = []
   const count = (value: number, searched?: boolean) => searched ? value : '—'
+  const searched = (row: IndexSearch) => row.status === 'ok' || row.status === 'empty'
   if (local) {
-    labels.push(t('research.sources.localPapers') + ' ' + count(local.papers.items.length, local.papers.status !== 'unavailable'))
-    labels.push(t('research.sources.localRepos') + ' ' + count(local.repositories.items.length, local.repositories.status !== 'unavailable'))
+    labels.push(t('research.sources.localPapers') + ' ' + count(local.papers.items.length, searched(local.papers)))
+    labels.push(t('research.sources.localRepos') + ' ' + count(local.repositories.items.length, searched(local.repositories)))
   }
   if (index) {
-    const searched = (row: IndexSearch) => row.status === 'ok' || row.status === 'empty'
     labels.push(t('research.sources.publicPapers') + ' ' + count(publicIndex?.papers.length ?? 0, publicIndex?.searches.some(searched)))
     labels.push(t('research.sources.publicRepos') + ' ' + count(publicIndex?.repositories.length ?? 0, publicIndex && searched(publicIndex.github)))
   }

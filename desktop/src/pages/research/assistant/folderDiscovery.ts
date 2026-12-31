@@ -3,7 +3,8 @@ import {
   isResearchResourceDirectory, resourceHint, resourceKind, resourceLimits, resourcePath,
   type LocalResearchResource, type ResourceCoverage, type ResourceKind,
 } from '@/lib/desktopHost/researchResources'
-import { paperLookupTerms } from './passageMatch'
+import { researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
+import { localTerms } from './localDiscovery'
 import { AssistantSourceError } from './sources'
 
 export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & { matched: string[] }
@@ -24,14 +25,15 @@ function termsOf(question: string, root: string) {
   const text = question.slice(0, 1024).replace(/\\/g, '/').replaceAll(root.replace(/\\/g, '/'), ' ')
   // Preserve literal years/file identifiers as well as the same multilingual
   // topic terms used to find original passages in local papers.
-  const terms = paperLookupTerms(text).filter(term => !generic.has(term))
+  const { words, concepts } = localTerms(withoutResearchSourceScope(text))
+  const terms = words.filter(term => !generic.has(term))
   const ids = text.match(/\b\d{3,8}\b/g) ?? []
-  return [...new Set([...terms, ...ids])].slice(0, 12)
+  return { literal: [...new Set([...terms, ...ids])].slice(0, 12 - concepts.length), concepts }
 }
 
 // Use the original on-disk labels for display, never generated paper titles.
 // Titles, keywords and filenames aid selection only. They are not evidence.
-function rank(row: LocalResearchResource, terms: string[]) {
+function rank(row: LocalResearchResource, { literal, concepts }: ReturnType<typeof termsOf>) {
   const { name, size, kind } = row
   const title = resourceHint(row.title)
   const keywords = Array.isArray(row.keywords) ? row.keywords.slice(0, 8).map(word => resourceHint(word, 40)) : []
@@ -41,7 +43,20 @@ function rank(row: LocalResearchResource, terms: string[]) {
   const basename = fold(name.slice(split).replace(/\.[^.]+$/, ''))
   let score = 0
   const matched: string[] = []
-  for (const term of terms) {
+  if (concepts.length) {
+    const topics = (text: string) => text ? researchConcepts(text.replaceAll('_', ' ')) : []
+    const labels = topics(metadata)
+    const file = topics(basename)
+    const parent = topics(folder)
+    for (const { key, aliases } of concepts) {
+      const weight = (labels.includes(key) ? 5 : 0) + (file.includes(key) ? 4 : 0) + (parent.includes(key) ? 1 : 0)
+      if (!weight) continue
+      score += weight
+      const text = labels.includes(key) ? metadata : file.includes(key) ? basename : folder
+      matched.push(aliases.find(alias => text.includes(alias)) ?? key)
+    }
+  }
+  for (const term of literal) {
     const weight = (metadata.includes(term) ? 5 : 0) + (basename.includes(term) ? 4 : 0) + (folder.includes(term) ? 1 : 0)
     if (!weight) continue
     score += weight

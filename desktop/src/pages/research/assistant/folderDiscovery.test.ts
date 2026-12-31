@@ -73,6 +73,34 @@ test('common question words do not outweigh an explicit topic and year', async (
   expect(result?.resources).toEqual([expect.objectContaining({ name: 'library/2018.pdf', matched: ['storm', '2018'] })])
 })
 
+test('matches bilingual topics in original titles and filenames without rewarding repeated aliases or substrings', async () => {
+  list.mockResolvedValue(inventory([
+    paper('a.pdf', 'Assistant training metrics'), paper('b.pdf', 'SST and sea surface temperature'),
+    paper('z.pdf', 'Rainfall and SSt'), table('a/assistant_training.csv'), table('b/SST_monthly.csv'),
+    table('z/SST_rainfall.csv'),
+  ]))
+  const result = await discoverFolder('/work', '分析海表温度与降水', signal)
+  expect(result?.papers.map(row => row.path)).toEqual(['/work/z.pdf', '/work/b.pdf'])
+  expect(result?.paths).toEqual(['/work/z/SST_rainfall.csv', '/work/b/SST_monthly.csv'])
+  expect(result?.resources.find(row => row.name === 'b.pdf')?.matched).toHaveLength(1)
+  expect(result?.resources[0]?.title).toBe('Rainfall and SSt')
+  expect(list).toHaveBeenCalledExactlyOnceWith('/work')
+})
+
+test('matches Chinese labels from English topics and keeps quoted terms literal', async () => {
+  list.mockResolvedValue(inventory([
+    paper('a.pdf', 'Assistant training metrics'), paper('b.pdf', '降雨观测'),
+    paper('c.pdf', '海温与降水'), paper('d.pdf', 'Rainfall series'),
+    table('a/temperature.csv'), table('b/海表温度_降水.csv'),
+  ]))
+  const result = await discoverFolder('/work', 'SSt and rainfall', signal)
+  expect(result?.papers[0]?.path).toBe('/work/c.pdf')
+  expect(result?.papers.map(row => row.path)).not.toContain('/work/a.pdf')
+  expect(result?.paths).toEqual(['/work/b/海表温度_降水.csv'])
+  const exact = await discoverFolder('/work', '分析海表温度与“rainfall”', signal)
+  expect(exact?.papers).toEqual([{ path: '/work/d.pdf' }])
+})
+
 test('rejects path substitutions, hidden resources, invalid limits and Windows case aliases before any read', async () => {
   for (const name of ['../x.pdf', 'a/../x.pdf', '/private.pdf', 'a/./paper.pdf', 'c:/lab/paper.pdf', 'node_modules/x.pdf',
     'NUL.pdf', 'x.pdf:stream.pdf', 'other\\x.pdf', '.keys/a.pdf', 'SOURCE~1/a.pdf', 'dir./x.pdf', 'a/b/c/d/e/x.pdf']) {

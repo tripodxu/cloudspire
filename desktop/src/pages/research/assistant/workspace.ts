@@ -2,6 +2,7 @@ import { connectionSignal } from '@/api/connectionScope'
 import type { LibraryLease } from '@/components/research/library/libraryLease'
 import type { BrainstormClient, SelectionView } from '@/pages/research/brainstorm/client'
 import type { ConnectionState, GitHubClient } from '@/pages/research/github/client'
+import { researchSourceScope } from '../../../../../src/shared/researchTopics'
 import type { LocalDiscovery } from './localDiscovery'
 
 export type ModuleState = 'connecting' | 'ready' | 'unavailable'
@@ -47,6 +48,10 @@ export class ResearchWorkspace {
     owner.throwIfAborted()
     const { discoverLocal } = await import('./localDiscovery')
     owner.throwIfAborted()
+    const scope = researchSourceScope(question)
+    if (!scope.papers && !scope.repositories) {
+      return discoverLocal({ currentGitHub: () => false }, question, owner)
+    }
     let cancel!: () => void
     const cancelled = new Promise<never>((_, reject) => {
       cancel = () => reject(owner.reason)
@@ -55,14 +60,15 @@ export class ResearchWorkspace {
     try { await Promise.race([this.ready, cancelled]) }
     finally { owner.removeEventListener('abort', cancel) }
     owner.throwIfAborted()
-    const github = this.github
-    const epoch = this.githubAccess?.epoch
+    const github = scope.repositories ? this.github : undefined
+    const epoch = github && this.githubAccess?.epoch
     // Private subscriptions are revalidated over the network on every view.
     // The shared channel can rotate while a local catalog lookup is pending.
     const currentGitHub = () => !!github && !github.closed && this.github === github &&
       this.modules.github === 'ready' && !!epoch && this.githubAccess?.epoch === epoch &&
       (this.githubAccess.mode === 'offline' || this.githubAccess.mode === 'public')
-    return discoverLocal({ papers: this.papers?.api, github, currentGitHub }, question, owner, publicPhrase)
+    const papers = scope.papers ? this.papers?.api : undefined
+    return discoverLocal({ papers, github, currentGitHub }, question, owner, publicPhrase)
   }
 
   private publish(name: keyof ResearchModules, state: ModuleState) {
