@@ -422,6 +422,38 @@ function location(value: string, workDir: string) {
 
 const folderLookup = /(?:^|[\s,，；。]|(?<=[)）]))(?:[中内內里裡下]\s*)?(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:自行|自己|自[动動]|主[动動])?(?:[查尋寻]?找[出到]?|搜[索尋]?|[检檢]索|[筛篩][选選])/u
 
+// Match both "find <path> 中的资料" and "在 <path> 里面查找资料".
+// Require a lookup on the other side of the path or the qualifier: a
+// directory label alone must preserve names containing these same words.
+function resourceClause(prefix: string, leaf: string) {
+  const lookup = folderLookup.test(prefix)
+  const inside = /(?:[在从從]|目[录錄]|文件[夹夾]|資料夾)\s*[(（]?\s*$/u.test(prefix)
+  if (lookup || inside) {
+    let joined: number | undefined
+    for (const marker of leaf.matchAll(/(?:(?<=\s)(?:目[录錄]|文件[夹夾]|資料夾))?(?:[中内內]|[里裡下]面?)/gu)) {
+      if (marker.index <= 1 || leaf.length - marker.index > 1024) continue
+      const rest = leaf.slice(marker.index + marker[0].length)
+      // A space after a name like 华中 belongs to the existing verb split.
+      if (!(lookup && /^(?:的|[与與和]|[关關][于於])/u.test(rest)) &&
+          !(inside && /^\S/u.test(rest) && folderLookup.exec(rest)?.index === 0)) continue
+      if (!resourceCue.test(rest) && !otherAssets.test(rest) && !paperSubject.test(rest) &&
+          !observation.test(rest) && !dataValues.test(rest)) continue
+      // A separate qualifier takes precedence over one embedded in a name.
+      if (/[\s)）]/u.test(leaf[marker.index - 1]!)) return marker.index
+      joined ??= marker.index
+    }
+    if (joined !== undefined) return joined
+  }
+  const english = /\bsearch\s*[(（]?\s*$/iu.test(prefix) ? /\s+for\s+/iu
+    : /\b(?:in|within|under|inside)\s*[(（]?\s*$/iu.test(prefix) ? /\s+(?:please\s+)?(?:find|search|locate|look for)\s+/iu
+      : undefined
+  const clause = english?.exec(leaf) ?? folderLookup.exec(leaf)
+  if (clause) {
+    const rest = leaf.slice(clause.index)
+    if (resourceCue.test(rest) || otherAssets.test(rest)) return clause.index
+  }
+}
+
 function folderLocation(line: string) {
   const quoted = /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
   if (quoted) return quoted
@@ -434,9 +466,8 @@ function folderLocation(line: string) {
   // offsets into the original so the entire task still gets checked.
   const leaf = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
   const masked = value.slice(leaf).replace(/\([^()]*\)|（[^（）]*）/gu, part => '_'.repeat(part.length - 1) + part.slice(-1))
-  const clause = folderLookup.exec(masked)
-  const task = clause && value.slice(leaf + clause.index)
-  const length = task && (resourceCue.test(task) || otherAssets.test(task)) ? value.length - task.length : value.length
+  const clause = resourceClause(line.slice(0, match.index), masked)
+  const length = clause === undefined ? value.length : leaf + clause
   const path = value.slice(0, length).trimEnd()
   const left = line[match.index - 1]
   const wrapped = (left === '(' && path.endsWith(')')) || (left === '（' && path.endsWith('）'))
@@ -749,7 +780,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
   const folderSearch = pathMarker.test(text) && folderLookup.test(text) && (resourceCue.test(text) || otherAssets.test(text))
-  const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput || folderSearch ||
+  const deniedFolder = pathMarker.test(text) && (paperSubject.test(commands) || resourceCue.test(commands) || otherAssets.test(commands)) &&
+    (negative.test(commands) || forbidReading.test(commands))
+  const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput || folderSearch || deniedFolder ||
     (!!source && (enabled || study && studyInstruction(commands, attachments)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(text)
