@@ -81,6 +81,36 @@ describe('wsManager reconnect buffering', () => {
     vi.useRealTimers()
   })
 
+  it('delivers the first message and parks an open session when a host wraps the WebSocket constructor', () => {
+    globalThis.WebSocket = function WrappedSocket(url: string) {
+      return new FakeWebSocket(url)
+    } as unknown as typeof WebSocket
+    wsManager.send('wrapped', { type: 'prewarm_session' })
+    wsManager.connect('wrapped')
+    const ws = FakeWebSocket.instances[0]!
+    ws.open()
+    wsManager.send('wrapped', { type: 'user_message', content: 'Compare the available studies' })
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(ws.sent.map(item => JSON.parse(item).type)).toEqual(['prewarm_session', 'user_message'])
+    const close = vi.spyOn(ws, 'close')
+    wsManager.disconnect('wrapped', { keepTranscript: true })
+    expect(close).toHaveBeenCalledWith(1000, 'tab-idle')
+  })
+
+  it('marks idle releases separately from an explicit disconnect or profile change', () => {
+    wsManager.connect('hidden')
+    wsManager.connect('closed')
+    const [hidden, closed] = FakeWebSocket.instances
+    hidden!.open()
+    closed!.open()
+    const release = vi.spyOn(hidden!, 'close')
+    const close = vi.spyOn(closed!, 'close')
+    wsManager.disconnect('hidden', { keepTranscript: true })
+    wsManager.disconnectAll()
+    expect(release).toHaveBeenCalledWith(1000, 'tab-idle')
+    expect(close).toHaveBeenCalledWith()
+  })
+
   it('replays queued messages after an unexpected reconnect', async () => {
     wsManager.connect('session-reconnect')
     const states: string[] = []

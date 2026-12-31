@@ -957,6 +957,7 @@ describe('releasing sessions that no tab shows (#1485)', () => {
     })
     connect('active')
     const idleBgSocket = connect('idle-bg')
+    const idleClose = vi.spyOn(idleBgSocket, 'close')
     const busyBgSocket = connect('busy-bg')
     for (const msg of replyText('Preserved transcript')) serverSays(idleBgSocket, msg)
     serverSays(idleBgSocket, TURN_COMPLETE)
@@ -980,7 +981,15 @@ describe('releasing sessions that no tab shows (#1485)', () => {
     expect(isHeld('busy-bg')).toBe(true)
     expect(isHeld('idle-bg')).toBe(false)
     expect(idleBgSocket.closedByClient).toBe(true)
+    expect(idleClose).toHaveBeenCalledWith(1000, 'tab-idle')
     // Transcript stays cached in memory for instant switch-back.
     expect(useChatStore.getState().sessions['idle-bg']?.messages.length).toBeGreaterThan(0)
+    act(() => { useTabStore.setState({ activeTabId: 'idle-bg' }) })
+    const resumed = connect('idle-bg')
+    expect(resumed).not.toBe(idleBgSocket)
+    expect(isHeld('idle-bg')).toBe(true)
+    expect(useChatStore.getState().sessions['idle-bg']?.messages).toContainEqual(
+      expect.objectContaining({ type: 'assistant_text', content: 'Preserved transcript' }),
+    )
   })
 })

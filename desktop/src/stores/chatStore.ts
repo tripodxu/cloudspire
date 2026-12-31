@@ -4422,8 +4422,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     advanceHistoryLifecycle(sessionId)
     advanceSlashCommandGeneration(sessionId)
     useSessionStore.getState().clearLocallyCreatedEmptySession?.(sessionId)
-    wsManager.disconnect(sessionId)
     if (options?.keepTranscript) {
+      wsManager.disconnect(sessionId, options)
       // connectToSession reopens a disconnected session on top of this cache.
       set((s) => ({
         sessions: updateSessionIn(s.sessions, sessionId, (previous) => ({
@@ -4438,6 +4438,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }))
       return
     }
+    wsManager.disconnect(sessionId)
     set((s) => {
       const { [sessionId]: _, ...rest } = s.sessions
       const { [sessionId]: _drafts, ...remainingDrafts } = s.askUserQuestionDrafts

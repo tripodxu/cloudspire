@@ -8,6 +8,11 @@ type MessageHandler = (msg: ServerMessage) => void
 export type WebSocketConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 type ConnectionStateHandler = (state: WebSocketConnectionState) => void
 
+// Webview wrappers can replace the constructor without copying its static
+// fields. The socket's numeric readyState still follows the WebSocket API.
+const SocketState = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 } as const satisfies
+  Pick<typeof WebSocket, 'CONNECTING' | 'OPEN' | 'CLOSING' | 'CLOSED'>
+
 const HEARTBEAT_INTERVAL_MS = 30_000
 const HEARTBEAT_TIMEOUT_MS = 10_000
 const WS_TICKET_TIMEOUT_MS = 5_000
@@ -69,7 +74,7 @@ class WebSocketManager {
 
   isConnected(sessionId: string): boolean {
     const conn = this.connections.get(sessionId)
-    return conn?.ws?.readyState === WebSocket.OPEN
+    return conn?.ws?.readyState === SocketState.OPEN
   }
 
   getConnectedSessionIds(): string[] {
@@ -87,8 +92,8 @@ class WebSocketManager {
       !existing.intentionalClose &&
       (
         existing.opening ||
-        existing.ws?.readyState === WebSocket.OPEN ||
-        existing.ws?.readyState === WebSocket.CONNECTING ||
+        existing.ws?.readyState === SocketState.OPEN ||
+        existing.ws?.readyState === SocketState.CONNECTING ||
         existing.reconnectTimer !== null
       )
     ) {
@@ -180,7 +185,7 @@ class WebSocketManager {
     }
   }
 
-  disconnect(sessionId: string) {
+  disconnect(sessionId: string, options?: { keepTranscript?: boolean }) {
     const conn = this.connections.get(sessionId)
     if (!conn) return
 
@@ -194,7 +199,10 @@ class WebSocketManager {
     conn.pendingMessages = []
     this.emitConnectionState(conn, 'disconnected')
 
-    conn.ws?.close()
+    // Only an intentionally parked, still-open tab may retain its local
+    // preferences. Network loss and explicit closure must not appear idle.
+    if (options?.keepTranscript && conn.ws?.readyState === SocketState.OPEN) conn.ws.close(1000, 'tab-idle')
+    else conn.ws?.close()
     this.connections.delete(sessionId)
   }
 
@@ -212,7 +220,7 @@ class WebSocketManager {
       if (!conn) return
     }
 
-    if (conn.ws?.readyState === WebSocket.OPEN) {
+    if (conn.ws?.readyState === SocketState.OPEN) {
       conn.ws.send(JSON.stringify(message))
       return
     }
@@ -223,8 +231,8 @@ class WebSocketManager {
       !conn.opening &&
       (
         !conn.ws ||
-        conn.ws.readyState === WebSocket.CLOSED ||
-        conn.ws.readyState === WebSocket.CLOSING
+        conn.ws.readyState === SocketState.CLOSED ||
+        conn.ws.readyState === SocketState.CLOSING
       )
     ) {
       if (!conn.intentionalClose && !conn.reconnectTimer) {
@@ -267,7 +275,7 @@ class WebSocketManager {
     conn.pingInterval = setInterval(() => {
       if (
         this.connections.get(sessionId) !== conn ||
-        conn.ws?.readyState !== WebSocket.OPEN
+        conn.ws?.readyState !== SocketState.OPEN
       ) {
         return
       }
@@ -284,7 +292,7 @@ class WebSocketManager {
         conn.pongTimeout = null
         if (
           this.connections.get(sessionId) === conn &&
-          conn.ws?.readyState === WebSocket.OPEN
+          conn.ws?.readyState === SocketState.OPEN
         ) {
           conn.ws.close()
         }

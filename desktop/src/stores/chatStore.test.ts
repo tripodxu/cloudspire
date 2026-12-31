@@ -11199,7 +11199,7 @@ describe('chatStore history mapping', () => {
     expect(useUIStore.getState().toasts.some((toast) => toast.message.includes('simulated rejection'))).toBe(true)
   })
 
-  it('clears pendingPermissionMode when the session disconnects', () => {
+  it('clears pendingPermissionMode and marks the retained transcript on idle release', async () => {
     useChatStore.setState({
       sessions: {
         'session-dc': makeSession({
@@ -11212,6 +11212,7 @@ describe('chatStore history mapping', () => {
     })
 
     useChatStore.getState().disconnectSession('session-dc', { keepTranscript: true })
+    expect((await import('../api/websocket')).wsManager.disconnect).toHaveBeenCalledWith('session-dc', { keepTranscript: true })
     expect(useChatStore.getState().sessions['session-dc']?.pendingPermissionMode).toBeNull()
   })
 
