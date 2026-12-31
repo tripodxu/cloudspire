@@ -1148,6 +1148,9 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   title={headerTitle}
                   compact={compactChat}
                   metadata={headerMetadata}
+                  footer={activeTabId && !isHistoryLoading && !historyError
+                    ? <ResearchPlan sessionId={activeTabId} messages={messages} running={isActive} />
+                    : undefined}
                   actions={<>
                     {activeTabId && <TrajectoryViewSwitch sessionId={activeTabId} insights={canInspect} />}
                     {canDock && <IconButton size="sm"
@@ -1173,9 +1176,6 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                           : t('session.workspaceUnavailable', { dir: session.workDir || 'directory no longer exists' })}
                       </span>
                     </div>
-                  )}
-                  {activeTabId && !isHistoryLoading && !historyError && (
-                    <ResearchPlan sessionId={activeTabId} messages={messages} running={isActive} />
                   )}
                   <ActiveGoalStrip
                     goal={activeGoal}

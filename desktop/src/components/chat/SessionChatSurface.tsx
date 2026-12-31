@@ -12,6 +12,7 @@ export function SessionChatHeader({
   leading,
   titleAddon,
   actions,
+  footer,
   metadata = [],
   children,
 }: {
@@ -21,6 +22,7 @@ export function SessionChatHeader({
   leading?: ReactNode
   titleAddon?: ReactNode
   actions?: ReactNode
+  footer?: ReactNode
   metadata?: SessionHeaderMetaItem[]
   children?: ReactNode
 }) {
@@ -63,6 +65,7 @@ export function SessionChatHeader({
           </div>
           {actions ? <div className="flex shrink-0 items-center gap-2 pt-0.5">{actions}</div> : null}
         </div>
+        {footer}
       </div>
     </div>
   )

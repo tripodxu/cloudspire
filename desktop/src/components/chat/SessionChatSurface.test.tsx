@@ -4,6 +4,16 @@ import { describe, expect, it } from 'vitest'
 import { SessionChatHeader, SessionChatSurface } from './SessionChatSurface'
 
 describe('SessionChatSurface', () => {
+  it('gives the research plan the full transcript width, below both title and actions', () => {
+    render(<SessionChatHeader title="Research" actions={<button>Context</button>} footer={<aside>Plan</aside>} />)
+    const plan = screen.getByText('Plan')
+    const title = screen.getByRole('heading')
+    const action = screen.getByRole('button')
+    expect(plan.parentElement).toHaveClass('max-w-[var(--chat-content-max-width)]')
+    expect(plan.previousElementSibling).toContainElement(title)
+    expect(plan.previousElementSibling).toContainElement(action)
+  })
+
   it.each([
     { compact: false, mobileLayout: false, gutter: 'px-6' },
     { compact: true, mobileLayout: false, gutter: 'px-4' },

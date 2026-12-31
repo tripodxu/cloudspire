@@ -1,13 +1,12 @@
 import { useId, useMemo, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
-import { useTranslation } from '@/i18n'
+import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
 import { useChatStore } from '@/stores/chatStore'
-import { useSettingsStore } from '@/stores/settingsStore'
 import { publicPaperUrl, publicRepositoryUrl } from '../../../../../src/shared/researchIndex'
 import { ResearchSources } from './ResearchSources'
 import type { UIMessage } from '@/types/chat'
-import { needsChineseTranslation, researchLanguage } from '../../../../../src/shared/researchLanguage'
+import { needsChineseTranslation } from '../../../../../src/shared/researchLanguage'
 import { useResearchChannel } from './channel'
 import { presentObjective, studyPath, type StudyPath } from './studyPath'
 
@@ -17,24 +16,23 @@ export function ResearchPlan({ sessionId, messages, running }: Props) {
   const turn = useResearchChannel(s => s.active?.sessionId === sessionId && s.active.enabled ? s.active.turn : undefined)
   const interrupted = useResearchChannel(s => s.active?.sessionId === sessionId && !!s.active.progress?.error)
   const path = useMemo(() => !turn ? studyPath(messages) : undefined, [turn, messages])
-  if (!turn && !path) return null
+  if ((!turn && !path) || turn?.request.catalogOnly) return null
   return <Plan key={JSON.stringify([sessionId, path?.id])} sessionId={sessionId} path={path} running={running}
-    local={turn?.request.localOnly} interrupted={!!turn && interrupted} />
+    question={turn?.request.question ?? path?.question} local={turn?.request.localOnly} interrupted={!!turn && interrupted} />
 }
 
-function Plan({ sessionId, path, running, local, interrupted }: {
-  sessionId: string; path?: StudyPath; running: boolean; local?: boolean; interrupted: boolean
+function Plan({ sessionId, path, question, running, local, interrupted }: {
+  sessionId: string; path?: StudyPath; question?: string; running: boolean; local?: boolean; interrupted: boolean
 }) {
-  const t = useTranslation()
+  const language = useResearchLanguage(question)
+  const t = useResearchTranslation(language)
   const agent = useResearchChannel(s => s.active?.sessionId === sessionId && path && s.active.agent?.id === path.id
     ? s.active.agent : undefined)
   function appendSource(url: string) {
     useChatStore.getState().queueComposerPrefill(sessionId, { mode: 'append', text: url })
   }
-  const locale = useSettingsStore(s => s.locale)
   const id = useId()
   const [expanded, setExpanded] = useState(true)
-  const language = researchLanguage(path?.question ?? '', locale)
   const goals = path?.objectives ?? []
   const original = goals.some(({ question, alternative, test }) =>
     [question, alternative, test].some(field => needsChineseTranslation(field, language)))
@@ -56,7 +54,7 @@ function Plan({ sessionId, path, running, local, interrupted }: {
       {!!receipts && <span className="ml-auto min-w-0 truncate pr-1 tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
     </div>
     {expanded && <div id={id} className="max-h-[min(22vh,14rem)] overflow-y-auto px-2 pb-1 [overflow-wrap:anywhere]">
-      <ResearchSources local={agent?.local} index={path?.sourceIndex}
+      <ResearchSources local={agent?.local} index={path?.sourceIndex} language={language}
         pending={!!agent?.searching || !!(running && path?.awaiting)}
         onUsePaper={item => appendSource(publicPaperUrl(item))}
         onUseRepository={item => appendSource(publicRepositoryUrl(item))} />

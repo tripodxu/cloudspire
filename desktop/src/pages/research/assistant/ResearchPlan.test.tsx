@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { withResearchGuidance } from '@/lib/researchRequest'
+import { ensureLocaleLoaded } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
 import type { UIMessage } from '@/types/chat'
 import { useResearchChannel } from './channel'
@@ -25,6 +26,15 @@ beforeEach(() => useSettingsStore.setState({ locale: 'zh' }))
 afterEach(() => {
   cleanup()
   useResearchChannel.setState({ active: undefined })
+})
+
+it('uses the language of the question for tentative steps and the source panel without changing the desktop setting', async () => {
+  await ensureLocaleLoaded('zh')
+  useSettingsStore.setState({ locale: 'en' })
+  render(<ResearchPlan messages={[{ ...user, awaitingReplay: true }]} sessionId="chat" running />)
+  expect(screen.getByRole('region', { name: '研究计划' })).toHaveTextContent('盘点资料')
+  expect(screen.getByRole('button', { name: /候选资料/ })).toHaveTextContent('检索中')
+  expect(useSettingsStore.getState().locale).toBe('en')
 })
 
 it('shows a tentative path first, replaces it with accepted goals and never labels an interrupted tool as confirmed', () => {

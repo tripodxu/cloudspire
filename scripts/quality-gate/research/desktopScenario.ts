@@ -572,17 +572,17 @@ async function assistantQuestionOnly() {
   await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, question)
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
-  await wait(contains(plan + ' ol[aria-label="Proposed steps"]', 'Inventory sources and check their scope') +
-    ' && !' + contains(plan, 'Research receipts') + ' && ' + composer)
+  await wait(contains(plan + ' ol[aria-label="拟进行"]', '盘点资料，核对来源和可用范围') +
+    ' && !' + contains(plan, '条研究回执') + ' && ' + composer)
   await shot('question-planning')
-  await wait([objective.question, objective.alternative, objective.test, 'Research receipts · 1']
-    .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, 'Public papers 1') +
-    ' && ' + contains(status, 'Public repositories 1') + ' && !' + contains(status, 'Searching…'))
+  await wait([objective.question, objective.alternative, objective.test, '已收到 1 条研究回执']
+    .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, '公开文献 1') +
+    ' && ' + contains(status, '公开仓库 1') + ' && !' + contains(status, '检索中…'))
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
   await observe('question and automatic sources', active, 0, 'offline')
   await shot('question-receipt')
   await activate(one(sources + ' button[aria-expanded="false"]'))
-  await wait([paperTitle, repoName, 'Check the paper or code before citing.', 'Use paper', 'Use repository']
+  await wait([paperTitle, repoName, '引用前需核对原文或代码。', '使用文献', '使用仓库']
     .map(text => contains(sources, text)).join(' && '))
   await shot('question-candidates')
   // Inspect only after the agent has finished planning and locating the sources.
