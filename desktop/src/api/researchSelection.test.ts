@@ -25,6 +25,37 @@ afterEach(() => {
 })
 
 describe('shared research selection', () => {
+  it('serializes concurrent module closes while permitting unrelated sessions to finish', async () => {
+    let resolve!: (value: Response) => void
+    const first = new Promise<Response>(done => { resolve = done })
+    const closed = (module: string, sessionId = 's1') => Response.json({
+      ...active, sessionId, selection: { ...active.selection, [module]: false },
+    })
+    fetch.mockReturnValueOnce(first)
+      .mockResolvedValueOnce(closed('papers', 's2'))
+      .mockResolvedValueOnce(closed('github'))
+    const a = closeSelection('papers', 's1', 'p1', 'global1', 'c1')
+    const b = closeSelection('github', 's1', 'g1', 'global2', 'c2')
+    await closeSelection('papers', 's2', 'p1', 'global1', 'c3')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    resolve(closed('papers'))
+    await Promise.all([a, b])
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId)).toEqual(['c1', 'c3', 'c2'])
+  })
+
+  it('discards a queued release after a credential change', async () => {
+    let resolve!: (value: Response) => void
+    fetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    const releases = Promise.allSettled([
+      closeSelection('papers', 's1', 'p1', 'global1', 'c1'),
+      closeSelection('github', 's1', 'g1', 'global2', 'c2'),
+    ])
+    setAuthToken('replacement')
+    resolve(conflict())
+    expect((await releases).map(row => row.status)).toEqual(['rejected', 'rejected'])
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it.each(['papers', 'github', 'brainstorm'] as const)('closes %s across an unrelated selection change using one recheck', async module => {
     fetch.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(Response.json(active))
       .mockResolvedValueOnce(Response.json({

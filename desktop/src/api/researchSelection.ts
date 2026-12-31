@@ -63,6 +63,11 @@ export async function changeSelection<T = unknown>(sessionId: string, change: Ch
   return checked(response, sessionId, change)
 }
 
+// All three module watches end together when a chat closes, but their
+// compare-and-set revision is shared. Keep one release in flight per
+// connection and chat. Never forward a queued close to a replacement host.
+const closing = new WeakMap<AbortSignal, Map<string, Promise<void>>>()
+
 export async function closeSelection(
   module: WatchedModule,
   sessionId: string,
@@ -71,6 +76,28 @@ export async function closeSelection(
   requestId: string,
 ) {
   const signal = connectionSignal()
+  let queue = closing.get(signal)
+  if (!queue) closing.set(signal, queue = new Map())
+  const previous = queue.get(sessionId)
+  const close = () => {
+    signal.throwIfAborted()
+    return releaseSelection(module, sessionId, revision, selectionRevision, requestId, signal)
+  }
+  const pending = previous ? previous.then(close, close) : close()
+  queue.set(sessionId, pending)
+  try { await pending } finally {
+    if (queue.get(sessionId) === pending) queue.delete(sessionId)
+  }
+}
+
+async function releaseSelection(
+  module: WatchedModule,
+  sessionId: string,
+  revision: string,
+  selectionRevision: string,
+  requestId: string,
+  signal: AbortSignal,
+) {
   const options = { signal, keepalive: true, timeout: 10_000 }
   try {
     await changeSelection(sessionId, { module, value: false, expectedRevision: selectionRevision, requestId }, options)
