@@ -8,6 +8,72 @@ test('local concept matching expands only known subjects and keeps the original 
   expect(researchConcepts('SST estimates')).toEqual(['sea surface temperature'])
 })
 
+test('standard weather terms compose across systems, circulation, ocean coupling, storms and diagnostics', () => {
+  for (const [question, a, b] of [
+    ['梅雨期的长短与副热带高压位置有何关系？', 'meiyu', 'subtropical high'],
+    ['冷锋过境前的温带气旋如何演变？', 'cold front', 'extratropical cyclone'],
+    ['罗斯贝波破碎是否有利于阻塞高压维持？', 'rossby wave', 'atmospheric blocking'],
+    ['急流异常与北大西洋涛动的联系稳定吗？', 'jet stream', 'north atlantic oscillation'],
+    ['MJO 在海气相互作用中如何传播？', 'madden julian oscillation', 'air sea interaction'],
+    ['太平洋年代际振荡与海温异常的时间尺度', 'pacific decadal oscillation', 'sea surface temperature'],
+    ['冷池会改变飑线的传播速度吗？', 'cold pool', 'squall line'],
+    ['中尺度对流系统的组织与风切变有什么关系？', 'mesoscale convective system', 'wind shear'],
+    ['怎样比较超级单体环境中的 CAPE？', 'supercell', 'convective available potential energy'],
+    ['比较位涡异常与位势高度的变化', 'potential vorticity', 'geopotential height'],
+    ['垂直速度与水汽通量辐合是否同步？', 'vertical velocity', 'moisture convergence'],
+    ['雨强与雷达反射率的关系如何检验？', 'rainfall intensity', 'radar reflectivity'],
+  ] as const) {
+    const topic = researchTopics(question)
+    expect(topic.status, question).toBe('ready')
+    if (topic.status !== 'ready') throw Error(question)
+    expect(researchConcepts(topic.paper!), question).toEqual(expect.arrayContaining([a, b]))
+    expect(researchConcepts(topic.repository!), question).toEqual(expect.arrayContaining([a, b]))
+    expect(topic.paper!.length, question).toBeLessThanOrEqual(128)
+  }
+})
+
+test('a compound blocks only its own constituents, including when a simpler term comes later', () => {
+  for (const [compound, independent, first, second] of [
+    ['海表温度', '气温', 'sea surface temperature', 'temperature'],
+    ['水汽输送', '水汽', 'moisture transport', 'water vapor'],
+    ['低空急流', '高空急流', 'low level jet', 'jet stream'],
+    ['位势涡度', '涡度', 'potential vorticity', 'vorticity'],
+    ['中尺度对流系统', '对流', 'mesoscale convective system', 'convection'],
+  ] as const) {
+    expect(researchConcepts(compound + '与' + compound)).toEqual([first])
+    expect(researchConcepts(compound + '与' + independent)).toEqual(expect.arrayContaining([first, second]))
+    expect(researchConcepts(compound + '与' + independent)).toEqual(researchConcepts(independent + '与' + compound))
+  }
+  expect(researchConcepts('Madden–Julian Oscillation')).toEqual(['madden julian oscillation'])
+  expect(researchConcepts('Mei-yu front and WPSH')).toEqual(['meiyu', 'subtropical high'])
+  expect(researchConcepts('雷达反射率')).toEqual(['radar reflectivity'])
+})
+
+test('ambiguous short names and generic questions cannot trigger public searches alone', () => {
+  for (const question of [
+    'What goes into a version number?', 'a cape in winter', 'CAPE TOWN', 'Check the PHP PDO connection',
+    'Read the MCS file', 'Help me with feedback', '机器学习方法有哪些？', '怎样评估不确定性？',
+    '研究 QX_PRIVATE 于 2011 年的局地差异', '如何衡量 500 hPa 异常？', '按站号 WX_MJO_X 检查结果',
+  ]) expect(researchTopics(question).status, question).toBe('unscoped')
+  expect(researchTopics('How does GOES observe squall lines?')).toMatchObject({ status: 'ready', paper: 'squall line goes' })
+  expect(researchTopics('What goes into a radar calibration?')).toMatchObject({ status: 'ready', paper: 'radar' })
+  expect(researchTopics('MCS initiation and CAPE')).toMatchObject({
+    status: 'ready', repository: 'MCS CAPE', paper: 'mesoscale convective system convective available potential energy',
+  })
+  expect(researchTopics('How does the MJO affect air–sea coupling?')).toMatchObject({ repository: 'air sea interaction MJO' })
+  expect(researchTopics('研究中尺度对流系统')).toMatchObject({ repository: 'mesoscale convective system' })
+})
+
+test('new concepts never broaden a grant or forward a location, case identifier or measurement', () => {
+  const scoped = researchTopics('仅找论文，WX_Z99 在 31.2°N 120.3°E 的 500 hPa 位势高度和副高的关系？')
+  expect(scoped).toMatchObject({ status: 'ready', repository: undefined })
+  expect(JSON.stringify(scoped)).not.toMatch(/WX|Z99|\d|°|hPa|副高|关系/i)
+  for (const question of ['本机离线研究海气相互作用，不联网', 'C:\\field\\MJO 研究副高变化',
+    '冷池与飑线，联系 weather@example.org', 'MCS 与风切变，API_KEY=example']) {
+    expect(researchTopics(question).status, question).toBe('restricted')
+  }
+})
+
 test('extracts transferable public concepts without sending a station, site, calendar, number or free-form question', () => {
   const climate = researchTopics('在内部站点 EAST932 于1992年更换设备后，干旱与土壤湿度的关系还稳定吗？')
   expect(climate).toMatchObject({ status: 'ready', paper: 'soil moisture drought' })
@@ -24,8 +90,9 @@ test('extracts transferable public concepts without sending a station, site, cal
 })
 
 test('an explicit measured rate leaves the public topic intact, without exporting its value', () => {
-  const topic = researchTopics('如何检验短时强降水预报的漏报率？')
-  expect(topic).toMatchObject({ status: 'ready', paper: 'extreme precipitation' })
+  expect(researchTopics('如何检验短时强降水预报的漏报率？')).toMatchObject({ status: 'ready', paper: 'extreme precipitation' })
+  const topic = researchTopics('如何检验短时强降水预报对雨强超过阈值事件的漏报率？')
+  expect(topic).toMatchObject({ status: 'ready', paper: 'extreme precipitation rainfall intensity' })
   for (const rate of ['20 mm/h', '20mm/h', '20 毫米/小时', '２５．５毫米／小时', '2.4 mm/hr']) {
     expect(researchTopics('如何检验短时强降水预报对雨强超过' + rate + '事件的漏报率？'), rate).toEqual(topic)
   }
