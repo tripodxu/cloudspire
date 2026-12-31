@@ -56,7 +56,7 @@ const indexPrefix = wrap(guidance + '\n' + [
   'It contains candidate metadata and sometimes part of an abstract. It is NOT full text, an import, a subscription or an independent verification.',
   'Start with a short ResearchStudy plan in the question language. Include a rival mechanism and a discriminating test.',
   'For each relevant subquestion check primary methods and contrary results, not just agreement. Trace sources to originals, deduplicate shared data and distinguish incompatible definitions.',
-  'Use the available tools to verify relevant papers and code. Resolve DOI via doi.org, arXiv via arxiv.org/abs/, and repository names via github.com. Check versions and applicability. Do not execute unknown code.',
+  'Check originals and versions only for permitted sources with successful or empty searches. If none qualify, use local material and state the gaps. Do not execute unknown code.',
   'When needed and permitted, search again using public disciplinary terms only. Never send personal identifiers, site IDs, local text or private terms. Respect source exclusions and local-only instructions.',
   'If a lookup was restricted, do not use other online tools to circumvent it. Never claim that a lead supports a finding without a checked original.',
 ].join('\n')) + '<public-research-index>\n'

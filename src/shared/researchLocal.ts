@@ -1,5 +1,7 @@
 // Both source routing and preflight must honor the same local-only instructions.
 const localDirectives = [
+  /(?:不(?:要|得|能|可|允许|准|许)?|禁止|请勿|勿|[别別])\s*(?:[离離][开開]本[机機地]|出域|[发發]到[云雲]端)|(?:只|仅|僅)限?\s*(?:用|使用|参考|依[据據])?\s*本[机機地](?=\s*(?:[资資]料|[数數][据據]|[观觀][测測]|文件))/gu,
+  /\bonly(?=\s+(?:(?:use|read|consider|search)\s+)?(?:(?:the|my|our)\s+)?(?:local|on[ -]device|provided|supplied|attached|existing)\b)/giu,
   /(?:只|仅|僅)(?:在|从|從|限|用|看|查[看找询詢]?|搜索|检索|檢索|使用|扫描|掃描){0,3}(?:这[个個]|這個|该|該|指定的?|当前|當前|本)?(?:目录|目錄|文件夹|資料夾|文件夾|文件中|資料中|本项目|本專案)/gu,
   /\b(?:only (?:use |search |look in |read |scan )?|(?:use|search|read|scan) only )(?:the |my |this |these )?(?:local |specified |provided )?(?:folder|directory|project|files?)\b/giu,
   // Keep the reading verb available to scope the request after the local

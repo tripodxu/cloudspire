@@ -22,6 +22,16 @@ test('a validated public index is replayable but an altered or quoted index neve
   }
 })
 
+test('an excluded or restricted discovery never directs the model to resolve identifiers online', () => {
+  const question = '仅限本机，评估海温异常。'
+  const text = withResearchIndex(withResearchGuidance(question), {
+    searches: [{ status: 'restricted' }], papers: [], github: { status: 'restricted' }, repositories: [],
+  })
+  expect(text).toContain('restricted')
+  expect(text).not.toMatch(/Resolve DOI via|via github\.com|via arxiv\.org/)
+  expect(stripResearchGuidance(text).content).toBe(question)
+})
+
 test('restores historical desktop tree requests without activating a new agent job', () => {
   const earlier = [
     'Research Brainstorm mode. Answer in the user’s language. Work on the research question below.',
