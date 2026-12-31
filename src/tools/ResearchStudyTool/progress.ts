@@ -322,8 +322,8 @@ export function withStudyReminder(
   const { available, checkpoints, receipts, truncated } = history
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
-  const { status, action, repair, restart } = latest.result as {
-    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown },
+  const { status, action, repair, restart, issues } = latest.result as {
+    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown }, issues?: unknown,
   }
   const pending = history.reviewPending !== undefined
   const canRepair = !pending && status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
@@ -359,11 +359,13 @@ export function withStudyReminder(
   // Narrow only the first restart. Never repeat an interrupted action, alter
   // the tool set or add source text to a reminder.
   const last = rows.at(-1)
-  const compactReview = recovering && review && !file && !retryStudy && !discardedWrite && !truncated &&
-    !pending && action !== 'review' && last?.type === 'user' && last.isMeta &&
-    parts(last)[0]?.text === studyRestart &&
+  const checkingOriginals = review && !file && !retryStudy && !discardedWrite && !truncated && !pending &&
     (checkpoints.find(verifiedStudyPlan)?.input as { purpose?: string } | undefined)?.purpose === 'literature' &&
     [...sources.values()].some(row => row.kind === 'read' && row.complete && row.sourceHash && usableForCheck(row))
+  const compactReview = checkingOriginals && recovering && action !== 'review' &&
+    last?.type === 'user' && last.isMeta && parts(last)[0]?.text === studyRestart
+  const revising = review && !pending && !restartReview && !recovering && !retryStudy && !file &&
+    !discardedWrite && !truncated && action === 'review' && status === 'revise' && Array.isArray(issues)
   const freshPlan = action === 'plan' && status === 'planned' && !pending && !file && !truncated &&
     !recovering && !retryStudy && !discardedWrite && (remaining === undefined || remaining > 3) &&
     latestStep(rows, latest.index) && checkpoints.find(verifiedStudyPlan) === latest
@@ -391,6 +393,12 @@ export function withStudyReminder(
         : 'Use inspect to identify affected results. Recheck those and any dependent reports, keep independent results, then review again.'),
     reviewed && status === 'partial' && remaining === 1 && partialReviewNote,
     !retryStudy && remaining !== 1 && file?.message,
+    checkingOriginals && !recovering && action !== 'review' &&
+      'Before synthesis, copy one short unique continuous body phrase exactly from each original, preserving signs and word breaks. Exclude page labels. Use inconclusive with a limitation for a single source. If no evidence fits, use blocked without links.',
+    revising && checkingOriginals && issues.some(issue => issue?.code === 'quote') &&
+      'A suggested slice is only a locator. Check the original, then copy a shorter exact body phrase or drop the link and report the gap.',
+    revising && issues.some(issue => issue?.code === 'dependent') &&
+      'Distinguish arithmetic checks from independent replication. For one sample retain a verified basis, use inconclusive with the limitation and omit the dependent check.',
     review && repeated && (improving
       ? 'Fewer issues remain. Check the flagged evidence against the original source or calculation. Reuse a paper link only if listed in repair.reuse. If still unverified, omit it and state the gap.'
       : 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.'),
@@ -405,7 +413,7 @@ export function withStudyReminder(
         'with a 24-character receipt ID (id) and a verbatim quote, calculation metric or observation. ' +
         'If evidence is missing, use blocked with a specific limitation and omit unavailable links.'
       : restartReview ? 'Submit one complete review now without resume. Use every ID in restart.required exactly once. Keep valid evidence. For missing tests give a blocked assessment with a specific limitation.'
-      : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. All retained evidence will be checked again.'
+      : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. Cover repair.replace exactly. Omit deliveries and kept rows. Set reuse only for a listed repair.reuse side and omit that side. All retained evidence will be checked again.'
       : compactReview ? 'Make one compact literature review now. Cover each plan ID once. Start with one short exact body phrase from an original and its matching title and identifier. Use inconclusive with a limitation for a single source. For untested objectives use blocked with the specific gap and no links. Save synthesis for the answer.'
       : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'

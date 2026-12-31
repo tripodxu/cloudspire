@@ -260,6 +260,25 @@ test('a numeric report rechecks the original calculation, distinguishes an unres
     ...rows.slice(prior + 2)] as Message[])).toBeUndefined()
 })
 
+test('a first literature review favors a short original passage and a failed quotation gets a scoped correction', () => {
+  const reading = interruptedPapers().complete().slice(0, -2)
+  const reviewed = (code: string) => [...reading, ...pair('fix', 'ResearchStudy', { action: 'review' }, JSON.stringify({
+    action: 'review', status: 'revise', issues: [{ code, advice: 'secret details' }],
+    repair: { id: 'f'.repeat(24), keep: ['secret'], replace: ['private'] },
+  }))] as Message[]
+  expect(note(reading, 6)).toContain('continuous body phrase')
+  expect(note(reading, 6)).not.toMatch(/private|fixture|10\.0000|body finding/i)
+  expect(note(reviewed('quote'), 4)).toContain('a locator')
+  expect(note(reviewed('quote'), 4)).toContain('repair.replace')
+  expect(note(reviewed('quote'), 4)).not.toMatch(/private|fixture|secret|ffffffffff/i)
+  for (const other of [note(reading, 1), note(reviewed('quote'), 1),
+    note(interruptedPapers({ purpose: 'design' }).complete().slice(0, -2), 6), note(active, 4)]) {
+    expect(other).not.toMatch(/continuous body phrase|a locator|repair\.replace/)
+  }
+  expect(note(reviewed('source'), 4)).not.toContain('a locator')
+  expect(note(reviewed('quote'), 4, tools, true)).not.toContain('a locator')
+})
+
 test('an interrupted literature turn can attempt a bounded review without replaying text or displacing delivery', () => {
   const completed = interruptedPapers().complete()
   const reading = completed.slice(0, -2)
