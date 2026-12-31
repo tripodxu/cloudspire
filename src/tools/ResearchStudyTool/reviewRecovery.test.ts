@@ -1,0 +1,146 @@
+import { expect, test } from 'bun:test'
+import type { Message } from '../../types/message.js'
+import { collectStudyReceipts } from './receipts.js'
+import { runStudyAction, studyInput } from './study.js'
+
+const dataset = '/local/inputs.csv'
+const program = '/local/analyze.py'
+const open = { id: 'a', verdict: 'inconclusive', claim: 'Signal unclear.', limitation: 'No independent comparison.' }
+const blocked = { ...open, verdict: 'blocked', limitation: 'A second period is missing.' }
+
+function session(ids = ['a'], matchFields = false) {
+  const messages: unknown[] = [{ type: 'user', uuid: 'request', message: { content: 'Assess the evidence.' } }]
+  const rows = messages as Message[]
+  function record(name: string, input: object, content: string, toolUseResult: object) {
+    const id = String(rows.length)
+    messages.push({ type: 'assistant', uuid: 'a' + id, message: { content: [{ type: 'tool_use', name, input, id }] } },
+      { type: 'user', uuid: 'r' + id, sourceToolAssistantUUID: 'a' + id, toolUseResult,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } })
+  }
+  function run(input: object) {
+    const reply = runStudyAction(studyInput.parse(input), rows)
+    record('ResearchStudy', input, JSON.stringify(reply), reply)
+    return reply
+  }
+  const last = () => collectStudyReceipts(rows).receipts.at(-1)!.id
+  function read(filePath: string, content: string) {
+    const lines = content.split('\n')
+    const file = { filePath, content, startLine: 1, numLines: lines.length, totalLines: lines.length }
+    record('Read', { file_path: filePath }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'), { type: 'text', file })
+    return last()
+  }
+  function command(stdout = 'private output: score 23', command = 'python3 ' + program) {
+    record('Bash', { command }, stdout, { stdout, stderr: '', interrupted: false })
+    return last()
+  }
+  const score = (data = '1,2\n4,7') => run({ action: 'analyze', source: read(dataset, 'private,estimate\n' + data),
+    objective: 'a', columns: { reference: 'private', estimate: 'estimate' } })
+  const review = (...assessments: object[]) => run({ action: 'review', assessments })
+  run({ action: 'plan', purpose: 'analysis', objectives: ids.map(id => ({
+    id, question: 'How large is the discrepancy?', test: 'Compare measurements.', alternative: 'Sampling noise.', matchFields,
+  })) })
+  return { read, command, score, review, run, record }
+}
+
+test('one missing score gets one objective-specific repair and the caller can keep a qualified finding', () => {
+  const s = session(['a', 'b'])
+  const score = s.score()
+  const b = { ...blocked, id: 'b' }
+  const gap = s.review(open, b)
+  expect(gap).toMatchObject({ status: 'revise', blocked: 1, issues: [{ objective: 'a', code: 'unlinked' }],
+    repair: { keep: ['b'], replace: ['a'] },
+    repairs: [{ objective: 'a', calculations: [{ id: score.id, metrics: expect.arrayContaining(['paired.mae']) }] }] })
+  expect(JSON.stringify(gap)).not.toMatch(/private|inputs\.csv|Signal unclear|1,2/u)
+  const resume = (gap.repair as { id: string }).id
+  const fixed = s.run({ action: 'review', resume, assessments: [{ ...open, basis: { id: score.id, metric: 'paired.mae' } }] })
+  expect(fixed).toMatchObject({ status: 'partial', assessments: [
+    { id: 'a', verdict: 'inconclusive', links: [{ via: 'calculation', value: 2 }] },
+    { id: 'b', verdict: 'blocked', links: [] },
+  ] })
+})
+
+test('an omitted calculation can be declined honestly, but a corrected input has its own evidence', () => {
+  const s = session()
+  const old = s.score()
+  expect(s.review(blocked).status).toBe('revise')
+  s.run({ action: 'inspect' })
+  expect(s.review(blocked)).toMatchObject({ status: 'partial', blocked: 1,
+    assessments: [{ links: [] }], next: expect.stringMatching(/stop.*repeat|do not resubmit/iu) })
+  expect(s.review({ ...open, limitation: 'The timing is wrong for this question.' })).toMatchObject({ status: 'partial' })
+  s.read(dataset, 'private,estimate\n1,2\n4,9')
+  expect(s.review(blocked)).toMatchObject({ status: 'partial' })
+  const fresh = s.score('1,2\n4,9')
+  const next = s.review(open)
+  expect(next).toMatchObject({ status: 'revise', repairs: [{ calculations: [{ id: fresh.id }] }] })
+  expect(JSON.stringify(next)).not.toContain(String(old.id))
+})
+
+test('a raw diagnostic stays a diagnostic and is offered without disclosing the cells', () => {
+  const s = session(['a'], true)
+  const source = s.read(dataset, 'clock,x,y\n2024-03-02T11:00Z,5,9\n2024-03-02T12:00Z,7,2')
+  const point = s.run({ action: 'series', objective: 'a', source, series: {
+    time: 'clock', stamp: 'instant', stepMinutes: 60, value: 'x', at: ['2024-03-02T11:00Z'],
+    combine: { column: 'y', operation: 'difference' },
+  } })
+  const basis = { id: point.id, metric: 'combined.value' }
+  const gap = s.review(open)
+  expect(gap).toMatchObject({ status: 'revise', repairs: [{ calculations: [], diagnostics: [{ link: basis }] }] })
+  expect(JSON.stringify(gap)).not.toMatch(/clock|2024-03|5,9/u)
+  expect(s.review({ ...open, basis })).toMatchObject({ status: 'partial', assessments: [{ links: [{ scope: 'diagnostic' }] }] })
+})
+
+test('unregistered checked programs are leads only, while a recorded trial is scoped to its objective', () => {
+  const s = session(['a', 'b'])
+  const b = { ...open, id: 'b' }
+  const programRead = s.read(program, 'from local import verify\nverify()')
+  const id = s.command()
+  const first = s.review(open, b)
+  expect(first).toMatchObject({ status: 'partial', unregisteredRuns: [{ id, programRead }],
+    next: expect.stringContaining('trial') })
+  expect(JSON.stringify(first)).not.toMatch(/private|analyze\.py/u)
+  expect(s.run({ action: 'inspect' })).toMatchObject({ unregisteredRuns: [{ id, programRead }] })
+  expect(s.run({ action: 'inspect', offset: 32 })).not.toHaveProperty('unregisteredRuns')
+  expect(s.run({ action: 'trial', objective: 'a', source: id, step: 'control' })).toMatchObject({ status: 'recorded' })
+  const gap = s.review(open, b)
+  expect(gap).toMatchObject({ status: 'revise', repairs: [{ objective: 'a', runs: [{ id, programRead }] }],
+    next: expect.stringContaining('quote') })
+  expect(gap).not.toHaveProperty('unregisteredRuns')
+  expect(JSON.stringify(gap)).not.toContain('private output')
+  expect(s.review({ ...open, basis: { id, quote: 'private output: score 23' } }, b))
+    .toMatchObject({ status: 'partial', assessments: [{ links: [{ via: 'program' }] }, { links: [] }] })
+  s.read(program, 'from local import revise\nrevise()')
+  expect(s.review(open, b)).toMatchObject({ status: 'partial' })
+  expect(s.run({ action: 'inspect' })).not.toHaveProperty('unregisteredRuns')
+})
+
+test('plain shell output is not a verified run and repeated empty reviews do not advance the study', () => {
+  const s = session()
+  s.command('private output: score 23', 'echo private')
+  const first = s.review(open)
+  expect(first).toMatchObject({ status: 'partial', assessments: [{ links: [] }] })
+  expect(first).not.toHaveProperty('unregisteredRuns')
+  const duplicate = s.review(open)
+  expect(duplicate).toMatchObject({ status: 'partial', next: expect.stringMatching(/stop.*repeat|do not resubmit/iu) })
+  expect(JSON.stringify(duplicate)).not.toContain('private')
+})
+
+test('an accepted legacy partial already declined the old calculation, even with reordered JSON fields', () => {
+  const s = session()
+  s.score()
+  const prior = { action: 'review', status: 'partial', blocked: 0, readBack: 0,
+    assessments: [{ id: 'a', verdict: 'inconclusive', links: [] }] }
+  s.record('ResearchStudy', { action: 'review', assessments: [{ limitation: open.limitation, claim: open.claim,
+    verdict: open.verdict, id: open.id }] }, JSON.stringify(prior), prior)
+  expect(s.review(open)).toMatchObject({ status: 'partial', next: expect.stringContaining('Do not resubmit') })
+})
+
+test('a qualified review cannot silently transfer a recorded program to another objective', () => {
+  const s = session(['a', 'b'])
+  s.read(program, 'from local import verify\nverify()')
+  const quote = 'private output: score 23'
+  const id = s.command(quote)
+  s.run({ action: 'trial', objective: 'a', source: id, step: 'control' })
+  const result = s.review({ ...open, basis: { id, quote } }, { ...open, id: 'b', basis: { id, quote } })
+  expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'objective', objective: 'b', link: 'basis' }] })
+  expect(JSON.stringify(result)).not.toContain(quote)
+})

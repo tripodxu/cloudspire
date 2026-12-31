@@ -70,7 +70,7 @@ type State = {
   previous: ReviewHistory
 }
 type IssueCode = 'plan' | 'objective' | 'alignment' | 'coverage' | 'table' | 'source' | 'quote' | 'identity' |
-  'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation' | 'conflict'
+  'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation' | 'conflict' | 'unlinked'
 type Issue = { code: IssueCode, objective?: string, link?: ReviewLink, advice: string }
 const revise = (code: IssueCode, advice: string, id?: string) =>
   ({ status: 'revise' as const, issues: [{ code, advice, ...(id && { objective: id }) }] })
@@ -492,6 +492,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (!link) return []
     const role: Issue['link'] = row.papers ? `papers[${index}]` : index ? 'check' : 'basis'
     const item = state.sources.get(link.id)
+    const trial = item?.kind === 'command' && trialCase(state.trials, item.id)
+    if (trial && trial.objective !== row.id) warn('objective', 'Use the execution recorded for this objective.', role)
     if (item?.kind === 'calculation') {
       if (item.objective !== row.id) {
         warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
@@ -531,9 +533,6 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const b = row.check && state.sources.get(row.check.id)
     const primary = a && trialCase(state.trials, a.id)
     const secondary = b && trialCase(state.trials, b.id)
-    if ((primary && primary.objective !== row.id) || (secondary && secondary.objective !== row.id)) {
-      warn('objective', 'Use the execution recorded for this objective.')
-    }
     if (primary && primary === secondary) {
       warn('dependent', 'A sensitivity run or repair on one case is not an independent replication.')
     }
@@ -617,11 +616,26 @@ function diagnosticLink(item: StudySource) {
     link: { id: item.id, metric: 'combined.value' } }]
 }
 
+// A checked invocation can be registered, but only a recorded trial assigns
+// it to an objective. Never expose the command, its output or the file path.
+function programRuns(state: State, objective?: string) {
+  if (state.plan.purpose !== 'analysis') return []
+  const since = objective ? state.comparisons.get(objective)?.index ?? state.index : state.index
+  return [...state.sources.values()].reverse().flatMap(item => {
+    if (item.kind !== 'command' || !item.programRead || !usableForCheck(item) ||
+        !execution(item, since) || invalidReproduction(state, item.id)) return []
+    const trial = state.trials.get(item.id)?.entry
+    if (trial?.objective !== objective || (trial && trial.state !== 'observed')) return []
+    if (trial && (item.text.trim().length < 6 || !/[\p{L}\p{N}]/u.test(item.text))) return []
+    return [{ id: item.id, programRead: item.programRead }]
+  }).slice(0, 2)
+}
+
 function reviewRepairs(state: State, issues: Issue[]) {
   if (state.plan.purpose !== 'analysis') return []
   const objectives = new Set(issues.flatMap(issue =>
     issue.objective && ((issue.link && ['objective', 'quote', 'source'].includes(issue.code)) ||
-      ['dependent', 'alignment', 'execution'].includes(issue.code)) ? [issue.objective] : []))
+      ['dependent', 'alignment', 'execution', 'unlinked'].includes(issue.code)) ? [issue.objective] : []))
   if (!objectives.size) return []
   const results = [...state.sources.values()].filter(item =>
     item.kind === 'calculation' && usableForCheck(item) && state.samples.has(item.id) && !state.samples.get(item.id)?.expired)
@@ -633,7 +647,9 @@ function reviewRepairs(state: State, issues: Issue[]) {
   return [...objectives].map(objective => {
     const current = results.filter(item => item.objective === objective)
     const diagnostics = current.filter(item => item.scope === 'diagnostic').flatMap(diagnosticLink).slice(0, 2)
-    const candidates = alignment(state, objective) ? [] : current.filter(item => !item.scope)
+    const aligned = !alignment(state, objective)
+    const candidates = aligned ? current.filter(item => !item.scope) : []
+    const runs = aligned ? programRuns(state, objective) : []
     const calculations = candidates.slice(0, 2).map(item => {
       const metrics = numericPaths(item)
       const size = JSON.stringify(metrics).length
@@ -641,7 +657,46 @@ function reviewRepairs(state: State, issues: Issue[]) {
       if (size <= budget) budget -= size
       return { id: item.id, sourceHash: item.sourceHash, ...hint }
     })
-    return { objective, calculations, ...(diagnostics.length && { diagnostics }) }
+    return { objective, calculations, ...(diagnostics.length && { diagnostics }), ...(runs.length && { runs }) }
+  })
+}
+
+// Offer one correction per objective and evidence set. The model may still
+// decline a mismatched result. A changed claim or another inspect is not
+// new evidence, and a previous hint cannot grant a link or a verdict.
+function unlinkedResults(state: State, history: History, rows: ReviewedAssessment[]) {
+  if (state.plan.purpose !== 'analysis' || history.truncated) return []
+  const gaps: Issue[] = rows.filter(row => !row.links.length &&
+    (row.verdict === 'inconclusive' || row.verdict === 'blocked')).map(row => ({
+    objective: row.id, code: 'unlinked',
+    advice: 'This objective has a result but no evidence link. If it addresses this claim, retain a basis with inconclusive and a limitation. Missing independent evidence does not erase the observation. If unrelated, explain the gap without a link.',
+  }))
+  if (!gaps.length) return []
+  const offered = new Map<string, number>()
+  // Older reviews could already have declined the same evidence without
+  // receiving a correction. Keep their partial verdict on a repeated call.
+  for (const { input, started } of state.previous.accepted) {
+    for (const row of input.assessments) {
+      if (!row.basis && !row.check && !row.papers &&
+          (row.verdict === 'blocked' || row.verdict === 'inconclusive')) offered.set(row.id, started)
+    }
+  }
+  for (const { result, started } of history.checkpoints) {
+    const prior = result as { action?: string, status?: string, issues?: Issue[] }
+    if (prior.action !== 'review' || prior.status !== 'revise' || !Array.isArray(prior.issues)) continue
+    for (const issue of prior.issues) {
+      if (issue?.code === 'unlinked' && issue.objective && started > (offered.get(issue.objective) ?? state.index)) {
+        offered.set(issue.objective, started)
+      }
+    }
+  }
+  const repairs = reviewRepairs(state, gaps)
+  return gaps.filter((_, i) => {
+    const { objective, calculations, diagnostics, runs } = repairs[i]!
+    const since = offered.get(objective) ?? state.index
+    return calculations.some(row => state.sources.get(row.id)!.started > since) ||
+      diagnostics?.some(row => state.sources.get(row.link.id)!.started > since) ||
+      runs?.some(row => state.trials.get(row.id)!.index > since)
   })
 }
 
@@ -726,20 +781,30 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       (state.plan.purpose === 'analysis' ? 'Check UTC and one-based data rows. Descriptive measurements alone cannot rule out anomalies or establish causality. ' : '') +
       'Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
   }
+  if (!issues.length && partial) issues.push(...unlinkedResults(state, history, assessments))
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)
     const repair = reviewRepair(history, input, issues)
     const next = [
       !repair && 'No repair ticket. Submit all objectives without resume. Correct or remove invalid evidence links.',
       repairs.some(row => row.diagnostics) && diagnosticAdvice,
-      repairs.length && 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.',
+      repairs.some(row => row.runs) && 'For a matching run, use its id and a unique exact output quote in basis. A program run alone cannot verify a metric or establish independent replication.',
+      repairs.some(row => row.calculations.length) && 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.',
     ].filter(Boolean).join(' ')
     return { status: 'revise', issues, blocked, ...(repair && { repair }), ...(repairs.length && { repairs }), ...(next && { next }) }
   }
   const citesRun = assessments.some(row => row.links.some(link => link.via === 'program' || link.sameInputRun))
   const citesBody = assessments.some(row => row.links.some(link => link.section === 'body'))
+  const empty = partial && state.plan.purpose === 'analysis' && assessments.every(row => !row.links.length)
+  const unregisteredRuns = empty ? programRuns(state) : []
+  const prior = empty && history.checkpoints.findLast(row => (row.input as { action?: string }).action === 'review')
+  const previous = prior && review.safeParse(prior.input)
+  const repeated = previous && previous.success && fingerprint(previous.data) === fingerprint(request)
   return { status: partial ? 'partial' : 'reviewed', assessments, blocked, readBack: artifacts.size,
-    next: (state.plan.purpose === 'analysis'
+    ...(unregisteredRuns.length && { unregisteredRuns }),
+    next: (repeated ? 'Do not resubmit this unchanged review. Report the gap unless new evidence is available. ' : '') +
+      (unregisteredRuns.length ? 'Check unregisteredRuns against the intended inputs and program. Only if applicable, record trial using source = run id and the actual objective. Registration cannot supply independent data. ' : '') +
+      (state.plan.purpose === 'analysis'
       ? 'Use via on each link. Excerpts and observations show what was read. Only a calculation names a computed metric. A program links to an actual run. Only sameInputRun confirms agreement on that metric and input. Label other numbers unverified. '
       : '') + (citesRun ? resultCheck + ' ' : '') +
       (assessments.some(row => row.synthesis)
@@ -769,9 +834,11 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     const files = !offset && state && (state.previous.accepted.length || state.previous.corrections.length)
       ? currentFiles(history, state) : undefined
     const outdated = files ? [...outdatedReports(files.reports)] : []
+    const unregisteredRuns = !offset && state ? programRuns(state) : []
     return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
       ...(drafts.length > 0 && { drafts }),
+      ...(unregisteredRuns.length && { unregisteredRuns }),
       ...(files && (files.objectives.length || outdated.length) && { recheck: {
         objectives: files.objectives, reports: outdated.slice(0, 12),
         next: 'Recheck affected objectives and their saved reports. Keep independent results. Report any unverified files.',
