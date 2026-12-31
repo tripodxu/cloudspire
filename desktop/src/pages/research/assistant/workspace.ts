@@ -1,7 +1,8 @@
 import { connectionSignal } from '@/api/connectionScope'
 import type { LibraryLease } from '@/components/research/library/libraryLease'
 import type { BrainstormClient, SelectionView } from '@/pages/research/brainstorm/client'
-import type { GitHubClient } from '@/pages/research/github/client'
+import type { ConnectionState, GitHubClient } from '@/pages/research/github/client'
+import type { LocalDiscovery } from './localDiscovery'
 
 export type ModuleState = 'connecting' | 'ready' | 'unavailable'
 export type ResearchModules = Record<'papers' | 'github' | 'brainstorm', ModuleState>
@@ -15,6 +16,7 @@ export class ResearchWorkspace {
   private modules: ResearchModules = { papers: 'connecting', github: 'connecting', brainstorm: 'connecting' }
   private papers?: LibraryLease
   private github?: GitHubClient
+  private githubAccess?: ConnectionState
   private opening?: BrainstormClient
   private closing?: Promise<void>
   private lost?: () => void
@@ -39,6 +41,29 @@ export class ResearchWorkspace {
   get paperRevision() { return this.papers?.state.revision }
   get study() { return this.bound }
   get closed() { return this.lifetime.signal.aborted }
+
+  async discoverLocal(question: string, signal: AbortSignal, publicPhrase?: string): Promise<LocalDiscovery> {
+    const owner = AbortSignal.any([signal, this.signal])
+    owner.throwIfAborted()
+    const { discoverLocal } = await import('./localDiscovery')
+    owner.throwIfAborted()
+    let cancel!: () => void
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => reject(owner.reason)
+      owner.addEventListener('abort', cancel, { once: true })
+    })
+    try { await Promise.race([this.ready, cancelled]) }
+    finally { owner.removeEventListener('abort', cancel) }
+    owner.throwIfAborted()
+    const github = this.github
+    const epoch = this.githubAccess?.epoch
+    // Private subscriptions are revalidated over the network on every view.
+    // The shared channel can rotate while a local catalog lookup is pending.
+    const currentGitHub = () => !!github && !github.closed && this.github === github &&
+      this.modules.github === 'ready' && !!epoch && this.githubAccess?.epoch === epoch &&
+      (this.githubAccess.mode === 'offline' || this.githubAccess.mode === 'public')
+    return discoverLocal({ papers: this.papers?.api, github, currentGitHub }, question, owner, publicPhrase)
+  }
 
   private publish(name: keyof ResearchModules, state: ModuleState) {
     if (this.closed) return
@@ -89,10 +114,12 @@ export class ResearchWorkspace {
       const { GitHubClient } = await import('@/pages/research/github/client')
       this.lifetime.signal.throwIfAborted()
       const client = new GitHubClient(this.sessionId, notice => {
-        if (this.github === client && notice.type === 'revoked') this.publish('github', 'unavailable')
+        if (this.github !== client) return
+        if (notice.type === 'access') this.githubAccess = notice.access
+        if (notice.type === 'revoked') this.publish('github', 'unavailable')
       })
       this.github = client
-      await client.enable()
+      this.githubAccess = await client.enable()
       this.publish('github', 'ready')
     } catch {
       await this.github?.close().catch(() => {})

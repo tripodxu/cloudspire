@@ -31,6 +31,8 @@ function gate() {
 // a server that observes the explicit PATCH ahead of the watch disconnect:
 // cancelling a local read alone does not guarantee remote retirement yet.
 function selectionServer() {
+  const local = vi.fn<(path: string, input?: { query: string; limit: number }) => Response | Promise<Response>>()
+  let mode: 'offline' | 'private' = 'offline'
   const revision = { memory: 'off', insights: 'off', papers: 'off', github: 'off', brainstorm: 'off' }
   const watches = new Map<Module, () => void>()
   const attempts: Module[] = []
@@ -49,7 +51,7 @@ function selectionServer() {
     },
     picks: [], recent: [],
     access: enabled('github') ? {
-      mode: 'offline', epoch: revision.github, host: 'github.com', preferences: { auto: 'off', notify: 'off' },
+      mode, epoch: revision.github, host: 'github.com', preferences: { auto: 'off', notify: 'off' },
     } : undefined,
     papers: enabled('papers') ? { revision: revision.papers, expectedPicks: [] } : undefined,
     github: enabled('github') ? { revision: revision.github, epoch: revision.github, subscriptions: [] } : undefined,
@@ -68,6 +70,15 @@ function selectionServer() {
     const method = init?.method ?? 'GET'
     if (url.origin !== base || new Headers(init?.headers).get('Authorization') !== 'Bearer test-only') {
       return reject('Unexpected origin or authentication')
+    }
+    const source = url.pathname.startsWith('/api/research/papers/') ? 'papers' : 'github'
+    if (local.getMockImplementation() && url.searchParams.get('sessionId') === 'chat' &&
+        url.searchParams.get('revision') === revision[source] && enabled(source) &&
+        (source === 'papers' || url.searchParams.get('epoch') === revision.github)) {
+      if (method === 'GET' && url.pathname === '/api/research/github/subscriptions') return local('subscriptions')
+      if (method === 'POST' && ['/api/research/papers/catalog', '/api/research/github/events'].includes(url.pathname)) {
+        return local(url.pathname.split('/').at(-1)!, JSON.parse(String(init?.body)))
+      }
     }
     if (url.pathname === endpoint && !url.search && method === 'GET' && !init?.body) return Response.json(view())
     if (url.pathname === endpoint && !url.search && method === 'PATCH') {
@@ -111,7 +122,8 @@ function selectionServer() {
     }))
   })
   return {
-    revision, attempts, events, unexpected, fail, pause, view, watches,
+    revision, attempts, events, unexpected, fail, pause, view, watches, local,
+    privateMode() { mode = 'private' },
     replace(name: Module) { revision[name] = 'other-window-' + ++generation },
     revoke(name: Module) {
       generation++
@@ -177,6 +189,39 @@ it('waits for the prior workspace and acquires three local watches in order with
     github: { epoch: server.revision.github },
   })
   expect(globalThis.fetch).toHaveBeenCalledTimes(9)
+})
+
+it('looks up local catalog entries and cached repository activity without staging papers or starting a run', async () => {
+  const { workspace } = start()
+  const subscription = { id: 's1', repoId: 'r1', repo: 'science/grid', active: true, frozen: false,
+    target: { kind: 'repository', value: 'science/grid' }, gaps: [], generation: 1, lastSuccess: 42 }
+  server.local.mockImplementation((action, input) => {
+    if (action === 'subscriptions') return Response.json({ subscriptions: [subscription] })
+    if (action === 'catalog') return Response.json({ records: input?.query === 'rainfall' ? [
+      { id: 'p1', citation: { title: 'Rainfall trends' }, attachments: [{ name: 'private.pdf' }] },
+    ] : [], incomplete: false })
+    return Response.json({ events: input?.query === 'rainfall' ? [
+      { subscriptionId: 's1', repoId: 'r1', repo: 'science/grid', title: 'Validate rainfall totals', quote: 'private code' },
+    ] : [], more: false, incomplete: false })
+  })
+  const result = await workspace.discoverLocal('降水变化', signal(), 'rainfall')
+  expect(result.papers).toMatchObject({ status: 'ok', items: [{ id: 'p1', title: 'Rainfall trends' }] })
+  expect(result.repositories).toMatchObject({ status: 'ok', items: [{ id: 's1', name: 'science/grid' }] })
+  expect(JSON.stringify(result)).not.toContain('private')
+  expect(server.attempts).toEqual(modules)
+  expect(server.view().picks).toEqual([])
+})
+
+it('never issues a GitHub read that would trigger private visibility checks and respects cancellation', async () => {
+  server.privateMode()
+  const { workspace } = start()
+  server.local.mockImplementation(() => Response.json({ records: [], incomplete: false }))
+  const result = await workspace.discoverLocal('winter precipitation', signal())
+  expect(result.papers.status).toBe('empty')
+  expect(result.repositories.status).toBe('unavailable')
+  expect(server.local.mock.calls.map(row => row[0])).toEqual(['catalog', 'catalog'])
+  await expect(workspace.discoverLocal('winter precipitation', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  expect(server.local).toHaveBeenCalledTimes(2)
 })
 
 it.each(modules)('keeps the other grants live when %s fails and serializes competing retries', async name => {
