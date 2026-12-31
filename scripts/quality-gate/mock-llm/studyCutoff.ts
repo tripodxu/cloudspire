@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createQualityGateSandbox } from '../sandbox'
 import { researchStudyReply, studyStep, studySynthesis, studyTrigger } from './researchStudy'
 import { interruptedReply, type MockReply, type MockRequest } from './scriptedModel'
-import { startMockLlmServer, type RecordedRequest } from './server'
+import type { RecordedRequest } from './server'
+import { runStudyCli } from './studyCli'
 
 const papers = [
   ['Northern sample', '10.5555/north', 'Results', 'The gain was positive.'],
@@ -108,69 +108,35 @@ function verifyOutput(stdout: string, lines: number[], corrected: boolean) {
 
 /** Each case gets its own process, temporary papers and loopback server. */
 async function runCase(rootDir: string, artifactDir: string, corrected: boolean) {
-  mkdirSync(artifactDir, { recursive: true })
-  const sandbox = createQualityGateSandbox({
-    label: 'study-cutoff', seedProviders: false, sourceConfigDir: join(artifactDir, 'unused-user-config'),
-    source: { PATH: process.env.PATH, SHELL: process.env.SHELL, SYSTEMROOT: process.env.SYSTEMROOT },
-  })
-  const cwd = join(sandbox.home, 'project')
-  const paths = ['north.txt', 'south.txt'].map(name => join(cwd, name))
-  const script = studyTrigger + JSON.stringify([...paths, 'literature'])
   let replaced = false
-  const upstream = startMockLlmServer(request => {
-    if (corrected && !replaced && studySynthesis(request)) {
-      writeFileSync(paths[1]!, [...papers[1]!.slice(0, -1), correction].join('\n'))
-      replaced = true
-    }
-    return studyCutoffReply(request, script, corrected ? paths[1] : undefined)
-  })
-  let child: ReturnType<typeof Bun.spawn> | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    mkdirSync(cwd)
+  const { exit, stdout, stderr, requests } = await runStudyCli(rootDir, artifactDir, 'study-cutoff', cwd => {
+    const paths = ['north.txt', 'south.txt'].map(name => join(cwd, name))
+    const script = studyTrigger + JSON.stringify([...paths, 'literature'])
     for (const [i, paper] of papers.entries()) writeFileSync(paths[i]!, paper.join('\n'))
-    child = Bun.spawn([
-      process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload', join(rootDir, 'preload.ts'),
-      join(rootDir, 'src/entrypoints/cli.tsx'), '--print', '--model', 'mock-model', '--max-turns', '12',
-      '--tools', 'Read,ResearchStudy', '--allowedTools', 'Read,ResearchStudy',
-      '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
-      'Compare the original findings in north.txt and south.txt. Explain any conflicting results.',
-    ], {
-      cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
-      env: {
-        ...sandbox.env, CI: '1', CALLER_DIR: cwd, CLOUDSPIRE_SKIP_DOTENV: '1',
-        ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-study-cutoff-key',
-        CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1',
-        DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
+    return {
+      prompt: 'Compare the original findings in north.txt and south.txt. Explain any conflicting results.',
+      reply(request) {
+        if (corrected && !replaced && studySynthesis(request)) {
+          writeFileSync(paths[1]!, [...papers[1]!.slice(0, -1), correction].join('\n'))
+          replaced = true
+        }
+        return studyCutoffReply(request, script, corrected ? paths[1] : undefined)
       },
-    })
-    timer = setTimeout(() => child?.kill('SIGKILL'), 45_000)
-    const [exit, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-    ])
-    writeFileSync(join(artifactDir, 'cli.log'), stdout + '\n' + stderr)
-    if (corrected) {
-      assert.ok(replaced, 'the CLI must first complete a two-objective review')
-      verifyCorrection(upstream.requests)
     }
-    const cutoffs = upstream.requests.filter(row => row.stopReason === 'max_tokens')
-    assert.ok(cutoffs.length >= 2 && cutoffs.length <= 4, `Expected bounded consecutive cutoffs, got ${cutoffs.length}. ${stderr}`)
-    assert.ok(cutoffs.every(row => row.stream && row.outcome === 'completed'))
-    const review = studySynthesis(cutoffs[0]!.body)
-    assert.equal(review?.assessments[0].synthesis.conflict, true)
-    const lines = review.assessments[0].links.map((link: { line: number }) => link.line)
-    assert.deepEqual(lines, papers.map(paper => paper.length))
-    assert.equal(exit, 1, 'an output limit must remain a CLI failure')
-    verifyOutput(stdout, lines, corrected)
-  } finally {
-    clearTimeout(timer)
-    if (child?.exitCode === null) { child.kill('SIGKILL'); await child.exited }
-    await upstream.stop()
-    const mutations = sandbox.detectUserStateMutations()
-    sandbox.cleanup()
-    assert.deepEqual(mutations, [], 'study cutoff scenario mutated user state')
+  })
+  if (corrected) {
+    assert.ok(replaced, 'the CLI must first complete a two-objective review')
+    verifyCorrection(requests)
   }
+  const cutoffs = requests.filter(row => row.stopReason === 'max_tokens')
+  assert.ok(cutoffs.length >= 2 && cutoffs.length <= 4, `Expected bounded consecutive cutoffs, got ${cutoffs.length}. ${stderr}`)
+  assert.ok(cutoffs.every(row => row.stream && row.outcome === 'completed'))
+  const review = studySynthesis(cutoffs[0]!.body)
+  assert.equal(review?.assessments[0].synthesis.conflict, true)
+  const lines = review.assessments[0].links.map((link: { line: number }) => link.line)
+  assert.deepEqual(lines, papers.map(paper => paper.length))
+  assert.equal(exit, 1, 'an output limit must remain a CLI failure')
+  verifyOutput(stdout, lines, corrected)
 }
 
 export async function runStudyCutoffScenario(rootDir: string, artifactDir: string) {

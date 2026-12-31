@@ -26,6 +26,7 @@ import {
 } from './scriptedModel'
 import { startMockLlmServer, type MockLlmServer, type RecordedRequest } from './server'
 import { studyCutoffReply } from './studyCutoff'
+import { studyFeasibilityReply } from './studyFeasibility'
 import { LIVE_AGENT_FLOW_SCENARIOS } from '../agent-flow/liveScenarios'
 
 const AGENT_TOOLS = [{ name: 'Bash' }, { name: 'Write' }, { name: 'Read' }]
@@ -53,6 +54,44 @@ function agentRequest(messages: MockRequest['messages']): MockRequest {
 }
 
 describe('scripted model', () => {
+  test('feasibility replay takes the complete source ID from the new reminder, never the file or past messages', () => {
+    const hint = (id: string) => 'Research feasibility check. Already read numeric table receipt IDs: ' + id + '.'
+    const source = '78fb2135df34b7ae1c82a30e'
+    const stale = hint('ac6b9509f440ceb669bc1d73')
+    const run = (text: string) => studyFeasibilityReply({
+      tools: [{ name: 'ResearchStudy' }],
+      messages: [
+        { role: 'user', content: stale },
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'toolu_study_sample', content: stale },
+          { type: 'text', text },
+        ] },
+      ],
+    }, 'samples.csv')
+    expect(run('')).toMatchObject({ stopReason: 'end_turn' })
+    expect(run(hint(source.slice(0, 12)))).toMatchObject({ stopReason: 'end_turn' })
+    expect(run(hint(source))).toMatchObject({ content: [
+      { name: 'ResearchStudy', input: { action: 'analyze', source } },
+    ] })
+  })
+
+  test('feasibility replay cites the calculation receipt and only reports a reviewed number', () => {
+    const run = (key: string, body: object) => studyFeasibilityReply({ messages: [
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_study_' + key, content: JSON.stringify(body) }] },
+    ] }, 'samples.csv')
+    const score = { status: 'computed', sourceHash: 'db78b1970408' }
+    expect(run('score', score)).toMatchObject({ stopReason: 'end_turn' })
+    const id = '5500ffaff0d9a5269284bd42'
+    expect(run('score', { ...score, id })).toMatchObject({ content: [
+      { name: 'ResearchStudy', input: { action: 'review', assessments: [
+        { verdict: 'inconclusive', basis: { id, metric: 'paired.mae' } },
+      ] } },
+    ] })
+    const assessments = [{ links: [{ value: 6.75 }] }]
+    expect(run('judgement', { status: 'revise', assessments })).toMatchObject({ content: [{ text: 'Review failed' }] })
+    expect(run('judgement', { status: 'partial', assessments })).toMatchObject({ content: [{ text: expect.stringContaining('6.75') }] })
+  })
+
   test('the research script uses the CLI receipt and stops if Read is not complete', () => {
     const prompt = { role: 'user', content: 'MOCK_RESEARCH_STUDY ["first.csv","check.csv"]' }
     const tools = [...AGENT_TOOLS, { name: 'ResearchStudy' }]
