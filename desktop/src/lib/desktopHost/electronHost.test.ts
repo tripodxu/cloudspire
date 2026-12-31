@@ -64,6 +64,27 @@ describe('electron desktop host', () => {
       [ELECTRON_IPC_CHANNELS.filesListResearchData, folder]))
   })
 
+  it('contains stale preview replies and missing scoped read channels without a direct-file fallback', async () => {
+    const directory = '/tmp/runs'
+    const version = 'b'.repeat(64)
+    const invoke = vi.fn().mockResolvedValueOnce({ version: 'c'.repeat(64), text: 'wrong file', truncated: false })
+      .mockResolvedValueOnce({ version, text: 'x'.repeat(32769), truncated: true })
+      .mockRejectedValueOnce(new Error('ENOENT ' + directory))
+      .mockResolvedValueOnce({ name: '/tmp/runs/doc.pdf', data: 'test' })
+      .mockImplementationOnce(() => { throw Error('Missing channel') })
+    const { readResearchResource, readResearchPaper } = createElectronHost({ invoke, subscribe: vi.fn() }).files
+    for (const name of ['run.py', 'notes.txt', 'report.md', '../bad.py', 'code.ipynb']) {
+      await expect(readResearchResource!(directory, name, version)).resolves.toBeNull()
+    }
+    for (const name of ['doc.pdf', 'study.pdf', '../outside.pdf']) {
+      await expect(readResearchPaper!(directory, name, version)).resolves.toBeNull()
+    }
+    expect(invoke.mock.calls.map(([channel]) => channel)).toEqual([
+      ...Array(3).fill(ELECTRON_IPC_CHANNELS.filesReadResearchResource),
+      ...Array(2).fill(ELECTRON_IPC_CHANNELS.filesReadResearchPaper),
+    ])
+  })
+
   it('passes only an explicit local directory to resource discovery and does not expose IPC errors', async () => {
     const folder = 'D:/本机/资料'
     const listing = { resources: [], coverage: { directories: 1, scanned: 0, candidates: 0, skipped: 0, truncated: false } }

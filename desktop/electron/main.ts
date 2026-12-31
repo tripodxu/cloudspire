@@ -1202,6 +1202,10 @@ function registerIpcHandlers() {
     researchFiles.listResearchData(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.filesListResearchResources, (_event, payload) =>
     researchFiles.listResearchResources(payload))
+  registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchResource, (_event, payload) =>
+    researchFiles.readResearchResource(payload))
+  registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchPaper, (_event, payload) =>
+    researchFiles.readResearchPaper(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState, async () => (await getIdlePowerService()).getState())
   registerHandler(ELECTRON_IPC_CHANNELS.powerConfigureIdleAction, async (_event, payload) => (await getIdlePowerService()).configure(payload as IdlePowerSettings))
   registerHandler(ELECTRON_IPC_CHANNELS.powerCancelIdleAction, async () => { (await getIdlePowerService()).cancel() })

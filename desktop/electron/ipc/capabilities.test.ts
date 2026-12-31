@@ -43,6 +43,29 @@ describe('Electron IPC capabilities', () => {
     ]) expect(validateElectronIpcPayload(channel, value)).toBe(false)
   })
 
+  it('requires a versioned relative selection on separate main-frame preview and paper channels', () => {
+    const preview = ELECTRON_IPC_CHANNELS.filesReadResearchResource
+    const paper = ELECTRON_IPC_CHANNELS.filesReadResearchPaper
+    const base = { directory: 'D:\\研究 资料', version: 'a1'.repeat(32) }
+    for (const channel of [preview, paper]) {
+      expect(isElectronIpcChannel(channel)).toBe(true)
+      expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+      expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
+      const input = { ...base, name: channel === paper ? 'papers/a.pdf' : 'notes/analysis.md' }
+      expect(validateElectronIpcPayload(channel, input)).toBe(true)
+      for (const value of [input.name, null, { ...input, version: 'A'.repeat(64) }, { ...input, version: 'a'.repeat(63) },
+        { ...input, directory: 'relative' }, { ...input, outside: true }, { ...input, directory: '//server/share' },
+        { ...input, name: '../' + input.name }, { ...input, name: 'node_modules/' + input.name }]) {
+        expect(validateElectronIpcPayload(channel, value)).toBe(false)
+      }
+    }
+    for (const name of ['data.csv', 'paper.pdf', 'data.nc', 'a.ipynb', 'notes\\a.py', 'run/.keys/a.md',
+      'notes/CON.txt', 'notes/FILE~1.py', 'run/a:stream.txt', 'a/credentials.txt', 'private_key.txt', 'secrets/run.py']) {
+      expect(validateElectronIpcPayload(preview, { ...base, name })).toBe(false)
+    }
+    expect(validateElectronIpcPayload(paper, { ...base, name: 'notes.md' })).toBe(false)
+  })
+
   it('accepts only explicit research paths in the main desktop frame', () => {
     const read = ELECTRON_IPC_CHANNELS.filesReadResearchFile
     const list = ELECTRON_IPC_CHANNELS.filesListResearchPapers

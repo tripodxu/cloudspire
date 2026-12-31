@@ -14,6 +14,8 @@ describe('desktop host contract', () => {
     await expect(browserHost.files.readResearchTableHeader('/tmp/real.csv')).resolves.toBeNull()
     await expect(browserHost.files.listResearchPapers('/tmp')).resolves.toBeNull()
     await expect(browserHost.files.listResearchData('/tmp')).resolves.toBeNull()
+    expect(browserHost.files.readResearchResource).toBeUndefined()
+    expect(browserHost.files.readResearchPaper).toBeUndefined()
     await expect(browserHost.files.inspectResearchDataset('/tmp/real.nc'))
       .rejects.toEqual(new Error('Research dataset unavailable'))
   })

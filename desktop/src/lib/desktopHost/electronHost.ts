@@ -12,7 +12,7 @@ import {
 } from '../../../electron/ipc/channels'
 import { validateElectronIpcPayload } from '../../../electron/ipc/capabilities'
 import type { ResearchDatasetMetadata } from './researchDataset'
-import type { ResearchResourceListing } from './researchResources'
+import { researchPreviewBytes, type ResearchResourceListing, type ResearchResourcePreview } from './researchResources'
 
 export type ElectronHostBridge = {
   invoke<T>(channel: ElectronIpcChannel, payload?: unknown): Promise<T>
@@ -168,6 +168,28 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
         try {
           return await invoke<ResearchResourceListing | null>(ELECTRON_IPC_CHANNELS.filesListResearchResources,
             scope ? { directory, scope } : directory)
+        } catch {
+          return null
+        }
+      },
+      async readResearchResource(directory, name, version) {
+        try {
+          const item = await invoke<ResearchResourcePreview | null>(ELECTRON_IPC_CHANNELS.filesReadResearchResource,
+            { directory, name, version })
+          if (!item || item.version !== version || typeof item.truncated !== 'boolean' ||
+            typeof item.text !== 'string' || !item.text || item.text.length > researchPreviewBytes ||
+            new TextEncoder().encode(item.text).length > researchPreviewBytes) return null
+          return { version, text: item.text, truncated: item.truncated }
+        } catch {
+          return null
+        }
+      },
+      async readResearchPaper(directory, name, version) {
+        try {
+          const item = await invoke<{ name: string; data: string } | null>(ELECTRON_IPC_CHANNELS.filesReadResearchPaper,
+            { directory, name, version })
+          return item && item.name === name.split('/').at(-1) && typeof item.data === 'string' && item.data
+            ? { name: item.name, data: item.data } : null
         } catch {
           return null
         }

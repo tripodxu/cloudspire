@@ -14,10 +14,15 @@ export type LocalResearchResource = {
   /** Relative to the submitted directory. Always uses forward slashes. */
   name: string
   size: number
+  /** Local selection binding only. Older hosts may omit it. */
+  version?: string
   title?: string
   keywords?: string[]
 }
 export type ResearchResourceListing = { resources: LocalResearchResource[]; coverage: ResourceCoverage }
+export type ResearchResourcePreview = { version: string; text: string; truncated: boolean }
+export type ResearchResourceSelection = { directory: string; name: string; version: string }
+export const researchPreviewBytes = 32 * 1024
 
 export const resourceLimits = { depth: 4, directories: 80, scanned: 2000, candidates: 256 } as const
 
@@ -70,6 +75,20 @@ export function resourcePath(root: string, name: string) {
   const path = root.replace(/[\\/]$/, '') + '/' + name
   if (!isResearchDirectoryPath(path)) return
   return windows && root.includes('\\') ? path.replace(/\//g, '\\') : path
+}
+
+const sensitivePart = /(?:^|[ ._-])(?:api[ _-]?keys?|credentials?|passwords?|passwd|private[ _-]?keys?|secrets?|tokens?|id_(?:rsa|dsa|ecdsa|ed25519)|密钥|密码|令牌)(?:[ ._-]|$)/i
+
+/** Only relative names from a bounded listing. No generic absolute text reader. */
+export function isResourceSelection(value: unknown, paper: boolean): value is ResearchResourceSelection {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, 'directory') || !Object.hasOwn(value, 'name') || !Object.hasOwn(value, 'version')) return false
+  const { directory, name, version } = value as Partial<ResearchResourceSelection>
+  if (typeof directory !== 'string' || typeof name !== 'string' || typeof version !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(version) || !resourcePath(directory, name) ||
+    name.split('/').some(part => sensitivePart.test(part)) || directory.split(/[\\/]/).some(part => sensitivePart.test(part))) return false
+  const kind = resourceKind(name)
+  return paper ? kind === 'paper' : (kind === 'analysis' || kind === 'code' || kind === 'note') && !/\.ipynb$/i.test(name)
 }
 
 // These are optional, untrusted title/keyword hints. Never forward code,

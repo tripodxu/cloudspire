@@ -31,6 +31,8 @@ export const ELECTRON_IPC_CHANNELS = {
   filesListResearchPapers: 'desktop:files:list-research-papers',
   filesListResearchData: 'desktop:files:list-research-data',
   filesListResearchResources: 'desktop:files:list-research-resources',
+  filesReadResearchResource: 'desktop:files:read-research-resource',
+  filesReadResearchPaper: 'desktop:files:read-research-paper',
   powerSetPreventSleepWhileRunning: 'desktop:power:set-prevent-sleep-while-running',
   powerGetIdleActionState: 'desktop:power:get-idle-action-state',
   powerConfigureIdleAction: 'desktop:power:configure-idle-action',

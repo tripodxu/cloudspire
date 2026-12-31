@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import fs, { type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -6,14 +7,30 @@ import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath, isR
 import { inspectResearchDatasetHeader } from './researchDataset'
 import { resourceHints } from './researchHints'
 import {
-  isResearchResourceDirectory, isResourceRequest, resourceKind, resourceLimits, resourcePath,
-  type LocalResearchResource, type ResearchResourceListing,
+  isResearchResourceDirectory, isResourceRequest, isResourceSelection, researchPreviewBytes,
+  resourceKind, resourceLimits, resourcePath, type LocalResearchResource, type ResearchResourceListing,
+  type ResearchResourcePreview,
 } from '../../src/lib/desktopHost/researchResources'
 
 const MAX_PDF_BYTES = 32 * 1024 * 1024
 const MAX_TABLE_BYTES = 12 * 1024
 const LIST_LIMIT = 65 // 64 accepted sources and one overflow signal
 const DATA_LIST_LIMIT = 5 // four accepted data files and one overflow signal
+
+// Only a successful listing hands a binding to the renderer. The key stays
+// in this host instance, without retaining paths or a cache of file bodies.
+type SelectionScope = { key: Buffer; root: string; directory: BigIntStats }
+function resourceVersion({ key, root, directory }: SelectionScope, name: string, file: BigIntStats) {
+  const identity = [directory.dev, directory.ino, file.dev, file.ino, file.size,
+    file.birthtimeNs, file.ctimeNs, file.mtimeNs].map(String)
+  return createHmac('sha256', key).update(JSON.stringify([root, name, ...identity])).digest('hex')
+}
+
+function resourceRoot(directory: string) {
+  // Only called after isResourceRequest / isResourceSelection. Volume roots
+  // are not eligible. Treat an optional trailing separator consistently.
+  return path.normalize(directory).replace(/[\\/]$/, '')
+}
 
 // Reject non-native paths, links (including parent junctions), and drives
 // which resolve to UNC shares. Never turn a relative request into an absolute
@@ -42,20 +59,25 @@ function decodeTable(bytes: Buffer, delimiter: string) {
     text.split(/[\r\n]/, 1)[0]?.includes(delimiter) ? text : null
 }
 
+function sameFile(stat: BigIntStats, before: BigIntStats) {
+  return stat.isFile() && stat.dev === before.dev && stat.ino === before.ino && stat.birthtimeNs === before.birthtimeNs &&
+    stat.nlink === 1n && stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs
+}
+
 // Keep the reader on the validated descriptor. Verify both the descriptor
 // and named file before and after reading, even if the path was replaced.
 async function withCheckedFile<T>(
   file: string, maxBytes: number, inspect: (source: FileHandle, size: number) => Promise<T | null>,
+  matches?: (stat: BigIntStats) => boolean,
 ) {
   const before = await fs.lstat(file, { bigint: true })
-  if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > maxBytes) return null
+  if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > maxBytes ||
+    (matches && !matches(before))) return null
   const flags = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
   const source = await fs.open(file, constants.O_RDONLY | flags)
   try {
-    const same = (stat: BigIntStats) => stat.isFile() && stat.dev === before.dev && stat.ino === before.ino &&
-      stat.nlink === 1n && stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs
-    const unchanged = async () => same(await source.stat({ bigint: true })) &&
-      same(await fs.lstat(file, { bigint: true })) && path.relative(file, await fs.realpath(file)) === ''
+    const unchanged = async () => sameFile(await source.stat({ bigint: true }), before) &&
+      sameFile(await fs.lstat(file, { bigint: true }), before) && path.relative(file, await fs.realpath(file)) === ''
     if (!await unchanged()) return null
     const result = await inspect(source, Number(before.size))
     return await unchanged() ? result : null
@@ -64,35 +86,40 @@ async function withCheckedFile<T>(
   }
 }
 
-async function readChecked(file: string, headerOnly = false) {
+async function readPrefix(source: FileHandle, length: number) {
+  const bytes = Buffer.allocUnsafe(length)
+  let offset = 0
+  while (offset < bytes.length) {
+    const { bytesRead } = await source.read(bytes, offset, bytes.length - offset, offset)
+    if (!bytesRead) return null
+    offset += bytesRead
+  }
+  return bytes
+}
+
+async function readChecked(file: string, headerOnly = false, matches?: (stat: BigIntStats) => boolean) {
   const pdf = /\.pdf$/i.test(file)
   return withCheckedFile(file, pdf ? MAX_PDF_BYTES : MAX_TABLE_BYTES, async (source, size) => {
-    const bytes = Buffer.allocUnsafe(headerOnly ? 8 : size)
-    let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await source.read(bytes, offset, bytes.length - offset)
-      if (!bytesRead) return null
-      offset += bytesRead
-    }
+    const bytes = await readPrefix(source, headerOnly ? 8 : size)
+    if (!bytes) return null
     if (pdf) return /^%PDF-\d\.\d/.test(bytes.toString('latin1', 0, 8)) ? bytes : null
     return decodeTable(bytes, /\.tsv$/i.test(file) ? '\t' : ',') ? bytes : null
-  })
+  }, matches)
 }
 
-async function resourceFile(file: string, name: string, kind: LocalResearchResource['kind']) {
-  const stat = await fs.lstat(file, { bigint: true })
-  if (!stat.isFile() || stat.nlink !== 1n || stat.size <= 0n || stat.size > Number.MAX_SAFE_INTEGER ||
+async function resourceFile(file: string, name: string, kind: LocalResearchResource['kind'], scope: SelectionScope) {
+  const before = await fs.lstat(file, { bigint: true })
+  if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > Number.MAX_SAFE_INTEGER ||
     path.relative(file, await fs.realpath(file)) !== '') return null
-  const item = { name, kind, size: Number(stat.size) }
+  const item = { name, kind, size: Number(before.size), version: resourceVersion(scope, name, before) }
   if (kind === 'dataset' || kind === 'table') return item
-  return withCheckedFile(file, kind === 'paper' ? MAX_PDF_BYTES : Number.MAX_SAFE_INTEGER, async (source, size) => {
-    if (size !== item.size) return null
+  return withCheckedFile(file, kind === 'paper' ? MAX_PDF_BYTES : Number.MAX_SAFE_INTEGER, async source => {
     const hints = await resourceHints(source, item)
     return hints && { ...item, ...hints }
-  })
+  }, stat => sameFile(stat, before))
 }
 
-async function discoverLocal(root: string, local: () => boolean, dataOnly: boolean): Promise<ResearchResourceListing | null> {
+async function discoverLocal(root: string, local: () => boolean, dataOnly: boolean, key: Buffer): Promise<ResearchResourceListing | null> {
   const resources: LocalResearchResource[] = []
   const coverage = { directories: 0, scanned: 0, candidates: 0, skipped: 0, truncated: false }
   const queue = [{ directory: root, prefix: '', depth: 0 }]
@@ -146,7 +173,7 @@ async function discoverLocal(root: string, local: () => boolean, dataOnly: boole
         coverage.truncated = true
         break directories
       }
-      const item = await resourceFile(file, name, kind).catch(() => null)
+      const item = await resourceFile(file, name, kind, { key, root, directory: inspected.get(root)! }).catch(() => null)
       if (item) resources.push(item)
       else coverage.skipped++
     }
@@ -158,7 +185,32 @@ async function discoverLocal(root: string, local: () => boolean, dataOnly: boole
   return { resources, coverage }
 }
 
+function sensitivePreview(text: string) {
+  // "Basic statistics" is an ordinary heading. HTTP Basic credentials
+  // encode a colon separating the identity and password.
+  for (const match of text.matchAll(/\bbasic[ \t]+([a-z\d+/]{4,}={0,2})/gi)) {
+    if (Buffer.from(match[1]!, 'base64').includes(':')) return true
+  }
+  return /-----BEGIN [A-Z0-9 -]{0,48}PRIVATE KEY(?: BLOCK)?-----/i.test(text) ||
+    /(?:\bbearer\s+[a-z\d+._~\/-]{6,}|[a-z][\w+.-]{0,24}:\/\/[^\s/:@]+:[^\s/@]+@)/i.test(text) ||
+    /\b(?:machine\s+\S+|default)\s+(?:login\s+\S+\s+)?password\s+\S+/i.test(text) ||
+    /(?:\b|_)(?:gh[opusr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA|AIza)[a-z\d_-]{12,}/i.test(text) ||
+    /(?:^|[^\p{L}\d])(?:api[ _-]?key|(?:secret[ _-]?)?access[ _-]?key(?:[ _-]?id)?|(?:auth|access|refresh|session)?[ _-]?token|passwd|password|(?:client[ _-]?)?secret(?:[ _-]?key)?|authorization|cookie|private[ _-]?key|密钥|密码|令牌)["']?\s*[:=：]/iu.test(text)
+}
+
+async function preview(source: FileHandle, size: number, version: string): Promise<ResearchResourcePreview | null> {
+  const bytes = await readPrefix(source, Math.min(size, researchPreviewBytes))
+  if (!bytes) return null
+  const truncated = bytes.length < size
+  // Do not read past the limit to complete a split UTF-8 code point.
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated })
+  if (!text.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(text) ||
+    sensitivePreview(text)) return null
+  return { text, truncated, version }
+}
+
 export function createResearchFiles(local: () => boolean) {
+  const key = randomBytes(32)
   // Keep at most one PDF buffer in this process. Neither a profile switch
   // during a read nor a queued request can deliver local data to a remote host.
   let tail = Promise.resolve()
@@ -174,7 +226,30 @@ export function createResearchFiles(local: () => boolean) {
     tail = result.then(() => { pending-- })
     return result
   }
+  function selected<T>(input: unknown, paper: boolean,
+    read: (file: string, matches: (stat: BigIntStats) => boolean, version: string) => Promise<T | null>) {
+    return submit(async () => {
+      if (!isResourceSelection(input, paper)) return null
+      const { directory, name, version } = input
+      const root = resourceRoot(directory)
+      const file = resourcePath(root, name)
+      if (!file || !await localDirectory(path.dirname(file))) return null
+      const scope = { key, root, directory: await fs.lstat(root, { bigint: true }) }
+      if (!scope.directory.isDirectory() || !local()) return null
+      return read(file, stat => resourceVersion(scope, name, stat) === version, version)
+    })
+  }
   return {
+    readResearchResource(input: unknown) {
+      return selected(input, false, (file, matches, version) => withCheckedFile(file, Number.MAX_SAFE_INTEGER,
+        (source, size) => preview(source, size, version), matches))
+    },
+    readResearchPaper(input: unknown) {
+      return selected(input, true, async (file, matches) => {
+        const bytes = await readChecked(file, false, matches)
+        return bytes && { name: path.basename(file), data: bytes.toString('base64') }
+      })
+    },
     readResearchFile(absolutePath: unknown) {
       return submit(async () => {
         if (!isResearchFilePath(absolutePath)) return null
@@ -229,7 +304,7 @@ export function createResearchFiles(local: () => boolean) {
       return submit(async () => {
         if (!isResourceRequest(input)) return null
         const directory = typeof input === 'string' ? input : input.directory
-        return discoverLocal(path.normalize(directory), local, typeof input !== 'string')
+        return discoverLocal(resourceRoot(directory), local, typeof input !== 'string', key)
       })
     },
     listResearchPapers(absoluteDirectory: unknown) {

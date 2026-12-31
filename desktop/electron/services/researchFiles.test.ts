@@ -385,6 +385,7 @@ describe('local research file bridge', () => {
       expect.objectContaining({ name: 'notes/stations.csv', kind: 'table' }),
     ]))
     const exposed = JSON.stringify(result)
+    expect(result?.resources.every(item => /^[0-9a-f]{64}$/.test(item.version!))).toBe(true)
     expect(exposed).not.toMatch(/Hidden|hidden|private|alias|hard\.py|bad\.pdf|api_key|RuntimeError/)
     expect(exposed).not.toContain(directory)
     expect(result?.coverage).toMatchObject({ directories: 4, truncated: false })
@@ -407,9 +408,147 @@ describe('local research file bridge', () => {
     const host = createElectronHost({ invoke, subscribe: vi.fn() })
     const result = await host.files.listResearchResources!(directory, 'data')
     expect(invoke).toHaveBeenCalledExactlyOnceWith(ELECTRON_IPC_CHANNELS.filesListResearchResources, { directory, scope: 'data' })
-    expect(result?.resources).toEqual([{ name: 'records/a.tsv', size: 3, kind: 'table' }])
+    expect(result?.resources).toEqual([{ name: 'records/a.tsv', size: 3, kind: 'table', version: expect.stringMatching(/^[0-9a-f]{64}$/) }])
     expect(open).not.toHaveBeenCalled()
     await expect(files.listResearchResources({ directory, scope: 'all' })).resolves.toBeNull()
+  })
+
+  it('previews only listed resources by exact root, name and version, keeping the inventory body free', async () => {
+    const name = 'runs/code.py'
+    const text = '# Radar experiment\nraise RuntimeError("must not execute")'
+    const paper = 'runs/sample.PDF'
+    await fs.mkdir(path.join(directory, 'runs'))
+    await save(name, text)
+    await save(paper, pdf)
+    await save('code.py', '# Not the same script')
+    await save('report.md', '# Negative result\nNo improvement')
+    const invoke = vi.fn().mockImplementation((channel, input) => {
+      if (channel === ELECTRON_IPC_CHANNELS.filesReadResearchResource) return files.readResearchResource(input)
+      if (channel === ELECTRON_IPC_CHANNELS.filesReadResearchPaper) return files.readResearchPaper(input)
+      throw Error('Unexpected fallback')
+    })
+    const { readResearchResource, readResearchPaper } = createElectronHost({ invoke, subscribe: vi.fn() }).files
+    const listing = await files.listResearchResources(directory + path.sep)
+    const versionOf = (file: string) => listing!.resources.find(item => item.name === file)!.version!
+    expect(JSON.stringify(listing)).not.toMatch(/RuntimeError|No improvement/)
+    const version = versionOf(name)
+    expect(version).toMatch(/^[a-f0-9]{64}$/)
+    await expect(readResearchResource!(directory, name, version)).resolves.toEqual({ version, text, truncated: false })
+    await expect(readResearchResource!(directory, 'report.md', versionOf('report.md'))).resolves.toMatchObject({ text: '# Negative result\nNo improvement' })
+    await expect(readResearchPaper!(directory, paper, versionOf(paper))).resolves.toEqual({
+      name: 'sample.PDF', data: pdf.toString('base64'),
+    })
+    const fresh = createResearchFiles(() => true)
+    await expect(fresh.readResearchResource({ directory, name, version })).resolves.toBeNull()
+    await expect(readResearchResource!(directory, 'code.py', version)).resolves.toBeNull()
+    await expect(readResearchResource!(path.join(directory, 'runs'), 'code.py', version)).resolves.toBeNull()
+    await expect(readResearchResource!(directory, name, '0'.repeat(64))).resolves.toBeNull()
+    await expect(readResearchPaper!(directory, paper, version)).resolves.toBeNull()
+    await expect(readResearchResource!(directory, paper, versionOf(paper))).resolves.toBeNull()
+    expect(invoke.mock.calls[0]).toEqual([ELECTRON_IPC_CHANNELS.filesReadResearchResource, { directory, name, version }])
+  })
+
+  it('rejects same-sized replacements, linked paths and stale paper versions, but preserves direct PDF reads', async () => {
+    const original = await save('old.pdf', pdf)
+    const sibling = await save('sibling.pdf', pdf)
+    const changed = await save('change.md', 'before')
+    const linked = await save('linked.txt', 'notes')
+    const sub = path.join(directory, 'sub')
+    const moved = path.join(directory, 'moved')
+    await fs.mkdir(sub)
+    await save('sub/notes.md', 'notes')
+    const listing = await files.listResearchResources(directory)
+    const request = (name: string) => ({ directory, name, version: listing!.resources.find(item => item.name === name)!.version })
+    await fs.rename(sibling, original)
+    await fs.writeFile(changed, 'after!')
+    await fs.utimes(changed, new Date(0), new Date(0))
+    await fs.link(linked, path.join(directory, 'extra.txt'))
+    await fs.rename(sub, moved)
+    await fs.symlink(moved, sub, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(files.readResearchPaper(request('old.pdf'))).resolves.toBeNull()
+    for (const name of ['change.md', 'linked.txt', 'sub/notes.md']) {
+      await expect(files.readResearchResource(request(name))).resolves.toBeNull()
+    }
+    await expect(files.readResearchFile(original)).resolves.toEqual({ name: 'old.pdf', data: pdf.toString('base64') })
+  })
+
+  it('reads only a bounded UTF-8 prefix and refuses binary, notebook, credential and key material', async () => {
+    const prefix = 'a'.repeat(32 * 1024 - 1)
+    await save('README.md', prefix + '雨' + 'x'.repeat(4096))
+    await save('bad.md', Buffer.from([0xc2, 0x20]))
+    await save('binary.py', '# run\n\0payload')
+    await save('analysis.ipynb', '{"cells":[]}')
+    await save('plain.txt', 'API_KEY = "do-not-expose"')
+    await save('summary.rmd', 'normal\n' + 'x'.repeat(4500) + '\n-----BEGIN OPENSSH PRIVATE KEY-----')
+    await save('result.md', 'Authorization: Bearer abcdefg')
+    await save('remote.py', 'url = "https://user:pass@example.invalid/file"')
+    await save('data.csv', 'x,y')
+    const listing = await files.listResearchResources(directory)
+    const nativeOpen = fs.open
+    let reads: unknown[][] = []
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await nativeOpen(...args)
+      reads = vi.spyOn(handle, 'read').mock.calls
+      return handle
+    })
+    const version = listing!.resources.find(row => row.name === 'README.md')!.version
+    await expect(files.readResearchResource({ directory, name: 'README.md', version })).resolves.toEqual({
+      text: prefix, version, truncated: true,
+    })
+    expect(reads.reduce((sum, [, , count]) => sum + Number(count), 0)).toBe(32 * 1024)
+    for (const item of listing!.resources.filter(row => row.name !== 'README.md')) {
+      await expect(files.readResearchResource({ directory, name: item.name, version: item.version })).resolves.toBeNull()
+    }
+  })
+
+  it('keeps ordinary scientific headings while declining common structured secrets', async () => {
+    const text = '# Basic statistics\n降水观测的检验统计量'
+    await save('readme.md', text)
+    await save('config.py', 'clientSecret = "testonly"')
+    await save('keys.txt', 'AWS_SECRET_ACCESS_KEY="testonly"')
+    await save('doc.md', 'machine example.invalid login example password testonly')
+    await save('example.txt', 'Basic ' + Buffer.from('example:testonly').toString('base64'))
+    const listing = await files.listResearchResources(directory)
+    expect(listing?.resources).toHaveLength(5)
+    for (const { name, version } of listing!.resources) {
+      const item = await files.readResearchResource({ directory, name, version })
+      expect(item, name).toEqual(name === 'readme.md' ? { version, text, truncated: false } : null)
+    }
+  })
+
+  it('rechecks the named file after reading its original descriptor and drops a mid-read replacement', async () => {
+    const name = 'notes.md'
+    const file = await save(name, 'initial')
+    const version = (await files.listResearchResources(directory))!.resources[0]!.version
+    const realpath = fs.realpath
+    let changed = false
+    vi.spyOn(fs, 'realpath').mockImplementation(async (...args) => {
+      const result = await realpath(...args)
+      if (!changed && args[0] === file) {
+        changed = true
+        await fs.rename(file, file + '.old')
+        await save(name, 'changed')
+      }
+      return result
+    })
+    await expect(files.readResearchResource({ directory, name, version })).resolves.toBeNull()
+    expect(changed).toBe(true)
+  })
+
+  it('drops a preview and its queued follow-up when the desktop switches away from local mode', async () => {
+    const name = 'notes.md'
+    await save(name, 'observations')
+    const listing = await files.listResearchResources(directory)
+    const input = { directory, name, version: listing!.resources[0]!.version }
+    const nativeOpen = fs.open
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await nativeOpen(...args)
+      local = false
+      return handle
+    })
+    await expect(Promise.all([files.readResearchResource(input), files.readResearchResource(input)]))
+      .resolves.toEqual([null, null])
+    expect(fs.open).toHaveBeenCalledOnce()
   })
 
   it('reports depth truncation explicitly and never follows a newly substituted directory', async () => {
