@@ -1407,6 +1407,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     ]
     return {
       sessionReferences,
+      // A chat selection is inline context, not an upload attachment.
+      mentionDraft: effectiveWorkspaceReferences.length ? undefined : { input: rawInput, mentions: rawMentions },
       serializedText,
       joinedContent,
       displayContent,
@@ -1526,6 +1528,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
 
     const {
       sessionReferences,
+      mentionDraft,
       serializedText,
       joinedContent,
       displayContent,
@@ -1533,7 +1536,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       displayAttachments: visibleAttachmentPayload,
     } = buildComposerPayload(input, mentions, attachments, workspaceReferences)
     const researchSources = [...attachments, ...attachmentPayload.slice(attachments.length)]
-    const route = research.plan(serializedText, researchSources, allSlashCommands)
+    const route = research.plan(serializedText, researchSources, allSlashCommands, mentionDraft)
     if (route?.type === 'error' || (route?.type === 'local' && (sessionReferences.length ||
         workspaceReferences.some(item => item.kind === 'chat-selection') || chatState !== 'idle'))) {
       useUIStore.getState().addToast({
@@ -2010,7 +2013,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       )
       const route = research.plan(payload.serializedText, [
         ...attachmentsRef.current, ...payload.attachments.slice(attachmentsRef.current.length),
-      ])
+      ], undefined, payload.mentionDraft)
       if (blockedQueueEdit(route)) return
       const modelContent = route?.type === 'agent' ? withResearchGuidance(payload.joinedContent) : payload.joinedContent
       if (!isMemberSession) {

@@ -6,7 +6,7 @@ import {
 import { hasResearchLiteral, researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 import { localTerms } from './localDiscovery'
 import { passageMatcher } from './passageMatch'
-import { folderListingScope, folderSubjects } from './intent'
+import { folderListingScope, folderResourceScope, folderSubjects } from './intent'
 import { AssistantSourceError } from './sources'
 
 export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & {
@@ -104,7 +104,9 @@ function searchTerms({ concepts, literal }: ReturnType<typeof termsOf>) {
 type FolderFocus = Pick<FolderDiscovery, 'resources' | 'queries' | 'directed'>
 
 export function focusFolder<T extends FolderFocus>(found: T, question: string): T {
-  const terms = termsOf(question, '')
+  const scope = folderResourceScope(question)
+  if (!scope) return { ...found, resources: [], queries: [], directed: true }
+  const terms = termsOf(scope.text, '')
   if (!terms.concepts.length && !terms.literal.length) return found
   const resources = found.resources.flatMap(row => {
     if (found.directed && !row.matched.length) return []
@@ -145,13 +147,15 @@ export async function discoverFolder(
 ): Promise<FolderDiscovery | null> {
   signal.throwIfAborted()
   const files = getDesktopHost().files
+  const selection = scope === 'auto' ? folderResourceScope(question) : { text: question, kinds: folderSubjects(question) }
+  if (!selection) invalid()
   if (!files.listResearchResources) return null
   if (!isResearchResourceDirectory(folder)) invalid()
   const listing = await (scope === 'data' ? files.listResearchResources(folder, 'data') : files.listResearchResources(folder)).catch(() => null)
   signal.throwIfAborted()
   if (!listing || !Array.isArray(listing.resources) || !validCoverage(listing.coverage, listing.resources.length)) invalid()
   const seen = new Set<string>()
-  const terms = termsOf(question, folder)
+  const terms = termsOf(selection.text, folder)
   const ranked = listing.resources.map(row => {
     const path = row && resourcePath(folder, row.name)
     if (!path || !row.kind || resourceKind(row.name) !== row.kind || !Number.isSafeInteger(row.size) || row.size <= 0) invalid()
@@ -169,7 +173,7 @@ export async function discoverFolder(
     truncated ||= candidates.length > limit
     return candidates.slice(0, limit)
   }
-  const kinds = folderSubjects(question)
+  const { kinds } = selection
   const specific = scope === 'auto' && (kinds.papers || kinds.code || kinds.notes)
   const papers = !specific || kinds.papers ? select(8, 'paper') : []
   const data = !specific || kinds.data ? select(4, 'table', 'dataset') : []

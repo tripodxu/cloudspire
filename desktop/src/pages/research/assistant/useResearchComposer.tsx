@@ -17,7 +17,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, stageRepository, startResearch, unstagePapers, useResearchChannel } from './channel'
-import { hasResearchSource, isFolderStudy, refersToFolderResources, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, isFolderStudy, refersToFolderResources, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type MentionDraft, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 import { requestsPoint, requestsTimeChange } from './tableScope'
 
@@ -133,7 +133,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const asksForRows = (text: string) => !!folder && requestsFolderRows(text) &&
     (!hasResearchSource(text) || isFolderStudy(text) || (requestsPoint(text) && !hasResearchSource(withoutLocalDirectives(text))))
   const reuse = !!slot?.worker?.reusable
-  function plan(text: string, attachments: ComposerSource[], commands?: readonly { name: string }[]) {
+  function plan(text: string, attachments: ComposerSource[], commands?: readonly { name: string }[], draft?: MentionDraft) {
     if (commands?.length && !staged && !attachments.length) {
       const name = spacedDirectoryRoot(text.trim())
       if (name && commands.some(command => command.name === name)) return
@@ -147,7 +147,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       if (!attachments.length && !hasResearchSource(text)) return
       // Switching profile or losing access to a local worker must not turn
       // a private analysis into a chat upload. Public links still work.
-      const route = planResearch({ text, attachments, workDir, enabled: false, reuse: false })
+      const route = planResearch({ text, attachments, workDir, enabled: false, reuse: false,
+        draft: visible && !slot?.enabled && !armedDraft ? draft : undefined })
       if (route?.type === 'error') return route
       if (route?.type === 'local' && (route.localOnly || route.folders.length || route.papers.some(paper => 'path' in paper))) {
         return { type: 'error', key: 'research.assistant.pathError' } as const
@@ -179,7 +180,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     }
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
-      text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
+      text, attachments, workDir, enabled, reuse, draft, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
       pendingInventory, pendingFolder: !!folder, pendingResources: !!folder?.resources,
       index: slot?.index, catalog: enabled && (!sessionId || !!slot?.workspace),
     })

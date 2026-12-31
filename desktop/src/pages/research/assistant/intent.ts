@@ -3,6 +3,7 @@ import { withoutMeasurementSlash, withoutResearchSourceScope } from '../../../..
 export { withoutLocalDirectives }
 import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
+import { findMentionRanges, mentionModelText, type ComposerMention } from '@/lib/composerMentions'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
 import { inventoryQuestion, rowMetric } from './inventoryScope'
@@ -525,9 +526,34 @@ const namesOnly = /(?:只|仅|僅)(?:要|需)?(?:列|[盘盤][点點]|查[找询
 const viewOnly = /(?:只|仅|僅)(?:要|需)?看/u
 const viewContent = /看[^，。；\n]{0,64}(?:[原正全]文|[内內]容|片段|摘要|段落|[结結][论論]|方法|源代[码碼])/u
 const resourceInventory = /哪些|哪[几幾]|多少|[几幾][篇份个個]|[标標][题題]|名称|名稱|列表|\b(?:which|what (?:papers?|files?|scripts?|reports?|notes?|resources?)|how many|names?|titles?)\b/iu
+const limitedReading = /(?:只|[仅僅])(?:要|需|想)?(?:[阅閱]?[读讀]取?|看|列出)|\b(?:(?:only|just) (?:read|list)|(?:read|list) only)\b/iu
+const excludeResource = /(?:不(?:要|用|必|需要)?|勿|(?<!分)[别別])再?(?:[阅閱]?[读讀]取?|查?看|[查找碰管]|打[开開]|包?含|包括|使用|[处處]理)|[排剔]除|去掉|除去|除外|[跳略][过過]|忽略|除(?:了)?(?=[^，。；;\n]{1,48}外)|\b(?:except(?: for)?|exclud(?:ed?|ing)|skip|ignore|without|apart from|rather than|all but|leav(?:e|ing) out|(?:do |does )?not|don['’]t|no)\b\s*(?:(?:read|reading|open|opening|include|including|use|using)\b)?/iu
+const resourceType = /^(?:[论論]文|文[献獻]|文章|pdfs?|papers?|articles?|literature|脚本|腳本|源?代[码碼]|程式|scripts?|(?:source )?code|[报報]告|[笔筆][记記]|[说說]明文[档檔]|reports?|notes?|readme|documentation|[数數][据據]|[观觀][测測]|表格|data(?:sets?)?|observations?|tables?)$/iu
+const stopReading = /^(?:[请請]?(?:全部?|都|全都)?(?:不要?|[别別]|禁止)[阅閱]?[读讀]取?(?:任何)?(?:文件|[资資]料|它[们們])?|(?:please )?(?:do not|don['’]t|never) read(?: (?:anything|any files?|them))?)[。.!！?？]?$/iu
+
+function resourceExclusion(text: string) {
+  const match = excludeResource.exec(text)
+  if (!match) return
+  const tail = text.slice(match.index + match[0].length).trim().replace(/[。.!！?？]+$/u, '')
+  if (!tail && /^(?:除外|excluded)$/iu.test(match[0].trim())) {
+    // For “read the materials, scripts excluded”, the restricted type
+    // precedes the marker. Require its own clause to avoid guessing.
+    const before = text.slice(0, match.index)
+    const index = before.search(/[，,；;\n][^，,；;\n]{1,96}$/u)
+    if (index >= 0) return { index, tail: before.slice(index + 1).trim() }
+  }
+  return { index: match.index, tail: tail.replace(/(?:以|之)?外$/u, '') }
+}
 
 export function refersToFolderResources(text: string) {
-  return readSelection.test(text.trim()) || previousResources.test(text) && (paperSubject.test(text) || materialSubject.test(text) ||
+  const exclusion = resourceExclusion(text)
+  const positive = trimLabel(text.slice(0, exclusion?.index))
+  if (readSelection.test(positive) || stopReading.test(text)) return true
+  // A bounded continuation can omit “those”. A new location or a public
+  // search still has its own source and must not reuse the current folder.
+  const bounded = (limitedReading.test(text) || !!exclusion && (!positive || textOperation.test(text) || folderList.test(text))) &&
+    !hasPathMarker(text) && !repositorySubject.test(positive) && !/公[开開]|[线線]上|在[线線]|\b(?:public|online)\b/iu.test(positive)
+  return (previousResources.test(text) || bounded) && (paperSubject.test(text) || materialSubject.test(text) ||
     codeResource.test(text) || reportResource.test(text.replace(explainResource, ' ')) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
 }
 
@@ -535,17 +561,44 @@ export function folderSubjects(text: string) {
   const papers = paperSubject.test(text) || /\bliterature\b/i.test(text)
   const code = codeResource.test(text)
   const notes = reportResource.test(text.replace(explainResource, ' '))
-  const data = /[数數][据據]|[观觀][测測]|表格|[样樣]本|\b(?:data(?:sets?)?|observations?|tables?|[ct]sv|netcdf)\b/iu.test(text)
+  const data = /(?<!元)[数數][据據]|[观觀][测測]|表格|[样樣]本|\b(?:data(?:sets?)?|observations?|tables?|[ct]sv|netcdf)\b/iu.test(text)
   return { papers, code, notes, data }
+}
+
+// Resolve a negative clause before selecting kinds or ranking filenames.
+// Only complete type names can narrow a selection. Unsupported exclusions
+// (specific authors, individual files, time ranges) must never broaden it.
+export function folderResourceScope(value: string) {
+  const task = discoveryTask(value)
+  const exclusion = resourceExclusion(task)
+  const text = exclusion ? trimLabel(task.slice(0, exclusion.index).replace(/(?:但[是]?|[并並]且?|\bbut)\s*$/iu, '')) : task
+  // “Of the papers and scripts, read only the papers” names both kinds
+  // for context. Only the object of the limited action grants a read.
+  const limit = limitedReading.exec(text)
+  const target = limit ? text.slice(limit.index + limit[0].length).split(/[，,。；;\n]/u, 1)[0]! : text
+  const kinds = folderSubjects(target)
+  if (!exclusion) return { text, kinds, restricted: !!limit && (kinds.papers || kinds.code || kinds.notes) }
+  const names = exclusion.tail.split(/\s*(?:、|和|及|[与與]|以及|或|\band\b|\bor\b)\s*/iu)
+    .map(name => name.replace(/^the\s+/iu, ''))
+  if (!text || !names.every(name => resourceType.test(name))) return
+  const denied = folderSubjects(names.join(' '))
+  if (!kinds.papers && !kinds.code && !kinds.notes && !kinds.data &&
+      (readSelection.test(text) || materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))) {
+    kinds.papers = kinds.code = kinds.notes = true
+  }
+  for (const key of ['papers', 'code', 'notes', 'data'] as const) if (denied[key]) kinds[key] = false
+  if (!kinds.papers && !kinds.code && !kinds.notes) return
+  return { text, kinds, restricted: true }
 }
 
 // A listing refers to the selected files. Leave actual header, field and
 // dataset questions with the existing structural inventory.
 export function folderListingScope(question: string) {
-  const text = withoutLocalDirectives(question)
-  if (!refersToFolderResources(text) || !(folderList.test(text) || namesOnly.test(text) ||
+  const scope = folderResourceScope(question)
+  if (!scope) return
+  const { text, kinds } = scope
+  if (!refersToFolderResources(question) || !(folderList.test(text) || namesOnly.test(text) ||
       viewOnly.test(text) || resourceInventory.test(text))) return
-  const kinds = folderSubjects(text)
   if (!kinds.papers && !kinds.code && !kinds.notes &&
       (kinds.data || headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text))) return
   return kinds
@@ -561,14 +614,18 @@ function topicalInquiry(text: string) {
 }
 
 export function folderReadingScope(value: string, innovate = false) {
-  const text = discoveryTask(value)
-  if (!text || text.length > 1024 || namesOnly.test(text) || (viewOnly.test(text) && !viewContent.test(text)) ||
+  const scope = folderResourceScope(value)
+  if (!scope) return
+  const { text } = scope
+  if (!text || text.length > 1024 || namesOnly.test(text) || folderList.test(text) ||
+      (limitedReading.test(text) && /[标標][题題]|名[称稱]|\b(?:titles?|names?)\b/iu.test(text)) ||
+      (viewOnly.test(text) && !viewContent.test(text)) ||
       folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
       repositorySubject.test(text) || hasPathMarker(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
   // A search for an analysis is not an instruction to analyze the file.
   const action = text.replace(/(?:已有|现有|既有|历史|相關|相关)分析|分析(?:[报報]告|文件|[结結]果|[笔筆][记記])/gu, ' ')
-  const { papers, code, notes, data } = folderSubjects(text)
-  const all = !papers && !code && !notes && (readSelection.test(text) || materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
+  const { papers, code, notes, data } = scope.kinds
+  const all = !papers && !code && !notes && !data && (readSelection.test(text) || materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
   if ((textOperation.test(action) || explainResource.test(action) || viewContent.test(action)) && (all || papers || code || notes)) {
     return { papers: all || papers, code: all || code, notes: all || notes, implicit: false }
   }
@@ -680,12 +737,13 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
     if (attachments.length !== 1 || !path || !absolute.test(path) || file.data) return problem()
   }
   const folder = location(path, workDir)
-  const task = resources ? discoveryTask(question) : trimLabel(withoutLocalDirectives(question))
+  const task = resources ? folderResourceScope(question)?.text : trimLabel(withoutLocalDirectives(question))
+  if (task === undefined) return problem()
   const study = studyIntent.test(task)
   if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
       question.length > 1024 || hasPathMarker(question) || fileMention.test(question) || datasetFile.test(question) ||
       withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
-      (!resources && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
+      (!resources && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(resources ? task : question) ||
       ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
       (task && !resources && !study && !folderDataQuestion(task))) return problem()
   return {
@@ -751,8 +809,27 @@ function treeRequest(text: string, enabled: boolean, attachments: ComposerSource
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, pendingResources, tree, index }: {
+export type MentionDraft = { input: string; mentions: ComposerMention[] }
+
+// Only a live, single directory pill can address ordinary chat. A pasted
+// @"path", an edited draft, or a second source must keep the local route.
+function directoryOverview(text: string, { input, mentions }: MentionDraft) {
+  if (mentions.length !== 1) return false
+  const range = findMentionRanges(input, mentions)[0]
+  if (!range || range.mention.kind || !range.mention.isDirectory || !location(range.mention.path, '')) return false
+  const before = input.slice(0, range.start)
+  const after = input.slice(range.end)
+  if ((before + mentionModelText(range.mention) + after).trim() !== text) return false
+  // Match the whole instruction so a local restriction, research topic or
+  // request for particular resources cannot be swallowed by an overview verb.
+  const task = (before + ' ' + after).trim().replace(/[.。!?！？]$/u, '').trim()
+  return /^(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:[简簡][单單])?(?:[讲講]解?|[说說]|介[绍紹]|解[释釋]|概述|[总總][结結]|概括|描述)(?:一下)?\s*(?:(?:[这這][个個]|此|[该該])?(?:目[录錄]|文件[夹夾]|資料夾))?\s*(?:的?(?:[结結][构構]|用途|作用|布局))?$/u.test(task) ||
+    /^(?:please )?(?:explain|describe|summari[sz]e|give (?:me )?an overview of)(?: (?:this |the )?(?:folder|directory))?(?: (?:structure|layout|purpose))?$/iu.test(task)
+}
+
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, pendingResources, tree, index, draft }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
+  draft?: MentionDraft
   catalog?: boolean
   loaded?: { readable: number; repositories: readonly string[] }
   tree?: boolean
@@ -766,6 +843,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
 }): ResearchRoute | undefined {
   const input = raw.trim()
   if (!input && !attachments.length) return
+  if (!enabled && !tree && !attachments.length && draft && directoryOverview(input, draft)) return
   // Reuse the quoted-directory parser, including its existing inventory limits.
   const text = !attachments.length && spacedDirectoryRoot(input) ? JSON.stringify(input) : input
   if (isTreeRequest(text)) return treeRequest(text, enabled, attachments, reuse, index)
@@ -789,9 +867,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   let listPrevious = false
   if (pendingResources && pendingFolder && !attachments.length && refersToFolderResources(commands)) {
-    if (hasPathMarker(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
-        folderCommand(discoveryTask(commands)) || folderDenial.test(discoveryTask(commands)) ||
-        forbidReading.test(commands) || negative.test(commands) || repositorySubject.test(commands) || commands.length > 1024) return problem()
+    const scope = folderResourceScope(commands)
+    if (!scope || hasPathMarker(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
+        folderCommand(scope.text) || folderDenial.test(scope.text) || forbidReading.test(scope.text) ||
+        negative.test(scope.text) || repositorySubject.test(commands) || commands.length > 1024) return problem()
     if (folderReadingScope(text)) {
       return {
         type: 'local', innovate: enabled, resourceFollowUp: true, question: text,
@@ -800,6 +879,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       }
     }
     listPrevious = !!folderListingScope(commands)
+    if (scope.restricted && !listPrevious) return problem()
   }
   if ((pendingInventory || listPrevious) && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
       !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
@@ -1037,7 +1117,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     !request.papers.length && !request.repositories.length && !request.samples.length && !pasted
   const paperReading = droppedDirectory && paperOnlySubject(request.question) &&
     sourceReadingScope(request.question, 'papers') === 'papers'
-  const genericFolder = !directImport && (implicitFolder || droppedDirectory && !paperReading)
+  const limitedFolder = request.folders.length && !request.samples.length &&
+    (excludeResource.test(discoveryTask(request.question)) || limitedReading.test(request.question) ||
+      namesOnly.test(request.question) || folderList.test(request.question))
+  const genericFolder = !directImport && (implicitFolder || droppedDirectory && !paperReading || limitedFolder)
   const discover = genericFolder && (otherAssets.test(request.question) || paperOnlySubject(request.question) ||
     !folderDataQuestion(request.question) && !studyIntent.test(request.question))
   if (discover && !enabled && !protectedTurn && ordinaryTask.test(request.question)) return
@@ -1050,12 +1133,13 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     request.folders.length && (paperSubject.test(request.question) || paperSubject.test(commands)) && !importPaper.test(commands)
   if (restrictedFolder || discover || assetLookup || paperLookup) {
     const folder = request.folders[0]
-    const task = discoveryTask(request.question)
+    const task = folderResourceScope(request.question)?.text
+    if (task === undefined) return problem()
     if (!folder || invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
       request.samples.length || request.repositories.length || ambiguousDirectory(folder) || endsInFile.test(folder) ||
       (attachments.length && (!droppedDirectory || attachments[0]?.data || !absolute.test(attachments[0]?.path ?? ''))) ||
       task.length > 1024 || folderCommand(task) || negative.test(task) || folderDenial.test(task) ||
-      forbidReading.test(request.question) || hasPathMarker(task) || fileMention.test(task) || datasetFile.test(task) ||
+      forbidReading.test(task) || hasPathMarker(task) || fileMention.test(task) || datasetFile.test(task) ||
       repositorySubject.test(task) || withoutWebLinks(task) !== task) return problem()
     return { ...request, localOnly: true, folderScope: 'auto' }
   }

@@ -13,6 +13,30 @@ describe('one composer for research', () => {
     ...(current && { pendingFolder: true, pendingResources: true, pendingInventory: [] }),
   })
 
+  it('keeps only a live directory pill with an ordinary overview in chat when innovation is off', () => {
+    const path = 'D:\\work\\model services'
+    const mention = { label: 'model services/', path, isDirectory: true, tokenOrdinal: 0 }
+    const choose = (input: string, enabled = false, mentions = [mention], attachments: ComposerSource[] = []) =>
+      planResearch({ text: input.replace('@model services/', '@"' + path + '"'), enabled, attachments,
+        workDir: cwd, reuse: false, draft: { input, mentions } })
+    for (const input of ['介绍一下 @model services/ 的结构。', '@model services/ 请概述这个文件夹',
+      'Explain this directory @model services/', 'Describe @model services/']) {
+      expect(choose(input), input).toBeUndefined()
+      expect(choose(input, true), input).toMatchObject({ type: 'local', localOnly: true, folders: [path] })
+      expect(choose(input, false, []), input).toMatchObject({ type: 'local', localOnly: true })
+      expect(choose(input, false, [mention, mention]), input).toMatchObject({ type: 'local', localOnly: true })
+      expect(choose(input, false, [{ ...mention, isDirectory: false }]), input).toMatchObject({ type: 'local', localOnly: true })
+      expect(choose(input, false, [{ ...mention, path: '/different' }]), input).toMatchObject({ type: 'local', localOnly: true })
+      expect(choose(input, false, [{ ...mention, tokenOrdinal: 1 }]), input).toMatchObject({ type: 'local', localOnly: true })
+    }
+    for (const input of ['@model services/', '只在本地介绍 @model services/', '介绍 @model services/ 里的降水资料',
+      '请查找 @model services/ 中相关的论文和脚本', '解释 @model services/ 中降水异常的原因', '盘点 @model services/ 的字段']) {
+      expect(choose(input), input).toMatchObject({ type: 'local', localOnly: true, folders: [path] })
+    }
+    expect(choose('Describe @model services/', false, [mention], [{ path: '/field/obs.csv' }])).toMatchObject({ type: 'error' })
+    expect(choose('Describe @model services/ and /other')).toMatchObject({ type: 'error' })
+  })
+
   it.each([
     ['资料都在 ./field，请解释降水异常。', '请解释降水异常'],
     ['资料在 ./field，请分析降水异常的原因', '请分析降水异常的原因'],
