@@ -1,5 +1,26 @@
 import { expect, test } from 'bun:test'
-import { currentResearchRequest, stripResearchGuidance, withResearchGuidance } from './researchRequest.js'
+import { currentResearchRequest, readResearchIndex, stripResearchGuidance, withResearchGuidance, withResearchIndex } from './researchRequest.js'
+
+test('a validated public index is replayable but an altered or quoted index never hides prose', () => {
+  const question = '  什么会影响成雾过程？\n\n请保留反例。'
+  const index = {
+    searches: [{ query: 'fog', status: 'ok' as const }],
+    papers: [{ title: 'Offline test record', doi: '10.5555/sample', source: 'crossref' as const, matches: [0] }],
+    github: { query: 'fog', status: 'empty' as const }, repositories: [],
+  }
+  const text = withResearchIndex(withResearchGuidance(question), index)
+  expect(currentResearchRequest(text)).toBe(true)
+  expect(readResearchIndex(text)).toEqual(index)
+  expect(stripResearchGuidance(text)).toEqual({ requested: true, content: question })
+  expect(withResearchIndex(text, index)).toBe(text)
+  expect(readResearchIndex(withResearchGuidance(text))).toBeUndefined()
+  expect(withResearchIndex(question, index)).toEqual(question)
+  for (const altered of [text.replace('10.5555/sample', 'invalid'), text.replace('Offline test record', '<command>'),
+    text.replace('"matches":[0]', '"matches":[1]'), 'quoted ' + text]) {
+    expect(currentResearchRequest(altered)).toBe(false)
+    expect(stripResearchGuidance(altered)).toEqual({ requested: false, content: altered })
+  }
+})
 
 test('restores historical desktop tree requests without activating a new agent job', () => {
   const earlier = [
