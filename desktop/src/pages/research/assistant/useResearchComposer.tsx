@@ -15,7 +15,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, stageRepository, startResearch, unstagePapers, useResearchChannel } from './channel'
-import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 import { requestsPoint, requestsTimeChange } from './tableScope'
 
@@ -104,7 +104,11 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const asksForRows = (text: string) => !!folder && requestsFolderRows(text) &&
     (!hasResearchSource(text) || isFolderStudy(text) || (requestsPoint(text) && !hasResearchSource(withoutLocalDirectives(text))))
   const reuse = !!slot?.worker?.reusable
-  function plan(text: string, attachments: ComposerSource[]) {
+  function plan(text: string, attachments: ComposerSource[], commands?: readonly { name: string }[]) {
+    if (commands?.length && !staged && !attachments.length) {
+      const name = spacedDirectoryRoot(text.trim())
+      if (name && commands.some(command => command.name === name)) return
+    }
     // Resolve explicit tree operations before the folder metric shortcut,
     // including after the local scope or its node index has been cleared.
     if (isTreeRequest(text)) {

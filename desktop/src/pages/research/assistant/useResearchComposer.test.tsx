@@ -17,6 +17,18 @@ afterEach(() => {
   clearResearch('chat')
 })
 
+it('gives a registered slash command precedence over a spaced POSIX folder unless explicitly quoted', () => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/work', generation: '1',
+  }))
+  const text = '/field measurements/stations'
+  const commands = [{ name: 'field' }]
+  expect(result.current.plan(text, [], [])).toMatchObject({ folders: [text], folderScope: 'auto' })
+  expect(result.current.plan(text, [], commands)).toBeUndefined()
+  expect(result.current.plan('"' + text + '"', [], commands)).toMatchObject({ folders: [text] })
+})
+
 it('preserves the same live research when browsing sources and drops it before another conversation', async () => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const tabs = useTabStore.getState()

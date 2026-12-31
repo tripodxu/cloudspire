@@ -838,6 +838,20 @@ describe('one composer for research', () => {
     expect(route('/field samples/one station.csv', false)).toMatchObject({ localOnly: true, samples: ['/field samples/one station.csv'] })
   })
 
+  it('keeps standalone POSIX folders under a spaced mount on the local inventory route', () => {
+    for (const text of ['/field stations/subset_2024', '/Shared data/降水/华东-01', '/North sea study/ERA5/']) {
+      for (const enabled of [false, true]) {
+        expect(route(text, enabled)).toMatchObject({
+          type: 'local', folders: [text], folderScope: 'auto', papers: [], samples: [], question: '', sync: false,
+        })
+      }
+    }
+    for (const text of ['/review --source owner/repo', '/team /mnt/files', '/fix src/file.js',
+      '/cmd src/dir review', '/cmd src/../private', '/cmd src/a;run', '/cmd src/a\nread']) {
+      expect(route(text, false)?.type).not.toBe('local')
+    }
+  })
+
   it('keeps slash command arguments and mixed-source conflicts out of whole-line path handling', () => {
     for (const text of ['/test /tmp/file.pdf', '/test report.pdf', '/test ./paper/file.pdf',
       '/test --input folder/file.pdf', '/test folder/item.pdf explain this', '/test folder/plan.md review',

@@ -60,6 +60,13 @@ function spacedFileLine(line: string) {
     !/[\\;&$'\x60]|\/\/|\s(?:-|\.{0,2}\/)/u.test(path) && location(path, '') === path
 }
 
+// A whole directory under a spaced mount can resemble "/name arg/path".
+// Limit the ambiguous form to simple directory segments on one line. Quoting
+// is still available for punctuation, file-like names and command collisions.
+export function spacedDirectoryRoot(text: string) {
+  return /^\/([\w-]+)(?: +[\p{L}\p{N}_][\p{L}\p{N}_-]*)+(?:\/[\p{L}\p{N}_][\p{L}\p{N}_-]*)+\/?$/u.exec(text)?.[1]
+}
+
 function hasCommand(text: string) {
   return command.test(text) && text.split(/\r?\n/).some(line => command.test(line) && !spacedFileLine(line))
 }
@@ -621,8 +628,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   pendingInventory?: readonly string[]
   pendingFolder?: boolean
 }): ResearchRoute | undefined {
-  const text = raw.trim()
-  if (!text && !attachments.length) return
+  const input = raw.trim()
+  if (!input && !attachments.length) return
+  // Reuse the quoted-directory parser, including its existing inventory limits.
+  const text = !attachments.length && spacedDirectoryRoot(input) ? JSON.stringify(input) : input
   if (isTreeRequest(text)) return treeRequest(text, enabled, attachments, reuse, index)
   const commands = withoutLocalDirectives(text)
   const tableAttachment = attachments.some(file =>

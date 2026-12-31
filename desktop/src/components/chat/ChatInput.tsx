@@ -1514,7 +1514,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       attachments: attachmentPayload,
       displayAttachments: visibleAttachmentPayload,
     } = buildComposerPayload(input, mentions, attachments, workspaceReferences)
-    const route = research.plan(serializedText, [...attachments, ...attachmentPayload.slice(attachments.length)])
+    const route = research.plan(serializedText, [...attachments, ...attachmentPayload.slice(attachments.length)], allSlashCommands)
     if (route?.type === 'error' || (route?.type === 'local' && (sessionReferences.length ||
         workspaceReferences.some(item => item.kind === 'chat-selection') || chatState !== 'idle'))) {
       useUIStore.getState().addToast({

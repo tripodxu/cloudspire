@@ -1218,7 +1218,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     const submittedTabId = useTabStore.getState().activeTabId
     const submittedResearchDraft = useResearchChannel.getState().draft
     const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
-    const route = research.plan(serializedText, attachments)
+    const route = research.plan(serializedText, attachments, allSlashCommands)
     if (route?.type === 'error') {
       addToast({ type: 'error', message: t(route.key) })
       return
