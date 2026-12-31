@@ -75,7 +75,7 @@ function normalize(
   const priorGaps = cursor.gaps
   cursor.gaps = []
   const out = githubPage(connection.host, target, cursor, token)
-  const page: CommitPage = { cursor, items: out.events }
+  const page: CommitPage = { cursor, items: out.events, links: out.links }
   if (stage === 'repo') {
     const identity = unchanged
       ? { repoId: validator.repoId, repo: validator.repo }

@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import { satisfies } from '../../../../utils/semver.js'
 import { bounded, classify, repoName, safePath, SyncFailure, unsafe, hash } from './domain.js'
-import type { Label, Observation, Target } from './types.js'
+import type { CommitLinks, Label, Observation, Target } from './types.js'
 import type { Checkpoint } from './store.js'
 
 // The shared comparator accepts loose versions. Label non-semver releases
@@ -36,7 +36,8 @@ const issue = z.object({
 })
 const commit = z.object({
   sha,
-  author: z.object({ node_id: node }).nullish(),
+  parents: z.array(z.object({ sha })).max(64).optional(),
+  author: z.object({ node_id: node, login: z.string().nullish() }).nullish(),
   commit: z.object({
     message: z.string(),
     author: z.object({ date: timestamp }).nullish(),
@@ -67,8 +68,9 @@ export function encodePath(path: string) {
   return path.split('/').map(encodeURIComponent).join('/')
 }
 
-export function githubPage(host: string, target: Target, cursor: Checkpoint, token?: string) {
+export function githubPage(host: string, target: Target, cursor: Pick<Checkpoint, 'gaps' | 'start' | 'page'>, token?: string) {
   const events: Observation[] = []
+  const links = new Map<string, CommitLinks>()
   const listed: string[] = []
   const note = (gap: Checkpoint['gaps'][number]) => {
     if (!cursor.gaps.includes(gap)) cursor.gaps.push(gap)
@@ -114,6 +116,14 @@ export function githubPage(host: string, target: Target, cursor: Checkpoint, tok
     function addCommit(c: z.infer<typeof commit>) {
       const at = c.commit.committer?.date ?? c.commit.author?.date
       if (at === undefined) throw new SyncFailure('malformed')
+      const parents = c.parents?.map(p => p.sha)
+      if (parents && (parents.includes(c.sha) || new Set(parents).size !== parents.length ||
+        parents.some(parent => parent.length !== c.sha.length))) throw new SyncFailure('malformed')
+      const name = c.author?.login
+      // Keep the GitHub handle for the local graph only. Do not fall back
+      // to commit.author.email or the free-form identity from a git object.
+      const login = name && /^[\w-]{1,100}(?:\[bot\])?$/.test(name) && safe(name) ? name : undefined
+      if (parents || login) links.set(c.sha, { parents, login })
       const message = c.commit.message
       add({
         repo, repoId, kind: 'commit', entity: `commit:${c.sha}`, at, sha: c.sha,
@@ -262,5 +272,5 @@ export function githubPage(host: string, target: Target, cursor: Checkpoint, tok
       },
     }
   }
-  return { repo, project, events, listed, note }
+  return { repo, project, events, listed, note, links }
 }

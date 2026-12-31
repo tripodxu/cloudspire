@@ -4,6 +4,7 @@ import { migrationMaintenance } from '../../../migrationMaintenance.js'
 import { openDatabase, type Identity } from './database.js'
 import { acknowledge, claimNotifications, inQuietHours, notificationCount, recordDigest } from './digest.js'
 import { hash, initialPreferences, invalid, SyncFailure, unavailable } from './domain.js'
+import { commitHistory, type HistoryQuery } from './history.js'
 import type { View } from './operations.js'
 import type { GitHubGrant } from './scope.js'
 import { GitHubStore } from './store.js'
@@ -172,7 +173,7 @@ export class GitHubSession {
     const agent = this.agent
     this.agent = undefined
     agent.cancel.abort()
-    if (!this.grant.controller.signal.aborted) this.grant.send({ type: 'agentClosed' })
+    if (!this.grant.controller.signal.aborted) this.grant.send({ type: 'agentClosed', sessionId: agent.sessionId })
   }
 
   check(epoch: string) {
@@ -339,6 +340,11 @@ export class GitHubSession {
     }
     for (const row of rows) this.rememberSource(row)
     return value
+  }
+
+  history(signal: AbortSignal, input: HistoryQuery) {
+    const connection = this.access.mode === 'offline' ? undefined : this.access.connection
+    return this.view(signal, [input.subscriptionId], view => commitHistory(view, input, connection))
   }
 
   async change(signal: AbortSignal, requestId: string, input: Change, fromAgent = false) {

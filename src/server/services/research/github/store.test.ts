@@ -8,7 +8,7 @@ import { acknowledge, claimNotifications, history, inQuietHours, periodFor, reco
 import { changeSchema, initialPreferences, targetSchema } from './domain.js'
 import { GitHubStore } from './store.js'
 import { syncSubscription } from './sync.js'
-import { example, identity, now, syncFixture } from './github.fixture.js'
+import { commit, example, identity, now, syncFixture } from './github.fixture.js'
 
 let home: string
 let old: string | undefined
@@ -73,6 +73,38 @@ test('requests are idempotent, suspensions hide evidence and deletion cascades o
   expect(store.list().map(s => s.id)).toEqual([next])
   for (const table of ['events', 'listed', 'pages', 'digests']) expect(store.db.query('SELECT * FROM ' + table).all()).toHaveLength(0)
   store.close()
+})
+
+test('v2 events survive the graph migration, gain verified links on replay, and keep their evidence revision', async () => {
+  const { store, id, sync } = syncFixture({ ...example, kind: 'repository' })
+  try {
+    await sync()
+    const row = store.events(id, { kind: 'commit', limit: 1 })[0]!
+    const count = store.events(id, { limit: 100 }).length
+    store.db.exec('DROP TABLE commit_links; ALTER TABLE subscriptions ADD COLUMN extra TEXT; PRAGMA user_version=2')
+    store.db.query('UPDATE subscriptions SET extra=?').run('preserved')
+    const original = store.get(id)
+    migrateGitHubDatabase(store.db, ':memory:')
+    migrateGitHubDatabase(store.db, ':memory:')
+    expect(store.db.query('PRAGMA user_version').get()).toEqual({ user_version: 3 })
+    expect(store.db.query('SELECT extra FROM subscriptions').get()).toEqual({ extra: 'preserved' })
+    expect(store.get(id)).toEqual(original)
+    expect(store.event(id, row.id)).toEqual(row)
+    expect(store.commitLinks(id, [row.id]).size).toBe(0)
+    const cursor = store.begin(original, now)
+    const links = { parents: [commit.sha.replace(/a/g, 'd')], login: 'author' }
+    const { id: _id, revision: _revision, subscriptionId: _source, seen: _seen, ...item } = row
+    expect(store.commit(original, {
+      cursor, complete: true, items: [item], links: new Map([[row.sha!, links]]),
+    }, now)).toBe(0)
+    expect(store.commitLinks(id, [row.id]).get(row.id)).toEqual(links)
+    expect(store.event(id, row.id)).toEqual(row)
+    expect(store.events(id, { limit: 100 })).toHaveLength(count)
+    store.db.exec("UPDATE commit_links SET parents='[]'")
+    expect(() => store.commitLinks(id, [row.id])).toThrow()
+    store.change('unfollow', { action: 'unfollow', subscriptionId: id })
+    expect(store.db.query('SELECT * FROM commit_links').all()).toEqual([])
+  } finally { store.close() }
 })
 
 test('host, account, visibility and project cannot reuse a private cache or a linked database', () => {

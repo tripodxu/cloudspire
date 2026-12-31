@@ -6,10 +6,10 @@ import { createSandboxedTestEnvironment, removeTestSandbox } from '../../../../s
 import type { EvidenceRef, ResearchSource } from '../../../shared/research.js'
 import { databasePath } from '../../services/research/github/database.js'
 import { initialPreferences } from '../../services/research/github/domain.js'
-import { example, fixtureRuntime, identity, release } from '../../services/research/github/github.fixture.js'
+import { commit, example, fixtureRuntime, head, identity, release } from '../../services/research/github/github.fixture.js'
 import { GitHubHost } from '../../services/research/github/host.js'
 import type { Register } from '../../services/research/github/session.js'
-import type { ConnectionState, ControlState, Detail, Feed, Job, Subscription } from '../../services/research/github/types.js'
+import type { CommitHistory, ConnectionState, ControlState, Detail, Feed, Job, Subscription } from '../../services/research/github/types.js'
 import { handleGitHubApi, handleGitHubToolApi } from './github.js'
 
 const desktop = 'synthetic-renderer-only'
@@ -188,6 +188,88 @@ test('control plane requires an explicit single desktop intent; no grants, DB, p
   expect(existsSync(databasePath(identity))).toBeFalse()
 })
 
+test('commit history preserves real merge edges, keeps handles local and pages the pinned branch without touching evidence', async () => {
+  const f = fixture()
+  await f.enable()
+  const id = await f.follow({ kind: 'branch', value: example.value, detail: 'feature/ice' })
+  const online = { subscriptionId: id, online: true, page: 1, generation: 0 }
+  await read(f.call('history', online), 403)
+  expect(f.state.requests).toHaveLength(0)
+  await f.connect()
+  const branch = 'b'.repeat(40)
+  const parent = 'c'.repeat(40)
+  const base = 'd'.repeat(40)
+  const merge = { ...commit, parents: [{ sha: branch }, { sha: parent }], author: { node_id: 'U1', login: 'contributor' } }
+  const rows = [
+    merge, { ...commit, sha: branch, parents: [{ sha: base }] }, { ...commit, sha: parent, parents: [{ sha: base }] },
+    { ...commit, sha: base, parents: [] },
+  ]
+  f.state.override = url => {
+    if (!url.pathname.endsWith('/commits')) return
+    if (url.searchParams.get('per_page') === '1') return Response.json([merge])
+    if (url.searchParams.get('per_page') === '40') {
+      if (url.searchParams.get('page') === '2') return Response.json(rows.slice(2))
+      url.searchParams.set('page', '2')
+      return Response.json(rows.slice(0, 2), { headers: { link: '<' + url + '>; rel="next"' } })
+    }
+    return Response.json(rows.slice(0, 2))
+  }
+  await f.sync(id)
+  const { subscriptions } = await read<{ subscriptions: Subscription[] }>(f.call('subscriptions'))
+  const before = subscriptions[0]!
+  const input = { ...online, generation: before.generation }
+  const localQuery = { ...input, online: false }
+  const requestCount = f.state.requests.length
+  const cached = await read<CommitHistory>(f.call('history', localQuery))
+  expect(cached.commits.find(row => row.sha === head)).toMatchObject({ login: 'contributor', parents: [branch, parent] })
+  expect(cached.commits.map(row => row.sha).sort()).toEqual([head, branch])
+  expect(f.state.requests).toHaveLength(requestCount)
+  const feed = await read<Feed>(f.call('events', { subscriptionId: id, kind: 'commit' }))
+  expect(JSON.stringify(feed)).not.toContain('contributor')
+  expect(JSON.stringify(feed)).not.toContain('parents')
+  await read(f.call('history', online), 409)
+  await read(f.call('history', { ...input, repo: 'lab/other' }), 400)
+  await read(f.call('history', { ...input, head: branch }), 400)
+  await read(f.call('history', { ...input, page: 2 }), 400)
+  const page1 = await read<CommitHistory>(f.call('history', input))
+  expect(page1).toMatchObject({ head, more: true, incomplete: false })
+  expect(page1.commits.map(row => row.sha)).toEqual([head, branch])
+  const page2 = await read<CommitHistory>(f.call('history', { ...input, page: 2, head: page1.head }))
+  expect(page2.commits.map(row => row.parents)).toEqual([[base], []])
+  expect(page2.more).toBe(false)
+  expect(f.state.requests.at(-1)?.path).toContain('sha=' + head)
+  expect(f.state.requests.at(-1)?.path).toContain('page=2')
+  await read(f.call('history', { ...input, page: 2, head: parent }), 409)
+  expect(await read(f.call('history', localQuery))).toEqual(cached)
+  expect(await read(f.call('subscriptions'))).toEqual({ subscriptions: [before] })
+  await f.connect('offline')
+  expect(await read(f.call('history', localQuery))).toEqual(cached)
+  await read(f.call('history', input), 403)
+  await read(f.call('subscriptions', { requestId: uuid(), change: { action: 'pause', subscriptionId: id } }))
+  await read(f.call('history', localQuery), 404)
+})
+
+test('even cached private commit history checks the current login before disclosing data', async () => {
+  const f = fixture()
+  await f.enable()
+  await f.connect('private')
+  const subscriptionId = await f.follow({ kind: 'repository', value: example.value })
+  await f.sync(subscriptionId)
+  const { subscriptions } = await read<{ subscriptions: Subscription[] }>(f.call('subscriptions'))
+  const query = { subscriptionId, generation: subscriptions[0]!.generation, page: 1, online: false }
+  const local = await read<CommitHistory>(f.call('history', query))
+  expect(local.commits[0]?.sha).toBe(head)
+  const online = await read<CommitHistory>(f.call('history', { ...query, online: true }))
+  expect(online.commits).toEqual(local.commits)
+  expect(f.state.requests.every(request => request.auth)).toBeTrue()
+  const count = f.state.requests.length
+  f.state.token = 'different-account'
+  const error = await read(f.call('history', query), 503)
+  expect(JSON.stringify(error)).not.toContain(head)
+  expect(f.state.requests.length).toBe(count)
+  expect(f.host.state(sessionId).selection.github).toBeFalse()
+})
+
 test('offline follows, bounded refresh, evidence, changes, history, recommendations and disposal share one scope', async () => {
   const f = fixture()
   await f.enable()
@@ -305,6 +387,7 @@ test('agent has an explicit, single-use approval AND a selected set; cannot swit
   const unrelated = await f.follow({ kind: 'topic', value: 'retrieval' })
   await f.connect()
   await f.sync(id)
+  expect((await f.next()).type).toBe('changed')
   await read(f.tool({ action: 'list' }), 404)
   const data = { action: 'open', sourceIds: [id], privateConsent: false }
   await read(f.call('agent', data), 400)
@@ -322,8 +405,11 @@ test('agent has an explicit, single-use approval AND a selected set; cannot swit
   const analysis = await read<Feed>(f.tool({ action: 'analyze' }))
   expect(analysis.events).toHaveLength(1)
   expect(analysis.events[0]!.ref.unitId).toBe(analysis.events[0]!.id)
-  await read(f.call('agent', { action: 'close' }))
+  await read(f.call('agent', { action: 'close', expectedSessionId: 'stale-review' }), 404)
+  expect(f.model.closed).toBeFalse()
+  await read(f.call('agent', { action: 'close', expectedSessionId: 'side-github-test' }))
   expect(f.model.closed).toBeTrue()
+  expect(await f.next()).toEqual({ type: 'agentClosed', sessionId: 'side-github-test' })
   f.model.approval = true
   await read(f.tool({ action: 'list' }), 404)
 })

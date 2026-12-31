@@ -40,7 +40,7 @@ function prepare(path: string, create: boolean): boolean {
   return true
 }
 
-const schema = 2
+const schema = 3
 
 export function migrateGitHubDatabase(db: Database, path: string) {
   const version = () => db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version
@@ -65,7 +65,7 @@ export function migrateGitHubDatabase(db: Database, path: string) {
       );
     `)
     // V1 had local follows only. A migration never grants a network, model or schedule permission.
-    db.exec(`
+    if (previous < 2) db.exec(`
       ALTER TABLE subscriptions ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE subscriptions ADD COLUMN repo TEXT;
       ALTER TABLE subscriptions ADD COLUMN repoId TEXT;
@@ -103,7 +103,18 @@ export function migrateGitHubDatabase(db: Database, path: string) {
       );
       CREATE INDEX history ON digests(source, created DESC);
       CREATE INDEX report_period ON digests(source, period, created DESC, id);
-      PRAGMA user_version=2;
+    `)
+    // V3 is additive. Old events keep their original revision and unknown
+    // ancestry. A later observation may supply their links without duplicating
+    // the event, raising a new notification or changing any saved reference.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS commit_links (
+        source TEXT NOT NULL, id TEXT NOT NULL, parents TEXT, login TEXT,
+        checksum TEXT NOT NULL,
+        PRIMARY KEY (source, id),
+        FOREIGN KEY (source, id) REFERENCES events(source, id) ON DELETE CASCADE
+      );
+      PRAGMA user_version=3;
     `)
   }).immediate()
 }

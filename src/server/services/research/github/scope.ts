@@ -5,7 +5,8 @@ import { unavailable } from './domain.js'
 
 export { bindSessionProject, projectForSession, type ProjectGrant } from '../project.js'
 
-export type Update = { type: 'ready' | 'agentClosed' | 'revoked' } |
+export type Update = { type: 'ready' | 'revoked' } |
+  { type: 'agentClosed'; sessionId: string } |
   { type: 'changed'; job?: import('./types.js').Job } |
   { type: 'meter'; meter: import('./types.js').ReviewMeter } |
   { type: 'network'; epoch: string; usage: import('./types.js').NetworkUsage } |

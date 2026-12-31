@@ -110,3 +110,34 @@ export function syncFixture(target: Target = example, store = memoryStore()) {
   })
   return { state, store, id, control, sync, connection, runtime }
 }
+
+// Opt-in only. The desktop smoke can exercise a real fork, merge and shared
+// ancestor through the HTTP adapter without contacting a GitHub account.
+export function installCommitGraphFixture(state: ReturnType<typeof fixtureRuntime>['state']) {
+  const entries = [
+    ['a', 'bc', 'Merge metadata checks', 'lab-bot'],
+    ['b', 'd', 'Handle accumulated rainfall units', 'observer'],
+    ['c', 'e', 'Validate station coordinate bounds', 'reviewer'],
+    ['d', 'f', 'Document daily reset times', 'observer'],
+    ['e', 'f', 'Skip incomplete station headers', 'reviewer'],
+    ['f', '12', 'Merge conversion tests', 'lab-bot'],
+    ['1', '3', 'Read the source calendar', 'observer'],
+    ['2', '3', 'Add a leap-day fixture', 'reviewer'],
+    ['3', '', 'Initialize the station reader', 'observer'],
+  ] as const
+  const rows = entries.map(([id, parents, message, login], index) => ({
+    sha: id.repeat(40), parents: [...parents].map(letter => ({ sha: letter.repeat(40) })),
+    author: { node_id: 'fixture-' + login, login },
+    commit: { message, committer: { date: new Date(state.time - (index + 1) * 3600_000).toISOString() } },
+  }))
+  const previous = state.override
+  state.override = (url, headers, init) => {
+    if (url.pathname === '/repos/lab/example/commits') {
+      const limit = Number(url.searchParams.get('per_page') ?? 30)
+      const start = (Number(url.searchParams.get('page') ?? 1) - 1) * limit
+      return Response.json(rows.slice(start, start + limit))
+    }
+    if (url.pathname === '/repos/lab/example/commits/' + head) return Response.json({ ...rows[0], files: [change] })
+    return previous?.(url, headers, init)
+  }
+}

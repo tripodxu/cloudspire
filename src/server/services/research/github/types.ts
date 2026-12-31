@@ -94,6 +94,18 @@ export type AgentInfo = {
   runtimeModelId?: string
 }
 export type Feed = { events: EventSummary[]; incomplete: boolean; more: boolean }
+// Missing parents indicate a legacy/incomplete observation, while [] is
+// GitHub's explicit root commit. Do not infer ancestry from dates or order.
+export type CommitLinks = { parents?: string[]; login?: string }
+export type HistoryCommit = CommitLinks & {
+  sha: string
+  repo: string
+  at: number
+  title: string
+  message: string
+  truncated: boolean
+}
+export type CommitHistory = { commits: HistoryCommit[]; more: boolean; incomplete: boolean; head?: string }
 export type Detail = { subscription: Subscription; trend: Trend; briefs: Digest[]; nextAt: number }
 export type Comparison = {
   left: EventSummary

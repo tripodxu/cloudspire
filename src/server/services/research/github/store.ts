@@ -4,7 +4,7 @@ import { researchIdSchema } from '../../../../shared/research.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import { changeSchema, discovery, hash, invalid, materialize, parse, repoName, revisionOf, SyncFailure, targetSchema, unavailable, unsafe, versionTag } from './domain.js'
 import type { Identity } from './database.js'
-import type { Change, Gap, GitHubEvent, Observation, Subscription } from './types.js'
+import type { Change, CommitLinks, Gap, GitHubEvent, Observation, Subscription } from './types.js'
 
 const hex = z.string().regex(/^[a-f0-9]{40,64}$/)
 const boundary = '[^a-z0-9._+-]'
@@ -66,6 +66,7 @@ function subscription(row: SubRow): Subscription {
 
 export type CommitPage = {
   cursor: Checkpoint
+  links?: ReadonlyMap<string, CommitLinks>
   validator?: { key: string; value: Validator }
   firstValidator?: { key: string; value: Validator }
   items: Observation[]
@@ -177,12 +178,20 @@ export class GitHubStore {
     this.db.query('UPDATE partition SET failures=0,untilMs=0 WHERE untilMs<=? AND failures>0').run(now)
   }
 
-  private insert(source: string, item: Observation, now: number, sweep = now): boolean {
+  private insert(source: string, item: Observation, now: number, sweep = now, links?: CommitLinks): boolean {
     const { text, at, entity, ...rest } = item
     const { id, revision } = materialize(item, source, now)
     const added = this.db.query(`INSERT INTO events(source,id,entity,at,seen,revision,body,details)
       VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,id) DO NOTHING`)
       .run(source, id, entity, at, now, revision, text, JSON.stringify(rest)).changes
+    if (links) {
+      const parents = links.parents ? JSON.stringify(links.parents) : null
+      const login = links.login ?? null
+      this.db.query(`INSERT INTO commit_links(source,id,parents,login,checksum) VALUES(?,?,?,?,?)
+        ON CONFLICT(source,id) DO UPDATE SET parents=excluded.parents,login=excluded.login,checksum=excluded.checksum
+        WHERE commit_links.parents IS NULL AND excluded.parents IS NOT NULL`)
+        .run(source, id, parents, login, hash(source, id, parents, login))
+    }
     if (added) return true
     if (item.kind !== 'release' || !entity.startsWith('release:') || item.restoredAfter) return false
     // Some Release responses have only published_at. If A is observed again
@@ -202,7 +211,8 @@ export class GitHubStore {
     return this.db.transaction(() => {
       let inserted = 0
       for (const item of page.items) {
-        if (this.insert(id, item, now, cursor.start)) inserted++
+        const links = item.kind === 'commit' && item.sha ? page.links?.get(item.sha) : undefined
+        if (this.insert(id, item, now, cursor.start, links)) inserted++
       }
       for (const validator of [page.validator, page.firstValidator]) {
         if (!validator) continue
@@ -280,6 +290,41 @@ export class GitHubStore {
       'SELECT * FROM events WHERE source=? AND id=?',
     ).get(source, id)
     return row && decodeEvent(row, this.identity.host)
+  }
+
+  // A GitHub account may be linked or unlinked after a commit is published.
+  // Keep every evidence revision, but display that immutable SHA only once.
+  // Prefer a row with real parent metadata to a legacy observation.
+  historyEvents(source: string, offset: number, limit: number) {
+    this.get(source, true)
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000 ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100) invalid()
+    return this.db.query<EventRow, [string, number, number]>(`
+      SELECT e.* FROM events e
+      WHERE e.source=? AND e.entity LIKE 'commit:%' AND e.seq=(
+        SELECT c.seq FROM events c LEFT JOIN commit_links l ON l.source=c.source AND l.id=c.id
+        WHERE c.source=e.source AND c.entity=e.entity
+        ORDER BY l.parents IS NOT NULL DESC,c.seq DESC LIMIT 1
+      ) ORDER BY e.at DESC,e.id LIMIT ? OFFSET ?`,
+    ).all(source, limit, offset).map(row => decodeEvent(row, this.identity.host))
+  }
+
+  commitLinks(source: string, ids: string[]) {
+    this.get(source, true)
+    if (ids.length > 100) invalid()
+    const links = new Map<string, CommitLinks>()
+    type Row = { id: string; parents: string | null; login: string | null; checksum: string }
+    const rows = this.db.query<Row, [string, string]>(`
+      SELECT id,parents,login,checksum FROM commit_links WHERE source=? AND id IN (SELECT value FROM json_each(?))`,
+    ).all(source, JSON.stringify(ids))
+    for (const { id, parents, login, checksum } of rows) {
+      if (hash(source, id, parents, login) !== checksum) unavailable()
+      links.set(id, {
+        parents: parents === null ? undefined : z.array(hex).max(64).parse(JSON.parse(parents)),
+        login: login ?? undefined,
+      })
+    }
+    return links
   }
 
   activity(source: string, limit: number): GitHubEvent[] {

@@ -31,7 +31,7 @@ const agent = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('open'), sourceIds: sources, confirmModel: z.literal(true), privateConsent: z.boolean(), limits: reviewLimits,
   }),
-  z.strictObject({ action: z.literal('close') }),
+  z.strictObject({ action: z.literal('close'), expectedSessionId: id.optional() }),
 ])
 const tool = z.strictObject({ requestId: id, input: githubToolInputSchema })
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -152,6 +152,13 @@ async function route(req: Request, url: URL, segments: string[], context: ApiReq
       session.cancel(input.jobId)
       return reply(session.job(input.jobId))
     }
+    case 'history': {
+      const input = parse(z.strictObject({
+        ...sub, generation: z.int().nonnegative(), page: z.int().min(1).max(2501), online: z.boolean(),
+        head: z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
+      }), data)
+      return reply(await session.history(signal, input))
+    }
     case 'detail': {
       const input = parse(z.strictObject({ ...sub, offset }), data)
       return reply(await session.view(signal, [input.subscriptionId], view => details(view, input.offset)))
@@ -184,6 +191,7 @@ async function route(req: Request, url: URL, segments: string[], context: ApiReq
     case 'agent': {
       const input = parse(agent, data)
       if (input.action === 'open') return reply(await host.openAgent(scope, input.sourceIds, input.privateConsent, input.limits, signal))
+      if (input.expectedSessionId && session.agent?.sessionId !== input.expectedSessionId) unavailable()
       host.stopAgent(scope)
       return reply({ closed: true })
     }
