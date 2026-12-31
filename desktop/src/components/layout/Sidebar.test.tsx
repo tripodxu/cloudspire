@@ -288,7 +288,7 @@ import { browserHost } from '@/lib/desktopHost/browserHost'
 import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
-import { GITHUB_TAB_ID, PAPERS_TAB_ID, useTabStore } from '../../stores/tabStore'
+import { useTabStore } from '../../stores/tabStore'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useUIStore } from '../../stores/uiStore'
 import {
@@ -3585,80 +3585,20 @@ describe('Sidebar', () => {
     }
   })
 
-  it('expands research for an armed draft and opens a source through the same draft workspace', async () => {
+  it('keeps project research out of global navigation even with an armed draft', () => {
     const previousHost = window.desktopHost
     window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
     try {
       useUIStore.getState().startNewSessionDraft('/workspace')
+      useResearchChannel.setState({ draft: Symbol() })
       render(<Sidebar />)
-      act(() => useResearchChannel.setState({ draft: Symbol() }))
-      expect(screen.getByRole('button', { name: 'Research' })).toHaveAttribute('aria-expanded', 'true')
-      const papers = screen.getByRole('button', { name: 'Research library' })
-      expect(papers).toHaveAttribute('aria-description', 'research.workspace.draft')
-      fireEvent.click(papers)
-      expect(useUIStore.getState().draftWorkspaceRequest).toMatchObject({ action: 'research-papers' })
-      expect(useTabStore.getState().tabs).toHaveLength(0)
+      const navigation = within(screen.getByTestId('sidebar-primary-nav'))
+      for (const name of ['Research', 'Research library', 'GitHub intelligence', 'research.workspace.brainstorm']) {
+        expect(navigation.queryByRole('button', { name })).not.toBeInTheDocument()
+      }
     } finally {
-      act(() => useResearchChannel.setState({ draft: undefined }))
+      useResearchChannel.setState({ draft: undefined })
       window.desktopHost = previousHost
-    }
-  })
-
-  it('opens Research Brainstorm on demand and closes it with Escape without adding a tab', async () => {
-    const previousHost = window.desktopHost
-    window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
-    try {
-      render(<Sidebar />)
-      const research = screen.getByRole('button', { name: 'Research' })
-      expect(research).toHaveAttribute('aria-expanded', 'false')
-      expect(screen.queryByRole('button', { name: 'Research library' })).not.toBeInTheDocument()
-      fireEvent.click(research)
-      expect(research).toHaveAttribute('aria-expanded', 'true')
-      expect(useTabStore.getState().tabs).toHaveLength(0)
-      const entry = screen.getByRole('button', { name: 'research.workspace.brainstorm' })
-      fireEvent.click(entry)
-      const dialog = screen.getByRole('dialog', { name: 'research.workspace.brainstorm' })
-      expect(await within(dialog).findByText('research.brainstorm.noSessions')).toBeInTheDocument()
-      fireEvent.keyDown(dialog, { key: 'Escape' })
-      expect(dialog).not.toBeInTheDocument()
-      expect(useTabStore.getState().tabs).toHaveLength(0)
-    } finally {
-      window.desktopHost = previousHost
-    }
-  })
-
-  it('retains the parent session across library and GitHub tabs when opening Research Brainstorm', async () => {
-    const previousHost = window.desktopHost
-    window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
-    try {
-      useSessionStore.setState({
-        sessions: [
-          makeSession('other', 'Other', '/workspace/other', '2026-01-02'),
-          makeSession('owner', 'Owner', '/workspace/parent', '2026-01-01'),
-        ],
-        activeSessionId: 'owner',
-      })
-      useTabStore.getState().openTab('owner', 'Owner')
-      render(<Sidebar />)
-      fireEvent.click(screen.getByRole('button', { name: 'Research' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Research library' }))
-      fireEvent.click(screen.getByRole('button', { name: 'GitHub intelligence' }))
-      const expected = ['owner', PAPERS_TAB_ID, GITHUB_TAB_ID]
-      expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(expected)
-      fireEvent.click(screen.getByRole('button', { name: 'research.workspace.brainstorm' }))
-      const dialog = screen.getByRole('dialog', { name: 'research.workspace.brainstorm' })
-      expect(await within(dialog).findByRole('combobox', { name: 'research.brainstorm.session' })).toHaveValue('owner')
-      expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(expected)
-      act(() => useServerConnectionStore.setState({ switching: true }))
-      expect(dialog).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'GitHub intelligence' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Research' })).not.toBeInTheDocument()
-      act(() => useServerConnectionStore.setState({ switching: false }))
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Research' })).toHaveAttribute('aria-expanded', 'false')
-    } finally {
-      window.desktopHost = previousHost
-      act(() => useServerConnectionStore.setState({ switching: false }))
     }
   })
 
@@ -4434,7 +4374,7 @@ describe('Sidebar', () => {
         const primaryNav = screen.getByTestId('sidebar-primary-nav')
         expect(within(primaryNav).getByRole('button', { name: 'Scheduled' })).toBeInTheDocument()
         expect(within(primaryNav).getByRole('button', { name: 'Phone connection' })).toBeInTheDocument()
-        expect(within(primaryNav).getByRole('button', { name: 'Research library' })).toBeInTheDocument()
+        expect(within(primaryNav).queryByRole('button', { name: 'Research library' })).not.toBeInTheDocument()
         expect(within(primaryNav).getByRole('button', { name: 'Plugins' })).toBeInTheDocument()
 
         const dock = screen.getByTestId('sidebar-settings-dock')

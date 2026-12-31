@@ -5,7 +5,7 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
 import { clearResearch, setResearchEnabled, stagePapers, stageRepository, useResearchChannel } from '@/pages/research/assistant/channel'
 import { useUIStore } from '@/stores/uiStore'
-import { useTabStore } from '../../stores/tabStore'
+import { researchParent, useTabStore } from '../../stores/tabStore'
 import { EmptySession } from '../../pages/EmptySession'
 import { loadActiveSessionModule } from '../../pages/activeSessionModule'
 export { preloadActiveSession } from '../../pages/activeSessionModule'
@@ -71,7 +71,8 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
   const newSessionDraft = useUIStore(s => s.newSessionDraft)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
-  const activeTabType = tabs.find((t) => t.sessionId === activeTabId)?.type
+  const foreground = tabs.find(t => t.sessionId === activeTabId)
+  const activeTabType = foreground?.type
   const terminalTabs = tabs.filter((tab) => tab.type === 'terminal')
   const activeSessionId = activeTabType === 'session' ? activeTabId : null
   const researchOwner = useResearchChannel(s => s.active?.enabled ? s.active.sessionId : undefined)
@@ -80,8 +81,9 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
   const [lastSessionId, setLastSessionId] = useState<string | null>(activeSessionId)
   // Opening a source directly from a new draft may create both tabs in one
   // render. Bind to the actual owner before falling back to the preceding tab.
-  const sourceOwner = researchOwner && (activeTabType === 'papers' || activeTabType === 'github') &&
-    tabs.some(tab => tab.sessionId === researchOwner && tab.type === 'session') ? researchOwner : lastSessionId
+  const sourceOwner = activeTabType === 'papers' || activeTabType === 'github'
+    ? researchParent(tabs, foreground) ?? (foreground?.sourceSessionId ? null : researchOwner ?? lastSessionId)
+    : lastSessionId
   const retainedSessionId = activeSessionId ?? (
     tabs.some((tab) => tab.sessionId === sourceOwner && tab.type === 'session') ? sourceOwner : null
   )

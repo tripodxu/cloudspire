@@ -7,6 +7,7 @@ import { useTranslation } from '@/i18n'
 import { useUIStore } from '@/stores/uiStore'
 import { useTabStore } from '@/stores/tabStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { ResearchActions } from '@/pages/research/assistant/ResearchActions'
 import { applyQuickTheme } from './quickTheme'
 
 const QuickSettings = lazy(() => import('./QuickSettings').then(module => ({ default: module.QuickSettings })))
@@ -89,6 +90,7 @@ function WorkspaceTools({ rapid, onModeChange, quick, toggle, trigger }: ToolsPr
         label={t('sidebar.newSession')} size="lg" icon={<SquarePen size={17} strokeWidth={1.75} />}
         onClick={() => useUIStore.getState().requestNewSession()}
       />}
+      <ResearchActions />
       <SegmentedControl
         value={rapid ? 'swift' : 'standard'} label={t('workspaceMode.mode')}
         items={[

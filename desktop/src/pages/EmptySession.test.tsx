@@ -612,6 +612,18 @@ describe('EmptySession', () => {
       expectNoChatUpload()
     })
 
+    it('opens a project library from an unarmed draft without turning on automation or sending a message', async () => {
+      const complete = pendingDraft('Inspect project sources', false)
+      act(() => useUIStore.getState().requestDraftWorkspace('research-papers'))
+      await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1))
+      await complete()
+      await waitFor(() => expect(useTabStore.getState().tabs.find(tab => tab.type === 'papers')?.sourceSessionId)
+        .toBe('late-session'))
+      expect(useResearchChannel.getState().active?.enabled).not.toBe(true)
+      expect(useChatStore.getState().sessions['late-session']?.composerPrefill?.text).toBe('Inspect project sources')
+      expectNoChatUpload()
+    })
+
     it('keeps unsent edits in their draft when a source is no longer in the foreground', async () => {
       const complete = pendingDraft('D:\\private\\study.pdf')
       const path = await attachPaper()

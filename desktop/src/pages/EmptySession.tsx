@@ -1408,7 +1408,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         const channel = useResearchChannel.getState()
         const ownsSource = runAlreadySubmitting
           ? activeTabId === sessionId && channel.active?.sessionId === sessionId
-          : foreground && researchDraft && researchDraft === channel.draft
+          : foreground && researchDraft === channel.draft
         if (source && !ownsSource) {
           restoreForegroundSession(sessionId)
           return
@@ -1453,7 +1453,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         if (source) {
           // Reuse the normal draft materialization and its prefill. Inspecting
           // the project never requires provider credentials or sends a message.
-          setResearchEnabled(sessionId, true)
+          if (researchDraft) setResearchEnabled(sessionId, true)
           const tabs = useTabStore.getState()
           if (request.action === 'research-papers') tabs.openTab(PAPERS_TAB_ID, t('research.library.title'), 'papers')
           else if (request.action === 'research-github') tabs.openTab(GITHUB_TAB_ID, t('research.github.title'), 'github')

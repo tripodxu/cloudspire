@@ -222,6 +222,21 @@ export function isResearchTab(tab: { sessionId: string; type?: string }) {
     tab.sessionId === PAPERS_TAB_ID || tab.sessionId === GITHUB_TAB_ID
 }
 
+// Research tabs live only in memory. Preserve the invoking chat through a
+// batched draft -> chat -> source handoff, without consulting global recents.
+function researchBinding(tabs: Tab[], activeId: string | null, next: Pick<Tab, 'sessionId' | 'type'>) {
+  if (!isResearchTab(next)) return
+  const from = tabs.find(tab => tab.sessionId === activeId)
+  const parent = from?.type === 'session' ? from.sessionId : from && isResearchTab(from) ? from.sourceSessionId : undefined
+  return parent ? { sourceSessionId: parent } : undefined
+}
+
+export function researchParent(tabs: Tab[], active: Tab | undefined) {
+  if (active?.type === 'session') return active.sessionId
+  if (!active || !isResearchTab(active)) return null
+  return tabs.find(tab => tab.type === 'session' && tab.sessionId === active.sourceSessionId)?.sessionId ?? null
+}
+
 function getPersistedSessionId(tab: PersistedTab): string | null {
   if (getPersistentSpecialTabType(tab) || isResearchTab(tab)) return null
   if (
@@ -238,8 +253,9 @@ export const useTabStore = create<TabStore>((set, get) => ({
 
   openTab: (sessionId, title, type) => {
     if (sessionId === CONNECTORS_TAB_ID || type === 'connectors') { sessionId = MARKET_TAB_ID; type = 'market' }
-    const { tabs } = get()
+    const { tabs, activeTabId } = get()
     const existing = tabs.find((t) => t.sessionId === sessionId)
+    const binding = researchBinding(tabs, activeTabId, { sessionId, type: type ?? existing?.type ?? 'session' })
     if (existing) {
       set({
         tabs: tabs.map((tab) =>
@@ -248,6 +264,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
                 ...tab,
                 title,
                 type: type ?? tab.type ?? 'session',
+                ...binding,
               }
             : tab,
         ),
@@ -255,7 +272,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
       })
     } else {
       set({
-        tabs: [...tabs, { sessionId, title, type: type ?? 'session', status: 'idle' }],
+        tabs: [...tabs, { sessionId, title, type: type ?? 'session', status: 'idle', ...binding }],
         activeTabId: sessionId,
       })
     }
@@ -427,7 +444,12 @@ export const useTabStore = create<TabStore>((set, get) => ({
   },
 
   setActiveTab: (sessionId) => {
-    set({ activeTabId: sessionId })
+    const { tabs, activeTabId } = get()
+    const target = tabs.find(tab => tab.sessionId === sessionId)
+    const binding = target && researchBinding(tabs, activeTabId, target)
+    set(binding && target.sourceSessionId !== binding.sourceSessionId
+      ? { tabs: tabs.map(tab => tab === target ? { ...tab, ...binding } : tab), activeTabId: sessionId }
+      : { activeTabId: sessionId })
     get().saveTabs()
   },
 

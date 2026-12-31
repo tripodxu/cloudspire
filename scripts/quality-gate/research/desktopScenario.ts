@@ -107,19 +107,9 @@ async function activate(find: string, key?: 'Enter' | 'Space') {
 function click(label: string, scope = 'body') {
   return activate(button(label, scope))
 }
-async function researchNav(label = 'Research', keyboard = false) {
-  const group = named(nav + ' [role="group"]', label)
-  const toggle = named(nav + ' button[aria-expanded]', label)
-  // An icon-only sidebar exposes the group directly. Never toggle a different section.
-  await wait('!!' + one(group) + ' || !!' + one(toggle))
-  const closed = one(toggle + '[aria-expanded="false"]')
-  if (keyboard) {
-    const probe = await step('eval', '!!' + closed)
-    if (/\btrue\b/.test(probe.stdout)) await activate(closed, 'Enter')
-  } else {
-    await step('eval', closed + '?.click()')
-  }
-  await wait('!!' + one(group) + '?.getClientRects().length')
+async function researchNav(label = 'Research') {
+  const group = named('.workspace-tools [role="group"]', label)
+  await wait('!!' + one(group) + '?.getClientRects().length && !' + one(named(nav + ' [role="group"]', label)))
   return group
 }
 async function closeModal(scope: string) {
@@ -1365,7 +1355,7 @@ async function appearance() {
     await step('reload')
     await wait('document.documentElement.lang===' + quote(lang) +
       ' && document.documentElement.dataset.theme===' + quote(theme) + ' && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR))
-    const group = await researchNav(t.group, true)
+    const group = await researchNav(t.group)
     for (const { width, height } of viewports) {
       const prefix = [locale, theme, width].join('-')
       const papers = named('section', t.papers)
