@@ -236,6 +236,36 @@ test('a narrower folder follow-up selects a script and its new passage by topic 
   expect(discover).toHaveBeenCalledOnce()
 })
 
+test.each(['降水', '冰雹'])('reading after filtering a local list respects the visible results including an empty list (%s)', async topic => {
+  const request = scopedFolder('查找脚本和论文')
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'src/temperature.py', kind: 'code', size: 91, version: 'a'.repeat(64) },
+      { name: 'src/rainfall.py', kind: 'code', size: 91, version: 'b'.repeat(64) },
+      { name: 'rainfall.pdf', kind: 'paper', size: 130, version: 'c'.repeat(64) },
+    ],
+    coverage: { directories: 2, candidates: 3, scanned: 4, skipped: 0, truncated: false },
+  })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  const list = turn({ question: '只列出刚才找到的' + topic + '脚本', localOnly: true, inventoryFollowUp: true, papers: [] })
+  expect(startResearch('chat', list)).toBe(true)
+  expect(preview).not.toHaveBeenCalled()
+  preview.mockResolvedValue({ version: 'b'.repeat(64), text: '# start\nrainfall = acc - base', truncated: false })
+  const follow = turn({ question: '阅读刚才找到的资料', localOnly: true, resourceFollowUp: true, papers: [] })
+  expect(startResearch('chat', follow)).toBe(true)
+  await done()
+  expect(library).not.toHaveBeenCalled()
+  expect(discover).toHaveBeenCalledOnce()
+  if (topic === '降水') {
+    expect(preview).toHaveBeenCalledExactlyOnceWith('D:\\Papers', 'src/rainfall.py', 'b'.repeat(64))
+    expect(active()?.progress?.folder?.reading?.items[0]?.line).toBe(2)
+  } else {
+    expect(preview).not.toHaveBeenCalled()
+    expect(active()?.progress?.folder?.reading?.unmatched).toBe(true)
+  }
+})
+
 test('changing the paper focus within one listing releases the old selection before opening a different original', async () => {
   const request = scopedFolder('找出目录中的论文')
   discover.mockResolvedValue({

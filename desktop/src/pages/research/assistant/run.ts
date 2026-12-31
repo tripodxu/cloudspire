@@ -7,7 +7,7 @@ import {
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers, type AssistantPaperInput } from './sources'
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
-import { discoverFolder, focusFolder } from './folderDiscovery'
+import { discoverFolder, focusFolder, listedResources } from './folderDiscovery'
 import { readFolderSelection, type FolderSelection } from './folderReading'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
@@ -260,7 +260,10 @@ export class ResearchSession {
     return { loaded, paperReading: comparisonPassages(reading, versions, proposal) }
   }
 
-  async run(request: ResearchRequest, language: Locale, target: ResearchTarget | undefined, report: (value: Progress) => void) {
+  async run(
+    request: ResearchRequest, language: Locale, target: ResearchTarget | undefined,
+    report: (value: Progress) => void, listing?: string,
+  ) {
     const signal = this.controller.signal
     const runs: BoundRun[] = []
     let tables: LocalTable[] | undefined
@@ -384,7 +387,8 @@ export class ResearchSession {
       }
     }
     if (reading && this.resources && folder) {
-      const found = request.resourceFollowUp ? focusFolder(this.resources.found, request.question) : this.resources.found
+      const current = listing ? listedResources(this.resources.found, listing) ?? changed() : this.resources.found
+      const found = request.resourceFollowUp ? focusFolder(current, request.question) : current
       const result = await readFolderSelection({ ...this.resources, found }, reading, signal)
       signal.throwIfAborted()
       folder = { ...folder, reading: result.reading }

@@ -6,7 +6,7 @@ import {
 import { hasResearchLiteral, researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 import { localTerms } from './localDiscovery'
 import { passageMatcher } from './passageMatch'
-import { folderSubjects } from './intent'
+import { folderListingScope, folderSubjects } from './intent'
 import { AssistantSourceError } from './sources'
 
 export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & { matched: string[] }
@@ -28,10 +28,11 @@ const fold = (text: string) => text.normalize('NFKC').toLowerCase()
 const generic = new Set((
   'folder directory files file existing relevant related resources materials inventory only list earlier previous ' +
   'just found listed located scripts script code reports report notes note readme documentation inspect first again ' +
-  '哪些 上面 下面 上次 上回 刚刚 剛剛 前面 查出 刚查 查找 以前 那批 当前 快速 包括 之前 列举 列舉 罗列 名称 名稱 名字 下列 还有 ' +
+  '哪些 上面 下面 上次 上回 刚刚 剛剛 前面 查出 刚查 以前 那批 当前 快速 包括 之前 列举 列舉 罗列 名称 名稱 名字 下列 还有 ' +
+  '它们 它們 以上 它俩 它倆 这批 這批 那些 這些 这些 刚才 剛才 ' +
   '指定 自行 自动 自動 寻找 尋找 帮我 幫我 目录下 目錄下 里面 裡面 中的 其中 直接 分别 分別 归纳 歸納 局限 结论 結論 ' +
   'automatically matching search full open identified content contents conclusions limitations available ' +
-  'propose test testable formulate compare integrate summarise inspect summarize resource script ' +
+  'propose test testable formulate compare integrate resource ' +
   '提出 检验 檢驗 整合 汇总 彙總 一个 一個 一下 这个 這個 可用 齐全 该目录 现成 全文 对照 對照 ' +
   'summarize summarise analyze analyse extract verify reading headings names titles compute calculate used ' +
   '目录 目錄 文件 文件夹 資料夾 已有 现有 現有 资源 資源 相关 相關 有关 有關 材料 报告 報告 笔记 筆記 代码 代碼 ' +
@@ -96,7 +97,9 @@ function searchTerms({ concepts, literal }: ReturnType<typeof termsOf>) {
 
 // Focus only within the displayed selection. A new topic cannot authorize a
 // new scan or turn an unranked fallback from the original search into a hit.
-export function focusFolder<T extends Pick<FolderDiscovery, 'resources' | 'queries' | 'directed'>>(found: T, question: string) {
+type FolderFocus = Pick<FolderDiscovery, 'resources' | 'queries' | 'directed'>
+
+export function focusFolder<T extends FolderFocus>(found: T, question: string): T {
   const terms = termsOf(question, '')
   if (!terms.concepts.length && !terms.literal.length) return found
   const resources = found.resources.flatMap(row => {
@@ -105,6 +108,22 @@ export function focusFolder<T extends Pick<FolderDiscovery, 'resources' | 'queri
     return hit.score ? [hit.item] : []
   })
   return { ...found, resources, queries: searchTerms(terms), directed: true }
+}
+
+// Use the same filter for the metadata view and a later request to read
+// those results. An empty view must remain empty on the next turn.
+export function listedResources<T extends FolderFocus>(found: T, question: string): T | undefined {
+  const kinds = folderListingScope(question)
+  if (!kinds) return
+  const { papers, code, notes, data } = kinds
+  const resources = found.resources.filter(item => {
+    if (!papers && !code && !notes && !data) return true
+    if (item.kind === 'paper') return papers
+    if (item.kind === 'code') return code
+    if (item.kind === 'note' || item.kind === 'analysis') return notes
+    return data
+  })
+  return focusFolder({ ...found, resources }, question)
 }
 
 function validCoverage(c: ResourceCoverage, length: number) {

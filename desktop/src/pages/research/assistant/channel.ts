@@ -4,7 +4,7 @@ import type { Selection } from '@/components/research/library/libraryApi'
 import type { Locale, TranslationKey } from '@/i18n'
 import type { UIMessage } from '@/types/chat'
 import type { RunView } from '@/pages/research/brainstorm/client'
-import { folderReadingScope, refersToFolderResources, validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
+import { folderListingScope, folderReadingScope, refersToFolderResources, validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
 import type { Progress, ResearchSession } from './run'
 import { currentResearchRequest, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
 import { researchTopics } from '../../../../../src/shared/researchTopics'
@@ -214,7 +214,11 @@ export function startResearch(sessionId: string, turn: Turn) {
       (previous ? previous.closed : !active.workspace?.study || active.workspace.closed) ||
       active.index?.id !== atNode.id || !active.index.nodeIds.includes(atNode.nodeId))) return false
   if (request.reuse && !previous?.reusable) return false
+  const prior = previous && active?.turn?.request
+  const listing = prior?.inventoryFollowUp && active?.progress?.folder?.resources && folderListingScope(prior.question)
+    ? prior.question : undefined
   if (request.tableFollowUp) {
+    if (listing) return false
     if (!previous || previous.closed || !request.localOnly || !request.samples.length || active?.progress?.stage !== 'ready' ||
         active.progress.error) return false
     if (!active.progress.tables?.length) {
@@ -232,7 +236,7 @@ export function startResearch(sessionId: string, turn: Turn) {
     ...(retain && { workspace: active.workspace, modules: active.modules }),
     index: previous || atNode || reopen ? active?.index : undefined,
   } })
-  if (!request.confirmFollow) void dispatch(sessionId, turn)
+  if (!request.confirmFollow) void dispatch(sessionId, turn, request.resourceFollowUp ? listing : undefined)
   return true
 }
 
@@ -259,7 +263,7 @@ export function confirmFollow(sessionId: string) {
   startResearch(sessionId, { ...turn, request: { ...turn.request, confirmFollow: false } })
 }
 
-async function dispatch(sessionId: string, turn: Turn) {
+async function dispatch(sessionId: string, turn: Turn, listing?: string) {
   const current = () => useResearchChannel.getState().active
   const patch = (fields: Partial<Active>) => {
     const active = current()
@@ -282,7 +286,7 @@ async function dispatch(sessionId: string, turn: Turn) {
     worker ??= new ResearchSession(sessionId, lost, workspace)
     patch({ worker })
     try {
-      await worker.run(turn.request, turn.language, turn.target, progress => patch({ progress }))
+      await worker.run(turn.request, turn.language, turn.target, progress => patch({ progress }), listing)
       // A manually opened project can differ from the source worker's automatic record.
       const preserve = turn.request.tree && current()?.index && (!turn.request.question || turn.request.atNode)
       patch({ busy: false, ...(!preserve && worker.treeIndex && { index: worker.treeIndex }) })

@@ -12,10 +12,10 @@ import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity, SourceVersion } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { FolderResources } from './FolderResources'
-import { focusFolder } from './folderDiscovery'
+import { listedResources } from './folderDiscovery'
 import { ResearchSources } from './ResearchSources'
 import { inventoryGroups } from './inventoryScope'
-import { folderListingScope, openTableStudy } from './intent'
+import { openTableStudy } from './intent'
 import { TableReport } from './TableReport'
 import { TripleCheck } from './TripleCheck'
 import { checks, numberLabel } from './tableReportContent'
@@ -334,17 +334,9 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
 function listResources(progress: Progress, question: string): Progress | undefined {
   const folder = progress.folder
   if (!folder?.resources || !folder.coverage) return
-  const kinds = folderListingScope(question)
-  if (!kinds) return
-  const { papers, code, notes, data } = kinds
-  const selected = folder.resources.filter(item => {
-    if (!papers && !code && !notes && !data) return true
-    if (item.kind === 'paper') return papers
-    if (item.kind === 'code') return code
-    if (item.kind === 'note' || item.kind === 'analysis') return notes
-    return data
-  })
-  const { resources } = focusFolder({ resources: selected, queries: [], directed: false }, question)
+  const listing = listedResources({ resources: folder.resources, queries: [], directed: false }, question)
+  if (!listing) return
+  const { resources } = listing
   return { stage: 'ready', runs: [], folder: {
     entries: [], resources, coverage: folder.coverage, more: folder.more,
   } }
