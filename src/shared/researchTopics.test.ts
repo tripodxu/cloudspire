@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { hasResearchLiteral, researchConceptAliases, researchConcepts, researchTopics, withoutResearchSourceScope } from './researchTopics.js'
+import { hasResearchLiteral, researchConceptAliases, researchConcepts, researchTopics, withoutMeasurementSlash, withoutResearchSourceScope } from './researchTopics.js'
 
 test('local concept matching expands only known subjects and keeps the original label first', () => {
   expect(researchConcepts('卫星降水')).toEqual(['precipitation', 'satellite'])
@@ -21,6 +21,42 @@ test('extracts transferable public concepts without sending a station, site, cal
   expect(topic.repository).not.toMatch(/accuracy|private|QX/i)
   expect(researchTopics('区域霾和水平能见度之间是否有偏差？').status).toBe('ready')
   expect(researchTopics('在沿海城市中海陆风会增强热岛效应吗？').status).toBe('ready')
+})
+
+test('an explicit measured rate leaves the public topic intact, without exporting its value', () => {
+  const topic = researchTopics('如何检验短时强降水预报的漏报率？')
+  expect(topic).toMatchObject({ status: 'ready', paper: 'extreme precipitation' })
+  for (const rate of ['20 mm/h', '20mm/h', '20 毫米/小时', '２５．５毫米／小时', '2.4 mm/hr']) {
+    expect(researchTopics('如何检验短时强降水预报对雨强超过' + rate + '事件的漏报率？'), rate).toEqual(topic)
+  }
+  expect(researchTopics('风速超过 5 m/s、降水超过 20 mm/h 时的变化？')).toEqual(researchTopics('风速与降水的变化？'))
+  expect(researchTopics('Only papers on wind speed above 5 m/s.')).toMatchObject({
+    status: 'ready', paper: 'wind speed', repository: undefined,
+  })
+})
+
+test('a measured rate never overrides restrictions or turns a possible path into public search terms', () => {
+  for (const input of [
+    '仅本机研究 20 mm/h 降水', '风速 5 m/s，不联网', '风速 5 m/s，资料在 /mnt/reports',
+    '降水强度 20 mm/h，见 https://example.org/rain', '降水 ./20mm/h', '风速 C:\\data\\5 m/s',
+    '降水 \\\\server\\share\\20mm/h', '降水 20mm/h.pdf', '降水 archive-20mm/h',
+    '降水“20 毫米/小时”', '降水 "run 20 mm/h data"', '风速 5 m/s，另看 abc/def',
+    '降水 mm/h', '降水 20 mm/hz', '降水 20 kg/(m²·s)', '降水 20mm/h/subfolder',
+    '降水 ./资料20毫米/小时', '降水 20 毫米/小时，API_KEY=example', '降水目录：20毫米/小时',
+    '降水 C:20mm/h', '降水 20mm/h 这个文件夹', 'wind path: 5 m/s', '资料在 20毫米/小时，请分析降水',
+  ]) expect(researchTopics(input).status, input).toBe('restricted')
+})
+
+test('the path detector projection preserves offsets and leaves ambiguous measurement paths untouched', () => {
+  const question = '🌧️ 降水超过20毫米/小时，风速超过5 m/s 时？'
+  const projection = withoutMeasurementSlash(question)
+  expect(projection).toBe('🌧️ 降水超过20毫米 小时，风速超过5 m s 时？')
+  expect(projection.length).toBe(question.length)
+  expect(withoutMeasurementSlash('20 mm/h 的降水是否随台风路径变化？')).toBe('20 mm h 的降水是否随台风路径变化？')
+  for (const input of ['降水 20 mm/h，见 ./case', '风速 5 m/s，见 C:\\data', '降水 https://example.org/20mm/h',
+    '降水“20 毫米/小时”', '文件 "name 5 m/s data"', '降水 20mm/h.log', '研究 abc/def', '降水 20 kg/(m²·s)']) {
+    expect(withoutMeasurementSlash(input), input).toBe(input)
+  }
 })
 
 test('limits discovery to the requested sources and uses narrower questions for follow-up', () => {

@@ -94,6 +94,19 @@ export function researchConcepts(text: string): string[] {
   return specific.length ? specific : concepts(value, fallback)
 }
 
+// Mask only the separator of an unquoted numeric rate for source detection.
+// Never use this projection as a question, a search term or a path. A second
+// unexplained slash makes the whole input ambiguous, including mixed paths.
+const rate = /(?:^|[\s\p{Script=Han}，。；、：！？,;:!?（(=≥≤≈±])[0-9０-９]{1,8}(?:[.．][0-9０-９]{1,8})?[\p{Zs}\t]*(?:(?:mm|cm|km|m)[/／](?:s|min|h|hr|day|d)|(?:毫米|厘米|千米|公里|米)[/／](?:秒|分[钟鐘]|小[时時]|日|天))(?=$|[\s\p{Script=Han}，。；、：！？,;:!?）)]|\.(?=\s|$))/giu
+const quotedSlash = /["'“‘「『\x60][^"'“”‘’「」『』\x60\r\n]*[/／]/u
+const locationCue = /(?:^|[^\w])[a-z][:：]|目[录錄]|文件|資料夾|[资資]料(?:都)?(?:放)?在|(?:路[径徑]|\bpath)\s*[:：]|\b(?:folder|directory|files?|filename)\b/iu
+
+export function withoutMeasurementSlash(text: string): string {
+  if (!/[/／]/u.test(text) || quotedSlash.test(text) || locationCue.test(text)) return text
+  const masked = text.replace(rate, value => value.replace(/[/／]/u, ' '))
+  return /[/／\\＼]/u.test(masked) ? text : masked
+}
+
 const privateSource = /(?:https?|file):|[/\\@]|\p{Cf}|[<>\x60]|\[[^\]\n]+\]\s*\n|\b(?:password|passwd|token|api[_ -]?key|secret|bearer)\b|(?:^|\s)[\w.-]+\.(?:csv|nc4?|grib2?|tiff?|pdf|py|parquet)\b/iu
 const restricted = /(?:别|不|勿|禁止|无需|无需再|無需|不用|不要|请勿|請勿)\s*(?:再|去|做|用|查找?)?(?:在)?(?:公开|外部|网上|对外|联网|外网|上网|新资料|文献检索|搜索|检索|联网搜索|查询外部)|(?:仅|只)(?:用|查|看|在|读|根据|基于|使用)(?:我提供的?|所给|已有|给定|现有|手头|以下|本地|附件)|保密|涉密|不公开|不外传|\b(?:offline|confidential|private data|strictly local|(?:do not|don['’]t|never|no|without) (?:use |perform |run |do )?(?:external|public|online|internet|web|search|look up|new sources))\b/iu
 // These preferences govern the local catalog and public lookups alike. They
@@ -139,9 +152,9 @@ export type ResearchTopics =
 
 export function researchTopics(question: string): ResearchTopics {
   if (question.length > 8192 || withoutLocalDirectives(question) !== question ||
-      privateSource.test(question) || restricted.test(question)) return { status: 'restricted' }
+      privateSource.test(withoutMeasurementSlash(question)) || restricted.test(question)) return { status: 'restricted' }
   const text = question.normalize('NFKC')
-  if (privateSource.test(text) || restricted.test(text) || withoutLocalDirectives(text) !== text) return { status: 'restricted' }
+  if (privateSource.test(withoutMeasurementSlash(text)) || restricted.test(text) || withoutLocalDirectives(text) !== text) return { status: 'restricted' }
   const { papers, repositories } = researchSourceScope(text)
   if (!papers && !repositories) return { status: 'restricted' }
   // An opt-in keyword field can describe topics beyond the seed vocabulary.

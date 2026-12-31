@@ -775,6 +775,19 @@ test('calculates only on the same complete table selection after the inventory',
   expect(create).not.toHaveBeenCalled()
 })
 
+test.each([false, true])('an older desktop cannot turn an inventory into a paper import or a model grant (%s)', async localOnly => {
+  listData.mockResolvedValue([])
+  list.mockResolvedValue([path])
+  const request = turn({ folderScope: 'auto', papers: [], folders: ['D:\\Papers'], localOnly, question: '只列出论文清单' })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(library).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(active()?.progress?.folder?.paperNames).toEqual(['study.pdf'])
+})
+
 test('an empty implicit location distinguishes no supported files from an explicit paper or data folder', async () => {
   listData.mockResolvedValue([])
   list.mockResolvedValue([])

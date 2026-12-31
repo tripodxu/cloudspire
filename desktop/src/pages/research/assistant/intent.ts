@@ -1,5 +1,5 @@
 import { withoutLocalDirectives } from '../../../../../src/shared/researchLocal'
-import { withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
+import { withoutMeasurementSlash, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 export { withoutLocalDirectives }
 import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
@@ -166,6 +166,9 @@ export function rainBoundary(before: string, after: string) {
 
 const absolute = /^(?:[a-z]:[\\/]|\/(?!\/))/i
 const pathMarker = /(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:[~.][\\/]|\.{2}[\\/]|\/(?!\/))|\\\\|file:\/\//i
+// Only mask measurement separators for detection. Parse real locations and
+// forward scientific questions from their original, unmodified strings.
+const hasPathMarker = (text: string) => pathMarker.test(text) && pathMarker.test(withoutMeasurementSlash(text))
 const endsInFile = /\.(?:pdf|csv|tsv)$/i
 const fileMention = /\.(?:pdf|csv|tsv)\b/i
 const datasetFile = new RegExp(String.raw`[^\s"'“”/\\:<>.]${datasetExtension}(?![\w-]|\.\w)`, 'iu')
@@ -251,7 +254,7 @@ function localDataRequest(text: string, commands: string, attachments: ComposerS
   }
   const dataset = file && location(file, workDir)
   if (!dataset || !hasDatasetName(dataset) || question.length > 1024 || fileMention.test(question) ||
-      pathMarker.test(question) || datasetFile.test(question) || /["“”‘’\x60]/u.test(question) ||
+      hasPathMarker(question) || datasetFile.test(question) || /["“”‘’\x60]/u.test(question) ||
       trialAction.test(question) || studyIntent.test(question)) return problem()
   if (question && !inspectData.test(question) && !readPrefix.test(question) &&
       !/盘点|盤點|字段|欄位|[时時][间間][范範][围圍]|数据文件|資料檔案|メタデータ|次元|変数|메타데이터|변수|차원|\b(?:fields?|time range|data file)\b/iu.test(question)) return problem()
@@ -270,7 +273,7 @@ function trimLabel(value: string) {
 // Prompt optimization sends the draft verbatim to a separate endpoint. It
 // must not get a local path, pasted evidence, or an offline-only request.
 export function hasResearchSource(text: string, reuse = false) {
-  return fileMention.test(text) || pathMarker.test(text) || datasetFile.test(withoutWebLinks(text)) || dataFolderLabel.test(text) ||
+  return fileMention.test(text) || hasPathMarker(text) || datasetFile.test(withoutWebLinks(text)) || dataFolderLabel.test(text) ||
     /^\[[^\r\n\]]{1,120}\]\r?\n/m.test(text) || withoutLocalDirectives(text) !== text || headerRequest(text) === 'header' ||
     /\bgithub\.com\/|\bgithub\s+[\w-]+\/[\w.-]+/i.test(text) || (reuse && !!followUpScope(text))
 }
@@ -311,7 +314,7 @@ function studyInstruction(text: string, attachments: ComposerSource[]) {
       if (!/\.[a-z][a-z0-9]{0,7}$/i.test(path) || !location(path, '')) return raw
       return quote + path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) + quote
     })
-  return pathMarker.test(instructions) || studyIntent.test(instructions)
+  return hasPathMarker(instructions) || studyIntent.test(instructions)
 }
 
 const tableSubject = /(?:[数數][据據]|[观觀][测測]|[结結]果|[记記][录錄]|[样樣]本|表格|表中|附件|[资資]料)|\b(?:tables?|data(?:sets?)?|observations?|samples?|measurements?|values?|results?|files?)\b/iu
@@ -458,6 +461,7 @@ function resourceClause(prefix: string, leaf: string) {
 }
 
 function folderLocation(line: string) {
+  if (!hasPathMarker(line)) return
   const quoted = /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
   if (quoted) return quoted
   // Never accept the tail of ../, ~/ or a second location as a new root.
@@ -508,6 +512,9 @@ function folderCommand(text: string) {
 // Listing a folder and reading its contents are separate intents. A reference
 // to the current inventory never authorizes public discovery or a fresh scan.
 const previousResources = /[刚剛][刚剛才]|[上前][面述一]|[这這那](?:些|批|[个個]目[录錄])|[找查搜][到出]的|[当當]前目[录錄]|\b(?:you found|found earlier|previous|above|these|those|listed|this folder|that folder)\b/iu
+// Resolve a standalone object only against a live selection. A longer noun
+// phrase such as “read those comments” has its own object.
+const readSelection = /^(?:(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:再|先|[继繼][续續])?[阅閱]?[读讀]取?(?:一下)?\s*(?:[刚剛][刚剛才]|上面|以上|前面)?(?:[这這那]些|它[们們])(?:文件)?|(?:please\s+)?read\s+(?:these|those|them))(?:\s*[。.!！?？])?$/iu
 const codeResource = /脚本|腳本|代[码碼]|程式|\b(?:scripts?|code)\b/iu
 const reportResource = /[报報]告|[笔筆][记記]|[说說]明|已有分析|\b(?:reports?|notes?|readme|documentation)\b/iu
 // “说明上面的论文” asks for an explanation. Only a noun such as
@@ -520,7 +527,7 @@ const viewContent = /看[^，。；\n]{0,64}(?:[原正全]文|[内內]容|片段
 const resourceInventory = /哪些|哪[几幾]|多少|[几幾][篇份个個]|[标標][题題]|名称|名稱|列表|\b(?:which|what (?:papers?|files?|scripts?|reports?|notes?|resources?)|how many|names?|titles?)\b/iu
 
 export function refersToFolderResources(text: string) {
-  return previousResources.test(text) && (paperSubject.test(text) || materialSubject.test(text) ||
+  return readSelection.test(text.trim()) || previousResources.test(text) && (paperSubject.test(text) || materialSubject.test(text) ||
     codeResource.test(text) || reportResource.test(text.replace(explainResource, ' ')) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
 }
 
@@ -544,20 +551,30 @@ export function folderListingScope(question: string) {
   return kinds
 }
 
+// A request to investigate a subject can be imperative. Require a topic,
+// not just a processing verb, an inventory instruction or an empty prompt.
+function topicalInquiry(text: string) {
+  const task = text.trim().replace(/^(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:先|自行|自[动動])?/u, '')
+  const prefix = /^(?:解[释釋]|分析|[调調]研|研究|判[断斷](?=.*(?:原因|成因))|(?:please\s+)?(?:explain|analy[sz]e|investigate|research|study|(?:determine|find|identify) the causes? of)\b)(?:一下)?/iu.exec(task)
+  if (!prefix) return false
+  return /[\p{L}\p{N}]/u.test(task.slice(prefix[0].length))
+}
+
 export function folderReadingScope(value: string, innovate = false) {
   const text = discoveryTask(value)
   if (!text || text.length > 1024 || namesOnly.test(text) || (viewOnly.test(text) && !viewContent.test(text)) ||
       folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
-      repositorySubject.test(text) || pathMarker.test(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
+      repositorySubject.test(text) || hasPathMarker(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
   // A search for an analysis is not an instruction to analyze the file.
   const action = text.replace(/(?:已有|现有|既有|历史|相關|相关)分析|分析(?:[报報]告|文件|[结結]果|[笔筆][记記])/gu, ' ')
   const { papers, code, notes, data } = folderSubjects(text)
-  const all = !papers && !code && !notes && (materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
+  const all = !papers && !code && !notes && (readSelection.test(text) || materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
   if ((textOperation.test(action) || explainResource.test(action) || viewContent.test(action)) && (all || papers || code || notes)) {
     return { papers: all || papers, code: all || code, notes: all || notes, implicit: false }
   }
   const asksWhy = /(?:[为為]什[么麼]|何因|为何|為何|如何解[释釋]|原因是什[么麼]|\b(?:why|what explains|how can we explain)\b)/iu
-  if (innovate && !data && !code && !notes && asksWhy.test(text) && !folderInventory.test(text)) {
+  if (innovate && !data && !code && !notes && !folderInventory.test(text) &&
+      !folderList.test(text) && !ordinaryTask.test(text) && (asksWhy.test(text) || topicalInquiry(action))) {
     return { papers: true, code: false, notes: false, implicit: true }
   }
 }
@@ -595,7 +612,7 @@ export function isFolderStudy(value: string, supplied = false) {
   const text = trimLabel(withoutLocalDirectives(value))
   if (!studyIntent.test(text) || paperOnlySubject(text) || repositorySubject.test(text) ||
       ordinaryTask.test(text) || codingTask.test(text) || chatOnly.test(text) || metricExplanation.test(text) ||
-      pathMarker.test(text) || fileMention.test(text) || datasetFile.test(text) || isCommand(text, true) ||
+      hasPathMarker(text) || fileMention.test(text) || datasetFile.test(text) || isCommand(text, true) ||
       withoutWebLinks(text) !== text || /(?:doi|arxiv)\s*[:.]|10\.\d{4,9}\/|^\[/imu.test(text)) return false
   // A modifier in another clause can make automatic testing unsafe while
   // the question still refers to this selection. Never drop the modifier.
@@ -628,7 +645,7 @@ function folderDataQuestion(text: string) {
 
 function dataFolderRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean, table: boolean): ResearchRoute | undefined {
   const label = dataFolderLabel.exec(text)
-  const placement = !label && pathMarker.test(text) ? dataPlacement.exec(text) : null
+  const placement = !label && hasPathMarker(text) ? dataPlacement.exec(text) : null
   const source = label ?? placement
   const dropped = attachments.some(file => file.isDirectory)
   const resources = !source && dropped && otherAssets.test(commands) && !folderCommand(discoveryTask(text))
@@ -666,7 +683,7 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
   const task = resources ? discoveryTask(question) : trimLabel(withoutLocalDirectives(question))
   const study = studyIntent.test(task)
   if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
-      question.length > 1024 || pathMarker.test(question) || fileMention.test(question) || datasetFile.test(question) ||
+      question.length > 1024 || hasPathMarker(question) || fileMention.test(question) || datasetFile.test(question) ||
       withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
       (!resources && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
       ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
@@ -754,7 +771,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (isTreeRequest(text)) return treeRequest(text, enabled, attachments, reuse, index)
   const commands = withoutLocalDirectives(text)
   const restrictedFolder = commands !== text && onlyDirectory.test(text)
-  if (restrictedFolder && !attachments.length && !pathMarker.test(text) && !pendingFolder) return problem()
+  if (restrictedFolder && !attachments.length && !hasPathMarker(text) && !pendingFolder) return problem()
   const tableAttachment = attachments.some(file =>
     /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
   const localText = withoutWebLinks(commands)
@@ -772,7 +789,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   let listPrevious = false
   if (pendingResources && pendingFolder && !attachments.length && refersToFolderResources(commands)) {
-    if (pathMarker.test(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
+    if (hasPathMarker(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
         folderCommand(discoveryTask(commands)) || folderDenial.test(discoveryTask(commands)) ||
         forbidReading.test(commands) || negative.test(commands) || repositorySubject.test(commands) || commands.length > 1024) return problem()
     if (folderReadingScope(text)) {
@@ -792,7 +809,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (point) return problem('research.assistant.pointIssue')
     if (requestsTimeChange(commands)) return problem('research.assistant.tableChangeIssue')
     if (pendingFolder && (requestsFolderRows(text) || folderCommand(commands))) return problem()
-    if (text.length > 1024 || pathMarker.test(text) || commands !== localText ||
+    if (text.length > 1024 || hasPathMarker(text) || commands !== localText ||
         /github|doi[:.]|arxiv[:.]|10\.\d{4,9}\/|^\[/imu.test(commands) ||
         negative.test(commands) || declineData.test(commands) || forbidReading.test(text) || chatOnly.test(commands)) return problem()
     return {
@@ -807,7 +824,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   // selection. Never append a new location to an old list of files.
   const samples = pendingTrial?.samples ?? pendingTable
   const previous = samples?.length && !attachments.length && !fileMention.test(text)
-  const canReuse = previous && !pathMarker.test(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text)
+  const canReuse = previous && !hasPathMarker(text) && !/https?:|github|doi:|arxiv:|^\[/im.test(text)
   const observationTurn = previous && !pendingTrial && !isCommand(commands, true) &&
     !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
     (observationReference(commands) || (reuse && jointObservationQuestion(commands)))
@@ -844,8 +861,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (tree && !(reuse && followUpScope(text))) return treeRequest(text, enabled, attachments, reuse, index)
   const localOnly = commands !== text
   const slash = /^\/[\w-]+(?:\s|$)/.test(text)
+  const locationMarker = hasPathMarker(text)
   const source = attachments.length || fileMention.test(text) ||
-    pathMarker.test(slash ? text.slice(1) : text)
+    (slash ? hasPathMarker(text.slice(1)) : locationMarker)
   const explicitImport = !!source && !ordinaryTask.test(commands) && !negative.test(commands) &&
     !chatOnly.test(commands) && (importPaper.test(commands) || trialAction.test(text) ||
       (/\.pdf\b/i.test(text) && requestsSourceReading(commands)))
@@ -854,9 +872,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
-  const folderSearch = pathMarker.test(text) && (folderLookup.test(text) || !fileMention.test(text) && (paperSearch.test(text) || folderList.test(text))) &&
+  const folderSearch = locationMarker && (folderLookup.test(text) || !fileMention.test(text) && (paperSearch.test(text) || folderList.test(text))) &&
     (resourceCue.test(text) || otherAssets.test(text) || paperSubject.test(text))
-  const deniedFolder = !fileMention.test(text) && pathMarker.test(text) &&
+  const deniedFolder = !fileMention.test(text) && locationMarker &&
     (paperSubject.test(commands) || resourceCue.test(commands) || otherAssets.test(commands)) &&
     (negative.test(commands) || forbidReading.test(commands))
   const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput || folderSearch || deniedFolder ||
@@ -890,7 +908,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   let invalid = false
   let unresolvedLink = false
   let implicitFolder = false
-  let bareFolder = !text && attachments.length === 1 && attachments[0]?.isDirectory
+  let importLabel = false
   function addRepo(value: string) {
     const repo = value.replace(/\.git$/i, '')
     if (!/^(?!-)[a-z\d-]{1,100}(?<!-)\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(repo)) invalid = true
@@ -964,7 +982,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       // location when the following clause is itself a reading request.
       const comma = !suffix && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
       if (comma > 0 && (resourceCue.test(path.slice(comma + 2)) || sourceReadingScope(path.slice(comma + 2), 'papers') ||
-          (folderSearch && folderCommand(discoveryTask(path.slice(comma + 2)))) ||
+          topicalInquiry(path.slice(comma + 2)) || folderCommand(discoveryTask(path.slice(comma + 2))) ||
           (!prefix && folderDataQuestion(path.slice(comma + 2))))) {
         suffix = path.slice(comma + 2).trim()
         path = path.slice(0, comma).trim()
@@ -979,8 +997,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@') ||
           isFolderStudy(surrounding, true) || resourceLocation || restrictedFolder) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
-        if (!paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
-        if (!attachments.length && !prefix && !suffix && folder[0] === text) bareFolder = true
+        if (!isPaperLabel(prefix) || !paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
         if (ambiguousDirectory(path)) return problem()
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
@@ -998,7 +1015,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     line = line.replace(/(?<![a-z0-9_.-])github(?:\s*(?:仓库|倉庫|repo|repository))?[\s:：]+([a-z0-9-]+\/[\w.-]+)(?=$|[\s，。；、,;])/gi,
       (raw, value: string) => ambiguousShorthand(value) ? raw : addRepo(value))
     if (seen.size) {
-      if (isPaperLabel(line)) continue
+      if (isPaperLabel(line)) {
+        if (importPaper.test(line)) importLabel = true
+        continue
+      }
       const caption = /^([^，,。；;]*)[，,。；;]\s*(.*)$/.exec(line)
       if (caption && isPaperLabel(caption[1]!)) line = caption[2]!
     }
@@ -1008,10 +1028,19 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   // A supplied directory and an ordinary research question can select
   // local assets without a special paper/data keyword. Never infer a root
   // from the project, a past session, pasted evidence or another source.
+  if (attachments.filter(file => file.isDirectory).length > 1) return problem()
   const droppedDirectory = attachments.length === 1 && attachments[0]?.isDirectory
-  const discover = (implicitFolder && !attachments.length || droppedDirectory) &&
-    (otherAssets.test(request.question) || !paperOnlySubject(request.question) && resourceCue.test(request.question) &&
+  // A generic folder always starts as a private inventory, even with a bare
+  // path, an imperative instead of a question, or a legacy desktop host.
+  // Preserve an explicit standalone import and a designated paper reading.
+  const directImport = importLabel && !request.question && request.folders.length === 1 &&
+    !request.papers.length && !request.repositories.length && !request.samples.length && !pasted
+  const paperReading = droppedDirectory && paperOnlySubject(request.question) &&
+    sourceReadingScope(request.question, 'papers') === 'papers'
+  const genericFolder = !directImport && (implicitFolder || droppedDirectory && !paperReading)
+  const discover = genericFolder && (otherAssets.test(request.question) || paperOnlySubject(request.question) ||
     !folderDataQuestion(request.question) && !studyIntent.test(request.question))
+  if (discover && !enabled && !protectedTurn && ordinaryTask.test(request.question)) return
   // A paper-labelled directory may still be an explicit resource inventory.
   // A file in place of that directory cannot authorize a paper import.
   const assetLookup = folderSearch && !attachments.length &&
@@ -1026,27 +1055,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       request.samples.length || request.repositories.length || ambiguousDirectory(folder) || endsInFile.test(folder) ||
       (attachments.length && (!droppedDirectory || attachments[0]?.data || !absolute.test(attachments[0]?.path ?? ''))) ||
       task.length > 1024 || folderCommand(task) || negative.test(task) || folderDenial.test(task) ||
-      forbidReading.test(request.question) || pathMarker.test(task) || fileMention.test(task) || datasetFile.test(task) ||
+      forbidReading.test(request.question) || hasPathMarker(task) || fileMention.test(task) || datasetFile.test(task) ||
       repositorySubject.test(task) || withoutWebLinks(task) !== task) return problem()
     return { ...request, localOnly: true, folderScope: 'auto' }
   }
   // Pasting a folder beside a data question has the same scope as dropping
   // it on the composer. Do not let the paper importer take the question.
-  if (implicitFolder && !attachments.length && !paperOnlySubject(request.question) &&
+  if (genericFolder && !paperOnlySubject(request.question) &&
       (folderDataQuestion(request.question) || studyIntent.test(request.question))) {
     if (invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
         request.samples.length || request.repositories.length) return problem()
     return dataFolderRequest(request.question, withoutLocalDirectives(request.question),
       [{ path: request.folders[0], isDirectory: true }], workDir, enabled, false) ?? problem()
-  }
-  const labeledFolder = implicitFolder && !attachments.length && !request.question && request.folders.length === 1 &&
-    !request.papers.length && !request.repositories.length && !request.samples.length && !pasted
-  if (bareFolder || labeledFolder) {
-    const folder = request.folders[0]
-    const dropped = attachments[0]
-    if (!folder || ambiguousDirectory(folder) || (dropped && (!dropped.path || !absolute.test(dropped.path) || dropped.data))) return problem()
-    request.folderScope = 'auto'
-    if (labeledFolder && !bareFolder) request.localOnly = true
   }
   const hasPapers = request.papers.length + request.folders.length > 0
   const hasGitHub = request.repositories.length > 0
@@ -1069,7 +1089,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (supplied === 'github' && !enabled) request.localOnly = true
   }
   if (followUp === 'papers' && localOnly && paperSearch.test(commands)) request.implicitReading = 'papers'
-  const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
+  const unresolvedPath = invalid || hasPathMarker(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
   if ((hasGitHub || unresolvedLink) && !hasPapers && !hasSamples && !pasted &&
       (ordinaryTask.test(request.question) || codingTask.test(request.question) ||
        buildFailure.test(request.question) || howToRead.test(request.question))) return protectedTurn ? problem() : undefined

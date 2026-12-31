@@ -14,6 +14,76 @@ describe('one composer for research', () => {
   })
 
   it.each([
+    ['资料都在 ./field，请解释降水异常。', '请解释降水异常'],
+    ['资料在 ./field，请分析降水异常的原因', '请分析降水异常的原因'],
+    ['./field\n解释降水异常的原因', '解释降水异常的原因'],
+    ['./field，调研地表辐射收支', '调研地表辐射收支'],
+    ['./field，判断寒潮路径的成因', '判断寒潮路径的成因'],
+    ['./field, please explain unusual rainfall', 'please explain unusual rainfall'],
+    ['./field\nInvestigate the drivers of high winds.', 'Investigate the drivers of high winds.'],
+  ])('uses a named folder for a topical inquiry without requiring a question mark: %s', (text, question) => {
+    expect(browse(text)).toMatchObject({
+      type: 'local', folderScope: 'auto', folders: ['D:\\workspace\\field'], localOnly: true, innovate: true,
+      question, papers: [], repositories: [], samples: [], sync: false, reuse: false,
+    })
+    expect(folderReadingScope(question, true)).toEqual({ papers: true, code: false, notes: false, implicit: true })
+    expect(folderReadingScope(question, false)).toBeUndefined()
+  })
+
+  it('does not merge two dropped roots into an unrestricted library import', () => {
+    const folders = ['D:\\observations', 'D:\\unrelated'].map(path => ({ path, isDirectory: true }))
+    for (const text of ['', '帮我找与降水相关的资料', 'Explain the rainfall anomaly']) {
+      expect(planResearch({ text, enabled: true, reuse: false, attachments: folders, workDir: 'D:/workspace' }))
+        .toMatchObject({ type: 'error' })
+    }
+  })
+
+  it('does not turn an empty goal, inventory, denial or command into an implicit reading', () => {
+    for (const question of ['', '请分析', '解释一下', '请调研', 'Please analyze.', '请分析已有文件的名称',
+      '只查找干旱的成因', '只列出解释冰雹的论文', '不要分析降水原因', '运行脚本分析降水', '请修改分析函数']) {
+      expect(folderReadingScope(question, true), question).toBeUndefined()
+    }
+  })
+
+  it.each(['阅读刚才找到的资料', '读刚才这些', '请读它们', '读这些', 'Read those.', 'Please read them'])(
+    'binds an explicit reading of the current selection only to a live folder: %s', question => {
+      expect(browse(question, true)).toMatchObject({
+        type: 'local', resourceFollowUp: true, localOnly: true, question, reuse: false, sync: false,
+        papers: [], repositories: [], samples: [], folders: [],
+      })
+      expect(folderReadingScope(question)).toEqual({ papers: true, code: true, notes: true, implicit: false })
+      expect(browse(question)).toEqual({ type: 'agent' })
+      expect(route(question, false)).toBeUndefined()
+    })
+
+  it('does not infer a folder selection from unrelated objects, deferred commands or stale context', () => {
+    for (const question of ['读这些数字', '读它们的值', 'Read those comments', 'How do I read those?', '它们是什么？']) {
+      expect(browse(question, true), question).not.toHaveProperty('resourceFollowUp')
+    }
+    for (const current of [{ pendingFolder: true }, { pendingResources: true }]) {
+      expect(planResearch({ text: '读它们', enabled: true, workDir: cwd, attachments: [], reuse: false, ...current }))
+        .not.toHaveProperty('resourceFollowUp')
+    }
+  })
+
+  it.each([
+    '怎样检验雷达对 20 毫米/小时以上降水的漏报？',
+    '调研达到 15 毫米/小时的雨强',
+    '怎样检验超过 5 米/秒的风速？',
+    'How can I evaluate sensors at 20 mm/h?',
+    'How do I test wind speed above 4 m/s?',
+  ])('does not read a measurement as a filesystem path: %s', question => {
+    expect(hasResearchSource(question)).toBe(false)
+    expect(browse(question)).toEqual({ type: 'agent' })
+    const mixed = './field\n' + question
+    expect(hasResearchSource(mixed)).toBe(true)
+    expect(browse(mixed)).toMatchObject({
+      type: 'local', localOnly: true, folders: ['D:\\workspace\\field'], question,
+    })
+    expect(browse(mixed + '\n/private/other')).toMatchObject({ type: 'error' })
+  })
+
+  it.each([
     ['List only the papers and scripts about precipitation in ./field', 'D:\\workspace\\field'],
     ['请只列出 ./field 中与降水相关的论文和脚本。', 'D:\\workspace\\field'],
     ['Find papers and scripts about precipitation in ./field.', 'D:\\workspace\\field'],
@@ -297,7 +367,7 @@ describe('one composer for research', () => {
           type: 'local', folderScope: 'data', folders: [folder.path], question, localOnly: true,
         })
       }
-      const auto = { type: 'local', folders: [folder.path], folderScope: 'auto', localOnly: false, question: '' }
+      const auto = { type: 'local', folders: [folder.path], folderScope: 'auto', localOnly: true, question: '' }
       expect(route('@"' + folder.path + '"', enabled)).toMatchObject(auto)
       expect(route(folder.path, enabled)).toMatchObject(auto)
       expect(route('', enabled, [folder])).toMatchObject(auto)

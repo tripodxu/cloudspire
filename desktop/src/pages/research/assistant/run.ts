@@ -288,7 +288,9 @@ export class ResearchSession {
       if (request.question && !request.atNode && !this.treeIndex) await this.recordResults(runs, request.question)
       return update('ready')
     }
-    this.localOnly ||= request.localOnly
+    // A generic folder never grants permission to send originals, even if
+    // an older composer omitted the local-only flag or the host lacks IPC.
+    this.localOnly ||= request.localOnly || !!request.folderScope
     if (request.catalogOnly) {
       if (!this.workspace || !request.innovate || !request.localOnly || request.reuse ||
           request.sync || request.confirmFollow || request.selectedPapers || request.selectedRepository ||
@@ -336,17 +338,19 @@ export class ResearchSession {
       if (!found && !paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
       if (requestsPoint(request.question) && (!tablesOnly || paths.length !== 1 || more || papers.length ||
           !requestsFolderRows(request.question))) throw new AssistantSourceError('research.assistant.pointIssue')
-      this.localOnly ||= !!paths.length || !!found
+      if (!found && !paths.length && papers.length) {
+        // A legacy listing has names but no version proofs. Never silently
+        // replace an inventory with a direct library import.
+        folder = { entries: [], more, paperNames: papers.map(item =>
+          'path' in item ? folderPaperName(root, item.path) : changed()) }
+        return update('ready')
+      }
       if (found) {
         folder = { entries: [], more, resources: found.resources, coverage: found.coverage }
         // Search alone stops at the listing. Explicit reading below binds to
         // these versions, never to a second enumeration of the directory.
-        if (request.folderScope === 'auto' && (request.question || request.localOnly || paths.length ||
-            found.resources.some(item => item.kind !== 'paper'))) {
-          this.resources = { directory: root, found, folder }
-        }
-        if (!reading && !paths.length && (!papers.length || request.question || request.localOnly ||
-          found.coverage.truncated || found.resources.some(item => item.kind !== 'paper'))) return update('ready')
+        if (request.folderScope === 'auto') this.resources = { directory: root, found, folder }
+        if (!reading && !paths.length) return update('ready')
       }
       request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
       // A directory is an inventory, not permission to load every table.
