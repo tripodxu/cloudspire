@@ -1061,7 +1061,9 @@ describe('ChatInput file mentions', () => {
     expect(getComposerText()).toBe('keep this draft')
   })
 
-  it.each(['standard', 'lean'] as const)('keeps the unsent draft and %s profile when switching project on an empty active session', async (agentProfile) => {
+  it.each([
+    ['standard', undefined], ['lean', undefined], ['standard', 'plan'],
+  ] as const)('keeps the unsent draft, %s profile and %s permission when switching projects outside research', async (agentProfile, permissionMode) => {
     installElectronFileHost()
     mocks.dialogOpen.mockResolvedValueOnce('/other')
     mocks.create.mockResolvedValueOnce({ sessionId: 'session-project-switch', workDir: '/other' })
@@ -1075,6 +1077,7 @@ describe('ChatInput file mentions', () => {
       sessions: [{
         id: sessionId,
         agentProfile,
+        permissionMode,
         title: 'Project',
         createdAt: '2026-05-01T00:00:00.000Z',
         modifiedAt: '2026-05-01T00:00:00.000Z',
@@ -1120,7 +1123,11 @@ describe('ChatInput file mentions', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Choose a different folder/ }))
 
     await waitFor(() => {
-      expect(mocks.create).toHaveBeenCalledWith({ workDir: '/other', ...(agentProfile === 'lean' ? { agentProfile } : {}) })
+      expect(mocks.create).toHaveBeenCalledWith({
+        workDir: '/other',
+        ...(agentProfile === 'lean' ? { agentProfile } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+      })
     })
     await waitFor(() => {
       expect(useTabStore.getState().activeTabId).toBe('session-project-switch')

@@ -1253,7 +1253,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const repositoryLaunchDraft = chatStore.sessions[oldId]?.repositoryLaunchDraft
     const oldSelection = useSessionRuntimeStore.getState().selections[oldId]
     const oldSession = sessionStore.sessions.find((session) => session.id === oldId)
-    const permissionMode = changingProject ? undefined : oldSession?.permissionMode as PermissionMode | undefined
+    const permissionMode = research.enabled && changingProject
+      ? undefined
+      : oldSession?.permissionMode as PermissionMode | undefined
     const antigravityModelId = isAntigravity
       ? (oldSelection?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID ? oldSelection.modelId : undefined)
         ?? oldSession?.runtimeModelId
