@@ -190,6 +190,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.plan.inconclusive": "근거 부족",
   "research.plan.blocked": "검증 불가",
   "research.plan.noLinks": "연결된 근거 없음",
+  "research.plan.selectedRows": "전체 {totalRows}행 중 {matchedRows}행 선택",
   "research.plan.noReadBack": "결과 파일을 다시 읽은 기록이 없습니다",
   "research.plan.proposed": "예정 단계",
   "research.sources.title": "자료 후보",

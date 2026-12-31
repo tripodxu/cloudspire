@@ -103,6 +103,9 @@ function Plan({ sessionId, path, request, running, interrupted }: {
                   ? <Badge tone={decisions[decision.verdict].tone}>{t(decisions[decision.verdict].key)}</Badge>
                   : <Badge variant="outline">{t('research.tree.status.unverified')}</Badge>)}
                 {decision && decision.method && <span>{t(decision.method)}</span>}
+                {decision && decision.selection && <span className="tabular-nums">
+                  {t('research.plan.selectedRows', decision.selection)}
+                </span>}
               </div>
               <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
               <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>

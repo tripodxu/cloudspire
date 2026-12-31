@@ -190,6 +190,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.plan.inconclusive": "證據不足",
   "research.plan.blocked": "受阻",
   "research.plan.noLinks": "未關聯證據",
+  "research.plan.selectedRows": "選用 {matchedRows} / {totalRows} 列",
   "research.plan.noReadBack": "尚無交付檔案回讀紀錄",
   "research.plan.proposed": "預計進行",
   "research.sources.title": "候選資料",

@@ -188,6 +188,7 @@ export const en = {
   "research.plan.inconclusive": "Inconclusive",
   "research.plan.blocked": "Blocked",
   "research.plan.noLinks": "No linked evidence",
+  "research.plan.selectedRows": "Rows selected · {matchedRows} / {totalRows}",
   "research.plan.noReadBack": "No delivered file has been read back",
   "research.plan.proposed": "Proposed steps",
   "research.sources.title": "Source candidates",

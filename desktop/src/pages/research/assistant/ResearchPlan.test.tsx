@@ -318,6 +318,96 @@ it('matches a point to its value, instant and available series column across equ
   }
 })
 
+it('shows only the reviewed original-table row count for an exact, order-independent series selection', () => {
+  const id = 'a'.repeat(24), source = 'b'.repeat(24), sourceHash = 'c'.repeat(12)
+  const where = [{ column: 'Private station', equals: '007' }, { column: 'height', equals: 'Surface' }]
+  const point = { row: 8, utc: '2024-06-10T04:00:00.000Z', value: 17.25 }
+  const input = { action: 'series', objective: 't', source, series: {
+    time: 'time', value: 'rain', stepMinutes: 60, stamp: 'instant', at: [point.utc], where,
+  } }
+  const selection = { conditions: [...where].reverse(), matchedRows: 3, totalRows: 9 }
+  const receipt = { action: 'series', status: 'computed', id, objective: 't', sourceHash,
+    statistics: { rows: 3, max: { value: point.value }, points: { p0: { ...point, status: 'ok' } } }, settings: { selection } }
+  const selected = pair('compute', input, receipt)
+  const basis = { id, metric: 'max.value' }
+  const calculation = { ...basis, via: 'calculation', value: point.value }
+  const check = (ref: object | undefined, links: object[]) => pair('review',
+    { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis: ref }] },
+    { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive', links }] })
+  const checked = check(basis, [calculation])
+  const card = (...steps: UIMessage[]) =>
+    <ResearchPlan sessionId="chat" running={false} messages={[user, plan, result, ...steps]} />
+  const { rerender } = render(card(...selected))
+  const item = screen.getByRole('listitem')
+  expect(item).not.toHaveTextContent('选用')
+  rerender(card(...selected, ...checked))
+  expect(item).toHaveTextContent('选用 3 / 9 行')
+  expect(item).not.toHaveTextContent(/Private|007|height|Surface|17\.25|cccccccc/)
+  const observed = (row = point.row) => check({ id, observation: { column: 'rain', utc: point.utc, value: point.value } },
+    [{ id, via: 'observation', metric: 'points.p0.value', ...point, row }])
+  rerender(card(...selected, ...observed()))
+  expect(item).toHaveTextContent('选用 3 / 9 行')
+
+  const changed = (patch: object) => pair('compute', input, { ...receipt, settings: { selection: { ...selection, ...patch } } })
+  for (const earlier of [[], pair('compute', { ...input, series: { ...input.series, where: undefined } }, receipt),
+    pair('compute', input, { ...receipt, objective: undefined }), pair('compute', input, { ...receipt, sourceHash: 'bad' }),
+    changed({ matchedRows: 4 }), changed({ totalRows: 2 }), changed({ totalRows: 9.5 }),
+    changed({ conditions: [where[0], where[0]] }), changed({ conditions: [{ ...where[0], equals: '7' }, where[1]] }),
+    changed({ conditions: [where[0], { ...where[1], equals: 'surface' }] }),
+    changed({ conditions: [where[0], { ...where[1], equals: ' Surface' }] }),
+    [...selected, ...pair('conflict', input, { ...receipt, sourceHash: 'd'.repeat(12) })],
+    [...selected, ...pair('conflict', input, { ...receipt, id: 'f'.repeat(24), sourceHash: 'd'.repeat(12) })],
+  ]) {
+    rerender(card(...earlier, ...checked))
+    expect(item).not.toHaveTextContent('选用')
+  }
+  for (const later of [check(undefined, [calculation]), check(basis, []), check(basis, [{ ...calculation, id: source }]),
+    check(basis, [{ ...calculation, value: 41 }]), observed(1), observed(10),
+    [...checked, ...pair('inspect', { action: 'inspect' },
+      { action: 'inspect', status: 'working', recheck: { objectives: ['t'] } })]]) {
+    rerender(card(...selected, ...later))
+    expect(item).not.toHaveTextContent('选用')
+  }
+  const start = pair('plan', { action: 'plan', purpose: 'analysis', objectives: [goal, { ...goal, id: 'v' }] },
+    { action: 'plan', status: 'planned', objectives: ['t', 'v'] })
+  const split = pair('split', { action: 'review', assessments: [assessment('v', 'blocked'), { ...assessment('t', 'inconclusive'), basis }] },
+    { action: 'review', status: 'partial', blocked: 1, assessments: [
+      proof('v', 'blocked'), { id: 't', verdict: 'inconclusive', links: [calculation] },
+    ] })
+  rerender(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...selected, ...split]} />)
+  const [linked, other] = screen.getAllByRole('listitem')
+  expect(linked).toHaveTextContent('选用 3 / 9 行')
+  expect(other).not.toHaveTextContent('选用')
+})
+
+it('does not merge or guess the coverage of different samples cited by one objective', () => {
+  const source = 'd'.repeat(24), sourceHash = 'e'.repeat(12)
+  const first = { id: 'a'.repeat(24), metric: 'max.value' }
+  const second = { id: 'b'.repeat(24), metric: 'min.value' }
+  function series(id: string, station: string, table = source) {
+    const conditions = [{ column: 'station', equals: station }]
+    return pair(id, { action: 'series', objective: 't', source: table,
+      series: { time: 'utc', stamp: 'instant', stepMinutes: 60, value: 'rain', where: conditions } },
+    { action: 'series', status: 'computed', id, sourceHash, objective: 't',
+      settings: { selection: { conditions, matchedRows: 3, totalRows: 9 } },
+      statistics: { rows: 3, max: { value: 5 }, min: { value: 3 } } })
+  }
+  const both = pair('review',
+    { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis: first, check: second }] },
+    { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
+      links: [{ ...first, via: 'calculation', value: 5 }, { ...second, via: 'calculation', value: 3 }] }] })
+  const card = (other: UIMessage[]) => <ResearchPlan sessionId="s" running={false}
+    messages={[user, plan, result, ...series(first.id, 'S1'), ...other, ...both]} />
+  const { rerender } = render(card(series(second.id, 'S1')))
+  const item = screen.getByRole('listitem')
+  expect(item.textContent?.match(/选用 3 \/ 9 行/g)).toHaveLength(1)
+  for (const other of [[], series(second.id, 'S2'), series(second.id, 'S1', 'f'.repeat(24))]) {
+    rerender(card(other))
+    expect(item).toHaveTextContent('已引用计算结果')
+    expect(item).not.toHaveTextContent('选用')
+  }
+})
+
 it('rejects foreign, incomplete, mismatched and unsupported verdicts without crediting a claimed calculation', () => {
   const data = proof('t', 'supported')
   const card = (...steps: UIMessage[]) =>

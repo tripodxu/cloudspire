@@ -21,6 +21,17 @@ const plan = z.object({
 const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
 const column = z.string().min(1).max(128)
 const series = z.object({ series: z.object({ value: z.string().trim().pipe(column) }) })
+const conditions = z.array(z.strictObject({
+  column: z.string().trim().pipe(column),
+  equals: z.string().min(1).max(128).refine(value => !!value.trim() && !/[\0\r\n"]/.test(value)),
+})).min(1).max(8).refine(rows => new Set(rows.map(row => row.column)).size === rows.length)
+  .transform(rows => JSON.stringify(rows.sort((a, b) => a.column < b.column ? -1 : a.column > b.column ? 1 : 0)))
+const rowCount = z.int().min(1).max(100000)
+const filteredSeries = z.object({ source: receiptId, objective: id, series: z.object({ where: conditions }) })
+const filteredResult = z.object({
+  objective: id, sourceHash: z.string().regex(/^[a-f0-9]{12}$/), statistics: z.looseObject({ rows: rowCount }),
+  settings: z.object({ selection: z.object({ conditions, matchedRows: rowCount, totalRows: rowCount }) }),
+})
 const utc = z.string().min(1).max(32)
 const metric = z.string().max(96).optional()
 const link = z.object({
@@ -45,13 +56,16 @@ const correction = z.object({
   issues: z.array(z.object({ objective: id, code: z.string().optional(), link: z.string().optional() })).min(1).max(256),
 })
 const recheck = z.object({ objectives: z.array(id).max(8) })
-const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional() })
+const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional(), row: z.unknown().optional() })
 const assessment = z.object({ id, verdict, links: z.array(proof).max(8) })
 type Rows = z.infer<typeof request>['assessments']
 type Repair = { ticket: z.infer<typeof ticket>, rows: Rows }
 type Verdict = z.infer<typeof verdict>
-type Decision = { verdict: Verdict; method?: TranslationKey }
-type Calculation = { objective?: string | null; column?: string }
+type RowCounts = { matchedRows: number; totalRows: number }
+type Table = { hash: string; totalRows: number; conflict?: boolean }
+type Selection = { table: Table; conditions: string; rows: RowCounts; statistics: Record<string, unknown> }
+type Decision = { verdict: Verdict; method?: TranslationKey; selection?: RowCounts }
+type Calculation = { objective?: string | null; column?: string; selection?: Selection }
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -154,6 +168,53 @@ function instant(label?: string) {
   return label && !label.endsWith('-00:00') ? trialInstant(label.replace(/(T\d\d:\d\d:\d\d)\.000Z$/, '$1Z')) : null
 }
 
+function seriesSelection(input: unknown, result: unknown, tables: Map<string, Table>): Selection | undefined {
+  const call = filteredSeries.safeParse(input)
+  const receipt = filteredResult.safeParse(result)
+  if (!call.success || !receipt.success || call.data.objective !== receipt.data.objective) return
+  const { source, series } = call.data
+  const { settings, statistics, sourceHash } = receipt.data
+  const { conditions, matchedRows, totalRows } = settings.selection
+  if (series.where !== conditions || matchedRows !== statistics.rows || matchedRows > totalRows) return
+  // One read receipt can only name one original table. Never reconcile a
+  // conflicting history by picking the last size or by adding row counts.
+  const table: Table = tables.get(source) ?? { hash: sourceHash, totalRows }
+  if (table.hash !== sourceHash || table.totalRows !== totalRows) table.conflict = true
+  tables.set(source, table)
+  return { table, conditions, rows: { matchedRows, totalRows }, statistics }
+}
+
+function sameSelection(a?: Selection, b?: Selection) {
+  return a && b && a.table === b.table && a.conditions === b.conditions && a.rows.matchedRows === b.rows.matchedRows
+}
+
+// The review can omit a value in its input. Its returned proof must still
+// identify the original metric or point, with the original data row number.
+function selectedMetric(link: z.infer<typeof proof>, selected: Selection) {
+  if (!link.metric || link.value === undefined) return false
+  let value: unknown = selected.statistics
+  for (const key of link.metric.split('.')) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) return false
+    const record = value as Record<string, unknown>
+    if (link.via === 'observation' && key === 'value' &&
+        (record.status !== 'ok' || record.row !== link.row || typeof link.row !== 'number' ||
+          link.row > selected.rows.totalRows || typeof record.utc !== 'string' || instant(record.utc) !== instant(link.utc))) return false
+    value = record[key]
+  }
+  return value === link.value
+}
+
+function selectedRows(links: z.infer<typeof proof>[], calculations: ReadonlyMap<string, Calculation>) {
+  let sample: Selection | undefined
+  for (const link of links) {
+    if (link.via !== 'observation' && link.via !== 'calculation') continue
+    const selected = calculations.get(link.id)?.selection
+    if (!selected || selected.table.conflict || !selectedMetric(link, selected) || (sample && !sameSelection(sample, selected))) return
+    sample = selected
+  }
+  return sample?.rows
+}
+
 // An ID can name many metrics or instants. Compare what the receipt actually
 // returns. Point columns are carried by the preceding series call, not its proof.
 function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof proof>, goal: string, calculation?: Calculation) {
@@ -192,10 +253,11 @@ function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: strin
           (purpose === 'literature' && links.filter(link => link.via === 'paper').length < 2)) return
     } else if (!row.limitation) return
     // Aggregate counts cannot tell which objective actually had a run.
-    // Only keep a translated category, never a raw claim or source value.
+    // Only keep the method and counts, never the filter, source or claim.
     const methods = reviewMethodsFor([item])
     const method = methods ? studyMethodKey(methods) : purpose === 'analysis' ? 'research.plan.noLinks' : undefined
-    verdicts.set(id, { verdict, method })
+    const selection = purpose === 'analysis' && selectedRows(links, calculations)
+    verdicts.set(id, { verdict, method, ...(selection && { selection }) })
   }
   return { status: 'checked', open: counts.blocked + counts.inconclusive, verdicts, noReadBack: data.readBack === 0 }
 }
@@ -217,6 +279,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   const reviewing = new Set<string>()
   const inspections = new Set<string>()
   const calculations = new Map<string, Calculation>()
+  const tables = new Map<string, Table>()
   let active: Call | undefined, repair: Repair | undefined
   let purpose: string | undefined
   for (let i = start + 1; i < messages.length; i++) {
@@ -278,10 +341,16 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
           calculation.objective = typeof target === 'string' &&
             (calculation.objective === undefined || calculation.objective === target) ? target : null
         }
+        let selected: Selection | undefined
         if (data.action === 'series') {
           const input = series.safeParse(step.call.input)
-          if (input.success) calculation.column = input.data.series.value
+          if (input.success) {
+            calculation.column = input.data.series.value
+            selected = seriesSelection(step.call.input, data, tables)
+          }
         }
+        if (!calculations.has(data.id) || sameSelection(calculation.selection, selected)) calculation.selection = selected
+        else delete calculation.selection
         calculations.set(data.id, calculation)
       } else if (data.action === 'inspect' && data.status === 'working' && path.review?.status === 'checked' &&
                  inspections.delete(item.toolUseId)) {
