@@ -36,6 +36,40 @@ it('allows only named repositories in private mode', () => {
   expect(screen.queryByRole('option', { name: 'Topic' })).toBeNull()
 })
 
+it.each(['https://github.com/Lab/Repo/', 'https://github.com/Lab/Repo.git', 'git@github.com:Lab/Repo.git', 'Lab/Repo'])(
+  'recognizes a complete repository locator without expanding the follow scope: %s', input => {
+    const props = dialogs()
+    const refresh = vi.fn()
+    render(<FollowDialog {...props} mode="offline" refresh={refresh} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: input } })
+    fireEvent.click(screen.getByRole('button', { name: 'Follow locally' }))
+    expect(props.submit).toHaveBeenCalledWith({ kind: 'repository', value: 'Lab/Repo' })
+    expect(refresh).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Follow and refresh' }))
+    expect(refresh).toHaveBeenCalledWith({ kind: 'repository', value: 'Lab/Repo' })
+  },
+)
+
+it('refuses a different host, nested paths, credential-bearing URLs, and relative segments', () => {
+  const props = dialogs()
+  render(<FollowDialog {...props} mode="private" host="github.example.org" />)
+  const input = screen.getByRole('textbox')
+  for (const value of [
+    'https://github.com/lab/repo', 'https://github.example.org/lab/repo/pull/4',
+    'https://github.example.org/a/../lab/repo', 'https://x@github.example.org/lab/repo',
+    'https://github.example.org/lab/repo?token=hidden', 'https://github.example.org/lab/repo#fork',
+    'git@github.com:lab/repo.git', 'lab/..', 'a/b/c', 'a/ b',
+  ]) {
+    fireEvent.change(input, { target: { value } })
+    fireEvent.submit(input.closest('form')!)
+    expect(screen.getByRole('alert').textContent).toContain('github.example.org')
+  }
+  expect(props.submit).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'https://github.example.org/lab/Repo' } })
+  fireEvent.submit(input.closest('form')!)
+  expect(props.submit).toHaveBeenCalledWith({ kind: 'repository', value: 'lab/Repo' })
+})
+
 it('sends one explicit access choice and never asks for a token', () => {
   const props = dialogs()
   render(<AccessDialog {...props} state={state} />)

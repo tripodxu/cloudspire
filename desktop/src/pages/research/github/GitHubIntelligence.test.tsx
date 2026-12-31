@@ -7,7 +7,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { GITHUB_TAB_ID, useTabStore } from '@/stores/tabStore'
 import { isSessionTabId } from '@/stores/tabClose'
 import GitHubIntelligence from '@/pages/research/github/GitHubIntelligence'
-import { GitHubClient, type ControlState } from '@/pages/research/github/client'
+import { GitHubClient, type ControlState, type HistoryCommit, type Subscription } from '@/pages/research/github/client'
 import type { SelectionState } from '@/api/researchSelection'
 import * as notifications from '@/lib/desktopNotifications'
 
@@ -187,6 +187,276 @@ it('does not attach a second watch to another window’s grant', async () => {
   await expect(client.enable()).rejects.toMatchObject({ name: 'AbortError' })
   client.close()
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('opens from the innovation switch and shares a single connection with the chat until both release it', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(respond)
+  const primary = new GitHubClient('parent', vi.fn())
+  const ready = primary.enable()
+  const back = vi.fn()
+  const page = render(<GitHubIntelligence sessionId="parent" active autoEnable onBack={back} />)
+  expect(screen.queryByRole('button', { name: 'Enable for this session' })).toBeNull()
+  expect(await ready).toMatchObject({ mode: 'offline' })
+  expect(await screen.findByText('Your watchlist is empty')).toBeTruthy()
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('/watch?'))).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }))
+  expect(back).toHaveBeenCalledOnce()
+  page.rerender(<GitHubIntelligence sessionId="parent" active={false} autoEnable />)
+  page.rerender(<GitHubIntelligence sessionId="parent" active autoEnable />)
+  await screen.findByText('Your watchlist is empty')
+  await primary.close()
+  expect(signal.aborted).toBe(false)
+  page.rerender(<GitHubIntelligence sessionId="parent" active autoEnable={false} />)
+  expect(signal.aborted).toBe(true)
+  expect(screen.getByRole('button', { name: 'Enable for this session' })).toBeTruthy()
+})
+
+it('cancels one consumer independently, then renews after the final release without inheriting an old stream', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(respond)
+  const first = vi.fn()
+  const second = vi.fn()
+  const a = new GitHubClient('parent', first)
+  const b = new GitHubClient('parent', second)
+  await Promise.all([a.enable(), b.enable()])
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes('/watch?'))).toHaveLength(1)
+  await a.close()
+  expect(signal.aborted).toBe(false)
+  await expect(a.request('subscriptions')).rejects.toMatchObject({ name: 'AbortError' })
+  send({ type: 'changed' })
+  await waitFor(() => expect(second).toHaveBeenCalledWith({ type: 'changed' }))
+  expect(first).not.toHaveBeenCalled()
+  const before = signal
+  const release = b.close()
+  const fresh = new GitHubClient('parent', first)
+  await fresh.enable()
+  await release
+  expect(before.aborted).toBe(true)
+  expect(signal.aborted).toBe(false)
+  await fresh.close()
+  expect(signal.aborted).toBe(true)
+})
+
+it('follows a pasted repository, refreshes only that target and keeps an existing paused row paused', async () => {
+  let followed = false
+  const useRepository = vi.fn()
+  const sub = {
+    id: 'item', active: true, frozen: false, generation: 1, gaps: [],
+    repo: '', repoId: '', lastSuccess: 0,
+    target: { kind: 'repository', value: 'lab/rain' },
+  }
+  const actions: object[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const url = new URL(String(input))
+    const route = url.pathname.split('/').pop()
+    const body = options?.body && JSON.parse(String(options.body))
+    if (route === 'subscriptions') {
+      if (!body) return Response.json({ subscriptions: followed ? [sub] : [] })
+      actions.push(body.change)
+      followed = true
+      send({ type: 'changed' })
+      return Response.json({ id: sub.id })
+    }
+    if (route === 'access') {
+      actions.push({ mode: body.mode, host: body.host })
+      return Response.json({ ...control(true).access, mode: 'public', epoch: 'connected' })
+    }
+    if (route === 'sync') {
+      actions.push({ subscriptionId: body.subscriptionId, epoch: url.searchParams.get('epoch') })
+      return Response.json({ id: body.requestId, status: 'done', reports: [], total: 1 })
+    }
+    if (route === 'events') return Response.json({ events: [], incomplete: true, more: false })
+    return respond(input, options)
+  })
+  render(<GitHubIntelligence sessionId="parent" active autoEnable onUseRepository={useRepository} />)
+  await screen.findByText('Your watchlist is empty')
+  const follow = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Add subscription' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'https://github.com/lab/rain' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Follow and refresh' }))
+  }
+  follow()
+  await screen.findByRole('heading', { name: 'lab/rain' })
+  expect(actions).toEqual([
+    { action: 'follow', target: sub.target }, { mode: 'public', host: 'github.com' },
+    { subscriptionId: 'item', epoch: 'connected' },
+  ])
+  const chat = () => screen.queryByRole('button', { name: 'Use in chat' })
+  expect(chat()).toBeNull()
+  sub.repo = 'Lab/Rain'
+  sub.repoId = 'R1'
+  sub.lastSuccess = 1_700_000_000_000
+  await act(async () => send({ type: 'changed' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Use in chat' }))
+  expect(useRepository).toHaveBeenCalledExactlyOnceWith('lab/rain', 'item')
+  sub.target.kind = 'branch'
+  await act(async () => send({ type: 'changed' }))
+  await waitFor(() => expect(chat()).toBeNull())
+  sub.target.kind = 'repository'
+  sub.active = false
+  await act(async () => send({ type: 'changed' }))
+  await screen.findByRole('button', { name: 'Resume' })
+  expect(chat()).toBeNull()
+  follow()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(actions.slice(3)).toEqual([{ action: 'follow', target: sub.target }])
+})
+
+it('revokes peers without sharing a mismatched account when access changes', async () => {
+  const updates = vi.fn()
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    if (new URL(String(input)).pathname.endsWith('/access')) {
+      return Response.json({ ...control(true).access, mode: 'private', epoch: 'wrong', login: 'other-user' })
+    }
+    return respond(input, options)
+  })
+  const primary = new GitHubClient('parent', updates)
+  const panel = new GitHubClient('parent', vi.fn())
+  await Promise.all([primary.enable(), panel.enable()])
+  await expect(panel.configure('access', { host: 'github.com', mode: 'public' })).rejects.toMatchObject({ status: 403 })
+  expect(updates).toHaveBeenCalledExactlyOnceWith({ type: 'revoked' })
+  expect(primary.closed && panel.closed && signal.aborted).toBe(true)
+})
+
+it.each(['access', 'preferences'] as const)('closes the private watch if a %s change loses its acknowledgement', async action => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/preferences')) throw new TypeError('Lost reply')
+    if (path.endsWith('/access')) {
+      if (JSON.parse(String(options?.body)).mode === 'offline') throw new TypeError('Lost reply')
+      return Response.json({ ...control(true).access, mode: 'private', login: 'researcher', epoch: 'private' })
+    }
+    if (path.endsWith('/subscriptions')) return Response.json({ subscriptions: [{
+      id: 'private-item', active: false, frozen: false, generation: 1, gaps: [],
+      target: { kind: 'repository', value: 'lab/private-study' },
+    }] })
+    return respond(input, options)
+  })
+  const primary = new GitHubClient('parent', vi.fn())
+  try {
+    await primary.enable()
+    const access = await primary.configure('access', { host: 'github.com', mode: 'private' })
+    render(<GitHubIntelligence sessionId="parent" active autoEnable />)
+    await screen.findByRole('heading', { name: 'lab/private-study' })
+    await act(async () => {
+      const change = action === 'access'
+        ? { host: 'github.com', mode: 'offline' }
+        : { preferences: { ...access.preferences, auto: 'hourly' } }
+      await expect(primary.configure(action, change)).rejects.toThrow('Lost reply')
+    })
+    expect(screen.queryAllByText(/lab\/private-study/)).toHaveLength(0)
+    expect(primary.closed && signal.aborted).toBe(true)
+  } finally { await primary.close() }
+})
+
+it('cancels a refresh with a lost start reply by its own id without cancelling a busy peer', async () => {
+  const stops: unknown[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/sync')) {
+      if (JSON.parse(String(options?.body)).requestId === 'busy') return new Response(null, { status: 409 })
+      throw new TypeError('Lost reply')
+    }
+    if (path.endsWith('/cancel')) {
+      stops.push(JSON.parse(String(options?.body)))
+      return Response.json({ status: 'cancelled' })
+    }
+    if (path.endsWith('/access')) return Response.json({ ...control(true).access, mode: 'public', epoch: 'public' })
+    return respond(input, options)
+  })
+  const primary = new GitHubClient('parent', vi.fn())
+  const panel = new GitHubClient('parent', vi.fn())
+  try {
+    await Promise.all([primary.enable(), panel.enable()])
+    await panel.configure('access', { host: 'github.com', mode: 'public' })
+    await expect(panel.request('sync', { requestId: 'unsent', subscriptionId: 's1' }, AbortSignal.abort()))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    await expect(panel.request('sync', { requestId: 'busy', subscriptionId: 's1' })).rejects.toMatchObject({ status: 409 })
+    await expect(panel.request('sync', { requestId: 'lost', subscriptionId: 's1' })).rejects.toThrow('Lost reply')
+    await panel.close()
+    expect(stops).toEqual([{ jobId: 'lost' }])
+    expect(primary.closed || signal.aborted).toBe(false)
+  } finally { await Promise.all([primary.close(), panel.close()]) }
+})
+
+it('releases only the departing consumer’s in-progress job and budgeted review, even with a retained chat', async () => {
+  const stops: object[] = []
+  const updates = vi.fn()
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const route = new URL(String(input)).pathname.split('/').pop()
+    const body = options?.body && JSON.parse(String(options.body))
+    if (route === 'sync') return Response.json({ id: body.requestId, status: 'running', reports: [], total: 1 })
+    if (route === 'agent' && body.action === 'open') return Response.json({ sessionId: 'closable-review' })
+    if (route === 'agent' || route === 'cancel') {
+      stops.push(body)
+      return Response.json({ closed: true })
+    }
+    return respond(input, options)
+  })
+  const primary = new GitHubClient('parent', updates)
+  const panel = new GitHubClient('parent', vi.fn())
+  await Promise.all([primary.enable(), panel.enable()])
+  await panel.request('sync', { requestId: 'finished', subscriptionId: 's1' })
+  send({ type: 'changed', job: { id: 'finished', status: 'done', total: 1, reports: [] } })
+  await waitFor(() => expect(updates).toHaveBeenCalledTimes(2))
+  await panel.request('sync', { requestId: 'pending', subscriptionId: 's2' })
+  const observer = vi.fn()
+  const peer = new GitHubClient('parent', observer)
+  await peer.enable()
+  expect(observer).toHaveBeenCalledWith({ type: 'changed', job: expect.objectContaining({ id: 'pending', status: 'running' }) })
+  await panel.request('agent', { action: 'open' })
+  send({ type: 'agentClosed', sessionId: 'old-review' })
+  send({ type: 'changed' })
+  await waitFor(() => expect(observer).toHaveBeenCalledWith({ type: 'changed' }))
+  await peer.close()
+  expect(stops).toEqual([])
+  await panel.close()
+  expect(stops).toEqual([{ jobId: 'pending' }, { action: 'close', expectedSessionId: 'closable-review' }])
+  expect(signal.aborted).toBe(false)
+  await primary.close()
+  expect(signal.aborted).toBe(true)
+})
+
+it('disposes a budgeted review whose response arrives after the panel has left', async () => {
+  let finish!: (result: Response) => void
+  const stops: object[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    if (!new URL(String(input)).pathname.endsWith('/agent')) return respond(input, options)
+    const body = JSON.parse(String(options?.body))
+    if (body.action === 'open') return new Promise<Response>(resolve => { finish = resolve })
+    stops.push(body)
+    return Response.json({ closed: true })
+  })
+  const primary = new GitHubClient('parent', vi.fn())
+  const panel = new GitHubClient('parent', vi.fn())
+  await Promise.all([primary.enable(), panel.enable()])
+  const opening = panel.request('agent', { action: 'open' })
+  await waitFor(() => expect(finish).toBeDefined())
+  await panel.close()
+  finish(Response.json({ sessionId: 'late-review' }))
+  await expect(opening).rejects.toMatchObject({ name: 'AbortError' })
+  expect(stops).toEqual([{ action: 'close', expectedSessionId: 'late-review' }])
+  expect(signal.aborted).toBe(false)
+  await primary.close()
+})
+
+it('rechecks membership and derives the commit URL from authorized metadata, not the change text', async () => {
+  const subscription = { id: 's1', generation: 2, repoId: 'R1', repo: 'lab/now', active: true, frozen: false } as Subscription
+  const item = { sha: 'a'.repeat(40), repo: 'https://other.invalid' } as HistoryCommit
+  let saved = { ...subscription }
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    if (new URL(String(input)).pathname.endsWith('/detail')) return Response.json({ subscription: saved })
+    return respond(input, options)
+  })
+  const client = new GitHubClient('parent', vi.fn())
+  await client.enable()
+  await expect(client.commitUrl(subscription, item)).resolves.toBe('https://github.com/lab/now/commit/' + item.sha)
+  await expect(client.commitUrl(subscription, { ...item, sha: item.sha + '/files' })).rejects.toThrow()
+  for (const invalid of [{ repoId: 'R2' }, { generation: 3 }, { frozen: true }, { active: false }, { repo: 'lab/..' }]) {
+    saved = { ...subscription, ...invalid }
+    await expect(client.commitUrl(subscription, item)).rejects.toMatchObject({ name: 'AbortError' })
+  }
+  await client.close()
 })
 
 it('shows connection totals only for the current scope without fetching another page', async () => {

@@ -25,11 +25,27 @@ function Footer({ busy, close, error, label, disabled }: DialogProps & { label: 
   </>
 }
 
-export function FollowDialog(props: DialogProps & { mode: AccessMode; submit(value: Target): void }) {
+// Accept copy/paste from the repository and clone views. Keep the access
+// host fixed and never widen a deep link to a repository-wide subscription.
+function repository(input: string, host: string) {
+  let value = input.trim()
+  const address = value.toLowerCase()
+  const prefixes = ['https://' + host + '/', 'git@' + host + ':', 'ssh://git@' + host + '/', host + '/']
+  const prefix = prefixes.find(p => address.startsWith(p.toLowerCase()))
+  if (prefix) value = value.slice(prefix.length)
+  value = value.replace(/\/$/, '').replace(/\.git$/i, '')
+  return /^(?!-)[a-z\d-]{1,100}(?<!-)\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(value) ? value : ''
+}
+
+export function FollowDialog(props: DialogProps & {
+  mode: AccessMode; host?: string; submit(value: Target): void; refresh?(value: Target): void
+}) {
   const t = useTranslation()
   const [kind, setKind] = useState<TargetKind>('repository')
   const [value, setValue] = useState('')
   const [detail, setDetail] = useState('')
+  const [invalid, setInvalid] = useState(false)
+  const host = props.host ?? 'github.com'
   const discovery = ['topic', 'organization', 'developer', 'keyword']
   const repo = !discovery.includes(kind)
   const extra = repo && kind !== 'repository'
@@ -41,23 +57,39 @@ export function FollowDialog(props: DialogProps & { mode: AccessMode; submit(val
     : t('research.github.release')
   const hintText = kind === 'project' ? t('research.github.paperHint')
     : kind === 'dependency' ? t('research.github.dependencyHint') : undefined
+  const disabled = !value.trim() || extra && kind !== 'release' && !detail.trim()
+  function follow(send: (target: Target) => void) {
+    if (disabled || props.busy) return
+    const name = repo ? repository(value, host) : value.trim()
+    if (!name) return setInvalid(true)
+    send({ kind, value: name, ...(extra && detail.trim() ? { detail: detail.trim() } : {}) })
+  }
   return (
     <Modal open onClose={props.close} title={t('research.github.add')} width={450} typography="interface">
       <form className="flex flex-col gap-4" onSubmit={event => {
         event.preventDefault()
-        props.submit({ kind, value: value.trim(), ...(extra && detail.trim() ? { detail: detail.trim() } : {}) })
+        follow(props.submit)
       }}>
         <SelectField<TargetKind> label={t('research.github.kind')} value={kind} options={kinds
           .filter(k => props.mode !== 'private' || !discovery.includes(k))
           .map(k => ({ value: k, label: t(`research.github.kind.${k}`) }))}
-          onChange={next => { if (repo === discovery.includes(next)) setValue(''); setKind(next); setDetail('') }} />
+          onChange={next => { if (repo === discovery.includes(next)) setValue(''); setKind(next); setDetail(''); setInvalid(false) }} />
         <Input required label={repo ? t('research.github.value') : t(`research.github.kind.${kind}`)}
-          value={value} maxLength={256} autoComplete="off" spellCheck={false} error={props.error}
-          placeholder={repo ? t('research.github.valueHint') : undefined} onChange={e => setValue(e.target.value)} />
+          value={value} maxLength={repo ? 512 : 256} autoComplete="off" spellCheck={false}
+          hint={repo ? t('research.github.linkHint') : undefined} error={invalid ? t('research.github.invalidRepo', { host }) : props.error}
+          placeholder={repo ? t('research.github.valueHint') : undefined} onChange={e => { setValue(e.target.value); setInvalid(false) }} />
         {extra && <Input required={kind !== 'release'} label={label} value={detail} maxLength={256} hint={hintText}
           autoComplete="off" spellCheck={false} onChange={e => setDetail(e.target.value)} />}
-        <Footer {...props} error={undefined} label={t('research.github.follow')}
-          disabled={!value.trim() || extra && kind !== 'release' && !detail.trim()} />
+        {props.refresh ? <>
+          {props.mode === 'offline' && <p className={hint}>{t('research.github.enablePublic', { host })}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" disabled={props.busy} onClick={props.close}>{t('research.github.cancel')}</Button>
+            <Button type="submit" variant="secondary" disabled={disabled || props.busy}>
+              {t(props.mode === 'offline' ? 'research.github.followOnly' : 'research.github.follow')}
+            </Button>
+            <Button loading={props.busy} disabled={disabled} onClick={() => follow(props.refresh!)}>{t('research.github.syncNow')}</Button>
+          </div>
+        </> : <Footer {...props} error={undefined} label={t('research.github.follow')} disabled={disabled} />}
       </form>
     </Modal>
   )

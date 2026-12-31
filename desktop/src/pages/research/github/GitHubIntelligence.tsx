@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowRight, Bell, CirclePause, Clock3, GitBranch, Github, Globe, Lock, MessageSquareText,
+  ArrowLeft, ArrowRight, Bell, CirclePause, Clock3, GitBranch, Github, Globe, Lock, MessageSquareText,
   Plus, Power, RefreshCw, Square, Tags, WifiOff,
 } from 'lucide-react'
 import { ResearchHeader, ResearchStart } from '@/components/research/ResearchHeader'
@@ -20,14 +20,15 @@ import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useTabStore } from '@/stores/tabStore'
 import { Activity, useClock } from '@/pages/research/github/Activity'
 import { AccessDialog, FollowDialog, ReviewDialog, ScheduleDialog } from '@/pages/research/github/Controls'
+import { CommitHistory, tracksCommits } from '@/pages/research/github/CommitHistory'
 import { Briefs, Compare, Discover, Overview } from '@/pages/research/github/Panels'
 import { attachReview, detachReview, Review } from '@/pages/research/github/Review'
 import { GitHubClient, messageFor, type AgentInfo, type Change, type ConnectionState, type Job, type ReviewLimits, type ReviewMeter, type Subscription } from '@/pages/research/github/client'
 import { useRequest } from '@/pages/research/github/useRequest'
 
 type Dialog = 'follow' | 'access' | 'remove' | 'review' | 'schedule'
-type Panel = 'events' | 'detail' | 'compare' | 'topics' | 'briefs'
-const panels: Panel[] = ['events', 'detail', 'compare', 'topics', 'briefs']
+type Panel = 'events' | 'history' | 'detail' | 'compare' | 'topics' | 'briefs'
+const panels: Panel[] = ['events', 'history', 'detail', 'compare', 'topics', 'briefs']
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const icon = { size: 14, strokeWidth: 1.75, 'aria-hidden': true } as const
 
@@ -54,7 +55,15 @@ function Receipt({ job }: { job: Job }) {
   )
 }
 
-function SessionTracker({ active, sessionId }: { active: boolean; sessionId: string | null }) {
+type TrackerProps = {
+  active: boolean
+  sessionId: string | null
+  autoEnable?: boolean
+  onBack?(): void
+  onUseRepository?(name: string, subscriptionId: string): void
+}
+
+function SessionTracker({ active, sessionId, autoEnable, onBack, onUseRepository }: TrackerProps) {
   const t = useTranslation()
   const title = useTabStore(s => s.tabs.find(tab => tab.sessionId === sessionId)?.title)
   const client = useRef<GitHubClient | null>(null)
@@ -70,13 +79,13 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
   const [selected, setSelected] = useState<string>()
   const [refresh, setRefresh] = useState(0)
   function reload() { setRefresh(n => n + 1) }
-  function endReview() {
+  const endReview = useCallback(() => {
     if (agent.current) detachReview(agent.current.sessionId)
     agent.current = null
     setReview(undefined)
     setMeter(undefined)
-  }
-  function disable(failure?: TranslationKey) {
+  }, [])
+  const disable = useCallback((failure?: TranslationKey) => {
     client.current?.close()
     client.current = null
     endReview()
@@ -87,7 +96,7 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
     setError(failure)
     setSelected(undefined)
     setPanel('events')
-  }
+  }, [endReview])
   useEffect(() => {
     const leave = () => {
       client.current?.close()
@@ -102,19 +111,29 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
     if (!active) setDialog(undefined)
   }, [active])
 
-  async function enable() {
-    if (!sessionId || client.current || busy) return
+  const enable = useCallback(async () => {
+    if (!sessionId || client.current) return
     const next = new GitHubClient(sessionId, event => {
       if (next !== client.current) return
       if (event.type === 'revoked') disable('research.github.revoked')
       if (event.type === 'agentClosed') endReview()
+      if (event.type === 'access') {
+        if (event.rotated) {
+          endReview()
+          setJob(undefined)
+          setSelected(undefined)
+          setPanel('events')
+          setDialog(undefined)
+        }
+        setAccess(event.access)
+      }
       if (event.type === 'network') {
         setAccess(state => state?.epoch === event.epoch ? { ...state, network: event.usage } : state)
       }
       if (event.type === 'meter' && agent.current?.sessionId === event.meter.sessionId) setMeter(event.meter)
       if (event.type === 'changed') {
         if (event.job) setJob(event.job)
-        reload()
+        if (event.job?.status !== 'running') reload()
       }
     })
     client.current = next
@@ -128,7 +147,11 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
     } finally {
       if (next === client.current) setBusy(false)
     }
-  }
+  }, [disable, endReview, sessionId])
+
+  useEffect(() => {
+    if (autoEnable && active && !error) void enable()
+  }, [active, autoEnable, enable, error])
 
   async function run(action: (api: GitHubClient) => Promise<void>) {
     const api = client.current
@@ -145,6 +168,21 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
     }
   }
 
+  async function refreshTarget(api: GitHubClient, subscriptionId?: string) {
+    if (!access) return
+    if (access.mode === 'offline') {
+      // This path is only offered by a labelled public refresh for one
+      // specific target. A local follow never authorizes a batch refresh.
+      if (!subscriptionId) return
+      const next = await api.configure('access', { mode: 'public', host: access.host })
+      if (next.mode !== 'public' || next.host !== access.host || next.login) throw new Error()
+      setAccess(next)
+      setJob(undefined)
+    }
+    const receipt = await api.request<Job>('sync', { subscriptionId, requestId: crypto.randomUUID() })
+    setJob(last => last?.id === receipt.id && last.status !== 'running' ? last : receipt)
+  }
+
   if (!active) return null
   const api = client.current
   const disabled = !access || !api
@@ -152,21 +190,27 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
   return (
     <section className="v6c-main-canvas absolute inset-0 z-[var(--z-raised)] flex min-h-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]"
       aria-label={t('research.github.title')}>
-      {!disabled && (
+      {(!disabled || autoEnable) && (
         <ResearchHeader icon={Github} title={t('research.github.title')} scope={scope}>
-          {!review && <>
+          {onBack && <Button size="base" variant="ghost" icon={<ArrowLeft {...icon} />}
+            onClick={onBack}>{t('research.github.backToChat')}</Button>}
+          {!disabled && !review && <>
             <Button size="base" variant="secondary" disabled={busy}
               icon={access.mode === 'offline' ? <WifiOff {...icon} /> : access.mode === 'private' ? <Lock {...icon} /> : <Globe {...icon} />}
               onClick={() => { setError(undefined); setDialog('access') }}>{t(`research.github.${access.mode}`)}</Button>
             <Button size="base" variant="ghost" disabled={busy} icon={<Bell {...icon} />}
               onClick={() => { setError(undefined); setDialog('schedule') }}>{t('research.github.schedule')}</Button>
           </>}
-          <IconButton label={t('research.github.disable')} size="md" hoverTone="danger" onClick={() => disable()}
-            icon={<Power size={16} strokeWidth={1.75} />} />
+          {!autoEnable && <IconButton label={t('research.github.disable')} size="md" hoverTone="danger" onClick={() => disable()}
+            icon={<Power size={16} strokeWidth={1.75} />} />}
         </ResearchHeader>
       )}
       {error && !dialog && !disabled && <ErrorState title={t(error)} size="sm" />}
-      {disabled ? (
+      {disabled && autoEnable ? (
+        !sessionId ? <EmptyState title={t('research.github.needsSession')} variant="plain" />
+          : error ? <ErrorState title={t(error)} onRetry={() => void enable()} retryLabel={t('research.github.retry')} />
+          : <LoadingState label={t('research.github.loading')} />
+      ) : disabled ? (
         <ResearchStart icon={Github} title={t('research.github.title')} status={t('research.workspace.closed')}
           intro={t('research.github.description')} note={t('research.github.lifetime')}
           features={[
@@ -184,21 +228,25 @@ function SessionTracker({ active, sessionId }: { active: boolean; sessionId: str
       ) : review ? (
         <Review info={review} meter={meter} close={() => {
           endReview()
-          void run(async a => { await a.request('agent', { action: 'close' }); reload() })
+          void run(async a => { await a.request('agent', { action: 'close', expectedSessionId: review.sessionId }); reload() })
         }} />
       ) : <>
         {job && <Receipt job={job} />}
         <Watchlist key={access.epoch} client={api} access={access} refresh={refresh} reload={reload}
+          onUseRepository={autoEnable ? onUseRepository : undefined}
           panel={panel} selectPanel={setPanel} selected={selected} choose={setSelected}
           show={name => { setError(undefined); setDialog(name) }} busy={busy} running={job?.status === 'running'}
-          sync={subscriptionId => void run(async a => {
-            const receipt = await a.request<Job>('sync', { subscriptionId, requestId: crypto.randomUUID() })
-            setJob(last => last?.id === receipt.id && last.status !== 'running' ? last : receipt)
-          })}
+          sync={subscriptionId => void run(a => refreshTarget(a, subscriptionId))}
           cancel={() => void run(async a => { if (job) await a.request('cancel', { jobId: job.id }) })}
-          change={input => void run(async a => {
+          change={(input, refreshUnless) => void run(async a => {
             const result = await a.request<{ id: string }>('subscriptions', { requestId: crypto.randomUUID(), change: input })
-            if (input.action === 'follow') { setSelected(result.id); setPanel('events') }
+            if (input.action === 'follow') {
+              if (!result.id) throw new Error()
+              setSelected(result.id)
+              setPanel('events')
+              setDialog(undefined)
+              if (refreshUnless && !refreshUnless.has(result.id)) await refreshTarget(a, result.id)
+            }
             if (input.action === 'unfollow') setSelected(undefined)
           })}
           dialog={dialog} dialogError={error ? t(error) : undefined}
@@ -224,18 +272,32 @@ type WatchProps = {
   client: GitHubClient; access: ConnectionState; busy: boolean; refresh: number; running: boolean
   panel: Panel; selectPanel(panel: Panel): void; selected?: string; choose(id?: string): void
   dialog?: Dialog; dialogError?: string; show(name: Dialog): void; close(): void; reload(): void
-  change(change: Change): void; sync(subscriptionId?: string): void; cancel(): void
+  change(change: Change, refreshUnless?: Set<string>): void; sync(subscriptionId?: string): void; cancel(): void
   configure(action: 'access' | 'preferences', data: object): void
   openReview(ids: string[], consent: boolean, limits: ReviewLimits): void
+  onUseRepository?: TrackerProps['onUseRepository']
+}
+
+// Passing a path, branch or issue as a whole repository would silently widen
+// the selected evidence. Transfer names only for verified public repositories.
+function chatRepository(access: ConnectionState, sub?: Subscription) {
+  if (access.host !== 'github.com' || access.mode === 'private' || access.login ||
+    !sub?.active || sub.frozen || !sub.lastSuccess || !sub.repoId || !sub.repo || sub.target.kind !== 'repository' ||
+    sub.repo.toLowerCase() !== sub.target.value.toLowerCase() ||
+    sub.gaps.some(gap => gap === 'revoked' || gap === 'missing' || gap === 'changed')) return
+  return sub.target.value.toLowerCase()
 }
 
 function Watchlist(props: WatchProps) {
-  const { client, access, panel, running, busy, dialog, show, close, change, sync } = props
+  const { client, access, running, busy, dialog, show, close, change, sync } = props
   const t = useTranslation()
   const clock = useClock()
   const { value, error } = useRequest<{ subscriptions: Subscription[] }>(client, access.epoch + props.refresh, 'subscriptions')
   const items = value?.subscriptions ?? []
   const sub = items.find(s => s.id === props.selected) ?? items[0]
+  const repository = props.onUseRepository && chatRepository(access, sub)
+  const history = !!sub && tracksCommits(sub)
+  const panel = props.panel === 'history' && !history ? 'events' : props.panel
   // A background refresh may reorder or remove rows while a dialog is open.
   // Never transfer a destructive action or model consent to a fallback row.
   const [subjectId, setSubjectId] = useState<string>()
@@ -256,7 +318,7 @@ function Watchlist(props: WatchProps) {
       </span>
       {running
         ? <Button {...secondary} icon={<Square {...icon} />} onClick={props.cancel}>{t('research.github.stop')}</Button>
-        : !empty && <Button {...secondary} icon={<RefreshCw {...icon} />} disabled={!ready || !items.some(s => s.active && !s.frozen)}
+        : !empty && connected && <Button {...secondary} icon={<RefreshCw {...icon} />} disabled={!ready || !items.some(s => s.active && !s.frozen)}
             onClick={() => sync()}>{t('research.github.refreshAll')}</Button>}
       {!empty && add}
     </div>
@@ -300,25 +362,35 @@ function Watchlist(props: WatchProps) {
               <div className="mx-auto flex max-w-4xl flex-col gap-4 px-5 pb-6 pt-4">
                 <div>
                   <h2 className="break-all text-[18px] font-semibold">{target(sub)}</h2>
-                  <p className={muted}>{sub.lastSuccess ? t('research.github.last', { time: clock(sub.lastSuccess) }) : t('research.github.never')}</p>
+                  <p className={muted}>{sub.lastSuccess ? t('research.github.last', { time: clock(sub.lastSuccess) })
+                    : !connected && sub.active && !sub.frozen ? t('research.github.savedLocally') : t('research.github.never')}</p>
                   {!!sub.gaps.length && <div className="mt-2 flex flex-wrap gap-1">
                     {sub.gaps.map(g => <Badge key={g} wrap tone="warning">{t(`research.github.gap.${g}`)}</Badge>)}
                   </div>}
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button size="sm" icon={<RefreshCw {...icon} />} disabled={!ready || !sub.active} onClick={() => sync(sub.id)}>{t('research.github.refresh')}</Button>
+                    {repository && <Button size="sm" icon={<MessageSquareText {...icon} />} disabled={busy || running}
+                      title={t('research.github.useInChatHint')} onClick={() => props.onUseRepository?.(repository, sub.id)}>
+                      {t('research.github.useInChat')}
+                    </Button>}
+                    <Button size="sm" variant={repository ? 'secondary' : 'primary'} icon={<RefreshCw {...icon} />} disabled={busy || running || !sub.active}
+                      title={connected ? undefined : t('research.github.enablePublic', { host: access.host })}
+                      onClick={() => sync(sub.id)}>{t(connected ? 'research.github.refresh' : 'research.github.publicRefresh')}</Button>
                     <Button {...secondary} disabled={busy} onClick={() => change({ action: sub.active ? 'pause' : 'resume', subscriptionId: sub.id })}>
                       {t(sub.active ? 'research.github.pause' : 'research.github.resume')}
                     </Button>
-                    <Button {...secondary} icon={<MessageSquareText {...icon} />} disabled={busy || running || sub.frozen || !sub.active}
+                    <Button variant={repository ? 'ghost' : 'secondary'} size="sm" icon={repository ? undefined : <MessageSquareText {...icon} />}
+                      disabled={busy || running || sub.frozen || !sub.active}
                       onClick={() => { setSubjectId(sub.id); show('review') }}>{t('research.github.agent')}</Button>
                     <Button variant="danger-ghost" size="sm" disabled={busy} onClick={() => { setSubjectId(sub.id); show('remove') }}>{t('research.github.remove')}</Button>
                   </div>
                 </div>
                 {!sub.active || sub.frozen ? <EmptyState title={t(sub.active ? 'research.github.frozen' : 'research.github.paused')} variant="plain" /> : <>
                   <SegmentedControl<Panel> appearance="chip" value={panel} label={t('research.github.views')} onChange={props.selectPanel}
-                    items={panels.map(value => ({ value, label: t(`research.github.${value}`) }))} />
+                    items={panels.filter(value => value !== 'history' || history).map(value => ({ value, label: t(`research.github.${value}`) }))} />
                   <div className="min-w-0">
                     {panel === 'events' && <Activity client={client} sub={sub} />}
+                    {panel === 'history' && <CommitHistory client={client} sub={sub} choose={props.choose}
+                      subscriptions={items} connected={connected} />}
                     {panel === 'detail' && <Overview client={client} sub={sub} />}
                     {panel === 'compare' && <Compare client={client} sub={sub} />}
                     {panel === 'topics' && <Discover client={client} sub={sub} subscriptions={items} />}
@@ -330,7 +402,10 @@ function Watchlist(props: WatchProps) {
           </div>
         </div>
       )}
-    {dialog === 'follow' && <FollowDialog {...controls} mode={access.mode} submit={target => change({ action: 'follow', target })} />}
+    {dialog === 'follow' && <FollowDialog {...controls} mode={access.mode} host={access.host}
+      submit={target => change({ action: 'follow', target })}
+      refresh={running || !value ? undefined : target => change({ action: 'follow', target },
+        new Set(items.filter(item => !item.active || item.frozen).map(item => item.id)))} />}
     {dialog === 'access' && <AccessDialog {...controls} state={access} submit={(mode, host) => props.configure('access', { mode, host })} />}
     {dialog === 'schedule' && <ScheduleDialog {...controls} state={access} submit={preferences => props.configure('preferences', { preferences })} />}
     {dialog === 'review' && subject?.active && !subject.frozen && (
@@ -346,9 +421,9 @@ function Watchlist(props: WatchProps) {
   </>
 }
 
-export default function GitHubIntelligence(props: { active: boolean; sessionId: string | null }) {
+export default function GitHubIntelligence(props: TrackerProps) {
   const owner = useServerConnectionStore(s => s.activeProfileId)
   const local = useServerConnectionStore(s => s.activeMode !== 'remote' && !s.switching)
   if (!local || !getDesktopHost().isDesktop) return null
-  return <SessionTracker key={JSON.stringify([owner, props.sessionId])} {...props} />
+  return <SessionTracker key={JSON.stringify([owner, props.sessionId, !!props.autoEnable])} {...props} />
 }
