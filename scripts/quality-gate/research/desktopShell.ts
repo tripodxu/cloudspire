@@ -46,7 +46,7 @@ export function appearanceSetup({ locale, theme }: Pick<Appearance, 'locale' | '
 // Only the host bridge is synthetic. The desktop entry, stores, lazy pages,
 // WebSocket, local bearer protocol and authenticated fetches are the product.
 export function shell(html: string, sessionId: string, base: string, token: string,
-  appearance?: Pick<Appearance, 'locale' | 'theme'>, file?: AssistantFile) {
+  appearance?: Pick<Appearance, 'locale' | 'theme'>, file?: AssistantFile | { folderBridge: string }) {
   // Mirror Electron's raw package version. The renderer owns the display label.
   const manifest = new URL('../../../desktop/package.json', import.meta.url)
   const { version } = JSON.parse(readFileSync(manifest, 'utf8'))
@@ -63,7 +63,7 @@ export function shell(html: string, sessionId: string, base: string, token: stri
     }
     window.desktopHost = {
       ...browserHost, kind: 'electron', isDesktop: true,
-      ${file ? 'files: { ...browserHost.files, ...' + assistantFiles(file) + ' },' : ''}
+      ${file ? 'files: { ...browserHost.files, ...' + ('folderBridge' in file ? file.folderBridge : assistantFiles(file)) + ' },' : ''}
       app: {
         ...browserHost.app,
         async getVersion() { return ${JSON.stringify(version)} },
@@ -100,6 +100,11 @@ export const viteSource = `
   import { createServer } from 'vite'
   const html = readFileSync(process.env.SMOKE_HTML, 'utf8')
   const api = process.env.VITE_DESKTOP_SERVER_URL
+  const route = process.env.SMOKE_FOLDER_ROUTE
+  const target = process.env.SMOKE_FOLDER_HOST
+  if (route && (!/^\\/research-folder-[a-f0-9-]{36}$/.test(route) || !/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(target))) {
+    throw Error('Invalid local folder fixture')
+  }
   const policy = [
     "connect-src 'self' " + api + ' ' + api.replace('http:', 'ws:') + ' blob: data:',
     "img-src 'self' data: blob:", "media-src 'self' data: blob:", "frame-src 'self' blob:",
@@ -111,7 +116,8 @@ export const viteSource = `
     // Prebundle the PDF fallback before opening a document. Late optimizer
     // invalidation also breaks unrelated routes loaded later in the same run.
     optimizeDeps: { include: ['pdfjs-dist/legacy/build/pdf.worker.mjs'] },
-    server: { host: '127.0.0.1', port: Number(process.env.SMOKE_PORT), strictPort: true, hmr: false, cors: false },
+    server: { host: '127.0.0.1', port: Number(process.env.SMOKE_PORT), strictPort: true, hmr: false, cors: false,
+      ...(route && { proxy: { [route]: { target } } }) },
     plugins: [{
       name: 'research-desktop-fixture',
       configureServer(server) {

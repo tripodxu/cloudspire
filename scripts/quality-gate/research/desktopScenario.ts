@@ -28,10 +28,11 @@ const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-dra
 const assistantCompute = process.argv.length === 3 && process.argv[2] === '--assistant-compute'
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
 const questionOnly = process.argv.length === 3 && process.argv[2] === '--assistant-question'
+const folderOnly = process.argv.length === 3 && process.argv[2] === '--assistant-folder'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
 const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
 const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : treeOnly ? 'tree' : process.argv[3]
-assert.ok(import.meta.main && (trialOnly || assistantOnly || questionOnly || treeOnly ||
+assert.ok(import.meta.main && (trialOnly || assistantOnly || questionOnly || folderOnly || treeOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
 assert.ok(home && home === process.env.HOME && project === join(home, 'project'))
 assert.ok(pdf && pdf === (assistantOnly ? join(home, assistantFileName) : join(project, 'alpha.pdf')))
@@ -68,7 +69,7 @@ const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
 async function wait(condition: string, coldStart = false) {
   const args = ['wait', '--fn', condition]
-  if (!assistantOnly && !questionOnly && !treeOnly) return step(...args)
+  if (!assistantOnly && !questionOnly && !folderOnly && !treeOnly) return step(...args)
   // Only the initial Vite transform may need a second timeout window. The
   // Windows daemon can also drop a read reply. Never replay a mutation.
   const result = await runStep(args, true)
@@ -544,6 +545,46 @@ async function promptHistory() {
   })
   assert.equal(history.status, 200, 'Assistant prompt history read')
   return (await history.json() as { entries: { display: string }[] }).entries
+}
+
+async function assistantFolderOnly() {
+  const { folderName, scriptName, otherName, paperName } = await import('./desktopFolder')
+  const line = process.env.SMOKE_FOLDER_LINE
+  assert.ok(line && /^precipitation = \[\]  # offline sample [a-f0-9]{8}$/.test(line))
+  const directory = join(project!, folderName)
+  const off = { papers: false, github: false, brainstorm: false }
+  const active = { papers: true, github: true, brainstorm: true }
+  const group = await researchNav()
+  const switches = researchSwitches('Research Brainstorm')
+  const toggle = switches + '[0]'
+  const composer = switches + '.length===1 && ' + all(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
+    '.filter(el=>el.getClientRects().length).length===1 && !' + one(brainstorm)
+  const response = '[data-testid="research-assistant-response"]'
+  const ready = response + '[data-stage="ready"]'
+  const inventory = [paperName, scriptName].map(name => contains(ready, name)).join(' && ') +
+    ' && !' + contains(ready, otherName) + ' && !' + contains(ready, directory) + ' && !' + one(response + ' [role="alert"]')
+  async function submit(text: string) {
+    await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, text)
+    await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+    await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  }
+  await wait(composer + ' && !' + toggle + '.checked')
+  await observe('before local folder search', off)
+  await activate(toggle, 'Space')
+  await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
+  await submit('请自行查找 ' + directory + ' 中的降水相关论文和脚本')
+  await wait('!!' + one(response + '[data-stage="reading"]') + ' && ' + composer)
+  await shot('folder-planning')
+  await wait(inventory + ' && !' + one(ready + ' blockquote') + ' && !' + contains(ready, line) + ' && ' + composer)
+  await observe('local inventory only', active, 0, 'offline')
+  await shot('folder-inventory')
+  await submit('再读刚才找到的脚本')
+  await wait(inventory + ' && ' + all(ready + ' blockquote') + '.length===1' +
+    ' && ' + contains(ready + ' figure figcaption', scriptName) + ' && ' + contains(ready + ' figure figcaption', 'Line 4') +
+    ' && ' + one(ready + ' blockquote code') + '?.textContent===' + quote(line) + ' && ' + composer + ' && ' + toggle + '.checked')
+  await observe('bound local script excerpt only', active, 0, 'offline')
+  assert.deepEqual(await promptHistory(), [], 'Folder requests must stay out of ordinary history')
+  await shot('folder-reading')
 }
 
 async function assistantQuestionOnly() {
@@ -1476,7 +1517,8 @@ try {
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
     ' && ' + contains('body', 'project'), true)
-  if (questionOnly) await assistantQuestionOnly()
+  if (folderOnly) await assistantFolderOnly()
+  else if (questionOnly) await assistantQuestionOnly()
   else if (assistantOnly) await assistant()
   else if (treeOnly) await modelTree()
   else if (trialOnly) await trial()

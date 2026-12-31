@@ -1,5 +1,7 @@
 // Test-only server preload. A public GitHub GET is routed to this run's
 // loopback fixture. No credentials, shell commands or public HTTP fallbacks.
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { hostRuntime } from '../../../src/server/services/research/github/transport'
 import { now } from '../../../src/server/services/research/github/github.fixture'
 
@@ -26,7 +28,12 @@ if (process.env.CLOUDSPIRE_SMOKE_QUESTION === '1') {
   apply(request, caller, args: Parameters<typeof fetch>) {
     const input = args[0]
     const url = new URL(input instanceof Request ? input.url : String(input))
-    if (!local.has(url.hostname)) throw Error('Network is disabled in this fixture')
+    if (!local.has(url.hostname)) {
+      if (process.env.CLOUDSPIRE_SMOKE_FOLDER === '1') {
+        appendFileSync(join(process.env.CLOUDSPIRE_TEST_HOME!, 'folder-network.log'), 'blocked\n')
+      }
+      throw Error('Network is disabled in this fixture')
+    }
     return Reflect.apply(request, caller, args)
   },
 })
