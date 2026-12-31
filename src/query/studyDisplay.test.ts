@@ -119,6 +119,10 @@ test('a study retry releases only one complete verified action after its whole b
   ]) expect(await run(...invalid)).toEqual([rejected])
   expect(await run(start(study), args, end(0), original)).toEqual([original])
   expect(await run(original, valid, rejected)).toEqual([original])
+  for (const reason of ['refusal', 'pause_turn', 'max_tokens']) {
+    const stop = frame({ type: 'message_delta', delta: { stop_reason: reason } })
+    expect(await run(valid, stop)).toEqual([stop, rejected])
+  }
 })
 
 test('a publication split across deltas stays out of the preview and transcript', () => {

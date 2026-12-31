@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,7 +27,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     process.chdir(root)
     const { query } = await import('../query.js')
     const { getDefaultAppState } = await import('../state/AppStateStore.js')
-    const { createAssistantMessage, createUserMessage } = await import('../utils/messages.js')
+    const { createAssistantAPIErrorMessage, createAssistantMessage, createUserMessage } = await import('../utils/messages.js')
     const { asSystemPrompt } = await import('../utils/systemPromptType.js')
     const { ResearchStudyTool } = await import('../tools/ResearchStudyTool/ResearchStudyTool.js')
     const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
@@ -218,8 +218,102 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       return calls[0]
     }
 
+    const empirical = createUserMessage({ content: withResearchGuidance('用观测数据计算降水预报的误差并复核。') })
+    const empiricalPlan = createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'report-plan', name: ResearchStudyTool.name, input: {
+        action: 'plan', purpose: 'analysis',
+        objectives: [{ id: 'a', question: 'Forecast bias?', test: 'Compare pairs', alternative: 'Missing data' }],
+      } },
+    ] })
+    const csv = 'observed,predicted\n2,3\n3,7'
+    const reading = createAssistantMessage({ content: [
+      { type: 'tool_use', id: 'read', name: 'mcp__store__read', input: {} },
+    ] })
+    const read = createUserMessage({ sourceToolAssistantUUID: reading.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'read', content: JSON.stringify({
+        name: 'private.csv', text: csv, offset: 0, next: null, sha256: createHash('sha256').update(csv).digest('hex'),
+      }) },
+    ] })
+    const accepted = createUserMessage({ sourceToolAssistantUUID: empiricalPlan.uuid, content: reportStart.message.content })
+    for (const mode of ['gap', 'bounded', 'budget', 'cancel', 'refusal', 'unsafe', 'badSource', 'failedCheck'] as const) {
+      let state = getDefaultAppState()
+      const context = {
+        options: {
+          commands: [], debug: false, mainLoopModel: 'fixture-model', tools: [ResearchStudyTool, FileWriteTool, FileReadTool],
+          verbose: false, thinkingConfig: thinking, mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
+          agentDefinitions: { activeAgents: [], allAgents: [] },
+        },
+        abortController: new AbortController(), readFileState: new Map(),
+        getAppState: () => state, setAppState: update => { state = update(state) },
+        setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
+        messages: [], apiAttemptBudget: { remaining: mode === 'budget' ? 2 : 4 },
+      } as ToolUseContext
+      let calls = 0
+      const displayed: string[] = []
+      const run = query({
+        messages: [empirical, empiricalPlan, accepted, reading, read], systemPrompt: asSystemPrompt([]),
+        userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns: mode === 'gap' ? undefined : 4, toolUseContext: context,
+        canUseTool: async () => { throw Error('No external tool should reach execution') },
+        deps: {
+          async *callModel({ messages, tools, options }) {
+            ++calls
+            if (calls === 1) {
+              const draft = createAssistantMessage({ content: 'A plan without a test' })
+              draft.message.stop_reason = mode === 'refusal' ? 'refusal' : 'end_turn'
+              if (mode === 'cancel') context.abortController.abort('interrupt')
+              yield draft
+              return
+            }
+            expect(tools.map(tool => tool.name)).toEqual(['ResearchStudy'])
+            expect(options.apiAttemptBudget?.remaining).toBe(1)
+            const sent = JSON.stringify(messages.at(-1))
+            expect(sent).toContain('feasibility check')
+            expect(sent).not.toMatch(/private|A plan without|truncated|observed,predicted/)
+            if (mode === 'unsafe' || mode === 'badSource' || mode === 'failedCheck') {
+              yield createAssistantMessage({ content: 'Unverified positive result.' })
+              if (mode === 'failedCheck') {
+                yield createAssistantAPIErrorMessage({ content: 'Provider error', error: 'unknown' })
+                return
+              }
+              if (mode === 'badSource') {
+                yield createAssistantMessage({ content: [
+                  { type: 'tool_use', id: 'mismatch', name: 'ResearchStudy', input: {
+                    action: 'analyze', source: '0'.repeat(24), objective: 'a', columns: { reference: 'observed', estimate: 'predicted' },
+                  } },
+                ] })
+                return
+              }
+              yield createAssistantMessage({ content: [
+                { type: 'tool_use', id: 'unknown', name: 'Write', input: { file_path: 'should-not-run', content: 'no' } },
+              ] })
+            } else {
+              const gap = createAssistantMessage({ content: 'Cannot match the valid times.' })
+              gap.message.stop_reason = 'end_turn'
+              yield gap
+            }
+          },
+          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+        },
+      })
+      for await (const row of run) {
+        if (row.type !== 'assistant') continue
+        for (const part of row.message.content) {
+          expect(part.type).not.toBe('tool_use')
+          if (part.type === 'text') displayed.push(part.text)
+        }
+      }
+      const retry = ['gap', 'bounded', 'unsafe', 'badSource', 'failedCheck'].includes(mode)
+      expect(calls).toBe(retry ? 2 : 1)
+      if (retry) {
+        expect(context.apiAttemptBudget?.remaining).toBe(3)
+        expect(displayed.join('')).not.toContain('Unverified positive result')
+        if (mode === 'failedCheck') expect(displayed).toEqual(['Provider error'])
+        else if (mode === 'unsafe' || mode === 'badSource') expect(displayed.join('')).toContain('No replacement action was run')
+        else expect(displayed).toEqual(['Cannot match the valid times.'])
+      } else if (mode !== 'cancel') expect(displayed).toEqual(['A plan without a test'])
+    }
+
     const { studyInput, runStudyAction } = await import('../tools/ResearchStudyTool/study.js')
-    const { createAssistantAPIErrorMessage } = await import('../utils/messages.js')
     const prior = [user, reportPlan, reportStart]
     const request = review.message.content[0]!
     if (request.type !== 'tool_use') throw new Error('Missing test review')

@@ -122,7 +122,7 @@ import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay, createStudyResponseTrace, guardStudyRetry } from './query/studyDisplay.js'
 import { interruptedStudyReport } from './tools/ResearchStudyTool/reviewBrief.js'
-import { emptyStudyResponse, reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { emptyStudyResponse, reviewedReportReady, studyBudget, studyDeliveryFailure, studyExecutionCheck, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { reportRecovery, studyHandoff, studyRestart } from './tools/ResearchStudyTool/reportNotes.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
@@ -342,6 +342,8 @@ async function* queryLoop(
   let pendingProviderContextLimit: { model: string, limit: number } | undefined
   const nextStudyBudget = studyBudget(maxTurns)
   let replacedStudyStep = false
+  let feasibilityCheck: ReturnType<typeof studyExecutionCheck>
+  let feasibilityTurns = 0
 
   // Snapshot immutable env/statsig/session state once at entry. See QueryConfig
   // for what's included and why feature() gates are intentionally excluded.
@@ -799,24 +801,39 @@ async function* queryLoop(
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
           const discardedWrite = retryStudy && getDiscardedStudyWrite(retryStudy)
           const budget = nextStudyBudget(turnCount)
-          const remaining = discardedWrite ? 1 : budget
-          const requestMessages = projection?.messages ?? withStudyReminder(
+          const sharedAttempts = toolUseContext.apiAttemptBudget
+          if (feasibilityCheck && !feasibilityCheck.current(messagesForQuery)) feasibilityCheck = undefined
+          // A replacement can consume at most one calculation, one review
+          // and one tool-free answer. It cannot open a new research branch.
+          const remaining = discardedWrite ? 1 : !feasibilityCheck ? budget
+            : Math.max(1, Math.min(feasibilityTurns--, budget ?? Infinity, sharedAttempts?.remaining ?? Infinity))
+          const checkTable = !!feasibilityCheck && !!retryStudy
+          const checkReview = !!feasibilityCheck && !retryStudy && remaining === 2
+          const requestMessages = projection?.messages ?? (checkTable ? [
+            ...messagesForQuery,
+            createUserMessage({ isMeta: true, content: '<system-reminder>\n' + feasibilityCheck!.message + '\n</system-reminder>' }),
+          ] : withStudyReminder(
             messagesForQuery, modelTools, toolUseContext.agentId, remaining, !!retryStudy && !discardedWrite, !!discardedWrite,
             maxOutputTokensRecoveryCount > 0,
-          )
+          ))
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
           const openingStudy = hasStudy && !activeStudy && !studyFilter?.hasPlan &&
             !projection && !retryStudy && !toolUseContext.agentId
           studyResponse = activeStudy && !retryStudy ? createStudyResponseTrace() : undefined
           const canDiscard = activeStudy && remaining !== undefined && remaining >= 2 && !replacedStudyStep
-          const sharedAttempts = toolUseContext.apiAttemptBudget
-          const retryTool = retryStudy && activeStudy && remaining && remaining >= 2 &&
+          const retryTool = (retryStudy || checkReview) && activeStudy && (remaining ?? 0) >= 2 &&
             (!sharedAttempts || sharedAttempts.remaining >= 2)
             ? nativeStudyTool(modelTools) : undefined
           // Never offer an interrupted file operation again. From the last
           // checkpoint we can only report, once, without any tools.
           const closeFile = discardedWrite && activeStudy && budget !== undefined &&
             (!sharedAttempts || sharedAttempts.remaining >= 1)
+          if (feasibilityCheck && !retryTool && remaining !== 1) {
+            // A projected or incomplete history is no longer eligible. Do
+            // not replay the discarded proposal or restore ordinary tools.
+            yield createAssistantAPIErrorMessage({ content: emptyStudyResponse(messagesForQuery), error: 'unknown' })
+            return { reason: 'completed' }
+          }
           if (retryStudy && !retryTool && !closeFile) {
             yield retryStudy
             void executeStopFailureHooks(retryStudy, toolUseContext)
@@ -824,15 +841,15 @@ async function* queryLoop(
           }
           // As with context projection, reserve a single physical attempt across
           // every transport layer. Keep a separate slot for the final answer.
-          if (retryStudy && sharedAttempts) sharedAttempts.remaining--
+          if ((retryTool || closeFile) && sharedAttempts) sharedAttempts.remaining--
           let interrupted: AssistantMessage | undefined
           // A tool result from the last permitted call has no subsequent
           // turn in which to answer. Only an active main study reserves it.
-          delivery = activeStudy && remaining === 1
+          delivery = (activeStudy || !!feasibilityCheck) && remaining === 1
           const guard = delivery ? createStudyDeliveryGuard() : undefined
           // A closed text block can precede a length stop. A final report
           // has no remaining request to complete that fragment.
-          const display = filter && createStudyDisplay(filter, canDiscard || delivery || canShowStudyReport)
+          const display = filter && createStudyDisplay(filter, canDiscard || delivery || canShowStudyReport || !!feasibilityCheck)
           // Spend the last, tool-free request on visible output. Adapters can
           // require thinking or suppress effort independently. Keep explicit
           // opt-outs and provider-specific numeric values intact.
@@ -881,7 +898,7 @@ async function* queryLoop(
               toolChoice: delivery ? { type: 'none' } : undefined,
               isNonInteractiveSession:
                 toolUseContext.options.isNonInteractiveSession,
-              fallbackModel: retryStudy ? undefined : fallbackModel,
+              fallbackModel: retryStudy || feasibilityCheck ? undefined : fallbackModel,
               onStreamingFallback: () => {
                 streamingFallbackOccured = true
                 guard?.reset()
@@ -892,7 +909,7 @@ async function* queryLoop(
                 toolUseContext.options.agentDefinitions.allowedAgentTypes,
               hasAppendSystemPrompt:
                 !!toolUseContext.options.appendSystemPrompt,
-              maxOutputTokensOverride: retryStudy
+              maxOutputTokensOverride: retryStudy && !feasibilityCheck
                 ? discardedWrite?.limit ?? getDiscardedStudyToolLimit(retryStudy) : maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
               mcpTools: delivery || retryTool ? [] : appState.mcp.tools,
@@ -905,8 +922,8 @@ async function* queryLoop(
               effortValueOverridesEnv: lowEffort ? true : scopedEffort,
               advisorModel: delivery || retryTool ? undefined : appState.advisorModel,
               skipCacheWrite,
-              ...((projection || retryStudy) && { disableNonStreamingFallback: true }),
-              apiAttemptBudget: retryStudy ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,
+              ...((projection || retryStudy || feasibilityCheck) && { disableNonStreamingFallback: true }),
+              apiAttemptBudget: retryTool || closeFile ? { remaining: 1 } : projection?.apiAttemptBudget ?? sharedAttempts,
               agentId: toolUseContext.agentId,
               addNotification: toolUseContext.addNotification,
               ...(params.taskBudget && {
@@ -921,7 +938,8 @@ async function* queryLoop(
           })
           const stream = retryTool ? guardStudyRetry(responseStream, input => {
             const parsed = retryTool.inputSchema.safeParse(input)
-            return parsed.success && retryTool.isReadOnly(parsed.data)
+            return parsed.success && retryTool.isReadOnly(parsed.data) &&
+              (!feasibilityCheck || (checkTable ? feasibilityCheck.allows(parsed.data) : parsed.data.action === 'review'))
           }, () => createAssistantAPIErrorMessage({
             content: 'The replacement did not contain a single valid read-only research step. No replacement action was run.',
           })) : responseStream
@@ -1123,6 +1141,21 @@ async function* queryLoop(
               }
             }
           }
+          // Before committing a plan-only answer, reconsider an already-read
+          // numeric table once. Share the existing replacement allowance. As
+          // for a cutoff, no uncommitted prose or proposed action is replayed.
+          const candidate = assistantMessages.at(-1)
+          if (canShowStudyReport && !replacedStudyStep && !needsFollowUp && !delivery && !stopHookActive &&
+              !contextRevoked && !toolUseContext.abortController.signal.aborted && !maxOutputTokensRecoveryCount &&
+              candidate?.message.stop_reason === 'end_turn' && !assistantMessages.some(row => row.isApiErrorMessage) &&
+              candidate.message.content.some(block => block.type === 'text' && !isEmptyMessageText(block.text) &&
+                block.text !== INTERRUPT_MESSAGE && block.text !== INTERRUPT_MESSAGE_FOR_TOOL_USE)) {
+            feasibilityCheck = studyExecutionCheck(messagesForQuery, remaining, sharedAttempts?.remaining)
+            if (feasibilityCheck) {
+              feasibilityTurns = 3
+              interrupted = candidate
+            }
+          }
           // Start a restricted step or a tool-free report from the previous
           // checkpoint. Never append a partial tool call or its prose.
           if (interrupted && !contextRevoked && !toolUseContext.abortController.signal.aborted &&
@@ -1137,7 +1170,7 @@ async function* queryLoop(
             attemptWithFallback = true
             continue
           }
-          const noAnswer = (discardedWrite || canShowStudyReport) && !needsFollowUp &&
+          const noAnswer = (discardedWrite || canShowStudyReport || feasibilityCheck) && !needsFollowUp &&
             !assistantMessages.some(row => row.message.content.some(block =>
               block.type === 'text' && !isEmptyMessageText(block.text) &&
               block.text !== INTERRUPT_MESSAGE && block.text !== INTERRUPT_MESSAGE_FOR_TOOL_USE))
@@ -1145,9 +1178,9 @@ async function* queryLoop(
             const last = assistantMessages.at(-1)
             // Discard uncommitted success claims when delivery failed. A
             // recoverable text continuation still needs its visible prefix.
-            const discard = !!guard?.blocked || (canShowStudyReport && toolUseContext.abortController.signal.aborted) ||
+            const discard = !!guard?.blocked || ((canShowStudyReport || feasibilityCheck) && toolUseContext.abortController.signal.aborted) ||
               (!!noAnswer && !last?.isApiErrorMessage) ||
-              (!!last?.isApiErrorMessage && (delivery || (canShowStudyReport && !isWithheldMaxOutputTokens(last))))
+              (!!last?.isApiErrorMessage && (delivery || !!feasibilityCheck || (canShowStudyReport && !isWithheldMaxOutputTokens(last))))
             yield* display.finish(discard)
           }
           if ((guard?.blocked || noAnswer) && !assistantMessages.at(-1)?.isApiErrorMessage &&
@@ -1201,7 +1234,7 @@ async function* queryLoop(
         } catch (innerError) {
           contextTurn?.withdraw()
           if (contextRevoked) break
-          if (innerError instanceof FallbackTriggeredError && fallbackModel && !retryStudy) {
+          if (innerError instanceof FallbackTriggeredError && fallbackModel && !retryStudy && !feasibilityCheck) {
             // Fallback was triggered - switch model and retry
             currentModel = fallbackModel
             attemptWithFallback = true

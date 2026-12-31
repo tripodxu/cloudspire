@@ -8,8 +8,11 @@ import { createUserMessage } from '../../utils/messages.js'
 import { affectedGoals, collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
+import { inspectTable, table } from './columns.js'
+import { knownInstant } from './timeAxis.js'
 import { missingReviewNote, partialReviewNote, studyRestart } from './reportNotes.js'
 import { sourceGuidance, sourceReport } from './sourceGuidance.js'
+import { analysisGoal, currentPrompt, requestsAnalysis } from './analysisRequest.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
@@ -215,10 +218,92 @@ function latestStep(rows: Message[], index: number) {
   return true
 }
 
-function currentPrompt(rows: Message[]) {
-  const user = rows.findLast(isRecallPrompt)
-  // A restriction can be in a later text block of the same human turn.
-  return user && parts(user).filter(part => part.type === 'text').map(part => part.text).join('\n')
+function hasMeasurements(text: string) {
+  const { columns, rows } = inspectTable(text)
+  const counts = columns.filter(c => c.numeric).map(c => c.valid).sort((a, b) => b - a)
+  // At least two numeric pairs must overlap before any user-specified mask.
+  if (counts.length > 1 && counts[0]! + counts[1]! >= rows + 2) return true
+  if (!counts.length || counts[0]! < 2) return false
+  // A single measured variable can be examined along a real time axis.
+  // Names alone (including a column called "time") do not establish one.
+  const { records, cells } = table(text)
+  const first = cells(records[0]!)
+  return first.some((value, i) => {
+    if (knownInstant(value) == null) return false
+    const times = new Set<number>()
+    for (const row of records) {
+      const instant = knownInstant(cells(row)[i])
+      if (instant == null || times.has(instant)) return false
+      times.add(instant)
+    }
+    return true
+  })
+}
+
+// A final answer can arrive before the first test. Allow one feasibility
+// check only with already-read original numbers. No new source or executable
+// is requested. Four slots cover this answer, a check, review and delivery.
+export function studyExecutionCheck(rows: Message[], remaining?: number, spare?: number) {
+  if ((remaining !== undefined && remaining < 4) || (spare !== undefined && spare < 3) ||
+      !requestsAnalysis(currentPrompt(rows))) return
+  const history = collectStudyReceipts(rows)
+  if (!history.available || history.truncated || history.reviewPending !== undefined ||
+      history.reviewFailures?.length || history.receipts.some(row =>
+        row.state !== 'ok' || row.kind === 'write' || row.kind === 'delegate')) return
+  const progress = reviewProgress(rows, history)
+  if (!progress) return
+  const { plan, review, ids } = progress
+  const latest = Math.max(history.receipts.at(-1)?.index ?? -1, history.checkpoints.at(-1)!.index)
+  if (!latestStep(rows, latest)) return
+  const input = plan.input as { purpose?: string, deliverable?: string }
+  if (input.purpose !== 'analysis' || input.deliverable) return
+
+  // A failed or unpaired call, even one omitted by the receipt collector,
+  // could represent a denial. Never open another attempt in that case.
+  let calls = 0
+  for (let i = rows.findLastIndex(isRecallPrompt) + 1; i < rows.length; i++) {
+    const row = rows[i]!
+    if (row.type === 'assistant') {
+      if (row.isApiErrorMessage) return
+      calls += parts(row).filter(block => block.type === 'tool_use').length
+    }
+  }
+  if (calls !== history.receipts.length + history.checkpoints.length) return
+  let reviews = 0
+  for (const entry of history.checkpoints) {
+    if (entry === plan || entry.index < plan.index) continue
+    const { action, status } = entry.result as { action?: string, status?: string }
+    if (action === 'inspect' && status === 'working') continue
+    reviews++
+    if (action !== 'review' || reviews > 1 || !review || review.started !== entry.started ||
+        review.blocked !== ids.length || progress.unresolved !== ids.length ||
+        review.results.some(row => !Array.isArray(row.links) || row.links.length)) return
+  }
+
+  const tables: string[] = []
+  for (const source of studySources(history.receipts).values()) {
+    if (source.kind === 'command' && (source.programOutput || source.started > plan.index)) return
+    if (source.kind !== 'read' || !source.sourceHash || !source.complete || !usableForCheck(source)) continue
+    try {
+      if (hasMeasurements(source.text)) tables.push(source.id)
+    } catch { /* Prose, partial tables and unsupported formats are not actionable. */ }
+  }
+  if (!tables.length) return
+  const sources = tables.slice(-3)
+  const message = 'Research feasibility check. The user requested analysis but no test has been attempted. ' +
+    'Already read numeric table receipt IDs: ' + sources.join(', ') + '. ' +
+    'Check the objective, units, windows, missingness and coverage. If appropriate, make one small ResearchStudy analyze or series call on a listed source now. ' +
+    'Otherwise answer with the specific mismatch, what remains untested and the smallest missing input. ' +
+    'Do not force a comparison, invent data, access other sources or repeat the plan.'
+  const turn = rows.findLast(isRecallPrompt)?.uuid
+  return {
+    message,
+    current: (messages: Message[]) => !!turn && messages.findLast(isRecallPrompt)?.uuid === turn,
+    allows(input: { action?: string, objective?: string, source?: string }) {
+      return (input.action === 'analyze' || input.action === 'series') &&
+        ids.includes(input.objective ?? '') && sources.includes(input.source ?? '')
+    },
+  }
 }
 
 // Advisory only. It is deliberately separate from withStudyReminder:
@@ -254,6 +339,7 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
     'Research planning. Respect the requested scope. If only an inventory or short answer was requested, stop there.',
     recovering && 'Reduce scope after the cutoff. Do not reconstruct the interrupted reasoning or a partial tool call.',
     'For a study, use the supplied context as an initial inventory. Show the user one compact plan with ResearchStudy action=plan now, before further exploration. Give each objective a falsifiable question, a competing alternative and a feasible test.',
+    requestsAnalysis(prompt) && analysisGoal,
     researchLanguageInstruction(researchLanguage(question, 'en')).trim(),
     'For a requested file set deliverable on the plan. Save a minimal working version early. Keep separate turns for readback, review and reporting. No new permissions.',
     remaining && String(remaining) + ' model turns remain including this one.',

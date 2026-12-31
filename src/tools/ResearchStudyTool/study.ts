@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { groundedResearchText } from '../../shared/researchProse.js'
+import { analysisGoal, currentPrompt, requestsAnalysis } from './analysisRequest.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
@@ -15,7 +16,7 @@ import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
-import { recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
+import { programTrialSteps, recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
 import { bindReportScope, fullReview, note, objective, outdatedReports, review, reviewFiles, reviewInvocation, reviewRepair,
   type ReviewHistory, type ReviewLink } from './review.js'
@@ -858,6 +859,9 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
   }
   if (input.action === 'plan') {
+    if (!state && !history.truncated && input.purpose === 'design' && requestsAnalysis(currentPrompt(messages))) {
+      return { action, ...revise('plan', analysisGoal) }
+    }
     if (!validPlan(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
       const advice = !validSearches(input.purpose, input.objectives)
         ? 'Use up to eight distinct nonblank public queries only for a literature review with permission to search. Omit searches for local work.'
@@ -877,7 +881,9 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
           : '') + 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
         : input.purpose === 'design'
           ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Do not run the experiment.'
-          : 'Inventory permitted sources, inspect metadata and run a falsifiable test. Use inspect for receipt IDs. Record command outcomes with trial. ' +
+          : 'Inventory permitted sources and check metadata. Run the smallest test that could change the answer. ' +
+            'If data are absent or unsuitable, keep analysis, review as blocked and specify scope, checks made and minimum missing input. ' +
+            'Use inspect for receipt IDs. ' + programTrialSteps + ' ' +
             (input.objectives.some(row => row.event)
               ? 'Use analyze for one common valid time per table. Specify a baseline and unique site keys. Verify units, issue time, lead and accumulation resets before scoring. '
               : '') + 'Review every objective, including failures and negative evidence.' }

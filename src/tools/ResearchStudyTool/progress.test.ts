@@ -9,7 +9,7 @@ import { interruptedStudyReport } from './reviewBrief.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance, withResearchIndex } from '../../shared/researchRequest.js'
 import type { ResearchIndex } from '../../shared/researchIndex.js'
-import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
+import { reviewedReportReady, studyBudget, studyDeliveryFailure, studyExecutionCheck, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
 
 const user = { type: 'user', uuid: 'start', message: { content: 'Where is the signal?' } }
 
@@ -33,6 +33,55 @@ const active = [user, ...planned, ...read] as Message[]
 const tools = [{ name: 'ResearchStudy' }]
 
 const fileTools = [...tools, { name: 'Write' }, { name: 'Read' }]
+
+test('a single table feasibility check requires an intact empirical turn, spare budget and no prior attempt', () => {
+  const empirical = { ...user, message: { content: withResearchGuidance('用这份观测数据计算风速偏差，并复核。') } }
+  const source = 'private_ref,private_fcst\n1,2\n3,5'
+  const original = (text: string, id = 'source', name = 'private.tsv', key = text) =>
+    pair(id, 'mcp__study__read', {}, JSON.stringify({
+      name, sha256: createHash('sha256').update(key).digest('hex'), offset: 0, next: null, text,
+    }))
+  const history = [empirical, ...planned, ...original(source)] as Message[]
+  const id = collectStudyReceipts(history).receipts[0]!.id
+  const series = original('utc,wind\n2020-01-01T12:00Z,4\n2020-01-01T13:00Z,7', 'series', 'winds.csv')
+  expect(studyExecutionCheck([empirical, ...planned, ...series] as Message[], 6)).toBeDefined()
+  const extra = ['p1', 'p2', 'p3'].flatMap(name => original(source, name, name))
+  const selection = studyExecutionCheck([...history, ...extra] as Message[], 6)
+  expect(selection?.allows({ action: 'analyze', source: id, objective: 'a' })).toBe(false)
+  for (const remaining of [4, undefined]) {
+    const advice = studyExecutionCheck(history, remaining)
+    expect(advice?.message).toContain(id)
+    expect(advice?.allows({ action: 'series', source: id, objective: 'a' })).toBe(true)
+    expect(advice?.allows({ action: 'series', source: id, objective: 'b' })).toBe(false)
+    expect(advice?.allows({ action: 'review', source: id, objective: 'a' })).toBe(false)
+    expect(advice?.message).not.toMatch(/private|风速|1,2/)
+  }
+
+  const gap = pair('gap', 'ResearchStudy', { action: 'review', assessments: [
+    { id: 'a', verdict: 'blocked', claim: 'No calculation', limitation: 'Needs observations' },
+  ] }, JSON.stringify({ action: 'review', status: 'partial', blocked: 1,
+    assessments: [{ id: 'a', verdict: 'blocked', links: [] }] }))
+  expect(studyExecutionCheck([...history, ...gap] as Message[], 5)?.message).toContain(id)
+  expect(studyExecutionCheck(history, 3)).toBeUndefined()
+  expect(studyExecutionCheck(history, 10, 2)).toBeUndefined()
+  const attempted = pair('calc', 'ResearchStudy', { action: 'analyze', source: id },
+    JSON.stringify({ action: 'analyze', status: 'revise' }))
+  for (const rows of [
+    [user, ...history.slice(1)], [empirical, ...planned],
+    [empirical, ...original(source)], [empirical, ...planned, ...original(source, 'r', 'other', 'changed')],
+    [empirical, ...planned, ...original('notes\nnot a table')], [empirical, ...planned, ...original('a,b\n1,NA\nNA,2')],
+    [empirical, ...planned, ...pair('search', 'WebFetch', {}, source)],
+    [...history, ...attempted], [...history, ...denied('x', 'Read', {})],
+    [...history, ...denied('y', 'ResearchStudy', { action: 'series' })],
+    [...history, ...original('updated material', 'r2')], [...history, user],
+    [...history, { type: 'system', subtype: 'compact_boundary' }],
+    [...history, ...pair('w', 'Write', { file_path: 'output' }, 'saved')],
+    [...history, { type: 'assistant', message: { content: 'Work complete.' } }],
+    [...history, { type: 'user', origin: { kind: 'task-notification' }, message: { content: 'Unrelated.' } }],
+    [empirical, ...planned, ...original('station,obs\nnorth,2\nsouth,4')],
+    [empirical, ...planned, ...original('time,obs\n2022-01-01T00:00Z,2\n2022-01-01T00:00Z,4')],
+  ]) expect(studyExecutionCheck(rows as Message[], 6)).toBeUndefined()
+})
 
 test('an instant lookup carries its row origin through final delivery without copying a value or a column', () => {
   const lookup = pair('sample', 'ResearchStudy', { action: 'series', series: { at: ['2031-12-18T00:00Z'], value: 'private' } },

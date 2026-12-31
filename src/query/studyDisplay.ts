@@ -65,12 +65,15 @@ export async function* guardStudyRetry(
   let streamedId: string | undefined
   let blocked = false
   let failed: AssistantMessage | undefined
+  const interrupted = (reason: string | null | undefined) =>
+    reason === 'refusal' || reason === 'pause_turn' || reason === 'max_tokens' || reason === 'model_context_window_exceeded'
   for await (const row of stream) {
     if (row.type === 'system') {
       yield row
       continue
     }
     if (row.type === 'assistant') {
+      if (interrupted(row.message.stop_reason)) blocked = true
       const tool = row.message.content.find(block => block.type === 'tool_use' || block.type.endsWith('_tool_use'))
       if (row.isApiErrorMessage && !tool) { failed ??= row; continue }
       if (tool) {
@@ -80,6 +83,8 @@ export async function* guardStudyRetry(
         else request = row
         continue
       }
+    } else if (row.event.type === 'message_delta' && interrupted(row.event.delta.stop_reason)) {
+      blocked = true
     } else if (row.event.type === 'content_block_start') {
       const block = row.event.content_block
       if (block.type.endsWith('_tool_use')) { blocked = true; continue }
