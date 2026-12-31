@@ -37,6 +37,7 @@ type Entry = {
   leases: Map<ResearchModule, { revision: string; controller: AbortController }>
   revision: string
   selection: ResearchSelection
+  retryMemory?: boolean
   modules: Record<ResearchModule, string>
   receipts: Map<string, { digest: string; revision: string }>
 }
@@ -183,10 +184,14 @@ function open(id: string, owner: string): Entry {
 // restart) before comparing revisions. Never restore a previous epoch or body.
 async function snapshot(req: Request, id: string, entry: Entry, available: ResearchModule[]) {
   const prev = entry.modules
-  if (!available.includes('memory') && entry.selection.memory !== 'standard') memory?.revoke(id)
+  if (!available.includes('memory') && (entry.selection.memory !== 'standard' || entry.retryMemory)) memory?.revoke(id)
   if (!available.includes('brainstorm') && entry.selection.brainstorm) brainstorm?.revoke(id)
-  const context = memory && prev.memory !== 'off' ? await memory.read(id).catch(() => undefined) : undefined
-  if (prev.memory !== 'off' && !context) available = available.filter(m => m !== 'memory')
+  const checkMemory = prev.memory !== 'off' || entry.retryMemory
+  const context = memory && checkMemory ? await memory.read(id).catch(() => undefined) : undefined
+  // An unavailable read is not a confirmed opt-out. Only remember to
+  // recheck the host, never its prior mode, grant or revision.
+  entry.retryMemory = !!checkMemory && !context
+  if (entry.retryMemory) available = available.filter(m => m !== 'memory')
   const insight = prev.insights !== 'off'
     ? await selectInsights(insightRequest(req, entry), id) : undefined
   const library = papers?.state(id)
@@ -280,6 +285,7 @@ async function update(req: Request, id: string, queue: Queue, input?: Intent) {
   req.signal.throwIfAborted()
   if (queue.closed || actor !== actorTag()) denied()
   const entry = open(id, owner)
+  const previousRevision = entry.revision
   const current = () => entries.get(id) === entry && actor === actorTag() &&
     getActiveServerMode() === 'local' && !migrationMaintenance.isActive
   let view = await snapshot(req, id, entry, available)
@@ -288,6 +294,13 @@ async function update(req: Request, id: string, queue: Queue, input?: Intent) {
   const { module, requestId, value } = input
   const digest = JSON.stringify([module, value, input.expectedRevision])
   const receipt = entry.receipts.get(requestId)
+  if (module === 'memory' && entry.retryMemory) {
+    // The degraded snapshot reports Standard for safety. Do not acknowledge
+    // a no-op while the CLI may still hold a grant. Only the current owner
+    // can cancel it; a stale or replayed disable must not affect a new choice.
+    if (value === 'standard' && !receipt && input.expectedRevision === previousRevision) memory?.revoke(id)
+    throw new ApiError(503, 'Session context unavailable', 'CONTEXT_UNAVAILABLE')
+  }
   let extra: SelectionView | undefined
   if (receipt) {
     if (receipt.digest !== digest || receipt.revision !== entry.modules[module]) conflict()

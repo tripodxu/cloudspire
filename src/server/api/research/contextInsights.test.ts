@@ -3,9 +3,11 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getSessionId, getSessionProjectDir, switchSession } from '../../../bootstrap/state.js'
+import { getEmptyToolPermissionContext } from '../../../Tool.js'
 import { ContextControl } from '../../../services/research/context/control.js'
 import type { HistoryRow } from '../../../services/research/context/history.js'
 import { runWithCwdOverride } from '../../../utils/cwd.js'
+import type { CacheSafeParams } from '../../../utils/forkedAgent.js'
 import { MODEL_CONTEXT_WINDOWS_ENV_KEY, MODEL_MAX_OUTPUT_TOKENS_ENV_KEY } from '../../../utils/model/modelContextWindows.js'
 import { sanitizePath } from '../../../utils/path.js'
 import { handleApiRequest } from '../../router.js'
@@ -213,11 +215,38 @@ test('insights and context share a session but keep independent read, grant and 
     })
     expect(paused.moduleRevisions.insights).not.toBe(insights.moduleRevisions.insights)
     expect((await call(timeline)).status).toBe(409)
-    const prepare = conversationService.contextTurns?.get(id)?.claim('Resume the discussion')
-    expect(prepare).toBeDefined()
-    await prepare!(crypto.randomUUID(), () => true)
-    expect(await ok('selection/' + id)).toMatchObject({ pending: false, authorized: false })
+    // Drive the same admission, UUID handoff and request preparation used by
+    // an ordinary user turn. No model transport is invoked.
+    const nextRequest = () => runWithCwdOverride(cwd, async () => {
+      const uuid = crypto.randomUUID()
+      const content = 'Resume the discussion'
+      const prepare = conversationService.contextTurns?.get(id)?.claim(content)
+      expect(prepare).toBeDefined()
+      await prepare!(uuid, () => true)
+      const abortController = new AbortController()
+      const turn = control.take(uuid, abortController.signal)
+      expect(turn).toBeDefined()
+      expect(control.take(uuid, abortController.signal)).toBeUndefined()
+      const cache = {
+        systemPrompt: ['fixture'], userContext: {}, systemContext: {},
+        forkContextMessages: [{ type: 'user', uuid, message: { role: 'user', content } }],
+        toolUseContext: {
+          abortController, options: { mainLoopModel: model, tools: [], agentDefinitions: { activeAgents: [] } },
+          getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }),
+        },
+      } as unknown as CacheSafeParams
+      const projection = await turn!.prepare(cache, model)
+      expect(cache.toolUseContext.options.tools).toBeEmpty()
+      return projection?.tool?.name
+    })
+    expect(await nextRequest()).toBeUndefined()
+    const attached = await ok('selection/' + id)
+    expect(attached).toMatchObject({ pending: false, authorized: false, selection: { memory: 'billion-context' } })
     expect(transport.mock.calls.at(-1)?.[1]).toMatchObject({ operation: 'turn', payload: { authorized: false } })
+    await ok(context + 'authorize', { requestId: crypto.randomUUID(), expectedRevision: attached.moduleRevisions.memory })
+    expect(await nextRequest()).toBe('ResearchContext')
+    expect((await ok('selection/' + id)).authorized).toBe(false)
+    expect(await nextRequest()).toBeUndefined()
     researchLifecycle.disconnect!(id)
     expect(control.inactive).toBe(true)
     const disconnected = await ok('selection/' + id)

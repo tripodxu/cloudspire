@@ -183,6 +183,21 @@ describe('sidebar memory changes alongside an open insights panel', () => {
     expect(view.post).not.toHaveBeenCalled()
   })
 
+  it('waits for the original page to save before showing the memory badge on a new page', async () => {
+    const view = await setup('standard')
+    await view.choose('Billion Context')
+    cleanup()
+    const before = view.reads()
+    render(<ContextUsageIndicator onClosePanel={vi.fn()} sessionId="s1" messageCount={2} chatState="idle" />)
+    await act(() => vi.dynamicImportSettled())
+    expect(view.reads()).toBe(before)
+    expect(screen.queryByRole('button', { name: 'Standard' })).toBeNull()
+    await view.resolve(receipt('billion-context', 's1', true))
+    await screen.findByRole('button', { name: /Billion Context.*Awaiting CLI/ })
+    expect(view.reads()).toBe(before + 1)
+    expect(view.post).not.toHaveBeenCalled()
+  })
+
   it('returns to Standard without turning on insights or waiting for the next user message', async () => {
     const view = await setup('billion-context', 's1', false)
     await view.choose('Standard')

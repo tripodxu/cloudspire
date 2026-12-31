@@ -10,7 +10,7 @@ import { Timeline } from '@/components/chat/insights/Timeline'
 import { failure, type Resource } from '@/components/chat/insights/useResource'
 import { useText } from '@/components/chat/insights/viewModel'
 import { WindowBreakdown } from '@/components/chat/insights/WindowBreakdown'
-import { useSessionMemoryDialog, watchSessionMemory } from '@/components/research/context/SessionMemoryDialog'
+import { pendingMemoryChange, useSessionMemoryDialog, watchSessionMemory } from '@/components/research/context/SessionMemoryDialog'
 import { TrajectoryStopButton } from '@/components/trajectory/TrajectoryStopButton'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -119,6 +119,9 @@ export default function ContextInsights({ sessionId, revision, onClose, embedded
     // Immediately unmount and cancel all reads and previews on disable.
     setSelection({})
     try {
+      const saving = pendingMemoryChange(sessionId)
+      if (saving) await saving
+      if (signal.aborted) return
       const data = change
         ? await insightsApi.change(change.from, change.value, crypto.randomUUID(), signal)
         : await insightsApi.selection(sessionId, signal)

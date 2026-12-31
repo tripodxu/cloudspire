@@ -284,6 +284,47 @@ describe('session memory selection', () => {
     expect(api.get).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps one explicit mode change across a same-session page switch and waits for its receipt before re-reading', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(api.patch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const page = render(<Host />)
+    open()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Billion Context' }))
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+    const signal = vi.mocked(api.patch).mock.calls[0]?.[2]?.signal
+    page.unmount()
+    expect(signal?.aborted).toBe(false)
+    render(<Host />)
+    open()
+    await act(() => vi.dynamicImportSettled())
+    expect(api.get).toHaveBeenCalledTimes(1)
+    vi.mocked(api.get).mockResolvedValueOnce({ ...active, pending: true })
+    await act(async () => finish({ ...active, pending: true }))
+    await screen.findByRole('radio', { name: 'Billion Context', checked: true })
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.patch).toHaveBeenCalledTimes(1)
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it.each(['project', 'credential', 'server', 'session'])('cancels a detached choice on a %s change', async change => {
+    let finish!: (value: unknown) => void
+    vi.mocked(api.patch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const page = render(<Host />)
+    open()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Billion Context' }))
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+    const signal = vi.mocked(api.patch).mock.calls[0]?.[2]?.signal
+    page.unmount()
+    expect(signal?.aborted).toBe(false)
+    if (change === 'project') useSessionStore.setState({ sessions: [{ ...session, workDir: '/replaced' }] })
+    if (change === 'session') useSessionStore.setState({ activeSessionId: 'other' })
+    if (change === 'server') useServerConnectionStore.setState({ switchGeneration: 2 })
+    if (change === 'credential') rotateConnectionScope('credential')
+    expect(signal?.aborted).toBe(true)
+    await act(async () => finish(active))
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
   it('does not allow disclosure while waiting for a CLI acknowledgement', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ ...active, pending: true }).mockResolvedValueOnce(active)
     render(<Host />)
@@ -293,6 +334,25 @@ describe('session memory selection', () => {
     expect(screen.queryByRole('button', { name: 'Allow for next message' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('button', { name: 'Allow for next message' })).toBeEnabled()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it.each(['pending', 'authorized'])('rechecks a visible %s receipt when the active turn finishes', async status => {
+    const idle = createDefaultSessionState()
+    vi.mocked(api.get).mockResolvedValueOnce(status === 'pending'
+      ? { ...active, pending: true }
+      : { ...active, authorized: true, authorizedUntil: Date.now() + 300_000 })
+      .mockResolvedValueOnce(active)
+    render(<Host />)
+    open()
+    await screen.findByRole('radio', { name: 'Billion Context', checked: true })
+    act(() => useChatStore.setState({ sessions: { [session.id]: { ...idle, chatState: 'thinking' } } }))
+    expect(screen.queryByText(/authorized for your next message only/)).toBeNull()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    act(() => useChatStore.setState({ sessions: { [session.id]: idle } }))
+    expect(await screen.findByRole('button', { name: 'Allow for next message' })).toBeEnabled()
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.patch).not.toHaveBeenCalled()
     expect(api.post).not.toHaveBeenCalled()
   })
 

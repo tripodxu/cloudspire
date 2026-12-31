@@ -205,6 +205,68 @@ test('replacement, credential changes, restart and disabled ordinary memory neve
   expect((await select()).selection.memory).toBe('standard')
 })
 
+test('a temporary memory read failure cannot hide a real choice, acknowledge a disable, or replay a grant', async () => {
+  const { spyOn } = await import('bun:test')
+  const { contextHost } = await import('../../services/research/context/desktop.js')
+  const { conversationService } = await import('../../services/conversationService.js')
+  const active = await select(intent(await select(), 'memory', 'billion-context'))
+  const read = spyOn(contextHost, 'read')
+  try {
+    read.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    const unavailable = await select()
+    expect(unavailable.available).not.toContain('memory')
+    expect(unavailable.selection.memory).toBe('standard')
+    expect(unavailable.pending).toBeFalse()
+    const restored = await select()
+    expect(restored).toMatchObject({
+      selection: { memory: 'billion-context' }, pending: true, authorized: false,
+      moduleRevisions: { memory: active.moduleRevisions.memory },
+    })
+    expect(conversationService.contextTurns?.has(sessionId)).toBe(true)
+    read.mockRejectedValueOnce(new Error('cannot verify'))
+    const off = await request(endpoint, intent(restored, 'memory', 'standard'))
+    expect(off.status).toBe(503)
+    expect(conversationService.contextTurns?.has(sessionId) ?? false).toBe(false)
+    read.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    await select()
+    expect((await select()).selection.memory).toBe('standard')
+  } finally {
+    read.mockRestore()
+  }
+})
+
+test.each(['replacement', 'logout', 'disabled', 'disconnect'])(
+  'a pending memory recheck cannot survive %s or attach to a different chat',
+  async reason => {
+    const { spyOn } = await import('bun:test')
+    const { contextHost } = await import('../../services/research/context/desktop.js')
+    const { conversationService } = await import('../../services/conversationService.js')
+    const chosen = await select(intent(await select(), 'memory', 'billion-context'))
+    const read = spyOn(contextHost, 'read')
+    try {
+      read.mockRejectedValueOnce(new Error('temporarily unavailable'))
+      expect((await select()).available).not.toContain('memory')
+      const next = randomUUID()
+      fixture(next)
+      const other = await request('selection/' + next)
+      expect(await other.json()).toMatchObject({ selection: { memory: 'standard' }, authorized: false })
+      expect(conversationService.contextTurns?.has(next) ?? false).toBeFalse()
+      if (reason === 'replacement') {
+        renameSync(file, file + '.old')
+        fixture(sessionId)
+      } else if (reason === 'logout') {
+        token = process.env[LOCAL_ACCESS_TOKEN_ENV] = randomUUID()
+      } else if (reason === 'disabled') process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+      else researchLifecycle.disconnect?.(sessionId)
+      expect(await select()).toMatchObject({ selection: { memory: 'standard' }, pending: false, authorized: false })
+      expect(conversationService.contextTurns?.has(sessionId) ?? false).toBeFalse()
+      expect((await request(endpoint, intent(chosen, 'memory', 'billion-context'))).ok).toBeFalse()
+    } finally {
+      read.mockRestore()
+    }
+  },
+)
+
 test('first launch of an empty session keeps pending choices but never grants authorization', async () => {
   const { sessionService } = await import('../../services/sessionService.js')
   const { requireResearchModule } = await import('../../services/research/selection.js')

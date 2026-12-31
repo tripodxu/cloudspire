@@ -41,6 +41,59 @@ function supportsMemory(session?: SessionListItem | null) {
 type MemoryChange = 'changing' | 'refresh' | 'unconfirmed' | Pick<SessionMemory, 'revision' | 'memoryRevision' | 'pending'>
 const observers = new Set<(scope: AbortSignal, id: string, change: MemoryChange) => void>()
 
+type Target = Pick<SessionListItem, 'id' | 'workDir' | 'projectPath'> & {
+  activeId: string | null
+  generation: number
+  server: string
+  scope: AbortSignal
+}
+
+// A choice belongs to the session, not the page that opened the dialog.
+// Share only a completion barrier. A remounted reader must query the host
+// again; neither the chosen mode nor any one-shot grant is cached here.
+const saving = new WeakMap<AbortSignal, Map<string, Promise<void>>>()
+
+export function pendingMemoryChange(sessionId: string) {
+  return saving.get(connectionSignal())?.get(sessionId)
+}
+
+function trackChoice(target: Target, controller: AbortController, onCancel: () => void) {
+  const { id, scope } = target
+  const changes = saving.get(scope) ?? new Map<string, Promise<void>>()
+  saving.set(scope, changes)
+  let done!: () => void
+  const completion = new Promise<void>(resolve => { done = resolve })
+  changes.set(id, completion)
+  const abort = () => {
+    controller.abort()
+    onCancel()
+  }
+  const check = () => {
+    const connection = useServerConnectionStore.getState()
+    const { sessions, activeSessionId } = useSessionStore.getState()
+    const session = sessions.find(item => item.id === id)
+    if (scope.aborted || !localDesktop() || target.server !== getBaseUrl() ||
+        connection.activeMode !== 'local' || connection.switching || connection.switchGeneration !== target.generation ||
+        activeSessionId !== target.activeId || !session || !supportsMemory(session) ||
+        session.workDir !== target.workDir || session.projectPath !== target.projectPath) abort()
+  }
+  const stopSession = useSessionStore.subscribe(check)
+  const stopConnection = useServerConnectionStore.subscribe(check)
+  scope.addEventListener('abort', abort, { once: true })
+  const finish = () => {
+    if (changes.get(id) !== completion) return
+    stopSession()
+    stopConnection()
+    scope.removeEventListener('abort', abort)
+    controller.signal.removeEventListener('abort', finish)
+    changes.delete(id)
+    done()
+  }
+  controller.signal.addEventListener('abort', finish, { once: true })
+  check()
+  return finish
+}
+
 export function watchSessionMemory(sessionId: string, onChange: (change: MemoryChange) => void) {
   const current = connectionSignal()
   const observer = (scope: AbortSignal, id: string, change: MemoryChange) => {
@@ -56,18 +109,13 @@ export function useSessionMemoryDialog() {
   const generation = useServerConnectionStore(s =>
     s.activeMode === 'local' && !s.switching ? s.switchGeneration : null,
   )
-  const [target, setTarget] = useState<{
-    id: string
-    activeId: string | null
-    generation: number
-    server: string
-    scope: AbortSignal
-  } | null>(null)
+  const [target, setTarget] = useState<Target | null>(null)
   const session = useSessionStore(s => target && target.activeId === s.activeSessionId
     ? s.sessions.find(item => item.id === target.id && !item.archived)
     : null)
   const visible = generation !== null && localDesktop()
   const valid = visible && target && session && supportsMemory(session) &&
+    target.workDir === session.workDir && target.projectPath === session.projectPath &&
     target.generation === generation && !target.scope.aborted && target.server === getBaseUrl()
   useEffect(() => {
     if (!target) return
@@ -85,15 +133,17 @@ export function useSessionMemoryDialog() {
     supportsMemory,
     open(id: string) {
       if (!visible || generation === null) return
-      setTarget({ id, activeId: useSessionStore.getState().activeSessionId, generation, server: getBaseUrl(), scope: connectionSignal() })
+      const { sessions, activeSessionId } = useSessionStore.getState()
+      const item = sessions.find(candidate => candidate.id === id)
+      if (!item || !supportsMemory(item)) return
+      setTarget({ id, activeId: activeSessionId, projectPath: item.projectPath, workDir: item.workDir,
+        generation, server: getBaseUrl(), scope: connectionSignal() })
     },
     dialog: valid ? (
       <SessionMemoryDialog
         key={target.id}
-        sessionId={target.id}
+        target={target}
         title={session.title}
-        server={target.server}
-        scope={target.scope}
         onClose={() => setTarget(null)}
       />
     ) : null,
@@ -134,18 +184,18 @@ function hasPendingMessages(chat?: PerSessionState) {
   ))
 }
 
-function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
-  sessionId: string
+function SessionMemoryDialog({ target, title, onClose }: {
+  target: Target
   title: string
-  server: string
-  scope: AbortSignal
   onClose: () => void
 }) {
+  const { id: sessionId, server, scope } = target
   const t = useTranslation()
   const errorId = useId()
   const consentId = useId()
   const panelId = useId()
   const pendingMessages = useChatStore(s => hasPendingMessages(s.sessions[sessionId]))
+  const checkAfterTurn = useRef(false)
   const [history, setHistory] = useState<'closed' | 'loading' | 'ready'>('closed')
   const expanded = history !== 'closed'
   const [state, setState] = useState<SessionMemory | null>(null)
@@ -178,6 +228,8 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
 
   async function submit(action: Action) {
     if (request.current) return
+    const savingChoice = pendingMemoryChange(sessionId)
+    if (savingChoice && action !== 'read') return
     const controller = new AbortController()
     const signal = controller.signal
     const pending = { controller, action, closeAfterSuccess: false }
@@ -186,8 +238,11 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
     setError(null)
     setBusy(action)
     const writing = action !== 'read'
-    if (action === 'standard' || action === 'billion-context') notify('changing')
+    const finish = action === 'standard' || action === 'billion-context'
+      ? trackChoice(target, controller, () => notify('unconfirmed')) : undefined
+    if (finish && !signal.aborted) notify('changing')
     try {
+      if (savingChoice) await savingChoice
       const { researchContextApi } = await import('@/api/researchContext')
       if (signal.aborted || scope.aborted) return
       if (server !== getBaseUrl()) throw new Error('Server changed')
@@ -202,15 +257,18 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
       if (server !== getBaseUrl()) throw new Error('Server changed')
       if (writing || error) notify('refresh')
       else notify({ revision: next.revision, memoryRevision: next.memoryRevision, pending: next.pending })
+      if (request.current !== pending) return
       if (pending.closeAfterSuccess) return onClose()
       setState(next)
     } catch (reason) {
       if (signal.aborted || scope.aborted) return
       notify('unconfirmed')
+      if (request.current !== pending) return
       setState(null)
       setError(reason instanceof ApiError && reason.status === 409 ? 'conflict' : 'unavailable')
     } finally {
-      if (!signal.aborted) {
+      finish?.()
+      if (request.current === pending) {
         request.current = null
         setBusy(null)
       }
@@ -220,11 +278,27 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
   useEffect(() => {
     void submit('read')
     return () => {
-      if (request.current && request.current.action !== 'read') notify('unconfirmed')
-      request.current?.controller.abort()
+      // Only the explicit mode PATCH may outlive navigation. Authorizing
+      // history or opening a preview always ends with the current view.
+      if (request.current?.action === 'authorize') notify('unconfirmed')
+      if (request.current?.action === 'read' || request.current?.action === 'authorize') request.current.controller.abort()
       request.current = null
     }
   }, [])
+
+  useEffect(() => {
+    // A turn can attach a cold CLI or consume a one-shot grant while this
+    // dialog stays open. Confirm the outcome once at idle, without polling.
+    if (pendingMessages) {
+      checkAfterTurn.current = !!(state?.pending || state?.authorized)
+    } else if (checkAfterTurn.current && !busy) {
+      checkAfterTurn.current = false
+      if (state?.pending || state?.authorized) {
+        setState(null)
+        void submit('read')
+      }
+    }
+  }, [pendingMessages, state, busy])
 
   useEffect(() => {
     if (!state?.authorizedUntil) return
@@ -237,7 +311,7 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
   const enabled = state?.memory === 'billion-context'
   const unavailable = state && !state.available
   const refresh = error || unavailable || state?.pending
-  const StatusIcon = state?.pending || (pendingMessages && !state?.authorized)
+  const StatusIcon = state?.pending || pendingMessages
     ? Clock3 : state?.authorized ? ShieldCheck : Shield
   return (
     <Modal
@@ -312,16 +386,16 @@ function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
             className="flex items-start gap-2.5 border-t border-[var(--color-border)] pt-4 text-[var(--color-text-primary)]"
           >
             <StatusIcon size={16} strokeWidth={1.75} aria-hidden="true"
-              className={state.authorized
+              className={state.authorized && !pendingMessages
                 ? 'mt-0.5 shrink-0 text-[var(--color-success)]'
                 : 'mt-0.5 shrink-0 text-[var(--color-text-secondary)]'}
             />
             <p>
               {state.pending
                 ? t('research.context.pending')
-                : state.authorized
-                  ? t('research.context.authorized')
-                  : t(pendingMessages ? 'research.context.waitForIdle' : 'research.context.consent')}
+                : pendingMessages
+                  ? t('research.context.waitForIdle')
+                  : t(state.authorized ? 'research.context.authorized' : 'research.context.consent')}
             </p>
           </div>
         )}
