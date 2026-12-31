@@ -5581,7 +5581,7 @@ export const zh: Record<TranslationKey, string> = {
   'toolGroup.editedMany': '编辑 {count} 个文件',
   'toolGroup.ranOne': '运行 1 条命令',
   'toolGroup.ranMany': '运行 {count} 条命令',
-  'toolGroup.foundFiles': '查找到文件',
+  'toolGroup.foundFiles': '已查找文件',
   'toolGroup.searchedOne': '搜索 1 次',
   'toolGroup.searchedMany': '搜索 {count} 次',
   'toolGroup.agentOne': '派遣了 1 个子代理',

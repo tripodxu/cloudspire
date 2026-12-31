@@ -6,7 +6,7 @@ import { buildActivitySegments, formatActivitySummary, type ActivityStep } from 
 import { clearDisclosureMemory } from '../../lib/disclosureMemory'
 import { useActivityDisplayModeStore } from '../../stores/activityDisplayModeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
-import { translate } from '../../i18n'
+import { ensureLocaleLoaded, translate } from '../../i18n'
 import type { UIMessage } from '../../types/chat'
 import { PLAN_REJECTION_MESSAGE, PLAN_REJECTION_WITH_REASON_PREFIX } from '../../../../src/constants/messages'
 
@@ -93,6 +93,31 @@ describe('ActivityGroup', () => {
     expect(view.container).not.toHaveTextContent('ResearchStudy')
     expect(view.container).toHaveTextContent('Review evidence')
     expect(view.container.innerHTML).not.toContain('private-study')
+  })
+
+  it.each([
+    ['en', 'Research, searched for files'],
+    ['zh', '科研分析、已查找文件'],
+    ['zh-TW', '研究分析、已搜尋檔案'],
+    ['jp', '研究、ファイルを検索しました'],
+    ['kr', '연구, 파일을 검색했습니다'],
+  ] as const)('reports a completed search without implying a hit for an empty Glob in %s', async (locale, title) => {
+    await ensureLocaleLoaded(locale)
+    useSettingsStore.setState({ locale })
+    const steps: ActivityStep[] = [
+      { kind: 'tool', toolCall: toolCall({ id: 'plan', toolUseId: 'plan', toolName: 'ResearchStudy', input: { action: 'plan' } }) },
+      { kind: 'tool', toolCall: toolCall({ id: 'glob', toolUseId: 'glob', toolName: 'Glob', input: { pattern: '*.csv' } }) },
+    ]
+    const resultMap = resultsOf([
+      toolResult({ id: 'planned', toolUseId: 'plan', content: JSON.stringify({ action: 'plan', status: 'planned', objectives: ['bias'] }) }),
+      toolResult({ id: 'empty', toolUseId: 'glob', content: 'No files found' }),
+    ])
+    render(<ActivityGroup steps={steps} resultMap={resultMap} childToolCallsByParent={new Map()} />)
+    const group = screen.getByTestId('activity-group')
+    const header = within(group).getByRole('button', { expanded: false })
+    expect(header).toHaveTextContent(title)
+    fireEvent.click(header)
+    expect(group).toHaveTextContent(translate(locale, 'tool.fileCountPlural', { count: 0 }))
   })
 
   it.each([

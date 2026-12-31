@@ -5583,7 +5583,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'toolGroup.editedMany': 'edited {count} files',
   'toolGroup.ranOne': 'ran a command',
   'toolGroup.ranMany': 'ran {count} commands',
-  'toolGroup.foundFiles': 'found files',
+  'toolGroup.foundFiles': 'searched for files',
   'toolGroup.searchedOne': 'searched code',
   'toolGroup.searchedMany': 'searched {count} patterns',
   'toolGroup.agentOne': 'dispatched an agent',

@@ -5586,7 +5586,7 @@ export const kr: Record<TranslationKey, string> = {
   'toolGroup.editedMany': '파일 {count}개를 편집했습니다',
   'toolGroup.ranOne': '명령을 실행했습니다',
   'toolGroup.ranMany': '명령 {count}개를 실행했습니다',
-  'toolGroup.foundFiles': '파일을 찾았습니다',
+  'toolGroup.foundFiles': '파일을 검색했습니다',
   'toolGroup.searchedOne': '코드를 검색했습니다',
   'toolGroup.searchedMany': '패턴 {count}개를 검색했습니다',
   'toolGroup.agentOne': '에이전트 1개를 디스패치했습니다',

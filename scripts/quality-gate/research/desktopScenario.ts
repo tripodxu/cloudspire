@@ -635,9 +635,12 @@ async function assistantQuestionOnly() {
   if (blockedOnly) {
     // Glob is a separate read-only tool. Only plan, inspect and review
     // contribute to the study count. Never accept prose as a verdict badge.
+    const summaries = all('[data-activity-summary]') + '.filter(el=>el.getClientRects().length)'
     await wait(contains(plan + ' span[role="status"]', '1 项中 1 项待补') +
       ' && ' + contains(plan + ' ol li', '受阻') + ' && ' + contains(plan, '已收到 3 条研究回执') +
       ' && !' + contains(plan, '记录已核对') + ' && ' + contains('body', blockedAnswer) +
+      ' && ' + summaries + '.some(el=>el.innerText.includes("searched for files"))' +
+      ' && !' + summaries + '.some(el=>el.innerText.includes("found files"))' +
       ' && ' + shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
     await observe('CSV search empty, review blocked, no imports', active, 0, 'offline')
     await shot('question-blocked')

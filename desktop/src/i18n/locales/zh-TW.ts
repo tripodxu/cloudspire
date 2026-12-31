@@ -5583,7 +5583,7 @@ export const zh: Record<TranslationKey, string> = {
   'toolGroup.editedMany': '編輯 {count} 個檔案',
   'toolGroup.ranOne': '執行 1 條命令',
   'toolGroup.ranMany': '執行 {count} 條命令',
-  'toolGroup.foundFiles': '查詢到檔案',
+  'toolGroup.foundFiles': '已搜尋檔案',
   'toolGroup.searchedOne': '搜尋 1 次',
   'toolGroup.searchedMany': '搜尋 {count} 次',
   'toolGroup.agentOne': '派遣了 1 個子代理',
