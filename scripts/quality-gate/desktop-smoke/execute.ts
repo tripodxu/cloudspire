@@ -284,6 +284,19 @@ export async function waitForHttp(url: string, timeoutMs: number) {
   throw new Error(`Timed out waiting for ${url}${lastError ? ` (${lastError})` : ''}`)
 }
 
+// The browser driver makes hundreds of short calls. A losing Bun.sleep()
+// keeps the process alive until its deadline and can kill an already-finished child.
+async function beforeDeadline<T>(pending: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([pending, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function runLoggedCommand(
   command: string[],
   options: {
@@ -304,20 +317,13 @@ export async function runLoggedCommand(
   })
   const stdout = collectCommandStream(proc.stdout)
   const stderr = collectCommandStream(proc.stderr)
-  const timeout = options.timeoutMs
-    ? Bun.sleep(options.timeoutMs).then(() => {
-      proc.kill()
-      throw new Error(`Command timed out after ${options.timeoutMs}ms: ${command.join(' ')}`)
-    })
-    : null
-
-  const exitCode = timeout
-    ? await Promise.race([proc.exited, timeout])
-    : await proc.exited
-  let captured = await Promise.race([
-    Promise.all([stdout.done, stderr.done]),
-    Bun.sleep(250).then(() => null),
-  ])
+  const exitCode = options.timeoutMs ? await beforeDeadline(proc.exited, options.timeoutMs) : await proc.exited
+  if (exitCode === undefined) {
+    proc.kill()
+    await Promise.allSettled([stdout.cancel(), stderr.cancel()])
+    throw new Error(`Command timed out after ${options.timeoutMs}ms: ${command.join(' ')}`)
+  }
+  let captured = await beforeDeadline(Promise.all([stdout.done, stderr.done]), 250)
   if (!captured) {
     await Promise.allSettled([stdout.cancel(), stderr.cancel()])
     captured = await Promise.all([stdout.done, stderr.done])

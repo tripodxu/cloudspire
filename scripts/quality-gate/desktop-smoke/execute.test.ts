@@ -11,7 +11,31 @@ import {
   resolveAgentBrowserExecutable,
   resolveDesktopSmokeRuntimeSelection,
   resolveDesktopViteExecutable,
+  runLoggedCommand,
 } from './execute'
+
+test('a completed smoke command releases its deadline and a stuck command still times out', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'smoke-deadline-'))
+  try {
+    const logPath = join(work, 'commands.log')
+    // An unref'ed sentinel fires only if another handle keeps the test
+    // process alive. Do not time browser or process startup on the CI host.
+    const child = Bun.spawn([process.execPath, '--no-env-file', '-e', `
+      import { runLoggedCommand } from './scripts/quality-gate/desktop-smoke/execute'
+      const result = await runLoggedCommand([process.execPath, '--version'], {
+        cwd: process.cwd(), logPath: ${JSON.stringify(logPath)}, timeoutMs: 30_000,
+      })
+      if (result.exitCode || !result.stdout.trim()) process.exit(2)
+      setTimeout(() => process.exit(3), 1500).unref()
+    `], { stdout: 'ignore', stderr: 'inherit' })
+    expect(await child.exited).toBe(0)
+    await expect(runLoggedCommand([process.execPath, '--no-env-file', '-e', 'await Bun.sleep(30000)'], {
+      cwd: work, logPath, timeoutMs: 150,
+    })).rejects.toThrow('Command timed out')
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}, 10_000)
 
 test('uses localhost for the browser origin so Windows proxy bypass applies to Vite modules', () => {
   expect(desktopSmokeAppUrl(5173)).toBe('http://localhost:5173')
