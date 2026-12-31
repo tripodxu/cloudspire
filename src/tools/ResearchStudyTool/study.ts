@@ -301,7 +301,9 @@ function restore(history: History, sources: StudySources) {
     }
     if (input.action !== 'analyze' && input.action !== 'series') continue
     if (input.action === 'analyze' && output.status === 'revise') bindAnalysis(state, input, entry.index)
-    if (output.status !== 'computed') continue
+    // Older calculations only identified the objective in the request.
+    // Reject a conflicting result label before it can enter the evidence set.
+    if (output.status !== 'computed' || ('objective' in output && output.objective !== input.objective)) continue
     const original = sources.get(input.source)
     if (!original || original.index >= entry.started || state.index >= entry.started) continue
     if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
@@ -651,7 +653,7 @@ function programRuns(state: State, objective?: string) {
   }).slice(0, 2)
 }
 
-function reviewRepairs(state: State, issues: Issue[]) {
+function reviewRepairs(state: State, issues: Issue[], assessed: ReviewedAssessment[] = []) {
   if (state.plan.purpose !== 'analysis') return []
   const objectives = new Set(issues.flatMap(issue =>
     issue.objective && ((issue.link && ['objective', 'quote', 'source'].includes(issue.code)) ||
@@ -677,7 +679,14 @@ function reviewRepairs(state: State, issues: Issue[]) {
       if (size <= budget) budget -= size
       return { id: item.id, sourceHash: item.sourceHash, ...hint }
     })
-    return { objective, calculations, ...(diagnostics.length && { diagnostics }), ...(runs.length && { runs }) }
+    // A bad cross-check does not invalidate a verified measurement. Keep
+    // one audited path, never a value or prose supplied with a failed call.
+    // The corrected row is still checked from scratch in the next review.
+    const prior = assessed.find(row => row.id === objective)?.links.find(link =>
+      link.via === 'calculation' && link.metric && calculations.some(item => item.id === link.id))
+    const checkedMetric = prior?.metric && { id: prior.id, metric: prior.metric }
+    return { objective, ...(checkedMetric && { checkedMetric }), calculations,
+      ...(diagnostics.length && { diagnostics }), ...(runs.length && { runs }) }
   })
 }
 
@@ -803,10 +812,11 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   }
   if (!issues.length && partial) issues.push(...unlinkedResults(state, history, assessments))
   if (issues.length) {
-    const repairs = reviewRepairs(state, issues)
+    const repairs = reviewRepairs(state, issues, assessments)
     const repair = reviewRepair(history, input, issues)
     const next = [
       !repair && 'No repair ticket. Submit all objectives without resume. Correct or remove invalid evidence links.',
+      repairs.some(row => row.checkedMetric) && 'If checkedMetric fits this objective, copy it unchanged into basis. For one sample use inconclusive with a limitation and omit check. State what the sample shows separately. Recomputing it cannot give independent confirmation.',
       repairs.some(row => row.diagnostics) && diagnosticAdvice,
       repairs.some(row => row.runs) && 'For a matching run, use its id and a unique exact output quote in basis. A program run alone cannot verify a metric or establish independent replication.',
       repairs.some(row => row.calculations.length) && 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.',
@@ -930,6 +940,8 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     return { action, objectives: ids, ...compareMeasurements(input.comparison) }
   }
   if (input.action === 'trial') return { action, ...recordTrial(state, input) }
-  if (input.action === 'series') return { action, ...calculateSeries(input, state) }
-  return { action, ...calculate(input, state) }
+  const result = input.action === 'series' ? calculateSeries(input, state) : calculate(input, state)
+  if (result.status !== 'computed') return { action, ...result }
+  return { action, objective: input.objective, ...result, next: result.next +
+    ' Cite this id only for its objective. With one sample, preserve the observation as a fact. Use inconclusive for broader claims with one basis, a limitation and no check.' }
 }

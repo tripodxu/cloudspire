@@ -427,7 +427,8 @@ function restrictedCheck(body: StudyRequest, state: Check) {
   const revision = data.status === 'revise' && Array.isArray(data.issues) && data.issues.length > 0
   if (state.phase === 'review') {
     if (!['analyze', 'series'].includes(input.action) || !state.objectives.includes(input.objective) ||
-        !state.reads.has(input.source) || (!revision && (data.status !== 'computed' || data.sourceHash !== state.reads.get(input.source)))) return
+        !state.reads.has(input.source) || (!revision && (data.status !== 'computed' ||
+          data.objective !== input.objective || data.sourceHash !== state.reads.get(input.source)))) return
     const points = !revision && input.action === 'series' && !!data.statistics?.points
     const correction = revision ? ' Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.' : ''
     if (note !== start + (points ? ' ' + pointRowsNote : '') + correction + opportunity) return

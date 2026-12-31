@@ -39,7 +39,7 @@ function session(ids = ['a'], matchFields = false) {
   run({ action: 'plan', purpose: 'analysis', objectives: ids.map(id => ({
     id, question: 'How large is the discrepancy?', test: 'Compare measurements.', alternative: 'Sampling noise.', matchFields,
   })) })
-  return { read, command, score, review, run, record }
+  return { read, command, score, review, run, record, rows }
 }
 
 test('one missing score gets one objective-specific repair and the caller can keep a qualified finding', () => {
@@ -57,6 +57,72 @@ test('one missing score gets one objective-specific repair and the caller can ke
     { id: 'a', verdict: 'inconclusive', links: [{ via: 'calculation', value: 2 }] },
     { id: 'b', verdict: 'blocked', links: [] },
   ] })
+})
+
+test('calculation receipts identify their objective even when two goals use the same input; legacy records still replay', () => {
+  const s = session(['a', 'b'])
+  const content = 'clock,actual,model\n2026-07-16T04:00Z,7,9\n2026-07-16T05:00Z,10,12'
+  const source = s.read(dataset, content)
+  const pairs = s.run({ action: 'analyze', objective: 'a', source, columns: { reference: 'actual', estimate: 'model' } })
+  const times = s.run({ action: 'series', objective: 'b', source, series: {
+    time: 'clock', value: 'model', stamp: 'instant', stepMinutes: 60,
+  } })
+  expect(pairs).toMatchObject({ objective: 'a', status: 'computed' })
+  expect(times).toMatchObject({ objective: 'b', status: 'computed', sourceHash: pairs.sourceHash })
+  const review = () => s.review({ ...open, basis: { id: pairs.id, metric: 'paired.mae' } },
+    { ...open, id: 'b', basis: { id: times.id, metric: 'max.value' } })
+  // Replay the same messages as an older receipt, then a contradictory one.
+  const end = s.rows.length
+  function replay(change: (result: Record<string, unknown>) => void) {
+    s.rows.length = end
+    const last = s.rows.at(-1)!
+    if (last.type !== 'user' || !Array.isArray(last.message.content)) throw Error('Missing receipt')
+    const block = last.message.content[0]!
+    if (block.type !== 'tool_result') throw Error('Missing tool result')
+    change(times)
+    block.content = JSON.stringify(times)
+    return review()
+  }
+  expect(review().status).toBe('partial')
+  expect(replay(row => { delete row.objective }).status).toBe('partial')
+  expect(replay(row => { row.objective = 'a' }).status).toBe('revise')
+})
+
+test('a failed cross-check can keep a verified metric for the right objective without asserting independence', () => {
+  const s = session(['a', 'b'])
+  const score = s.score()
+  const metric = { id: score.id, metric: 'paired.mae' }
+  const same = { ...metric, metric: 'paired.rmse' }
+  const review = s.review({ ...open, verdict: 'supported', basis: metric, check: same }, { ...blocked, id: 'b' })
+  expect(review).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }],
+    repair: { keep: ['b'], replace: ['a'] }, repairs: [{ objective: 'a', checkedMetric: metric }] })
+  expect(review.next).toMatch(/inconclusive.*limitation.*omit check/i)
+  expect(JSON.stringify(review.repairs)).not.toMatch(/private|Signal unclear|"value"|inputs\.csv/)
+  const ticket = (review.repair as { id: string }).id
+  const basis = (review.repairs as { checkedMetric: typeof metric }[])[0]!.checkedMetric
+  expect(s.run({ action: 'review', resume: ticket, assessments: [{ ...open, basis }] }))
+    .toMatchObject({ status: 'partial', assessments: [
+      { id: 'a', verdict: 'inconclusive', links: [{ metric: 'paired.mae', value: 2 }] },
+      { id: 'b', verdict: 'blocked', links: [] },
+    ] })
+})
+
+test('repair advice never recycles a wrong value, stale score or metric from a different objective', () => {
+  const s = session(['a', 'b'])
+  const score = s.score()
+  const metric = { id: score.id, metric: 'paired.mae' }
+  const other = { ...open, id: 'b' }
+  for (const response of [
+    s.review({ ...open, verdict: 'supported', basis: { ...metric, value: 999 } }, other),
+    s.review(blocked, { ...other, verdict: 'supported', basis: metric }),
+  ]) {
+    expect(response.status).toBe('revise')
+    expect(JSON.stringify(response)).not.toContain('checkedMetric')
+  }
+  s.read(dataset, 'private,estimate\n3,8\n5,9')
+  const stale = s.review({ ...open, verdict: 'supported', basis: metric }, other)
+  expect(stale.status).toBe('revise')
+  expect(JSON.stringify(stale)).not.toContain('checkedMetric')
 })
 
 test('an omitted calculation can be declined honestly, but a corrected input has its own evidence', () => {
