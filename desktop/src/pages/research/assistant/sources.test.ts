@@ -14,6 +14,7 @@ const input = { path: 'C:\\Studies\\same.pdf' }
 const data = btoa('%PDF-1.4\nResearch attachment')
 const fingerprint = createHash('sha256').update(atob(data)).digest('hex')
 const readResearchFile = vi.fn(async (_path: string) => ({ name: 'same.pdf', data }))
+const readResearchPaper = vi.fn()
 const access = {
   epoch: 'anonymous', mode: 'offline', host: 'github.com',
   preferences: { auto: 'off', notify: 'off' },
@@ -98,7 +99,7 @@ beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto)
   window.desktopHost = {
     ...browserHost, isDesktop: true, kind: 'electron',
-    files: { ...browserHost.files, readResearchFile },
+    files: { ...browserHost.files, readResearchFile, readResearchPaper },
   }
 })
 afterEach(() => {
@@ -108,8 +109,26 @@ afterEach(() => {
   setActiveServerMode('local')
   Reflect.deleteProperty(window, 'desktopHost')
   readResearchFile.mockClear()
+  readResearchPaper.mockReset()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('uses the scanned version when reading or rechecking a folder paper and never opens a new file by name', async () => {
+  const version = 'd'.repeat(64)
+  const scoped = { ...input, resource: { directory: 'C:\\Studies', name: 'same.pdf', version } }
+  readResearchPaper.mockResolvedValueOnce({ name: 'same.pdf', data }).mockResolvedValue(null)
+  const { calls } = serve('papers', ({ route, body }) => {
+    if (route === 'import') return { items: [receipt] }
+    if (route === 'paper') return edition
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+  })
+  const result = await openAssistantPapers('chat', [scoped], new AbortController().signal, vi.fn())
+  expect(readResearchPaper).toHaveBeenCalledExactlyOnceWith('C:\\Studies', 'same.pdf', version)
+  expect(JSON.stringify(calls)).not.toContain(version)
+  await expect(result.verifyOriginals()).rejects.toMatchObject({ key: 'research.brainstorm.changed' })
+  await result.close()
+  expect(readResearchFile).not.toHaveBeenCalled()
 })
 
 it('reads the staged edition without importing, reselecting or opening another attachment', async () => {

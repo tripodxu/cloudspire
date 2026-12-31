@@ -7,6 +7,7 @@ import {
 import { acquireLibrary, type LibraryLease } from '@/components/research/library/libraryLease'
 import type { TranslationKey } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { resourcePath, type ResearchResourceSelection } from '@/lib/desktopHost/researchResources'
 import { GitHubClient, messageFor, type Job, type Subscription } from '@/pages/research/github/client'
 import { normalizeArxiv, normalizeDoi } from '../../../../../src/server/services/research/library/bibliography'
 import { researchIdSchema } from '../../../../../src/shared/research'
@@ -45,7 +46,8 @@ async function finishJob<T extends PaperJob | Job>(initial: T, signal: AbortSign
   return job
 }
 
-export type AssistantPaperInput = { path: string } | { identifier: string }
+type LocalPaper = { path: string; resource?: ResearchResourceSelection }
+export type AssistantPaperInput = LocalPaper | { identifier: string }
 
 // The upload dialog only displays outcomes. Automatic selection additionally
 // needs the server's edition revision and exact attachment identity.
@@ -54,10 +56,20 @@ const receipt = z.object({
   outcome: z.enum(['created', 'updated', 'unchanged', 'conflict']),
 })
 
-async function readPdf(path: string, signal: AbortSignal) {
+async function readPdf({ path, resource }: LocalPaper, signal: AbortSignal) {
   signal.throwIfAborted()
   if (!/\.pdf$/i.test(path)) throw new AssistantSourceError('research.library.ingest.unsupported')
-  const file = await getDesktopHost().files.readResearchFile(path)
+  const { files } = getDesktopHost()
+  if (resource && resourcePath(resource.directory, resource.name) !== path) {
+    throw new AssistantSourceError('research.assistant.pathError')
+  }
+  const file = resource
+    ? await files.readResearchPaper?.(resource.directory, resource.name, resource.version)
+    : await files.readResearchFile(path)
+  if (resource && !file) {
+    signal.throwIfAborted()
+    throw new AssistantSourceError('research.brainstorm.changed')
+  }
   signal.throwIfAborted()
   if (!file?.data || file.name !== path.split(/[\\/]/).at(-1)) throw new AssistantSourceError('research.assistant.pathError')
   const raw = atob(file.data)
@@ -72,7 +84,7 @@ async function importOne(api: LibraryApi, input: AssistantPaperInput) {
   let digest: string | undefined
   let result: ImportResult
   if ('path' in input) {
-    const original = await readPdf(input.path, api.signal)
+    const original = await readPdf(input, api.signal)
     const { file } = original
     digest = original.digest
     result = await api.post<ImportResult>('import', {
@@ -105,11 +117,11 @@ async function importOne(api: LibraryApi, input: AssistantPaperInput) {
 
 async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
   const editions = new Map<string, { revision: string; files: Map<string, string> }>()
-  const originals = new Map<string, string>()
+  const originals = new Map<string, { input: LocalPaper, digest: string }>()
   for (const input of inputs) {
     api.signal.throwIfAborted()
     const item = await importOne(api, input)
-    if ('path' in input && item.digest) originals.set(input.path, item.digest)
+    if ('path' in input && item.digest) originals.set(input.path, { input, digest: item.digest })
     const files = editions.get(item.id)?.files ?? new Map<string, string>()
     if (item.sourceId && item.digest) files.set(item.sourceId, item.digest)
     editions.set(item.id, { revision: item.revision, files })
@@ -148,8 +160,8 @@ async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
   // A managed copy can remain valid when the originally selected file is
   // replaced. Recheck that file locally without re-importing it or its path.
   async function verifyOriginals() {
-    for (const [path, digest] of originals) {
-      const current = await readPdf(path, api.signal)
+    for (const { input, digest } of originals.values()) {
+      const current = await readPdf(input, api.signal)
       if (current.digest !== digest) throw new AssistantSourceError('research.brainstorm.changed')
     }
   }
