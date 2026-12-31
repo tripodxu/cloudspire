@@ -371,11 +371,16 @@ export function withStudyReminder(
   const lastReview = remaining === 1 && reviewed && !file && !retryStudy && !discardedWrite &&
     !truncated && latestStep(rows, latest.index)
   const prompt = (freshPlan || lastReview) && currentPrompt(rows)
+  const indexed = !retryStudy && (remaining === 1 || action === 'series') && checkpoints.some(entry => {
+    const result = entry.result as { action?: string, status?: string, statistics?: { points?: unknown } }
+    return result.action === 'series' && result.status === 'computed' && !!result.statistics?.points
+  })
   const text = [
     retryStudy
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     prompt && freshPlan && sourceGuidance(prompt),
+    indexed && 'Cite points by UTC and column. A point’s row is a one-based data row including missing records, excluding the header. Omit indices if unsure.',
     prompt && lastReview && readResearchIndex(prompt) && sourceReport,
     discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
     remaining === 1 && file?.message,

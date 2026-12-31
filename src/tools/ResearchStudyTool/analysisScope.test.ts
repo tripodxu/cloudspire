@@ -51,8 +51,122 @@ function measurements(purpose = 'analysis') {
       filePath, content, startLine: 1, numLines: lines.length, totalLines: lines.length,
     } }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
   }
-  return { series, review, read, report, rows, show: () => studyPublicationFilter(rows)! }
+  return { series, review, read, report, rows, run, pair, show: () => studyPublicationFilter(rows)! }
 }
+
+function windRecords() {
+  const s = measurements()
+  const utc = '2032-04-01T03:00Z'
+  const text = [
+    '\uFEFFwind\twhen\tgust',
+    '14\t2032-04-01T01:00Z\t17',
+    'NA\t2032-04-01T02:00Z\t12',
+    '11\t' + utc + '\t19',
+    '10\t2032-04-01T04:00Z\t16',
+  ].join('\r\n')
+  const source = s.read('sensor', text).id
+  const series = { time: 'when', value: 'wind', stamp: 'instant', stepMinutes: 60,
+    at: ['2032-04-01T04:00Z', utc] }
+  const sample = s.run({ action: 'series', source, objective: 'a', series })
+  expect(sample).toMatchObject({ status: 'computed', statistics: { points: { p1: { row: 3, value: 11 } } } })
+  const point = { id: sample.id, observation: { column: 'wind', value: 11, utc } }
+  return { ...s, point, utc, text, source, spec: series, sample }
+}
+
+test('a verified instant distinguishes source lines, data ordinals and zero-based positions', () => {
+  const s = windRecords()
+  const check = s.series('control', ['10', '11', '12'])
+  const prefix = '`when=' + s.utc + '` 这一行；'
+  for (const claim of [
+    prefix + '按 0 起算的数据行是第 3 行，含表头为第 4 行。',
+    prefix + '按 0 起算的数据行是第 2 行，含表头为第 3 行。',
+    'At 2032-04-01T11:00+08:00, zero-based data index 3, file line 4.',
+    'At ' + s.utc + ', one-based data row 2, file line 4.',
+    'At ' + s.utc + ', data row 3, file line 5.',
+  ]) expect(s.review(s.point, check, claim), claim).toMatchObject({
+    status: 'revise', issues: [{ code: 'alignment' }],
+  })
+  for (const claim of [
+    prefix + '按 0 起算的数据行是第 2 行，含表头为第 4 行。',
+    'At 2032-04-01T11:00+08:00, zero-based data index 2, file line 4.',
+    'At ' + s.utc + ', one-based data row 3, file line 4.',
+  ]) expect(s.review(s.point, check, claim).status, claim).toBe('reviewed')
+})
+
+test('source row checks also follow exact paired calculations but cannot borrow another observation', () => {
+  const s = windRecords()
+  const check = s.series('control', ['10', '11', '12'])
+  const combined = s.run({ action: 'series', source: s.source, objective: 'a',
+    series: { ...s.spec, at: [s.utc], combine: { column: 'gust', operation: 'sum' } } })
+  expect(combined).toMatchObject({ status: 'computed', statistics: { combined: { value: 30 } } })
+  const pair = { id: combined.id, metric: 'combined.value' }
+  expect(s.review(pair, check, s.utc + ' 对应文件第 3 行。')).toMatchObject({
+    status: 'revise', issues: [{ code: 'alignment' }],
+  })
+  expect(s.review(pair, check, s.utc + ' 对应文件第 4 行。').status).toBe('reviewed')
+  // The other point in this receipt is outside the scope of the linked observation.
+  expect(s.review(s.point, check, s.spec.at[0] + ' 对应文件第 4 行。').status).toBe('reviewed')
+})
+
+test('delivery preserves the instant and correct line even before a review succeeds', () => {
+  const s = windRecords()
+  const prefix = '**原表定位**：`when=' + s.utc + '` 这一行；'
+  const suffix = '，含表头为第 4 行。'
+  const wrong = prefix + '按 0 起算的数据行是第 3 行' + suffix
+  const guarded = prefix + '〔行号未核验〕' + suffix
+  const correct = wrong.replace('第 3 行', '第 2 行')
+  const show = s.show()
+  expect(show(wrong)).toBe(guarded)
+  expect(show(guarded)).toBe(guarded)
+  expect(show(correct)).toBe(correct)
+  expect(show('At ' + s.utc + ', data row 3, file line 3.')).toBe('At ' + s.utc + ', data row 3, 〔unverified row〕.')
+  const fenced = '~~~txt\n' + wrong + '\n~~~'
+  expect(show(fenced)).toBe(fenced)
+  const check = s.series('control', ['10', '11', '12'])
+  expect(s.review(s.point, check, wrong).status).toBe('revise')
+  expect(s.show()(wrong)).toBe(guarded)
+  expect(s.review(s.point, check, correct).status).toBe('reviewed')
+  expect(s.show()(wrong)).toBe(guarded)
+})
+
+test('a read-back report cannot silently change the row convention after point verification', () => {
+  const s = windRecords()
+  const check = s.series('control', ['10', '11', '12'])
+  const claim = 'The wind reading was 11 at ' + s.utc + '.'
+  const added = 'At ' + s.utc + ', zero-based data index 3, file line 4.'
+  s.report(claim + '\n' + added)
+  const failure = s.review(s.point, check, claim)
+  expect(failure).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+  expect(JSON.stringify(failure)).not.toContain(added)
+  const repaired = claim + '\n' + added.replace('index 3', 'index 2')
+  expect(s.show()(repaired)).toBe(repaired)
+  s.report(repaired)
+  expect(s.review(s.point, check, claim)).toMatchObject({ status: 'reviewed', readBack: 1 })
+})
+
+test('no station is inferred from a shared instant, and retired or forged receipts do not anchor rows', () => {
+  const s = windRecords()
+  const text = 'At ' + s.utc + ', data row 2, file line 3.'
+  const other = s.read('second-station', [
+    'when,wind', '2032-04-01T02:00Z,7', s.utc + ',18', '2032-04-01T04:00Z,11',
+  ].join('\n'))
+  expect(s.run({ action: 'series', source: other.id, objective: 'a',
+    series: { ...s.spec, at: [s.utc] } })).toMatchObject({ status: 'computed' })
+  expect(s.show()(text)).toBe(text)
+  const changed = windRecords()
+  changed.read('sensor', changed.text.replace('11\t', '12\t'))
+  expect(changed.show()(text)).toBe(text)
+  const fake = windRecords()
+  fake.rows.splice(-2)
+  fake.pair('ResearchStudy', { action: 'series', objective: 'a', source: fake.source, series: fake.spec }, {
+    ...fake.sample, statistics: { points: { p0: { status: 'ok', utc: fake.utc, value: 11, row: 8 } } },
+  })
+  expect(fake.show()(text)).toBe(text)
+  const blank = measurements()
+  const input = blank.read('sparse', s.text.replace('\r\n', '\r\n\r\n'))
+  expect(blank.run({ action: 'series', objective: 'a', source: input.id, series: s.spec }).status).toBe('revise')
+  expect(blank.show()(text)).toBe(text)
+})
 
 test('two reproduced extremes cannot establish a cause or exclude anomalies', () => {
   const s = measurements()

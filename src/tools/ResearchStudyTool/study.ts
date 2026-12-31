@@ -9,6 +9,7 @@ import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
+import { sampleRows } from './rowReferences.js'
 import { paperSampleKeys, paperScopeIssue } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
@@ -342,6 +343,14 @@ function restore(history: History, sources: StudySources) {
       fileKey: original.fileKey, objective: input.objective })
   }
   return state
+}
+
+// Replay the original reads, time evidence and calculations before using
+// their row positions. Keep the display's receipt map immutable.
+export function studyRowAnchors(history: History, sources: StudySources, planIndex: number) {
+  const state = restore(history, new Map(sources))
+  return state?.index === planIndex && state.plan.purpose === 'analysis'
+    ? sampleRows(state.samples, state.sources) : []
 }
 
 // Two different scripts cannot corroborate one another solely because
@@ -711,10 +720,10 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     if (!artifacts.has(write)) return false
     const covers = (row: { id: string }) => !report.objectives || report.objectives.includes(row.id)
     return !checkReportCitations([report.text], input.assessments.filter(covers), assessments.filter(covers),
-      state.sources, state.plan.purpose)
+      state.sources, state.plan.purpose, () => sampleRows(state.samples, state.sources))
   })) {
     issues.push({ code: 'citation', advice: 'Check citations, quotations, line numbers and measurement scope against the original body passages in this review. ' +
-      (state.plan.purpose === 'analysis' ? 'Descriptive measurements alone cannot rule out anomalies or establish causality. ' : '') +
+      (state.plan.purpose === 'analysis' ? 'Check UTC and one-based data rows. Descriptive measurements alone cannot rule out anomalies or establish causality. ' : '') +
       'Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
   }
   if (issues.length) {

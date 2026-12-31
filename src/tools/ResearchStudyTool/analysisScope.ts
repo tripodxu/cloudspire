@@ -1,9 +1,8 @@
 import { claimedInstants } from './paperScope.js'
-import type { TimelineInput } from './seriesEvidence.js'
+import { rowReferenceIssues, sampleRows, type SeriesSamples } from './rowReferences.js'
 import type { StudySources } from './sources.js'
 
-type Link = { id: string, via: string, metric?: string, value?: number, utc?: string }
-type Samples = ReadonlyMap<string, { series?: TimelineInput['series'] }>
+type Link = { id: string, via: string, metric?: string, value?: number, utc?: string, row?: number }
 
 // Detect explicit conclusions only. A question, proposed mechanism or a
 // limitation on inference must not be treated as asserting the mechanism.
@@ -51,7 +50,7 @@ export function descriptiveLinks(links: readonly Pick<Link, 'metric' | 'via'>[])
 
 // Numbers are the audited links, never text copied from a study response.
 // Threshold parameters come from the replayed inputs, not the metric namespace.
-export function analysisScopeIssue(claim: string, links: readonly Link[], samples: Samples, sources: StudySources) {
+export function analysisScopeIssue(claim: string, links: readonly Link[], samples: SeriesSamples, sources: StudySources) {
   const points = links.filter(link => link.utc && samples.get(link.id)?.series?.stamp === 'instant')
   if (points.length) {
     for (const { instant, value } of claimedInstants(claim)) {
@@ -60,6 +59,10 @@ export function analysisScopeIssue(claim: string, links: readonly Link[], sample
         return 'Match each observed reading to the linked row and UTC instant. Recheck the offset or locate the correct reading before drawing a conclusion.'
       }
     }
+  }
+  if ((points.length || links.some(link => link.metric === 'combined.value')) &&
+      rowReferenceIssues(claim, sampleRows(samples, sources, links)).length) {
+    return 'Recheck the linked instant and source row. The receipt counts data rows from one. Subtract one for a zero-based data index. Count the header separately for a physical file line.'
   }
   // A plain excerpt can cross-check a reading, not promote it to an experiment.
   // Program runs and located papers require their own methods review.

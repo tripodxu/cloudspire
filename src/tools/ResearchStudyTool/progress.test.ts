@@ -33,6 +33,19 @@ const active = [user, ...planned, ...read] as Message[]
 const tools = [{ name: 'ResearchStudy' }]
 
 const fileTools = [...tools, { name: 'Write' }, { name: 'Read' }]
+
+test('an instant lookup carries its row origin through final delivery without copying a value or a column', () => {
+  const lookup = pair('sample', 'ResearchStudy', { action: 'series', series: { at: ['2031-12-18T00:00Z'], value: 'private' } },
+    JSON.stringify({ action: 'series', status: 'computed', statistics: { points: { p0: { row: 36, value: 988 } } } }))
+  const rows = [...active, ...lookup] as Message[]
+  for (const left of [5, 1]) {
+    const guidance = note(rows, left)
+    expect(guidance).toContain('one-based data row')
+    expect(guidance).toContain('UTC')
+    expect(guidance).not.toMatch(/2031|private|988/)
+  }
+  expect(note(active, 1)).not.toContain('data row')
+})
 const connector = [...tools, { name: 'mcp__store__write' }, { name: 'mcp__store__read' }]
 const filePlan = [user, ...pair('project', 'ResearchStudy', {
   action: 'plan', purpose: 'analysis', deliverable: 'data',

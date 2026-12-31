@@ -301,6 +301,13 @@ test('unknown references disappear before review without copying protected text 
   }
 })
 
+test('a UTC suffix followed by another date never becomes a byline, even next to an unsupported citation', () => {
+  const show = studyPublicationFilter([user(envelope + 'Compare measurements.')])!
+  const times = 'At 2024-05-31T23:00Z.\nAt 2024-06-01T00:00Z.'
+  expect(show(times)).toBe(times)
+  expect(show(times + ' Z. Example 2024 reported an increase.')).toBe(times + ' 〔unverified citation〕 reported an increase.')
+})
+
 test('ordinary data, links, code, file paths, labels and observation periods remain byte identical', () => {
   const filter = studyPublicationFilter([user(envelope + 'Compare two records.')])!
   const text = [

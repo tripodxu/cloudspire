@@ -5,11 +5,13 @@ import { authorYearCitation, narrativeCitation, reportingCitation } from '../../
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
+import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
 import { paperConflicts, paperFacts } from './paperScope.js'
 import { auditLink, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
-const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
+const getStudy = () => require('./study.js') as typeof import('./study.js')
+const getStudyInput = () => getStudy().studyInput
 
 type Lines = { line: number; endLine: number }
 type ReceiptLines = Lines & { id: string }
@@ -280,7 +282,26 @@ function adjacentFields(gap: string) {
   return !label || /^(?:的|the)?(?:doi|数字对象标识符|文献标识符)(?:为|是|is)?$/iu.test(label)
 }
 
-type DisplayOptions = { literature?: boolean, showLines?: boolean, descriptive?: boolean }
+type DisplayOptions = {
+  literature?: boolean
+  showLines?: boolean
+  descriptive?: boolean
+  rows?: () => readonly RowAnchor[]
+}
+
+// A timestamp in inline code can identify a row in the following prose. Check
+// the complete line before splitting its backticks. Never edit a code fence.
+function checkRowPositions(line: string, rows: DisplayOptions['rows']) {
+  if (!rows || !/行|索引|\b(?:index|line|row)\b/iu.test(line) || !/\d{4}-\d\d-\d\d/u.test(line)) return line
+  const issues = rowReferenceIssues(line, rows())
+  if (!issues.length) return line
+  const notice = /[ぁ-ヿ]/u.test(line) ? '〔行番号未確認〕'
+    : /[가-힣]/u.test(line) ? '〔행 번호 미확인〕'
+    : /[號數據欄]/u.test(line) ? '〔行號未核驗〕'
+    : /\p{Script=Han}/u.test(line) ? '〔行号未核验〕' : '〔unverified row〕'
+  for (const { start, end } of issues.reverse()) line = line.slice(0, start) + notice + line.slice(end)
+  return line
+}
 
 function filterProse(raw: string, papers: Paper[], notice: string, options: DisplayOptions = {}) {
   const { literature, showLines, descriptive } = options
@@ -694,7 +715,7 @@ function display(text: string, papers: Paper[], options: DisplayOptions) {
       continue
     }
     if (entry) flush()
-    const parts = line.split(/(\x60+[^\x60]*\x60+)/gu)
+    const parts = checkRowPositions(line, options.rows).split(/(\x60+[^\x60]*\x60+)/gu)
     for (const [i, part] of parts.entries()) {
       // Backticks around a bare DOI are common in Markdown bibliographies.
       const quoted = /[“"«「《『]\s*$/u.test(paragraph) && /^\s*[”"»」》』]/u.test(parts[i + 1] ?? '')
@@ -712,13 +733,14 @@ function display(text: string, papers: Paper[], options: DisplayOptions) {
 export function checkReportCitations(
   documents: Iterable<string>, claims: Assessment[], results: AssessmentProof[],
   sources: ReturnType<typeof studySources>, purpose: 'analysis' | 'literature' | 'design',
+  rows?: DisplayOptions['rows'],
 ) {
   const papers = linkedPapers(claims, results, sources, Infinity)
   const descriptive = purpose === 'analysis' && linkedDescriptions(claims, results, (id, objective) => {
     const source = sources.get(id)
     return source?.kind === 'calculation' && source.objective === objective && !source.superseded
   })
-  const options = { literature: purpose === 'literature', descriptive }
+  const options = { literature: purpose === 'literature', descriptive, rows: purpose === 'analysis' ? rows : undefined }
   for (const text of documents) if (display(text, papers, options) !== text) return false
   return true
 }
@@ -758,6 +780,10 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
     })))
   // A reviewed plan can outlive its reminder. Share this verified result with
   // tool advertisement without a second scan or any cross-turn state.
-  const options = { literature: purpose === 'literature', showLines: true, descriptive }
+  const options: DisplayOptions = { literature: purpose === 'literature', showLines: true, descriptive }
+  if (plan && purpose === 'analysis') {
+    let anchors: RowAnchor[] | undefined
+    options.rows = () => anchors ??= getStudy().studyRowAnchors(history, sources ?? studySources(history.receipts), plan.index)
+  }
   return Object.assign((text: string) => display(text, papers, options), { hasPlan: !!plan })
 }

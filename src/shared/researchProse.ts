@@ -4,7 +4,8 @@ const locator = /(?:https?|ftp)\s*:\s*\/\/|\bwww\.|\b(?:[\w-]+\.)+[a-z]{2,}\/\S|
 const identifier = /\b10\s*\.\s*\d{4,9}(?:\.\d+)*\s*(?:\/|%2f)|\b(?:arxiv|pmc?id)\s*(?::|\d)|\[\s*E?\d+\s*\]/iu
 // Require a citation structure. A bare (year) can label a method or observation.
 const parenthetical = /\(\p{L}[\p{L}\p{M} .&'’\-]{0,80},\s*\d{4}[a-z]?\)/gu
-const narrative = /(?:[\p{L}\p{M}'’\-]{1,60}\s+(?:et al\.?|&\s*[\p{L}\p{M}'’\-]+)|\p{Lu}\.\s*\p{Lu}[\p{L}\p{M}'’\-]+|\p{Lu}[\p{Script=Latin}\p{M}'’\-]{1,60}\s*等人?|\p{Script=Han}{1,4}等人?)\s*,?\s*(?:\(\d{4}[a-z]?\)|\d{4}[a-z]?)/gu
+// An ISO instant can end in "00Z. At 2026-…". That Z is not an author initial.
+const narrative = /(?:[\p{L}\p{M}'’\-]{1,60}\s+(?:et al\.?|&\s*[\p{L}\p{M}'’\-]+)|(?<!\d)\p{Lu}\.\s*\p{Lu}[\p{L}\p{M}'’\-]+|\p{Lu}[\p{Script=Latin}\p{M}'’\-]{1,60}\s*等人?|\p{Script=Han}{1,4}等人?)\s*,?\s*(?:\(\d{4}[a-z]?\)|\d{4}[a-z]?)/gu
 // Ordinary station labels can have the same shape as a single surname
 // and year. For that ambiguous form require a reporting construction.
 const reporting = /(?<![\p{L}\p{M}])(?:\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s+)?\p{Lu}[\p{Ll}\p{M}'’\-]{1,48}\s*\(\d{4}[a-z]?\)(?=\s*(?:reports?|reported|shows?|showed|finds?|found|suggests?|suggested|demonstrates?|demonstrated|argues?|argued|concludes?|concluded|estimates?|estimated|proposes?|proposed|contradicts?|contradicted|observes?|observed)\b|\s*(?:发现|發現|表明|指出|提出|研究|认为|認為|报道|報導))/gu
