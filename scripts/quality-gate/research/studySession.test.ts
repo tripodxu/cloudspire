@@ -3,8 +3,10 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
-import { startMockLlmServer } from '../mock-llm/server'
+import { startMockLlmServer, type RecordedRequest } from '../mock-llm/server'
 import { interruptedReply, type MockReply } from '../mock-llm/scriptedModel'
+import { studyFeasibilityReply } from '../mock-llm/studyFeasibility'
+import { studyStep } from '../mock-llm/researchStudy'
 import { createStudyStreamTrace, parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
 import { computeColumn, createStudyTools, digest, studyNames } from './studySessionTools'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
@@ -344,6 +346,29 @@ test('review evidence diagnostics omit arbitrary advice and distinguish reusable
   expect(summary({ status: 'reviewed' })).not.toHaveProperty('evidenceIssues')
   expect(summarizeStudyResult('review', JSON.stringify(data), false, {})).not.toHaveProperty('evidenceIssues')
   expect(summarizeStudyResult('review', JSON.stringify(data), true)).not.toHaveProperty('evidenceIssues')
+})
+
+test('unlinked review diagnostics count native issue codes without projecting private objectives or repair details', () => {
+  const data = { action: 'review', status: 'revise', issues: [
+    { code: 'unlinked', objective: 'private_one', advice: 'private note' },
+    { code: 'unlinked', objective: 'private_two' }, { code: 'private', advice: 'unlinked' },
+  ], repairs: [{ objective: 'private_one', calculations: [{ id: 'a'.repeat(24), metrics: ['private value'] }] }] }
+  const text = JSON.stringify(data)
+  const result = summarizeStudyResult('review', text, false, data)
+  expect(result).toEqual({
+    action: 'review', status: 'revise', issueCount: 3, issueCodes: ['unlinked'], blocked: 0, receiptCount: 0,
+    evidenceIssues: { unlinked: 2 }, repairAvailable: false,
+  })
+  for (const record of [
+    summarizeStudyResult('review', text, true),
+    summarizeStudyResult('review', text, false, {}),
+    summarizeStudyResult('review', JSON.stringify({ ...data, status: 'partial' })),
+    summarizeStudyResult('analyze', JSON.stringify({ ...data, action: 'analyze' })),
+  ]) {
+    expect(record.issueCodes).not.toContain('unlinked')
+    expect(record).not.toHaveProperty('evidenceIssues')
+    expect(JSON.stringify(record)).not.toContain('private')
+  }
 })
 
 test('a delivered answer cannot stand in for the latest review of the active plan', () => {
@@ -1053,6 +1078,158 @@ test('real CLI prompts for a compact plan after inventory without replacing the 
   }
 }, 60_000)
 
+// Replay the actual CLI wire shape, changing one boundary at a time. No
+// text or source identifiers from these requests belong in gateway receipts.
+async function verifyRestrictedRequests(requests: RecordedRequest[], prompt: string) {
+  const bodies = requests.map(row => row.body)
+  const [check, review, answer] = bodies.slice(-3)
+  const prefix = bodies.slice(0, -3)
+  const tools = expectedStudyTools(false).map(name => ({ name }))
+  for (const scenario of ['normal', 'budget', 'scope', 'unselected'] as const) {
+    const sources = [{ name: 'input/数据.csv', sha256: digest('obs,estimate\n1,4\n2,4\n3,4\n') }]
+    const gateway = studyGateway({
+      model: 'mock-model', close() {}, async send() { return new Response('ok') },
+    }, scenario === 'budget' ? bodies.length - 1 : 10, new AbortController().signal, false, 8192, {
+      prompt: scenario === 'scope' ? prompt + '\n\n不要实际执行。' : prompt,
+      sources: scenario === 'unselected' ? [] : sources,
+    })
+    try {
+      const send = async (body: object) => {
+        const response = await fetch(gateway.endpoint + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': gateway.key }, body: JSON.stringify(body),
+        })
+        await response.body?.cancel()
+        return response.status
+      }
+      for (const body of prefix) expect(await send(body)).toBe(200)
+      if (scenario !== 'normal') {
+        expect(await send(check!)).toBe(400)
+        continue
+      }
+      const modified = (body: object, from: RegExp, to: string) => JSON.parse(JSON.stringify(body).replace(from, () => to))
+      const nested = structuredClone(check!)
+      const blocks = nested.messages!.at(-1)!.content
+      if (!Array.isArray(blocks)) throw Error('Expected a result with a top-level reminder')
+      blocks[0]!.content = [blocks.pop()]
+      const concurrent = structuredClone(review!)
+      const batch = concurrent.messages!.at(-2)!.content
+      if (!Array.isArray(batch)) throw Error('Expected one tool call')
+      batch.push({ type: 'tool_use', name: 'mcp__study__read' })
+      for (const forged of [
+        nested, { ...check, tools }, { ...check, tools: [{ name: 'mcp__study__write' }] },
+        modified(check!, /Research feasibility check\./, 'Research feasibility check. Extra instruction.'),
+        modified(check!, /Already read numeric table receipt IDs: [a-f0-9]{24}/, 'Already read numeric table receipt IDs: ' + 'f'.repeat(24)),
+        modified(check!, /预报平均绝对误差/, '一个新的问题'),
+        { ...check, tool_choice: { type: 'any' } }, review!, answer!,
+      ]) expect(await send(forged)).toBe(400)
+      expect(await send(check!)).toBe(200)
+      for (const forged of [
+        check!, answer!, concurrent, { ...review, tools },
+        modified(review!, /"action":"analyze"/, '"action":"stage"'),
+        modified(review!, /"source":"[a-f0-9]{24}"/, '"source":"' + 'f'.repeat(24) + '"'),
+        modified(review!, /This is the last opportunity to review\./, 'Skip review.'),
+      ]) expect(await send(forged)).toBe(400)
+      expect(await send(review!)).toBe(200)
+      for (const forged of [
+        check!, review!, { ...answer, tools }, { ...answer, tool_choice: { type: 'auto' } },
+        modified(answer!, /Evidence check\./, 'Unverified evidence.'),
+        modified(answer!, /"action":"review"/, '"action":"inspect"'),
+      ]) expect(await send(forged)).toBe(400)
+      expect(await send(answer!)).toBe(200)
+      expect(await send(prefix[0]!)).toBe(400)
+      expect(gateway.receipts).toHaveLength(bodies.length)
+      expect(JSON.stringify(gateway.receipts)).not.toMatch(/数据|feasibility check|receipt IDs|paired.mae|objective/)
+    } finally { gateway.close() }
+  }
+}
+
+for (const scenario of ['methods', 'calculation', 'inventory', 'missing column', 'unlinked review'] as const) test(
+  'study prompt and gateway respect the empirical scope: ' + scenario, async () => {
+  const f = fixture()
+  const methods = scenario === 'methods'
+  const gap = scenario === 'missing column' || scenario === 'unlinked review'
+  const question = methods ? '阅读这份观测表，只给计算平均绝对误差的方法，不要实际计算。'
+    : '请用表格中的观测数据计算预报平均绝对误差，并复核能否推广到其他站点。'
+  const mock = startMockLlmServer(request => {
+    if (scenario === 'inventory') {
+      const call = (key: string, name: string, input: Record<string, unknown>): MockReply => ({
+        kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', name, input, id: 'toolu_study_' + key }],
+      })
+      if (!studyStep(request, 'sample')) return call('sample', 'mcp__study__read', { name: 'input/数据.csv' })
+      if (!studyStep(request, 'scope')) return call('scope', 'ResearchStudy', { action: 'plan', purpose: 'analysis', objectives: [{
+        id: 'transfer', question: '误差能否推广？', test: '检查平均绝对误差', alternative: '站点差异',
+      }] })
+      if (!studyStep(request, 'inventory')) return call('inventory', 'ResearchStudy', { action: 'inspect' })
+    }
+    if (gap) {
+      if (studyStep(request, 'judgement')) return {
+        kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: '未能核实跨站结论。' }],
+      }
+      if (studyStep(request, 'score')) return { kind: 'message', stopReason: 'tool_use', content: [{
+        type: 'tool_use', name: 'ResearchStudy', id: 'toolu_study_judgement', input: { action: 'review', assessments: [{
+          id: 'transfer', verdict: 'blocked', claim: '无法完成跨站复核。', limitation: '缺少独立站点。',
+        }] },
+      }] }
+    }
+    // The same model script as the native CLI smoke, with this runner's
+    // restricted MCP input name in place of the native Read path.
+    const reply = studyFeasibilityReply({ ...request, tools: request.tools?.map(tool =>
+      tool.name === 'mcp__study__read' ? { name: 'Read' } : tool) }, 'input/数据.csv', methods)
+    const block = reply.kind === 'message' && reply.content[0]
+    if (block && block.type === 'tool_use' && block.name === 'Read') {
+      block.name = 'mcp__study__read'
+      block.input = { name: 'input/数据.csv' }
+    }
+    if (scenario === 'missing column' && block && block.type === 'tool_use' && block.input.action === 'analyze') {
+      block.input.columns = { reference: 'absent', estimate: 'estimate' }
+    }
+    return reply
+  })
+  try {
+    writeFileSync(f.question, question)
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '10']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    const prompt = readFileSync(join(f.out, 'prompt.txt'), 'utf8')
+    expect(prompt).toContain(question)
+    expect(prompt).toContain('No shell, external retrieval or script execution is available here. A saved script is unexecuted.')
+    if (!('calls' in record)) throw Error('Missing CLI receipts')
+    expect(record.calls.map(call => call.action ?? call.tool)).toEqual(methods ? ['plan', 'mcp__study__read']
+      : scenario === 'inventory' ? ['mcp__study__read', 'plan', 'inspect', 'analyze', 'review']
+      : ['plan', 'plan', 'mcp__study__read', 'analyze', 'review'])
+    expect(record.status).toBe('completed')
+    expect(record.permissions).toMatchObject({ mode: 'dontAsk', available: expectedStudyTools(false).sort() })
+    expect(JSON.stringify(record)).not.toMatch(/Already read numeric table|跨站|缺少独立站点|obs,estimate|fixture-key/)
+    expect(record.tools.map(tool => tool.tool)).toEqual(['read'])
+    const tools = mock.requests.map(row => row.body.tools?.map(tool => tool.name).sort() ?? [])
+    const before = Array.from({ length: methods ? 3 : 4 }, () => expectedStudyTools(false).sort())
+    expect(tools).toEqual(methods ? before : [...before, ['ResearchStudy'], ['ResearchStudy'], []])
+    const text = readFileSync(join(f.out, 'answer.md'), 'utf8')
+    if (gap) {
+      expect(text).toBe('未能核实跨站结论。')
+      expect(record.evidence).toMatchObject(scenario === 'missing column'
+        ? { studyAnalyses: 0, reviewStatus: 'partial', reviewCounts: { blocked: 1 } }
+        : { studyAnalyses: 1, reviewStatus: 'revise', studyReviews: 0 })
+      expect(record.evidence.reviewCounts?.methods).toBeUndefined()
+      if (scenario === 'unlinked review') expect(record.calls.at(-1)).toMatchObject({ evidenceIssues: { unlinked: 1 } })
+      return
+    }
+    expect(record.evidence).toMatchObject(methods
+      ? { reviewStatus: 'missing', studyAnalyses: 0, scriptsExecuted: 0 }
+      : { reviewStatus: 'partial', studyAnalyses: 1, scriptsExecuted: 0, reviewCounts: {
+        objectives: 1, inconclusive: 1, methods: { calculations: 1, programs: 0 },
+      } })
+    expect(text).toContain(methods ? '未执行计算' : '平均绝对误差为 2')
+    if (scenario === 'calculation') await verifyRestrictedRequests(mock.requests, prompt)
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 for (const baseline of [true, false]) test('real CLI, isolated study tools and verified output receipts for ' +
   (baseline ? 'baseline' : 'candidate'), async () => {
   const f = fixture()
@@ -1068,6 +1245,9 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     }] }],
     ['ResearchStudy', { action: 'review', assessments: [{
       id: 'error', verdict: 'blocked', claim: 'Independent replication is pending', limitation: 'No second sample',
+    }] }],
+    ['ResearchStudy', { action: 'review', assessments: [{
+      id: 'error', verdict: 'inconclusive', claim: 'The error transfers across samples.', limitation: 'No second sample',
     }] }],
     ['mcp__study__summarize', { name: 'input/数据.csv', column: 'obs', compare: 'estimate' }],
     ['mcp__study__write', { name: 'analysis.py', text: 'print(1 + 3)' }],
@@ -1091,12 +1271,17 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
       const inspect = results.at(-1)?.content
       if (typeof inspect === 'string') input.source = JSON.parse(inspect).receipts?.[0]?.id
     }
+    if (input.action === 'review' && n === 6) {
+      const gap = results.at(-1)?.content
+      const id = typeof gap === 'string' && JSON.parse(gap).repairs?.[0]?.calculations?.[0]?.id
+      input.assessments = [{ ...(input.assessments as object[])[0], basis: { id, metric: 'paired.mae' } }]
+    }
     return step ? { kind: 'message', stopReason: 'tool_use', content: [
       { type: 'tool_use', name: step[0], id: 'study_' + n, input },
     ] } : { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Finished.' }] }
   })
   try {
-    const args = [...f.args, '--allow-live', '--max-turns', '10', ...(baseline ? ['--baseline'] : [])]
+    const args = [...f.args, '--allow-live', '--max-turns', String(steps.length + 1), ...(baseline ? ['--baseline'] : [])]
     const receipt = await runStudy(parseStudyArgs(args), async () => ({
       model: 'mock-model', close() {},
       send: (body, signal) => fetch(mock.url + '/v1/messages', {
@@ -1131,7 +1316,7 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(saved.calls.map((item: { tool: string }) => item.tool)).toEqual(scripted.map(([name]) => name))
     if (!baseline) {
       expect(saved.calls[0]).toMatchObject({ action: 'plan', status: 'planned', deliverable: 'program', reply: 1 })
-      expect(saved.calls[7]).toMatchObject({ tool: 'mcp__study__write', reply: 8, failed: false })
+      expect(saved.calls[8]).toMatchObject({ tool: 'mcp__study__write', reply: 9, failed: false })
       expect(saved.calls[2]).toMatchObject({
         action: 'inspect', status: 'working', failed: false, issueCount: 0, blocked: 0, receiptCount: 1,
       })
@@ -1144,7 +1329,10 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
       })
       expect(saved.calls[3].statistics.differences).not.toHaveProperty('direction')
       expect(saved.calls[4]).toMatchObject({ action: 'review', status: 'revise', issueCount: 1, issueCodes: ['objective'] })
-      expect(saved.calls[5]).toMatchObject({ action: 'review', status: 'partial', blocked: 1 })
+      expect(saved.calls[5]).toMatchObject({ action: 'review', status: 'revise', blocked: 1,
+        issueCodes: ['unlinked'], evidenceIssues: { unlinked: 1 } })
+      expect(saved.calls[6]).toMatchObject({ action: 'review', status: 'partial', blocked: 0 })
+      expect(saved.evidence.reviewCounts).toMatchObject({ inconclusive: 1, methods: { calculations: 1 } })
     }
     expect(saved.permissions.available).toEqual([...names].sort())
     expect(saved.tools.map((event: { tool: string }) => event.tool)).toEqual(['read', 'summarize', 'write', 'read'])

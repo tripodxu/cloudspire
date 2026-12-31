@@ -3,8 +3,13 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import { getProviderIndexPath, loadProviderIndex } from '../providerTargets'
 import { describeUserStateMutations, fingerprintUserState, realUserConfigDir } from '../sandbox'
-import { studyNames } from './studySessionTools'
-import { missingReviewNote, partialReviewNote, reportRecovery, studyHandoff, studyRestart } from '../../../src/tools/ResearchStudyTool/reportNotes'
+import { digest, studyNames } from './studySessionTools'
+import { requestsAnalysis } from '../../../src/shared/analysisRequest.js'
+import { reviewCounts } from '../../../src/shared/researchReview'
+import {
+  empiricalNote, feasibilityNote, lastReviewNote, missingReviewNote, partialReviewNote, pointRowsNote, reportRecovery,
+  studyHandoff, studyRestart,
+} from '../../../src/tools/ResearchStudyTool/reportNotes'
 
 // Use the CLI wire name here: the host must not initialize the product tool
 // registry (or the user's configuration) during a dry run.
@@ -208,7 +213,7 @@ function deliveryFlags(body: StudyRequest) {
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : undefined
   let result = false, studyReminder = false, finalReminder = false, retryReminder = false, resumed = false
   let continued = false, fileStop = false, invalidFileStop = false, planningReminder = false
-  let draftReminder = false, revisionHint = false, reportHint = false
+  let draftReminder = false, revisionHint = false, reportHint = false, checkReminder = false
   let recovery: ReturnType<typeof recoveryKinds.get>
   if (last?.role === 'user' && Array.isArray(last.content)) {
     const [resume, note] = last.content
@@ -234,6 +239,8 @@ function deliveryFlags(body: StudyRequest) {
       if (result && block === tail && block?.type === 'text' && typeof block.text === 'string' &&
           block.text.startsWith('<system-reminder>\nResearch report. ') &&
           block.text.trimEnd().endsWith('</system-reminder>')) reportHint = true
+      if (result && block?.type === 'text' && typeof block.text === 'string' &&
+          block.text.startsWith('<system-reminder>\nResearch feasibility check.')) checkReminder = true
       // A malformed or displaced file report cannot fall through to the
       // ordinary final-turn marker, even in the very last budget slot.
       if (block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(filePrefix)) {
@@ -257,6 +264,7 @@ function deliveryFlags(body: StudyRequest) {
     finalReminder: finalReminder || resumed || fileStop, ...(retryReminder && { retryReminder }), ...(resumed && { resumed }),
     ...(planningReminder && { planningReminder: true }),
     ...(reportHint && { reportHint: true }),
+    ...(checkReminder && { checkReminder: true }),
     ...(draftReminder && { draftReminder: true }),
     ...(revisionHint && { revisionHint: true }),
     ...(fileStop && { fileStop: true }),
@@ -276,8 +284,11 @@ export function studyOutputLimit(turns: number, tokens: number) {
   return tokens
 }
 
-export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean, outputTokens = 8192) {
-  return startGateway(target, maxTurns, signal, baseline ? 'baseline' : 'candidate', outputTokens)
+type StudyScope = { prompt: string, sources: readonly { name: string, sha256: string }[] }
+
+export function studyGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, baseline: boolean, outputTokens = 8192,
+  scope?: StudyScope) {
+  return startGateway(target, maxTurns, signal, baseline ? 'baseline' : 'candidate', outputTokens, scope)
 }
 
 // A separate caller opts into the fixed native CLI profile. The replay
@@ -303,7 +314,138 @@ function transportFailure(error: unknown, aborted: boolean) {
   return 'unknown'
 }
 
-function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, profile: GatewayProfile, outputTokens: number) {
+// Only the isolated candidate may take the three restricted steps below.
+// Bind them to the configured question and the complete prior exchange. Tail
+// reminders move on each request, and cache hints move independently of it.
+type Rows = NonNullable<StudyRequest['messages']>
+function trail(rows: Rows) {
+  return digest(JSON.stringify(rows, (key, value) => key === 'cache_control' ? undefined : value))
+}
+
+function step(body: StudyRequest) {
+  const rows = body.messages
+  if (!Array.isArray(rows)) return
+  const message = rows.at(-2), reply = rows.at(-1)
+  if (message?.role !== 'assistant' || !Array.isArray(message.content) ||
+      reply?.role !== 'user' || !Array.isArray(reply.content) || reply.content.length > 2) return
+  const calls = message.content.filter(block => block?.type === 'tool_use')
+  const call = calls[0], [result, note] = reply.content
+  if (calls.length !== 1 || typeof call?.id !== 'string' || !call.id || result?.type !== 'tool_result' ||
+      result.tool_use_id !== call.id || result.is_error || (note && (note.type !== 'text' || typeof note.text !== 'string'))) return
+  const text = Array.isArray(result.content) && result.content.length === 1 && result.content[0]?.type === 'text'
+    ? result.content[0].text : result.content
+  if (typeof text !== 'string') return
+  try {
+    const data = JSON.parse(text)
+    if (!data || typeof data !== 'object') return
+    return {
+      previous: trail(rows.slice(0, -2)), current: trail([...rows.slice(0, -1), { ...reply, content: [result] }]),
+      name: call.name, input: call.input, data, note: typeof note?.text === 'string' ? note.text : '',
+    }
+  } catch { return }
+}
+
+type Check = {
+  phase: 'ordinary' | 'review' | 'answer'
+  current: string
+  objectives: string[]
+  originals: Set<string>
+  reads: Map<string, string>
+  points?: boolean
+}
+const opportunity = ' 2 model turns left including this one. Reserve one for delivery.' +
+  ' Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps. ' +
+  lastReviewNote + '\n</system-reminder>'
+
+// No prompts, source data or model text in the checkpoint or its diagnostics.
+function advanceCheck(body: StudyRequest, { prompt, sources }: StudyScope, state?: Check): Check | undefined {
+  const rows = body.messages
+  if (!state && Array.isArray(rows) && rows.length === 1 && rows[0]?.role === 'user') {
+    const content = rows[0].content
+    if (!Array.isArray(content)) return
+    const copy = content.slice(), tail = copy.at(-1)
+    if (tail?.type === 'text' && typeof tail.text === 'string' && tail.text.startsWith('<system-reminder>\nResearch planning. ')) copy.pop()
+    const user = copy.at(-1)
+    if (user?.type !== 'text' || (user.text !== prompt && user.text !== prompt + '\n')) return
+    copy[copy.length - 1] = { ...user, text: prompt }
+    return { phase: 'ordinary', current: trail([{ ...rows[0], content: copy }]),
+      objectives: [], originals: new Set(), reads: new Map() }
+  }
+  const pair = state && step(body)
+  if (!state || !pair || state.current !== pair.previous) return
+  const { input, data, name, note, current } = pair
+  if (name === nativeStudyTool) {
+    if (data.action !== input?.action) return
+    if (data.action === 'plan') {
+      if (data.status === 'revise' && !state.objectives.length) return { ...state, current }
+      if (data.status !== 'planned' || input.purpose !== 'analysis' || input.deliverable ||
+          !Array.isArray(data.objectives) || !data.objectives.length || data.objectives.length > 8 ||
+          !data.objectives.every((id: unknown, i: number) => typeof id === 'string' && input.objectives?.[i]?.id === id)) return
+      return { ...state, current, objectives: data.objectives }
+    }
+    if (data.action === 'inspect' && ['working', 'idle'].includes(data.status)) {
+      // A read before the plan has no active-study reminder. Its handle
+      // becomes visible only after an inspection of the same original.
+      const reads = new Map(state.reads)
+      if (Array.isArray(data.receipts)) for (const row of data.receipts) {
+        if (row?.tool === 'mcp__study__read' && row.kind === 'read' && row.state === 'ok' &&
+            row.usable === true && row.complete === true && state.originals.has(row.sourceHash) &&
+            typeof row.id === 'string' && /^[a-f0-9]{24}$/.test(row.id)) reads.set(row.id, row.sourceHash)
+      }
+      return { ...state, current, reads }
+    }
+    if (data.action === 'review' && data.status === 'partial' && reviewCounts(data)?.blocked === state.objectives.length &&
+        data.assessments.every((row: { links?: unknown }) => Array.isArray(row.links) && !row.links.length)) return { ...state, current }
+    return
+  }
+  if (name === 'mcp__study__list') return { ...state, current }
+  if (name !== 'mcp__study__read' || data.kind !== 'input' || data.name !== input?.name ||
+      data.offset !== 0 || data.next !== null || typeof data.text !== 'string' || digest(data.text) !== data.sha256 ||
+      !sources.some(item => item.name.startsWith('input/') && item.name === data.name && item.sha256 === data.sha256)) return
+  const hash = data.sha256.slice(0, 12)
+  const reads = new Map(state.reads)
+  if (note.startsWith(start)) {
+    for (const match of note.matchAll(/\b([a-f0-9]{24}) read ([a-f0-9]{12}) usable\b/g)) {
+      if (match[2] === hash) reads.set(match[1]!, hash)
+    }
+  }
+  return { ...state, current, reads, originals: new Set(state.originals).add(hash) }
+}
+
+function restrictedCheck(body: StudyRequest, state: Check) {
+  const pair = step(body)
+  if (!pair || !state.objectives.length) return
+  const { previous, current, name, input, data, note } = pair
+  if (state.phase === 'ordinary') {
+    if (current !== state.current) return
+    const sources = note.match(/\b[a-f0-9]{24}\b/g) ?? []
+    if (!sources.length || sources.length > 3 || new Set(sources).size !== sources.length ||
+        sources.some(id => !state.reads.has(id)) || note !== '<system-reminder>\n' + feasibilityNote(sources) + '\n</system-reminder>') return
+    return { ...state, phase: 'review' as const, reads: new Map(sources.map(id => [id, state.reads.get(id)!])) }
+  }
+  if (previous !== state.current || name !== nativeStudyTool || !input || data.action !== input.action) return
+  const revision = data.status === 'revise' && Array.isArray(data.issues) && data.issues.length > 0
+  if (state.phase === 'review') {
+    if (!['analyze', 'series'].includes(input.action) || !state.objectives.includes(input.objective) ||
+        !state.reads.has(input.source) || (!revision && (data.status !== 'computed' || data.sourceHash !== state.reads.get(input.source)))) return
+    const points = !revision && input.action === 'series' && !!data.statistics?.points
+    const correction = revision ? ' Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.' : ''
+    if (note !== start + (points ? ' ' + pointRowsNote : '') + correction + opportunity) return
+    return { ...state, current, phase: 'answer' as const, points }
+  }
+  if (input.action !== 'review') return
+  const opening = start + (state.points ? ' ' + pointRowsNote : '')
+  // A rejected review may close with a tool-free gap report only. It
+  // cannot issue another tool request or claim the link was verified.
+  if (revision) return note === opening + finalNote ? 'delivery' : undefined
+  const counts = reviewCounts(data)
+  if (!counts || counts.objectives !== state.objectives.length ||
+      !data.assessments.every((row: { id: string }) => state.objectives.includes(row.id))) return
+  if (note === opening + ' ' + empiricalNote(counts) + (data.status === 'partial' ? ' ' + partialReviewNote : '') + finalNote) return 'delivery'
+}
+
+function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, profile: GatewayProfile,
+  outputTokens: number, scope?: StudyScope) {
   const baseline = profile === 'baseline'
   const limit = studyOutputLimit(maxTurns, outputTokens)
   const outputCap = Math.min(target.outputCap ?? limit, limit)
@@ -316,6 +458,8 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
   const rejected = new Set<'aborted' | 'budget' | 'model' | 'output' | 'tools'>()
   const hasStudy = () => receipts.some(row => row.status === 200 && row.studyReminder)
+  const empirical = profile === 'candidate' && scope && requestsAnalysis(scope.prompt) ? scope : undefined
+  let check: Check | undefined
   let retried = false, closed = false
   const server = Bun.serve({
     port: 0, hostname: '127.0.0.1', idleTimeout: 0, maxRequestBodySize: 2 * 1024 * 1024,
@@ -325,6 +469,13 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
       const body = await request.json() as StudyRequest
       const { resumed, invalidFileStop, ...flags } = deliveryFlags(body)
       const previous = receipts.at(-1)
+      const restricted = !!check && check.phase !== 'ordinary'
+      const reduced = Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
+      const remaining = maxTurns - receipts.length
+      const transition = check && previous?.status === 200 && Math.min(body.max_tokens, outputCap) <= previous.maxTokens &&
+        (restricted || (flags.checkReminder && !retried && remaining >= 3 && reduced)) ? restrictedCheck(body, check) : undefined
+      const finish = transition === 'delivery' && flags.forcedNoTools && flags.finalReminder && body.tools?.length === 0
+      const follow = transition && transition !== 'delivery' && reduced && (!body.tool_choice || body.tool_choice.type === 'auto')
       // A completed or partial review suppresses non-final reminders, so
       // the last successful study marker may predate the interrupted reply.
       // A discarded file call can end a study early. The only new request
@@ -332,15 +483,16 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
       const afterWrite = flags.fileStop && previous?.status === 200 &&
         (previous.studyReminder || (previous.continuation && hasStudy())) &&
         Math.min(body.max_tokens, outputCap) <= previous.maxTokens
-      const delivery = !baseline && (flags.fileStop ? afterWrite : receipts.length === maxTurns - 1) && receipts.length > 0 &&
+      const delivery = finish || (!restricted && !baseline && (flags.fileStop ? afterWrite : receipts.length === maxTurns - 1) && receipts.length > 0 &&
         flags.forcedNoTools && flags.finalReminder && Array.isArray(body.tools) && !body.tools.length &&
-        (!resumed || (previous?.status === 200 && hasStudy()))
+        (!resumed || (previous?.status === 200 && hasStudy())))
       const retry = !baseline && !retried && receipts.length < maxTurns - 1 &&
         previous?.status === 200 && previous.studyReminder && flags.retryReminder && !flags.finalReminder &&
         (!body.tool_choice || body.tool_choice.type === 'auto') &&
         Math.min(body.max_tokens, outputCap) <= previous.maxTokens &&
         Array.isArray(body.tools) && body.tools.length === 1 && body.tools[0]?.name === nativeStudyTool
-      const allowedTools = !invalidFileStop && Array.isArray(body.tools) && (flags.retryReminder ? retry
+      const allowedTools = !invalidFileStop && Array.isArray(body.tools) && (restricted || flags.checkReminder ? follow || finish
+        : flags.retryReminder ? retry
         : resumed || flags.fileStop || (flags.finalReminder && flags.forcedNoTools) ? delivery
         : matchesGatewayTools(body.tools.map(tool => tool?.name), profile))
       const reason = signal.aborted ? 'aborted'
@@ -362,8 +514,12 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
       }
       const row: (typeof receipts)[number] = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
         ...(delivery ? { deliveryControls: controls } : { requestControls: controls }),
-        ...(delivery && { toolCount: 0 }), ...(retry && { toolCount: 1 }) }
-      if (retry) retried = true
+        ...(delivery && { toolCount: 0 }), ...((retry || follow) && { toolCount: 1 }) }
+      if (transition && transition !== 'delivery') check = transition
+      else if (empirical && !retried && (!receipts.length || (check && previous?.status === 200))) {
+        check = advanceCheck(body, empirical, check)
+      } else check = undefined
+      if (retry || follow) retried = true
       if (delivery) closed = true
       receipts.push(row)
       try {

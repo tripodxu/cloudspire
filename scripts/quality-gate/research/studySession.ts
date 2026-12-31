@@ -360,10 +360,11 @@ const validationFields = new Set([
   'step', 'parent', 'reproduce', 'event', 'validTime', 'operator', 'threshold', 'durationHours',
 ])
 
-function knownIssueCodes(issues: { code?: unknown }[]) {
+function knownIssueCodes(issues: { code?: unknown }[], revisedReview = false) {
   const codes = new Set<string>()
   for (const issue of issues) {
-    if (typeof issue?.code === 'string' && issueLabels.has(issue.code)) codes.add(issue.code)
+    if (typeof issue?.code === 'string' && (issueLabels.has(issue.code) ||
+        (revisedReview && issue.code === 'unlinked'))) codes.add(issue.code)
   }
   return [...codes]
 }
@@ -466,6 +467,12 @@ function issueSummary(issues: { code?: unknown, advice?: unknown }[], reviewed: 
   const evidenceIssues: Record<string, number> = {}
   for (const issue of issues) {
     const code = issue?.code, advice = issue?.advice
+    // One native issue per unlinked objective. No source, ID or free text
+    // is needed to distinguish it from a missing or rejected quotation.
+    if (reviewed && code === 'unlinked') {
+      evidenceIssues.unlinked = (evidenceIssues.unlinked ?? 0) + 1
+      continue
+    }
     if (typeof advice !== 'string' || (code !== 'alignment' && (!reviewed || (code !== 'quote' && code !== 'identity')))) continue
     const label = reviewAdvice[code].find(([prefix]) => advice.startsWith(prefix))?.[1]
     const counts = code === 'alignment' ? alignmentIssues : evidenceIssues
@@ -509,7 +516,8 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
       ? projectStatistics(result.discovery, discoveryFields) : undefined
     const reviewed = consistent && action === 'review'
     const counts = reviewed ? reviewCounts(result) : undefined
-    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0, issueCodes: knownIssueCodes(result.issues ?? []),
+    return { action, status: result.status as string, issueCount: result.issues?.length ?? 0,
+      issueCodes: knownIssueCodes(result.issues ?? [], reviewed && result.status === 'revise'),
       ...(computed && action === 'series' && result.scope === 'diagnostic' && { scope: 'diagnostic' as const }),
       ...(consistent && result.status === 'revise' && (reviewed || action === 'analyze' || action === 'series') &&
         issueSummary(result.issues ?? [], reviewed, result.repair)),
@@ -656,11 +664,13 @@ function streamBlock(block?: StudyStreamEvent['content_block']): keyof BlockCoun
   return 'unknown'
 }
 
-async function runCli(home: string, prompt: string, target: StudyTarget, options: Options) {
+async function runCli(home: string, prompt: string, target: StudyTarget, options: Options, sources: StudySource[]) {
   const directory = join(home, 'project')
   mkdirSync(directory)
   const control = new AbortController()
-  const gateway = studyGateway(target, options.maxTurns, control.signal, options.baseline, options.outputTokens)
+  const gateway = studyGateway(target, options.maxTurns, control.signal, options.baseline, options.outputTokens, {
+    prompt, sources: sources.map(({ name, sha256 }) => ({ name, sha256 })),
+  })
   const expected = expectedStudyTools(options.baseline)
   const started = Date.now()
   try {
@@ -877,7 +887,7 @@ export async function runStudy(options: Options, activate: (home: string, output
     writeFileSync(join(options.out, 'prompt.txt'), prompt, { flag: 'wx' })
     const target = await activate(join(home, 'provider'), options.outputTokens)
     let result
-    try { result = await runCli(home, prompt, target, options) } finally { target.close() }
+    try { result = await runCli(home, prompt, target, options, data.sources) } finally { target.close() }
     const { answer, partialReport, readback, replay, ...record } = result
     const toolPath = join(home, 'tools.jsonl')
     const tools = existsSync(toolPath) ? readFileSync(toolPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
