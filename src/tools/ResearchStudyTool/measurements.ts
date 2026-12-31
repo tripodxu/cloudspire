@@ -75,6 +75,10 @@ function unit(s: string) {
   return units.get(s.normalize('NFKC').replace(/\s+/g, '').replace(/−/g, '-').replace(/\^(?=-?[12])/g, ''))
 }
 
+export function measurementDimension(symbol: string) {
+  return unit(symbol)?.dimension
+}
+
 // Both table metadata and an explicit paper level use this coordinate. An
 // unknown unit (undefined) differs from a known, incompatible one (null).
 export function numericLevel(type: 'pressure' | 'height' | 'depth', value: number, symbol: string) {

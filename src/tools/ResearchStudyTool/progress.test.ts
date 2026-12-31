@@ -5,6 +5,7 @@ import { collectStudyReceipts } from './receipts.js'
 import { runStudyAction, studyInput } from './study.js'
 import { stageSection } from './sections.js'
 import { studyHandoff, studyRestart } from './reportNotes.js'
+import { interruptedStudyReport } from './reviewBrief.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance } from '../../shared/researchRequest.js'
 import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
@@ -88,7 +89,9 @@ test('a capped delivery preserves the API failure and reports only verified prog
   expect(JSON.stringify(withStudyCutoff(error, [user, ...rows.slice(1)] as Message[]))).toContain('Unresolved objectives at the last review 1/1')
 })
 
-function interruptedPapers(options: { repair?: boolean, purpose?: 'design', file?: boolean, many?: boolean } = {}) {
+function interruptedPapers(options: {
+  repair?: boolean, purpose?: 'design', file?: boolean, many?: boolean, values?: boolean, passages?: string[],
+} = {}) {
   const rows = [{ ...user, message: { content: '请复核文献。' } }] as Message[]
   const ids = ['private_gap', 'private_effect', 'private_limit']
   const plan = { action: 'plan', purpose: options.purpose ?? 'literature',
@@ -105,7 +108,9 @@ function interruptedPapers(options: { repair?: boolean, purpose?: 'design', file
     const paper = { title: ['First fixture study', 'Second fixture study', 'Third fixture study'][index - 1]!,
       author: index === 1 ? 'A. Fixture' : 'B. Example', year: 2020 + index, doi: '10.0000/private-' + index }
     const scopeQuote = 'The private sample covers one interval.'
-    const quote = 'A distinct body finding in ' + paper.title + '.'
+    const quote = options.passages?.[index - 1] ?? (options.values
+      ? 'Observed rainfall was ' + (index === 1 ? '9.5' : '14.25') + ' mm. [private](https://example.invalid) 777'
+      : 'A distinct body finding in ' + paper.title + '.')
     const text = [paper.title, paper.author, paper.year, paper.doi, 'Results', scopeQuote,
       quote.replace('finding in', 'finding\nin')].join('\n')
     const name = 'private/' + index
@@ -134,6 +139,78 @@ function interruptedPapers(options: { repair?: boolean, purpose?: 'design', file
     [...rows, ...pair('accepted', 'ResearchStudy', request, JSON.stringify(value))] as Message[]
   return { result, complete, finding, gap, uncertain }
 }
+
+test('a separate partial report recovers grounded values and scope in plan order without echoing untrusted prose', () => {
+  for (const repair of [false, true]) {
+    const rows = interruptedPapers({ repair, values: true }).complete()
+    const before = JSON.stringify(rows)
+    const text = interruptedStudyReport(rows)
+    expect(text).toContain('科研部分报告')
+    expect(text).toMatch(/目标 1 · 受阻[\s\S]*目标 2 · 支持[\s\S]*目标 3 · 证据不足/u)
+    expect(text).toMatch(/来源 2 L7（范围 L6）.*14\.25 mm/u)
+    expect(text).toMatch(/来源 1 L7（范围 L6）.*9\.5 mm/u)
+    expect(text).toContain('下一步')
+    expect(text).not.toMatch(/private|fixture|missing|sample|10\.0000|both report|[a-f0-9]{12}|777|https?:/i)
+    expect(JSON.stringify(withStudyCutoff(cutoffError, rows))).not.toMatch(/14\.25 mm|9\.5 mm/)
+    expect(JSON.stringify(rows)).toBe(before)
+    expect(interruptedStudyReport([...rows, { ...user, uuid: 'later' }] as Message[])).toBeUndefined()
+  }
+})
+
+test('a level is a constraint, never a temperature or speed in an interrupted report', () => {
+  const rows = interruptedPapers({ passages: [
+    'At 850 hPa air temperature was 3 °C.',
+    '10 m wind speed was 15 m/s.',
+  ] }).complete()
+  const report = interruptedStudyReport(rows)
+  expect(report).toMatch(/850 hPa.*气温 3 °C/u)
+  expect(report).toMatch(/10 m.*风速 15 m\/s/u)
+  expect(report).not.toMatch(/气温 850|风速 10|850 hPa.*850 hPa/u)
+})
+
+test('a later rejected review leaves corrections only and cannot replay an earlier finding', () => {
+  const { complete, finding, gap, uncertain } = interruptedPapers({ values: true })
+  const previous = complete()
+  const request = { action: 'review', assessments: [
+    { ...finding, basis: { ...finding.basis, quote: 'Unverified or changed quotation.' } }, gap, uncertain,
+  ] }
+  const result = runStudyAction(studyInput.parse(request), previous)
+  expect(result.status).toBe('revise')
+  const after = (value: object) => [...previous, ...pair('retry', 'ResearchStudy', request, JSON.stringify(value))] as Message[]
+  const correction = interruptedStudyReport(after(result))
+  expect(correction).toContain('复核待更正')
+  expect(correction).toContain('目标 2')
+  expect(correction).not.toMatch(/支持|9\.5|14\.25|private|changed|777|http/i)
+  expect(interruptedStudyReport(after({ ...result, issues: [{ code: 'quote' }] }))).toBeUndefined()
+})
+
+test('a numeric report rechecks the original calculation, distinguishes an unresolved finding and expires after new evidence', () => {
+  const rows = [user, ...planned] as Message[]
+  const table = 'site,original,estimate\na,1,3\nb,2,1\nc,7,10'
+  const name = 'private-table'
+  rows.push(...pair('source', 'mcp__docs__get', { name }, JSON.stringify({
+    name, text: table, offset: 0, next: null, sha256: createHash('sha256').update(table).digest('hex'),
+  })) as Message[])
+  const source = collectStudyReceipts(rows).receipts.at(-1)!.id
+  const score = { action: 'analyze', objective: 'a', source, columns: { reference: 'original', estimate: 'estimate', keys: ['site'] } }
+  const calculated = runStudyAction(studyInput.parse(score), rows)
+  expect(calculated.status).toBe('computed')
+  const prior = rows.length
+  rows.push(...pair('score', 'ResearchStudy', score, JSON.stringify(calculated)) as Message[])
+  const check = { action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive',
+    claim: 'Private model claim 799', limitation: 'Missing repeat', basis: { id: calculated.id, metric: 'paired.mae' } }] }
+  const result = runStudyAction(studyInput.parse(check), rows)
+  expect(result.status).toBe('partial')
+  rows.push(...pair('audit', 'ResearchStudy', check, JSON.stringify(result)) as Message[])
+  const report = interruptedStudyReport(rows)
+  expect(report).toContain('Partial research report')
+  expect(report).toMatch(/Objective 1 · inconclusive[\s\S]*paired\.mae = 2\b/u)
+  expect(report).not.toMatch(/private|799|[a-f0-9]{12}|site,original/i)
+  expect(interruptedStudyReport([...rows, ...read] as Message[])).toBeUndefined()
+  const altered = { ...calculated, statistics: { paired: { mae: 788 } } }
+  expect(interruptedStudyReport([...rows.slice(0, prior), ...pair('score', 'ResearchStudy', score, JSON.stringify(altered)),
+    ...rows.slice(prior + 2)] as Message[])).toBeUndefined()
+})
 
 test('an interrupted literature turn can attempt a bounded review without replaying text or displacing delivery', () => {
   const completed = interruptedPapers().complete()
@@ -185,6 +262,15 @@ test('a long list of reviewed passages shows two locations per objective and mar
   expect(note).not.toContain('来源 3')
 })
 
+test('a missing file is reported independently of verified scientific findings', () => {
+  const rows = interruptedPapers({ file: true, values: true }).complete()
+  const report = interruptedStudyReport(rows)
+  expect(report).toContain('14.25 mm')
+  expect(report).toContain('未确认所请求的文件已交付')
+  expect(report).not.toMatch(/已回读核对的文件数|写入成功/)
+  expect(JSON.stringify(withStudyCutoff(cutoffError, rows))).not.toMatch(/来源 1|14\.25 mm/)
+})
+
 test('cut-off locators fail closed on legacy, tampered, superseded and out-of-scope reviews', () => {
   const { complete, result, finding, gap, uncertain } = interruptedPapers()
   const wrongQuote = { ...finding, basis: { ...finding.basis, quote: 'A false private quotation.' } }
@@ -195,7 +281,7 @@ test('cut-off locators fail closed on legacy, tampered, superseded and out-of-sc
     name, text, offset: 0, next: null, sha256: createHash('sha256').update(text).digest('hex'),
   }))
   const suspect = [
-    interruptedPapers({ purpose: 'design' }).complete(), interruptedPapers({ file: true }).complete(),
+    interruptedPapers({ purpose: 'design' }).complete(),
     complete({ ...result, readBack: 2 }),
     complete(result, { action: 'review', assessments: [wrongQuote, gap, uncertain] }),
     [...previous.slice(0, -2), ...changedSource, ...previous.slice(-2)] as Message[],
@@ -212,6 +298,7 @@ test('cut-off locators fail closed on legacy, tampered, superseded and out-of-sc
     suspect.push(complete(changed))
   }
   for (const rows of suspect) {
+    expect(interruptedStudyReport(rows)).toBeUndefined()
     const note = JSON.stringify(withStudyCutoff(cutoffError, rows).message.content)
     expect(note).toContain('API Error: limit')
     expect(note).not.toMatch(/目标 2 ·|来源 \d|L\d|private|fixture/i)

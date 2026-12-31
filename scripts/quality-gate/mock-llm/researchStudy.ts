@@ -32,11 +32,20 @@ function response(rows: Result[], key: string) {
   try { return JSON.parse(text(result).split(/\n+<system-reminder>/u, 1)[0]!) } catch { return }
 }
 
+function studyResults(request: MockRequest) {
+  return (request.messages ?? []).flatMap(m => m.role === 'user' && Array.isArray(m.content)
+    ? m.content.filter(block => block.type === 'tool_result' && block.tool_use_id?.startsWith(prefix)) : [])
+}
+
+export function studySynthesis(request: MockRequest) {
+  const review = response(studyResults(request), 'synthesis')
+  return review?.action === 'review' && review.status === 'partial' ? review : undefined
+}
+
 // One real main turn. The script can only learn receipt IDs through inspect
 // and analyze on the wire. It has no access to the study implementation.
 export function researchStudyReply(request: MockRequest, prompt: string): MockReply {
-  const rows = (request.messages ?? []).flatMap(m => m.role === 'user' && Array.isArray(m.content)
-    ? m.content.filter(block => block.type === 'tool_result' && block.tool_use_id?.startsWith(prefix)) : [])
+  const rows = studyResults(request)
   const done: MockReply = { kind: 'message', stopReason: 'end_turn', content: [
     { type: 'text', text: 'Study fixture complete. See DOI: 10.5555/unverified-fixture.' },
   ] }

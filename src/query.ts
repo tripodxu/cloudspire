@@ -63,6 +63,10 @@ import {
   normalizeMessagesForAPI,
   createSystemMessage,
   createAssistantAPIErrorMessage,
+  createAssistantMessage,
+  isEmptyMessageText,
+  INTERRUPT_MESSAGE,
+  INTERRUPT_MESSAGE_FOR_TOOL_USE,
   getMessagesAfterCompactBoundary,
   createToolUseSummaryMessage,
   createMicrocompactBoundaryMessage,
@@ -117,7 +121,8 @@ import { applyToolResultBudget } from './utils/toolResultStorage.js'
 import { recordContentReplacement } from './utils/sessionStorage.js'
 import { handleStopHooks } from './query/stopHooks.js'
 import { createStudyDeliveryGuard, createStudyDisplay, createStudyResponseTrace, guardStudyRetry } from './query/studyDisplay.js'
-import { reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
+import { interruptedStudyReport } from './tools/ResearchStudyTool/reviewBrief.js'
+import { emptyStudyResponse, reviewedReportReady, studyBudget, studyDeliveryFailure, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { reportRecovery, studyHandoff, studyRestart } from './tools/ResearchStudyTool/reportNotes.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
 import { buildQueryConfig } from './query/config.js'
@@ -735,6 +740,21 @@ async function* queryLoop(
     let attemptWithFallback = true
     let usedLocalCredit = false
     let contextRevoked = false
+    let canShowStudyReport = false
+    let pendingStudyError: AssistantMessage | undefined
+
+    // A local summary gets a fresh assistant ID. Leave the original terminal
+    // error last for the SDK, CLI exit status and desktop error indicator.
+    function* terminalFailure(error: AssistantMessage, cutoff = false) {
+      if (contextRevoked || toolUseContext.abortController.signal.aborted || error.error === 'authentication_failed') {
+        yield error
+        return
+      }
+      const content = canShowStudyReport && !needsFollowUp ? interruptedStudyReport(messagesForQuery) : undefined
+      if (content) yield createAssistantMessage({ content })
+      const failure = canShowStudyReport && !error.error ? { ...error, error: 'unknown' as const } : error
+      yield cutoff && !content ? withStudyCutoff(failure, messagesForQuery) : failure
+    }
 
     // Desktop-only prompt snapshot of the user context prepended below
     // (CLAUDE.md, currentDate, ...). Fire-and-forget; deduped per scope.
@@ -747,6 +767,8 @@ async function* queryLoop(
         let stopWatching: (() => void) | undefined
         try {
           let streamingFallbackOccured = false
+          canShowStudyReport = false
+          pendingStudyError = undefined
           queryCheckpoint('query_api_streaming_start')
           const projection = contextTurn && await contextTurn.prepare({
             systemPrompt, systemContext, userContext, toolUseContext, forkContextMessages: messagesForQuery,
@@ -771,6 +793,7 @@ async function* queryLoop(
           const visibleRows = projection?.messages ?? messagesForQuery
           const hasStudy = modelTools.some(tool => tool.name === 'ResearchStudy')
           const studyFilter = hasStudy ? studyPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
+          canShowStudyReport = !!studyFilter?.hasPlan && !projection && !retryStudy && !!nativeStudyTool(modelTools)
           const filter = hasStudy ? studyFilter
             : modelTools.some(tool => tool.name === 'ResearchLibrary')
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
@@ -809,7 +832,7 @@ async function* queryLoop(
           const guard = delivery ? createStudyDeliveryGuard() : undefined
           // A closed text block can precede a length stop. A final report
           // has no remaining request to complete that fragment.
-          const display = filter && createStudyDisplay(filter, canDiscard || delivery)
+          const display = filter && createStudyDisplay(filter, canDiscard || delivery || canShowStudyReport)
           // Spend the last, tool-free request on visible output. Adapters can
           // require thinking or suppress effort independently. Keep explicit
           // opt-outs and provider-specific numeric values intact.
@@ -922,6 +945,7 @@ async function* queryLoop(
             // with different ids and double up on full the tool_results
             if (streamingFallbackOccured) {
               display?.reset()
+              pendingStudyError = undefined
               streamingFallbackOccured = false
               // Yield tombstones for orphaned messages so they're removed from UI and transcript.
               // These partial messages (especially thinking blocks) have invalid signatures
@@ -1048,6 +1072,12 @@ async function* queryLoop(
                 (retryStudy && message.type === 'assistant' && message.isApiErrorMessage)) {
               withheld = true
             }
+            if (!withheld && canShowStudyReport && !needsFollowUp &&
+                message.type === 'assistant' && message.isApiErrorMessage) {
+              // Wait for the stream to close, just as for an exhausted retry.
+              pendingStudyError = message
+              withheld = true
+            }
             if (!withheld) {
               if (display && (yieldMessage.type === 'stream_event' || yieldMessage.type === 'assistant')) {
                 yield* display.push(yieldMessage)
@@ -1107,17 +1137,29 @@ async function* queryLoop(
             attemptWithFallback = true
             continue
           }
+          const noAnswer = (discardedWrite || canShowStudyReport) && !needsFollowUp &&
+            !assistantMessages.some(row => row.message.content.some(block =>
+              block.type === 'text' && !isEmptyMessageText(block.text) &&
+              block.text !== INTERRUPT_MESSAGE && block.text !== INTERRUPT_MESSAGE_FOR_TOOL_USE))
           if (display && !contextRevoked) {
-            yield* display.finish(delivery && isWithheldMaxOutputTokens(assistantMessages.at(-1)))
+            const last = assistantMessages.at(-1)
+            // Discard uncommitted success claims when delivery failed. A
+            // recoverable text continuation still needs its visible prefix.
+            const discard = !!guard?.blocked || (canShowStudyReport && toolUseContext.abortController.signal.aborted) ||
+              (!!noAnswer && !last?.isApiErrorMessage) ||
+              (!!last?.isApiErrorMessage && (delivery || (canShowStudyReport && !isWithheldMaxOutputTokens(last))))
+            yield* display.finish(discard)
           }
-          const emptyReport = discardedWrite && !assistantMessages.some(row =>
-            row.message.content.some(block => block.type === 'text' && block.text.trim()))
-          if ((guard?.blocked || emptyReport) && !assistantMessages.at(-1)?.isApiErrorMessage &&
+          if ((guard?.blocked || noAnswer) && !assistantMessages.at(-1)?.isApiErrorMessage &&
               !contextRevoked && !toolUseContext.abortController.signal.aborted) {
-            const failure = emptyReport && retryStudy ? retryStudy
-              : createAssistantAPIErrorMessage({ content: studyDeliveryFailure(messagesForQuery, !!discardedWrite) })
+            const failure = noAnswer && discardedWrite && retryStudy ? retryStudy
+              : createAssistantAPIErrorMessage({
+                content: guard?.blocked ? studyDeliveryFailure(messagesForQuery, !!discardedWrite)
+                  : emptyStudyResponse(messagesForQuery),
+                error: 'unknown',
+              })
             assistantMessages.push(failure)
-            if (!retryStudy) yield failure
+            if (!retryStudy) pendingStudyError = failure
           }
           queryCheckpoint('query_api_streaming_end')
           if (projection) {
@@ -1249,10 +1291,10 @@ async function* queryLoop(
         error instanceof ImageSizeError ||
         error instanceof ImageResizeError
       ) {
-        yield createAssistantAPIErrorMessage({
+        yield* terminalFailure(createAssistantAPIErrorMessage({
           content: error.message,
           businessErrorCode: BUSINESS_ERROR_CODES.IMAGE_TOO_LARGE,
-        })
+        }))
         return { reason: 'image_error' }
       }
 
@@ -1266,9 +1308,7 @@ async function* queryLoop(
       // by user]" — this path is a model/runtime failure, not a user action.
       // SDK consumers were seeing phantom interrupts on e.g. Node 18's missing
       // Array.prototype.with(), masking the actual cause.
-      yield createAssistantAPIErrorMessage({
-        content: errorMessage,
-      })
+      yield* terminalFailure(createAssistantAPIErrorMessage({ content: errorMessage }))
 
       // To help track down bugs, log loudly for ants
       logAntError('Query error', error)
@@ -1474,14 +1514,14 @@ async function* queryLoop(
         // so hooks have nothing meaningful to evaluate. Running stop hooks
         // on prompt-too-long creates a death spiral: error → hook blocking
         // → retry → error → … (the hook injects more tokens each cycle).
-        yield lastMessage
+        yield* terminalFailure(lastMessage)
         void executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: isWithheldMedia ? 'image_error' : 'prompt_too_long' }
       } else if (feature('CONTEXT_COLLAPSE') && isWithheld413) {
         // reactiveCompact compiled out but contextCollapse withheld and
         // couldn't recover (staged queue empty/stale). Surface. Same
         // early-return rationale — don't fall through to stop hooks.
-        yield lastMessage
+        yield* terminalFailure(lastMessage)
         void executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'prompt_too_long' }
       }
@@ -1556,7 +1596,7 @@ async function* queryLoop(
           }
           return { reason: 'aborted_streaming' }
         }
-        yield lastMessage
+        yield* terminalFailure(lastMessage)
         void executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'prompt_too_long' }
       }
@@ -1634,7 +1674,7 @@ async function* queryLoop(
         }
 
         // Recovery exhausted — surface the withheld error now.
-        yield delivery || studyResponse || mayResumeReport ? withStudyCutoff(lastMessage, messagesForQuery) : lastMessage
+        yield* terminalFailure(lastMessage, !!(delivery || studyResponse || mayResumeReport))
       }
 
       // Skip stop hooks when the last message is an API error (rate limit,
@@ -1642,6 +1682,7 @@ async function* queryLoop(
       // real response — hooks evaluating it create a death spiral:
       // error → hook blocking → retry → error → …
       if (lastMessage?.isApiErrorMessage) {
+        if (pendingStudyError === lastMessage) yield* terminalFailure(lastMessage)
         void executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: 'completed' }
       }

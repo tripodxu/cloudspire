@@ -25,6 +25,7 @@ import {
   type MockRequest,
 } from './scriptedModel'
 import { startMockLlmServer, type MockLlmServer, type RecordedRequest } from './server'
+import { studyCutoffReply } from './studyCutoff'
 import { LIVE_AGENT_FLOW_SCENARIOS } from '../agent-flow/liveScenarios'
 
 const AGENT_TOOLS = [{ name: 'Bash' }, { name: 'Write' }, { name: 'Read' }]
@@ -86,6 +87,20 @@ describe('scripted model', () => {
       ] }],
     } }] })
     expect(run(false)).toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  test('the cutoff fixture sends only thinking on every retry after a successful partial review', () => {
+    const script = 'MOCK_RESEARCH_STUDY ["north.txt","south.txt","literature"]'
+    const synthesis = '{"action":"review","status":"partial"}'
+    const send = (content: string, is_error = false) => studyCutoffReply({ messages: [
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_study_synthesis', content, is_error }] },
+      { role: 'user', content: 'A recovery message without any advertised tools.' },
+    ] }, script)
+    expect(send(synthesis)).toMatchObject({ stopReason: 'max_tokens', content: [{ type: 'thinking' }] })
+    expect(send(synthesis + '\n\n<system-reminder>Reminder</system-reminder>')).toEqual(send(synthesis))
+    expect(send(synthesis, true)).toMatchObject({ stopReason: 'end_turn' })
+    expect(send('{"action":"review","status":"revise"}')).toMatchObject({ stopReason: 'end_turn' })
+    expect(send('{"action":"inspect","status":"partial"}')).toMatchObject({ stopReason: 'end_turn' })
   })
 
   test('the weather research script only scores the latest complete case and cites both calculated deltas', () => {

@@ -218,6 +218,98 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       return calls[0]
     }
 
+    const { studyInput, runStudyAction } = await import('../tools/ResearchStudyTool/study.js')
+    const { createAssistantAPIErrorMessage } = await import('../utils/messages.js')
+    const prior = [user, reportPlan, reportStart]
+    const request = review.message.content[0]!
+    if (request.type !== 'tool_use') throw new Error('Missing test review')
+    const checked = runStudyAction(studyInput.parse(request.input), prior)
+    expect(checked.status).toBe('partial')
+    const verified = [...prior, review, createUserMessage({ sourceToolAssistantUUID: review.uuid, content: [
+      { type: 'tool_result', tool_use_id: 'review', content: JSON.stringify(checked) },
+    ] })]
+
+    for (const end of ['limit', 'empty', 'thinking', 'placeholder', 'blocked', 'failed', 'plainError',
+      'cancel', 'child', 'done', 'recover'] as const) {
+      let state = getDefaultAppState()
+      const context = {
+        ...(end === 'child' && { agentId: 'study-worker' }),
+        options: {
+          commands: [], debug: false, mainLoopModel: 'fixture-model',
+          tools: [ResearchStudyTool],
+          verbose: false, thinkingConfig: thinking,
+          mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
+          agentDefinitions: { activeAgents: [], allAgents: [] },
+        },
+        abortController: new AbortController(), readFileState: new Map(),
+        getAppState: () => state, setAppState: update => { state = update(state) },
+        setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
+        messages: [],
+      } as ToolUseContext
+      let calls = 0
+      const failure = createAssistantAPIErrorMessage({ content: 'API Error: unavailable', error: 'unknown' })
+      const run = query({
+        messages: verified.slice(), systemPrompt: asSystemPrompt([]),
+        userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns: end === 'recover' ? 4 : 1, toolUseContext: context,
+        canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
+        deps: {
+          async *callModel() {
+            ++calls
+            if (end === 'done' || (end === 'recover' && calls > 1)) {
+              yield createAssistantMessage({ content: 'Complete original response' })
+            } else if (end === 'failed' || end === 'child') {
+              if (end === 'failed') yield createAssistantMessage({ content: 'Unverified success.' })
+              yield failure
+            } else if (end === 'plainError') {
+              yield createAssistantAPIErrorMessage({ content: 'API Error: file size' })
+            } else if (end === 'placeholder') {
+              yield createAssistantMessage({ content: '<context>hidden content</context>' })
+            } else if (end === 'blocked') {
+              yield createAssistantMessage({ content: [
+                { type: 'text', text: 'Unverified success. File saved.', citations: [] },
+                { type: 'tool_use', name: ResearchStudyTool.name, id: 'late', input: { action: 'inspect' } },
+              ] })
+            } else if (end === 'empty') return
+            else {
+              yield createAssistantMessage({ content: [{ type: 'thinking', thinking: 'internal only', signature: 'opaque' }] })
+              if (end === 'cancel') context.abortController.abort('interrupt')
+              if (end !== 'thinking') {
+                yield createOutputLimitErrorMessage({ stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: false })
+              }
+            }
+          },
+          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+        },
+      })
+      const replies = []
+      for await (const row of run) {
+        if (row.type !== 'assistant') continue
+        for (const part of row.message.content) {
+          if (part.type === 'text') replies.push({ text: part.text, uuid: row.uuid, id: row.message.id,
+            failure: row.isApiErrorMessage, error: row.error })
+        }
+      }
+      expect(calls).toBe(end === 'recover' ? 2 : 1)
+      if (end === 'done' || end === 'recover') {
+        expect(replies.map(row => row.text)).toEqual(['Complete original response'])
+      } else if (end === 'cancel') expect(replies).toEqual([])
+      else if (end === 'child') expect(replies.map(row => row.text)).toEqual(['API Error: unavailable'])
+      else {
+        expect(replies).toHaveLength(2)
+        const [brief, error] = replies
+        expect(brief!.text).toContain('Partial research report')
+        expect(brief!.text).toContain('Objective 1 · blocked')
+        expect(brief!.text).not.toMatch(/private|internal|Insufficient evidence/i)
+        expect(brief!.failure).toBeFalsy()
+        expect(error!.failure).toBe(true)
+        expect(error!.error).toBeDefined()
+        expect(error!.uuid).not.toBe(brief!.uuid)
+        expect(error!.id).not.toBe(brief!.id)
+        if (end === 'limit') expect(error!.error).toBe('max_output_tokens')
+        if (end === 'failed') expect(error!.uuid).toBe(failure.uuid)
+      }
+    }
+
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'max'
     const normal = { thinkingConfig: thinking, tools: 1, effort: 'high', override: false, advisor: 'fixture-advisor' }
     expect(await capture(false, 1, 'high')).toMatchObject(normal)

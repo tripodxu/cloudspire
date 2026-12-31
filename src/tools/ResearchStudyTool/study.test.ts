@@ -6,6 +6,7 @@ import { ResearchStudyTool } from './ResearchStudyTool.js'
 import { fileStep } from './fileStep.js'
 import { collectStudyReceipts } from './receipts.js'
 import { studyPublicationFilter } from './publications.js'
+import { interruptedStudyReport } from './reviewBrief.js'
 
 const plan = { action: 'plan', purpose: 'analysis', objectives: [
   { id: 'a', question: 'Is this transferable?', test: 'Test held-out data', alternative: 'Temporal leakage' },
@@ -642,6 +643,11 @@ test('literature synthesis retains a contradictory third study, groups versions 
     }],
   })
   expect(JSON.stringify(report)).not.toMatch(/measured difference|10\.1234|Reader|contrary trial/)
+  const partial = interruptedStudyReport(s.rows as Message[])
+  expect(partial).toContain('proposed counterevidence')
+  expect(partial).toContain('Abstract only')
+  expect(partial?.match(/proposed support/g)).toHaveLength(3)
+  expect(partial).not.toMatch(/10\.1234|unavailable article|measured difference/)
   const filter = studyPublicationFilter(s.rows as Message[])!
   for (const { paper } of papers) expect(filter(paper.doi)).toBe(paper.doi)
   expect(filter(lead.paper.doi)).not.toContain(lead.paper.doi)
