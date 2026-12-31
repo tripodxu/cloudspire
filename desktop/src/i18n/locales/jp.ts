@@ -1214,6 +1214,7 @@ export const jp: Record<TranslationKey, string> = {
   "research.assistant.resourceReadNext": "同じ入力欄で「Read the papers you found」と続けて依頼できます。",
   "research.assistant.resourceExpand": "残り {count} 件を表示",
   "research.assistant.resourceNoMatch": "一覧に該当するファイルがありません。",
+  "research.assistant.resourceFallback": "ファイル名やメタデータはトピックに一致しません。参考用の表示です。",
   "research.assistant.resourceOneMore": "残りの 1 件を表示",
   "research.assistant.nextResources": "見つかった論文、スクリプト、メモについて質問…",
   "research.assistant.resource.paper": "論文",

@@ -100,6 +100,20 @@ it.each([true, false])('shows the focused inventory field and the limits of a lo
   expect(execute).toHaveBeenCalledTimes(1)
 })
 
+it('distinguishes a visible unmatched lead from a partial scan or a confirmed hit', async () => {
+  ready({ folder: { entries: [], more: false, coverage: {
+    directories: 1, scanned: 3, skipped: 0, candidates: 3, truncated: false,
+  }, resources: [
+    { name: 'wind.py', kind: 'code', size: 44, matched: ['wind'] },
+    { name: 'note.md', kind: 'note', size: 55, matched: [], fallback: true },
+  ] } })
+  show('Find resources about wind in ./work')
+  const row = await screen.findByText('note.md')
+  expect(row.closest('li')).toHaveTextContent(/No topic match/i)
+  expect(screen.getByText('wind.py').closest('li')).not.toHaveTextContent(/No topic match/i)
+  expect(screen.queryByText(/Partial list/i)).toBeNull()
+})
+
 it('shows discovery coverage, relative names, matching terms and a truncated selection without opening code', () => {
   useResearchChannel.setState({ active: {
     sessionId: 'chat', enabled: true, progress: {

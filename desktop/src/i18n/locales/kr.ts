@@ -1214,6 +1214,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.assistant.resourceReadNext": "같은 입력란에 “Read the papers you found”라고 요청할 수 있습니다.",
   "research.assistant.resourceExpand": "파일 {count}개 더 보기",
   "research.assistant.resourceNoMatch": "목록에서 조건에 맞는 파일을 찾지 못했습니다.",
+  "research.assistant.resourceFallback": "이름이나 메타데이터가 주제와 일치하지 않습니다. 참고용으로만 표시합니다.",
   "research.assistant.resourceOneMore": "파일 1개 더 보기",
   "research.assistant.nextResources": "찾은 논문, 스크립트, 메모에 대해 질문하세요…",
   "research.assistant.resource.paper": "논문",

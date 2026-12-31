@@ -21,6 +21,9 @@ function ResourceRow({ item, excerpt }: { item: FolderResource, excerpt?: Excerp
           </span>}
           {excerpt?.truncated && <Badge size="sm" variant="outline">{t('research.assistant.resourcePreviewLimit')}</Badge>}
         </div>
+        {item.fallback && (
+          <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.resourceFallback')}</p>
+        )}
         {!!item.matched.length && (
           <p className="text-xs text-[var(--color-text-secondary)]">
             {t('research.assistant.resourceMatches', { terms: item.matched.join(' · ') })}
@@ -73,7 +76,7 @@ export function FolderResources({ coverage, resources, more, reading }: Resource
       </div>}
       {!!rows.length && <ul className="divide-y divide-[var(--color-border-separator)]">{rows.slice(0, limit)}</ul>}
       {rows.length > limit && <details>
-        <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+        <summary className="w-fit cursor-pointer rounded-[var(--radius-sm)] px-1 py-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {rows.length - limit === 1 ? t('research.assistant.resourceOneMore')
             : t('research.assistant.resourceExpand', { count: rows.length - limit })}
         </summary>

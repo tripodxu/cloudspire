@@ -1212,6 +1212,7 @@ export const en = {
   "research.assistant.resourceReadNext": "Ask here to “Read the papers you found”.",
   "research.assistant.resourceExpand": "Show {count} more files",
   "research.assistant.resourceNoMatch": "No listed file matches this request.",
+  "research.assistant.resourceFallback": "No topic match in the name or metadata. Listed for reference.",
   "research.assistant.resourceOneMore": "Show 1 more file",
   "research.assistant.nextResources": "Ask to read a paper, script or note from these results…",
   "research.assistant.resource.paper": "Paper",

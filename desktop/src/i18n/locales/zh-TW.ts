@@ -1214,6 +1214,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.assistant.resourceReadNext": "可以接著問「讀剛才找到的論文」。",
   "research.assistant.resourceExpand": "另有 {count} 個檔案",
   "research.assistant.resourceNoMatch": "清單中沒有符合這些條件的檔案。",
+  "research.assistant.resourceFallback": "檔名和中繼資料未符合主題，僅列出供參考",
   "research.assistant.resourceOneMore": "再顯示 1 個檔案",
   "research.assistant.nextResources": "可以指定主題，追問剛才找到的論文、腳本或筆記…",
   "research.assistant.resource.paper": "論文",

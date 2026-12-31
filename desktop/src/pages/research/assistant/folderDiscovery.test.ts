@@ -73,6 +73,21 @@ test('common question words do not outweigh an explicit topic and year', async (
   expect(result?.resources).toEqual([expect.objectContaining({ name: 'library/2018.pdf', matched: ['storm', '2018'] })])
 })
 
+test('separates intentional topic filtering, unranked leads and actual scan or display limits', async () => {
+  const rows = [paper('rainfall.pdf'), paper('wind.pdf'), { kind: 'code' as const, name: 'ocean.py', size: 40 }]
+  list.mockResolvedValueOnce(inventory(rows))
+  const filtered = await discoverFolder('/work', '查找与降水相关的论文和脚本', signal)
+  expect(filtered?.coverage).toMatchObject({ candidates: 3, truncated: false })
+  expect(filtered?.resources).toEqual([
+    expect.objectContaining({ name: 'rainfall.pdf', matched: ['rainfall'] }),
+    expect.objectContaining({ name: 'ocean.py', fallback: true, matched: [] }),
+  ])
+  list.mockResolvedValueOnce(inventory(rows, true))
+  expect((await discoverFolder('/work', '查找与降水相关的论文和脚本', signal))?.coverage.truncated).toBe(true)
+  list.mockResolvedValueOnce(inventory(Array.from({ length: 9 }, (_, i) => paper('rainfall_' + i + '.pdf'))))
+  expect((await discoverFolder('/work', 'rainfall papers', signal))?.coverage.truncated).toBe(true)
+})
+
 test('matches bilingual topics in original titles and filenames without rewarding repeated aliases or substrings', async () => {
   list.mockResolvedValue(inventory([
     paper('a.pdf', 'Assistant training metrics'), paper('b.pdf', 'SST and sea surface temperature'),

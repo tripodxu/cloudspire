@@ -9,7 +9,11 @@ import { passageMatcher } from './passageMatch'
 import { folderListingScope, folderSubjects } from './intent'
 import { AssistantSourceError } from './sources'
 
-export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & { matched: string[] }
+export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & {
+  matched: string[]
+  /** Listed for orientation only. Filename and metadata did not match the topic. */
+  fallback?: true
+}
 export type FolderDiscovery = {
   paths: string[]
   papers: { path: string }[]
@@ -157,10 +161,13 @@ export async function discoverFolder(
     seen.add(key)
     return { path, ...rank(row, terms) }
   }).sort((a, b) => b.score - a.score || (a.item.name < b.item.name ? -1 : 1))
+  let truncated = listing.coverage.truncated
   const select = (limit: number, ...kinds: ResourceKind[]) => {
     const group = ranked.filter(row => kinds.includes(row.item.kind))
     const hits = group.filter(row => row.score > 0)
-    return (hits.length ? hits : group).slice(0, limit)
+    const candidates = hits.length ? hits : group
+    truncated ||= candidates.length > limit
+    return candidates.slice(0, limit)
   }
   const kinds = folderSubjects(question)
   const specific = scope === 'auto' && (kinds.papers || kinds.code || kinds.notes)
@@ -178,20 +185,14 @@ export async function discoverFolder(
   // inspect their headers or offer their originals to a mixed study.
   const eligible = (row: typeof ranked[number]) => scope === 'data' || !directed || row.score > 0
   const headers = data.filter(eligible)
-  const included = ranked.filter(({ item }) => {
-    if (!specific) return true
-    if (item.kind === 'paper') return kinds.papers
-    if (item.kind === 'code') return kinds.code
-    if (item.kind === 'table' || item.kind === 'dataset') return kinds.data
-    return kinds.notes
-  })
   return {
     versions, directed, queries: searchTerms(terms),
     paths: headers.map(row => row.path),
     papers: papers.filter(eligible).map(({ path }) => ({ path })),
     tablesOnly: headers.length > 0 && headers.every(row => row.item.kind === 'table'),
     more: listing.coverage.truncated || (!specific || kinds.data) && allData.length > headers.length,
-    resources: ranked.filter(row => selected.has(row)).map(row => row.item),
-    coverage: { ...listing.coverage, truncated: listing.coverage.truncated || selected.size < included.length },
+    resources: ranked.filter(row => selected.has(row)).map(row =>
+      !eligible(row) ? { ...row.item, fallback: true } : row.item),
+    coverage: { ...listing.coverage, truncated },
   }
 }
