@@ -816,7 +816,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     const repair = reviewRepair(history, input, issues)
     const next = [
       !repair && 'No repair ticket. Submit all objectives without resume. Correct or remove invalid evidence links.',
-      repairs.some(row => row.checkedMetric) && 'If checkedMetric fits this objective, copy it unchanged into basis. For one sample use inconclusive with a limitation and omit check. State what the sample shows separately. Recomputing it cannot give independent confirmation.',
+      repairs.some(row => row.checkedMetric) && 'If checkedMetric fits this objective, use a listed reuse=basis and omit basis, or copy checkedMetric into basis without reuse. For one sample use inconclusive with a limitation and omit check. State what the sample shows separately. Recomputing it cannot give independent confirmation.',
       repairs.some(row => row.diagnostics) && diagnosticAdvice,
       repairs.some(row => row.runs) && 'For a matching run, use its id and a unique exact output quote in basis. A program run alone cannot verify a metric or establish independent replication.',
       repairs.some(row => row.calculations.length) && 'Use a listed calculation only for its objective and sample. Set metric to one matching numeric path, without statistics. Remove invalid links even from qualified claims. If none fits, recompute or mark blocked with a specific limitation.',

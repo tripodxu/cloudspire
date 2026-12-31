@@ -2,7 +2,7 @@ import { z } from 'zod/v4'
 import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
-import { reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
+import { qualifiedMeasurement, retainableMeasurement, reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
 import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
 import type { UIMessage } from '@/types/chat'
 import type { TranslationKey } from '@/i18n'
@@ -42,7 +42,7 @@ const ticket = z.object({
 })
 const correction = z.object({
   repair: ticket,
-  issues: z.array(z.object({ objective: id, link: z.string().optional() })).min(1).max(256),
+  issues: z.array(z.object({ objective: id, code: z.string().optional(), link: z.string().optional() })).min(1).max(256),
 })
 const recheck = z.object({ objectives: z.array(id).max(8) })
 const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional() })
@@ -111,10 +111,13 @@ function offeredRepair(rows: Rows, ids: string[], data: Record<string, unknown>)
   const { repair, issues } = parsed.data
   if (!sameIds([...repair.keep, ...repair.replace], ids) ||
       !sameIds(repair.replace, [...new Set(issues.map(issue => issue.objective))])) return
-  // Reuse is limited to the unaffected original passage opposite a failed
-  // link. Neither the failed passage nor an unrelated source can be carried.
+  // The native tool can retain an unaffected paper link or a measurement
+  // with only an independence objection. A new review must bind either one.
   for (const { id, link } of repair.reuse ?? []) {
-    const retained = rows.find(row => row.id === id)?.[link]
+    const row = rows.find(row => row.id === id)
+    if (!row || !repair.replace.includes(id)) return
+    if (link === 'basis' && retainableMeasurement(row, issues)) continue
+    const retained = row[link]
     const bad = new Set(issues.filter(issue => issue.objective === id && issue.link).map(issue => issue.link))
     if (!retained?.paper || !retained.quote || bad.size !== 1 || !bad.has(link === 'basis' ? 'check' : 'basis')) return
   }
@@ -138,7 +141,9 @@ function requestedRows(input: unknown, ids: string[], prior?: Repair): Rows | un
     if (reuse) {
       if (row.papers || row[reuse] || !rows[index]![reuse] ||
           !prior.ticket.reuse?.some(entry => entry.id === row.id && entry.link === reuse)) return
-      row[reuse] = rows[index]![reuse]
+      const retained = rows[index]![reuse]!
+      if (!retained.paper && !qualifiedMeasurement(row)) return
+      row[reuse] = retained
     }
     rows[index] = row
   }

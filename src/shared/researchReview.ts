@@ -4,6 +4,26 @@
 const receipt = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
 const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 
+// An independence objection can leave the measured fact intact. This
+// only prepares a new review. The original is checked against current data.
+export function retainableMeasurement(
+  row: { id: string, verdict: string, papers?: unknown, basis?: {
+    metric?: string, observation?: unknown, quote?: string, paper?: unknown,
+  } },
+  issues: readonly { objective?: string, code?: string, link?: string }[],
+) {
+  const { basis } = row
+  if (!basis || row.papers || basis.paper || basis.quote !== undefined ||
+      (row.verdict !== 'supported' && row.verdict !== 'refuted') ||
+      Boolean(basis.metric) === Boolean(basis.observation)) return false
+  const flagged = issues.filter(issue => issue.objective === row.id)
+  return flagged.length > 0 && flagged.every(issue => issue.code === 'dependent' && issue.link === undefined)
+}
+
+export function qualifiedMeasurement(row: { verdict: string, check?: unknown, limitation?: string }) {
+  return row.verdict === 'inconclusive' && !!row.limitation && !row.check
+}
+
 export function reviewMethodsFor(rows: { verdict?: unknown, links?: unknown }[]) {
   let scopes = 0
   const counts = { calculations: 0, programs: 0, observations: 0, excerpts: 0, papers: 0, sameInput: 0 }

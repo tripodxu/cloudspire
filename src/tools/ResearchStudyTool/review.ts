@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { fingerprint } from '../../services/research/context/history.js'
+import { qualifiedMeasurement, retainableMeasurement } from '../../shared/researchReview.js'
 import { affectedGoals, verifiedReadBack, type collectStudyReceipts } from './receipts.js'
 import { evidenceLink, paperFinding, receiptId, type StudySources } from './sources.js'
 
@@ -11,7 +12,7 @@ function reviewSchema(link: typeof evidenceLink) {
     resume: receiptId.optional().describe('Use the most recent repair.id to replace only flagged assessments. Omit for a complete review.'),
     assessments: z.array(z.strictObject({
       id: objective, verdict: z.enum(['supported', 'refuted', 'inconclusive', 'blocked']),
-      reuse: z.enum(['basis', 'check']).optional().describe('Only with resume. Keep the listed original paper link for this objective and omit that field. It will be rechecked.'),
+      reuse: z.enum(['basis', 'check']).optional().describe('Only with resume. Omit the listed side to retain and recheck it. For one sample use reuse=basis, inconclusive and a limitation without check.'),
       papers: z.array(paperFinding).min(1).max(8).optional()
         .describe('Literature only. Use instead of basis/check to compare original papers against the same claim.'),
       claim: note, basis: link.optional(), check: link.optional(), limitation: note.optional(), change: note.optional(),
@@ -97,6 +98,7 @@ export function reviewFiles(
   }
   return { checked, reports, objectives }
 }
+type RepairIssue = { objective?: string, code?: string, link?: ReviewLink }
 type Prior = { input: Review, id: string, index: number, replace: string[], reuse?: { id: string, link: Side }[] }
 
 function key(scope: string, input: Review) {
@@ -106,7 +108,7 @@ function key(scope: string, input: Review) {
 // This is a convenience for preparing a new request, never authorization
 // for a verdict. All assessments and delivery receipts are checked again.
 export function reviewRepair(
-  history: History, input: Review, issues: { objective?: string, link?: ReviewLink }[], allowReuse = true,
+  history: History, input: Review, issues: RepairIssue[], allowReuse = true,
 ) {
   if (history.truncated || !history.turnScope || issues.some(issue => !issue.objective)) return
   const flagged = new Set(issues.map(issue => issue.objective))
@@ -115,18 +117,23 @@ export function reviewRepair(
   // Offer only the unaffected paper link opposite a failed link in this
   // same comparison. No claims, excerpts or source identifiers are copied
   // into the response, and no evidence is restored implicitly.
-  const reuse = allowReuse ? input.assessments.flatMap(row => {
+  const paperLinks = allowReuse ? input.assessments.flatMap(row => {
     const bad = new Set(issues.filter(issue => issue.objective === row.id && issue.link).map(issue => issue.link))
     if (row.papers || bad.size !== 1 || !(bad.has('basis') || bad.has('check'))) return []
     const link: Side = bad.has('check') ? 'basis' : 'check'
     return row[link]?.paper && row[link]?.quote ? [{ id: row.id, link }] : []
   }) : []
+  // Existing paper tickets (including mixed histories) must replay byte for byte.
+  const reuse = !allowReuse || paperLinks.length ? paperLinks : input.assessments
+    .filter(row => retainableMeasurement(row, issues))
+    .map(row => ({ id: row.id, link: 'basis' as const }))
   if (!flagged.size || (!keep.length && !reuse.length)) return
   return {
     id: key(history.turnScope, input), keep, replace: ids.filter(id => flagged.has(id)),
     ...(reuse.length && { reuse }),
     next: 'Send one short review with resume set to this id and complete replacements for the flagged assessments only. Leave deliveries out. Every row will be rechecked.' +
-      (reuse.length ? ' To retain a listed paper link, set reuse on that replacement to the listed side and omit that side. Correct or remove the bad link.' : ''),
+      (paperLinks.length ? ' To retain a listed paper link, set reuse on that replacement to the listed side and omit that side. Correct or remove the bad link.'
+        : reuse.length ? ' For a listed measurement, set reuse to basis with verdict inconclusive and a limitation. Omit basis and check. An observation is not independent confirmation.' : ''),
   }
 }
 
@@ -139,7 +146,8 @@ function combine(input: Review, prior: Prior | undefined, before: number): Revie
     if (reuse) {
       if (row.papers || row[reuse] || !prior.reuse?.some(item => item.id === row.id && item.link === reuse)) return
       const previous = prior.input.assessments.find(item => item.id === row.id)?.[reuse]
-      if (!previous?.paper || !previous.quote) return
+      if (!previous) return
+      if (!(previous.paper && previous.quote) && (reuse !== 'basis' || !qualifiedMeasurement(row))) return
       row[reuse] = previous
     }
     updates.set(row.id, row)
@@ -160,7 +168,7 @@ export function fullReview(history: History, input: Review, before = Infinity) {
     const parsed = review.safeParse(entry.input)
     const complete = parsed.success && combine(parsed.data, prior, entry.started)
     prior = undefined
-    const receipt = entry.result as { action?: string, status?: string, issues?: { objective?: string, link?: ReviewLink }[], repair?: unknown }
+    const receipt = entry.result as { action?: string, status?: string, issues?: RepairIssue[], repair?: unknown }
     if (!complete || receipt.action !== 'review' || receipt.status !== 'revise' || !receipt.repair ||
         !Array.isArray(receipt.issues) || receipt.issues.some(issue => !issue || typeof issue.objective !== 'string' ||
           (issue.link !== undefined && issue.link !== 'basis' && issue.link !== 'check' &&

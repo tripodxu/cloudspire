@@ -88,6 +88,50 @@ test('calculation receipts identify their objective even when two goals use the 
   expect(replay(row => { row.objective = 'a' }).status).toBe('revise')
 })
 
+test('one verified measurement survives a dependent comparison as a qualified finding without restating numbers', () => {
+  const s = session()
+  const source = s.read(dataset, 'clock,signal\n2025-05-03T02:00Z,4\n2025-05-03T03:00Z,6')
+  const { id } = s.run({ action: 'series', objective: 'a', source, series: {
+    time: 'clock', value: 'signal', stamp: 'instant', stepMinutes: 60, at: ['2025-05-03T02:00Z', '2025-05-03T03:00Z'],
+  } })
+  const point = (utc: string, value: number) => ({ id, observation: { column: 'signal', utc, value } })
+  const first = point('2025-05-03T02:00Z', 4), second = point('2025-05-03T03:00Z', 6)
+  const ticket = s.review({ ...open, verdict: 'supported', basis: first, check: second })
+  expect(ticket).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }],
+    repair: { keep: [], replace: ['a'], reuse: [{ id: 'a', link: 'basis' }] } })
+  expect(JSON.stringify(ticket.repair)).not.toMatch(/2025|signal|"value"|Signal unclear/)
+  const change = { action: 'review', resume: (ticket.repair as { id: string }).id, assessments: [{ ...open, reuse: 'basis' }] }
+  expect(s.run(change)).toMatchObject({ status: 'partial', assessments: [{ verdict: 'inconclusive',
+    links: [{ via: 'observation', id, row: 1, value: 4 }] }] })
+  expect(s.run(change)).toMatchObject({ status: 'revise', restart: { reason: 'resume' } })
+})
+
+test('a retained measurement is rechecked, never decisive and never a replacement for new evidence', () => {
+  for (const mode of ['valid', 'missing', 'decisive', 'repeat', 'side', 'changed', 'wrong', 'foreign']) {
+    const s = session(mode === 'foreign' ? ['a', 'b'] : ['a'])
+    const score = s.score()
+    const basis = { id: score.id, metric: 'paired.mae', value: mode === 'wrong' ? 99 : 2 }
+    const check = { id: score.id, metric: 'paired.rmse' }
+    const rejected = { ...open, verdict: 'refuted', basis, check }
+    const failure = mode === 'foreign' ? s.review(open, { ...rejected, id: 'b' }) : s.review(rejected)
+    const ticket = failure.repair as { id: string, reuse?: unknown } | undefined
+    if (mode === 'wrong' || mode === 'foreign') {
+      expect(ticket?.reuse).toBeUndefined()
+      continue
+    }
+    expect(ticket?.reuse).toEqual([{ id: 'a', link: 'basis' }])
+    if (mode === 'changed') s.read(dataset, 'private,estimate\n1,2\n4,9')
+    const patch = { ...open, reuse: mode === 'side' ? 'check' : 'basis',
+      ...(mode === 'missing' && { limitation: undefined }),
+      ...(mode === 'decisive' && { verdict: 'supported' }),
+      ...(mode === 'repeat' && { check }) }
+    const fixed = s.run({ action: 'review', resume: ticket!.id, assessments: [patch] })
+    if (mode === 'valid') {
+      expect(fixed).toMatchObject({ status: 'partial', assessments: [{ links: [{ via: 'calculation', metric: 'paired.mae', value: 2 }] }] })
+    } else expect(fixed.status).toBe('revise')
+  }
+})
+
 test('a failed cross-check can keep a verified metric for the right objective without asserting independence', () => {
   const s = session(['a', 'b'])
   const score = s.score()

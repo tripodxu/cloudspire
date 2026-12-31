@@ -275,6 +275,26 @@ it('matches the requested metric and optional exact value within a calculation r
   expect(status('paired.mae', 4)).toBe('unverified')
 })
 
+it('restores a measurement only after an explicit qualified correction of a dependent check', () => {
+  const id = 'a'.repeat(24), resume = 'c'.repeat(24)
+  const score = pair('compute', { action: 'analyze', objective: 't' },
+    { action: 'analyze', status: 'computed', objective: 't', id })
+  function status(code = 'dependent', patch: object = {}, metric = 'mean') {
+    const ticket = pair('reject', { action: 'review', assessments: [assessment('t', 'supported')] },
+      { action: 'review', status: 'revise', issues: [{ code, objective: 't' }],
+        repair: { id: resume, keep: [], replace: ['t'], reuse: [{ id: 't', link: 'basis' }] } })
+    return studyPath([user, plan, result, ...score, ...ticket, ...pair('retain',
+      { action: 'review', resume, assessments: [{ ...assessment('t', 'inconclusive'), reuse: 'basis', ...patch }] },
+      { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
+        links: [{ id, via: 'calculation', metric, value: 3 }] }] })])?.review?.status
+  }
+  expect(status()).toBe('checked')
+  expect(status('objective')).toBe('unverified')
+  expect(status('dependent', { limitation: undefined })).toBe('unverified')
+  expect(status('dependent', { reuse: 'check' })).toBe('unverified')
+  expect(status('dependent', {}, 'max.value')).toBe('unverified')
+})
+
 it('matches a point to its value, instant and available series column across equivalent time zones', () => {
   const id = 'a'.repeat(24), utc = '2024-06-10T04:00:00.000Z'
   const point = { utc, row: 2, value: 4 }
