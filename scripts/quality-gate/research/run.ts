@@ -8,6 +8,7 @@ import { candidateRoot, RESEARCH_BASE } from './baseline.js'
 
 const folder = 'scripts/quality-gate/research/'
 const mock = 'scripts/quality-gate/mock-llm/'
+const desktopSmoke = 'scripts/quality-gate/desktop-smoke/'
 const bun = [process.execPath, '--no-env-file']
 const test = [...bun, 'test', '--max-concurrency=1']
 type Job = { id: string; command: string[]; desktop?: boolean; browser?: boolean; record?: boolean; env?: Record<string, string> }
@@ -80,7 +81,8 @@ const groups: Record<string, Job[]> = {
       env: { CLOUDSPIRE_GITHUB_REPLAY_BENCH: '1' },
     },
     tests('github-edges', './src/server/services/research/github/edges.test.ts',
-      './src/server/services/research/github/sync.test.ts', './src/server/services/research/github/store.test.ts'),
+      './src/server/services/research/github/sync.test.ts', './src/server/services/research/github/store.test.ts',
+      './src/server/services/research/github/history.test.ts', './src/server/api/research/github.test.ts'),
   ],
   brainstorm: [{
     ...tests('comparison', '--timeout=35000', './src/server/services/research/brainstorm/comparison.test.ts'),
@@ -90,6 +92,15 @@ const groups: Record<string, Job[]> = {
     id: 'mock-' + name, command: [...bun, 'run', mock + 'index.ts', '--only', 'mock-' + name],
   })),
   ui: [{ id: 'ui', browser: true, command: [...bun, folder + 'desktop.ts', '--full'] }],
+  workflow: [
+    { id: 'assistant', browser: true, command: [...bun, folder + 'desktop.ts', '--assistant-compute'] },
+    { id: 'question', browser: true, command: [...bun, desktopSmoke + 'deterministic-cli.ts',
+      '--artifact-dir', 'artifacts/desktop-ui-smoke/question', '--research-question-only'] },
+    { id: 'memory', browser: true, command: [...bun, desktopSmoke + 'deterministic-cli.ts',
+      '--artifact-dir', 'artifacts/desktop-ui-smoke/memory', '--research-context-only'] },
+    { id: 'library', browser: true, command: [...bun, desktopSmoke + 'paper-library.ts', '--agent-turn', '--locales'] },
+    { id: 'tree', browser: true, command: [...bun, folder + 'desktop.ts', '--tree'] },
+  ],
   appearance: [{ id: 'appearance', browser: true, command: [...bun, folder + 'desktop.ts', '--full', '--only', 'appearance'] }],
   // The repository's verify lane can build native products. It is never
   // implied by any benchmark, UI, mock, or non-native group.

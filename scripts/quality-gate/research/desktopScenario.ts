@@ -84,7 +84,7 @@ const contains = (selector: string, text: string) => one(selector) + '?.innerTex
 const nav = '[data-testid="sidebar-primary-nav"]'
 const dialog = '[role="dialog"]'
 const named = (scope: string, label: string) => scope + '[aria-label=' + quote(label) + ']'
-const brainstorm = dialog + '[aria-label="Research Brainstorm"]'
+const brainstorm = dialog + '[aria-label="Brainstorm"]'
 const library = dialog + '[aria-label="Original PDF"]'
 const git = dialog + '[aria-label="Verify source"]'
 
@@ -560,7 +560,7 @@ async function promptHistory() {
 async function modelTree() {
   const { correction, directions, findings, recheck, treeQuestion } = await import('./desktopTree')
   const off = { papers: false, github: false, brainstorm: false }
-  const active = { ...off, brainstorm: true }
+  const active = { papers: true, github: true, brainstorm: true }
   const toggle = researchSwitches('科研创新') + '[0]'
   const tree = named(dialog, '研究树')
   const details = named(tree + ' section', '节点详情')
@@ -578,19 +578,17 @@ async function modelTree() {
   await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, '研究树：' + treeQuestion)
   await step('wait', 'button[aria-label="运行"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
-  await wait(one(tree + ' textarea') + '?.value===' + quote(treeQuestion))
-  await click('创建研究树', tree)
-  await wait(contains(selected, treeQuestion) + ' && ' + contains(tree, '0 次模型调用'))
-  await observe('question only', active)
+  await wait(contains(selected, treeQuestion) + ' && ' + contains(tree, '树内任务调用模型 0 次'))
+  await observe('question only', active, 0, 'offline')
   await click('从这里继续', details)
   await wait(model + '?.checked===false && ' + all(details + ' textarea') + '[1]?.value==="" && (' + start + ')?.disabled')
   await activate(model, 'Space')
   await wait(model + '?.checked && ' + contains(details, '模型意见不能替代实验复算') + ' && !(' + start + ')?.disabled')
   await shot('tree-model-opt-in')
   await activate(start)
-  await wait(contains(tree, '0/2 个方向已处理') + ' && ' + contains(tree, '探索中') + ' && ' + contains(tree, '3 次模型调用'))
+  await wait(contains(tree, '0/2 个方向已处理') + ' && ' + contains(tree, '探索中') + ' && ' + contains(tree, '树内任务调用模型 3 次'))
   await shot('tree-running')
-  await wait(contains(tree, '7 次模型调用') + ' && !!' + node('独立校验', recheck) +
+  await wait(contains(tree, '树内任务调用模型 7 次') + ' && !!' + node('独立校验', recheck) +
     ' && !!' + node('修正分支', correction) + ' && ' + directions.map(text => '!!' + node('研究方向', text)).join(' && '))
   await activate(node('阶段结论', findings[0].hypothesis), 'Enter')
   await wait(contains(details, '已有修正，待重查') + ' && (' + button('从这里继续', details) + ')?.disabled')
@@ -618,14 +616,14 @@ async function modelTree() {
     ' && ' + contains(selected, '待核验') + ' && ' + contains(details, '执行者') +
     ' && ' + contains(details, '假设和结论仍待核验'))
   await shot('tree-revised-finding')
-  await observe('reviewed without source access', active)
+  await observe('reviewed without source access', active, 0, 'offline')
   await step('press', 'Escape')
   await wait('!' + one(tree))
   const summary = '待核验 · ' + findings[2].hypothesis
   await wait('!!(' + button(summary) + ') && !(' + button('待核验 · ' + findings[0].hypothesis) + ')')
   await shot('tree-chat-summary')
   await click(summary)
-  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '7 次模型调用'))
+  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '树内任务调用模型 7 次'))
   await step('press', 'Escape')
   await wait('!' + one(tree))
   // Use the number shown by the conversation, not the visual sort position.
@@ -636,7 +634,7 @@ async function modelTree() {
   await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, '研究树 #' + ordinal + '：' + question)
   await step('wait', 'button[aria-label="运行"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
-  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '7 次模型调用') +
+  await wait(contains(selected, findings[2].hypothesis) + ' && ' + contains(tree, '树内任务调用模型 7 次') +
     ' && ' + one(details + ' textarea') + '?.value.endsWith(' + quote(question) + ') && ' + model + '?.checked===false')
   await wait(one(details + ' select option:checked') + '?.textContent.startsWith(' + quote('#' + ordinal + ' · ') + ')' +
     ' && (el => el.scrollHeight - el.scrollTop <= el.clientHeight + 1)(' + one(details + ' textarea') + ')')
@@ -644,7 +642,7 @@ async function modelTree() {
   await shot('tree-chat-follow-up')
   await step('press', 'Escape')
   await wait('!' + one(tree))
-  await observe('follow-up retained the selected node', active)
+  await observe('follow-up retained the selected node', active, 0, 'offline')
   await activate(toggle, 'Space')
   await observe('model tree disabled', off)
   assert.deepEqual(await promptHistory(), [], 'Tree-only prompts must stay out of ordinary history')
@@ -654,7 +652,7 @@ async function modelTree() {
 // No form values, research endpoints, grants or store mutations are injected.
 async function assistant() {
   const off = { papers: false, github: false, brainstorm: false }
-  const active = { ...off, papers: true, brainstorm: true }
+  const active = { papers: true, github: true, brainstorm: true }
   const switches = researchSwitches('Research Brainstorm')
   const toggle = switches + '[0]'
   const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
@@ -676,8 +674,25 @@ async function assistant() {
   await shot('assistant-composer')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait('!!' + one(response + '[data-stage="ready"]') + ' && ' + mainOnly)
-  await observe('assistant paper and study', active, 1)
+  await observe('assistant paper and study', active, 1, 'offline')
+  await wait(contains(response, 'Recorded automatically'))
   await shot('assistant-result')
+  const group = await researchNav()
+  await click('Brainstorm', group)
+  await wait(contains(brainstorm, 'The 24-hour rainfall total may reach 35 mm.') + ' && !' +
+    one(brainstorm + ' select') + ' && !' + one(brainstorm + ' textarea'))
+  await shot('assistant-brainstorm')
+  await click('Back to research chat', brainstorm)
+  await wait(mainOnly + ' && ' + toggle + '?.checked')
+  await click('Research library', group)
+  const papers = named('section', 'Research library')
+  await wait('!!(' + button('Use selection in chat', papers) + ') && !(' + button('Open project library', papers) + ')')
+  await observe('same selection in the library', active, 1, 'offline')
+  await shot('assistant-library')
+  await click('Use selection in chat', papers)
+  await wait(mainOnly + ' && ' + toggle + '?.checked && !!' + one(response))
+  await click('Remove selection from this turn')
+  await observe('back from the library', active, 1, 'offline')
   await activate(one(report + ':not([open]) > summary'))
   await wait(contains(report, assistantQuestion))
   await click('Hypotheses · 1', report)
@@ -697,7 +712,7 @@ async function assistant() {
   await step('press', 'Escape')
   await wait('!' + one(library) + ' && !!' + one(report + '[open]'))
   await assistantTree(response, draftExcerpt)
-  await observe('tree kept the original study grant', active, 1)
+  await observe('tree kept the original study grant', active, 1, 'offline')
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
   await observe('assistant disabled', off)
@@ -714,9 +729,10 @@ async function assistant() {
   await wait(contains(tree, 'Some sources need to be checked again') + ' && ' +
     contains(tree, 'Check the final observation window') + ' && !' + contains(tree, 'The 24-hour rainfall total may reach 35 mm.') +
     ' && !' + contains(tree, draftExcerpt))
-  await observe('tree restored without paper access', { ...off, brainstorm: true })
+  await observe('tree restored without selected originals', active, 0, 'offline')
   await shot('assistant-tree-restored')
   await closeModal(tree)
+  await checkRepositoryHistory(group, active, mainOnly)
   await activate(toggle, 'Space')
   await wait(toggle + '?.checked===false && !' + one(response) + ' && ' + mainOnly)
   await observe('tree disabled', off)
@@ -736,8 +752,96 @@ async function assistant() {
     ' && !' + contains('body', headerQuestion) + ' && !' + contains('body', paperTermsQuestion) + ' && !' + contains('body', paperTermsFollowUp))
   await observe('ordinary conversation', off)
   await shot('assistant-back-to-chat')
+  await checkContextView()
+  await observe('context closed with research still off', off)
   await assistantTreeAppearance(draftExcerpt)
   verifyAssistantPrompts(await promptHistory())
+}
+
+// Use the visible desktop entry and the same session after a normal exchange.
+// Inspecting usage never enables memory tools or sends the unsent next question.
+async function checkContextView() {
+  const chat = named('[role="tablist"]', 'Session view')
+  const panel = named('section', 'Context insights')
+  const tabs = named(panel + ' [role="tablist"]', 'Context insights')
+  const toggle = researchSwitches('Enable insights for this session') + '[0]'
+  const draft = 'Compare the two source windows'
+  const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
+  const preserved = one(editor) + '?.innerText.trim()===' + quote(draft)
+  await step('type', editor, draft)
+  await wait(preserved)
+  await click('Context', chat)
+  await wait(toggle + '?.checked===false && !' + one(tabs))
+  await activate(toggle, 'Space')
+  const windowPanel = named(panel + ' [role="tabpanel"]', 'Window')
+  await wait(contains(windowPanel, 'Window composition'))
+  await shot('context-window')
+  await click('Show beside chat')
+  await wait('!!(' + button('Expand context view') + ') && ' + preserved + ' && ' +
+    one(editor) + '?.getClientRects().length>0 && !!' + one(windowPanel))
+  await shot('context-beside-chat')
+  await step('set', 'viewport', '760', '960')
+  await wait('!(' + button('Expand context view') + ') && !!' + one(windowPanel) +
+    ' && !' + one(editor) + '?.getClientRects().length')
+  await shot('context-narrow')
+  await step('set', 'viewport', '1440', '1040')
+  await click('Expand context view')
+  for (const [label, text] of [
+    ['Requests', 'Trace'], ['Agents', 'Agent fleet'], ['Dashboard', 'recent main sessions'], ['Manage', 'Insights never changes memory mode.'],
+  ] as const) {
+    await click(label, tabs)
+    const page = named(panel + ' [role="tabpanel"]', label)
+    await wait(contains(page, text))
+    await shot('context-' + label.toLowerCase())
+  }
+  await click('Chat', chat)
+  await wait(preserved)
+  await click('Context', chat)
+  await wait(toggle + '?.checked===true && !!' + one(tabs))
+  await activate(toggle, 'Space')
+  await wait(toggle + '?.checked===false && !' + one(tabs))
+  await click('Chat', chat)
+  await wait(preserved)
+  await step('focus', editor)
+  await step('press', process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+  await step('press', 'Backspace')
+  await wait(one(editor) + '?.innerText.trim()===""')
+}
+
+async function checkRepositoryHistory(group: string, active: Status, mainOnly: string) {
+  const tracker = named('section', 'GitHub tracking')
+  const add = named(dialog, 'Add subscription')
+  const history = named('section', 'Commit history')
+  const rows = all(history + ' ol > li')
+  const search = history + ' input[type="search"]'
+  await click('GitHub tracking', group)
+  await wait(contains(tracker, 'Your watchlist is empty') + ' && !(' + button('Enable for this session', tracker) + ')')
+  await observe('watchlist opened without network access', active, 0, 'offline')
+  await click('Add subscription', tracker)
+  await step('fill', add + ' input[placeholder="owner/repository"]', 'https://github.com/lab/example')
+  await click('Follow and refresh', add)
+  await wait('!' + one(add) + ' && !!(' + button('Use in chat', tracker) + ')')
+  await click('Commit history', tracker)
+  await wait(rows + '.length===9 && ' + contains(history, 'Merge metadata checks') + ' && ' +
+    rows + '.filter(row=>[...row.querySelectorAll("span")].some(el=>el.innerText==="Merge")).length===2')
+  await observe('anonymous public commit history', active, 0)
+  await shot('assistant-commit-history')
+  await activate(all(history + ' button') + '.find(el=>el.innerText.includes("Merge metadata checks"))')
+  const detail = named(dialog, 'Commit details')
+  await wait(contains(detail, 'bbbbbbbb') + ' && ' + contains(detail, 'cccccccc'))
+  await shot('assistant-commit-detail')
+  await closeModal(detail)
+  await step('fill', search, 'station')
+  await wait(rows + '.length===3 && ' + contains(history, 'Dashed lines'))
+  await step('fill', search, '')
+  await click('Browse GitHub', history)
+  await wait('(' + button('Browse GitHub', history) + ')?.getAttribute("aria-checked")==="true" && ' +
+    rows + '.length===9 && ' + contains(history, 'Merge metadata checks'))
+  await shot('assistant-commit-online')
+  await click('Use in chat', tracker)
+  await wait(mainOnly + ' && !!(' + button('Remove repository from this question') + ')')
+  await click('Remove repository from this question')
+  await observe('repository returned to composer', active, 0)
 }
 
 // Reload the disposable profile and inspect the saved tree without editing it
@@ -745,7 +849,7 @@ async function assistant() {
 async function assistantTreeAppearance(excerpt: string) {
   const test = (await appearanceCases()).find(row => row.locale === 'zh' && row.theme === 'dark')!
   const off = { papers: false, github: false, brainstorm: false }
-  const toggle = researchSwitches(test.labels.brainstorm) + '[0]'
+  const toggle = researchSwitches(test.labels.toggle) + '[0]'
   const tree = named(dialog, '研究树')
   const saved = named(tree + ' select', '打开已有课题')
   const details = named(tree + ' section', '节点详情')
@@ -786,7 +890,7 @@ async function assistantTreeAppearance(excerpt: string) {
   await shot('zh-dark-760-tree-selected')
   await step('eval', one(details) + '.scrollIntoView({block:"nearest",behavior:"instant"})')
   await capture(test, viewports[1].width, details, 'tree-details', ['从这里继续'])
-  await observe('dark tree read without paper access', { ...off, brainstorm: true })
+  await observe('dark tree read without selected originals', { papers: true, github: true, brainstorm: true }, 0, 'offline')
   await step('press', 'Escape')
   await wait('!' + one(tree))
   await activate(toggle, 'Space')
@@ -806,10 +910,7 @@ async function assistantTree(response: string, excerpt: string) {
   const note = 'Check the final observation window'
   const direction = 'Compare missing and complete hours'
   await click('Research tree', response)
-  await wait(one(tree + ' textarea') + '?.value===' + quote(assistantQuestion))
-  await click('Create tree', tree)
-  await wait(contains(selected, assistantQuestion))
-  await click('Attach this study here', details)
+  await wait(contains(selected, assistantQuestion) + ' && !!' + node(hypothesis))
   await activate(node(hypothesis), 'Enter')
   // The critic returned “uncertain”. A saved study must retain that disagreement.
   await wait(contains(details, hypothesis) + ' && ' + contains(details, 'Disputed'))
@@ -841,7 +942,7 @@ async function assistantTree(response: string, excerpt: string) {
   await step('find', 'label', 'Research directions', 'fill', direction)
   await click('Start exploration', details)
   await activate(node(direction), 'Enter')
-  await wait(contains(selected, direction) + ' && ' + contains(tree, '2 model calls') + ' && ' +
+  await wait(contains(selected, direction) + ' && ' + contains(tree, '2 model calls in tree runs') + ' && ' +
     contains(details, 'Blocked'))
   await shot('assistant-tree-local')
 
@@ -905,11 +1006,11 @@ async function assistantTree(response: string, excerpt: string) {
     await step('eval', '(' + classification + ').scrollIntoView({block:"start",behavior:"instant"})')
     await shot('assistant-tree-leakage')
     await activate(correction, 'Enter')
-    await wait(contains(details, 'Split training and test data by spatial block') + ' && ' + contains(tree, '2 model calls'))
+    await wait(contains(details, 'Split training and test data by spatial block') + ' && ' + contains(tree, '2 model calls in tree runs'))
     await click('Continue here', details)
     await wait(one(details + ' textarea') + '?.value.includes("neither samples nor blocks overlap") && ' +
       contains(details, 'Organize locally without a model') + ' && !' + contains(details, 'Explore and review with') +
-      ' && ' + contains(tree, '2 model calls'))
+      ' && ' + contains(tree, '2 model calls in tree runs'))
     await shot('assistant-tree-repair')
   } else {
     await click('Release unused ticket', tree)
@@ -1021,7 +1122,7 @@ async function trial() {
   const fixture = trialFixture(pairedTrial)
   const { t, sample, digest, capture, status, metrics } = fixture
   const prefix = draftTrial ? 'trial-draft' : fixture.prefix
-  const study = named(dialog, t['research.brainstorm.title'])
+  const study = named(dialog, t['research.workspace.brainstorm'])
   const original = named(dialog, t['research.brainstorm.source'])
   const off = { papers: false, github: false, brainstorm: false }
   const active = { ...off, brainstorm: true }
@@ -1040,7 +1141,7 @@ async function trial() {
   }
   await wait('document.documentElement.dataset.trialExport==="armed"')
   const group = await researchNav(t['research.workspace.title'])
-  await click(t['research.brainstorm.title'], group)
+  await click(t['research.workspace.brainstorm'], group)
   if (pairedTrial) {
     await step('set', 'viewport', '800', '960')
     await wait('innerWidth===800 && innerHeight===960 && !!' + one(study) + '?.getClientRects().length')
@@ -1127,9 +1228,9 @@ async function sources() {
   const group = await researchNav()
   const papers = named('section', 'Research library')
   await click('Research library', group)
-  await wait('!!(' + button('Enable for this session', papers) + ')')
+  await wait('!!(' + button('Open project library', papers) + ')')
   await observe('default', off)
-  await click('Enable for this session', papers)
+  await click('Open project library', papers)
   await wait(contains(papers + ' h2', 'Your library is empty'))
   await observe('empty library', picked, 0)
   await click('Import', papers)
@@ -1172,7 +1273,7 @@ async function sources() {
   await observe('tracked', tracked)
   await shot('github-release')
 
-  await click('Research Brainstorm', group)
+  await click('Brainstorm', group)
   await activate(one(brainstorm + ' input[role="switch"]:not(:checked)'))
   await step('fill', brainstorm + ' textarea[required]', 'Alpha')
   const materials = named(brainstorm + ' section', 'Selected materials')
@@ -1334,6 +1435,8 @@ try {
 } catch (error) {
   if (opened) {
     await shot('failure').catch(() => {})
+    await step('errors').catch(() => {})
+    await step('console', '--level', 'error').catch(() => {})
     await step('get', 'text', 'body').catch(() => {})
   }
   throw error

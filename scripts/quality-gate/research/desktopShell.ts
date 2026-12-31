@@ -23,7 +23,8 @@ export async function appearanceCases() {
       tracking: label('research.github.title'), enableTracking: label('research.github.enable'),
       nothing: label('research.github.nothing'), add: label('research.github.add'),
       local: label('research.github.offline'), disableTracking: label('research.github.disable'),
-      brainstorm: label('research.brainstorm.title'), question: label('research.brainstorm.question'),
+      brainstorm: label('research.workspace.brainstorm'), toggle: label('research.brainstorm.title'),
+      question: label('research.brainstorm.question'),
       compare: label('research.brainstorm.start'),
     }
     return (['white', 'dark'] as const).map(theme => ({ locale, lang, theme, labels }))
@@ -88,11 +89,6 @@ export function shell(html: string, sessionId: string, base: string, token: stri
     }
     Object.defineProperty(window, 'Notification', { configurable: true, value: undefined })
     window.open = () => null
-    for (const name of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
-      if (WebSocket[name] === undefined && typeof WebSocket.prototype[name] === 'number') {
-        Object.defineProperty(WebSocket, name, { value: WebSocket.prototype[name] })
-      }
-    }
     await import('/src/main.tsx')
   </script>`)
 }
@@ -112,6 +108,9 @@ export const viteSource = `
   const vite = await createServer({
     envFile: false,
     cacheDir: process.env.SMOKE_CACHE,
+    // Prebundle the PDF fallback before opening a document. Late optimizer
+    // invalidation also breaks unrelated routes loaded later in the same run.
+    optimizeDeps: { include: ['pdfjs-dist/legacy/build/pdf.worker.mjs'] },
     server: { host: '127.0.0.1', port: Number(process.env.SMOKE_PORT), strictPort: true, hmr: false, cors: false },
     plugins: [{
       name: 'research-desktop-fixture',

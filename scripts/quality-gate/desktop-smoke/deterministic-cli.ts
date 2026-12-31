@@ -9,7 +9,7 @@ const artifactDir = process.argv.includes('--artifact-dir')
   ? String(process.argv[process.argv.indexOf('--artifact-dir') + 1])
   : join(rootDir, 'artifacts', 'desktop-ui-smoke')
 
-if (process.argv.includes('--research-context-only')) {
+if (process.argv.includes('--research-context-only') || process.argv.includes('--research-question-only')) {
   const { runContextBrowserSmoke } = await import('./research-context')
   await runContextBrowserSmoke(rootDir, artifactDir)
   process.exit(0)

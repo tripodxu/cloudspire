@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { SessionSocket } from '../agent-flow/execute'
 import { executeAgentFlowAgainstProvider, type LiveContext } from '../agent-flow/live'
 import { startMockLlmServer, type MockLlmServer } from '../mock-llm/server'
-import { buildDesktopUiSmokeBootstrap, describeDesktopUiSmokePrerequisites } from './deterministic'
+import { shell, viteSource } from '../research/desktopShell'
+import { describeDesktopUiSmokePrerequisites } from './deterministic'
+import { checkQuestion, questionReply } from './research-question'
 import {
   agentBrowserCommand, buildDesktopSmokeBrowserEnv, cleanupAgentBrowserSession,
-  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR, desktopSmokeAppUrl,
+  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR,
   getPort, pipeToFile, runLoggedCommand, stopDesktopSmokeProcess, waitForHttp,
 } from './execute'
 
-const scenario = 'desktop-context'
+const questionOnly = process.argv.includes('--research-question-only')
+const scenario = questionOnly ? 'desktop-question' : 'desktop-context'
 const model = 'mock-model'
 const localCredential = 'fixture-' + crypto.randomUUID()
 const code = 'CLOVER_8359'
@@ -58,21 +61,23 @@ export async function runContextBrowserSmoke(rootDir: string, artifactDir: strin
     env.AGENT_BROWSER_ALLOWED_DOMAINS = '127.0.0.1,localhost'
     mkdirSync(env.AGENT_BROWSER_SOCKET_DIR)
     writeFileSync(env.AGENT_BROWSER_CONFIG, '{}')
-    const child = Bun.spawn([process.execPath, '--no-env-file', import.meta.path, resolve(artifactDir)], {
-      env, cwd: rootDir, stdout: 'inherit', stderr: 'inherit',
-    })
+    const child = Bun.spawn([
+      process.execPath, '--no-env-file', import.meta.path, resolve(artifactDir),
+      ...(questionOnly ? ['--research-question-only'] : []),
+    ], { env, cwd: rootDir, stdout: 'inherit', stderr: 'inherit' })
     assert.equal(await child.exited, 0, 'Context desktop smoke failed')
   } finally {
     removeTestSandbox(home, scenario)
   }
 }
 
-async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
+async function browserSession(ctx: LiveContext, upstream: MockLlmServer, port: number) {
   const rootDir = process.cwd()
   const { artifactDir, baseUrl } = ctx
   const sessionId = await ctx.createSession()
-  const port = await getPort()
-  const appUrl = desktopSmokeAppUrl(port)
+  const origin = 'http://127.0.0.1:' + port
+  const page = '/context-' + crypto.randomUUID() + '.html'
+  const appUrl = origin + page
   const session = 'context-' + crypto.randomUUID().slice(0, 8)
   const browserLog = join(artifactDir, 'browser.log')
   const viteLog = join(artifactDir, 'vite.log')
@@ -94,23 +99,14 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
   let opened = false
   writeFileSync(browserLog, '')
   writeFileSync(viteLog, '')
-  // The browser has no Electron process credential. Keep the synthetic one
-  // on this disposable Vite server, including for the session WebSocket.
-  const vite = Bun.spawn(['node', '--input-type=module', '-e', `
-    import { createServer } from 'vite'
-    const proxy = {
-      target: process.env.FIXTURE_TARGET, changeOrigin: true, ws: true,
-      headers: { Authorization: 'Bearer ' + process.env.FIXTURE_AUTH },
-    }
-    const server = await createServer({ server: {
-      host: '127.0.0.1', port: Number(process.env.FIXTURE_PORT), strictPort: true,
-      proxy: { '^/(api/|ws/|health)': proxy },
-    } })
-    await server.listen()
-  `], {
+  // Session selection requires the trusted renderer origin. Exercise real
+  // cross-origin reads, changes and socket handshakes with a disposable host.
+  const entry = join(process.env.CLOUDSPIRE_TEST_HOME!, 'context.html')
+  writeFileSync(entry, shell(readFileSync(join(rootDir, 'desktop/index.html'), 'utf8'), sessionId, baseUrl, localCredential))
+  const vite = Bun.spawn(['node', '--input-type=module', '-e', viteSource], {
     cwd: join(rootDir, 'desktop'), env: {
-      ...process.env, VITE_DESKTOP_SERVER_URL: appUrl,
-      FIXTURE_AUTH: localCredential, FIXTURE_TARGET: baseUrl, FIXTURE_PORT: String(port),
+      ...process.env, VITE_DESKTOP_SERVER_URL: baseUrl, SMOKE_HTML: entry,
+      SMOKE_PAGE: page, SMOKE_PORT: String(port), SMOKE_CACHE: join(process.env.CLOUDSPIRE_TEST_HOME!, 'vite-cache'),
     },
     stdout: 'pipe', stderr: 'pipe',
   })
@@ -127,13 +123,19 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
     const row = '.sidebar-session-row--active'
     await step('wait', row)
     await step('hover', row)
-    await step('click', row + ' ~ span button[aria-label="More actions"]')
+    // Use the row's keyboard action. Its pointer target can still be
+    // transitioning in while the sidebar replaces a provisional session title.
+    await step('focus', row + ' ~ span button[aria-label="More actions"]')
+    await step('press', 'Enter')
+    await step('wait', '[role="menu"]')
     await click('Session memory')
   }
   const open = async () => {
     await menu()
     await step('wait', dialog + ' [role="radio"][aria-checked="true"]')
   }
+  const selectedMode = (name: 'Standard' | 'Billion Context') => step('wait', '--fn',
+    `document.querySelector('${dialog} [role="radio"][aria-checked="true"]:not(:disabled)')?.textContent.trim() === ${JSON.stringify(name)}`)
   const manage = async () => {
     await waitText('Manage history')
     await step('click', dialog + ' button[aria-expanded="false"]')
@@ -151,6 +153,7 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
     await step('wait', 'button[aria-label="Run"]:not(:disabled)')
     await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
     await waitText(response.includes(code) ? code : response)
+    await step('wait', 'button[aria-label="Run"]')
     const calls = upstream.requests.slice(start).filter(entry => entry.body.tools?.length)
     assert.ok(calls.length, 'No model-bound message for ' + prompt)
     for (const { body } of calls) {
@@ -176,22 +179,43 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
     opened = true
     await step('open', appUrl)
     await step('set', 'viewport', '1440', '1050')
-    await step('eval', buildDesktopUiSmokeBootstrap(sessionId))
-    await step('reload')
     await step('wait', DESKTOP_SMOKE_COMPOSER_SELECTOR)
     await step('wait', 'button[aria-label="mock-model, Loopback"]')
     await step('snapshot', '-i')
     await step('eval', 'performance.setResourceTimingBufferSize(4096); performance.clearResourceTimings()')
+    if (questionOnly) {
+      await checkQuestion(step, screenshot, upstream, observations)
+      return
+    }
     const ordinary = await send(0, false)
     await step('wait', '--fn', '!performance.getEntriesByType("resource").some(e => e.name.includes("/api/research/"))')
     await open()
+    await selectedMode('Standard')
     await waitText('Standard is the default')
     await screenshot('01-standard')
     await click('Billion Context')
+    await selectedMode('Billion Context')
     await screenshot('02-selection')
-    await click('Enable for this session')
+    // Closing and reopening must read the committed choice without requiring
+    // a second confirmation or giving the model history tools.
+    await close()
+    await open()
+    await selectedMode('Billion Context')
     await waitText('Allow for next message')
     await screenshot('03-enabled')
+    await close()
+    const view = async (name: string) => {
+      const find = `[...document.querySelectorAll('[role="tablist"][aria-label="Session view"] [role="tab"]')].find(tab=>tab.innerText.trim()===${JSON.stringify(name)})`
+      await step('wait', '--fn', '!!(' + find + ')')
+      await step('eval', '(' + find + ').click()')
+    }
+    await view('Context')
+    await step('wait', 'section[aria-label="Context insights"] button[title="Manage session memory"]')
+    await waitText('Billion Context')
+    await screenshot('03-context-view')
+    await view('Chat')
+    await open()
+    await selectedMode('Billion Context')
     await close()
     const short = await send(1, false)
     assert.deepEqual(short.tools, ordinary.tools)
@@ -249,7 +273,7 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
 
     // Drop just the selection read. A failed check must not become a mode
     // switch, and the UI must recover against the real service on Retry.
-    const endpoint = appUrl + '/api/research/selection/' + sessionId
+    const endpoint = baseUrl + '/api/research/selection/' + sessionId
     await step('network', 'route', endpoint, '--abort')
     await menu()
     await waitText('Could not confirm the memory mode')
@@ -281,7 +305,7 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
     observations.push({ ordinaryPaginationTurns: extra.length })
     await open()
     await click('Billion Context')
-    await click('Enable for this session')
+    await selectedMode('Billion Context')
     await manage()
     await waitText('Older')
     await click('Older')
@@ -299,14 +323,13 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer) {
     await waitText('Standard is the default')
     await close()
 
-    // H5 settings omit the desktop-only Memory page. Its entry point is covered
-    // by memorySettings.test.tsx, without pretending this browser is Electron.
+    // The settings entry has its own memorySettings.test.tsx coverage.
     const paths = await step('eval', 'performance.getEntriesByType("resource").map(e => new URL(e.name).pathname).filter(p => p.startsWith("/api/research/"))')
     for (const operation of ['selection', 'state', 'commands', 'previews', 'authorize']) {
       assert.ok(paths.stdout.includes('/' + operation), 'Missing request for ' + operation)
     }
 
-    await step('open', appUrl + '/gallery.html')
+    await step('open', origin + '/gallery.html')
     await waitText('Session memory')
     await click('Billion Context')
     await waitText('Last request with Billion Context')
@@ -341,20 +364,25 @@ if (import.meta.main) {
   const missing = describeDesktopUiSmokePrerequisites(rootDir)
   if (missing) throw new Error(missing)
   const upstream = startMockLlmServer(request => {
+    if (questionOnly) return questionReply(request)
     const last = JSON.stringify(request.messages?.at(-1)?.content ?? '')
     const text = request.tools?.length ? dialogue.find(([prompt]) => last.includes(prompt))?.[1] : undefined
     return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: text ?? 'Session notes' }] }
   })
   try {
+    const port = await getPort()
     const results = await executeAgentFlowAgainstProvider({
       rootDir, artifactDir, label: scenario, seedProviders: false, stepTimeoutMs: 60_000,
       envOverrides: {
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1',
         DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000',
         CLOUDSPIRE_LOCAL_ACCESS_TOKEN: localCredential,
+        CLOUDSPIRE_TRUSTED_RENDERER_ORIGIN: 'http://127.0.0.1:' + port,
       },
-      scenarios: [{ id: scenario, title: 'Session memory through the desktop, CLI and loopback provider' }],
-      runners: { [scenario]: ctx => browserSession(ctx, upstream) },
+      scenarios: [{ id: scenario, title: questionOnly
+        ? 'One question through the desktop, study tool and research tree'
+        : 'Session memory through the desktop, CLI and loopback provider' }],
+      runners: { [scenario]: ctx => browserSession(ctx, upstream, port) },
       async resolveTarget({ baseUrl }) {
         const response = await fetch(baseUrl + '/api/providers', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -25,6 +25,18 @@ test('empty, partial or invalid commands cannot start a long lane', () => {
   expect(() => jobs(['exec', '--desktop', 'cmd'])).toThrow()
 })
 
+test('the workflow is opt-in, uses isolated browser runs and keeps plan and memory evidence separate', () => {
+  expect(jobs(['--smoke', 'workflow'])).toEqual([])
+  const workflow = jobs(['--full', 'workflow'])
+  expect(workflow.every(job => job.browser && !job.command.includes('--allow-live'))).toBeTrue()
+  expect(workflow.map(job => job.id)).toEqual(['assistant', 'question', 'memory', 'library', 'tree'])
+  const cli = workflow.filter(job => job.command.some(arg => arg.endsWith('/deterministic-cli.ts')))
+  expect(cli.map(job => job.command.at(-1))).toEqual(['--research-question-only', '--research-context-only'])
+  expect(cli.every(job => job.command.includes('--artifact-dir'))).toBeTrue()
+  expect(new Set(cli.map(job => job.command.at(-2))).size).toBe(2)
+  expect(jobs(['--full', 'github']).flatMap(job => job.command)).toContain('./src/server/services/research/github/history.test.ts')
+})
+
 test('the Linux research soak has a separate opt-in gate and short wiring check', () => {
   expect(jobs(['--full', 'soak']).map(job => job.command.slice(-2))).toEqual([
     ['scripts/quality-gate/research/soak.ts', '--full'],

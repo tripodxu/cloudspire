@@ -35,6 +35,7 @@ Only --full --only appearance starts the separate locale/theme/viewport and keyb
 No Windows build, real provider, GitHub credential, desktop notification or external link.
 Original focused commands (separate isolated runs, never started by this launcher):
   bun --no-env-file run scripts/quality-gate/desktop-smoke/deterministic-cli.ts --research-context-only
+  bun --no-env-file run scripts/quality-gate/desktop-smoke/deterministic-cli.ts --research-question-only
   bun --no-env-file run scripts/quality-gate/desktop-smoke/paper-library.ts
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
@@ -91,6 +92,7 @@ async function selfTest() {
     'The preview host must report the raw desktop/package.json version')
   assert.equal(formatDesktopVersion('1.0.1'), '1.01')
   assert.equal(formatDesktopVersion('1.0.2'), '1.0.2')
+  assert.equal(formatDesktopVersion('1.0.3'), '1.021')
   assert.equal(formatDesktopVersion('1.0.10'), '1.0.10')
   const js = new Bun.Transpiler({ loader: 'js' })
   js.transformSync(script)
@@ -139,7 +141,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const { getPort, pipeToFile, resolveAgentBrowserExecutable, stopDesktopSmokeProcess, waitForHttp } =
     await import('../desktop-smoke/execute')
   const { buildDesktopUiSmokePrompt, seedDesktopUiSmokeProvider } = await import('../desktop-smoke/deterministic')
-  const { fixtureRuntime, head, release } = await import('../../../src/server/services/research/github/github.fixture')
+  const { fixtureRuntime, head, release, installCommitGraphFixture } = await import('../../../src/server/services/research/github/github.fixture')
   const { createSyntheticPdf } = await import('../../../src/server/services/research/library/pdfFixture')
   const { paper, releaseBody, shell, viteSource } = await import('./desktopShell')
   assert.ok(existsSync(join(desktop, 'node_modules/vite/package.json')), 'Local desktop dependencies are missing')
@@ -166,6 +168,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   })
   const children: { child: Bun.Subprocess; log: string; name: string }[] = []
   const { state, runtime } = fixtureRuntime()
+  if (mode === 'assistant') installCommitGraphFixture(state)
   const model = mode === 'tree'
     ? (await import('./desktopTree')).treeProvider(phase => existsSync(join(out, 'tree-' + phase + '.png')))
     : mode === 'trial-draft' || mode === 'assistant'
@@ -282,6 +285,16 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       }
       if (mode === 'sources' || mode === 'both') {
         assert.ok(state.requests.some(r => r.path.includes('/releases')), 'Missing loopback release')
+      } else if (mode === 'assistant') {
+        // Sync also reads /commits. Require the pinned history page explicitly
+        // so a stale copy of the local graph cannot satisfy the online check.
+        assert.ok(state.requests.some(({ path }) => {
+          const { pathname, searchParams } = new URL(path, 'https://api.github.com')
+          return pathname === '/repos/lab/example/commits' && searchParams.get('sha') === head &&
+            searchParams.get('per_page') === '40' && searchParams.get('page') === '1' && !searchParams.has('since')
+        }), 'Missing explicit GitHub history page at the selected head')
+        assert.ok(state.requests.every(r => r.method === 'GET' && !r.auth && r.path.startsWith('/repos/lab/example')),
+          'The automatic flow must stay on the selected anonymous fixture')
       } else {
         assert.equal(state.requests.length, 0, 'Unexpected GitHub request without an enabled public source')
       }
