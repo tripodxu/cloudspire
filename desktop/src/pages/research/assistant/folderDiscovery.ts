@@ -5,6 +5,7 @@ import {
 } from '@/lib/desktopHost/researchResources'
 import { hasResearchLiteral, researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 import { localTerms } from './localDiscovery'
+import { folderSubjects } from './intent'
 import { AssistantSourceError } from './sources'
 
 export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name' | 'title'> & { matched: string[] }
@@ -105,9 +106,14 @@ export async function discoverFolder(
     const hits = group.filter(row => row.score > 0)
     return (hits.length ? hits : group).slice(0, limit)
   }
-  const papers = select(8, 'paper')
-  const data = select(4, 'table', 'dataset')
-  const selected = new Set([...papers, ...data, ...select(4, 'code'), ...select(4, 'analysis'), ...select(4, 'note')])
+  const kinds = folderSubjects(question)
+  const specific = scope === 'auto' && (kinds.papers || kinds.code || kinds.notes)
+  const papers = !specific || kinds.papers ? select(8, 'paper') : []
+  const data = !specific || kinds.data ? select(4, 'table', 'dataset') : []
+  const selected = new Set([...papers, ...data,
+    ...(!specific || kinds.code ? select(4, 'code') : []),
+    ...(!specific || kinds.notes ? [...select(4, 'analysis'), ...select(4, 'note')] : []),
+  ])
   const allData = ranked.filter(row => row.item.kind === 'table' || row.item.kind === 'dataset')
   const versions = new Map(listing.resources.flatMap(row =>
     typeof row.version === 'string' && /^[a-f0-9]{64}$/.test(row.version) ? [[row.name, row.version] as const] : []))
@@ -120,7 +126,7 @@ export async function discoverFolder(
     paths: data.map(row => row.path),
     papers: papers.map(({ path }) => ({ path })),
     tablesOnly: data.length > 0 && data.every(row => row.item.kind === 'table'),
-    more: listing.coverage.truncated || allData.length > data.length,
+    more: listing.coverage.truncated || (!specific || kinds.data) && allData.length > data.length,
     resources: ranked.filter(row => selected.has(row)).map(row => row.item),
     coverage: { ...listing.coverage, truncated: listing.coverage.truncated || selected.size < ranked.length },
   }

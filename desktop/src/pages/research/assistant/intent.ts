@@ -517,16 +517,30 @@ export function refersToFolderResources(text: string) {
     codeResource.test(text) || reportResource.test(text) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
 }
 
-export function folderReadingScope(value: string) {
-  const text = discoveryTask(value)
-  if (!text || text.length > 1024 || namesOnly.test(text) || !textOperation.test(text) ||
-      folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
-      repositorySubject.test(text) || pathMarker.test(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
-  const papers = paperSubject.test(text)
+export function folderSubjects(text: string) {
+  const papers = paperSubject.test(text) || /\bliterature\b/i.test(text)
   const code = codeResource.test(text)
   const notes = reportResource.test(text)
+  const data = /[数數][据據]|[观觀][测測]|表格|[样樣]本|\b(?:data(?:sets?)?|observations?|tables?|[ct]sv|netcdf)\b/iu.test(text)
+  return { papers, code, notes, data }
+}
+
+export function folderReadingScope(value: string, innovate = false) {
+  const text = discoveryTask(value)
+  if (!text || text.length > 1024 || namesOnly.test(text) ||
+      folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
+      repositorySubject.test(text) || pathMarker.test(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
+  // A search for an analysis is not an instruction to analyze the file.
+  const action = text.replace(/(?:已有|现有|既有|历史|相關|相关)分析|分析(?:[报報]告|文件|[结結]果|[笔筆][记記])/gu, ' ')
+  const { papers, code, notes, data } = folderSubjects(text)
   const all = !papers && !code && !notes && (materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
-  if (all || papers || code || notes) return { papers: all || papers, code: all || code, notes: all || notes }
+  if (textOperation.test(action) && (all || papers || code || notes)) {
+    return { papers: all || papers, code: all || code, notes: all || notes, implicit: false }
+  }
+  const asksWhy = /(?:[为為]什[么麼]|何因|为何|為何|如何解[释釋]|原因是什[么麼]|\b(?:why|what explains|how can we explain)\b)/iu
+  if (innovate && !data && !code && !notes && asksWhy.test(text) && !folderInventory.test(text)) {
+    return { papers: true, code: false, notes: false, implicit: true }
+  }
 }
 
 // Keep a joint folder request local, including proposals that mention PDFs.

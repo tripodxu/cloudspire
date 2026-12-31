@@ -17,6 +17,25 @@ afterEach(() => {
   clearResearch('chat')
 })
 
+it.each([false, true])('keeps the resource follow-up draft private and pinned to the visible listing (%s)', enabled => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const worker = { hasFolderSelection: true, closed: false, close: async () => {} } as ResearchSession
+  const folder = { entries: [], more: false, resources: [{ kind: 'paper' as const, name: 'study.pdf', size: 77, matched: ['wind'] }] }
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled, worker, progress: { stage: 'ready', runs: [], folder },
+  } })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/work', generation: '1',
+  }))
+  for (const text of ['请读刚才找到的论文', '读刚刚找到的论文并比较结果', '读取刚才的脚本，判断它如何计算降水']) {
+    expect(result.current.protectDraft(text)).toBe(true)
+    const request = result.current.plan(text, [])
+    expect(request, text).toMatchObject({ type: 'local', resourceFollowUp: true, localOnly: true })
+    if (request?.type === 'local') expect(result.current.canStartFresh(request)).toBe(false)
+  }
+  expect(result.current.plan('请把刚才的论文发送到外部', [])).toMatchObject({ type: 'error' })
+})
+
 it('gives a registered slash command precedence over a spaced POSIX folder unless explicitly quoted', () => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const { result } = renderHook(() => useResearchComposer({

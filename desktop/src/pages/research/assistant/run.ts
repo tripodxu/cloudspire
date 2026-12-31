@@ -288,7 +288,7 @@ export class ResearchSession {
       return report({ stage: 'ready', runs, ...item })
     }
     const reading = request.resourceFollowUp || request.folderScope === 'auto'
-      ? folderReadingScope(request.question) : undefined
+      ? folderReadingScope(request.question, request.innovate) : undefined
     if (request.resourceFollowUp) {
       if (!reading || !this.resources || !request.localOnly) changed()
       update('reading')

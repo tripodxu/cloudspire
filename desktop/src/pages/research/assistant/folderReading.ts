@@ -49,7 +49,7 @@ export async function readFolderSelection(
       : (row.kind === 'analysis' || row.kind === 'note') && scope.notes
     // A zero-score fallback can help with an inventory. It must not grant
     // access to an unrelated document just because its group had no hits.
-    if (!wanted || (found.directed && !row.matched.length)) continue
+    if (!wanted || ((found.directed || scope.implicit) && !row.matched.length)) continue
     reading.unmatched = false
     const { name } = row
     const version = found.versions.get(name)

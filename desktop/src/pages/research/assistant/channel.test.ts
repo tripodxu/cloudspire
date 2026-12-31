@@ -159,6 +159,51 @@ test('an inventory permits a targeted read on a later turn, with no re-scan or g
   expect(discover).toHaveBeenCalledOnce()
 })
 
+test.each([
+  '查找与降水有关的脚本和已有分析', '仅列出分析报告和论文', '只查找降水相关论文，列出文件名',
+])('an inventory stays at filenames even when a requested resource is called an analysis (%s)', async question => {
+  const request = scopedFolder(question)
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.resources?.length).toBeGreaterThan(0)
+  expect(active()?.progress?.folder?.reading).toBeUndefined()
+  expect(preview).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+})
+
+test('a folder resource lookup never opens unrelated data headers or unrequested objects', async () => {
+  const request = scopedFolder('查找并阅读与降水有关的脚本')
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'scripts/rainfall.py', kind: 'code', size: 128, version: 'a'.repeat(64) },
+      { name: 'old/budget.csv', kind: 'table', size: 123, version: 'b'.repeat(64) },
+      { name: 'other/forests.nc', kind: 'dataset', size: 413, version: 'c'.repeat(64) },
+    ],
+    coverage: { directories: 4, candidates: 3, scanned: 6, skipped: 0, truncated: false },
+  })
+  preview.mockResolvedValue({ version: 'a'.repeat(64), text: 'rainfall = water / area', truncated: false })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(readHeader).not.toHaveBeenCalled()
+  expect(inspect).not.toHaveBeenCalled()
+  expect(active()?.progress?.folder?.reading?.items).toEqual([
+    { name: 'scripts/rainfall.py', line: 1, text: 'rainfall = water / area', truncated: false },
+  ])
+})
+
+test('a local research question with a directory can start a matching paper study without a module keyword', async () => {
+  const request = scopedFolder('为什么近期降水偏少？')
+  const evidence = { papers: [{ title: 'Paper', items: [{ text: 'Late rainfall' }] }], incomplete: false }
+  library.mockResolvedValue({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence: async () => evidence, close: vi.fn() })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({ paperReading: evidence, runs: [{ view: { runId: 'result' } }] })
+  expect(create.mock.calls[0]![0]).toMatchObject({ chosen: { online: false }, budget: { calls: 0 } })
+  expect(preview).not.toHaveBeenCalled()
+  expect(repositories).not.toHaveBeenCalled()
+})
+
 test('a topic with no metadata match does not open an unrelated folder paper or script', async () => {
   expect(startResearch('chat', scopedFolder('查找和核查与海面气压有关的论文和脚本'))).toBe(true)
   await done()
