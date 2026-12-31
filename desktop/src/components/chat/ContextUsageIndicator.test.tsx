@@ -1089,6 +1089,7 @@ describe('ContextUsageIndicator presentation', () => {
     expect(fill).toHaveStyle({ width: '21%' })
     expect(fill.className).toContain('bg-[var(--color-brand)]')
     expect(screen.getByTestId('context-segmented-bar')).toHaveAttribute('aria-valuenow', '21')
+    expect(screen.getByTestId('context-segmented-bar')).toHaveAttribute('aria-valuetext', percent.textContent)
     expect(document.body.contains(popover)).toBe(true)
     expect(screen.queryByTestId('context-usage-sheet')).not.toBeInTheDocument()
 

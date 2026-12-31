@@ -1,4 +1,6 @@
-import { ApiError } from '../api/client'
+import { api, ApiError } from '../api/client'
+import * as desktopRuntime from '../lib/desktopRuntime'
+import { useServerConnectionStore } from '../stores/serverConnectionStore'
 import { openSideChat } from '@/lib/workspace/openSideChat'
 import { workspaceOpen } from '@/lib/workspace/openTarget'
 import { registerSideChatSession, unregisterSideChatSession } from '@/lib/sideChatSessions'
@@ -133,6 +135,7 @@ vi.mock('./TerminalSettings', () => ({
 
 import { ActiveSession } from './ActiveSession'
 import { installFakeBrowserGuests, isBrowserPageShown } from '../test/fakeBrowserGuests'
+import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { createDefaultSessionState, useChatStore } from '../stores/chatStore'
 import { useCLITaskStore } from '../stores/cliTaskStore'
 import { useSessionStore } from '../stores/sessionStore'
@@ -384,6 +387,70 @@ describe('ActiveSession trajectory view', () => {
     useSessionStore.setState({ sessions: [{ id, title: 'Main', messageCount: 1, createdAt: '', modifiedAt: '', projectPath: '/repo', workDir: '/repo', workDirExists: true }] })
     useChatStore.setState({ sessions: { [id]: { ...createDefaultSessionState(), connectionState: 'connected', historyStatus: 'ready', historyHydrated: true, messages: [{ id: 'm', type: 'assistant_text', content: 'main', timestamp: 1 }] } } })
   }
+
+  it('keeps Context reachable during a local-only study even with no chat transcript', () => {
+    const id = 'context-local'
+    seedSession(id)
+    const runtime = vi.spyOn(desktopRuntime, 'isDesktopRuntime').mockReturnValue(true)
+    const initial = useServerConnectionStore.getState()
+    try {
+      useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+      useSessionStore.setState(state => ({ sessions: state.sessions.map(row => ({ ...row, messageCount: 0 })) }))
+      useChatStore.setState(state => ({ sessions: { [id]: { ...state.sessions[id]!, messages: [] } } }))
+      useResearchChannel.setState({ active: { sessionId: id, enabled: true, progress: { stage: 'ready', runs: [] } } })
+      render(<ActiveSession sessionId={id} />)
+      expect(screen.getByRole('tab', { name: 'Context' })).toBeInTheDocument()
+    } finally {
+      act(() => useResearchChannel.setState({ active: undefined }))
+      runtime.mockRestore()
+      useServerConnectionStore.setState(initial, true)
+    }
+  })
+
+  it('keeps the same reader and draft when docking Context, without granting access on navigation', async () => {
+    const id = 'context-session'
+    seedSession(id)
+    const host = vi.spyOn(desktopRuntime, 'isDesktopRuntime').mockReturnValue(true)
+    const get = vi.spyOn(api, 'get').mockImplementation(async url => (url === '/api/research/selection/' + id ? {
+      sessionId: id, revision: 'start', version: 1, available: ['insights'],
+      moduleRevisions: { memory: 'mem', insights: 'rev', papers: 'off', github: 'off', brainstorm: 'off' },
+      selection: { version: 1, memory: 'standard', insights: false, papers: false, github: false, brainstorm: false },
+    } : {}) as never)
+    const patch = vi.spyOn(api, 'patch').mockRejectedValue(new Error('Unexpected authorization'))
+    const initial = useServerConnectionStore.getState()
+    try {
+      useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+      render(<ActiveSession sessionId={id} />)
+      const input = screen.getByTestId('chat-input')
+      const column = screen.getByTestId('active-session-chat-column')
+      Object.defineProperty(column, 'offsetWidth', { configurable: true, value: 1160 })
+      expect(screen.queryByRole('switch')).toBeNull()
+      fireEvent.click(screen.getByRole('tab', { name: 'Context' }))
+      const toggle = await screen.findByRole('switch', { name: /Enable insights/ }, { timeout: 5000 })
+      expect(toggle).not.toBeChecked()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(input).toHaveAttribute('data-visible', 'false')
+      fireEvent.click(screen.getByRole('button', { name: 'Show beside chat' }))
+      expect(input).toHaveAttribute('data-visible', 'true')
+      expect(screen.getByRole('switch')).toBe(toggle)
+      expect(screen.getByTestId('chat-input')).toBe(input)
+      fireEvent.click(screen.getByRole('button', { name: 'Expand context view' }))
+      expect(screen.getByRole('switch')).toBe(toggle)
+      expect(input).toHaveAttribute('data-visible', 'false')
+      expect(get.mock.calls.filter(([url]) => url.startsWith('/api/research/'))).toHaveLength(1)
+      expect(patch).not.toHaveBeenCalled()
+      act(() => useServerConnectionStore.setState({ switching: true }))
+      expect(screen.queryByRole('tab', { name: 'Context' })).toBeNull()
+      expect(screen.queryByRole('switch')).toBeNull()
+      expect(input).toHaveAttribute('data-visible', 'true')
+    } finally {
+      cleanup()
+      useServerConnectionStore.setState(initial)
+      get.mockRestore()
+      patch.mockRestore()
+      host.mockRestore()
+    }
+  })
 
   it('skips composer renders for new deltas and clock ticks but updates on empty and active session transitions', async () => {
     const id = 'streaming'

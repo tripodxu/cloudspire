@@ -4,6 +4,7 @@ import { ChartNoAxesCombined, ChevronRight } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { connectionRequest, connectionTarget } from '@/api/connectionScope'
 import type { UsageObserver } from '@/components/chat/insights/ContextInsights'
+import { formatPercentPair } from '@/components/chat/insights/windowPercent'
 import { Button } from '@/components/ui/Button'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { isRemoteServerMode } from '@/lib/serverModeState'
@@ -18,6 +19,7 @@ import { useDismissable, type DismissReason } from '../../hooks/useDismissable'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import { deriveSessionUsageMetrics, formatTtftMs } from '../../lib/sessionUsageMetrics'
 import { pickUsedContextCategory, useContextUsageStore, type ContextUsageRevision } from '@/stores/contextUsageStore'
+import { useTrajectoryViewStore } from '@/stores/trajectoryViewStore'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import {
   ContextUsageDetails,
@@ -49,6 +51,8 @@ type Props = {
    * of spending a 44px toolbar slot on it.
    */
   hideTrigger?: boolean
+  /** Show the shared context view directly inside the session header tab. */
+  onClosePanel?: () => void
 }
 
 export type ContextUsageIndicatorHandle = {
@@ -78,18 +82,6 @@ type PopoverPosition = {
   left: number
   width: number
   maxHeight: number
-}
-
-function formatPercentPair(value: number | undefined): { used: string; remaining: string } {
-  const raw = Number.isFinite(value) ? (value as number) : 0
-  const clamped = Math.max(0, Math.min(100, raw))
-  const decimals = clamped >= 10 || Number.isInteger(clamped) ? 0 : 1
-  const used = Number(clamped.toFixed(decimals)) || 0
-  const remaining = Number((100 - used).toFixed(decimals)) || 0
-  return {
-    used: `${used}%`,
-    remaining: `${remaining}%`,
-  }
 }
 
 function formatUpdatedAt(timestamp: number | null, t: ReturnType<typeof useTranslation>) {
@@ -179,6 +171,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   compact = false,
   refreshNonce = 0,
   hideTrigger = false,
+  onClosePanel,
 }, handleRef) {
   const t = useTranslation()
   // `compact` also fires for the desktop composer, which narrows for the right
@@ -197,7 +190,8 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   const generation = useContextUsageStore(state => state.connectionGeneration)
   const [inspecting, setInspecting] = useState<string | null>(null)
   const scope = JSON.stringify([generation, sessionId, runtimeSelectionKey])
-  const insightsOpen = contextEnabled && inspecting === scope && isDesktopRuntime() && !isRemoteServerMode()
+  const insightsOpen = contextEnabled && (onClosePanel ? binding.target === connectionTarget() : inspecting === scope) &&
+    isDesktopRuntime() && !isRemoteServerMode()
   const context = contextEnabled ? cached?.context ?? null : null
   const contextSource = cached?.source ?? null
   const hasReading = Boolean(cached)
@@ -542,7 +536,8 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     />
   )
 
-  const insightsEntry = detailsOpen && contextEnabled && isDesktopRuntime() && !isRemoteServerMode() ? (
+  const panelVisible = useTrajectoryViewStore(state => sessionId && state.modes[sessionId] === 'insights')
+  const insightsEntry = !panelVisible && detailsOpen && contextEnabled && isDesktopRuntime() && !isRemoteServerMode() ? (
     <div className={preferSheet ? 'p-2' : 'shrink-0 border-t border-[var(--color-border)] p-2'}>
       <Button
         block
@@ -646,6 +641,26 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
 
   useImperativeHandle(handleRef, () => ({ open: openDetails }), [openDetails])
 
+  const inspector = insightsOpen && sessionId ? (
+    <Suspense fallback={<LoadingState variant="inline" label={t('contextIndicator.loading')} />}>
+      <ContextInsights
+        key={scope}
+        embedded={!!onClosePanel}
+        sessionId={sessionId}
+        windowDetails={detailsBody}
+        usage={usageError === scope ? undefined : displayUsage ?? undefined}
+        usageError={usageError === scope}
+        observeUsage={setObserver}
+        revision={revisionRef.current}
+        onClose={onClosePanel ?? (() => setInspecting(null))}
+      />
+    </Suspense>
+  ) : null
+  useEffect(() => {
+    if (onClosePanel && !insightsOpen) onClosePanel()
+  }, [insightsOpen, onClosePanel])
+  if (onClosePanel) return inspector
+
   return (
     <div className="relative pointer-events-auto">
       <button
@@ -683,19 +698,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
         </span>
       </button>
 
-      {insightsOpen && sessionId && (
-        <Suspense fallback={<LoadingState variant="inline" label={t('contextIndicator.loading')} />}>
-          <ContextInsights
-            sessionId={sessionId}
-            windowDetails={detailsBody}
-            usage={usageError === scope ? undefined : displayUsage ?? undefined}
-            usageError={usageError === scope}
-            observeUsage={setObserver}
-            revision={revisionRef.current}
-            onClose={() => setInspecting(null)}
-          />
-        </Suspense>
-      )}
+      {inspector}
 
       {!preferSheet && detailsOpen && popoverPosition && createPortal(
         <div

@@ -71,6 +71,7 @@ it('compares references using the exact request id and keeps the reported input 
   setup({ snapshot: { ...state, events: [event(1)] } })
   expect(await screen.findByText('Referenced last time')).toBeVisible()
   expect(screen.getByText(/Input 100 \(read 60, write 20 included\)/)).toBeVisible()
+  expect(screen.getByRole('img', { name: 'Context window · 100 / 200 tokens' })).toHaveTextContent('50%')
   expect(screen.queryByText(/Input 180/)).toBeNull()
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'paired' } })
   expect(screen.getByRole('checkbox')).toBeVisible()

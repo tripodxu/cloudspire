@@ -31,6 +31,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('navigates requests from the chart and keeps missing usage out of the delta baseline', async () => {
+  const data = page(0, 5)
+  data.events[2]!.usage = null
+  const get = vi.spyOn(api, 'get').mockResolvedValue(data)
+  render(<Timeline owner={owner} revoke={vi.fn()} refresh={vi.fn()} />)
+  const chart = within(await screen.findByRole('group', { name: 'Input by request' }))
+  const points = chart.getAllByRole('button')
+  expect(points).toHaveLength(5)
+  expect(points[4]).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(points[1]!)
+  expect(screen.getByRole('option', { selected: true })).toHaveTextContent('answer-1')
+  fireEvent.click(screen.getByRole('radio', { name: 'Change' }))
+  expect(points[1]).toHaveAccessibleName(/request-1.*Input 31.*change \+1/)
+  expect(points[3]).toHaveAccessibleName(/request-3.*Input 33.*change Not recorded/)
+  fireEvent.keyDown(points[1]!, { key: 'End' })
+  expect(points[4]).toHaveFocus()
+  expect(screen.getByRole('option', { selected: true })).toHaveTextContent('answer-4')
+  expect(get).toHaveBeenCalledTimes(1)
+})
+
 it('orders by record position and merges replays, late tool results and partial buckets without charging twice', () => {
   const use = { id: 'pair', name: 'Read', durationMs: null, inputBytes: 12, resultBytes: null, error: false }
   const result = { ...use, name: null, inputBytes: null, resultBytes: 27, durationMs: 14 }

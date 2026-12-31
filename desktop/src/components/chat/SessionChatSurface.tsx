@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, type ReactNode, type Ref } from 'react'
 
 export type SessionHeaderMetaItem = {
   key: string
@@ -76,6 +76,7 @@ export function SessionChatSurface({
   activityRailOpen = false,
   contentRowTestId = 'session-chat-content-row',
   chatColumnTestId = 'session-chat-column',
+  chatColumnRef,
   compactColumnClassName,
   children,
   activityRail,
@@ -91,6 +92,7 @@ export function SessionChatSurface({
   activityRailOpen?: boolean
   contentRowTestId?: string
   chatColumnTestId?: string
+  chatColumnRef?: Ref<HTMLDivElement>
   compactColumnClassName?: string
   children: ReactNode
   activityRail?: ReactNode
@@ -118,6 +120,7 @@ export function SessionChatSurface({
         className={`flex min-h-0 min-w-0 flex-1${sidePanelSide === 'left' ? ' flex-row-reverse' : ''}`}
       >
         <div
+          ref={chatColumnRef}
           data-testid={chatColumnTestId}
           className={[
             'relative flex min-h-0 min-w-0 flex-col overflow-hidden',

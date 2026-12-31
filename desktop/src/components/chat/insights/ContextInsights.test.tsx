@@ -6,6 +6,7 @@ import { api, ApiError, getBaseUrl, setAuthToken, setBaseUrl } from '@/api/clien
 import { ContextUsageIndicator, type ContextUsageIndicatorHandle } from '@/components/chat/ContextUsageIndicator'
 import { useChatStore } from '@/stores/chatStore'
 import { useContextUsageStore } from '@/stores/contextUsageStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 
 vi.mock('@/lib/desktopRuntime', async original => ({
@@ -47,6 +48,64 @@ async function open() {
   // cold worker. Wait for the real modal before testing its transitions.
   await screen.findByRole('dialog', {}, { timeout: 5000 })
 }
+
+it.each([
+  { tokens: 27000, percentage: 13, used: '13%', free: '87%' },
+  { tokens: 1500, percentage: 0.75, used: '0.8%', free: '99.2%' },
+])('uses the same CLI percentage on the ring and details at $percentage%', async ({ tokens, percentage, used, free }) => {
+  const context = { ...inspection.context, totalTokens: tokens, maxTokens: 200000, rawMaxTokens: 200000, percentage }
+  vi.spyOn(api, 'get').mockImplementation(async url =>
+    (url === selectionPath ? owner(true) : { ...inspection, context }) as never)
+  render(<ContextUsageIndicator onClosePanel={vi.fn()} sessionId="s1" messageCount={2} chatState="idle" />)
+  const ring = await screen.findByRole('img', { name: /Context window/ }, { timeout: 5000 })
+  expect(ring).toHaveTextContent(used)
+  expect(screen.getByTestId('context-usage-summary')).toHaveTextContent('(' + used + ')')
+  expect(screen.getByTestId('context-remaining')).toHaveTextContent(free)
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Window', 'Requests', 'Agents', 'Dashboard', 'Manage'])
+})
+
+it('shows the parked memory choice alongside chat and re-checks it only after a turn finishes', async () => {
+  const previous = useSessionStore.getState()
+  setBaseUrl('http://127.0.0.1:45678')
+  setAuthToken('fixture-only')
+  useSessionStore.setState({ activeSessionId: 's1', sessions: [{
+    id: 's1', title: 'Session', messageCount: 2, createdAt: '', modifiedAt: '', projectPath: '/test', workDir: '/test', workDirExists: true,
+  }] })
+  let pending = true
+  const read = vi.spyOn(api, 'get').mockImplementation(async url => (url === selectionPath ? {
+    ...owner(false), available: ['insights', 'memory'], pending, authorized: false, authorizedUntil: null,
+    selection: { ...owner(false).selection, memory: 'billion-context' },
+  } : inspection) as never)
+  const grant = vi.spyOn(api, 'post')
+  const close = vi.fn()
+  const panel = (chatState: 'idle' | 'streaming') =>
+    <ContextUsageIndicator onClosePanel={close} sessionId="s1" messageCount={2} chatState={chatState} />
+  try {
+    const view = render(panel('idle'))
+    const awaiting = await screen.findByRole('button', { name: /Billion Context.*Awaiting CLI/ }, { timeout: 5000 })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByTestId('context-usage-indicator')).toBeNull()
+    expect(screen.getByRole('switch')).not.toBeChecked()
+    const reads = () => read.mock.calls.filter(([url]) => url === selectionPath).length
+    expect(reads()).toBe(1)
+    view.rerender(panel('streaming'))
+    expect(reads()).toBe(1)
+    pending = false
+    view.rerender(panel('idle'))
+    const button = await screen.findByRole('button', { name: 'Billion Context' })
+    expect(awaiting).not.toBeInTheDocument()
+    expect(reads()).toBe(2)
+    fireEvent.click(button)
+    expect(await screen.findByRole('radio', { name: 'Billion Context', checked: true })).toBeVisible()
+    expect(grant).not.toHaveBeenCalled()
+    act(() => setAuthToken('new-fixture-only'))
+    await waitFor(() => expect(close).toHaveBeenCalled())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally {
+    cleanup()
+    useSessionStore.setState(previous)
+  }
+})
 
 it('uses ordinary inspection first and fetches no research data or changes until the user chooses the control', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async url =>

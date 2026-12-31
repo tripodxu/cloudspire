@@ -1,13 +1,15 @@
 import { useCallback, useMemo, useState } from 'react'
 import { insightsApi, type InsightStats, type Selection } from '@/api/insights'
-import { TotalsLine } from '@/components/chat/insights/Metrics'
+import { CompositionRing, TotalsLine, usageKeys } from '@/components/chat/insights/Metrics'
 import { useResource } from '@/components/chat/insights/useResource'
-import { useText } from '@/components/chat/insights/viewModel'
+import { number, useText } from '@/components/chat/insights/viewModel'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
+import { SearchField } from '@/components/ui/SearchField'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { TokenHeatmap } from '@/features/tokenUsage/TokenHeatmap'
 import { TokenStreamChart } from '@/features/tokenUsage/TokenStreamChart'
@@ -17,9 +19,11 @@ import {
   topModelSeries, type ChartModel,
 } from '@/features/tokenUsage/usageModel'
 import { useTranslation } from '@/i18n'
+import { formatCompactTokens } from '@/lib/sessionUsageMetrics'
+import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 
-type Props = { owner: Selection; revoke: () => void; refresh: () => void }
+type Props = { owner: Selection; revoke: () => void; refresh: () => void; onOpenSession?: (id: string) => void }
 type Ranking = 'sessions' | 'projects' | 'models'
 const PAGE_SIZE = 10
 const ranges = ['7', '30', '90'] as const
@@ -91,13 +95,18 @@ function Charts({ data }: { data: InsightStats }) {
   )
 }
 
-function Rankings({ data }: { data: InsightStats }) {
+function Rankings({ data, onOpenSession }: { data: InsightStats } & Pick<Props, 'onOpenSession'>) {
   const t = useTranslation()
   const s = useText()
   const locale = useSettingsStore(state => state.locale)
   const [group, setGroup] = useState<Ranking>('sessions')
   const [limit, setLimit] = useState(PAGE_SIZE)
-  const rows = data[group].filter(row => row.requests > 0 || row.saved !== null)
+  const [query, setQuery] = useState('')
+  const sessions = useSessionStore(state => state.sessions)
+  const available = useMemo(() => new Set(sessions.filter(row => !row.archived).map(row => row.id)), [sessions])
+  const term = query.trim().toLowerCase()
+  const rows = data[group].filter(row => (row.requests > 0 || row.saved !== null) &&
+    (!term || row.name.toLowerCase().includes(term) || row.id.toLowerCase().includes(term)))
   const total = data.periods[2].tokens
   const period = t('sidebar.timeGroup.last30days')
   return (
@@ -107,6 +116,7 @@ function Rankings({ data }: { data: InsightStats }) {
         <SegmentedControl<Ranking> appearance="chip" size="sm" label={t('workspace.review.sourceLabel')}
           value={group} onChange={value => {
             setGroup(value)
+            setQuery('')
             setLimit(PAGE_SIZE)
           }} items={[
             { value: 'sessions', label: s('costRank') },
@@ -114,11 +124,16 @@ function Rankings({ data }: { data: InsightStats }) {
             { value: 'models', label: t('settings.activity.modelUsage') },
           ]} />
       </div>
-      {!rows.length && <EmptyState size="sm" title={s('unknown')} />}
-      <ol className="divide-y divide-[var(--color-border)]">
+      <SearchField size="sm" label={s('searchRanking')} placeholder={s('searchRanking')}
+        clearLabel={t('common.clearSearch')} value={query} onChange={value => {
+          setQuery(value)
+          setLimit(PAGE_SIZE)
+        }} />
+      {!rows.length && <EmptyState size="sm" title={term ? t('trajectory.search.noResults') : s('unknown')} />}
+      <ol className="grid gap-2 @[780px]:grid-cols-2">
         {rows.slice(0, limit).map(row => (
-          <li key={row.id} className="grid min-w-0 items-center gap-2 py-3 @[660px]:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)]">
-            <div className="min-w-0 break-all">
+          <Card as="li" key={row.id} padding="sm" className="min-w-0 space-y-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 break-all">
               <span className="font-medium">{group === 'models' && row.id === 'unknown' ? s('unknown') : row.name}</span>
               {group !== 'models' && row.name !== row.id && (
                 <span className="ml-1 font-mono text-[11px] text-[var(--color-text-tertiary)]" title={row.id}>
@@ -130,9 +145,15 @@ function Rankings({ data }: { data: InsightStats }) {
                   {formatShare(row.tokens, total, locale)}
                 </span>
               )}
+              {group === 'sessions' && onOpenSession && available.has(row.id) && (
+                <Button size="sm" variant="ghost" className="ml-auto"
+                  aria-label={t('tasks.openSession') + ' · ' + row.name} onClick={() => onOpenSession(row.id)}>
+                  {t('tasks.openSession')}
+                </Button>
+              )}
             </div>
             <TotalsLine totals={row} savings={group !== 'models'} />
-          </li>
+          </Card>
         ))}
       </ol>
       {limit < rows.length && (
@@ -144,7 +165,7 @@ function Rankings({ data }: { data: InsightStats }) {
   )
 }
 
-export function Dashboard({ owner, revoke, refresh }: Props) {
+export function Dashboard({ owner, revoke, refresh, onOpenSession }: Props) {
   const t = useTranslation()
   const s = useText()
   const load = useCallback((signal: AbortSignal) => insightsApi.stats(owner, signal), [owner])
@@ -161,15 +182,25 @@ export function Dashboard({ owner, revoke, refresh }: Props) {
       </div>
       {data.sampled === 0 ? <EmptyState size="sm" title={data.incomplete ? s('unknown') : t('settings.activity.emptyTitle')} /> : <>
         <dl className="grid gap-3 @[660px]:grid-cols-3">
-          {data.periods.map((totals, index) => (
-            <div key={index} className="min-w-0 space-y-2">
-              <dt className="text-[13px] font-semibold">{periods[index]}</dt>
-              <dd className="m-0"><TotalsLine totals={totals} /></dd>
-            </div>
-          ))}
+          {data.periods.map((totals, index) => {
+            const values = totals.breakdown && usageKeys.map(key => totals.breakdown![key])
+            const label = number(totals.tokens, s('unknown'))
+            return (
+              <Card key={index} className="min-w-0 space-y-2">
+                <dt className="text-[13px] font-semibold">{periods[index]}</dt>
+                <dd className="m-0 space-y-2">
+                  {totals.tokens && values && values.reduce((a, b) => a + b) === totals.tokens
+                    ? <CompositionRing values={values} total={totals.tokens} caption={formatCompactTokens(totals.tokens)}
+                        label={periods[index] + ' · ' + s('tokenParts', { count: label })} />
+                    : totals.tokens !== null && <span className="text-[18px] font-semibold tabular-nums">{label}</span>}
+                  <TotalsLine totals={totals} />
+                </dd>
+              </Card>
+            )
+          })}
         </dl>
-        <Charts data={data} />
-        <Rankings data={data} />
+        <Card><Charts data={data} /></Card>
+        <Rankings data={data} onOpenSession={onOpenSession} />
       </>}
     </div>
   )

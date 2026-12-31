@@ -32,6 +32,8 @@ describe('trajectoryViewStore', () => {
   it('records that a session opened its trajectory only once it is shown', () => {
     const store = useTrajectoryViewStore.getState()
     store.setMode('s1', 'chat')
+    store.setMode('s1', 'insights')
+    expect(useTrajectoryViewStore.getState().modes.s1).toBe('insights')
     expect(useTrajectoryViewStore.getState().opened.s1).toBeUndefined()
     store.setMode('s1', 'trajectory')
     store.setMode('s1', 'chat')

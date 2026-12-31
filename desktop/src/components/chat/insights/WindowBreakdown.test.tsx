@@ -6,6 +6,27 @@ import { useSettingsStore } from '@/stores/settingsStore'
 
 afterEach(cleanup)
 
+it('displays measured window capacity and derives speed and mean first-token latency from timed requests', () => {
+  useSettingsStore.setState({ locale: 'en' })
+  const context = {
+    categories: [], totalTokens: 85, rawMaxTokens: 200, maxTokens: 150, percentage: 43, model: 'm',
+    memoryFiles: [], mcpTools: [], agents: [], gridRows: [],
+  }
+  const usage = {
+    totalCostUSD: 0, costDisplay: '', hasUnknownModelCost: true, totalAPIDuration: 2000, totalDuration: 5000,
+    totalTtftDuration: 1200, totalTtftCount: 3, totalLinesAdded: 0, totalLinesRemoved: 0,
+    totalInputTokens: 10, totalOutputTokens: 60, totalCacheReadInputTokens: 20,
+    totalCacheCreationInputTokens: 5, totalWebSearchRequests: 0, models: [],
+  }
+  const view = render(<WindowBreakdown context={context} usage={usage}>meter</WindowBreakdown>)
+  expect(screen.getByRole('img', { name: 'Context window · 85 / 200 tokens' })).toBeVisible()
+  expect(screen.getByRole('img', { name: 'Token composition · 95 tokens' })).toBeVisible()
+  expect(screen.getByText('400ms')).toBeVisible()
+  expect(screen.getByText('30 tok/s')).toBeVisible()
+  view.rerender(<WindowBreakdown context={context}>meter</WindowBreakdown>)
+  expect(screen.queryByText('TTFT')).toBeNull()
+})
+
 it('never labels a restored compaction checkpoint as a reported request or a zero-cost completion', () => {
   useSettingsStore.setState({ locale: 'en' })
   const context = {

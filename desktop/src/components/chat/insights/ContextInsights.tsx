@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Info, RefreshCw } from 'lucide-react'
+import { Brain, ChartNoAxesCombined, Info, RefreshCw } from 'lucide-react'
 import { connectionRequest } from '@/api/connectionScope'
 import { canManage, canObserve, insightsApi, type Selection } from '@/api/insights'
 import type { SessionUsageSnapshot } from '@/api/sessions'
@@ -10,7 +10,10 @@ import { Timeline } from '@/components/chat/insights/Timeline'
 import { failure, type Resource } from '@/components/chat/insights/useResource'
 import { useText } from '@/components/chat/insights/viewModel'
 import { WindowBreakdown } from '@/components/chat/insights/WindowBreakdown'
+import { useSessionMemoryDialog } from '@/components/research/context/SessionMemoryDialog'
+import { TrajectoryStopButton } from '@/components/trajectory/TrajectoryStopButton'
 import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -18,14 +21,17 @@ import { Modal } from '@/components/ui/Modal'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Switch } from '@/components/ui/Switch'
 import { useTranslation } from '@/i18n'
+import { openSessionSource } from '@/lib/sessionNavigation'
 import type { ChatNavigationTarget } from '@/lib/trajectory/chatTarget'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionStore } from '@/stores/sessionStore'
 import { useTrajectoryViewStore } from '@/stores/trajectoryViewStore'
 import { useContextUsageStore, type ContextUsageRevision } from '@/stores/contextUsageStore'
 
 export type UsageObserver = { manual: boolean; revoke: () => void }
 type Props = {
   sessionId: string
+  embedded?: boolean
   usage?: SessionUsageSnapshot
   usageError: boolean
   observeUsage: (watch: UsageObserver | null) => void
@@ -73,7 +79,7 @@ function WindowView({ sessionId, revision, windowDetails, usage, usageError, obs
   )
 }
 
-export default function ContextInsights({ sessionId, revision, onClose, ...windowProps }: Props) {
+export default function ContextInsights({ sessionId, revision, onClose, embedded, ...windowProps }: Props) {
   const t = useTranslation()
   const s = useText()
   const [tab, setTab] = useState<typeof tabs[number]>('window')
@@ -128,11 +134,23 @@ export default function ContextInsights({ sessionId, revision, onClose, ...windo
     }
   }, [sessionId])
   const refresh = useCallback(() => { void update(undefined, true) }, [update])
+  const memory = useSessionMemoryDialog(refresh)
+  const session = useSessionStore(state => state.sessions.find(item => item.id === sessionId))
 
   useEffect(() => {
     void update()
     return () => request.current?.abort()
   }, [update])
+
+  // A parked tab is reattached by the first regular turn. Re-read the
+  // receipt at that boundary instead of leaving the in-chat badge pending
+  // or polling a dormant CLI while the user is only reading.
+  const priorChat = useRef(revision.chatState)
+  useEffect(() => {
+    const before = priorChat.current
+    priorChat.current = revision.chatState
+    if (before !== 'idle' && revision.chatState === 'idle' && owner?.pending && !pending.current) void update()
+  }, [revision.chatState, owner, update])
 
   useEffect(() => {
     const offline = () => {
@@ -172,60 +190,100 @@ export default function ContextInsights({ sessionId, revision, onClose, ...windo
     onClose()
   }
   const controls = owner && { owner, revoke, refresh, onLocate }
-  return (
-    <Modal open onClose={onClose} title={s('title')} width={enabled ? 940 : 490} typography="interface">
-      <div className="@container min-w-0 space-y-4 text-[13px] leading-5 text-[var(--color-text-primary)]">
-        {selection.error ? (
-          <ErrorState title={s(selection.error)} detail={s('basic')} onRetry={refresh} retryLabel={t('common.retry')} />
-        ) : !owner || !controls ? (
-          <LoadingState label={t('contextIndicator.loading')} />
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Switch
-                checked={enabled}
-                onChange={value => void update({ from: owner, value })}
-                label={s('toggle')}
-                className={enabled ? undefined : 'w-full'}
-                description={enabled ? undefined : <span className="mt-1 block leading-5">{s('local')}</span>}
-              />
+  const changeMemory = memory.visible && memory.supportsMemory(session) && owner?.available.includes('memory')
+  function openSession(id: string) {
+    const target = useSessionStore.getState().sessions.find(item => item.id === id && !item.archived)
+    if (!target) return
+    onClose()
+    if (id !== sessionId) openSessionSource(id, target.title)
+  }
+  const content = (
+    <div className="@container min-w-0 space-y-4 text-[13px] leading-5 text-[var(--color-text-primary)]">
+      {embedded && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+            <ChartNoAxesCombined size={17} strokeWidth={1.75} aria-hidden />
+            {s('title')}
+          </h2>
+          <TrajectoryStopButton sessionId={sessionId} />
+        </div>
+      )}
+      {selection.error ? (
+        <ErrorState title={s(selection.error)} detail={s('basic')} onRetry={refresh} retryLabel={t('common.retry')} />
+      ) : !owner || !controls ? (
+        <LoadingState label={t('contextIndicator.loading')} />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <Switch
+              checked={enabled}
+              onChange={value => void update({ from: owner, value })}
+              label={s('toggle')}
+              className={enabled ? undefined : 'min-w-0 grow'}
+              description={enabled ? undefined : <span className="mt-1 block leading-5">{s('local')}</span>}
+            />
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {changeMemory && (
+                <Button size="sm" variant="secondary" aria-haspopup="dialog" title={t('research.context.manage')}
+                  onClick={() => memory.open(sessionId)}
+                  icon={<Brain size={14} strokeWidth={1.75} aria-hidden />}>
+                  {t(owner.selection.memory === 'standard' ? 'research.context.standard' :
+                    owner.pending ? 'research.context.awaiting' : 'research.context.enhanced')}
+                </Button>
+              )}
               {enabled && (
                 <Button size="sm" variant="ghost" onClick={refresh}
-                  icon={<RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />}>
+                  icon={<RefreshCw size={14} strokeWidth={1.75} aria-hidden />}>
                   {t('usageWidget.refresh')}
                 </Button>
               )}
             </div>
-            {enabled ? <>
-              <div className="scrollbar-autohide overflow-x-auto px-0.5 pt-0.5 pb-1">
-                <SegmentedControl
-                  as="tablist"
-                  appearance="underline"
-                  className="min-w-full"
-                  label={s('title')}
-                  items={tabs.map(value => ({ value, label: s(value) }))}
-                  value={tab}
-                  onChange={setTab}
-                />
-              </div>
-              <div role="tabpanel" aria-label={s(tab)} key={epoch} className="min-h-[min(240px,38vh)] min-w-0">
-                {tab === 'window' && <WindowView sessionId={sessionId} revision={revision} {...windowProps} revoke={revoke} refreshMode={refreshMode} openRecorded={() => setTab('agents')} />}
-                {tab === 'timeline' && <Timeline {...controls} revision={revision} />}
-                {tab === 'agents' && <Agents {...controls} />}
-                {tab === 'dashboard' && <Dashboard {...controls} />}
-                {tab === 'manage' && (canManage(owner)
-                  ? <Management {...controls} revision={revision} />
-                  : <EmptyState title={s('readOnly')} description={s('requiresEngine')} />)}
-              </div>
-            </> : (
-              <p className="flex items-start gap-2 border-t border-[var(--color-border)] pt-3 text-xs leading-5 text-[var(--color-text-secondary)]">
-                <Info size={14} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0" />
-                {s('basic')}
+          </div>
+          {enabled ? <>
+            <div className="px-0.5 pt-0.5 pb-1">
+              <SegmentedControl
+                as="tablist"
+                appearance="underline"
+                className="w-full @max-[540px]:h-auto @max-[540px]:flex-wrap @max-[540px]:[&>button]:h-8 @max-[540px]:[&>button]:px-1.5 @max-[540px]:[&>button]:text-[13px]"
+                label={s('title')}
+                items={tabs.map(value => ({ value, label: s(value) }))}
+                value={tab}
+                onChange={setTab}
+              />
+            </div>
+            <div role="tabpanel" aria-label={s(tab)} key={epoch} className="min-h-[min(240px,38vh)] min-w-0">
+              {tab === 'window' && <WindowView sessionId={sessionId} revision={revision} {...windowProps} revoke={revoke} refreshMode={refreshMode} openRecorded={() => setTab('agents')} />}
+              {tab === 'timeline' && <Timeline {...controls} revision={revision} />}
+              {tab === 'agents' && <Agents {...controls} />}
+              {tab === 'dashboard' && <Dashboard {...controls} onOpenSession={openSession} />}
+              {tab === 'manage' && (canManage(owner)
+                ? <Management {...controls} revision={revision} />
+                : <EmptyState title={s('readOnly')} description={owner.pending
+                    ? t('research.context.pending') : s('requiresEngine')}
+                  action={changeMemory ? { label: t('research.context.manage'), onClick: () => memory.open(sessionId) } : undefined} />)}
+            </div>
+          </> : (
+            <div className="space-y-4 border-t border-[var(--color-border)] pt-3">
+              {embedded && <Card className="mx-auto max-w-[600px]">{windowProps.windowDetails}</Card>}
+              <p className="flex items-start gap-2 text-xs leading-5 text-[var(--color-text-secondary)]">
+                <Info size={14} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0" />
+                {embedded ? s('explore') : s('basic')}
               </p>
-            )}
-          </>
-        )}
-      </div>
+            </div>
+          )}
+        </>
+      )}
+      {memory.dialog}
+    </div>
+  )
+  if (embedded) return (
+    <section aria-label={s('title')} className="scrollbar-autohide min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
+      <div className="mx-auto max-w-[1240px]">{content}</div>
+    </section>
+  )
+  return (
+    <Modal open onClose={onClose} title={s('title')} width={enabled ? 1060 : 510} typography="interface">
+      {content}
     </Modal>
   )
 }

@@ -80,10 +80,12 @@ function UsageMeter({
   usedTokens,
   maxTokens,
   label,
+  usedPercentLabel,
 }: {
   usedTokens: number
   maxTokens: number
   label: string
+  usedPercentLabel?: string
 }) {
   if (maxTokens <= 0) return null
   const percent = Math.max(0, Math.min(100, (usedTokens / maxTokens) * 100))
@@ -94,6 +96,7 @@ function UsageMeter({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
+      aria-valuetext={usedPercentLabel}
       className="h-1.5 overflow-hidden rounded-full bg-[var(--color-surface-container)]"
       data-testid="context-segmented-bar"
     >
@@ -260,7 +263,7 @@ function ReadyBody({
       </div>
 
       <div className="mt-3">
-        <UsageMeter usedTokens={usedTokens} maxTokens={maxTokens} label={labels.used} />
+        <UsageMeter usedTokens={usedTokens} maxTokens={maxTokens} label={labels.used} usedPercentLabel={usedPercentLabel} />
       </div>
 
       {/* This timestamp describes the window composition, so it sits with the used/window figures

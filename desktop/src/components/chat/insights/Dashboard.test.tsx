@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { api, ApiError } from '@/api/client'
 import type { InsightStats, Selection, Totals } from '@/api/insights'
 import { Dashboard } from '@/components/chat/insights/Dashboard'
 import { addDays, localDateKey } from '@/features/tokenUsage/heatmapModel'
 import { translate } from '@/i18n'
+import { useSessionStore } from '@/stores/sessionStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 
 const owner: Selection = {
@@ -46,6 +47,47 @@ describe('Dashboard', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('keeps one missing-data notice per period when there are no measured requests', async () => {
+    const missing = { ...totals, measured: 0, priced: 0, tokens: null, cacheRead: null, prompt: null, cost: null }
+    vi.spyOn(api, 'get').mockResolvedValue({ ...sample(), periods: [missing, missing, missing] })
+    render(<Dashboard owner={owner} refresh={vi.fn()} revoke={vi.fn()} />)
+    const today = within((await screen.findByText('Today')).parentElement!)
+    expect(today.getByText('0/1 requests measured')).toBeVisible()
+    expect(today.getAllByText(/Not recorded/)).toHaveLength(1)
+    expect(today.queryByRole('img')).toBeNull()
+  })
+
+  it('filters the authorized sample locally and only links to known, unarchived sessions', async () => {
+    const data = sample()
+    data.periods[0]!.breakdown = { input: 150, output: 200, read: 800, write: 50 }
+    const get = vi.spyOn(api, 'get').mockResolvedValue(data)
+    const open = vi.fn()
+    const sessions = useSessionStore.getState().sessions
+    useSessionStore.setState({ sessions: [88, 89].map(index => ({
+      id: 'id-' + index, title: 'Test session ' + index, archived: index === 89, messageCount: 1,
+      createdAt: '', modifiedAt: '', projectPath: '/repo', workDir: '/repo', workDirExists: true,
+    })) })
+    try {
+      render(<Dashboard owner={owner} refresh={vi.fn()} revoke={vi.fn()} onOpenSession={open} />)
+      expect(await screen.findByRole('img', { name: /Today.*Token composition/ })).toBeVisible()
+      const search = screen.getByRole('searchbox')
+      fireEvent.change(search, { target: { value: 'id-8' } })
+      fireEvent.click(screen.getByRole('button', { name: /Load more/ }))
+      expect(screen.getByText('Test session 88')).toBeVisible()
+      expect(screen.getByText('Test session 89')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: /View conversation/ }))
+      expect(open).toHaveBeenCalledWith('id-88')
+      fireEvent.change(search, { target: { value: 'missing' } })
+      expect(screen.getByText('No matching records')).toBeVisible()
+      fireEvent.click(screen.getByRole('radio', { name: 'Projects' }))
+      expect(screen.getByText('Test project')).toBeVisible()
+      expect(get).toHaveBeenCalledTimes(1)
+    } finally {
+      cleanup()
+      useSessionStore.setState({ sessions })
+    }
   })
 
   it('queries the local sample once and keeps the 90-day trend independent of 30-day rankings', async () => {

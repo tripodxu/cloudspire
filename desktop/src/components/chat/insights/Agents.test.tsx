@@ -50,6 +50,10 @@ describe('Agents', () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue(tree)
     render(<Agents owner={owner} refresh={vi.fn()} revoke={vi.fn()} />)
     const root = await screen.findByRole('list', { name: 'main' })
+    expect(screen.getByText('1/6 requests measured')).toBeVisible()
+    const usage = screen.getByRole('img', { name: 'Measured token distribution · 45 tokens' })
+    expect(usage.children).toHaveLength(1)
+    expect(usage.firstElementChild).toHaveAttribute('title', 'reader · 45 Tokens')
     expect(within(root).getByText('reader')).toBeInTheDocument()
     expect(within(root).getByText('Failed')).toBeInTheDocument()
     expect(within(root).getByText(/13 B.*16 B.*157ms/)).toBeInTheDocument()
@@ -83,6 +87,21 @@ describe('Agents', () => {
     expect(trigger).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: /Main session/ }))
     expect(get.mock.calls[2]![0]).not.toContain('agentId=')
+  })
+
+  it('uses actual dated messages for activity and opens only the selected agent on demand', async () => {
+    const counts = Array<number>(48).fill(0)
+    counts[15] = 2
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({
+      ...tree, activityRange: { start: 1000, end: 49000 },
+      agents: [node('reader', { activity: { counts, undated: 3 } })],
+    }).mockReturnValue(new Promise<never>(() => {}))
+    render(<Agents owner={owner} refresh={vi.fn()} revoke={vi.fn()} />)
+    const row = await screen.findByRole('button', { name: 'reader · 2 timed messages · View requests' })
+    expect(screen.getByText(/3 messages have no timestamp/)).toBeVisible()
+    expect(get).toHaveBeenCalledTimes(1)
+    fireEvent.click(row)
+    expect(get.mock.calls[1]?.[0]).toContain('agentId=reader')
   })
 
   it('revokes on authorization loss without a follow-up transcript query', async () => {

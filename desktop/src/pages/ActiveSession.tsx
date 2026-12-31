@@ -7,7 +7,7 @@ import { AgentTeamsPlanCard } from '@/components/agentTeams/AgentTeamsPlanCard'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowLeft, Folder, GitBranch, GitFork, History, Target, MessageCircleQuestion, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, Folder, GitBranch, GitFork, History, Maximize2, PanelRight, Target, MessageCircleQuestion, TriangleAlert } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { openSideChat } from '@/lib/workspace/openSideChat'
 import { workspaceOpen } from '@/lib/workspace/openTarget'
@@ -46,6 +46,8 @@ import { resolveProjectDisplayName, useProjectDisplayNameRevision } from '../sto
 import { MessageList } from '../components/chat/MessageList'
 import { LiveAutomationPip } from '../components/chat/LiveAutomationPip'
 import { ChatInput } from '../components/chat/ChatInput'
+import { ContextUsageIndicator } from '@/components/chat/ContextUsageIndicator'
+import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { TrajectoryViewSwitch } from '../components/trajectory/TrajectoryViewSwitch'
 import { TrajectoryLinkContext } from '../components/trajectory/TrajectoryLinkContext'
 import { useTrajectoryViewStore } from '../stores/trajectoryViewStore'
@@ -78,6 +80,7 @@ import type { SessionListItem } from '../types/session'
 import type { ActiveGoalState, TokenUsage } from '../types/chat'
 import type { TeamMember } from '../types/team'
 import { useWorkspaceAdaptiveLayout } from '@/hooks/useWorkspaceAdaptiveLayout'
+import { useElementWidth } from '@/hooks/useElementWidth'
 import { useMobileViewport } from '../hooks/useMobileViewport'
 import { useWorkspaceShortcuts } from '../hooks/useWorkspaceShortcuts'
 import { useWorkspaceFocusReturn } from '../hooks/useWorkspaceFocusReturn'
@@ -427,6 +430,8 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
       activeGoal: current.activeGoal,
       historyStatus: current.historyStatus,
       historyError: current.historyError,
+      historyMutationEpoch: current.historyMutationEpoch,
+      contextRefresh: (current.compactCount ?? 0) + (current.runtimeConfigReadyCount ?? 0),
     }
   }))
   const fetchSessionTasks = useCLITaskStore((s) => s.fetchSessionTasks)
@@ -444,16 +449,18 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
       : EMPTY_DISMISSED_BACKGROUND_TASK_KEYS,
   )
   const chatState = sessionState?.chatState ?? 'idle'
-  const trajectoryMode = useTrajectoryViewStore((state) => activeTabId ? state.modes[activeTabId] === 'trajectory' : false)
+  const viewMode = useTrajectoryViewStore((state) => activeTabId ? state.modes[activeTabId] : undefined)
+  const local = useServerConnectionStore(state => state.activeMode === 'local' && !state.switching)
   const trajectoryOpened = useTrajectoryViewStore((state) => activeTabId ? state.opened[activeTabId] === true : false)
   const trajectoryLink = useMemo(() => (activeTabId ? { sessionId: activeTabId } : null), [activeTabId])
   // Mobile has no header to switch from, and a ledger plus detail pane does not fit a phone.
-  const showTrajectory = trajectoryMode && !isMobileLayout
+  const showTrajectory = viewMode === 'trajectory' && !isMobileLayout
   const tokenUsage = sessionState?.tokenUsage ?? { input_tokens: 0, output_tokens: 0 }
   const hasRunningBackgroundTasks = hasAnyRunningBackgroundTasks(sessionState?.backgroundAgentTasks)
   const stoppingBackgroundTaskIds = sessionState?.stoppingBackgroundTaskIds
 
-  const runtimeProviderId = useSessionRuntimeStore((s) => activeTabId ? s.selections[activeTabId]?.providerId : undefined)
+  const runtime = useSessionRuntimeStore((s) => activeTabId ? s.selections[activeTabId] : undefined)
+  const runtimeProviderId = runtime?.providerId
   const isAntigravity = runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID || session?.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID
   const isLean = session?.agentProfile === 'lean'
   const sessionMessageCount = Math.max(
@@ -475,6 +482,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     : undefined)
   const fetchTeamForSession = useTeamStore((s) => s.fetchTeamForSession)
   const isSessionTab = Boolean(activeTabId) && isSessionTabState(activeTabId, activeTabType)
+  const researching = useResearchChannel(s => s.active?.sessionId === activeTabId && s.active?.enabled)
+  const canInspect = isSessionTab && local && isDesktopRuntime() && !session?.archived &&
+    (sessionMessageCount > 0 || chatState !== 'idle' || researching)
+  const showInsights = viewMode === 'insights' && canInspect
+  const [inspectColumnRef, inspectWidth] = useElementWidth<HTMLDivElement>()
+  const [besideChat, setBesideChat] = useState(false)
   const { gitInfo: currentGitInfo } = useSessionGitInfo({
     sessionId: activeTabId,
     enabled: isSessionTab,
@@ -615,7 +628,6 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const activeGoal = sessionState?.activeGoal ?? null
   const researchVisible = useResearchChannel(s => s.active?.sessionId === activeTabId &&
     !!(s.active?.turn || s.active?.progress))
-  const researching = useResearchChannel(s => s.active?.sessionId === activeTabId && s.active?.enabled)
   const isEmpty = !researchVisible &&
     messages.length === 0 &&
     !sessionState?.hasStreamingText &&
@@ -811,6 +823,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     !isMobileLayout &&
     isSessionTabState(activeTabId, activeTabType)
   const isActivityRailOpen = showActivityRail && isActivityPanelOpen
+  // Measure the whole column, not the space left after docking the inspector.
+  // Changing the width must never remount a reader or discard a composer draft.
+  const canDock = showInsights && !showWorkbench && !isActivityRailOpen && (inspectWidth ?? 0) >= 960
+  const docked = besideChat && canDock
+  const reading = showTrajectory || (showInsights && !docked)
+  const compactChat = showRightPanel || docked
   // Suggestions and recent sessions need the open column under a hero
   // composer; squeezed by a side panel, the terminal or a phone, they go.
   const showNewSessionStarter = isEmpty && !showRightPanel && !compactEmptyHero && !isMobileLayout
@@ -983,7 +1001,11 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     <SessionChatSurface
       surfaceKind="main"
       isMobileLayout={isMobileLayout}
-      compact={showRightPanel}
+      compact={compactChat}
+      chatColumnRef={showInsights ? inspectColumnRef : undefined}
+      compactColumnClassName={docked
+        ? 'session-chat-column-compact min-w-[400px] flex-1 bg-[var(--color-surface)] pr-[clamp(380px,38%,530px)]'
+        : undefined}
       activityRailOpen={isActivityRailOpen}
       contentRowTestId="active-session-content-row"
       chatColumnTestId="active-session-chat-column"
@@ -1123,10 +1145,14 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                 <SessionChatHeader
                   mobileLayout={isMobileLayout}
                   title={headerTitle}
-                  compact={showRightPanel}
+                  compact={compactChat}
                   metadata={headerMetadata}
                   actions={<>
-                    {activeTabId && <TrajectoryViewSwitch sessionId={activeTabId} />}
+                    {activeTabId && <TrajectoryViewSwitch sessionId={activeTabId} insights={canInspect} />}
+                    {canDock && <IconButton size="sm"
+                      icon={docked ? <Maximize2 size={15} strokeWidth={1.75} aria-hidden /> : <PanelRight size={15} strokeWidth={1.75} aria-hidden />}
+                      label={t(docked ? 'research.insights.expand' : 'research.insights.dock')}
+                      onClick={() => setBesideChat(value => !value)} />}
                     {!isLean && <IconButton icon={<MessageCircleQuestion size={16} strokeWidth={1.75} aria-hidden="true" />} label={t('sideChat.title')} size="sm"
                       pressed={sideChatOpen} onClick={() => void openSideChat(activeTabId)} />}
                   </>}
@@ -1150,12 +1176,12 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   <ActiveGoalStrip
                     goal={activeGoal}
                     isRunning={isActive}
-                    compact={showRightPanel}
+                    compact={compactChat}
                   />
                   {agentTeamsSnapshot && !endedBeforeAnyMemberJoined(agentTeamsSnapshot) ? (
                     <AgentTeamsStrip
                       snapshot={agentTeamsSnapshot}
-                      compact={showRightPanel}
+                      compact={compactChat}
                       phaseOverride={
                         !agentTeamsSnapshot.deletedAt && (
                           interruptedTeamName === agentTeamsSnapshot.team.name ||
@@ -1179,7 +1205,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
               )}
 
               {/* The chat stays mounted under 轨迹 so its scroll position, measured heights and draft survive the switch. */}
-              <div className={showTrajectory ? 'hidden' : 'relative flex min-h-0 flex-1 flex-col overflow-hidden'}>
+              <div className={reading ? 'hidden' : 'relative flex min-h-0 flex-1 flex-col overflow-hidden'}>
                 {researchVisible && !messages.length ? null : isHistoryLoading ? (
                   <div className="flex flex-1 items-center justify-center p-8">
                     <LoadingState label={t('common.loading')} variant="inline" size="md" />
@@ -1190,14 +1216,14 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   </div>
                 ) : (
                   <TrajectoryLinkContext.Provider value={isMobileLayout ? null : trajectoryLink}>
-                    <MessageList sessionId={activeTabId ?? undefined} visible={active && !showTrajectory && !isWorkspaceFull}
-                      compact={showRightPanel} mobileLayout={isMobileLayout} decisionsInComposer={isMobileLayout} />
+                    <MessageList sessionId={activeTabId ?? undefined} visible={active && !reading && !isWorkspaceFull}
+                      compact={compactChat} mobileLayout={isMobileLayout} decisionsInComposer={isMobileLayout} />
                   </TrajectoryLinkContext.Provider>
                 )}
                 <LiveAutomationPip
                   sessionId={activeTabId}
-                  visible={active && !showTrajectory && !isWorkspaceFull}
-                  compact={showRightPanel}
+                  visible={active && !reading && !isWorkspaceFull}
+                  compact={compactChat}
                 />
                 {researchVisible && activeTabId && (
                   <div className={`min-h-0 overflow-y-auto overscroll-contain px-5 ${messages.length ? 'max-h-[48dvh] shrink-0' : 'flex-1'}`}>
@@ -1207,6 +1233,25 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   </div>
                 )}
               </div>
+              {showInsights && active && activeTabId && !isWorkspaceFull && (
+                <div className={docked
+                  ? 'absolute inset-y-0 right-0 flex w-[clamp(380px,38%,530px)] flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] pt-2'
+                  : 'flex min-h-0 flex-1 flex-col'}>
+                  <ContextUsageIndicator
+                    key={activeTabId}
+                    sessionId={activeTabId}
+                    chatState={chatState}
+                    messageCount={sessionMessageCount}
+                    contentRevision={sessionState?.historyMutationEpoch}
+                    refreshNonce={sessionState?.contextRefresh}
+                    runtimeSelectionKey={runtime
+                      ? `${runtime.providerId ?? 'official'}:${runtime.modelId}:${runtime.effortLevel ?? 'auto'}`
+                      : undefined}
+                    fallbackModelLabel={runtime?.modelId}
+                    onClosePanel={() => useTrajectoryViewStore.getState().setMode(activeTabId, 'chat')}
+                  />
+                </div>
+              )}
               {trajectoryOpened && activeTabId && !isMobileLayout ? (
                 <div className={showTrajectory ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-testid="session-trajectory-panel">
                   <Suspense fallback={<LoadingState label={t('common.loading')} variant="inline" size="md" className="flex-1" />}>
@@ -1245,7 +1290,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
           {active && activeTabId && (
             <div
               data-testid="session-decision-dock"
-              className={`${showTrajectory ? 'hidden' : ''} min-h-0 shrink-0 ${isMobileLayout ? 'px-3' : showRightPanel ? 'px-4' : 'px-6'}`}
+              className={`${reading ? 'hidden' : ''} min-h-0 shrink-0 ${isMobileLayout ? 'px-3' : compactChat ? 'px-4' : 'px-6'}`}
             >
               <div className="mx-auto w-full min-w-0 max-w-[var(--chat-content-max-width)] max-h-[min(45dvh,440px)] space-y-2 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <AgentTeamsPlanCard key={activeTabId} sessionId={activeTabId} />
@@ -1256,18 +1301,18 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
           )}
 
           {/*
-            轨迹 is for reading: a reply sent from it would land in the hidden
+            Both inspectors are for reading: a reply sent there would land in the hidden
             chat, and the card — centred under a two-pane ledger, with its fade
             over both panes' last rows — cost the ledger its bottom. Hidden, not
-            unmounted, so the draft survives; Stop moves to the 轨迹 toolbar and
+            unmounted, so the draft survives; Stop moves to the inspector toolbar and
             a waiting card marks 对话.
           */}
-          <div className={showTrajectory ? 'hidden' : 'contents'} data-testid="session-composer-slot">
+          <div className={reading ? 'hidden' : 'contents'} data-testid="session-composer-slot">
             <ChatInput
               sessionId={activeTabId ?? undefined}
-              visible={active && !showTrajectory && !isWorkspaceFull}
+              visible={active && !reading && !isWorkspaceFull}
               variant={isEmpty && !showRightPanel ? 'hero' : 'default'}
-              compact={showRightPanel}
+              compact={compactChat}
             />
           </div>
 

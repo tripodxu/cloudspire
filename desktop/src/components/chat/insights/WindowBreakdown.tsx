@@ -1,15 +1,46 @@
 import { useState, type ReactNode } from 'react'
 import type { SessionContextSnapshot, SessionUsageSnapshot } from '@/api/sessions'
 import { ContextCategoryBar } from '@/components/chat/ContextUsageDetails'
-import { Metrics } from '@/components/chat/insights/Metrics'
+import { CompositionRing, Metrics } from '@/components/chat/insights/Metrics'
 import { number, useText } from '@/components/chat/insights/viewModel'
+import { formatPercentPair } from '@/components/chat/insights/windowPercent'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { useTranslation } from '@/i18n'
+import { deriveSessionUsageMetrics, formatTokensPerSecond, formatTtftMs } from '@/lib/sessionUsageMetrics'
+import { formatDurationMs } from '@/lib/trace/formatters'
 import { pickUsedContextCategory } from '@/stores/contextUsageStore'
 
 type Piece = { label: string; tokens: number }
 const PAGE_SIZE = 50
+
+function SessionTiming({ usage }: { usage: SessionUsageSnapshot }) {
+  const t = useTranslation()
+  const { avgTtftMs, tokensPerSecond, ttftCount } = deriveSessionUsageMetrics(usage)
+  const duration = (ms: number) => Number.isFinite(ms) && ms > 0 ? formatDurationMs(ms) : null
+  const rows = [
+    { label: t('slash.inspector.usage.apiDuration'), value: duration(usage.totalAPIDuration) },
+    { label: t('slash.inspector.usage.wallDuration'), value: duration(usage.totalDuration) },
+    { label: t('contextIndicator.sessionTtft'), value: avgTtftMs === null ? null : formatTtftMs(avgTtftMs),
+      title: avgTtftMs === null ? undefined : t('contextIndicator.sessionTtftTooltipAvg', { avg: formatTtftMs(avgTtftMs), count: ttftCount }) },
+    { label: t('contextIndicator.sessionSpeed'), value: tokensPerSecond === null ? null
+      : formatTokensPerSecond(tokensPerSecond) + ' ' + t('contextIndicator.sessionSpeedUnit') },
+  ].filter(row => row.value !== null)
+  if (!rows.length) return null
+  return (
+    <Card>
+      <dl className="grid grid-cols-2 gap-3 tabular-nums @[460px]:grid-cols-4">
+        {rows.map(({ label, value, title }) => (
+          <div key={label} title={title} className="min-w-0 [overflow-wrap:anywhere]">
+            <dt className="text-xs text-[var(--color-text-secondary)]">{label}</dt>
+            <dd className="m-0 text-[15px] font-semibold">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
+  )
+}
 
 function Section({ title, items, total, meter, children }: {
   title: string
@@ -108,9 +139,16 @@ export function WindowBreakdown({ children, context, detail, usage, live = false
   const fromProcess = usage?.source === 'current_process' || (live && !usage?.source)
   const cumulative = usage && (usage.totalInputTokens > 0 || usage.totalCacheReadInputTokens > 0 || usage.totalCacheCreationInputTokens > 0)
   return (
-    <div className="grid gap-5 @[650px]:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] @[650px]:gap-6">
-      <div className="min-w-0">
-        {children}
+    <div className="grid items-start gap-3 @[710px]:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+      <Card className="min-w-0">
+        <div className="flex flex-wrap items-center gap-4">
+          {context && context.rawMaxTokens > 0 && context.totalTokens >= 0 && (
+            <CompositionRing values={[Math.min(context.totalTokens, context.rawMaxTokens)]} total={context.rawMaxTokens}
+              caption={formatPercentPair(context.percentage).used}
+              label={s('windowParts', { used: number(context.totalTokens, ''), limit: number(context.rawMaxTokens, '') })} />
+          )}
+          <div className="min-w-0 flex-1 basis-[230px]">{children}</div>
+        </div>
         <p className="mt-1 text-xs leading-5 tabular-nums text-[var(--color-text-secondary)]">
           {context && context.rawMaxTokens > 0 ? s('remaining', { count: number(Math.max(0, context.rawMaxTokens - context.totalTokens), s('unknown')) }) : s('unknown')}
           {!context?.autoCompactThreshold && <span className="block">{s('threshold')} · {s(compactOff ? 'na' : 'unknown')}</span>}
@@ -147,9 +185,10 @@ export function WindowBreakdown({ children, context, detail, usage, live = false
           {!!detail?.agents?.length && <Section title={s('agents')} {...category('Custom agents')}
             items={detail.agents.map(item => ({ label: item.agentType + ' · ' + item.source, tokens: item.tokens }))} />}
         </div>
-      </div>
-      <div className="@container min-w-0 space-y-5 border-t border-[var(--color-border)] pt-5 @[650px]:border-t-0 @[650px]:border-l @[650px]:pt-0 @[650px]:pl-6">
-        <section>
+      </Card>
+      <div className="@container min-w-0 space-y-3">
+        {usage && <SessionTiming usage={usage} />}
+        <Card as="section">
           <h3 className="mb-3 flex flex-wrap items-center gap-2 text-[13px] font-semibold">
             {s('last')} {measured && (live ? <Badge variant="outline">{s('recorded')}</Badge>
               : <Badge variant="outline">{t('contextIndicator.estimate')}</Badge>)}
@@ -160,8 +199,8 @@ export function WindowBreakdown({ children, context, detail, usage, live = false
             read: normalized(last.cache_read_input_tokens),
             write: normalized(last.cache_creation_input_tokens), cost: null,
           }} /> : <p>{s('unknown')}</p>}
-        </section>
-        <section className="border-t border-[var(--color-border)] pt-4">
+        </Card>
+        <Card as="section">
           <h3 className="mb-3 text-[13px] font-semibold">{s(fromProcess ? 'runtimeTotals' : 'cumulative')}</h3>
           {cumulative ? <>
             <Metrics usage={{
@@ -176,7 +215,7 @@ export function WindowBreakdown({ children, context, detail, usage, live = false
               {s('openRecorded')}
             </Button>
           )}
-        </section>
+        </Card>
         <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{s('windowNote')}</p>
       </div>
     </div>

@@ -38,7 +38,7 @@ function supportsMemory(session?: SessionListItem | null) {
 
 // Opening a menu or browsing project memories does not read the research API.
 // Forget the target on a session or server switch, even if the IDs later match.
-export function useSessionMemoryDialog() {
+export function useSessionMemoryDialog(onDismiss?: () => void) {
   const generation = useServerConnectionStore(s =>
     s.activeMode === 'local' && !s.switching ? s.switchGeneration : null,
   )
@@ -79,14 +79,16 @@ export function useSessionMemoryDialog() {
         sessionId={target.id}
         title={session.title}
         server={target.server}
-        onClose={() => setTarget(null)}
+        onClose={() => {
+          setTarget(null)
+          onDismiss?.()
+        }}
       />
     ) : null,
   }
 }
 
-export function SessionMemoryOptions({ value, disabled, onChange, descriptionId }: {
-  descriptionId?: string
+export function SessionMemoryOptions({ value, disabled, onChange }: {
   value: MemoryMode
   disabled: boolean
   onChange: (mode: MemoryMode) => void
@@ -101,19 +103,12 @@ export function SessionMemoryOptions({ value, disabled, onChange, descriptionId 
         layout="fill"
         items={[
           { value: 'standard', label: t('research.context.standard'), disabled },
-          { value: 'billion-context', label: t('research.context.enhanced'), disabled },
+          { value: 'billion-context', label: t('research.context.enhanced'), title: t('research.context.scope'), disabled },
         ]}
       />
-      {value === 'standard' ? (
-        <p id={descriptionId}>{t('research.context.default')}</p>
-      ) : (
-        <div id={descriptionId} className="space-y-2">
-          <p className="text-[var(--color-text-primary)]">{t('research.context.scope')}</p>
-          <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
-            {t('research.context.cost')}
-          </p>
-        </div>
-      )}
+      {value === 'standard' && <p>{t('research.context.default')}</p>}
+      <p className="text-[var(--color-text-primary)]">{t('research.context.scope')}</p>
+      {value === 'billion-context' && <p className="text-xs leading-5">{t('research.context.cost')}</p>}
     </div>
   )
 }
@@ -136,21 +131,21 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
   const t = useTranslation()
   const errorId = useId()
   const consentId = useId()
-  const descriptionId = useId()
   const panelId = useId()
   const pendingMessages = useChatStore(s => hasPendingMessages(s.sessions[sessionId]))
   const [history, setHistory] = useState<'closed' | 'loading' | 'ready'>('closed')
   const expanded = history !== 'closed'
   const [state, setState] = useState<SessionMemory | null>(null)
-  const [draft, setDraft] = useState<MemoryMode>('standard')
   const [busy, setBusy] = useState<Action | null>('read')
   const [error, setError] = useState<'conflict' | 'unavailable' | 'interrupted' | null>(null)
   const request = useRef<{ controller: AbortController; action: Action; closeAfterSuccess: boolean } | null>(null)
 
   function dismiss() {
-    // Dismissing before the host receives Standard could leave a grant live.
-    // Wait for its receipt and keep an error visible if revocation fails.
-    if (request.current?.action === 'standard') request.current.closeAfterSuccess = true
+    // Closing immediately after a click must not cancel the user's choice.
+    // A failed switch stays visible. A session/server change still cancels it.
+    if (request.current?.action === 'standard' || request.current?.action === 'billion-context') {
+      request.current.closeAfterSuccess = true
+    }
     else onClose()
   }
 
@@ -184,7 +179,6 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
       if (server !== getBaseUrl()) throw new Error('Server changed')
       if (pending.closeAfterSuccess) return onClose()
       setState(next)
-      setDraft(next.memory)
     } catch (reason) {
       if (signal.aborted) return
       setState(null)
@@ -239,15 +233,6 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
             >
               {t('common.retry')}
             </Button>
-          ) : state && !enabled && draft === 'billion-context' ? (
-            <Button
-              size="base"
-              aria-describedby={descriptionId}
-              onClick={() => void submit('billion-context')}
-              loading={busy === 'billion-context'}
-            >
-              {t('research.context.enable')}
-            </Button>
           ) : enabled && busy !== 'standard' && !state.authorized ? (
             <Button
               size="base"
@@ -286,12 +271,10 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
         )}
         {state && (!unavailable || enabled) && (
           <SessionMemoryOptions
-            value={draft}
-            descriptionId={descriptionId}
+            value={state.memory}
             disabled={!!busy}
             onChange={mode => {
-              if (mode === 'standard' && enabled) void submit(mode)
-              else setDraft(mode)
+              if (mode !== state.memory) void submit(mode)
             }}
           />
         )}
@@ -348,7 +331,9 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
             )}
           </>
         )}
-        {busy === 'standard' && <LoadingState variant="inline" label={t('research.context.disabling')} size="sm" />}
+        {(busy === 'standard' || busy === 'billion-context') && (
+          <LoadingState variant="inline" label={t(busy === 'standard' ? 'research.context.disabling' : 'research.context.enabling')} size="sm" />
+        )}
       </div>
     </Modal>
   )

@@ -11,12 +11,15 @@ import { isResultRow, mergeEvents, number, signed, useText } from '@/components/
 import { contextLabel, userLabel } from '@/components/trajectory/trajectoryLabels'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { SearchField } from '@/components/ui/SearchField'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { seriesColor } from '@/features/tokenUsage/usageModel'
 import { useTranslation } from '@/i18n'
+import { formatCompactTokens } from '@/lib/sessionUsageMetrics'
 import type { ChatNavigationTarget } from '@/lib/trajectory/chatTarget'
 import { attachmentText, extractDetailContent } from '@/lib/trajectory/detailContent'
 import { useFixedRowWindow } from '@/lib/trajectory/useFixedRowWindow'
@@ -35,6 +38,89 @@ const ROW_HEIGHT = 64
 const MAX_EVENTS = 1000
 const canAppend = (page: EventPage) => page.events.length <= MAX_EVENTS - 100
 const MAX_TEXT = 65536
+
+// Indexes refer to the filtered, virtualized event list. Draw a bounded block
+// containing the selection, in chronological order. Deltas are computed by
+// mergeEvents *before* filtering, never between arbitrary search results.
+const BARS = 40
+const parts = [{ key: 'read', color: 3 }, { key: 'write', color: 4 }, { key: 'input', color: 1 }] as const
+function RequestChart({ rows, active, move }: { rows: Row[]; active: number; move: (index: number) => void }) {
+  const s = useText()
+  const [mode, setMode] = useState<'absolute' | 'delta'>('absolute')
+  const requests = useMemo(() => rows.flatMap((row, index) => row.kind === 'request' || row.kind === 'trace'
+    ? [{ row, index, input: row.usage && promptTokens(row.usage) }] : []), [rows])
+  if (requests.length < 2 || !requests.some(point => point.input !== null)) return null
+  const selected = requests.findIndex(point => point.index >= active)
+  const target = selected < 0 ? requests.length - 1 : selected
+  const start = Math.floor(target / BARS) * BARS
+  const points = requests.slice(start, start + BARS).reverse()
+  const hasDelta = requests.some(point => point.row.promptDelta !== null)
+  const delta = hasDelta && mode === 'delta'
+  const peak = Math.max(1, ...points.map(point => Math.abs((delta ? point.row.promptDelta : point.input) ?? 0)))
+  const unknown = s('unknown')
+  return (
+    <Card padding="sm" className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[13px] font-semibold">{s('growth')}</h3>
+        {hasDelta && <SegmentedControl size="sm" appearance="chip" label={s('growth')} value={mode} onChange={setMode}
+          items={[{ value: 'absolute', label: s('absolute') }, { value: 'delta', label: s('delta') }]} />}
+      </div>
+      <div className="flex min-w-0 gap-2">
+        <div aria-hidden className="flex flex-col justify-between text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+          <span>{formatCompactTokens(peak)}</span>
+          <span>{delta ? '−' + formatCompactTokens(peak) : 0}</span>
+        </div>
+        <div role="group" aria-label={s('growth')} className="relative flex h-24 min-w-0 flex-1 items-stretch gap-px">
+          <div aria-hidden className={'absolute inset-x-0 border-t border-[var(--color-border)] ' + (delta ? 'top-1/2' : 'bottom-0')} />
+          {points.map(({ row, index, input }, position) => {
+            const value = delta ? row.promptDelta : input
+            const label = (row.requestId ?? row.trace?.id ?? row.rowId ?? row.key) + ' · ' +
+              s('change', { total: number(input, unknown), prompt: signed(row.promptDelta, unknown), cache: signed(row.cacheDelta, unknown) })
+            return (
+              <button key={row.key} type="button" aria-label={label} title={label} aria-pressed={index === active}
+                tabIndex={requests[target]?.index === index ? 0 : -1}
+                onClick={() => move(index)}
+                onKeyDown={event => {
+                  const next = { ArrowLeft: position - 1, ArrowRight: position + 1, Home: 0, End: points.length - 1 }[event.key]
+                  if (next === undefined) return
+                  event.preventDefault()
+                  const point = points[next]
+                  if (!point) return
+                  move(point.index)
+                  event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+                }}
+                className="relative min-w-0 flex-1 cursor-pointer rounded-[var(--radius-xs)] hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] aria-pressed:bg-[var(--color-surface-selected)] aria-pressed:ring-1 aria-pressed:ring-[var(--color-border-focus)]">
+                {value === null ? (
+                  <span aria-hidden className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-[11px] text-[var(--color-text-tertiary)]">·</span>
+                ) : delta ? (
+                  <span aria-hidden className="absolute inset-x-0 mx-auto min-h-px max-w-10" style={{
+                    [value < 0 ? 'top' : 'bottom']: '50%', height: Math.abs(value) / peak * 50 + '%',
+                    backgroundColor: seriesColor(value < 0 ? 4 : 1),
+                  }} />
+                ) : (
+                  <span aria-hidden className="absolute inset-x-0 bottom-0 mx-auto flex h-full max-w-10 flex-col-reverse">
+                    {parts.map(({ key, color }) => (
+                      <span key={key} style={{ height: row.usage![key]! / peak * 100 + '%', backgroundColor: seriesColor(color) }} />
+                    ))}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
+        {!delta && parts.map(({ key, color }) => (
+          <span key={key} className="inline-flex items-center gap-1.5">
+            <span aria-hidden className="size-2 rounded-[var(--radius-xs)]" style={{ backgroundColor: seriesColor(color) }} />
+            {s(key)}
+          </span>
+        ))}
+        <span className="ml-auto">{s('growthWindow', { count: points.length, total: requests.length })}</span>
+      </div>
+    </Card>
+  )
+}
 
 function trajectorySource(row: Row): TrajectoryRow {
   return {
@@ -242,6 +328,7 @@ function EventList({ page, more, loading, ...props }: Props & { page: EventPage;
     <div className="space-y-3">
       {page.trace && <p className="text-xs text-[var(--color-text-tertiary)]">{s('traceNote')}</p>}
       {page.incomplete && <Badge tone="warning">{s('partial')}</Badge>}
+      <RequestChart rows={rows} active={active} move={move} />
       <div className="grid gap-5 @[640px]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
         <div className="min-w-0 space-y-2">
           <SearchField value={query} clearable clearLabel={t('common.clearSearch')} label={s('search')} placeholder={s('search')}

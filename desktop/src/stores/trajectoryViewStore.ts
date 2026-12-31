@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ChatNavigationTarget } from '../lib/trajectory/chatTarget'
 
-export type SessionViewMode = 'chat' | 'trajectory'
+export type SessionViewMode = 'chat' | 'trajectory' | 'insights'
 
 export const TRAJECTORY_DETAIL_WIDTH_KEY = 'cloudspire-trajectory-detail-width'
 export const TRAJECTORY_DETAIL_WIDTH_DEFAULT = 440
@@ -66,7 +66,7 @@ export const useTrajectoryViewStore = create<TrajectoryViewState>((set) => ({
   nav: null,
 
   setMode: (sessionId, mode) => set((state) => (
-    state.modes[sessionId] === mode && (mode === 'chat' || state.opened[sessionId])
+    state.modes[sessionId] === mode && (mode !== 'trajectory' || state.opened[sessionId])
       ? state
       : {
           modes: { ...state.modes, [sessionId]: mode },

@@ -5,10 +5,12 @@ import {
   canManage, exchangePageSize, insightsApi, type ContextPreview, type ContextState, type ResearchContextCommand, type ResearchContextEvent, type Selection,
 } from '@/api/insights'
 import { address, candidates, confirmUnpin, exchange, permits, previewValid, readContext, stillSelectable, type Action, type ExchangePage } from '@/components/chat/insights/contextActions'
+import { CompositionRing } from '@/components/chat/insights/Metrics'
 import { useResource } from '@/components/chat/insights/useResource'
 import { number, signed, useText } from '@/components/chat/insights/viewModel'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -100,11 +102,19 @@ function Plan({ data }: { data: ContextState }) {
       <h3 className="border-t border-[var(--color-border)] pt-3 text-[13px] font-semibold">{s('actual')}</h3>
       {last ? <>
         <p className="break-all">{last.model} · {last.requestId} · {sent && s(sent.action)}</p>
-        <p>{s('meter', {
-          window: number(last.window, missing), reserved: number(last.reservedOutput, missing),
-          tools: number(last.tools, missing), recall: number(last.recall, missing),
-          summary: number(last.summary, missing), delta: signed(last.deltaTokens, missing),
-        })}</p>
+        <div className="flex flex-wrap items-center gap-3">
+          {/* The engine includes cache reads and writes in its prompt total. */}
+          {last.input !== null && last.window > 0 && (
+            <CompositionRing values={[last.input]} total={last.window}
+              caption={Math.round(last.input / last.window * 100) + '%'}
+              label={s('windowParts', { used: number(last.input, missing), limit: number(last.window, missing) })} />
+          )}
+          <p className="min-w-0 flex-1 basis-[170px]">{s('meter', {
+            window: number(last.window, missing), reserved: number(last.reservedOutput, missing),
+            tools: number(last.tools, missing), recall: number(last.recall, missing),
+            summary: number(last.summary, missing), delta: signed(last.deltaTokens, missing),
+          })}</p>
+        </div>
         <p>{last.input === null && last.output === null ? missing : s('reported')} · {s('sent', {
           prompt: number(last.input, missing), output: number(last.output, missing),
           read: number(last.cacheRead, missing), write: number(last.cacheWrite, missing),
@@ -335,13 +345,15 @@ function Snapshot({ owner, revoke, refresh, revision, reload, navigation }: Prop
   return (
     <>
       {(data.gap || data.incomplete) && <Badge tone="warning">{s('partial')}</Badge>}
-      <div className="grid gap-6 @[650px]:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
-        {data.actions.length ? <Editor owner={owner} data={data} reload={reload} revoke={revoke} navigation={navigation} />
-          : <div>
-              <GroupPager data={data} navigate={navigation.navigate} />
-              <EmptyState title={s('readOnly')} description={s('requiresEngine')} />
-            </div>}
-        <Plan data={data} />
+      <div className="grid items-start gap-3 @[680px]:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+        <Card className="min-w-0">
+          {data.actions.length ? <Editor owner={owner} data={data} reload={reload} revoke={revoke} navigation={navigation} />
+            : <div>
+                <GroupPager data={data} navigate={navigation.navigate} />
+                <EmptyState title={s('readOnly')} description={s('requiresEngine')} />
+              </div>}
+        </Card>
+        <Card className="min-w-0"><Plan data={data} /></Card>
       </div>
     </>
   )
