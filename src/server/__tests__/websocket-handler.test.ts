@@ -217,8 +217,10 @@ describe('project research admission', () => {
     const { ws, question, send, discover, sessionId, enriched } = setup()
     handleWebSocket.message(ws, JSON.stringify(question))
     await flushMicrotasks(80)
-    expect(discover).toHaveBeenCalledExactlyOnceWith(sessionId, question.content, expect.any(AbortSignal))
-    expect(send).toHaveBeenCalledExactlyOnceWith(sessionId, enriched, undefined, expect.objectContaining({ messageUuid: expect.any(String) }))
+    expect(discover).toHaveBeenCalledTimes(1)
+    expect(discover).toHaveBeenCalledWith(sessionId, question.content, expect.any(AbortSignal))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith(sessionId, enriched, undefined, expect.objectContaining({ messageUuid: expect.any(String) }))
   })
 
   it('does not dispatch a late source lookup after stop', async () => {
