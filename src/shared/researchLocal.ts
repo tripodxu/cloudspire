@@ -1,0 +1,29 @@
+// Both source routing and preflight must honor the same local-only instructions.
+const localDirectives = [
+  /(?:只|仅|僅)(?:在|从|從|限|用|看|查[看找询詢]?|搜索|检索|檢索|使用|扫描|掃描){0,3}(?:这[个個]|這個|该|該|指定的?|当前|當前|本)?(?:目录|目錄|文件夹|資料夾|文件夾|文件中|資料中|本项目|本專案)/gu,
+  /\b(?:only (?:use |search |look in |read |scan )?|(?:use|search|read|scan) only )(?:the |my |this |these )?(?:local |specified |provided )?(?:folder|directory|project|files?)\b/giu,
+  // Keep the reading verb available to scope the request after the local
+  // restriction has been recognized, even without a new path or attachment.
+  /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻]|[论論]文|[检檢]索|搜[索尋]|查找|追溯))/gu,
+  /[离離][线線](?=\s*(?:[检檢]索|搜[索尋]|查找|追溯|文[献獻]))|(?<=[检檢]索|查找|搜索)[离離][线線]/gu,
+  /(?<![\w./\\-])(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline(?![\w/\\-])/giu,
+  /(?<=\bsearch\s+(?:(?:the|my|our)\s+)?)local(?=\s+library\b)/giu,
+  /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
+  /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
+  /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
+  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿|[别別])\s*(?:上[传傳]|[上联聯连連][网網]|[调調]用(?:大|外部)?模型)/gu,
+  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
+  /[离離][线線](?:模式下?)?(?=\s*(?:查[看询詢]?|[检檢][视視]|[浏瀏][览覽]|[阅閱][读讀]|[总總][结結]|[对對]比|[，。；：,:;]|https?:\/\/|github\b|$))/giu,
+  /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
+  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
+  // Do not interpret names like team/offline or lab/cache-only as directives.
+  /(?<![\w./\\-])(?:local|offline|cached?)[ -]only(?![\w/\\-])/giu,
+  /(?<![\w./\\-])offline(?=\s*(?:[.,;:!?，。；：]|https?:\/\/|github\b|$)|\s+(?:mode|view|read|review|browse|inspect|compare)\b)/giu,
+  /(?<![\w./\\-])(?:(?:only\s+(?:(?:use|read|search)\s+)?|(?:use|read|from)\s+only\s+)(?:the\s+)?(?:local\s+)?cached?|cached\s+[\w-]+\s+only)\b/giu,
+  /\b(?:no|without)\s+(?:network|internet)(?:\s+(?:access|requests?|calls?))?\b/giu,
+  /\b(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:connect to|access|use)\s+(?:the\s+)?(?:network|internet|github)|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api))\b/giu,
+]
+
+export function withoutLocalDirectives(value: string) {
+  return localDirectives.reduce((text, rule) => text.replace(rule, ' '), value)
+}
