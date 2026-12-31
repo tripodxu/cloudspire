@@ -4,6 +4,7 @@ import type { Message } from '../../types/message.js'
 import { collectStudyReceipts } from './receipts.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { paperFacts } from './paperScope.js'
+import { partialReportTitles } from './reportNotes.js'
 import { measurementDimension } from './measurements.js'
 import { studySources, type StudySources } from './sources.js'
 
@@ -28,7 +29,7 @@ export function replayLatestReview(rows: readonly Message[], history: History, s
 
 export function reviewLabels(text: string) {
   if (/[ぁ-ヿ]/u.test(text)) return {
-    lang: 'ja', title: '研究の部分報告', lead: '要旨のみ、本文未確認',
+    lang: 'ja', title: partialReportTitles['ja'], lead: '要旨のみ、本文未確認',
     filePending: '依頼されたファイルの納品は未確認です。',
     limits: '最終報告は未完了です。目標は計画順、資料は全文の読込順です。L は原文の行です。判定は今回の確認範囲に限ります。',
     revise: '確認の修正が必要です', sourceFix: '原資料と引用箇所を再確認してください。',
@@ -42,7 +43,7 @@ export function reviewLabels(text: string) {
     objective: '目標', source: '資料', scope: '範囲', supported: '支持', refuted: '反証', inconclusive: '未確定', blocked: '確認不能',
   }
   if (/[가-힣]/u.test(text)) return {
-    lang: 'ko', title: '부분 연구 보고서', lead: '초록만 확인, 본문 미확인',
+    lang: 'ko', title: partialReportTitles['ko'], lead: '초록만 확인, 본문 미확인',
     filePending: '요청한 파일의 전달은 확인되지 않았습니다.',
     limits: '최종 보고서가 완성되지 않았습니다. 목표는 계획 순서, 자료는 전체를 읽은 순서입니다. L은 원문 줄입니다. 판정은 이번 검토 범위에 한정됩니다.',
     revise: '검토 수정 필요', sourceFix: '원자료와 인용 위치를 다시 확인하세요.',
@@ -56,7 +57,7 @@ export function reviewLabels(text: string) {
     objective: '목표', source: '자료', scope: '범위', supported: '지지', refuted: '반박', inconclusive: '근거 부족', blocked: '검토 불가',
   }
   if (/[論驗證據]/u.test(text)) return {
-    lang: 'zh-TW', title: '科研部分報告', lead: '僅有摘要，正文未核',
+    lang: 'zh-TW', title: partialReportTitles['zh-TW'], lead: '僅有摘要，正文未核',
     filePending: '未確認所要求的檔案已交付。',
     limits: '最終報告未完成。判定僅限本輪複核。目標按計畫順序，來源按完整讀入順序，L 為原文行號。',
     revise: '複核待更正', sourceFix: '重新核對原件、引文和定位。',
@@ -70,7 +71,7 @@ export function reviewLabels(text: string) {
     objective: '目標', source: '來源', scope: '範圍', supported: '支持', refuted: '反駁', inconclusive: '證據不足', blocked: '受阻',
   }
   if (/\p{Script=Han}/u.test(text)) return {
-    lang: 'zh-CN', title: '科研部分报告', lead: '仅有摘要，正文未核',
+    lang: 'zh-CN', title: partialReportTitles['zh-CN'], lead: '仅有摘要，正文未核',
     filePending: '未确认所请求的文件已交付。',
     limits: '最终报告未完成。判定仅限本轮复核。目标按计划顺序，来源按完整读入顺序，L 为原文行号。',
     revise: '复核待更正', sourceFix: '重新核对原件、引文和定位。',
@@ -84,7 +85,7 @@ export function reviewLabels(text: string) {
     objective: '目标', source: '来源', scope: '范围', supported: '支持', refuted: '反驳', inconclusive: '证据不足', blocked: '受阻',
   }
   return {
-    lang: 'en', title: 'Partial research report', lead: 'Abstract only, body unverified',
+    lang: 'en', title: partialReportTitles['en'], lead: 'Abstract only, body unverified',
     filePending: 'Delivery of the requested file has not been confirmed.',
     limits: 'The final report is incomplete. Decisions apply only to this review. Objectives follow plan order, sources follow full reads and L marks original text lines.',
     revise: 'Review corrections needed',

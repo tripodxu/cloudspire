@@ -9,3 +9,11 @@ export const partialReviewNote = 'Review is partial. Say which findings are unre
 export const reportRecovery = 'Output limit reached before the report. Start with the shortest complete answer in the user’s language. ' +
   'Use the latest review. Give the main finding or evidence gap first, then a brief supporting observation and its source. ' +
   'Preserve requested units and source locations. Mark unresolved points. Omit process narration and do not resume interrupted reasoning.'
+
+export const partialReportTitles = {
+  'ja': '研究の部分報告',
+  'ko': '부분 연구 보고서',
+  'zh-TW': '科研部分報告',
+  'zh-CN': '科研部分报告',
+  'en': 'Partial research report',
+} as const

@@ -17,6 +17,7 @@ import {
 import { digest, validName, type StudySource } from './studySessionTools'
 import { createReadbackTrace } from './studyReadback'
 import { createStudySandbox } from './studySandbox'
+import { partialReportTitles } from '../../../src/tools/ResearchStudyTool/reportNotes'
 
 const root = resolve(import.meta.dir, '../../..')
 const usage = [
@@ -684,6 +685,11 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     ], { cwd: directory, env, stdin: new TextEncoder().encode(prompt), stdout: 'pipe', stderr: 'ignore' })
     const timeout = setTimeout(() => { control.abort(); cli.kill() }, options.seconds * 1000)
     let answer = '', malformed = false
+    // A failed final result never becomes an answer. Capture only the separate
+    // local report immediately before the terminal API error. A streamed
+    // provider answer can contain the same heading and is not a fallback.
+    let pendingReport: string | undefined, partialReport: string | undefined
+    const providerIds = new Set<string>()
     let stopReason = 'no_result', resultError = false
     // Count streamed replies, not turns. Recovery may reuse the same logical turn.
     const truncations: { reply: number, lastBlock: string, events?: BlockEvents }[] = []
@@ -717,6 +723,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           if (frame.event?.type === 'message_start') {
             const id = frame.event.message?.id
             streamId = typeof id === 'string' && id ? id : undefined
+            if (streamId) providerIds.add(streamId)
+            pendingReport = partialReport = undefined
             limitCounted = false
             lastBlock = 'unknown'
           }
@@ -727,6 +735,20 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         if (frame.type === 'system' && frame.subtype === 'init') {
           if (available.length || !matchesStudyTools(frame.tools, options.baseline)) malformed = true
           else available = [...frame.tools].sort()
+        }
+        if (frame.type === 'assistant') {
+          partialReport = frame.error ? pendingReport : undefined
+          pendingReport = undefined
+          const { id, model, content } = frame.message ?? {}
+          if (!frame.error && !frame.parent_tool_use_id && model === '<synthetic>' &&
+              typeof id === 'string' && id && !providerIds.has(id) && Array.isArray(content) &&
+              content.length === 1 && content[0]?.type === 'text') {
+            const text = content[0].text
+            if (typeof text === 'string' && text.length <= 32768 &&
+                Object.values(partialReportTitles).some(title => text.startsWith('**' + title + '**\n\n'))) {
+              pendingReport = text
+            }
+          }
         }
         if (Array.isArray(frame.message?.content)) {
           for (const block of frame.message.content) {
@@ -788,6 +810,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
       return {
         answer, readback, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        partialReport: status === 'failed' && !malformed && !answer && resultError && exit !== 0 ? partialReport : undefined,
         streamStopReason: malformed || gateway.blocked() ? 'unknown' : stream.last(gateway.receipts.length),
         maxTokenStops: truncations.length, truncatedReplies: truncations.map(item => item.reply), truncations,
         usage, malformed, permissions: { mode: 'dontAsk', available }, calls, requests: gateway.receipts,
@@ -826,7 +849,7 @@ export async function runStudy(options: Options, activate: (home: string, output
     const target = await activate(join(home, 'provider'), options.outputTokens)
     let result
     try { result = await runCli(home, prompt, target, options) } finally { target.close() }
-    const { answer, readback, ...record } = result
+    const { answer, partialReport, readback, ...record } = result
     const toolPath = join(home, 'tools.jsonl')
     const tools = existsSync(toolPath) ? readFileSync(toolPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
     const destination = join(options.out, 'files')
@@ -861,6 +884,9 @@ export async function runStudy(options: Options, activate: (home: string, output
     })
     const summary = { ...manifest, ...record, tools: safeTools, output, evidence, answerSha256: digest(answer) }
     writeFileSync(join(options.out, 'answer.md'), answer, { flag: 'wx' })
+    if (partialReport && ['reviewed', 'partial'].includes(progress.reviewStatus)) {
+      writeFileSync(join(options.out, 'partial-report.md'), partialReport, { flag: 'wx' })
+    }
     writeFileSync(join(options.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' })
     return summary
   } finally { await cleanup() }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { removeTestSandbox } from '../../pr/test-environment'
@@ -74,6 +74,15 @@ for (const [cutoff, capped] of [['text', false], ['thinking', false], ['thinking
         expect(recoveryText).not.toMatch(/mid-thought|No original|Obtain the source|Unfinished note/)
       } else expect(recoveryText).toContain('Resume directly')
       expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe(capped ? '' : answer)
+      const partial = join(out, 'partial-report.md')
+      expect(existsSync(partial)).toBe(capped)
+      if (capped) {
+        const text = readFileSync(partial, 'utf8')
+        expect(text).toContain('Partial research report')
+        expect(text).toContain('Objective 1 · blocked')
+        expect(text).not.toMatch(/No original|Obtain the source|Unfinished note|API Error/u)
+        expect(JSON.stringify(record)).not.toContain('Partial research report')
+      }
     } finally {
       await mock.stop()
       removeTestSandbox(root, 'study-final')
