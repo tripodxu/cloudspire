@@ -53,6 +53,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.insights.write': 'キャッシュ書き込み',
   'research.insights.reported': 'プロバイダー報告',
   'research.insights.estimatedCost': '推定費用',
+  'research.insights.pricingSource': '料金の算出根拠',
   'research.insights.ratio': 'キャッシュ読取 {read} ÷ 入力合計 {prompt}（未キャッシュ + 読取 + 書込）',
   'research.insights.coverage': '計測済み {measured}/{requests} 件',
   'research.insights.savings': '圧縮で削減',

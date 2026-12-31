@@ -53,6 +53,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.insights.write': '缓存写入',
   'research.insights.reported': '供应商实报',
   'research.insights.estimatedCost': '估算费用',
+  'research.insights.pricingSource': '计价依据',
   'research.insights.ratio': '缓存读取 {read} ÷ 输入总量 {prompt}（未缓存 + 读 + 写）',
   'research.insights.coverage': '已计量 {measured}/{requests} 次请求',
   'research.insights.savings': '压缩节省',

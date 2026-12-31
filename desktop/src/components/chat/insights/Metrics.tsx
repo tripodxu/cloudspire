@@ -6,6 +6,19 @@ import { formatCompactTokens } from '@/lib/sessionUsageMetrics'
 
 export const usageKeys = ['input', 'output', 'read', 'write'] as const
 
+export function PricingSource({ source }: { source: string }) {
+  const s = useText()
+  if (!source.trim()) return null
+  return (
+    <details className="ml-auto min-w-0 max-w-full text-xs leading-5 text-[var(--color-text-secondary)]">
+      <summary className="w-fit cursor-pointer rounded-[var(--radius-sm)] hover:text-[var(--color-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+        {s('pricingSource')}
+      </summary>
+      <div className="mt-1 select-text [overflow-wrap:anywhere]">{source}</div>
+    </details>
+  )
+}
+
 /** Gaps stay empty. Never extrapolate an incomplete sample into a full circle. */
 export function CompositionRing({ values, total, label, caption }: {
   values: number[]; total: number; label: string; caption: string
@@ -74,12 +87,12 @@ export function Metrics({ usage, source }: { usage: Usage; source?: string }) {
           </dl>
         </div>
       </div>
-      {(showRatio || source) && (
+      {showRatio && (
         <p className="text-xs leading-5 text-[var(--color-text-tertiary)]">
-          {showRatio && s('ratio', { read: number(usage.read, unknown), prompt: number(prompt, unknown) })}
-          {source && <span className="block break-words">{source}</span>}
+          {s('ratio', { read: number(usage.read, unknown), prompt: number(prompt, unknown) })}
         </p>
       )}
+      {source && <PricingSource source={source} />}
     </div>
   )
 }

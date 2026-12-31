@@ -53,6 +53,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.insights.write': '快取寫入',
   'research.insights.reported': '供應商回報',
   'research.insights.estimatedCost': '估計費用',
+  'research.insights.pricingSource': '計價依據',
   'research.insights.ratio': '快取讀取 {read} ÷ 輸入總量 {prompt}（未快取 + 讀 + 寫）',
   'research.insights.coverage': '已計量 {measured}/{requests} 次請求',
   'research.insights.savings': '壓縮節省',

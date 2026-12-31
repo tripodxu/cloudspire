@@ -57,6 +57,16 @@ describe('Dashboard', () => {
     expect(today.getByText('0/1 requests measured')).toBeVisible()
     expect(today.getAllByText(/Not recorded/)).toHaveLength(1)
     expect(today.queryByRole('img')).toBeNull()
+    expect(today.queryByText(/Estimated cost|\$/)).toBeNull()
+    const pricing = screen.getByText('Pricing source')
+    const source = screen.getByText('USD-r1')
+    expect(source).not.toBeVisible()
+    pricing.focus()
+    expect(pricing).toHaveFocus()
+    fireEvent.click(pricing)
+    expect(source).toBeVisible()
+    fireEvent.click(pricing)
+    expect(source).not.toBeVisible()
   })
 
   it('filters the authorized sample locally and only links to known, unarchived sessions', async () => {

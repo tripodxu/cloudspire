@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { insightsApi, type InsightStats, type Selection } from '@/api/insights'
-import { CompositionRing, TotalsLine, usageKeys } from '@/components/chat/insights/Metrics'
+import { CompositionRing, PricingSource, TotalsLine, usageKeys } from '@/components/chat/insights/Metrics'
 import { useResource } from '@/components/chat/insights/useResource'
 import { number, useText } from '@/components/chat/insights/viewModel'
 import { Badge } from '@/components/ui/Badge'
@@ -178,7 +178,7 @@ export function Dashboard({ owner, revoke, refresh, onOpenSession }: Props) {
       <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
         {s('sampleScope', { count: data.sampled, zone: data.timeZone })}
         {data.incomplete && <Badge tone="warning" wrap>{s('partial')}</Badge>}
-        <span className="break-all">{data.priceSource}</span>
+        <PricingSource source={data.priceSource} />
       </div>
       {data.sampled === 0 ? <EmptyState size="sm" title={data.incomplete ? s('unknown') : t('settings.activity.emptyTitle')} /> : <>
         <dl className="grid gap-3 @[660px]:grid-cols-3">

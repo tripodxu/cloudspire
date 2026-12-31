@@ -53,6 +53,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.insights.write': '캐시 쓰기',
   'research.insights.reported': '공급자 보고',
   'research.insights.estimatedCost': '예상 비용',
+  'research.insights.pricingSource': '요금 산정 기준',
   'research.insights.ratio': '캐시 읽기 {read} ÷ 총 입력 {prompt} (비캐시 + 읽기 + 쓰기)',
   'research.insights.coverage': '요청 {measured}/{requests}개 측정',
   'research.insights.savings': '압축 절약',

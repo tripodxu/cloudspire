@@ -51,6 +51,7 @@ export const en = {
   'research.insights.write': 'Cache write',
   'research.insights.reported': 'Provider report',
   'research.insights.estimatedCost': 'Estimated cost',
+  'research.insights.pricingSource': 'Pricing source',
   'research.insights.ratio': 'Cache reads {read} ÷ prompt tokens {prompt} (uncached + read + write)',
   'research.insights.coverage': '{measured}/{requests} requests measured',
   'research.insights.savings': 'Tokens saved',

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, CornerDownRight } from 'lucide-react'
 import { insightsApi, type AgentNode, type Selection } from '@/api/insights'
-import { TotalsLine } from '@/components/chat/insights/Metrics'
+import { PricingSource, TotalsLine } from '@/components/chat/insights/Metrics'
 import { Timeline } from '@/components/chat/insights/Timeline'
 import { useResource } from '@/components/chat/insights/useResource'
 import { number, useText } from '@/components/chat/insights/viewModel'
@@ -140,7 +140,7 @@ export function Agents({ owner, revoke, refresh, onLocate }: Props) {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[15px] font-semibold">{s('fleet')} · {data.agents.length}</h3>
             {data.incomplete && <Badge tone="warning" wrap>{s('partial')}</Badge>}
-            <span className="ml-auto break-all text-xs text-[var(--color-text-tertiary)]">{data.priceSource}</span>
+            <PricingSource source={data.priceSource} />
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-[var(--color-text-secondary)]">
             <span>{coverage}</span>
