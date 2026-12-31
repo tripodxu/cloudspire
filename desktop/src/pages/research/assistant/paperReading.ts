@@ -23,27 +23,55 @@ type Reader = Pick<LibraryApi, 'signal' | 'post'>
 // Search only this grant. A missing or stale response must never turn into
 // a sample of unrelated papers. Recheck the full selection after locating.
 async function searchPaperText(api: Reader, expectedPicks: SourceSelection[], terms: readonly string[]) {
-  const sourceIds = expectedPicks.filter(pick => pick.sourceRevision).map(pick => pick.sourceId)
-  const refs = new Map<string, EvidenceRef>()
-  let incomplete = terms.length > 4
+  const versions = new Map(expectedPicks.filter(pick => pick.sourceRevision).map(pick => [pick.sourceId, pick.sourceRevision]))
+  const sourceIds = [...versions.keys()]
   const queries = sourceIds.length ? terms.slice(0, 4) : []
   if (!queries.length) return { refs: [], incomplete: true, queries }
   await api.post('review', { expectedPicks })
+  let incomplete = terms.length > queries.length
+  const seen = new Map<string, string>()
+  const buckets = new Map<string, { ref: EvidenceRef, rank: number }[]>()
   const limit = 5
+  let scope: string | undefined
   for (const query of queries) {
-    api.signal.throwIfAborted()
-    const result = await api.post<ResearchSearchResult>('search', { query, sourceIds, limit })
-    if (result.status !== 'ok') changed()
-    const page = researchPageSchema.parse(result.page)
-    if (page.refs.length > limit) changed()
-    incomplete ||= page.incomplete || !!page.nextCursor
-    for (const ref of page.refs) {
-      const key = JSON.stringify([ref.kind, ref.scopeId, ref.sourceId, ref.revision, ref.unitId, ref.start, ref.end])
-      if (refs.has(key) && refs.get(key)!.digest !== ref.digest) changed()
-      refs.set(key, ref)
+    let remaining = sourceIds
+    // The index scans in source order. When a dense paper fills its page,
+    // give the other selected originals a turn. No new files or terms.
+    for (let attempt = 0; attempt < 8 && remaining.length; attempt++) {
+      api.signal.throwIfAborted()
+      const result = await api.post<ResearchSearchResult>('search', { query, sourceIds: remaining, limit })
+      if (result.status !== 'ok') changed()
+      const page = researchPageSchema.parse(result.page)
+      if (page.refs.length > limit) changed()
+      incomplete ||= page.incomplete || !!page.nextCursor
+      const covered = new Set<string>()
+      for (const [rank, ref] of page.refs.entries()) {
+        scope ??= ref.scopeId
+        if (ref.kind !== 'paper' || ref.scopeId !== scope || !remaining.includes(ref.sourceId) ||
+            ref.revision !== versions.get(ref.sourceId)) changed()
+        covered.add(ref.sourceId)
+        const key = JSON.stringify([ref.sourceId, ref.unitId, ref.start, ref.end])
+        if (seen.has(key)) {
+          if (seen.get(key) !== ref.digest) changed()
+          continue
+        }
+        seen.set(key, ref.digest)
+        const bucket = buckets.get(ref.sourceId) ?? []
+        bucket.push({ ref, rank })
+        buckets.set(ref.sourceId, bucket)
+      }
+      if (!page.nextCursor || !covered.size) break
+      remaining = remaining.filter(id => !covered.has(id))
     }
   }
-  return { refs: [...refs.values()], incomplete, queries }
+  // Interleave terms within each source and then sources, before spending
+  // the existing twenty-passage location budget. Validate even omitted hits.
+  const refs: EvidenceRef[] = []
+  const groups = [...buckets.values()].map(rows => rows.sort((a, b) => a.rank - b.rank))
+  for (let i = 0; refs.length < Math.min(20, seen.size); i++) {
+    for (const group of groups) if (group[i] && refs.length < 20) refs.push(group[i]!.ref)
+  }
+  return { refs, incomplete: incomplete || seen.size > refs.length, queries }
 }
 
 // Return display text only. No file names from other editions, locators,
