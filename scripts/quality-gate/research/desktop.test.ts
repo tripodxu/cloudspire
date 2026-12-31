@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { DesktopHost } from '../../../desktop/src/lib/desktopHost/types.js'
 import { SESSION_TITLE_PROMPT } from '../../../src/utils/sessionTitleText.js'
 import { parse } from './desktop.js'
+import { memoryLabel, type MemorySelection } from './desktopMemory.js'
 import { shell } from './desktopShell.js'
 import {
   assistantFileName, assistantFiles, assistantQuestion, assistantReader, columns, grid, ordinaryPrompt, paperTableQuestion, signalTable,
@@ -28,6 +29,40 @@ test('the short question run is opt-in and cannot be combined with other desktop
   expect(parse(['--assistant-question'])).toBe('assistant-question')
   expect(() => parse(['--assistant-question', '--assistant'])).toThrow()
   expect(() => parse(['--full', '--only', 'assistant-question'])).toThrow()
+})
+
+test('session memory smoke requires its own flag and never joins a model or folder scenario', () => {
+  expect(parse(['--assistant-memory'])).toBe('assistant-memory')
+  for (const flag of ['--assistant', '--assistant-question', '--assistant-folder', '--full']) {
+    expect(() => parse(['--assistant-memory', flag])).toThrow()
+    expect(() => parse([flag, '--assistant-memory'])).toThrow()
+  }
+  expect(() => parse(['--full', '--only', 'assistant-memory'])).toThrow()
+})
+
+test('session memory smoke distinguishes a saved pending choice from a disabled or degraded session', () => {
+  const off: MemorySelection = {
+    sessionId: 'local', revision: 'r1', available: ['memory'], pending: false, authorized: false, authorizedUntil: null,
+    selection: { memory: 'standard', insights: false, papers: false, github: false, brainstorm: false },
+    moduleRevisions: { memory: 'off', insights: 'off', papers: 'off', github: 'off', brainstorm: 'off' },
+  }
+  const saved: MemorySelection = {
+    ...off, revision: 'r2', pending: true, selection: { ...off.selection, memory: 'billion-context' },
+    moduleRevisions: { ...off.moduleRevisions, memory: 'm2' },
+  }
+  expect(memoryLabel('standard', off)).toBe('research.context.standard')
+  expect(memoryLabel('billion-context', saved, off)).toBe('research.context.awaiting')
+  expect(memoryLabel('billion-context', { ...saved, pending: false }, saved)).toBe('research.context.enhanced')
+  expect(memoryLabel('standard', { ...off, revision: 'r3' }, saved)).toBe('research.context.standard')
+  for (const invalid of [
+    off, { ...saved, authorized: true }, { ...saved, authorizedUntil: 123 }, { ...saved, sessionId: 'other' },
+    { ...saved, available: [] }, { ...saved, moduleRevisions: { ...saved.moduleRevisions, memory: 'm3' } },
+    { ...saved, selection: { ...saved.selection, insights: true } },
+    { ...saved, moduleRevisions: { ...saved.moduleRevisions, github: 'changed' } },
+  ]) expect(() => memoryLabel('billion-context', invalid, saved)).toThrow()
+  expect(() => memoryLabel('billion-context', { ...saved, revision: off.revision }, off)).toThrow()
+  expect(() => memoryLabel('standard', { ...off, pending: true })).toThrow()
+  expect(() => memoryLabel('standard', { ...off, available: [] })).toThrow()
 })
 
 test('the draft provider admits one public proposal and review but never a local sample or a third call', async () => {

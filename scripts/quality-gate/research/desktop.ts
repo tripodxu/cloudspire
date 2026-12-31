@@ -15,6 +15,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-question
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-folder
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-memory
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-compute
   bun --no-env-file scripts/quality-gate/research/desktop.ts --tree
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
@@ -33,6 +34,8 @@ No arguments only shows this text. --self-test parses fixture code without start
   a real CLI study plan and the matching receipt. The model and both public catalogues are offline fixtures.
 --assistant-folder checks a local directory search and a version-bound script excerpt via the main composer.
   Uses temporary engineering fixtures, no model replies or public services. Captures planning, inventory and reading.
+--assistant-memory checks Billion Context through Chat and Context, then disables it and reloads.
+  Uses the local CLI with an unsent draft. No model requests, history grants or other research modules.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
 --tree checks a question-only project with parallel loopback investigators, reviews, a correction and a recheck.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
@@ -46,7 +49,7 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-folder' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-folder' | 'assistant-memory' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
@@ -57,6 +60,7 @@ export function parse(args: string[]): Mode {
   if (args.length === 1 && args[0] === '--assistant') return 'assistant'
   if (args.length === 1 && args[0] === '--assistant-question') return 'assistant-question'
   if (args.length === 1 && args[0] === '--assistant-folder') return 'assistant-folder'
+  if (args.length === 1 && args[0] === '--assistant-memory') return 'assistant-memory'
   if (args.length === 1 && args[0] === '--assistant-compute') return 'assistant-compute'
   if (args.length === 1 && args[0] === '--tree') return 'tree'
   if (args.length === 1 && args[0] === '--full') return 'both'
@@ -78,6 +82,8 @@ async function selfTest() {
   assert.equal(parse(['--assistant']), 'assistant')
   assert.equal(parse(['--assistant-question']), 'assistant-question')
   assert.equal(parse(['--assistant-folder']), 'assistant-folder')
+  assert.equal(parse(['--assistant-memory']), 'assistant-memory')
+  assert.throws(() => parse(['--assistant-memory', '--assistant-question']))
   assert.throws(() => parse(['--assistant-folder', '--assistant-question']))
   assert.equal(parse(['--assistant-compute']), 'assistant-compute')
   assert.equal(parse(['--tree']), 'tree')
@@ -129,7 +135,7 @@ async function selfTest() {
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
   for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts', 'desktopAssistant.ts', 'desktopDraft.ts',
-    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts', 'desktopQuestion.ts', 'desktopQuestionCli.ts']) {
+    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts', 'desktopQuestion.ts', 'desktopQuestionCli.ts', 'desktopMemory.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
@@ -150,6 +156,8 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const mode = scenario === 'assistant-compute' ? 'assistant' : scenario
   const question = mode === 'assistant-question' ? await import('./desktopQuestion') : undefined
   const folderMode = mode === 'assistant-folder' ? await import('./desktopFolder') : undefined
+  const memory = mode === 'assistant-memory'
+  const realCli = !!question || memory
   assert.equal(resolve(process.cwd()), root, 'Launch from the integration root')
   const { createOfflineTestEnvironment } = await import('../../pr/test-environment')
   const { applyUserStateGuard, createQualityGateSandbox, realUserConfigDir } = await import('../sandbox')
@@ -172,8 +180,8 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
     label: 'research-ui', seedProviders: false, source: createOfflineTestEnvironment({}),
     sourceConfigDir: process.env.CLOUDSPIRE_TEST_HOME ? realUserConfigDir() : join(out, 'guard'),
     envOverrides: {
-      CLAUDE_CLI_PATH: question ? join(import.meta.dir, 'desktopQuestionCli.ts') : join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
-      ...(question && { CI: '', CLOUDSPIRE_SMOKE_QUESTION: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000' }),
+      CLAUDE_CLI_PATH: realCli ? join(import.meta.dir, 'desktopQuestionCli.ts') : join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      ...(realCli && { CI: '', CLOUDSPIRE_SMOKE_QUESTION: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000' }),
       ...(folderMode && { CLOUDSPIRE_SMOKE_FOLDER: '1' }),
       ...((mode === 'assistant' || mode === 'tree' || folderMode) && { MOCK_SDK_PERSIST_TRANSCRIPT: '1' }),
       CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
@@ -193,9 +201,16 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       ? (await import('./desktopDraft')).draftProvider(mode === 'assistant' ? 'paper' : 'artifact') : undefined
   state.releases = [Object.assign(release(1), { body: releaseBody, target_commitish: head })]
   let folder: ReturnType<typeof import('./desktopFolder').createFolderProbe> | undefined
+  let unexpectedCalls = 0
   const github = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     fetch(request) {
+      // The memory scenario has a real CLI but no model service. Count even
+      // failed attempts without recording draft text, headers or request paths.
+      if (memory) {
+        unexpectedCalls++
+        return new Response(null, { status: 403 })
+      }
       if (folder) return folder.receive(request)
       const url = new URL(request.url)
       if (model && request.method === 'POST') return model.respond(request)
@@ -229,7 +244,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       }
       return reply
     })
-    seedDesktopUiSmokeProvider(sandbox.configDir, upstream ? Number(new URL(upstream.url).port) : model || folderMode ? github.port : undefined)
+    seedDesktopUiSmokeProvider(sandbox.configDir, upstream ? Number(new URL(upstream.url).port) : model || folderMode || memory ? github.port : undefined)
     if (mode === 'assistant' || mode === 'tree' || folderMode) {
       // The prewarmed mock SDK acknowledges "mock-opus". The composer's
       // disclosure and the actual research transport must select that same model.
@@ -253,7 +268,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         while (!existsSync(join(out, 'folder-planning.png')) && Date.now() < deadline) await Bun.sleep(50)
         assert.ok(existsSync(join(out, 'folder-planning.png')))
       }, () => existsSync(join(out, 'folder-inventory.png')))
-    } else if (mode !== 'tree' && !question) writeFileSync(pdf, createSyntheticPdf(pages, { title: 'Evidence fixture', author: 'Synthetic' }))
+    } else if (mode !== 'tree' && !realCli) writeFileSync(pdf, createSyntheticPdf(pages, { title: 'Evidence fixture', author: 'Synthetic' }))
     const serverPort = await getPort()
     let uiPort = await getPort()
     while (uiPort === serverPort) uiPort = await getPort()
@@ -303,7 +318,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const flags = mode.startsWith('trial') || mode === 'assistant' || mode === 'tree' || question || folder ? ['--' + scenario] : ['--full', mode]
+      const flags = mode.startsWith('trial') || mode === 'assistant' || mode === 'tree' || realCli || folder ? ['--' + scenario] : ['--full', mode]
       const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
@@ -312,7 +327,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       const code = await Promise.race([driver.exited, failureWatch, stop.promise.then(() => -1)])
       assert.equal(code, 0, 'UI driver failed. See ' + out)
       if (model) writeFileSync(join(out, 'model-stages.json'), JSON.stringify(model.verifiedStages()) + '\n')
-      if (mode === 'assistant' || mode === 'tree' || folder) {
+      if (mode === 'assistant' || mode === 'tree' || folder || memory) {
         const { sanitizePath } = await import('../../../src/utils/sessionStoragePortable')
         const transcript = join(sandbox.configDir, 'projects', sanitizePath(project), sessionId + '.jsonl')
         if (mode === 'assistant') verifyAssistantHistory(readFileSync(transcript, 'utf8'))
@@ -322,7 +337,11 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
             'A local research turn reached the ordinary chat transcript')
         }
       }
-      if (folder) {
+      if (memory) {
+        assert.equal(unexpectedCalls, 0, 'Changing session memory reached the model or GitHub endpoint')
+        assert.ok(!existsSync(join(sandbox.home, 'question-network.log')), 'Unexpected public lookup')
+        assert.ok(existsSync(join(out, 'memory-reloaded.png')), 'Missing the final memory view')
+      } else if (folder) {
         assert.equal(state.requests.length, 0)
         assert.ok(!existsSync(join(sandbox.home, 'folder-network.log')), 'Unexpected public fetch attempt')
         assert.ok(existsSync(join(out, 'folder-reading.png')))

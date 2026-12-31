@@ -19,6 +19,7 @@ import {
   proposalFolder, verifyAssistantPrompts,
 } from './desktopAssistant'
 import { captureReport, reportExcluded, reportFolder, reportVisible } from './desktopTableReport'
+import type { MemoryMode, MemorySelection } from './desktopMemory'
 
 const { CLOUDSPIRE_TEST_HOME: home, AGENT_BROWSER_EXECUTABLE_PATH: executable, SMOKE_URL: url,
   SMOKE_API: base, SMOKE_SESSION: id, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf, SMOKE_TOKEN: token } = process.env
@@ -29,10 +30,11 @@ const assistantCompute = process.argv.length === 3 && process.argv[2] === '--ass
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
 const questionOnly = process.argv.length === 3 && process.argv[2] === '--assistant-question'
 const folderOnly = process.argv.length === 3 && process.argv[2] === '--assistant-folder'
+const memoryOnly = process.argv.length === 3 && process.argv[2] === '--assistant-memory'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
 const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
 const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : treeOnly ? 'tree' : process.argv[3]
-assert.ok(import.meta.main && (trialOnly || assistantOnly || questionOnly || folderOnly || treeOnly ||
+assert.ok(import.meta.main && (trialOnly || assistantOnly || questionOnly || folderOnly || memoryOnly || treeOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
 assert.ok(home && home === process.env.HOME && project === join(home, 'project'))
 assert.ok(pdf && pdf === (assistantOnly ? join(home, assistantFileName) : join(project, 'alpha.pdf')))
@@ -69,7 +71,7 @@ const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
 async function wait(condition: string, coldStart = false) {
   const args = ['wait', '--fn', condition]
-  if (!assistantOnly && !questionOnly && !folderOnly && !treeOnly) return step(...args)
+  if (!assistantOnly && !questionOnly && !folderOnly && !memoryOnly && !treeOnly) return step(...args)
   // Only the initial Vite transform may need a second timeout window. The
   // Windows daemon can also drop a read reply. Never replay a mutation.
   const result = await runStep(args, true)
@@ -121,16 +123,15 @@ async function closeModal(scope: string) {
 
 type Name = 'papers' | 'github' | 'brainstorm'
 type Status = Record<Name, boolean>
-type State = {
-  sessionId: string; version: number; revision: string; available: Name[]
-  moduleRevisions: Record<Name | 'memory' | 'insights', string>
-  selection: Status & { memory: string; insights: boolean }
+type State = MemorySelection & {
+  version: number
   picks: { sourceRevision?: string }[]
   access?: { mode: string; preferences: { notify: string; auto: string } }
 }
 const checks: object[] = []
 let previous: State | undefined
-async function observe(stage: string, expected: Status, pickCount = Number(expected.papers), accessMode = 'public') {
+async function observe(stage: string, expected: Status, pickCount = Number(expected.papers), accessMode = 'public',
+  memory: MemoryMode = 'standard') {
   const deadline = Date.now() + 5000
   const names = Object.keys(expected) as Name[]
   for (;;) {
@@ -143,7 +144,7 @@ async function observe(stage: string, expected: Status, pickCount = Number(expec
     const { selection, moduleRevisions, picks, access } = state
     assert.equal(state.sessionId, id)
     assert.equal(state.version, 1)
-    assert.equal(selection.memory, 'standard')
+    assert.equal(selection.memory, memory, stage + ' memory')
     assert.equal(selection.insights, false)
     assert.ok(state.revision && moduleRevisions.memory && moduleRevisions.insights)
     if (Date.now() < deadline && (names.some(name => selection[name] !== expected[name]) ||
@@ -151,7 +152,8 @@ async function observe(stage: string, expected: Status, pickCount = Number(expec
       await Bun.sleep(120)
       continue
     }
-    checks.push({ stage, selection, revision: state.revision, moduleRevisions, picks: picks.length, mode: access?.mode })
+    checks.push({ stage, selection, revision: state.revision, moduleRevisions, picks: picks.length, mode: access?.mode,
+      ...(memoryOnly && { pending: state.pending, authorized: state.authorized }) })
     writeFileSync(join(out!, 'selection-checks.json'), JSON.stringify(checks, null, 2) + '\n')
     for (const name of names) {
       assert.ok(state.available.includes(name) && moduleRevisions[name], stage + ' ' + name)
@@ -172,7 +174,7 @@ async function observe(stage: string, expected: Status, pickCount = Number(expec
       assert.equal(access.preferences.auto, 'off')
     }
     previous = state
-    return
+    return state
   }
 }
 
@@ -842,6 +844,70 @@ async function assistant() {
   await observe('context closed with research still off', off)
   await assistantTreeAppearance(draftExcerpt)
   verifyAssistantPrompts(await promptHistory())
+}
+
+// Use the real controls with a draft, before granting history access or
+// sending any message. Check the separately read session after each change.
+async function assistantMemoryOnly() {
+  const { en } = await import('../../../desktop/src/i18n/locales/en')
+  const { memoryLabel } = await import('./desktopMemory')
+  const chat = named('[role="tablist"]', 'Session view')
+  const panel = named('section', 'Context insights')
+  const manage = panel + ' button[title=' + quote(en['research.context.manage']) + ']'
+  const modal = named(dialog, en['research.context.mode'])
+  const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
+  const draft = 'Keep this comparison in the unsent draft'
+  const off = { papers: false, github: false, brainstorm: false }
+  const standard = en['research.context.standard']
+  const enhanced = en['research.context.enhanced']
+  const preserved = one(editor) + '?.innerText.trim()===' + quote(draft) + ' && ' +
+    one(editor) + '?.getClientRects().length>0 && ' + researchSwitches('Research Brainstorm') + '[0]?.checked===false'
+  const selected = (label: string) => wait('!!' + one(modal + ' span[title=' + quote(id!) + ']') + ' && (' +
+    button(label, modal) + ')?.matches(\'[role="radio"][aria-checked="true"]:not(:disabled)\')')
+  async function checkPanel(stage: string, expected: MemoryMode) {
+    const prior = previous
+    const state = await observe(stage, off, 0, 'public', expected)
+    const label = en[memoryLabel(expected, state, prior)]
+    await wait(one(manage) + '?.getClientRects().length>0 && ' +
+      one(manage) + '?.textContent.trim()===' + quote(label) + ' && ' +
+      researchSwitches('Enable insights for this session') + '[0]?.checked===false')
+  }
+  async function backToChat() {
+    await click('Chat', chat)
+    await wait(preserved + ' && !' + one(panel) + '?.getClientRects().length')
+  }
+  await step('type', editor, draft)
+  await wait(preserved)
+  await click('Context', chat)
+  await checkPanel('before memory change', 'standard')
+  await activate(one(manage))
+  await selected(standard)
+  await click(enhanced, modal)
+  await selected(enhanced)
+  await shot('memory-enabled')
+  await closeModal(modal)
+  await checkPanel('memory enabled', 'billion-context')
+  await backToChat()
+  await shot('memory-chat-draft')
+  await click('Context', chat)
+  await checkPanel('memory after returning', 'billion-context')
+  await shot('memory-returned')
+  await activate(one(manage))
+  await selected(enhanced)
+  await click(standard, modal)
+  await selected(standard)
+  await closeModal(modal)
+  await checkPanel('memory disabled', 'standard')
+  await backToChat()
+  assert.deepEqual(await promptHistory(), [], 'Switching views submitted the draft')
+  await step('reload')
+  await wait('document.readyState==="complete" && !!' + one(editor) + '?.getClientRects().length', true)
+  await click('Context', chat)
+  await checkPanel('memory after reload', 'standard')
+  await activate(one(manage))
+  await selected(standard)
+  await shot('memory-reloaded')
+  assert.deepEqual(await promptHistory(), [], 'Reload submitted the draft')
 }
 
 // Use the visible desktop entry and the same session after a normal exchange.
@@ -1521,7 +1587,8 @@ try {
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
     ' && ' + contains('body', 'project'), true)
-  if (folderOnly) await assistantFolderOnly()
+  if (memoryOnly) await assistantMemoryOnly()
+  else if (folderOnly) await assistantFolderOnly()
   else if (questionOnly) await assistantQuestionOnly()
   else if (assistantOnly) await assistant()
   else if (treeOnly) await modelTree()
