@@ -264,6 +264,18 @@ test.each(['降水', '冰雹'])('reading after filtering a local list respects t
     expect(preview).not.toHaveBeenCalled()
     expect(active()?.progress?.folder?.reading?.unmatched).toBe(true)
   }
+
+  // A second implicit read must not restore unrelated siblings or reopen an empty selection.
+  const expected = topic === '降水' ? ['src/rainfall.py'] : []
+  const visible = () => active()?.progress?.folder?.resources?.map(item => item.name)
+  expect(visible()).toEqual(expected)
+  preview.mockClear()
+  expect(startResearch('chat', turn({ ...follow.request, question: '再读刚才找到的资料' }))).toBe(true)
+  await done()
+  expect(visible()).toEqual(expected)
+  expect(preview.mock.calls.map(args => args[1])).toEqual(expected)
+  expect(library).not.toHaveBeenCalled()
+  expect(discover).toHaveBeenCalledOnce()
 })
 
 test('changing the paper focus within one listing releases the old selection before opening a different original', async () => {
@@ -277,8 +289,12 @@ test('changing the paper focus within one listing releases the old selection bef
   })
   const closeFirst = vi.fn()
   const readEvidence = vi.fn(async () => ({ papers: [], incomplete: true }))
+  const pendingTitles: string[] = []
   library.mockResolvedValueOnce({ titles: ['Snow'], readable: 1, picks: [pick], close: closeFirst, readEvidence })
-    .mockResolvedValueOnce({ titles: ['Haze'], readable: 1, picks: [pick], close: vi.fn(), readEvidence })
+    .mockImplementationOnce(async () => {
+      pendingTitles.push(...(active()?.progress?.loaded?.titles ?? []))
+      return { titles: ['Haze'], readable: 1, picks: [pick], close: vi.fn(), readEvidence }
+    })
   expect(startResearch('chat', request)).toBe(true)
   await done()
   for (const [term, title] of [['snow', 'Snow'], ['haze', 'Haze']]) {
@@ -292,6 +308,7 @@ test('changing the paper focus within one listing releases the old selection bef
     expect(readEvidence).toHaveBeenLastCalledWith([term])
   }
   expect(closeFirst).toHaveBeenCalledOnce()
+  expect(pendingTitles).toEqual([])
   expect(discover).toHaveBeenCalledOnce()
 })
 

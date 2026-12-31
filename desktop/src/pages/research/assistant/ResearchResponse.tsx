@@ -334,7 +334,10 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
 function listResources(progress: Progress, question: string): Progress | undefined {
   const folder = progress.folder
   if (!folder?.resources || !folder.coverage) return
-  const listing = listedResources({ resources: folder.resources, queries: [], directed: false }, question)
+  // The public inventory omits search queries. A fallback still identifies a
+  // directed lookup and cannot become a match in a narrower metadata view.
+  const directed = folder.resources.some(row => row.fallback)
+  const listing = listedResources({ resources: folder.resources, queries: [], directed }, question)
   if (!listing) return
   const { resources } = listing
   return { stage: 'ready', runs: [], folder: {

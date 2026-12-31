@@ -209,6 +209,22 @@ it('distinguishes an empty reading scope from previews with no match and an avai
   expect(screen.queryByText(/no match in the preview|No listed files matched|File excerpts/i)).toBeNull()
 })
 
+it('does not promote a fallback filename to a confirmed topical match in a later list', async () => {
+  ready({ folder: { ...listing, resources: [
+    { name: 'drought.py', kind: 'code', size: 100, fallback: true, matched: [] },
+    { name: 'rain.pdf', kind: 'paper', size: 88, matched: ['rain'] },
+  ] } })
+  const { container } = show('Find papers and scripts about rainfall in ./field.')
+  expect(await screen.findByText('drought.py')).toBeVisible()
+  const request = planResearch({ text: 'List the scripts about drought you found', enabled: true,
+    workDir: '/project', attachments: [], reuse: false, pendingFolder: true, pendingResources: true })
+  if (request?.type !== 'local' || !request.inventoryFollowUp) throw Error('Expected a local listing')
+  act(() => { expect(startResearch('chat', { request, language: 'en' })).toBe(true) })
+  expect(container).not.toHaveTextContent(/drought\.py|rain\.pdf/)
+  expect(screen.getByText(/No listed file matches this request/i)).toBeVisible()
+  expect(execute).toHaveBeenCalledTimes(1)
+})
+
 it('filters a metadata follow-up within the current folder without rerunning a worker or showing earlier evidence', async () => {
   const folder = {
     ...listing, coverage: { ...listing.coverage!, scanned: 10, candidates: 8 },

@@ -315,6 +315,8 @@ export class ResearchSession {
       ? folderReadingScope(request.question, request.innovate) : undefined
     if (request.resourceFollowUp) {
       if (!reading || !this.resources || !request.localOnly) changed()
+      // The previous titles do not describe the new selection, even while it loads.
+      this.loaded = undefined
       update('reading')
       folder = this.resources.folder
     }
@@ -391,15 +393,23 @@ export class ResearchSession {
       }
     }
     if (reading && this.resources && folder) {
-      const current = listing ? listedResources(this.resources.found, listing) ?? changed() : this.resources.found
+      // A read commits the last visible list as the scope for later reads.
+      // A topic within that list is still free to change between turns.
+      if (listing) {
+        const current = listedResources(this.resources.found, listing) ?? changed()
+        folder = { entries: [], resources: current.resources, coverage: current.coverage, more: current.more }
+        this.resources = { directory: this.resources.directory, found: current, folder }
+        // The original table selection and mixed study predate the filter.
+        this.folderSelection = undefined
+        this.proposal = undefined
+        this.mixed = undefined
+      }
+      const current = this.resources.found
       const found = request.resourceFollowUp ? focusFolder(current, request.question) : current
       const result = await readFolderSelection({ ...this.resources, found }, reading, signal)
       signal.throwIfAborted()
       folder = { ...folder, reading: result.reading }
-      if (!result.papers.length) {
-        this.loaded = undefined
-        return update('ready')
-      }
+      if (!result.papers.length) return update('ready')
       const originals = await this.openFolderPapers(result.papers)
       const { titles, readable } = originals
       this.loaded = { titles, readable, repositories: [], incomplete: false }
