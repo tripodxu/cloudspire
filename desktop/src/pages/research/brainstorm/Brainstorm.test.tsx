@@ -103,6 +103,25 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'desktopHost')
 })
 
+it('sends only the approved tree node reference and refuses a translation for a different node', async () => {
+  const input = { nodeId: 'n1', expectedRevision: 4, modelId: 'demo', language: 'zh', confirm: true } as const
+  let wrong = false
+  mockServer((path, init) => {
+    expect(path).toBe('/api/research/brainstorm/trees/tree/translate')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual(input)
+    return Response.json({ nodeId: wrong ? 'n2' : input.nodeId, text: '统计检验' })
+  }, { ...selection, treeVersion: 1 })
+  const client = new BrainstormClient('first', vi.fn())
+  try {
+    await client.enable()
+    const signal = new AbortController().signal
+    expect(await client.translateTree('tree', input, signal)).toEqual({ nodeId: 'n1', text: '统计检验' })
+    wrong = true
+    await expect(client.translateTree('tree', input, signal)).rejects.toMatchObject({ status: 409 })
+  } finally { await client.close() }
+})
+
 it('checks project identity and discards a late snapshot when a bound source is withdrawn', async () => {
   const prefix = '/api/research/brainstorm/trees'
   const input = { requestId: 'start', question: 'Which labels changed?' }

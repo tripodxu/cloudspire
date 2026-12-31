@@ -8,7 +8,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import type { UIMessage } from '@/types/chat'
 import { clearResearch, submittedStudy, useResearchChannel } from './channel'
 import ResearchOverview from './ResearchOverview'
-import { studyPath } from './studyPath'
+import { presentObjective, studyPath } from './studyPath'
 import type { ResearchWorkspace } from './workspace'
 
 const question = 'How stable is the trend?'
@@ -39,6 +39,15 @@ afterEach(() => {
   cleanup()
   clearResearch('chat')
   useChatStore.setState({ sessions: {} })
+})
+
+it('presents translated plan fields without replacing original Chinese, analytical values or identifiers', () => {
+  const objective = { ...item, test: '请复核 ERA5 的 850 hPa 风场' }
+  const translations = new Map([[objective.question, '重采样后趋势是否仍然存在？'], [objective.test, '不应覆盖']])
+  expect(presentObjective(objective, 'zh', translations)).toEqual({ ...objective, question: '重采样后趋势是否仍然存在？' })
+  expect(presentObjective(objective, 'en', translations)).toEqual(objective)
+  expect(presentObjective(objective, 'zh')).toEqual(objective)
+  expect(objective.question).toBe(item.question)
 })
 
 it('presents only a matched research receipt, with competing explanations and a route back to chat', () => {
@@ -123,6 +132,20 @@ it('records a plan only for a newly submitted turn, once, as unverified notes wi
     action: 'add', expectedRevision: 1, nodeId: 'root', kind: 'plan', text: expect.stringContaining(item.alternative),
   }))
   expect(JSON.stringify(client.tree.mock.calls)).not.toContain('unrelated raw result')
+})
+
+it('keeps the actual study receipt and uses Chinese plan labels when the application is English', async () => {
+  const client = activate()
+  const content = '请复核降水趋势在重采样下是否稳定'
+  const chinese = { ...user, content, modelContent: withResearchGuidance(content) }
+  messages([chinese, call])
+  submittedStudy('chat', chinese)
+  messages([chinese, call, result])
+  await waitFor(() => expect(client.tree).toHaveBeenCalled())
+  expect(client.tree.mock.calls[0]![1].text).toBe(
+    [item.question, '其他解释 · ' + item.alternative, '验证方法 · ' + item.test].join('\n'),
+  )
+  expect(useSettingsStore.getState().locale).toBe('en')
 })
 
 it('does not write an old study after switching off while results are in flight', async () => {

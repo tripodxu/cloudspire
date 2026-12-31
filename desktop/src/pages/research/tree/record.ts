@@ -1,13 +1,21 @@
-import type { useTranslation } from '@/i18n'
+import type { TreeTranslator as Translate } from './treeLanguage'
+import { displayTreeText } from '../../../../../src/shared/researchTreeLanguage'
 import { locator } from '@/pages/research/brainstorm/record'
 import { currentFindings, excludedNodes, type ResearchNode, type TreeView } from '../../../../../src/shared/researchTree'
 
-type Translate = ReturnType<typeof useTranslation>
+export function kindLabel(kind: string, t: Translate) {
+  return kind === 'artifact' || kind === 'paper' || kind === 'github' ? t(`research.brainstorm.kind.${kind}`) : kind
+}
 
-export function nodeText(node: ResearchNode, tree: TreeView, t: Translate) {
-  if (node.text) return node.text
+export function nodeText(node: ResearchNode, tree: TreeView, t: Translate, full = false) {
+  if (node.text) {
+    const translated = t.translations?.get(node.id)
+    if (translated) return full ? translated : translated + ' · ' + t('research.tree.translated')
+    return displayTreeText(node, t.language ?? 'en')
+  }
   if ((node.runId && tree.unavailable.includes(node.runId)) || (node.status === 'blocked' && node.evidence.length)) return t('research.tree.noSource')
-  return node.route ? t('research.tree.kind.direction') + ' ' + node.route.replace(/^d/, '') : t('research.tree.fallback')
+  if (node.route) return t('research.tree.kind.direction') + ' ' + node.route.replace(/^d/, '')
+  return node.kind === 'correction' ? t('research.tree.fallback') : t(`research.tree.kind.${node.kind}`)
 }
 
 // Terminal job records and receipt imports are siblings. Resolve the repair by
@@ -72,7 +80,7 @@ export function formatTree(tree: TreeView, t: Translate) {
     node.shared && t('research.tree.shared'), node.paused && t('research.tree.paused'), node.priority && t('research.tree.priority'),
     node.decision && t(`research.brainstorm.decision.${node.decision}`),
   ].filter(Boolean).join(' · ')
-  const body = (node: ResearchNode) => literal(nodeText(node, tree, t))
+  const body = (node: ResearchNode) => literal(node.text || nodeText(node, tree, t))
   const out = ['# ' + t('research.tree.title'), literal(tree.question),
     literal([tree.id, 'v' + tree.revision, new Date(tree.updatedAt).toISOString()].join(' · '))]
   for (const [title, nodes] of [[t('research.tree.findings'), currentFindings(tree)], [t('research.tree.needsReview'), pendingChecks(tree)]] as const) {

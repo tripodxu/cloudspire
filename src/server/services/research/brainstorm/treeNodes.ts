@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { EvidenceLink } from '../../../../shared/research.js'
+import { researchLanguage } from '../../../../shared/researchLanguage.js'
 import {
   branchInputs, dependentNodes, excludedNodes, treeLimits, treePath, type ResearchNode, type ResearchTree, type TreeCommand,
 } from '../../../../shared/researchTree.js'
@@ -212,7 +213,7 @@ const repair = {
 }
 
 function recordExperiment(tree: ResearchTree, parent: ResearchNode, command: Extract<TreeCommand, { action: 'resources' }>) {
-  const { input, language = 'en' } = command
+  const { input, language = researchLanguage(tree.question, 'en') } = command
   if (input.type === 'reserve' && (parent.outdated || excludedNodes(tree, true).has(parent.id))) changed()
   const { state, record } = changeResources(tree.resources, input, { treeId: tree.id, nodeId: parent.id, now: Date.now() })
   tree.resources = state

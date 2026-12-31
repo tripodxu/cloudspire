@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/Button'
-import { useTranslation } from '@/i18n'
+import { useTreeTranslation as useTranslation } from './treeLanguage'
 
 type Props<T> = {
   items: T[]

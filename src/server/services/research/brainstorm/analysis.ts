@@ -1,4 +1,5 @@
 import type { EvidenceLink } from '../../../../shared/research.js'
+import { researchDirections, researchLanguage } from '../../../../shared/researchLanguage.js'
 import { normalized, terms } from './artifacts.js'
 import { comparable, observation } from './explorationObservations.js'
 import type { Candidate, Quote, Report, RunInput, Work } from './contracts.js'
@@ -8,19 +9,19 @@ type Language = RunInput['language']
 
 // Only analytical labels are translated. Extracted claims, metrics and quotes remain verbatim.
 const copy = {
-  zh: ['采用了哪些方法、数据和基线？', '哪些条件会改变结论？', '什么观察能推翻预期？',
+  zh: [...researchDirections.zh,
     '没有匹配的可回读原文', '来源覆盖不完整', '未给出对照条件或数据集', '缺少可比较的测量指标',
     '待对照', '个支持来源组', '存在反证', '尚无独立评审', '未找到反例不能排除反例', '未识别到成对的量化阈值'],
-  'zh-TW': ['採用了哪些方法、資料和基準？', '哪些條件會改變結論？', '什麼觀察能推翻預期？',
+  'zh-TW': [...researchDirections['zh-TW'],
     '沒有符合的可讀原文', '來源涵蓋不完整', '未提供對照條件或資料集', '缺少可比較的測量指標',
     '待對照', '個支持來源群組', '存在反證', '尚無獨立評審', '未找到反例不能排除反例', '未識別出成對的量化閾值'],
-  en: ['Which methods, datasets and baselines were used?', 'Under what conditions do the results differ?', 'What observation would refute the prediction?',
+  en: [...researchDirections.en,
     'No matching recoverable text', 'Incomplete coverage', 'No control conditions or dataset specified', 'No comparable metric identified',
     'Compare', 'supporting source groups', 'Counterevidence present', 'No independent critique yet', 'Counterexamples may exist outside this selection', 'No paired quantitative thresholds identified'],
-  jp: ['手法、データ、基準は何か？', 'どの条件で結果が異なるか？', '何が予測を覆すか？',
+  jp: [...researchDirections.jp,
     '参照可能な該当原文なし', '資料の網羅性が不十分', '対照条件またはデータセットが不明', '比較指標が不明',
     '比較候補', '件の支持情報源グループ', '反証あり', '独立評価なし', '選択範囲外に反例がある可能性', '定量的なしきい値の対を特定できません'],
-  kr: ['방법, 데이터와 기준선은 무엇인가요?', '어떤 조건에서 결과가 다른가요?', '어떤 관찰로 예측을 반박할 수 있나요?',
+  kr: [...researchDirections.kr,
     '읽을 수 있는 일치 원문 없음', '일부 자료 누락', '대조 조건이나 데이터 세트가 없음', '비교 지표가 없음',
     '비교 후보', '개 지지 출처 그룹', '반증 있음', '독립 평가 없음', '선택 범위 밖에 반례가 있을 수 있음', '정량적 임계값 쌍을 찾지 못함'],
 } as const
@@ -247,7 +248,8 @@ export function evidenceGroup({ ref, quote }: Pick<Quote, 'ref' | 'quote'>) {
 }
 
 export function compareWork(input: RunInput, queries: string[], evidence: Quote[], coverage: Coverage[]): Report {
-  const lang = copy[input.language]
+  const language = researchLanguage(input.question, input.language)
+  const lang = copy[language]
   const grouped = new Map<string, Work>()
   for (const { ref, quote } of evidence) {
     const key = evidenceGroup({ ref, quote })
@@ -311,8 +313,8 @@ export function compareWork(input: RunInput, queries: string[], evidence: Quote[
   if (coverage.some(s => s.gaps.some(g => g !== 'no-match'))) gaps.push(lang[4])
   if (works.length && !works.some(w => w.datasets.length && w.conditions.length)) gaps.push(lang[5])
   if (works.length && !works.some(w => w.metrics.length)) gaps.push(lang[6])
-  if (mismatch) gaps.push(incomparable[input.language])
-  if (qualified) gaps.push(qualifiedFinding[input.language])
+  if (mismatch) gaps.push(incomparable[language])
+  if (qualified) gaps.push(qualifiedFinding[language])
   if (works.length && !conflicts.length) gaps.push(lang[11])
   const methods = [...new Set(works.flatMap(w => w.methods))]
   const combinations = methods.slice(1, 5).map(m => lang[7] + ' · ' + methods[0] + ' + ' + m)

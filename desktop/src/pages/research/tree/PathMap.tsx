@@ -4,7 +4,7 @@ import { Badge, type Tone } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
-import { useTranslation } from '@/i18n'
+import { useTreeTranslation as useTranslation } from './treeLanguage'
 import { treePath, type ResearchNode, type TreeView } from '../../../../../src/shared/researchTree'
 import { nodeText } from './record'
 
@@ -78,7 +78,7 @@ function TreeSearch({ tree, selected, onSelect, close }: Props & { close: () => 
       return direct ? [direct] : []
     }
     return tree.nodes.filter(row => [
-      nodeText(row, tree, t), row.agentId, row.runId, row.id, row.ticketId, ...row.evidence,
+      nodeText(row, tree, t), row.text, row.agentId, row.runId, row.id, row.ticketId, ...row.evidence,
       t(`research.tree.kind.${row.kind}`), t(row.outdated ? 'research.tree.outdated' : `research.tree.status.${row.status}`),
     ].some(part => part?.normalize('NFKC').toLowerCase().includes(query)))
   }, [query, tree, t])

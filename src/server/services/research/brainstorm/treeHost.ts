@@ -2,6 +2,7 @@ import {
   allowsTreeModel, branchInputs, dependentNodes, type ResearchTree, type TreeCommand, type TreeCreate, type TreeView,
 } from '../../../../shared/researchTree.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
+import type { TreeTranslation } from '../../../../shared/researchTreeLanguage.js'
 import type { Access } from './access.js'
 import { fingerprint } from './artifacts.js'
 import { runInput, type Quote, type RunInput, type RunView } from './contracts.js'
@@ -9,6 +10,7 @@ import { denied } from './project.js'
 import type { BrainstormTask } from './task.js'
 import type { ResearchTrees } from './tree.js'
 import { changed, containsPassage, resolvePassages, treeRunUpdate } from './treeNodes.js'
+import { translateNode } from './treeTranslation.js'
 
 type Session = { access: Access; tasks: Map<string, BrainstormTask> }
 type ResearchOperations = {
@@ -179,6 +181,26 @@ export function openTrees(db: ResearchTrees, { access, tasks }: Session, signal:
     list() { guard(); return db.list(owner) },
     async create(input: TreeCreate) { guard(); return project(db.create(owner, input)) },
     async get(id: string) { guard(); return project(reconcile(id)) },
+    async translate(id: string, input: TreeTranslation) {
+      guard()
+      return translateNode(access, signal, input, async () => {
+        const view = await project(db.get(owner, id))
+        const node = view.nodes.find(row => row.id === input.nodeId)
+        if (!node || db.get(owner, id).revision !== input.expectedRevision) changed()
+        // A pasted excerpt retains the same grants as the source it came from.
+        for (const key of new Set(Object.values(view.sources))) {
+          const task = tasks.get(key)
+          if (!task?.view.report) changed()
+          for (const { quote, ref } of task.view.report.evidence) {
+            if (view.sources[ref.digest] !== key) continue
+            const grant = task.input.model
+            if ((!grant || grant.id !== input.modelId || !grant.kinds.some(kind => kind === ref.kind)) &&
+                (node.evidence.includes(ref.digest) || containsPassage(node.text, quote))) changed()
+          }
+        }
+        return view
+      })
+    },
     async update(id: string, input: TreeCommand) {
       guard()
       let attach: RunView | undefined

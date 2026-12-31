@@ -4,8 +4,9 @@ import { Input } from '@/components/ui/Input'
 import { SelectField } from '@/components/ui/SelectField'
 import { Switch } from '@/components/ui/Switch'
 import { TextArea } from '@/components/ui/TextArea'
-import { useTranslation } from '@/i18n'
-import { useSettingsStore } from '@/stores/settingsStore'
+import { useTreeTranslation as useTranslation } from './treeLanguage'
+import { kindLabel } from './record'
+import { researchLanguage } from '../../../../../src/shared/researchLanguage'
 import type { SelectionView } from '@/pages/research/brainstorm/client'
 import {
   allowsTreeModel, branchInputs, excludedNodes, treePath, type ResearchNode, type TreeAction, type TreeNote, type TreeView,
@@ -68,9 +69,9 @@ type ExploreProps = {
 
 export function ExploreForm({ tree, selected, model, source, change, followUp }: ExploreProps) {
   const t = useTranslation()
-  const language = useSettingsStore(state => state.locale)
   const draft = useMemo(() => branchDraft(tree, selected), [tree, selected])
   const [question, edit] = useState(followUp ? draft.question + '\n' + followUp : draft.question)
+  const language = researchLanguage(followUp || question, t.language ?? 'en')
   const field = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     // Deep paths can fill the whole textarea. Reveal the new question once
@@ -134,7 +135,7 @@ export function ExploreForm({ tree, selected, model, source, change, followUp }:
       onChange={on => authorize(on ? tree.revision : undefined)}
       description={enabled ? t('research.tree.send') : t('research.tree.local')} /> : <p className={muted}>{t('research.tree.local')}</p>}
     {enabled && <div className="space-y-2">
-      {previous && <p className={muted}>{t('research.tree.reuse')} · {previous.kinds.join(' · ')}</p>}
+      {previous && <p className={muted}>{t('research.tree.reuse')} · {previous.kinds.map(k => kindLabel(k, t)).join(' · ')}</p>}
       <details>
         <summary className="cursor-pointer rounded-[var(--radius-sm)] text-[13px] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t('research.tree.limits', { calls: budget.calls || 0, tokens: budget.tokens || 0 })}

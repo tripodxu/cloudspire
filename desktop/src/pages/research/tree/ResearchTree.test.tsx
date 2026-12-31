@@ -42,6 +42,7 @@ function setup(initial = project(), runs: RunView[] = [], auto = true, atNode?: 
   let tree = structuredClone(initial)
   const client = {
     closed: false, trees: vi.fn(async () => []), createTree: vi.fn(async () => tree),
+    translateTree: vi.fn(async () => ({ nodeId: root.id, text: '误差集中在哪里？' })),
     tree: vi.fn(async (id: string, input?: TreeCommand) => {
       expect(id).toBe(tree.id)
       if (!input) return tree
@@ -76,6 +77,38 @@ beforeEach(() => {
   useSettingsStore.setState({ locale: 'en' })
 })
 afterEach(cleanup)
+
+it('uses Chinese controls for a Chinese research question while leaving the global locale unchanged', async () => {
+  const question = '请复核不同时间尺度下的降水差异'
+  const tree = { ...project([{ ...root, text: question }]), question }
+  setup(tree, [], true, { id: tree.id, nodeId: root.id })
+  await query()
+  expect(await screen.findByRole('button', { name: '导出研究记录' })).toBeInTheDocument()
+  expect(screen.getAllByText('待推进').length).toBeGreaterThan(0)
+  expect(useSettingsStore.getState().locale).toBe('en')
+})
+
+it('translates only the selected historical node after explicit consent and exports the original', async () => {
+  useSettingsStore.setState({ locale: 'zh' })
+  const { client } = setup(project(), [], true, { id: 'tree', nodeId: root.id })
+  await query()
+  fireEvent.click(await screen.findByRole('button', { name: '翻译为中文' }))
+  expect(client.translateTree).not.toHaveBeenCalled()
+  expect(screen.getByText(/仅将当前节点.*Fixture Model/)).toBeInTheDocument()
+  click('确认翻译此节点')
+  expect(await screen.findByText('中文译文 · 仅供参考')).toBeInTheDocument()
+  expect(client.translateTree).toHaveBeenCalledExactlyOnceWith('tree', {
+    nodeId: root.id, expectedRevision: 1, modelId: 'test', confirm: true, language: 'zh',
+  }, expect.any(AbortSignal))
+  expect(selected()).toHaveTextContent('误差集中在哪里？')
+  fireEvent.click(screen.getByText('查看原文'))
+  expect(screen.getByText(root.text)).toBeVisible()
+  click('导出研究记录')
+  await waitFor(() => expect(downloadTextFile).toHaveBeenCalled())
+  const exported = vi.mocked(downloadTextFile).mock.calls[0]![0]
+  expect(exported).toContain(root.text)
+  expect(exported).not.toContain('误差集中在哪里？')
+})
 
 it('waits for local opt-in, protects retries, attaches a selected record and restores the selected path on reopen', async () => {
   const { client } = setup(project(), [study], false)
@@ -273,6 +306,19 @@ it('withdraws findings and suggested inputs across branches when a shared premis
   expect(branchDraft(tree, root).notes).toEqual([])
   input.decision = 'open'
   expect(currentFindings(tree)).toEqual([result, otherResult])
+})
+
+it('keeps the original visible without offering a model translation for a local-only branch', async () => {
+  useSettingsStore.setState({ locale: 'zh' })
+  const local = { ...direction, text: 'Check the private observation', runId: 'private' }
+  const tree = project([root, local])
+  tree.localOnly = ['private']
+  const { client } = setup(tree, [], true, { id: tree.id, nodeId: local.id })
+  await query()
+  expect(await screen.findByText('当前节点没有可用的翻译授权，已显示原文。')).toBeVisible()
+  expect(screen.queryByRole('button', { name: '翻译为中文' })).not.toBeInTheDocument()
+  expect(selected()).toHaveTextContent(local.text)
+  expect(client.translateTree).not.toHaveBeenCalled()
 })
 
 it('a shared manual note stays local if its ancestor is a local-only study', () => {

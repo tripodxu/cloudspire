@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import { researchIdSchema as id } from '../../../shared/research.js'
 import { newTree, treeCommand } from '../../../shared/researchTree.js'
+import { treeTranslation } from '../../../shared/researchTreeLanguage.js'
 import { isLoopbackHost, resolveTrustedRendererOrigin } from '../../h5AccessPolicy.js'
 import { isLocalAccessAuthorized } from '../../localAccessAuth.js'
 import { ApiError, errorResponse } from '../../middleware/errorHandler.js'
@@ -83,6 +84,9 @@ async function route(req: Request, url: URL, segments: string[], context: ApiReq
   const input = method === 'POST' ? await body(req) : undefined
   const api = await host.open(key, signal)
   if (action === 'trees') {
+    if (method === 'POST' && command === 'translate') {
+      return reply(await api.trees().translate(parse(id, run), parse(treeTranslation, input)))
+    }
     if (segments.length > 5) invalid()
     const trees = api.trees()
     if (method === 'GET') return reply(run ? await trees.get(parse(id, run)) : trees.list())

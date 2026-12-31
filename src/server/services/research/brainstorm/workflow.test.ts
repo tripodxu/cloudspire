@@ -106,6 +106,18 @@ test('research transport observes Retry-After before another attempt and cancels
   } finally { wait.mockRestore() }
 })
 
+test('final ranking retains the language selected by the question after the last model response', async () => {
+  const view = await executeBrainstorm({
+    ...options, input: { ...input, question: '请用中文回答。' + input.question },
+    model: { id: 'm', label: 'test', async prepare(request) {
+      return { body: JSON.stringify(request), outputLimit: request.maxOutputTokens, async send() {
+        return { text: answer(sample, request), usage: { inputTokens: 100, outputTokens: 100 } }
+      } }
+    } },
+  })
+  expect(view.report?.candidates[0]?.reasons.quality).toContain('支持来源组')
+})
+
 test('review aliases stay on the original passage when the VM reprioritizes evidence for a dispute', async () => {
   const calls: ModelRequest[] = []
   const view = await executeBrainstorm({

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
 import { currentResearchRequest, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
 import type { UIMessage } from '@/types/chat'
 
@@ -11,6 +12,12 @@ const objective = z.object({
 const accepted = z.object({ action: z.literal('plan'), status: z.literal('planned'), objectives: z.array(z.string()).max(8) })
 const plan = z.object({ action: z.literal('plan'), objectives: z.array(objective).min(1).max(8) })
 export type Objective = z.infer<typeof objective>
+export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
+  const display = (text: string) =>
+    needsChineseTranslation(text, language) ? translations?.get(text) || text : text
+  return { id: item.id, question: display(item.question), alternative: display(item.alternative), test: display(item.test) }
+}
+
 export type StudyPath = {
   id: string
   question: string

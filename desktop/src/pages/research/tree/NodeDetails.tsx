@@ -5,14 +5,14 @@ import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { SelectField } from '@/components/ui/SelectField'
 import { Switch } from '@/components/ui/Switch'
-import { useTranslation } from '@/i18n'
+import { NodeTranslation, useTreeTranslation as useTranslation } from './treeLanguage'
 import type { RunView, SelectionView } from '@/pages/research/brainstorm/client'
 import { decisions, locator } from '@/pages/research/brainstorm/record'
 import { currentFindings, excludedNodes, treePath, type ResearchNode, type TreeView } from '../../../../../src/shared/researchTree'
 import { ExploreForm, NoteForm, type Change } from './BranchForms'
 import { NodeStatus } from './PathMap'
 import { TreePage } from './TreePage'
-import { nodeText } from './record'
+import { kindLabel, nodeText } from './record'
 
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const summary = 'cursor-pointer rounded-[var(--radius-sm)] py-1 text-[13px] font-medium focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
@@ -72,7 +72,8 @@ function NodeInfo({ tree, node, verify, select, follow }: Pick<Props, 'tree' | '
       {node.required && <span className={muted}>{t('research.tree.required')}</span>}
       {node.decision && node.decision !== 'open' && <span className={muted}>{t(`research.brainstorm.decision.${node.decision}`)}</span>}
     </div>
-    <p dir="auto" className="whitespace-pre-wrap text-sm leading-6">{nodeText(node, tree, t)}</p>
+    <p dir="auto" className="whitespace-pre-wrap text-sm leading-6">{nodeText(node, tree, t, true)}</p>
+    <NodeTranslation tree={tree} node={node} />
     {node.agentId && <p className={muted}>{t('research.tree.agent')} · <bdi>{node.agentId}</bdi></p>}
     <ContextLinks tree={tree} node={node} select={select} />
     {trial && <div className="space-y-1 text-[13px]">
@@ -100,13 +101,13 @@ function NodeInfo({ tree, node, verify, select, follow }: Pick<Props, 'tree' | '
             <Button variant="ghost" size="sm" onClick={() => follow(id!)}>{t('research.tree.askSource')}</Button>}
         </div>
         {ref && <details className={muted}>
-          <summary className={summary}>{ref.kind} · {ref.start}–{ref.end}</summary>
+          <summary className={summary}>{kindLabel(ref.kind, t)} · {ref.start}–{ref.end}</summary>
           <p dir="ltr">{locator({ ref })}</p>
         </details>}
         {!!linked.length && <details>
           <summary className={summary}>{t('research.tree.findings')} · {linked.length}</summary>
           <TreePage items={linked}>{row => <Button variant="ghost" size="sm" key={row.id} onClick={() => select(row.id)}>
-            <span className="truncate">{row.text}</span>
+            <span className="truncate">{nodeText(row, tree, t)}</span>
           </Button>}</TreePage>
         </details>}
       </div>
@@ -157,7 +158,7 @@ export function NodeDetails({ tree, node, pinned, model, busy, runs, change, pin
   const follow = (id?: string) => { source(id); setMode('next') }
   return <fieldset disabled={busy} className="@container min-w-0 space-y-3">
     {path.length > 1 && <SelectField label={t('research.tree.map')} labelHidden size="md" value={node.id}
-      options={path.map(n => ({ value: n.id, label: '#' + numbers.get(n.id) + ' · ' + (n.text || t(`research.tree.kind.${n.kind}`)) }))}
+      options={path.map(n => ({ value: n.id, label: '#' + numbers.get(n.id) + ' · ' + nodeText(n, tree, t) }))}
       onChange={select} />}
     {pinned && !self && <div className="space-y-1 border-b border-[var(--color-border)] pb-3">
       <div className="flex items-center justify-between">
@@ -184,7 +185,7 @@ export function NodeDetails({ tree, node, pinned, model, busy, runs, change, pin
       <div className="space-y-2 py-1">
         <p className={muted}>{t('research.tree.balance', { calls: resume.calls, tokens: resume.tokens })}</p>
         {resume.modelId && model && <p className={muted}>
-          {t('research.tree.model', { model: model.label })} {resume.kinds.join(' · ')}
+          {t('research.tree.model', { model: model.label })} {resume.kinds.map(k => kindLabel(k, t)).join(' · ')}
         </p>}
         <Button variant="secondary" size="sm"
           onClick={() => void change({ action: 'resume', runId: resume.runId, modelId: resume.modelId })}>

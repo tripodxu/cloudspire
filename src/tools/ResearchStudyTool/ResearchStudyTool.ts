@@ -6,6 +6,7 @@ import { STUDY_TOOL_NAME } from './receipts.js'
 import { baseStudyInput, openingStudyInput, runStudyAction, studyInvocation } from './study.js'
 
 const planning = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
+Use the user's requested language or the language of their question for every prose field, including question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问时，除非另有语言要求，用中文撰写计划、假设、检验方法、反例和复核意见。 Keep original titles, exact quotes, identifiers, code, units, keys and enums unchanged.
 1. Plan once after a brief inventory. Group related metrics under a small number of falsifiable objectives with stable IDs and competing explanations. Choose literature for evidence in papers (including quantitative findings reported there), analysis for tests you will execute on data, design for protocols. Set matchFields when testing agreement or skill between physical measurements. A descriptive calculation on raw values alone does not test agreement. Set deliverable only for an explicitly requested file. Reserve write, readback, review and answer turns. A plan grants no file permissions.
 For event skill, predeclare a physical threshold, operator and CSI or ETS in objectives[].event. Specify the validTime column, baseline, unique site keys and matched forecast window. Hold the validation sample out of tuning. Test changes on the same cases before replication.`
 

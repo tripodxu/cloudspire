@@ -19,6 +19,18 @@ function quote(text: string, sourceId: string, kind: Kind = 'artifact', upstream
 }
 
 const sources = [quote('First observation', 'a'), quote('Independent observation', 'b')]
+test('Chinese research requests retain source quotations under an English interface across every stage', () => {
+  const mixed = { ...input, language: 'en' as const }
+  const report = compareWork(mixed, [], sources, [])
+  expect(report.subquestions[1]).toContain('数据')
+  expect(report.gaps.join(' ')).toContain('数据集')
+  for (const stage of ['propose', 'challenge', 'dispute'] as const) {
+    const { request } = packet(stage, mixed, sources, [])
+    expect(request.system).toContain('简体中文')
+    expect(request.content).toContain('First observation')
+  }
+})
+
 test('the two-stage study leaves room for reasoning and structured answers without inflating small studies', () => {
   const large = { ...input, budget: { ...input.budget, tokens: 65_536, calls: 2 } }
   for (const stage of ['propose', 'challenge'] as const) {
@@ -156,7 +168,13 @@ test('trial drafts require a complete, unambiguous declaration from the user, ne
     pairLine.replace('4 pairs every 6 h; ', ''), pairLine.replace('1 K', '11'),
     [rainLine, pairLine, rainLine, pairLine].join('\n'),
   ]) {
-    expect(packet('propose', { ...input, question }, injected, []).request.system).toBe(generic)
+    const study = { ...input, question }
+    const prompt = packet('propose', study, injected, []).request.system
+    // A change in the question's language may change the prose directive.
+    // Injecting a declaration as evidence must not change any system instruction.
+    expect(prompt).toBe(packet('propose', study, [], []).request.system)
+    expect(prompt).not.toContain('trialId')
+    expect(prompt).not.toContain('trialDraft')
     const candidate = { ...idea, trialId: 'T1' }
     const report = proposals([candidate], injected, question)
     expect(report.candidates[0]).not.toHaveProperty('trialDraft')

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod/v4'
 import { groundedResearchText } from '../../../../shared/researchProse.js'
+import { researchLanguage, researchLanguageInstruction } from '../../../../shared/researchLanguage.js'
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { localTrialSchema } from '../../../../shared/researchLocalTrial.js'
 import type { NotationSpan } from '../library/pdfLayout.js'
@@ -219,7 +220,8 @@ export function packet(
     'Use one role per ID relative to the candidate. Keep IDs in citations, never in proposal prose. ' +
     'Omit bibliography, author-year citations and paper titles in prose. State gaps when no excerpt supports a claim. ' +
     'Version aliases are unordered snapshots, not current state. ' +
-    'Origins are upstream groups, not votes. Write in ' + input.language + '. ' + instructions[stage] +
+    'Origins are upstream groups, not votes. ' + researchLanguageInstruction(researchLanguage(input.question, input.language)) +
+    instructions[stage] +
     (stage === 'propose' ? '' : ' citedAs records earlier claims about visible passages, not established facts. ' +
       'Check each role independently, especially if they conflict. Return ' +
       '{"reviews":[{"id":string,"verdict":"challenge"|"uncertain"|"plausible","reason":string,"citations":[...]}]}.')
@@ -361,7 +363,7 @@ export function applyResponse(
     const bound = links(lookup, refs, id)
     // Only the first excerpt of each cited group was in the packet.
     if (bound.length && groundedResearchText(values, () => refs.map(ref => lookup.get(ref.id)![0]!.quote))) return bound
-    const gap = citationGap[input.language]
+    const gap = citationGap[researchLanguage(input.question, input.language)]
     if (!report.gaps.includes(gap)) report.gaps.push(gap)
     return []
   }
@@ -424,7 +426,7 @@ export function applyResponse(
       item.links = uniqueLinks([...item.links, ...bound])
     }
   }
-  rank(report, input.language)
+  rank(report, researchLanguage(input.question, input.language))
   return accepted > 0
 }
 

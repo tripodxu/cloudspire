@@ -7,8 +7,8 @@ import { Modal } from '@/components/ui/Modal'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { SelectField } from '@/components/ui/SelectField'
 import { TextArea } from '@/components/ui/TextArea'
-import { useTranslation } from '@/i18n'
-import { useSettingsStore } from '@/stores/settingsStore'
+import type { Locale } from '@/i18n'
+import { TreeLanguage, useResearchLanguage, useResearchTranslation, useTreeLanguage, useTreeTranslation } from './treeLanguage'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import type { TreeIndex } from '@/pages/research/assistant/intent'
 import { OriginalDialog } from '@/pages/research/brainstorm/ReportView'
@@ -35,6 +35,8 @@ type Props = {
   openInitially?: boolean
   disabled?: boolean
   allowModel: boolean
+  allowTranslation?: boolean
+  language?: Locale
 }
 
 function calls(tree: TreeView) {
@@ -58,14 +60,14 @@ function snapshot(tree: TreeView, nodeId: string) {
 type SavedProject = ReturnType<typeof snapshot>
 
 function Findings({ tree, select }: { tree: TreeView, select: (id: string) => void }) {
-  const t = useTranslation()
+  const t = useTreeTranslation()
   const findings = currentFindings(tree)
   const checks = pendingChecks(tree)
   return <div className="grid min-w-0 gap-5 @[660px]:grid-cols-2">
     {[[t('research.tree.findings'), findings] as const, [t('research.tree.needsReview'), checks] as const].map(([title, nodes]) =>
       <section key={title} className="min-w-0 space-y-1">
         <h3 className="text-sm font-semibold">{title} · {nodes.length}</h3>
-        {!nodes.length && nodes === findings && <p className={muted}>{t('research.tree.noFindings')}</p>}
+        {!nodes.length && <p className={muted}>{t(nodes === findings ? 'research.tree.noFindings' : 'research.tree.noChecks')}</p>}
         <TreePage list size={12} items={nodes}>
           {node => <li key={node.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -79,22 +81,23 @@ function Findings({ tree, select }: { tree: TreeView, select: (id: string) => vo
   </div>
 }
 
-function Workspace({ client, selection, allowModel, runs, initialQuestion, atNode, previous, close }: Props & {
+function Workspace({ client, selection, allowModel, allowTranslation = allowModel, language: requested, runs, initialQuestion, atNode, previous, close }: Props & {
   previous?: Location, close: (next?: SavedProject) => void
 }) {
-  const t = useTranslation()
   const [question, edit] = useState(atNode ? '' : initialQuestion ?? runs.find(r => r.report)?.report?.question ?? '')
-  const language = useSettingsStore(state => state.locale)
   const [panel, setPanel] = useState<Panel>('map')
   const [pin, compare] = useState<string>()
   const { tree, headers, node, busy, error, source, open, create, refresh, change, select, verify,
     openGitHub, closeSource } = useTreeProject(client, previous)
+  const language = useResearchLanguage(tree?.question ?? question, requested)
+  const view = useTreeLanguage(client, language, tree, allowTranslation ? selection.model : undefined)
+  const { t } = view
   const parent = node?.ticketId ? tree?.resources.tickets.find(r => r.plan.ticketId === node.ticketId)?.plan.nodeId : undefined
   const owner = parent ? tree?.nodes.find(item => item.id === parent) ?? node : node
   const focus = (id: string) => { select(id); setPanel('map') }
   const fallback = <LoadingState label={t('common.loading')} size="sm" />
   const finish = () => close(tree && node ? snapshot(tree, node.id) : undefined)
-  return <Modal open onClose={finish} title={t('research.tree.title')} width={1120} typography="interface">
+  return <TreeLanguage.Provider value={view}><Modal open onClose={finish} title={t('research.tree.title')} width={1120} typography="interface">
     <div className="@container min-w-0 text-[var(--color-text-primary)] [overflow-wrap:anywhere]" data-testid="research-tree">
       <div className="min-w-0 space-y-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -147,7 +150,7 @@ function Workspace({ client, selection, allowModel, runs, initialQuestion, atNod
             </section>
           </div> : panel === 'findings' ? <Findings tree={tree} select={focus} /> : <Suspense fallback={fallback}>
             <div className="space-y-1">
-              <p className="text-sm font-medium" dir="auto">{owner.text || t('research.tree.noSource')}</p>
+              <p className="text-sm font-medium" dir="auto">{nodeText(owner, tree, t)}</p>
               <ProjectResources key={owner.id} inline state={tree.resources} treeId={tree.id} nodeId={owner.id}
                 ticketId={node.ticketId} corrections={ticketCorrections(tree)} onCorrection={focus}
                 planningBlocked={owner.outdated || excludedNodes(tree, true).has(owner.id)}
@@ -162,11 +165,11 @@ function Workspace({ client, selection, allowModel, runs, initialQuestion, atNod
       ? <Suspense fallback={fallback}><PaperOriginal sessionId={selection.sessionId} revision={selection.papers.revision}
           access={source.access} evidence={source.original.ref} onClose={closeSource} /></Suspense>
       : <OriginalDialog original={source.original} verifiedSample={source.sample} onClose={closeSource} busy={busy} onOpen={openGitHub} />)}
-  </Modal>
+  </Modal></TreeLanguage.Provider>
 }
 
 export function ResearchTreeLauncher(props: Props) {
-  const t = useTranslation()
+  const t = useResearchTranslation(useResearchLanguage(props.initialQuestion, props.language))
   const [open, setOpen] = useState(!!props.openInitially)
   const [last, remember] = useState<SavedProject>()
   const client = props.client

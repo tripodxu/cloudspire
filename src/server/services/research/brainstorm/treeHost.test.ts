@@ -385,6 +385,12 @@ test('a compute receipt and its derived context stay local without blocking an u
     await update({ action: 'add', nodeId: experiment.id, kind: 'knowledge', text: 'Derived station boundary' })
     const derived = tree.nodes.at(-1)!
     await update({ action: 'flag', nodeId: derived.id, name: 'shared', value: true })
+    for (const nodeId of [experiment.id, derived.id]) {
+      await expect(trees.translate(tree.id, {
+        nodeId, modelId: 'stub', language: 'zh', expectedRevision: tree.revision, confirm: true,
+      })).rejects.toThrow()
+    }
+    expect(calls).toBe(0)
     const paid = (overrides: object) => trees.update(tree.id, treeCommand.parse({
       ...launch(tree), modelId: 'stub', calls: 2, tokens: 30000, ...overrides,
     }))
@@ -420,6 +426,10 @@ test('a local-only source remains local through shared notes and a follow-up can
     const job = initial.nodes.find(n => n.runId === record.runId)!
     const shared = await client.trees.update(tree.id, treeCommand.parse({ requestId: 'share', action: 'flag',
       nodeId: job.id, name: 'shared', value: true, expectedRevision: initial.revision }))
+    await expect(client.trees.translate(tree.id, {
+      nodeId: job.id, modelId: 'stub', language: 'zh', expectedRevision: shared.revision, confirm: true,
+    })).rejects.toThrow()
+    expect(calls).toBe(0)
     const text = sample.materials[0]!.text
     const annotated = await client.trees.update(tree.id, treeCommand.parse({ requestId: 'note', action: 'add',
       nodeId: job.id, kind: 'knowledge', text: 'Observation: ' + text, expectedRevision: shared.revision }))

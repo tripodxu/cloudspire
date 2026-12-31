@@ -4,6 +4,7 @@ import { normalized } from './artifacts.js'
 import type { ExplorationStep, Quote, Report, RunInput } from './contracts.js'
 import { corroborates, refutes } from './explorationObservations.js'
 import { researchText } from './inference.js'
+import { researchCheckLabels } from '../../../../shared/researchLanguage.js'
 
 const text = researchText.refine(value => value.isWellFormed())
 const maxCitations = 32
@@ -57,16 +58,8 @@ type Bound = NonNullable<ReturnType<typeof bind>>
 type Work = { id: string; value: Finding; sources: Bound; agentId: string }
 type Language = RunInput['language']
 
-const checkLabels = {
-  en: ['Citation', 'Derivation', 'Calculation', 'pass', 'fail', 'missing', 'not applicable'],
-  zh: ['引文', '推导', '计算', '通过', '未通过', '缺少依据', '不适用'],
-  'zh-TW': ['引文', '推導', '計算', '通過', '未通過', '缺少依據', '不適用'],
-  jp: ['引用', '導出', '計算', '合格', '不合格', '根拠不足', '対象外'],
-  kr: ['인용', '추론', '계산', '통과', '실패', '근거 부족', '해당 없음'],
-} as const
-
 function auditText(audit: Review, language: Language) {
-  const [citation, derivation, calculation, pass, fail, missing, na] = checkLabels[language]
+  const [citation, derivation, calculation, pass, fail, missing, na] = researchCheckLabels[language]
   const label = { pass, fail, missing, na }
   const checks = audit.checks
   return audit.reason + '\n' + [citation + ' ' + label[checks.citation], derivation + ' ' + label[checks.derivation],

@@ -1,4 +1,6 @@
-import { t, type TranslationKey } from '@/i18n'
+import { ensureLocaleLoaded, translate, type TranslationKey } from '@/i18n'
+import { useSettingsStore } from '@/stores/settingsStore'
+import { researchLanguage } from '../../../../../src/shared/researchLanguage'
 import { messageFor, type BrainstormClient } from '@/pages/research/brainstorm/client'
 import { useChatStore } from '@/stores/chatStore'
 import type { UIMessage } from '@/types/chat'
@@ -16,6 +18,9 @@ export async function recordStudyPlan(
 ) {
   if (!path.objectives.length) return
   const title = path.objectives[0]!.question
+  const language = researchLanguage(path.question, useSettingsStore.getState().locale)
+  await ensureLocaleLoaded(language)
+  const t = (key: TranslationKey) => translate(language, key)
   signal.throwIfAborted()
   let tree = await client.createTree({ requestId: crypto.randomUUID(), question: title })
   signal.throwIfAborted()

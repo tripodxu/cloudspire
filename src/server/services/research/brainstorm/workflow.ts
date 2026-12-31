@@ -1,6 +1,7 @@
 import type { SetAppState } from '../../../../Task.js'
 import type { ToolUseContext } from '../../../../Tool.js'
 import type { EvidenceRef, ResearchSelection } from '../../../../shared/research.js'
+import { researchLanguage } from '../../../../shared/researchLanguage.js'
 import { getDefaultAppState } from '../../../../state/AppStateStore.js'
 import {
   pauseWorkflowTask, registerWorkflowTask, updateWorkflowProgressBatch,
@@ -75,6 +76,7 @@ export function workflowPermissions() {
 
 export async function executeBrainstorm(options: WorkflowOptions): Promise<RunView> {
   const { runId, input, selection, readers, model, scopeId } = options
+  const language = researchLanguage(input.question, input.language)
   const trial = localTrialFor(input)
   const definition = options.definition ?? brainstormDefinition
   if (!trustedBrainstorm(definition) || !selection.brainstorm || !options.current() || !areWorkflowsEnabled()) {
@@ -185,7 +187,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
         coverage: data.coverage,
         hits: data.hits.map(row => {
           const { title, upstream } = readers.describe(row.ref)
-          return { ...row, upstream, title: row.overview ? overviewTitle[kind][input.language] + ' · ' + title : title }
+          return { ...row, upstream, title: row.overview ? overviewTitle[kind][language] + ' · ' + title : title }
         }),
       })
     }
@@ -329,7 +331,7 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
         }
         if (action === 'finish') {
           await recheck(report.evidence)
-          finishReport(report, input.language)
+          finishReport(report, language)
           return { complete: true }
         }
         throw Error('Unexpected research step')

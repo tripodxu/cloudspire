@@ -5,19 +5,23 @@ import { Badge, StatusDot } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
-import { useTranslation } from '@/i18n'
+import { useResearchLanguage, useResearchTranslation } from '@/pages/research/tree/treeLanguage'
 import { BrainstormWorkspace } from '@/pages/research/brainstorm/Brainstorm'
 import { ResearchTreeLauncher } from '@/pages/research/tree/ResearchTree'
 import { useChatStore } from '@/stores/chatStore'
 import { rememberTree, setResearchEnabled, useResearchChannel } from './channel'
 import type { Progress } from './run'
-import { studyPath, type StudyPath } from './studyPath'
+import { needsChineseTranslation } from '../../../../../src/shared/researchLanguage'
+import { presentObjective, studyPath, type StudyPath } from './studyPath'
 
 const muted = 'text-xs leading-5 text-[var(--color-text-secondary)]'
 const section = 'space-y-2 border-t border-[var(--color-border)] pt-4'
 
 function AgentPlan({ path }: { path: StudyPath }) {
-  const t = useTranslation()
+  const language = useResearchLanguage(path.question)
+  const t = useResearchTranslation(language)
+  const original = path.objectives.some(row =>
+    [row.question, row.test, row.alternative].some(value => needsChineseTranslation(value, language)))
   return <>
     <h3 className="text-base font-semibold" dir="auto">{path.question}</h3>
     {path.objectives.length > 0 && <section aria-label={t('research.brainstorm.subquestions')} className={section}>
@@ -25,7 +29,8 @@ function AgentPlan({ path }: { path: StudyPath }) {
         <h4 className="font-medium">{t('research.brainstorm.subquestions')}</h4>
         <Badge variant="outline">{t('research.tree.status.unverified')}</Badge>
       </div>
-      {path.objectives.map(item => <div key={item.id} className="space-y-1 border-s-2 border-[var(--color-border)] ps-3 py-1">
+      {original && <p className={muted}>{t('research.tree.planOriginal')}</p>}
+      {path.objectives.map(row => presentObjective(row, language)).map(item => <div key={item.id} className="space-y-1 border-s-2 border-[var(--color-border)] ps-3 py-1">
         <p dir="auto">{item.question}</p>
         <p className={muted}>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
         <p className={muted}>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>
@@ -53,7 +58,7 @@ function AgentPlan({ path }: { path: StudyPath }) {
 }
 
 function Materials({ progress }: { progress: Progress }) {
-  const t = useTranslation()
+  const t = useResearchTranslation(useResearchLanguage(progress.runs[0]?.view.report?.question))
   const { loaded, dataset, tableHeader, folder } = progress
   const sources = [...(loaded?.titles ?? []), ...(loaded?.repositories ?? []), dataset?.name, tableHeader?.name,
     ...(folder?.entries.map(entry => entry.name) ?? [])].filter(Boolean)
@@ -91,10 +96,11 @@ function Materials({ progress }: { progress: Progress }) {
 }
 
 export default function ResearchOverview({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
-  const t = useTranslation()
   const slot = useResearchChannel(s => s.active?.sessionId === sessionId && s.active.enabled ? s.active : undefined)
   const messages = useChatStore(s => s.sessions[sessionId]?.messages)
   const path = useMemo(() => messages && studyPath(messages), [messages])
+  const language = useResearchLanguage(path?.question ?? slot?.progress?.runs[0]?.view.report?.question)
+  const t = useResearchTranslation(language)
   const [advanced, setAdvanced] = useState(false)
   if (!slot) return null
   const { progress, worker, workspace, agent, busy, modules } = slot
@@ -119,7 +125,8 @@ export default function ResearchOverview({ sessionId, onBack }: { sessionId: str
             onRetry={() => workspace ? void workspace.retry() : setResearchEnabled(sessionId, true)} />}
       {error && <ErrorState size="sm" title={t('research.tree.unsaved')} detail={t(error)} />}
       {study && workspace && <ResearchTreeLauncher client={study.client} selection={study.selection}
-        disabled={blocked} recorded={slot.index} allowModel={allowModel}
+        disabled={blocked} recorded={slot.index} allowModel={allowModel} language={language}
+        allowTranslation={!!study.selection.model && !worker?.restricted && (!slot.turn || allowModel)}
         onReturn={index => rememberTree(worker ?? workspace, index)}
         runs={progress?.runs.map(run => run.view) ?? []} />}
       {busy && <LoadingState variant="inline" label={t(progress?.stage === 'github' ? 'research.assistant.github'

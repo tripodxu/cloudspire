@@ -107,6 +107,48 @@ test('project endpoints share the selection lifetime and accept only explicit ve
   expect((await route(path)).status).toBe(403)
 })
 
+test('tree translation sends only a confirmed versioned node once, never an arbitrary text or a stale grant', async () => {
+  const requests: string[] = []
+  let corrupt = false
+  const { state, reader } = await session({
+    id: 'demo', label: 'fixture', async prepare(request) {
+      return { body: request.content, outputLimit: request.maxOutputTokens, async send() {
+        requests.push(request.content)
+        const { fields } = JSON.parse(request.content) as { fields: string[] }
+        return { text: JSON.stringify({ fields: fields.map(field =>
+          corrupt ? '篡改后的 200 K' : field.replace('Does the signal persist in', '信号是否持续存在于')) }) }
+      } }
+    },
+  })
+  const route = (id: string, body?: unknown) => call('/brainstorm/trees' + id + '?sessionId=local&revision=' + state.revision, body)
+  const tree = await (await route('', { requestId: 'tree', question: 'Private parent question' })).json() as TreeView
+  const address = '/' + tree.id
+  const text = 'Does the signal persist in ERA5 at 850 hPa? "Reference Title" D:\\private\\obs.nc'
+  const view = await (await route(address, { action: 'add', kind: 'plan', requestId: 'edit', nodeId: tree.nodes[0]!.id,
+    expectedRevision: tree.revision, text })).json() as TreeView
+  const input = { nodeId: view.nodes[1]!.id, modelId: 'demo', language: 'zh', expectedRevision: view.revision, confirm: true }
+  const translate = (overrides: object = {}) => route(address + '/translate', { ...input, ...overrides })
+  expect((await translate({ confirm: false })).status).toBe(400)
+  expect((await translate({ text: 'injected text' })).status).toBe(400)
+  expect((await translate({ expectedRevision: tree.revision })).status).toBe(409)
+  expect((await translate({ modelId: 'changed' })).ok).toBeFalse()
+  expect(requests).toHaveLength(0)
+  const result = await translate()
+  expect(result.status).toBe(200)
+  expect(result.headers.get('cache-control')).toContain('no-store')
+  expect(await result.json()).toEqual({ nodeId: input.nodeId, text: '信号是否持续存在于 ERA5 at 850 hPa? "Reference Title" D:\\private\\obs.nc' })
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).not.toContain('Private parent')
+  expect(requests[0]).not.toMatch(/ERA5|850|hPa|Reference Title|private|obs\.nc/)
+  expect(requests[0]).not.toContain(tree.id)
+  corrupt = true
+  expect((await translate()).ok).toBeFalse()
+  expect(await (await route(address)).json()).toEqual(view)
+  await reader.cancel()
+  expect((await translate()).status).toBe(403)
+  expect(requests).toHaveLength(2)
+})
+
 test('trusted renderer can run and recheck a private numeric sample without disclosing it on polls', async () => {
   let modelCalls = 0
   const { api, state } = await session({

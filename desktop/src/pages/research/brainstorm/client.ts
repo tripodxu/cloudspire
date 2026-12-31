@@ -7,6 +7,7 @@ import { isLoopbackHostname } from '@/lib/desktopRuntime'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { evidenceRefSchema, researchIdSchema } from '../../../../../src/shared/research'
 import type { TreeCommand, TreeCreate, TreeHeader, TreeView } from '../../../../../src/shared/researchTree'
+import { translatedNode, treeTranslation, type TreeTranslation } from '../../../../../src/shared/researchTreeLanguage'
 import type {
   Original, ResumeInput, ReviewInput, RunInput, RunView, SelectionView, SourceLoss,
 } from '../../../../../src/server/services/research/brainstorm/contracts'
@@ -204,11 +205,12 @@ export class BrainstormClient {
     }
   }
 
-  private async request<T>(suffix: string, input?: unknown, id?: string | null, family: 'runs' | 'trees' = 'runs') {
+  private async request<T>(suffix: string, input?: unknown, id?: string | null, family: 'runs' | 'trees' = 'runs', cancel?: AbortSignal) {
     this.check()
     if (!this.ready || !this.revision) expired()
     const url = path + family + suffix + '?' + new URLSearchParams({ sessionId: this.sessionId, revision: this.revision })
-    const options = { ...pinned, signal: id ? this.access(id).signal : this.controller.signal }
+    const signal = id ? this.access(id).signal : this.controller.signal
+    const options = { ...pinned, signal: cancel ? AbortSignal.any([signal, cancel]) : signal }
     try {
       const result = await (input === undefined ? api.get<T>(url, options) : api.post<T>(url, input, options))
       this.check()
@@ -224,6 +226,13 @@ export class BrainstormClient {
   trees() { return this.request<TreeHeader[]>('', undefined, null, 'trees') }
 
   createTree(input: TreeCreate) { return this.request<TreeView>('', input, null, 'trees') }
+
+  async translateTree(id: string, input: TreeTranslation, signal: AbortSignal) {
+    const result = await this.request('/' + researchIdSchema.parse(id) + '/translate', treeTranslation.parse(input), null, 'trees', signal)
+    const value = translatedNode.parse(result)
+    if (value.nodeId !== input.nodeId) throw new ApiError(409, null)
+    return value
+  }
 
   async tree(id: string, input?: TreeCommand) {
     const view = await this.request<TreeView>('/' + researchIdSchema.parse(id), input, null, 'trees')

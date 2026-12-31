@@ -64,6 +64,16 @@ function mock(reply: (data: Request, signal: AbortSignal) => unknown = answer) {
   return { model, calls, requests }
 }
 
+test('a Chinese question controls tree decomposition, investigation and review even with English sources', async () => {
+  const agent = mock()
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    input: { ...input, question: '请复核不同地区的分类效果 (water classification by district)', exploration: { directions: [] } },
+  })
+  expect(agent.calls.map(row => row.role)).toEqual(expect.arrayContaining(['decompose', 'investigate', 'review']))
+  for (const request of agent.requests) expect(request.system).toContain('简体中文')
+  expect(result.exploration?.find(row => row.kind === 'review')?.text).toContain('引文')
+})
+
 test('the VM decomposes, actually overlaps research, independently checks and binds citations to a stable tree', async () => {
   let active = 0
   let peak = 0

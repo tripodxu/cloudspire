@@ -2,11 +2,22 @@ import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import type { Message } from '../../types/message.js'
 import { studyInput, runStudyAction } from './study.js'
-import { ResearchStudyTool } from './ResearchStudyTool.js'
+import { openingStudyTool, ResearchStudyTool } from './ResearchStudyTool.js'
 import { fileStep } from './fileStep.js'
 import { collectStudyReceipts } from './receipts.js'
 import { studyPublicationFilter } from './publications.js'
 import { interruptedStudyReport } from './reviewBrief.js'
+
+test('the initial plan and subsequent review guide the same user language without translating primary sources', async () => {
+  for (const tool of [openingStudyTool(), ResearchStudyTool]) {
+    const prompt = await tool.prompt({ agents: [], tools: [],
+      getToolPermissionContext: async () => { throw new Error('Unexpected permission request') },
+    })
+    expect(prompt).toContain('中文')
+    expect(prompt).toMatch(/question.*alternative.*test.*claim.*limitation/)
+    expect(prompt).toMatch(/titles.*quotes.*identifiers/)
+  }
+})
 
 const plan = { action: 'plan', purpose: 'analysis', objectives: [
   { id: 'a', question: 'Is this transferable?', test: 'Test held-out data', alternative: 'Temporal leakage' },
