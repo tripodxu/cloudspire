@@ -6,8 +6,9 @@ import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test
 import { startMockLlmServer } from '../mock-llm/server'
 import { interruptedReply, type MockReply } from '../mock-llm/scriptedModel'
 import { createStudyStreamTrace, parseStudyArgs, prepareStudy, runStudy, studyPrompt, summarizeStudyProgress, summarizeStudyResult } from './studySession'
-import { computeColumn, createStudyTools, studyNames } from './studySessionTools'
+import { computeColumn, createStudyTools, digest, studyNames } from './studySessionTools'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
+import { deadlineRows } from './studyDeadline'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'cs-study-test-'))
@@ -103,6 +104,8 @@ test('a dry run never contacts a provider or creates output and both modes see t
   const f = fixture()
   try {
     const options = parseStudyArgs(f.args)
+    expect(options.deadlineReport).toBe(false)
+    expect(() => parseStudyArgs([...f.args, '--baseline', '--deadline-report'])).toThrow()
     const data = prepareStudy(options)
     expect(studyPrompt(data, true)).toContain('a minimal validation plan with a baseline and stopping rule')
     expect(studyPrompt(data, false)).toContain(data.question)
@@ -841,6 +844,124 @@ for (const route of ['direct', 'proxy']) test('uses an isolated ' + route + ' me
     f.cleanup()
   }
 }, 60_000)
+
+test('deadline projection rejects mismatched source pages, receipts, sessions, repeated or cancelled turns', () => {
+  const f = fixture()
+  try {
+    const generated = join(f.root, 'generated')
+    mkdirSync(generated)
+    const sources = prepareStudy(parseStudyArgs(f.args)).sources
+    const name = sources[0]!.name
+    const page = createStudyTools(sources, generated).read(name, 0)
+    const { text, ...result } = page
+    const receipt = { tool: 'read', status: 'ok', digest: digest(JSON.stringify(page)), result }
+    const base = { session_id: 'session', parent_tool_use_id: null }
+    const init = { ...base, type: 'system', subtype: 'init' }
+    const prompt = { ...base, type: 'user', uuid: 'prompt', isReplay: true, message: { role: 'user', content: 'Question' } }
+    const call = { ...base, type: 'assistant', uuid: 'call', message: { role: 'assistant', content: [
+      { type: 'text', text: 'Untrusted model answer' },
+      { type: 'tool_use', name: 'mcp__study__read', id: 'request', input: { name } },
+    ] } }
+    const reply = { ...base, type: 'user', uuid: 'result', message: { role: 'user', content: [{
+      type: 'tool_result', tool_use_id: 'request', content: [{ type: 'text', text: JSON.stringify(page) }],
+    }] } }
+    const frames = [init, prompt, call, reply]
+    const project = (items: object[], tools: object[] = [receipt], inputs = sources) =>
+      deadlineRows(f.root, items.map(row => JSON.stringify(row)).join('\n'), 'Question', 'prompt', inputs, tools)
+    const rows = project(frames)
+    expect(rows).toHaveLength(3)
+    expect(rows?.at(-1)).toMatchObject({ sourceToolAssistantUUID: 'call' })
+    expect(JSON.stringify(rows)).not.toContain('Untrusted model answer')
+    for (const changed of [
+      [init, { ...prompt, uuid: 'other' }, call, reply], [init, prompt, call, { ...reply, session_id: 'other' }],
+      [init, prompt, { ...call, parent_tool_use_id: 'other' }, reply], [init, prompt, reply, call],
+      [...frames, { ...reply, uuid: 'again' }], [...frames, { ...call, uuid: 'again' }],
+      [...frames, { ...base, type: 'result', is_error: true }], [...frames, { ...prompt, uuid: 'cancelled' }],
+      [...frames, { ...base, type: 'stream_event', event: { type: 'error' } }],
+    ]) expect(project(changed)).toBeUndefined()
+    expect(project(frames, [])).toBeUndefined()
+    expect(project(frames, [receipt, receipt])).toBeUndefined()
+    expect(project(frames, [{ ...receipt, digest: digest('different') }])).toBeUndefined()
+    expect(project(frames, [receipt], [{ ...sources[0]!, text: text + 'different' }])).toBeUndefined()
+  } finally { f.cleanup() }
+})
+
+test('a hard deadline can preserve a verified paper receipt without answering or continuing the session', async () => {
+  const f = fixture()
+  const paper = { title: 'Private fixture study', doi: '10.0000/private-1' }
+  const quote = 'Observed rainfall was 9.5 mm.'
+  let requests = 0
+  let source: string | undefined
+  const mock = startMockLlmServer((request): MockReply => {
+    const call = (name: string, input: Record<string, unknown>): MockReply => ({
+      kind: 'message', stopReason: 'tool_use',
+      content: [{ type: 'tool_use', name, id: 'step' + requests, input }],
+    })
+    if (requests === 1) return call('ResearchStudy', {
+      action: 'plan', purpose: 'literature', objectives: [
+        { id: 'rain', question: 'Can this be replicated?', test: 'Check sources', alternative: 'Only one event' },
+      ],
+    })
+    if (requests === 2) return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'tool_use', name: 'mcp__study__list', id: 'list', input: {} },
+      { type: 'tool_use', name: 'mcp__study__read', id: 'read', input: { name: 'input/paper.txt' } },
+    ] }
+    if (requests === 3) return call('ResearchStudy', { action: 'inspect' })
+    if (requests > 5) return { kind: 'message', stopReason: 'end_turn',
+      content: [{ type: 'text', text: '**科研部分报告**\n\nPrivate fabricated answer.' }] }
+    const results = (request.messages ?? []).flatMap(message =>
+      Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
+    const last = results.at(-1)?.content
+    const previous = typeof last === 'string' && JSON.parse(last)
+    if (requests === 4) source = previous.receipts?.find((r: { kind: string }) => r.kind === 'read')?.id
+    return call('ResearchStudy', { action: 'review', resume: previous.repair?.id, assessments: [{
+      id: 'rain', verdict: 'inconclusive', claim: 'Private finding.', limitation: 'No independent sample.',
+      basis: { id: source, quote: requests === 4 ? 'An incorrect quotation.' : quote, paper },
+    }] })
+  })
+  try {
+    writeFileSync(f.question, '这项降水观测结果能否独立复现？')
+    writeFileSync(join(f.source, 'paper.txt'),
+      [paper.title, 'A. Fixture', '2021', paper.doi, 'Results', quote, 'Private appendix.'].join('\n'))
+    const options = parseStudyArgs([...f.args, '--allow-live', '--deadline-report', '--max-turns', '7', '--seconds', '7'])
+    const record = await runStudy(options, async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        requests++
+        const response = await fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+        if (requests <= 5) return response
+        // Deliver the model's whole imitation, withholding only the terminal
+        // events until the runner cuts the transport. No real server is used.
+        const prefix = (await response.text()).split('event: message_delta')[0]!
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(prefix))
+            signal.addEventListener('abort', () => controller.close(), { once: true })
+          },
+        }), { headers: { 'content-type': 'text/event-stream' } })
+      },
+    }))
+    expect(requests).toBe(6)
+    expect(record).toMatchObject({ status: 'timeout', stopReason: 'no_result', malformed: false, comparison: { deadlineReport: true },
+      evidence: { reviewStatus: 'partial', studyReviews: 1, failedCalls: 0 } })
+    if (!('requests' in record)) throw Error('Missing study requests')
+    expect(record.requests.at(-1)?.status).toBe(200)
+    expect(record.exit).not.toBe(0)
+    expect(record.calls.filter(item => item.action === 'review').map(item => item.status)).toEqual(['revise', 'partial'])
+    expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe('')
+    expect(record.partialReportSource).toBe('deadline-replay')
+    expect(record.deadlineCheckMs).toBeGreaterThan(0)
+    const report = readFileSync(join(f.out, 'partial-report.md'), 'utf8')
+    expect(report).toContain('科研部分报告')
+    expect(report).toMatch(/来源 1 L6.*9\.5 mm/u)
+    expect(report + JSON.stringify(record)).not.toMatch(/private|fixture|independent sample|Observed rainfall was/i)
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 20_000)
 
 test('real CLI can recover an interrupted literature review before the reserved report turn', async () => {
   const f = fixture()

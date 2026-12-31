@@ -17,12 +17,14 @@ import {
 import { digest, validName, type StudySource } from './studySessionTools'
 import { createReadbackTrace } from './studyReadback'
 import { createStudySandbox } from './studySandbox'
+import { deadlineReport } from './studyDeadline'
 import { partialReportTitles } from '../../../src/tools/ResearchStudyTool/reportNotes'
 
 const root = resolve(import.meta.dir, '../../..')
 const usage = [
-  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--drafts] [--max-turns 10] [--output-tokens 8192] [--seconds 480] [--allow-live]',
+  'studySession.ts --input PUBLIC_DIR --question TASK.txt --out NEW_DIR [--brief STEP.txt] [--deliverables TEXT] [--review REVIEW_DIR] [--baseline] [--drafts] [--deadline-report] [--max-turns 10] [--output-tokens 8192] [--seconds 480] [--allow-live]',
   'Both modes use the current CLI. --baseline compares frozen 7b043fd guidance and four study tools against current guidance with the additional read-only ResearchStudy tool.',
+  '--deadline-report is a separate current-only experiment. Attempt an offline receipt check after a hard timeout. The run still fails with no answer.',
 ].join('\n')
 // Freeze the prior research-on contract, not the tested questions or answers.
 const baseline = [
@@ -37,7 +39,7 @@ const baseline = [
 
 export function parseStudyArgs(args: string[]) {
   const options = new Map<string, string>()
-  const flags = ['--allow-live', '--baseline', '--drafts']
+  const flags = ['--allow-live', '--baseline', '--drafts', '--deadline-report']
   const values = ['--input', '--question', '--out', '--max-turns', '--output-tokens', '--seconds', '--brief', '--deliverables', '--review']
   for (let i = 0; i < args.length; i++) {
     const name = args[i]!
@@ -57,6 +59,7 @@ export function parseStudyArgs(args: string[]) {
     return resolve(value)
   }
   const maxTurns = bound('--max-turns', 10, 24)
+  if (options.has('--deadline-report') && options.has('--baseline')) throw Error(usage)
   const outputTokens = studyOutputLimit(maxTurns, bound('--output-tokens', 8192, 16384))
   return {
     input: path('--input'), question: path('--question'), out: path('--out'),
@@ -64,6 +67,7 @@ export function parseStudyArgs(args: string[]) {
     deliverables: options.get('--deliverables') ?? '',
     review: options.has('--review') ? path('--review') : undefined,
     baseline: options.has('--baseline'), live: options.has('--allow-live'), drafts: options.has('--drafts'),
+    deadlineReport: options.has('--deadline-report'),
     maxTurns, outputTokens, seconds: bound('--seconds', 480, 1800),
   }
 }
@@ -675,6 +679,9 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       BUN_CONFIG_AUTO_INSTALL: 'disable', BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(home, 'transpiler'),
       GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0',
     })
+    const promptId = options.deadlineReport && !options.baseline ? crypto.randomUUID() : undefined
+    const stdin = promptId ? JSON.stringify({ type: 'user', session_id: '', uuid: promptId,
+      message: { role: 'user', content: prompt }, parent_tool_use_id: null }) + '\n' : prompt
     const cli = Bun.spawn([process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--feature=POWERSHELL_AUTO_MODE',
       '--preload', join(root, 'preload.ts'), join(root, 'src/entrypoints/cli.tsx'), '--print', '--bare',
       '--model', target.model, '--thinking', 'disabled', '--disable-slash-commands', '--no-session-persistence',
@@ -682,8 +689,18 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       '--allowedTools', expected.join(','),
       '--permission-mode', 'dontAsk', '--max-turns', String(options.maxTurns), '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages',
-    ], { cwd: directory, env, stdin: new TextEncoder().encode(prompt), stdout: 'pipe', stderr: 'ignore' })
-    const timeout = setTimeout(() => { control.abort(); cli.kill() }, options.seconds * 1000)
+      ...promptId ? ['--input-format', 'stream-json', '--replay-user-messages'] : [],
+    ], { cwd: directory, env, stdin: new TextEncoder().encode(stdin), stdout: 'pipe', stderr: 'ignore' })
+    // Capture the reason before aborting the pending transport. A prior
+    // cancellation or provider failure cannot become a local deadline.
+    let deadline = false
+    const timeout = setTimeout(() => {
+      const last = gateway.receipts.at(-1)
+      deadline = !!promptId && cli.exitCode === null && !!last && !last.failure &&
+        (last.status === 0 || last.status === 200)
+      control.abort()
+      cli.kill()
+    }, options.seconds * 1000)
     let answer = '', malformed = false
     // A failed final result never becomes an answer. Capture only the separate
     // local report immediately before the terminal API error. A streamed
@@ -808,8 +825,19 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
       const status = control.signal.aborted ? 'timeout' : gateway.blocked() ? 'blocked' :
         !malformed && exit === 0 && answer.trim() && matchesStudyTools(available, options.baseline) &&
           gateway.receipts.length && (usage?.output_tokens ?? 0) > 0 ? 'completed' : 'failed'
+      // Keep the input transcript only in the closure. It never belongs in a
+      // summary, a file or a retry. The transport and CLI are closed first.
+      const lastCall = calls.at(-1)?.reply
+      const replay = promptId && deadline && status === 'timeout' && exit !== 0 && !malformed && !answer &&
+        lastCall && gateway.receipts.length > lastCall &&
+        (stream.replies === lastCall || lastBlock === 'text' || lastBlock === 'thinking' || lastBlock === 'unknown') &&
+        !gateway.blocked() && matchesStudyTools(available, false) && calls.every(call => call.reply && call.failed === false) &&
+        gateway.receipts.every((row, i, all) => row.status === 200 ||
+          (i === all.length - 1 && row.status === 0 && row.failure === 'aborted'))
+        ? (sources: StudySource[], tools: unknown[]) => deadlineReport(home, raw, prompt, promptId, sources, tools) : undefined
       return {
         answer, readback, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        replay,
         partialReport: status === 'failed' && !malformed && !answer && resultError && exit !== 0 ? partialReport : undefined,
         streamStopReason: malformed || gateway.blocked() ? 'unknown' : stream.last(gateway.receipts.length),
         maxTokenStops: truncations.length, truncatedReplies: truncations.map(item => item.reply), truncations,
@@ -834,6 +862,7 @@ export async function runStudy(options: Options, activate: (home: string, output
     mode: options.baseline ? '7b043fd' : 'current', maxTurns: options.maxTurns, maxOutputTokens: options.outputTokens, deadlineSeconds: options.seconds,
     comparison: { design: 'guidance-and-tool-ablation', runtime: 'current',
       guidance: options.baseline ? '7b043fd' : 'current', tools: expectedStudyTools(options.baseline),
+      ...(options.deadlineReport && { deadlineReport: true }),
       ...(options.drafts && { drafts: true }) },
     promptSha256: digest(prompt), questionSha256: digest(data.question), omitted: data.omitted,
     sources: data.sources.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 })),
@@ -849,7 +878,7 @@ export async function runStudy(options: Options, activate: (home: string, output
     const target = await activate(join(home, 'provider'), options.outputTokens)
     let result
     try { result = await runCli(home, prompt, target, options) } finally { target.close() }
-    const { answer, partialReport, readback, ...record } = result
+    const { answer, partialReport, readback, replay, ...record } = result
     const toolPath = join(home, 'tools.jsonl')
     const tools = existsSync(toolPath) ? readFileSync(toolPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
     const destination = join(options.out, 'files')
@@ -882,11 +911,14 @@ export async function runStudy(options: Options, activate: (home: string, output
       const fields = { ...statsFields, ...numbers('columnIndex', 'compareIndex') }
       return { ...item, result: { name, sha256, ...projectStatistics(item.result, fields) } }
     })
-    const summary = { ...manifest, ...record, tools: safeTools, output, evidence, answerSha256: digest(answer) }
+    const eligible = ['reviewed', 'partial'].includes(progress.reviewStatus)
+    const checkStarted = eligible && replay ? Date.now() : undefined
+    const report = eligible ? partialReport ?? replay?.(data.sources, tools) : undefined
+    const summary = { ...manifest, ...record, tools: safeTools, output, evidence, answerSha256: digest(answer),
+      ...(checkStarted !== undefined && { deadlineCheckMs: Date.now() - checkStarted }),
+      ...(report && { partialReportSource: partialReport ? 'cli' : 'deadline-replay' }) }
     writeFileSync(join(options.out, 'answer.md'), answer, { flag: 'wx' })
-    if (partialReport && ['reviewed', 'partial'].includes(progress.reviewStatus)) {
-      writeFileSync(join(options.out, 'partial-report.md'), partialReport, { flag: 'wx' })
-    }
+    if (report) writeFileSync(join(options.out, 'partial-report.md'), report, { flag: 'wx' })
     writeFileSync(join(options.out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' })
     return summary
   } finally { await cleanup() }
