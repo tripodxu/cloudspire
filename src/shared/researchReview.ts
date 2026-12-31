@@ -4,14 +4,21 @@
 const receipt = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
 const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 
-function methodsFor(rows: { links?: unknown }[]) {
+function methodsFor(rows: { verdict?: unknown, links?: unknown }[]) {
   let scopes = 0
   const counts = { calculations: 0, programs: 0, observations: 0, excerpts: 0, papers: 0, sameInput: 0 }
   for (const row of rows) {
     if (!Array.isArray(row.links) || row.links.length > 8) return
     for (const link of row.links) {
       if (!receipt(link?.id) || (link.sameInputRun !== undefined && link.via !== 'calculation')) return
-      if (link.scope !== undefined) {
+      if (link.scope === 'diagnostic') {
+        // A point calculation can locate arithmetic without demonstrating
+        // physical alignment, an independent check or a decisive result.
+        const point = link.via === 'observation' && link.metric === 'points.p0.value'
+        const combined = link.via === 'calculation' && link.metric === 'combined.value'
+        if ((row.verdict !== 'inconclusive' && row.verdict !== 'blocked') || (!point && !combined) ||
+            link.sameInputRun !== undefined) return
+      } else if (link.scope !== undefined) {
         const scope = link.scope
         if (link.via !== 'paper' || !scope ||
             !Number.isSafeInteger(scope.start) || scope.start < 0 || !positive(scope.end) || scope.end <= scope.start ||

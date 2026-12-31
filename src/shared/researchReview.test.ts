@@ -26,6 +26,28 @@ test('display counts describe reviewed links, not independent claims or free tex
   expect(JSON.stringify(result)).not.toMatch(/private|paired|2020|cccc|bbbb/)
 })
 
+test('only a qualified point or arithmetic result can carry diagnostic scope', () => {
+  const calculation = { via: 'calculation', scope: 'diagnostic', id, metric: 'combined.value', value: -2 }
+  expect(reviewCounts(report([calculation]))?.methods).toMatchObject({ calculations: 1, sameInput: 0 })
+  for (const invalid of [{ via: 'excerpt' }, { metric: 'paired.rmse' }, { sameInputRun: attempt }, { value: Infinity }]) {
+    expect(reviewCounts(report([{ ...calculation, ...invalid }]))?.methods).toBeUndefined()
+  }
+  const point = { via: 'observation', scope: 'diagnostic', metric: 'points.p0.value', value: 5,
+    id, row: 1, utc: '2024-03-02T11:00:00.000Z' }
+  const limited = report([point, calculation])
+  limited.assessments[0]!.verdict = 'blocked'
+  limited.blocked++
+  expect(reviewCounts(limited)?.methods).toMatchObject({ observations: 1, calculations: 1 })
+  expect(reviewCounts(report([{ ...point, metric: 'points.p1.value' }]))?.methods).toBeUndefined()
+  for (const verdict of ['supported', 'refuted']) {
+    const input = report([calculation])
+    input.assessments[0]!.verdict = verdict
+    expect(reviewCounts({ ...input, assessments: [{ id: 'x', verdict, links: [point] }],
+      status: 'reviewed', blocked: 0 })?.methods).toBeUndefined()
+    expect(reviewCounts(input)?.methods).toBeUndefined()
+  }
+})
+
 test('a second definition passage is visible only as context for a single located paper', () => {
   const scope = { start: 12, end: 28, line: 3, endLine: 4, quote: 'private definition' }
   const proof = { via: 'paper', id, section: 'body', paper: 'located', start: 40, end: 58, line: 9, endLine: 9, scope }
