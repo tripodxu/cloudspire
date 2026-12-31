@@ -34,10 +34,18 @@ function experiment(reference: string, estimate: string, data: string, metric: s
   const source = read(table, [reference + ',' + estimate, data].join('\n'))
   const score = run({ action: 'analyze', objective: 'a', source, columns: { reference, estimate } })
   const reproduce = { id: score.id, metric }
-  function command(value: number) {
-    const stdout = JSON.stringify({ sourceHash: score.sourceHash, metric, value })
-    record('Bash', { command: 'python3 ' + script + ' ' + table }, stdout, { interrupted: false, stdout, stderr: '' })
+  function command(value: number, invocation = 'python3 ' + script + ' ' + table, sourceHash = score.sourceHash) {
+    const stdout = JSON.stringify({ sourceHash, metric, value })
+    record('Bash', { command: invocation }, stdout, { interrupted: false, stdout, stderr: '' })
     return { id: collectStudyReceipts(rows).receipts.at(-1)!.id, quote: stdout }
+  }
+  function attempt(file: string, calculation: Record<string, unknown>, value: number, label: string,
+    step: 'control' | 'sensitivity' | 'replication', parent?: string) {
+    expect(calculation.status).toBe('computed')
+    const source = command(value, 'python3 ' + script + ' ' + file + ' --variant ' + label, calculation.sourceHash).id
+    const reply = run({ action: 'trial', objective: 'a', source, step,
+      ...(parent && { parent, change: 'Test ' + label }), reproduce: { id: calculation.id, metric } })
+    return { source, reply }
   }
   const control = (source: string) => run({ action: 'trial', objective: 'a', source, step: 'control', reproduce })
   const repair = (source: string, parent: string) => run({ action: 'trial', objective: 'a', source, step: 'repair',
@@ -47,8 +55,111 @@ function experiment(reference: string, estimate: string, data: string, metric: s
     { id: 'a', claim: 'Observed forecast errors.', verdict: check ? 'supported' : 'inconclusive',
       basis, check, limitation: 'Check another sample.' },
   ] })
-  return { rows, read, write, command, control, repair, inspect, review, reproduce }
+  return { rows, read, write, command, control, repair, inspect, review, reproduce, attempt, run }
 }
+
+test('before the first program run both study tool views describe how to obtain a linked result', async () => {
+  const { ResearchStudyTool, openingStudyTool } = await import('./ResearchStudyTool.js')
+  for (const tool of [openingStudyTool(), ResearchStudyTool]) {
+    const prompt = await tool.prompt({ agents: [], tools: [],
+      getToolPermissionContext: async () => { throw Error('Unexpected permission request') },
+    })
+    expect(prompt).toMatch(/Write.*separate full Read.*absolute.*stdout.*inspect.*programRead.*trial/i)
+    expect(prompt).toMatch(/PowerShell for Windows.*Bash for POSIX/i)
+    expect(prompt).toMatch(/no .*(?:pipes|redirection)/i)
+  }
+})
+
+test('a missing program receipt is repairable only by a fresh checked run, without upgrading the old output', () => {
+  const s = experiment('wind', 'model', '1,3\n2,4', 'paired.mae')
+  const early = s.command(2)
+  const stale = s.command(2)
+  const first = s.run({ action: 'trial', objective: 'a', step: 'control', source: early.id })
+  expect(first).toMatchObject({ status: 'recorded', trial: { state: 'observed' } })
+  expect(s.repair(stale.id, early.id)).toMatchObject({ status: 'revise' })
+  expect(s.repair(s.command(2).id, early.id)).toMatchObject({ status: 'revise' })
+  const programRead = s.read(script, 'from scores import mae')
+  expect(s.repair(s.command(2, 'python3 score.py').id, early.id)).toMatchObject({ status: 'revise' })
+  const fresh = s.command(2)
+  expect(s.repair(fresh.id, early.id)).toMatchObject({ status: 'recorded', trial: {
+    source: fresh.id, step: 'repair', parent: early.id, programRead, state: 'observed',
+  } })
+  expect(s.repair(s.command(2).id, early.id)).toMatchObject({ status: 'revise' })
+  expect(s.inspect()).toMatchObject({ trials: [
+    { source: early.id }, { source: fresh.id, programRead },
+  ], receipts: expect.arrayContaining([
+    expect.objectContaining({ id: early.id, usable: false }), expect.objectContaining({ id: fresh.id, usable: true }),
+  ]) })
+  expect(first.next).toMatch(/programRead.*repair/i)
+})
+
+test('a second column or projected sample can test sensitivity, not replicate the same observations', () => {
+  const s = experiment('rain', 'estimate', '3,5\n4,6', 'paired.mae')
+  s.read(script, 'from scores import mae')
+  const full = '/data/full.csv'
+  const columns = (file: string, csv: string, estimate = 'estimate') =>
+    s.run({ action: 'analyze', objective: 'a', source: s.read(file, csv), columns: { reference: 'rain', estimate } })
+  const rows = 'rain,estimate,alt\n3,5,4\n4,6,5\n6,8,7'
+  const first = columns(full, rows)
+  const root = s.attempt(full, first, 2, 'reference', 'control')
+  expect(root.reply).toMatchObject({ trial: { verification: 'matched' } })
+  const alternate = columns(full, rows, 'alt')
+  const subset = columns('/data/subset.csv', 'estimate,rain\n6,4\n5,3')
+  for (const [file, score, value, label] of [[full, first, 2, 'renamed'], [full, alternate, 1, 'alt'],
+    ['/data/subset.csv', subset, 2, 'subset']] as const) {
+    expect(s.attempt(file, score, value, label, 'replication', root.source).reply).toMatchObject({ status: 'revise' })
+  }
+  expect(s.attempt(full, alternate, 1, 'alt', 'sensitivity', root.source).reply)
+    .toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.attempt('/data/subset.csv', subset, 2, 'subset', 'sensitivity', root.source).reply)
+    .toMatchObject({ trial: { verification: 'matched' } })
+  const second = columns('/data/held.csv', 'rain,estimate\n7,8\n8,9')
+  expect(s.attempt('/data/held.csv', second, 1, 'new', 'sensitivity', root.source).reply)
+    .toMatchObject({ status: 'revise' })
+  expect(s.attempt('/data/held.csv', second, 1, 'new', 'replication', root.source).reply)
+    .toMatchObject({ trial: { step: 'replication', verification: 'matched' } })
+  expect(s.inspect()).toMatchObject({ trials: [
+    { step: 'control' }, { step: 'sensitivity' }, { step: 'sensitivity' }, { step: 'replication' },
+  ] })
+})
+
+test.each(['instant', 'end'])('disjoint windows in one series can be separate trials but cannot certify independent evidence: %s', stamp => {
+  const s = experiment('cloud', 'model', '1,2\n2,3', 'change.delta')
+  const file = '/data/series.csv'
+  const time = (hour: number) => '2022-04-01T0' + hour + ':00Z'
+  const source = s.read(file, 'stamp,cloud\n' + [0, 1, 2, 3].map(h => time(h) + ',' + (h + 5)).join('\n'))
+  s.read(script, 'from scores import change')
+  const quote = 'cloud describes the previous 60 minutes.'
+  const windowProof = stamp === 'end' ? { id: s.read('/data/metadata.txt', quote), quote } : undefined
+  const window = (hour: number) => s.run({ action: 'series', objective: 'a', source, windowProof, series: {
+    time: 'stamp', value: 'cloud', stamp, stepMinutes: 60, durationMinutes: windowProof && 60,
+    change: { from: time(hour), to: time(hour + 1) },
+  } })
+  const before = window(0)
+  const root = s.attempt(file, before, 1, 'early', 'control')
+  expect(root.reply).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.attempt(file, window(1), 1, 'shared', 'replication', root.source).reply).toMatchObject({ status: 'revise' })
+  const after = window(2)
+  expect(s.attempt(file, after, 1, 'late', 'replication', root.source).reply)
+    .toMatchObject({ trial: { step: 'replication', verification: 'matched' } })
+  const link = (id: unknown) => ({ id, metric: 'change.delta' })
+  expect(s.review(link(before.id), link(after.id))).toMatchObject({ status: 'revise',
+    issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]) })
+})
+
+test('changing a point alongside a whole-series score cannot turn the same rows into another case', () => {
+  const s = experiment('wind', 'model', '1,2\n2,3', 'threshold.matches')
+  const file = '/data/station.csv'
+  const source = s.read(file, 'time,obs\n2020-04-01T00:00Z,7\n2020-04-01T01:00Z,9')
+  s.read(script, 'from scores import count')
+  const score = (hour: string) => s.run({ action: 'series', objective: 'a', source, series: {
+    time: 'time', value: 'obs', stamp: 'instant', stepMinutes: 60,
+    threshold: { op: 'gt', value: 8 }, at: ['2020-04-01T' + hour + ':00Z'],
+  } })
+  const root = s.attempt(file, score('00'), 1, 'first', 'control')
+  expect(root.reply).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.attempt(file, score('01'), 1, 'later', 'replication', root.source).reply).toMatchObject({ status: 'revise' })
+})
 
 test('revising a script keeps an unresolved disagreement and its repair on the original input', () => {
   const s = experiment('wind', 'forecast', '1,2\n3,6', 'paired.biasCompareMinusColumn')

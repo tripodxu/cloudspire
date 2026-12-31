@@ -1,8 +1,18 @@
 import { z } from 'zod/v4'
+import { sharedTableSample, type TableSample } from './columns.js'
+import type { SeriesSpec } from './series.js'
+import { knownInstant } from './timeAxis.js'
 import { auditLink, evidenceLink, receiptId, studySources, type StudySources } from './sources.js'
 import type { StudyReceipt } from './receipts.js'
 import { eventBranch, type EventCase } from './weather.js'
 import { note, objective } from './review.js'
+
+export const programTrialSteps = 'Before a permitted analysis run, plan and check units, times, masks and sample counts. ' +
+  'Use Write for authorized new or revised scripts. Wait for a separate full Read of the exact script and read the original inputs. ' +
+  'Run one direct interpreter command using PowerShell for Windows drive paths or Bash for POSIX paths. ' +
+  'Use the same absolute script and input paths, literal arguments and brief stdout. ' +
+  'No inline code, chained commands, pipes or redirection. Await completion (TaskOutput for a pending job), then inspect. ' +
+  'Check programRead on the command receipt before trial. Start with step=control, objective and source=command id. A linked run alone cannot verify the science.'
 
 const metric = evidenceLink.shape.metric.unwrap()
 const report = z.strictObject({ sourceHash: z.string().regex(/^[a-f0-9]{12}$/), metric, value: z.number() })
@@ -25,8 +35,9 @@ type Entry = Pick<Request, 'objective' | 'source' | 'parent' | 'step' | 'reprodu
   verification?: 'matched'
 }
 export type Trials = Map<string, { entry: Entry, index: number }>
+type Sample = TableSample & { expired?: boolean, event?: EventCase, series?: SeriesSpec }
 type Context = { plan: { purpose: string }, index: number, trials: Trials, sources: StudySources,
-  samples: ReadonlyMap<string, { expired?: boolean, event?: EventCase }> }
+  samples: ReadonlyMap<string, Sample> }
 const maxTrials = 8
 const maxRepairs = 2
 
@@ -39,9 +50,36 @@ function mismatch(text: string, hash: string, path: string, expected: number): M
   if (Math.abs(expected - output.value) > 32 * Number.EPSILON * Math.max(Math.abs(expected), Math.abs(output.value))) return 'value'
 }
 
+// Only a metric computed on the requested endpoints has that time support.
+// Changing a point request alongside a whole-series mean changes no sample.
+function separateWindows(a: SeriesSpec | undefined, b: SeriesSpec | undefined, metric: string) {
+  if (!a || !b || a.time !== b.time || a.value !== b.value || a.stamp !== b.stamp ||
+      a.durationMinutes !== b.durationMinutes || a.stepMinutes !== b.stepMinutes || a.zone !== b.zone) return false
+  if (metric === 'combined.value' && (a.combine?.column !== b.combine?.column ||
+      a.combine?.operation !== b.combine?.operation)) return false
+  function span(series: SeriesSpec) {
+    const point = metric === 'combined.value' ? series.at?.[0] : undefined
+    const change = metric === 'change.delta' ? series.change : undefined
+    const from = knownInstant(change?.from ?? point)
+    const to = knownInstant(change?.to ?? point)
+    if (from === null || to === null) return
+    const duration = (series.durationMinutes ?? 0) * 60_000
+    return { start: series.stamp === 'end' ? from - duration : from, end: series.stamp === 'start' ? to + duration : to }
+  }
+  const left = span(a), right = span(b)
+  if (!left || !right) return false
+  // Adjacent accumulation windows can touch. An instantaneous endpoint
+  // shared by two changes would reuse the same measurement.
+  const [first, second] = left.start <= right.start ? [left, right] as const : [right, left] as const
+  return a.stamp === 'instant' ? first.end < second.start : first.end <= second.start
+}
+
 function guidance(entry: Entry, remaining: number) {
-  if (entry.verification) return 'The value agrees on this input. A linked invocation does not establish how the program used the data. Inspect the implementation and check a separate case.'
-  if (entry.state === 'observed' && !entry.programRead) return 'Command observed without a checked program. Read the program and inputs before rerunning. This entry cannot establish a scientific result.'
+  if (entry.verification) return 'The number agrees on this input only. Check units, masks, implementation and independent evidence separately.'
+  if (entry.state === 'observed' && !entry.programRead && entry.repairs < maxRepairs && remaining) {
+    return 'Missing programRead. This observation cannot verify a result. If permitted, read the entire program and original inputs, rerun directly and inspect. Record the new linked command as repair with this source as parent.'
+  }
+  if (entry.state === 'observed' && !entry.programRead) return 'Missing programRead. Stop this branch and report the execution gap.'
   if (entry.state === 'observed') return 'Check completion markers, actual output times, units and sample counts. Compare with the control and keep negative findings. A command receipt alone cannot certify a scientific result.'
   if (entry.repairs >= maxRepairs || !remaining) return 'Stop debugging this branch. Report the execution blocker and what remains untested.'
   if (entry.reason) return 'Reproduction mismatch. Check the reported field, input bytes, mask, units and formula. Repair and rerun on the same target.'
@@ -84,9 +122,12 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
     }
     if (step === 'repair') {
       const revised = recheck && previous.entry.programRead && commands.get(previous.entry.programRead)?.superseded
-      if ((previous.entry.state === 'observed' && !revised) || previous.entry.repairs >= maxRepairs ||
+      // A successful unlinked observation can consume the only control.
+      // Recover with a later linked run, never by relabelling the old output.
+      const linked = !previous.entry.programRead && receipt.state === 'ok' && receipt.programRead && !receipt.superseded
+      if ((previous.entry.state === 'observed' && !revised && !linked) || previous.entry.repairs >= maxRepairs ||
           attempts.some(row => row.entry.parent === parent)) {
-        return reject('Repair only a failed leaf or a verified leaf whose program changed, at most twice in sequence. If still blocked, report the failure and missing check.')
+        return reject('Repair a failed leaf, a missing programRead with a fresh linked run, or a verified leaf whose program changed. Stop after two consecutive repairs.')
       }
     } else if (previous.entry.state !== 'observed') {
       return reject('Resolve the execution failure before interpreting the science or varying a factor.')
@@ -102,11 +143,22 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
     if (!reproduce || reproduce.metric !== target.metric || !prior || prior.expired) {
       return reject('Keep the original metric and a current calculation on each verified branch.')
     }
-    if (prior.event) {
-      const next = samples.get(reproduce.id)?.event
-      if (!next) return reject('Use a weather calculation for this experiment.')
-      const problem = eventBranch(prior.event, next, step)
+    const next = samples.get(reproduce.id)
+    if (!next || next.expired) return reject('Use a current calculation on the selected sample.')
+    if (prior.event || next.event) {
+      if (!prior.event || !next.event) return reject('Use a weather calculation for this experiment.')
+      const problem = eventBranch(prior.event, next.event, step)
       if (problem) return reject(problem)
+    } else {
+      const first = sources.get(target.id), second = sources.get(reproduce.id)
+      const shared = (first?.parentDigest && first.parentDigest === second?.parentDigest) ||
+        (first?.fileKey && first.fileKey === second?.fileKey) || sharedTableSample(prior, next)
+      if (step === 'replication' && shared && !separateWindows(prior.series, next.series, target.metric)) {
+        return reject('The calculations reuse observations. Use sensitivity for changed columns or a subset. Replicate on a separate case or disjoint measured windows.')
+      }
+      if (step === 'sensitivity' && !shared) {
+        return reject('Keep the control input or an identifiable subset for sensitivity. Use replication for a separate case.')
+      }
     }
   }
   let reason: Mismatch | undefined
