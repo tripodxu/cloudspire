@@ -60,6 +60,13 @@ const timeRoles = {
 }
 const event = /\b(?:(?:individual|single|per|each)[- ](?:event|storm)|(?:storm|event)[- ](?:total|rainfall|amount|accumulation)s?)\b|单[次场]|每[次场]|逐[次场]|场次/iu
 const sum = /\b(?:total|sum|accumulated|cumulative|accumulation)\b|累计|累积|总量|总[雨降]|合计|总和/iu
+// Equal durations alone cannot establish the bin boundaries or event definition.
+const aggregates = {
+  event,
+  daily: /\b(?:daily|calendar[- ]day)\b|逐日|每日|自然日|(?<![\d昨今当次该本同前后])日(?=降[水雨]|雨量|最高|最低|最大|平均|累计|总量)/iu,
+  hourly: /\bhourly\b|逐小时|每小时|(?<![\d半])小时(?=降[水雨]|雨量|最高|最低|最大|平均|累计|总量)/iu,
+  rolling: /\b(?:rolling|sliding)\b|\bmoving[- ](?:window|average)\b|滚动|滑动/iu,
+}
 const supports = {
   instantaneous: /\binstantaneous(?:ly)?\b|瞬时/iu,
   accumulation: sum,
@@ -166,13 +173,13 @@ function facts(text: string, definition = '') {
     // Compare explicit durations on common units, but preserve the paper's
     // calendar wording for display. A daily aggregate need not be a rolling 24 h.
     const span = durations.length === 1 && !role && durations[0]!.high === undefined ? durations[0] : undefined
-    const cadence = unique({ hourly: /\bhourly\b|逐小时/iu, daily: /\bdaily\b|逐日/iu }, part)
-    const duration = span?.low ?? (cadence === 'hourly' ? 60 : cadence === 'daily' ? 1440 : undefined)
-    const single = local.single || (!!scope?.single && !local.statistic)
+    const explicit = unique(aggregates, part.replace(/(\d)\s+(?=日|小时)/gu, '$1'))
+    const aggregation = explicit ?? (!local.single && scope?.single && !local.statistic ? 'event' : undefined)
+    const duration = span?.low ?? (aggregation === 'hourly' ? 60 : aggregation === 'daily' ? 1440 : undefined)
     // A peak flow can have many durations. Its peak is not a maximum duration.
     const timeStatistic = unique(statistics, part.replace(/\bpeak\b|峰值/giu, ''))
-    return values.map(value => ({ ...value, start: start + value.start, end: start + value.end, role, duration, single,
-      cadence, interval: span?.time,
+    return values.map(value => ({ ...value, start: start + value.start, end: start + value.end, role, duration,
+      aggregation, interval: span?.time,
       variable: local.variable ?? scope?.variable, population: local.population ?? scope?.population,
       origin: local.origin ?? scope?.origin, product: local.product ?? scope?.product, model: local.model ?? scope?.model,
       support: local.support ?? scope?.support, period: local.period ?? scope?.period, level: local.level ?? scope?.level,
@@ -207,7 +214,7 @@ export function paperFacts(link: Located, sources: StudySources) {
   return [...result, ...facts(definition).filter(q => q.unit === 'minutes' && q.role)]
 }
 
-const scopeKeys = ['variable', 'population', 'origin', 'product', 'model', 'support', 'level'] as const
+const scopeKeys = ['variable', 'population', 'origin', 'product', 'model', 'support', 'level', 'aggregation'] as const
 
 function mismatch(claim: Fact, original: Fact) {
   if (original.unit !== claim.unit) return 'rate versus amount'
@@ -229,7 +236,7 @@ function mismatch(claim: Fact, original: Fact) {
     if (claim.statistic || (time && claim.role)) return 'range'
   }
   if (time) return
-  if (!claim.single && claim.statistic === 'sum' && original.single) return 'event versus period'
+  if (claim.aggregation !== 'event' && claim.statistic === 'sum' && original.aggregation === 'event') return 'event versus period'
   if (claim.statistic && original.statistic && claim.statistic !== original.statistic) return 'statistic'
 }
 

@@ -108,6 +108,23 @@ test('repeated units keep their own variables, statistic, population and interva
   }
 })
 
+test('a matching number and nominal duration cannot switch between event, daily and rolling maxima', () => {
+  const s = comparison('The maximum event rainfall was 31.6 mm and the maximum daily rainfall was 22 mm.',
+    'The maximum rolling 24-hour rainfall was 27 mm.', '')
+  for (const claim of [
+    '最大日降水量为 31.6 mm。', '最大单场降水量为 22 mm。', '最大逐小时降水量为 31.6 mm。',
+    '最大滚动24小时降雨量为 22 mm。', 'The maximum daily rainfall was 27 mm.',
+    'The maximum rolling 24-hour rainfall was 22 mm.',
+  ]) expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  for (const claim of [
+    '最大单场降雨量为 31.6 mm。', '最大日降水量为 22 mm。', '最大滑动 24 小时降水量为 27 mm。',
+    '24 小时降水量最大为 27 mm。', 'The maximum daily rainfall was 22 mm.',
+  ]) expect(s.review(claim).status, claim).toBe('reviewed')
+  const show = s.display()
+  expect(show('Field (2022) reports a daily maximum rainfall of 31.6 mm.')).toContain('unverified')
+  expect(show('最大单场降水量为 22 毫米（Field, 2022）。')).toContain('量值口径未核验')
+})
+
 test('paired method intervals are not event durations or additional observations', () => {
   const s = comparison('The rainfall amount was 11.7 mm.', 'The maximum event total was 7 mm.',
     'We selected the highest single-event rainfall. Events were separated by a 90-minute dry gap.')

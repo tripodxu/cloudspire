@@ -118,6 +118,7 @@ type CheckedLink = ReviewedAssessment['links'][number]
 const names: Record<string, readonly string[]> = {
   event: ['单场', '單場', '単一事例の', '단일 사례', 'per-event'],
   daily: ['日', '日', '日', '일', 'daily'],
+  rolling: ['滚动', '滾動', '移動', '이동', 'rolling'],
   hourly: ['小时', '小時', '時間', '시간', 'hourly'],
   forecast: ['预报', '預報', '予報', '예보'],
   reanalysis: ['再分析', '再分析', '再解析', '재분석'],
@@ -190,7 +191,7 @@ function readings(link: CheckedLink, sources: StudySources, label: Labels) {
       qualifiers.push(layer(fact.level))
     }
     const keys = duration ? [role, statistic] : [fact.product ?? origin, model, population,
-      support, statistic, fact.single ? 'event' : fact.cadence, variable]
+      support, statistic, fact.aggregation, variable]
     const terms = new Set(keys.map(name).filter(Boolean))
     const noun = [...terms].join(label.lang === 'en' || label.lang === 'ko' ? ' ' : '')
     const value = String(low) + (high !== undefined ? '–' + high : '')
