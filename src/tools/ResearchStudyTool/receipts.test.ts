@@ -327,6 +327,43 @@ test('review pending follows request order, survives a sibling success and clear
   expect(collectStudyReceipts(rows as Message[], 'child').reviewPending).toBeUndefined()
 })
 
+test('overlapping review results cannot become checkpoints or retire a later correction', () => {
+  const invoke = (id: string) => call(id, STUDY_TOOL_NAME, { action: 'review' })
+  const done = (id: string, status = 'reviewed') => result(id, JSON.stringify({ action: 'review', status }))
+  const prefix = [prompt(), call('i', STUDY_TOOL_NAME, { action: 'inspect' }), result('i', '{"action":"inspect"}')]
+  for (const attempts of [
+    [invoke('a'), invoke('b'), done('a', 'revise'), done('b')],
+    [invoke('a'), invoke('b'), done('b', 'revise'), done('a')],
+    [invoke('a'), invoke('b'), done('b'), invoke('c'), done('c', 'partial'), done('a')],
+  ]) {
+    const rows = [...prefix, ...attempts]
+    const history = collect(...rows)
+    expect(history.reviewPending).toBe(rows.findLastIndex(row => row.type === 'assistant'))
+    expect(history.checkpoints.map(row => row.result)).toEqual([{ action: 'inspect' }])
+    const recovered = collect(...rows, invoke('fresh'), done('fresh', 'partial'))
+    expect(recovered.reviewPending).toBeUndefined()
+    expect(recovered.checkpoints.at(-1)?.result).toEqual({ action: 'review', status: 'partial' })
+    expect(recovered.reviewFailures).toEqual(attempts.flatMap((row, i) => row.type === 'assistant' ? [i + prefix.length] : []))
+  }
+})
+
+test('conflicting reviews in one batch withdraw both verdicts but preserve an independent inspection', () => {
+  const invoke = (id: string) => call(id, STUDY_TOOL_NAME, { action: 'review' })
+  const inspection = call('i', STUDY_TOOL_NAME, { action: 'inspect' })
+  const batch = { ...invoke('a'), message: { content: [
+    ...invoke('a').message.content, ...invoke('b').message.content, ...inspection.message.content,
+  ] } }
+  const accepted = result('a', '{"action":"review","status":"reviewed"}')
+  const rejected = { ...result('b', '{"action":"review","status":"revise"}'), sourceToolAssistantUUID: batch.uuid }
+  const inspected = { ...result('i', '{"action":"inspect"}'), sourceToolAssistantUUID: batch.uuid }
+  for (const responses of [[accepted, rejected], [rejected, accepted]]) {
+    const history = collect(prompt(), batch, ...responses, inspected)
+    expect(history.checkpoints.map(row => row.result)).toEqual([{ action: 'inspect' }])
+    expect(history.reviewPending).toBe(1)
+    expect(history.reviewFailures).toEqual([1])
+  }
+})
+
 test('only a native text report Write gets an internal document marker', () => {
   const report = (name: string, file_path: unknown) => collect(prompt(),
     call('w', name, { file_path, content: 'report' }), result('w', 'saved')).receipts[0]!

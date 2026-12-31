@@ -76,6 +76,7 @@ type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisib
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
 type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
 type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
+type ReviewBatch = { missing: number, singleId?: string, completed?: number }
 type Launch = Pick<StudyReceipt, 'started' | 'index' | 'requestDigest' | 'program' | 'argumentFiles'> & { launchKey: symbol }
 
 const maxRows = 4096
@@ -293,6 +294,24 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
     ...(call.tool === 'Read' && { complete }) }
 }
 
+// A review only supersedes an earlier verdict if it started after that
+// verdict arrived. Walk requests in insertion order and retain the furthest
+// completion so a slow reply cannot overwrite several subsequent reviews.
+function conflictingReviews(reviews: ReadonlyMap<number, ReviewBatch>) {
+  const conflicts = new Set<number>()
+  let furthest: { started: number, completed: number } | undefined
+  for (const [started, { completed, singleId }] of reviews) {
+    if (completed === undefined) continue
+    if (!singleId) conflicts.add(started)
+    if (furthest && furthest.completed > started) {
+      conflicts.add(furthest.started)
+      conflicts.add(started)
+    }
+    if (!furthest || completed > furthest.completed) furthest = { started, completed }
+  }
+  return conflicts
+}
+
 /** Collect only completed protocol pairs within the current main human turn.
  * Result order and start order both matter: calls in one batch cannot verify each other. */
 export function collectStudyReceipts(messages: readonly Message[], agentId?: string, screen = false): StudyHistory {
@@ -314,7 +333,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   const seen = new Set<string>()
   const invalid = new Set<string>()
   const pairs: Pair[] = []
-  const reviews = new Map<number, { missing: number, singleId?: string }>()
+  const reviews = new Map<number, ReviewBatch>()
   let lastReview = -1, lastEvent = -1
   for (let index = start + 1; index < rows.length; index++) {
     const row = rows[index]!
@@ -390,7 +409,10 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
           if (call.input.action !== 'review' || result.action !== 'review' ||
               (result.status !== 'reviewed' && result.status !== 'partial' && result.status !== 'revise')) continue
           const batch = reviews.get(call.started)
-          if (batch) batch.missing--
+          if (batch) {
+            batch.missing--
+            batch.completed = index
+          }
         }
         history.checkpoints.push({ input: JSON.parse(request), result, started: call.started, index })
       } catch { /* A partial or malformed checkpoint is not evidence. */ }
@@ -423,8 +445,13 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     }
     history.receipts.push(receipt)
   }
+  const conflicts = conflictingReviews(reviews)
+  if (conflicts.size) {
+    history.checkpoints = history.checkpoints.filter(row =>
+      !conflicts.has(row.started) || (row.input as { action?: string }).action !== 'review')
+  }
   for (const [started, { missing, singleId }] of reviews) {
-    if (!missing) continue
+    if (!missing && !conflicts.has(started)) continue
     if (started === lastReview) history.reviewPending = started
     // The executor can already see its own call at the tail. It has not
     // failed merely because the result it is about to produce is absent.

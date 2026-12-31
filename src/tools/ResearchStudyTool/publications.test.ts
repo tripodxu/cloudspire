@@ -64,6 +64,28 @@ test('a failed or incomplete later review withdraws citations until a fresh revi
   }
 })
 
+test('a late review cannot restore a withdrawn citation or precede its own plan confirmation', () => {
+  const s = turn()
+  s.run(s.plan)
+  const basis = s.read(first)
+  const row = { id: 'a', verdict: 'inconclusive', claim: 'One result.', basis, limitation: 'No replication.' }
+  const review = { action: 'review', assessments: [row] }
+  expect(s.run(review).status).toBe('partial')
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+  const early = s.rows.slice()
+  const [planResult] = early.splice(2, 1)
+  early.splice(-1, 0, planResult!)
+  expect(studyPublicationFilter(early)?.(first.doi)).not.toContain(first.doi)
+
+  expect(s.run({ action: 'review', assessments: [{ ...row, basis: { ...basis, quote: 'Missing passage.' } }] }).status)
+    .toBe('revise')
+  const [delayed] = s.rows.splice(-3, 1)
+  s.rows.push(delayed!)
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).not.toContain(first.doi)
+  expect(s.run(review).status).toBe('partial')
+  expect(studyPublicationFilter(s.rows)?.(first.doi)).toBe(first.doi)
+})
+
 test('a read-back report cannot pass review with a made-up DOI, a swapped quotation or a source that was replaced', () => {
   const s = turn()
   s.run({ ...s.plan, deliverable: 'document' })

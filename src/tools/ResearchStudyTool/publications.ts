@@ -51,7 +51,7 @@ export function currentStudyReview(history: History, start: number) {
   if (history.truncated || history.reviewPending !== undefined) return
   const entry = history.checkpoints.findLast(item => item.index > start &&
     !['inspect', 'stage'].includes(String((item.input as { action?: string }).action)))
-  if (!entry) return
+  if (!entry || entry.started <= start) return
   const input = getStudyInput().safeParse(entry.input)
   const result = entry.result as { action?: string; status?: string; assessments?: unknown; blocked?: unknown }
   if (!input.success || input.data.action !== 'review' || result.action !== 'review' ||
