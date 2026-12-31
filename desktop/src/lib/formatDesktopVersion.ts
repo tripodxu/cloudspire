@@ -2,5 +2,6 @@
 export function formatDesktopVersion(version: string): string {
   if (version === '1.0.1') return '1.01'
   if (version === '1.0.3') return '1.021'
+  if (version === '1.0.4') return '1.03'
   return version
 }

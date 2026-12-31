@@ -38,7 +38,7 @@ describe('UpdateChecker', () => {
     })
   })
 
-  it.each([['1.0.1', '1.01'], ['1.0.3', '1.021']])('labels build %s without changing the updater version', (version, label) => {
+  it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.4', '1.03']])('labels build %s without changing the updater version', (version, label) => {
     useUpdateStore.setState({ status: 'downloaded', availableVersion: version })
 
     render(<UpdateChecker />)

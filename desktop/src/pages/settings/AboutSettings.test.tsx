@@ -48,7 +48,7 @@ it('shows the package maintainer and opens the corresponding GitHub profile', as
   expect(screen.queryByText(/Bilibili|Douyin|Xiaohongshu/)).not.toBeInTheDocument()
 })
 
-it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.3-beta.1', '1.0.3-beta.1']])(
+it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.4', '1.03'], ['1.0.3-beta.1', '1.0.3-beta.1']])(
   'displays the product label for %s while retaining the version of a later update', async (version, label) => {
     vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue(version)
     useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })
