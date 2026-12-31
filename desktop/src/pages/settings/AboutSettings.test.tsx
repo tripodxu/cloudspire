@@ -48,16 +48,18 @@ it('shows the package maintainer and opens the corresponding GitHub profile', as
   expect(screen.queryByText(/Bilibili|Douyin|Xiaohongshu/)).not.toBeInTheDocument()
 })
 
-it('displays 1.01 for the installed build while retaining the version of a later update', async () => {
-  vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue('1.0.1')
-  useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })
+it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.3-beta.1', '1.0.3-beta.1']])(
+  'displays the product label for %s while retaining the version of a later update', async (version, label) => {
+    vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue(version)
+    useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })
 
-  render(<AboutSettings />)
+    render(<AboutSettings />)
 
-  expect(await screen.findByText('版本 1.01')).toBeInTheDocument()
-  expect(screen.getByText('1.01')).toBeInTheDocument()
-  expect(screen.getByText('可更新版本 1.0.10')).toBeInTheDocument()
-})
+    expect(await screen.findByText('版本 ' + label)).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(screen.getByText('可更新版本 1.0.10')).toBeInTheDocument()
+  },
+)
 
 it('shows automatic updates enabled by default with the scope of the setting', async () => {
   await renderAboutSettings()

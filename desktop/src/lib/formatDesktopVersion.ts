@@ -1,4 +1,6 @@
-// Only the 1.01 release uses a short label. Keep SemVer in the host and updater.
+// Product labels are display-only. The host and updater compare three numeric fields.
 export function formatDesktopVersion(version: string): string {
-  return version === '1.0.1' ? '1.01' : version
+  if (version === '1.0.1') return '1.01'
+  if (version === '1.0.3') return '1.021'
+  return version
 }
