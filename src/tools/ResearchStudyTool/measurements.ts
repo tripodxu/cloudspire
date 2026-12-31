@@ -126,7 +126,7 @@ function physicalUnit(variable: string, u: Unit): Unit | undefined {
   return !expected || expected.includes(u.dimension) ? u : undefined
 }
 
-export type MeasuredTable = { comparison: MeasurementSpec, time?: TimeAxis }
+export type MeasuredTable = { comparison: MeasurementSpec, time?: TimeAxis, decisionLeadHours?: number }
 
 // These descriptors were already checked within each table. Between cases,
 // dates, station IDs and row counts may change. The quantity being tested,
@@ -136,6 +136,9 @@ export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?
     return 'Compare scores on the same time support. A calendar aggregate is not a raw observation.'
   }
   if (!a || !b) return
+  if (a.decisionLeadHours !== b.decisionLeadHours) {
+    return 'Match the source decision horizon in both cases. Keep retrospective results separate from cutoff checks.'
+  }
   function coordinate({ level }: Field) {
     if (!level || level.type === 'surface' || level.type === 'column') return level?.type
     return numericLevel(level.type, level.value!, level.unit!)

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { knownInstant } from './timeAxis.js'
 import { measurementSpec, type MeasurementSpec } from './measurements.js'
+import { productTimeKey } from './measurementKeys.js'
 import { columnSpec, parseSample, scoreSample, table, type TableSample } from './columns.js'
 
 const field = measurementSpec.shape.left
@@ -20,7 +21,7 @@ type Columns = NonNullable<TableSample['columns']>
 // All rows have the same valid instant. Two spellings of that UTC time
 // must not turn one site into two keys or change the verification protocol.
 export function eventColumns(columns: Columns, spec: EventSpec) {
-  return { ...columns, keys: columns.keys?.filter(key => key !== spec.validTime) }
+  return { ...columns, keys: columns.keys?.filter(key => key !== spec.validTime && !productTimeKey(key, columns)) }
 }
 
 export function eventAlignment(spec: EventSpec, pair: MeasurementSpec | undefined, columns: Columns) {
@@ -182,7 +183,8 @@ function siteDigest(text: string, keys: string[]) {
 
 // Only use aligned, replayed metadata. Distinct windows are a necessary
 // check for replication, not proof of independent weather systems.
-export function eventCase(pair: MeasurementSpec, columns: Columns, score: ReturnType<typeof scoreEvents>, digest: string, text?: string) {
+export function eventCase(pair: MeasurementSpec, columns: Columns, score: ReturnType<typeof scoreEvents>, digest: string,
+  text?: string, decisionLeadHours?: number) {
   const { left, right } = pair
   const end = knownInstant(left.end)!
   const start = knownInstant(left.start ?? left.end)!
@@ -192,10 +194,10 @@ export function eventCase(pair: MeasurementSpec, columns: Columns, score: Return
   const sites = text && keys?.length ? siteDigest(text, keys) : undefined
   const controls = JSON.stringify([reference, baseline, keys, missing?.toSorted(), quality?.column, quality?.allow.toSorted(),
     left.kind, left.variable, left.unit, left.statistic, left.space, left.level, right.space, right.level, leadHours,
-    score.metric, score.operator, score.threshold, score.durationHours])
+    score.metric, score.operator, score.threshold, score.durationHours, decisionLeadHours])
   const delta = score.delta[score.metric]
   const { reversals, tied, unavailable } = score.leaveOneOut
-  return { table: digest, start, end, controls, estimate, sites, summary: {
+  return { table: digest, start, end, controls, estimate, sites, decisionLeadHours, summary: {
     scope: 'observed-window' as const, independence: 'unverified' as const,
     metric: score.metric, delta, observed: score.observed, total: score.total, leadHours,
     validTime: left.end, reversals, tied, unavailable,
@@ -205,6 +207,7 @@ export type EventCase = ReturnType<typeof eventCase>
 
 export function eventBranch(a: EventCase, b: EventCase, step: 'sensitivity' | 'replication') {
   const sameTable = a.table === b.table
+  if (a.decisionLeadHours !== b.decisionLeadHours) return 'Compare event scores at the same source decision horizon. Separate retrospective scores.'
   if (a.controls !== b.controls) return 'Keep the same event definition, reference, baseline, level, footprint, keys, fill and quality policies and lead.'
   if (a.summary.total !== b.summary.total || a.sites !== b.sites) return 'Repeat on the same set of verified stations or cells.'
   if (step === 'sensitivity') {

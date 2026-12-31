@@ -7,7 +7,7 @@ import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './c
 import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
-import { measurementKeyIssue } from './measurementKeys.js'
+import { forecastTableTiming, measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
@@ -166,10 +166,15 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
         (pair.left.statistic !== 'accumulation' || pair.right.statistic !== 'accumulation')))) {
       return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
     }
-    if (pair && !event) {
+    if (pair) {
       const problem = measurementKeyIssue(source.text, columns.keys, pair, input.time?.column)
       if (problem) return revise('coverage', problem, input.objective)
     }
+    const forecast = pair && forecastTableTiming(source.text, columns, pair, event?.validTime, input.time)
+    if (forecast && 'issue' in forecast) return revise('coverage', forecast.issue, input.objective)
+    const timing = !forecast ? '' : forecast.timing === 'source-cutoff'
+      ? 'Source cutoff checked against recorded availability only. This does not verify provenance or complete input history. '
+      : 'Retrospective only. Without source decision and availability times, do not claim operational skill. '
     // Alignment already requires both fields to cover the same UTC range.
     const statistics: Statistics = event && pair ? scoreEventTable(source.text, columns, event, pair.left.end)
       : scoreTable(source.text, columns, input.time, pair?.left)
@@ -192,8 +197,10 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     // Include separately supplied forecast metadata in the calculation identity.
     const identity = event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
     return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
+      // Reconstruct cutoff support only during replay. It is not a citable metric.
+      ...(started !== undefined && forecast?.timing === 'source-cutoff' && { decisionLeadHours: forecast.decisionLeadHours }),
       statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
-      next: statistics.event
+      next: timing + (statistics.event
         ? eventAdvice(statistics.event) + ' The raw arithmetic check is on the same inputs. It does not verify event skill independently.'
         : 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
         ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
@@ -201,7 +208,7 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
           ? ' Compare absolute errors on common triples. skillSign uses squared residuals before rounding the skill. A perfect baseline makes it undefined. firstChangedRow is the first raw row whose removal changes sign or availability. A small positive skill need not be meaningful. This is sensitivity, not independent evidence.'
           : ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
         (pair && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
-        ' Challenge with a distinct check and cite a numeric metric path in review.' }
+        ' Challenge with a distinct check and cite a numeric metric path in review.') }
   } catch (error) {
     if (error instanceof TimeCoverageError) return revise('coverage', error.message, input.objective)
     return revise('table', error instanceof Error ? error.message : 'Inspect numeric columns and missing values.')
@@ -380,12 +387,13 @@ function restore(history: History, sources: StudySources) {
     } else {
       const columns = spec ? eventColumns(input.columns, spec) : input.columns
       const comparison = state.comparisons.get(input.objective)?.input
+      const decisionLeadHours = 'decisionLeadHours' in result ? result.decisionLeadHours : undefined
       const event = 'event' in result.statistics ? result.statistics.event : undefined
       state.samples.set(result.id, { text: original.text, columns, time: input.time?.column,
         bound: comparison?.source === input.source,
-        ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time } }),
+        ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time, decisionLeadHours } }),
         ...(event && comparison && {
-          event: eventCase(comparison.comparison, columns, event, original.digest, original.text),
+          event: eventCase(comparison.comparison, columns, event, original.digest, original.text, decisionLeadHours),
           binding: fingerprint([original.digest, comparison.comparison]),
         }) })
     }
