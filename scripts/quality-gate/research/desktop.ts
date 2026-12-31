@@ -13,6 +13,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-paired
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-draft
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-question
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-compute
   bun --no-env-file scripts/quality-gate/research/desktop.ts --tree
   bun --no-env-file scripts/quality-gate/research/desktop.ts --full [--only permission|sources]
@@ -27,6 +28,8 @@ No arguments only shows this text. --self-test parses fixture code without start
   forecast comparison with an inline report and in-memory Markdown export, PDF critique,
   tree exploration, resource reservation, joint paper and table follow-ups with the switch off, ordinary chat
   isolation and a narrow dark-mode reload of the saved tree without renewing paper access.
+--assistant-question checks a single natural-language weather question, its automatic source candidates,
+  a real CLI study plan and the matching receipt. The model and both public catalogues are offline fixtures.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
 --tree checks a question-only project with parallel loopback investigators, reviews, a correction and a recheck.
 --full uses installed agent-browser and a local Chromium browser, no downloads.
@@ -40,7 +43,7 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
@@ -49,6 +52,7 @@ export function parse(args: string[]): Mode {
   if (args.length === 1 && args[0] === '--trial-paired') return 'trial-paired'
   if (args.length === 1 && args[0] === '--trial-draft') return 'trial-draft'
   if (args.length === 1 && args[0] === '--assistant') return 'assistant'
+  if (args.length === 1 && args[0] === '--assistant-question') return 'assistant-question'
   if (args.length === 1 && args[0] === '--assistant-compute') return 'assistant-compute'
   if (args.length === 1 && args[0] === '--tree') return 'tree'
   if (args.length === 1 && args[0] === '--full') return 'both'
@@ -68,6 +72,7 @@ async function selfTest() {
   assert.equal(parse(['--trial-paired']), 'trial-paired')
   assert.equal(parse(['--trial-draft']), 'trial-draft')
   assert.equal(parse(['--assistant']), 'assistant')
+  assert.equal(parse(['--assistant-question']), 'assistant-question')
   assert.equal(parse(['--assistant-compute']), 'assistant-compute')
   assert.equal(parse(['--tree']), 'tree')
   assert.throws(() => parse(['--tree', '--assistant']))
@@ -116,7 +121,7 @@ async function selfTest() {
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
   for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts', 'desktopAssistant.ts', 'desktopDraft.ts',
-    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts']) {
+    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts', 'desktopQuestion.ts', 'desktopQuestionCli.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
@@ -135,6 +140,7 @@ export function installedBrowser() {
 
 async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const mode = scenario === 'assistant-compute' ? 'assistant' : scenario
+  const question = mode === 'assistant-question' ? await import('./desktopQuestion') : undefined
   assert.equal(resolve(process.cwd()), root, 'Launch from the integration root')
   const { createOfflineTestEnvironment } = await import('../../pr/test-environment')
   const { applyUserStateGuard, createQualityGateSandbox, realUserConfigDir } = await import('../sandbox')
@@ -157,7 +163,8 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
     label: 'research-ui', seedProviders: false, source: createOfflineTestEnvironment({}),
     sourceConfigDir: process.env.CLOUDSPIRE_TEST_HOME ? realUserConfigDir() : join(out, 'guard'),
     envOverrides: {
-      CLAUDE_CLI_PATH: join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      CLAUDE_CLI_PATH: question ? join(import.meta.dir, 'desktopQuestionCli.ts') : join(root, 'src/server/__tests__/fixtures/mock-sdk-cli.ts'),
+      ...(question && { CI: '', CLOUDSPIRE_SMOKE_QUESTION: '1', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000' }),
       ...((mode === 'assistant' || mode === 'tree') && { MOCK_SDK_PERSIST_TRANSCRIPT: '1' }),
       CLOUDSPIRE_DISABLE_TERMINAL_SHELL_ENV: '1', CLOUDSPIRE_SKIP_DOTENV: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_LOCAL_SKIP_REMOTE_PREFETCH: '1',
@@ -169,6 +176,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const children: { child: Bun.Subprocess; log: string; name: string }[] = []
   const { state, runtime } = fixtureRuntime()
   if (mode === 'assistant') installCommitGraphFixture(state)
+  if (question) state.override = question.repositoryResponse
   const model = mode === 'tree'
     ? (await import('./desktopTree')).treeProvider(phase => existsSync(join(out, 'tree-' + phase + '.png')))
     : mode === 'trial-draft' || mode === 'assistant'
@@ -198,8 +206,18 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   process.once('SIGTERM', interrupt)
   const started = Date.now()
   let failure: unknown
+  let upstream: import('../mock-llm/server').MockLlmServer | undefined
   try {
-    seedDesktopUiSmokeProvider(sandbox.configDir, model ? github.port : undefined)
+    if (question) upstream = (await import('../mock-llm/server')).startMockLlmServer(async request => {
+      const reply = question.questionReply(request)
+      // Do not race the renderer with a zero-latency scripted tool call.
+      if (reply.kind === 'message' && reply.stopReason === 'tool_use') {
+        const deadline = Date.now() + 12_000
+        while (!existsSync(join(out, 'question-planning.png')) && Date.now() < deadline) await Bun.sleep(50)
+      }
+      return reply
+    })
+    seedDesktopUiSmokeProvider(sandbox.configDir, upstream ? Number(new URL(upstream.url).port) : model ? github.port : undefined)
     if (mode === 'assistant' || mode === 'tree') {
       // The prewarmed mock SDK acknowledges "mock-opus". The composer's
       // disclosure and the actual research transport must select that same model.
@@ -217,7 +235,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
     mkdirSync(project)
     const pages = mode === 'assistant' ? [['Methods', (await import('./desktopDraft')).draftExcerpt]]
       : [['Introduction', 'Source comparison.'], ['Methods', paper]]
-    if (mode !== 'tree') writeFileSync(pdf, createSyntheticPdf(pages, { title: 'Evidence fixture', author: 'Synthetic' }))
+    if (mode !== 'tree' && !question) writeFileSync(pdf, createSyntheticPdf(pages, { title: 'Evidence fixture', author: 'Synthetic' }))
     const serverPort = await getPort()
     let uiPort = await getPort()
     while (uiPort === serverPort) uiPort = await getPort()
@@ -265,7 +283,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
       try { await Promise.race([stop.promise, failureWatch]) }
       finally { control.close() }
     } else {
-      const flags = mode.startsWith('trial') || mode === 'assistant' || mode === 'tree' ? ['--' + scenario] : ['--full', mode]
+      const flags = mode.startsWith('trial') || mode === 'assistant' || mode === 'tree' || question ? ['--' + scenario] : ['--full', mode]
       const driver = launch('driver', [process.execPath, '--no-env-file', join(import.meta.dir, 'desktopScenario.ts'), ...flags], root, {
         ...sandbox.env, AGENT_BROWSER_EXECUTABLE_PATH: executable!, SMOKE_URL: url, SMOKE_API: base, SMOKE_SESSION: sessionId,
         SMOKE_TOKEN: token, SMOKE_OUT: out, SMOKE_PROJECT: project, SMOKE_PDF: pdf,
@@ -283,7 +301,15 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
             'A tree-only turn reached the ordinary chat transcript')
         }
       }
-      if (mode === 'sources' || mode === 'both') {
+      if (question && upstream) {
+        const events = readFileSync(join(sandbox.home, 'question-network.log'), 'utf8').trim().split('\n')
+        const result = question.verifyQuestion(upstream.requests.map(row => row.body), events)
+        assert.equal(state.requests.length, 1, 'Expected one anonymous repository search and no subscriptions')
+        const [search] = state.requests
+        assert.ok(search && search.method === 'GET' && !search.auth && search.path.startsWith('/search/repositories?'))
+        assert.equal(upstream.searchRequests.length + upstream.imageRequests.length, 0)
+        writeFileSync(join(out, 'question-checks.json'), JSON.stringify(result) + '\n')
+      } else if (mode === 'sources' || mode === 'both') {
         assert.ok(state.requests.some(r => r.path.includes('/releases')), 'Missing loopback release')
       } else if (mode === 'assistant') {
         // Sync also reads /commits. Require the pinned history page explicitly
@@ -309,6 +335,15 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
     }
     github.stop(true)
     try {
+      await upstream?.stop()
+      const network = join(sandbox.home, 'question-network.log')
+      if (question && existsSync(network)) {
+        const events = readFileSync(network, 'utf8').trim().split('\n')
+        writeFileSync(join(out, 'question-network.json'), JSON.stringify({
+          paperLookups: events.filter(event => event === 'crossref').length,
+          blockedRequests: events.filter(event => event === 'blocked').length,
+        }) + '\n')
+      }
       const status = failure ? 'failed' : mode === 'preview' ? 'preview-ended' : 'passed'
       const result = applyUserStateGuard({
         mode: scenario, status, error: failure ? String(failure) : undefined, ms: Date.now() - started, githubRequests: state.requests,

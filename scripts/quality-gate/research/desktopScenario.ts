@@ -27,10 +27,11 @@ const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-pa
 const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-draft'
 const assistantCompute = process.argv.length === 3 && process.argv[2] === '--assistant-compute'
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
+const questionOnly = process.argv.length === 3 && process.argv[2] === '--assistant-question'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
 const trialOnly = pairedTrial || draftTrial || process.argv.length === 3 && process.argv[2] === '--trial'
 const mode = trialOnly ? 'trial' : assistantOnly ? 'assistant' : treeOnly ? 'tree' : process.argv[3]
-assert.ok(import.meta.main && (trialOnly || assistantOnly || treeOnly ||
+assert.ok(import.meta.main && (trialOnly || assistantOnly || questionOnly || treeOnly ||
   (process.argv[2] === '--full' && ['permission', 'sources', 'both', 'appearance'].includes(mode ?? ''))))
 assert.ok(home && home === process.env.HOME && project === join(home, 'project'))
 assert.ok(pdf && pdf === (assistantOnly ? join(home, assistantFileName) : join(project, 'alpha.pdf')))
@@ -67,7 +68,7 @@ const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
 async function wait(condition: string, coldStart = false) {
   const args = ['wait', '--fn', condition]
-  if (!assistantOnly && !treeOnly) return step(...args)
+  if (!assistantOnly && !questionOnly && !treeOnly) return step(...args)
   // Only the initial Vite transform may need a second timeout window. The
   // Windows daemon can also drop a read reply. Never replay a mutation.
   const result = await runStep(args, true)
@@ -543,6 +544,56 @@ async function promptHistory() {
   })
   assert.equal(history.status, 200, 'Assistant prompt history read')
   return (await history.json() as { entries: { display: string }[] }).entries
+}
+
+async function assistantQuestionOnly() {
+  const { question, objective, paperTitle, repoName } = await import('./desktopQuestion')
+  const off = { papers: false, github: false, brainstorm: false }
+  const active = { papers: true, github: true, brainstorm: true }
+  const group = await researchNav()
+  const labels = ['Research library', 'GitHub tracking', 'Brainstorm']
+  const tools = one(group)
+  const shortcuts = all(named('[role="group"]', 'Research')) + '.length===1 && ' +
+    tools + '?.getBoundingClientRect().left>innerWidth/2 && ' + tools + '.getBoundingClientRect().top<100 && ' +
+    all(group + ' button') + '.length===3 && ' + labels.map(label =>
+      all(named('button', label)) + '.filter(b=>b.getClientRects().length).length===1 && !!(' + button(label, group) + ')'
+    ).join(' && ')
+  const switches = researchSwitches('Research Brainstorm')
+  const toggle = switches + '[0]'
+  const composer = switches + '.length===1 && ' + all(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
+    '.filter(el=>el.getClientRects().length).length===1 && !' + one(brainstorm)
+  const plan = '[data-testid="research-plan"]'
+  const sources = plan + ' [data-testid="research-sources"]'
+  const status = sources + ' [role="status"]'
+  await wait('document.documentElement.lang.startsWith("en") && ' + shortcuts + ' && ' + composer + ' && !' + toggle + '.checked')
+  await observe('before ordinary question', off)
+  await activate(toggle, 'Space')
+  await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, question)
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(contains(plan + ' ol[aria-label="Proposed steps"]', 'Inventory sources and check their scope') +
+    ' && !' + contains(plan, 'Research receipts') + ' && ' + composer)
+  await shot('question-planning')
+  await wait([objective.question, objective.alternative, objective.test, 'Research receipts · 1']
+    .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, 'Public papers 1') +
+    ' && ' + contains(status, 'Public repositories 1') + ' && !' + contains(status, 'Searching…'))
+  await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
+  await observe('question and automatic sources', active, 0, 'offline')
+  await shot('question-receipt')
+  await activate(one(sources + ' button[aria-expanded="false"]'))
+  await wait([paperTitle, repoName, 'Check the paper or code before citing.', 'Use paper', 'Use repository']
+    .map(text => contains(sources, text)).join(' && '))
+  await shot('question-candidates')
+  // Inspect only after the agent has finished planning and locating the sources.
+  await click('Brainstorm', group)
+  // The surrounding desktop stays English. The review follows the question language.
+  await wait([question, objective.question, objective.alternative, objective.test, '待核验', '计划已记录']
+    .map(text => contains(brainstorm, text)).join(' && '))
+  await shot('question-review')
+  await click('返回研究对话', brainstorm)
+  await wait(composer + ' && ' + toggle + '.checked && ' + contains(plan, objective.question))
+  await observe('review returned to the same session without imports', active, 0, 'offline')
 }
 
 // No PDF or other source is seeded. The local provider accepts only this
@@ -1425,7 +1476,8 @@ try {
   await step('set', 'viewport', '1440', '1040')
   await wait('document.readyState === "complete" && !!' + one(DESKTOP_SMOKE_COMPOSER_SELECTOR) +
     ' && ' + contains('body', 'project'), true)
-  if (assistantOnly) await assistant()
+  if (questionOnly) await assistantQuestionOnly()
+  else if (assistantOnly) await assistant()
   else if (treeOnly) await modelTree()
   else if (trialOnly) await trial()
   else if (mode === 'appearance') await appearance()

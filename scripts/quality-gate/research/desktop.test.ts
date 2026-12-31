@@ -24,6 +24,12 @@ import { report, view } from '../../../desktop/src/pages/research/brainstorm/rep
 import { en } from '../../../desktop/src/i18n/locales/en.js'
 import { zh } from '../../../desktop/src/i18n/locales/zh.js'
 
+test('the short question run is opt-in and cannot be combined with other desktop scenarios', () => {
+  expect(parse(['--assistant-question'])).toBe('assistant-question')
+  expect(() => parse(['--assistant-question', '--assistant'])).toThrow()
+  expect(() => parse(['--full', '--only', 'assistant-question'])).toThrow()
+})
+
 test('the draft provider admits one public proposal and review but never a local sample or a third call', async () => {
   const fixture = draftProvider()
   const request = (review?: Record<string, unknown>, text = draftExcerpt) => new Request('http://127.0.0.1:1/v1/messages', {

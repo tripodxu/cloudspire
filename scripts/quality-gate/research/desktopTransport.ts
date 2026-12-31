@@ -19,7 +19,10 @@ hostRuntime.send = async (url, options) => {
 }
 
 const local = new Set(['localhost', '127.0.0.1', '[::1]'])
-globalThis.fetch = new Proxy(globalThis.fetch, {
+if (process.env.CLOUDSPIRE_SMOKE_QUESTION === '1') {
+  const { installQuestionNetwork } = await import('./desktopQuestion')
+  installQuestionNetwork(true)
+} else globalThis.fetch = new Proxy(globalThis.fetch, {
   apply(request, caller, args: Parameters<typeof fetch>) {
     const input = args[0]
     const url = new URL(input instanceof Request ? input.url : String(input))
