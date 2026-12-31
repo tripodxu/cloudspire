@@ -103,6 +103,18 @@ describe('scripted model', () => {
     expect(send('{"action":"inspect","status":"partial"}')).toMatchObject({ stopReason: 'end_turn' })
   })
 
+  test('the cutoff fixture requires a new read and inspection after a paper correction', () => {
+    const rows = [{ type: 'tool_result', tool_use_id: 'toolu_study_synthesis', content: '{"action":"review","status":"partial"}' }]
+    const send = () => studyCutoffReply({
+      tools: [{ name: 'Read' }, { name: 'ResearchStudy' }], messages: [{ role: 'user', content: rows }],
+    }, 'MOCK_RESEARCH_STUDY ["north.txt","south.txt","literature"]', 'south.txt')
+    expect(send()).toMatchObject({ content: [{ name: 'Read', input: { file_path: 'south.txt' } }] })
+    rows.push({ type: 'tool_result', tool_use_id: 'toolu_study_corrected', content: 'New result' })
+    expect(send()).toMatchObject({ content: [{ name: 'ResearchStudy', input: { action: 'inspect' } }] })
+    rows.push({ type: 'tool_result', tool_use_id: 'toolu_study_recheck', content: '{"action":"inspect"}' })
+    expect(send()).toMatchObject({ stopReason: 'max_tokens', content: [{ type: 'thinking' }] })
+  })
+
   test('the weather research script only scores the latest complete case and cites both calculated deltas', () => {
     const prompt = { role: 'user', content: 'MOCK_RESEARCH_STUDY ["storm-a.csv","storm-b.csv","weather"]' }
     const tools = [...AGENT_TOOLS, { name: 'ResearchStudy' }]

@@ -42,9 +42,15 @@ export function studySynthesis(request: MockRequest) {
   return review?.action === 'review' && review.status === 'partial' ? review : undefined
 }
 
+export function studyStep(request: MockRequest, key: string) {
+  const rows = studyResults(request)
+  const result = rows.find(row => row.tool_use_id === prefix + key)
+  if (result && !result.is_error) return { text: text(result), data: response(rows, key) }
+}
+
 // One real main turn. The script can only learn receipt IDs through inspect
 // and analyze on the wire. It has no access to the study implementation.
-export function researchStudyReply(request: MockRequest, prompt: string): MockReply {
+export function researchStudyReply(request: MockRequest, prompt: string, includeControl = false): MockReply {
   const rows = studyResults(request)
   const done: MockReply = { kind: 'message', stopReason: 'end_turn', content: [
     { type: 'text', text: 'Study fixture complete. See DOI: 10.5555/unverified-fixture.' },
@@ -105,6 +111,8 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     if (!seen('paper_plan')) return call('paper_plan', { action: 'plan', purpose: 'literature', objectives: [
       { id: 'gain', question: 'Is there a gain?', test: 'Compare estimates', alternative: 'Site effects',
         searches: [{ angle: 'counter', query: 'site replication null findings' }] },
+      ...(includeControl ? [{ id: 'north', question: 'Is the northern gain reproducible?',
+        test: 'Look for a northern replication', alternative: 'One sample only' }] : []),
     ] })
     if (!seen('positive')) return call('positive', { file_path: first }, 'Read')
     if (!seen('negative')) return call('negative', { file_path: second }, 'Read')
@@ -112,13 +120,18 @@ export function researchStudyReply(request: MockRequest, prompt: string): MockRe
     const [negative, positive] = response(rows, 'screen')?.receipts?.filter((r: Receipt) =>
       r.tool === 'Read' && r.complete && r.usable) ?? []
     if (!positive || !negative) return done
+    const northern = { id: positive.id, paper: { title: 'Northern sample', doi: '10.5555/north' }, quote: 'The gain was positive.' }
     if (!seen('synthesis')) return call('synthesis', { action: 'review', assessments: [{
       id: 'gain', claim: 'The estimate improves at both sites.', verdict: 'inconclusive', limitation: 'Match the sites before pooling.',
       papers: [
-        { id: positive.id, paper: { title: 'Northern sample', doi: '10.5555/north' }, quote: 'The gain was positive.', relation: 'supports' },
+        { ...northern, relation: 'supports' },
         { id: negative.id, paper: { title: 'Southern sample', arxiv: '2410.00001v1' }, quote: 'The gain was negative.', relation: 'contradicts' },
       ],
-    }] })
+    }, ...(includeControl ? [{
+      id: 'north', claim: 'The northern gain is reproducible.', verdict: 'inconclusive',
+      limitation: 'Only one northern sample was available.',
+      basis: northern,
+    }] : [])] })
     return { kind: 'message', stopReason: 'end_turn', content: [
       { type: 'text', text: 'Study fixture complete. Results conflict across sites. DOI: 10.5555/north. See arXiv:2410.00001v1. DOI: 10.5555/unverified-fixture.' },
     ] }
