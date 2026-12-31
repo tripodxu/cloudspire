@@ -1,4 +1,5 @@
 import { withoutLocalDirectives } from '../../../../../src/shared/researchLocal'
+import { withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 export { withoutLocalDirectives }
 import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
@@ -20,6 +21,8 @@ export type ResearchRequest = {
   selectedPapers?: SourceSelection[]
   selectedRepository?: { name: string; subscriptionId: string }
   folders: string[]
+  /** A pathless question scoped to already permitted local indexes. */
+  catalogOnly?: true
   /** One local data directory, or a location whose contents have not yet been classified. */
   folderScope?: 'data' | 'auto'
   repositories: string[]
@@ -417,9 +420,30 @@ function location(value: string, workDir: string) {
   return /^[a-z]:/i.test(path) ? path.replace(/\//g, '\\') : path
 }
 
+const folderLookup = /(?:^|[\s,，；。]|(?<=[)）]))(?:[中内內里裡下]\s*)?(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:自行|自己|自[动動]|主[动動])?(?:[查尋寻]?找[出到]?|搜[索尋]?|[检檢]索|[筛篩][选選])/u
+
 function folderLocation(line: string) {
-  return /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
-    ?? /@?((?:(?<![\w/\\])[a-z]:[\\/]|(?<![\w:/\\])(?:\/(?!\/)|\.[\\/]))[^"”’'\x60<>|:，。；;]+)(?=$|[，。；])/i.exec(line)
+  const quoted = /@?["“‘'\x60]((?:[a-z]:[\\/]|\/(?!\/)|\.[\\/])[^"”’'\x60<>|:]+)["”’'\x60]/i.exec(line)
+  if (quoted) return quoted
+  // Never accept the tail of ../, ~/ or a second location as a new root.
+  const match = /@?((?:(?<![\w./\\~])[a-z]:[\\/]|(?<![\w.:/\\~])(?:\/(?!\/)|\.[\\/]))[^"”’'\x60<>|:，。；;]+)(?=$|[，。；])/i.exec(line)
+  if (!match) return
+  const value = match[1]!
+  // Spaces are valid in directory names. Split only a resource request in
+  // the final segment, outside parenthesized parts of the name. Preserve
+  // offsets into the original so the entire task still gets checked.
+  const leaf = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
+  const masked = value.slice(leaf).replace(/\([^()]*\)|（[^（）]*）/gu, part => '_'.repeat(part.length - 1) + part.slice(-1))
+  const clause = folderLookup.exec(masked)
+  const task = clause && value.slice(leaf + clause.index)
+  const length = task && (resourceCue.test(task) || otherAssets.test(task)) ? value.length - task.length : value.length
+  const path = value.slice(0, length).trimEnd()
+  const left = line[match.index - 1]
+  const wrapped = (left === '(' && path.endsWith(')')) || (left === '（' && path.endsWith('）'))
+  if (!wrapped && length === value.length) return match
+  const index = wrapped ? match.index - 1 : match.index
+  const end = match.index + match[0].length - value.length + length
+  return { index, 0: line.slice(index, end), 1: wrapped ? path.slice(0, -1) : path }
 }
 
 const dataFolderLabel = /^(?:我的|[这這]些)?(?:[观觀][测測]|[实實][验驗])?(?:[数數][据據](?:集)?|表格|[样樣]本)[ \t]*(?:所在)?(?:目[录錄]|文件夹|資料夾)(?:位于|位於|在|是|为|為)?|^(?:(?:my|the)[ \t]+)?(?:data(?:set)?|observations?|measurements?|tables?)[ \t]+(?:folder|directory)\b(?:[ \t]+(?:is|at)\b)?/imu
@@ -619,8 +643,9 @@ function treeRequest(text: string, enabled: boolean, attachments: ComposerSource
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, tree, index }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, tree, index }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
+  catalog?: boolean
   loaded?: { readable: number; repositories: readonly string[] }
   tree?: boolean
   index?: TreeIndex
@@ -723,7 +748,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
-  const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput ||
+  const folderSearch = pathMarker.test(text) && folderLookup.test(text) && (resourceCue.test(text) || otherAssets.test(text))
+  const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput || folderSearch ||
     (!!source && (enabled || study && studyInstruction(commands, attachments)))
   if (text.length > 200_000) return enabled || protectedTurn ? problem('research.brainstorm.invalid') : undefined
   const followUp = reuse && !source && followUpScope(text)
@@ -835,6 +861,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         if (!paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
         if (!attachments.length && !prefix && !suffix && folder[0] === text) bareFolder = true
+        if (ambiguousDirectory(path)) return problem()
         addFile(path, true)
         line = isPaperLabel(prefix) ? suffix : (prefix + ' ' + suffix).trim()
       }
@@ -865,7 +892,12 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const discover = (implicitFolder && !attachments.length || droppedDirectory) &&
     (otherAssets.test(request.question) || !paperOnlySubject(request.question) && resourceCue.test(request.question) &&
     !folderDataQuestion(request.question) && !studyIntent.test(request.question))
-  if (restrictedFolder || discover) {
+  // A paper-labelled directory may still be an explicit resource inventory.
+  // A file in place of that directory cannot authorize a paper import.
+  const assetLookup = folderSearch && !attachments.length &&
+    (request.folders.length || /目[录錄]|文件[夹夾]|資料夾|\b(?:folder|directory)\b/iu.test(request.question)) &&
+    (otherAssets.test(request.question) || /[资資][源料]|素材|[线線]索/u.test(request.question))
+  if (restrictedFolder || discover || assetLookup) {
     const folder = request.folders[0]
     const task = discoveryTask(request.question)
     if (!folder || invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
@@ -901,7 +933,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   // A local lookup must not replace the current selection with an imported
   // identifier, or treat a Boolean exclusion as an additional search term.
   if (!hasSamples && localOnly && paperSearch.test(request.question) &&
-      (request.papers.some(paper => 'identifier' in paper) || hasBooleanLookup(withoutLocalDirectives(request.question)))) {
+      (request.papers.some(paper => 'identifier' in paper) || hasBooleanLookup(withoutResearchSourceScope(withoutLocalDirectives(request.question))))) {
     return problem('research.assistant.lookupFormat')
   }
   const wantsLibrary = hasPapers && (!request.question || importPaper.test(request.question))
@@ -945,6 +977,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   }
   if (!hasPapers && !hasGitHub && !hasSamples && !pasted) {
     if (!enabled && !followUp) return
+    // A local-only search with no files can inspect an authorized library.
+    // Never substitute project-wide results for an explicitly selected set.
+    if (localOnly && enabled && catalog && !source && !selectedSubject.test(text) &&
+        !importPaper.test(text) && !wantsFollow && !codingTask.test(text) &&
+        !/(?:目[录錄]|文件[夹夾]|資料夾|附件|\b(?:folder|directory|attachments?)\b)/iu.test(text) &&
+        (paperSearch.test(text) || /(?:[找查搜]|[筛篩][选選]|\b(?:locate|look for)\b)/iu.test(commands)) &&
+        (paperSubject.test(text) || repositorySubject.test(text) || materialSubject.test(text) ||
+          /[资資]源|\b(?:resources?|literature|library)\b/iu.test(text))) {
+      if (request.question.length > 1024) return problem('research.brainstorm.invalid')
+      if (hasBooleanLookup(withoutResearchSourceScope(commands))) return problem('research.assistant.lookupFormat')
+      return { ...request, catalogOnly: true, implicitReading: undefined }
+    }
     if (!reuse) return localOnly ? problem() : { type: 'agent' }
     if (followUp && /\b(?:doi|arxiv)\s*[:：]/iu.test(request.question)) return problem()
     if (followUp && loaded) {

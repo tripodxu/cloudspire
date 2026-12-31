@@ -12,6 +12,7 @@ import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity, SourceVersion } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { FolderResources } from './FolderResources'
+import { ResearchSources } from './ResearchSources'
 import { inventoryGroups } from './inventoryScope'
 import { openTableStudy } from './intent'
 import { TableReport } from './TableReport'
@@ -359,7 +360,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
     progress?.error === 'research.assistant.datasetError'
   const Icon = folder?.coverage ? FolderSearch : isDataset ? Database : BookOpen
   const title = request?.tree ? t('research.tree.title')
-    : folder?.coverage ? t('research.assistant.resourceTitle')
+    : folder?.coverage || request?.catalogOnly ? t('research.assistant.resourceTitle')
     : isDataset ? t('research.assistant.datasetTitle')
     : combined ? t('research.assistant.tablePapers')
     : progress?.paperReading ? t('research.assistant.passages')
@@ -417,6 +418,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       </p>}
       {!busy && !progress?.error && progress?.dataset && <DatasetInventory {...progress.dataset} question={lookup} />}
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
+      {!busy && progress?.local && <ResearchSources local={progress.local} language={slot.turn?.language} initiallyOpen />}
       {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
       {!busy && folder?.paperNames && !proposed && request && openTableStudy(request.question) &&
         <p className="text-[13px] leading-5">{t('research.assistant.mixedSelect')}</p>}

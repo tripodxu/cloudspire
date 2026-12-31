@@ -8,6 +8,55 @@ function route(text: string, enabled = true, attachments: ComposerSource[] = [],
 }
 
 describe('one composer for research', () => {
+  it.each([false, true])('separates a discovery instruction from a supplied directory without splitting ordinary spaces (%s)', enabled => {
+    const root = 'D:\\Lab Work\\My research files (2024)'
+    const prefix = '在我指定的文件夹 '
+    for (const [input, path] of [
+      [root, root], ['D:\\科研\\材料', 'D:\\科研\\材料'], ['D:\\项目（A 组）', 'D:\\项目（A 组）'],
+      ['(' + root + ')', root], ['（' + root + '）', root],
+      ['D:\\Lab ( 自行找资料 )', 'D:\\Lab ( 自行找资料 )'],
+      ['D:\\Lab 查找资料\\child', 'D:\\Lab 查找资料\\child'],
+      ['"D:\\My research files，2024"', 'D:\\My research files，2024'],
+      ['./My research files', cwd + '\\My research files'],
+    ] as const) {
+      for (const task of ['自行找与降水有关的资源', '帮我找论文和代码，并复核降水', '请查找与温度有关的资料']) {
+        const text = prefix + input + ' ' + task
+        expect(route(text, enabled, [], true), text).toMatchObject({
+          type: 'local', folders: [path], question: prefix + task, localOnly: true, folderScope: 'auto',
+          reuse: false, sync: false, confirmFollow: false, papers: [], repositories: [], samples: [],
+        })
+      }
+    }
+    for (const location of [root + '，', '（' + root + '），', '（' + root + '）', '(' + root + ')中', root + ' 中']) {
+      expect(route(prefix + location + '帮我找论文和代码，并复核降水', enabled), location)
+        .toMatchObject({ type: 'local', folders: [root], localOnly: true, folderScope: 'auto' })
+    }
+    expect(route('资料目录：' + root, enabled)).toMatchObject({ type: 'local', folders: [root], question: '' })
+    expect(route('资料目录："D:\\实验 自行找资料"', enabled))
+      .toMatchObject({ type: 'local', folders: ['D:\\实验 自行找资料'], question: '' })
+    for (const task of ['自行找资源', '帮我找论文和代码，并复核降水']) {
+      expect(route('论文目录：' + root + ' ' + task, enabled)).toMatchObject({
+        type: 'local', folders: [root], localOnly: true, folderScope: 'auto', question: task,
+      })
+    }
+  })
+
+  it.each([false, true])('does not reinterpret an unsafe or ambiguous folder as a narrower path or an agent prompt (%s)', enabled => {
+    for (const path of ['../outside', '..\\outside', '~/private', 'D:\\Lab\\..\\other', 'D:\\Lab D:\\other',
+      'D:\\Lab /tmp/other', 'D:\\Lab，D:\\other', 'D:\\Lab\nD:\\other', 'D:\\Lab\\module.py',
+      'D:\\Lab\\test.pdf', 'D:\\Lab\\obs.csv']) {
+      const text = '在我指定的文件夹 ' + path + ' 帮我找论文和代码，并复核降水'
+      expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+    }
+    for (const action of ['上传所有资料', '执行脚本', '同步到 GitHub', '禁止读取']) {
+      const text = '在我指定的文件夹 D:\\Lab Work 自行找有关资源，' + action
+      expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+    }
+    expect(route('数据目录：D:\\Lab Work 帮我找论文和代码，并复核降水', enabled)).toMatchObject({ type: 'error' })
+    expect(route('数据目录：D:\\Lab Work，盘点数据', enabled))
+      .toMatchObject({ type: 'local', folders: ['D:\\Lab Work'], folderScope: 'data', localOnly: true })
+  })
+
   it.each([false, true])('keeps an explicitly supplied resource folder and an ordinary question local (%s)', enabled => {
     const folder = { path: 'D:\\Lab Work\\events', isDirectory: true }
     for (const [text, attachments] of [

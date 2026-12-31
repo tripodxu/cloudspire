@@ -41,6 +41,7 @@ export type Progress = {
   runs: BoundRun[]
   tables?: LocalTable[]
   folder?: FolderInventory
+  local?: Awaited<ReturnType<ResearchWorkspace['discoverLocal']>>
   folderStudy?: { proposal: Proposal, tableVersion: string }
   tableHeader?: { name: string; fields: string[] }
   dataset?: { name: string; metadata: ResearchDatasetMetadata }
@@ -262,6 +263,16 @@ export class ResearchSession {
       return update('ready')
     }
     this.localOnly ||= request.localOnly
+    if (request.catalogOnly) {
+      if (!this.workspace || !request.innovate || !request.localOnly || request.reuse ||
+          request.sync || request.confirmFollow || request.selectedPapers || request.selectedRepository ||
+          request.dataset || request.tableHeader || request.papers.length || request.repositories.length ||
+          request.samples.length || request.folders.length || request.materials.length) changed()
+      update('reading')
+      const local = await this.workspace.discoverLocal(request.question, signal)
+      signal.throwIfAborted()
+      return report({ stage: 'ready', runs: [], local })
+    }
     const inventory = request.dataset ?? request.tableHeader
     if (inventory) {
       if (!request.localOnly || request.reuse || request.sync || request.tableFollowUp || request.folderScope || request.papers.length ||
