@@ -2,7 +2,10 @@ import { useId, useMemo, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { useTranslation } from '@/i18n'
+import { useChatStore } from '@/stores/chatStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { publicPaperUrl, publicRepositoryUrl } from '../../../../../src/shared/researchIndex'
+import { ResearchSources } from './ResearchSources'
 import type { UIMessage } from '@/types/chat'
 import { needsChineseTranslation, researchLanguage } from '../../../../../src/shared/researchLanguage'
 import { useResearchChannel } from './channel'
@@ -15,14 +18,19 @@ export function ResearchPlan({ sessionId, messages, running }: Props) {
   const interrupted = useResearchChannel(s => s.active?.sessionId === sessionId && !!s.active.progress?.error)
   const path = useMemo(() => !turn ? studyPath(messages) : undefined, [turn, messages])
   if (!turn && !path) return null
-  return <Plan key={JSON.stringify([sessionId, path?.id])} path={path} running={running}
+  return <Plan key={JSON.stringify([sessionId, path?.id])} sessionId={sessionId} path={path} running={running}
     local={turn?.request.localOnly} interrupted={!!turn && interrupted} />
 }
 
-function Plan({ path, running, local, interrupted }: {
-  path?: StudyPath; running: boolean; local?: boolean; interrupted: boolean
+function Plan({ sessionId, path, running, local, interrupted }: {
+  sessionId: string; path?: StudyPath; running: boolean; local?: boolean; interrupted: boolean
 }) {
   const t = useTranslation()
+  const agent = useResearchChannel(s => s.active?.sessionId === sessionId && path && s.active.agent?.id === path.id
+    ? s.active.agent : undefined)
+  function appendSource(url: string) {
+    useChatStore.getState().queueComposerPrefill(sessionId, { mode: 'append', text: url })
+  }
   const locale = useSettingsStore(s => s.locale)
   const id = useId()
   const [expanded, setExpanded] = useState(true)
@@ -48,6 +56,10 @@ function Plan({ path, running, local, interrupted }: {
       {!!receipts && <span className="ml-auto min-w-0 truncate pr-1 tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
     </div>
     {expanded && <div id={id} className="max-h-[min(22vh,14rem)] overflow-y-auto px-2 pb-1 [overflow-wrap:anywhere]">
+      <ResearchSources local={agent?.local} index={path?.sourceIndex}
+        pending={!!agent?.searching || !!(running && path?.awaiting)}
+        onUsePaper={item => appendSource(publicPaperUrl(item))}
+        onUseRepository={item => appendSource(publicRepositoryUrl(item))} />
       {goals.length ? <>
         {original && <p>{t('research.tree.planOriginal')}</p>}
         <ol className="list-decimal space-y-2 ps-4 marker:tabular-nums">

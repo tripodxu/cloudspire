@@ -105,6 +105,10 @@ function activate() {
   }
   const workspace = {
     ready: Promise.resolve(),
+    discoverLocal: vi.fn(async () => ({
+      papers: { status: 'empty', items: [], incomplete: false },
+      repositories: { status: 'empty', items: [], incomplete: false },
+    })),
     // The CLI can change provider on the first user message. Its prewarm
     // selection is stale and cannot own the plan for the configured model.
     study: { client: { createTree: vi.fn(async () => { throw Error('expired prewarm selection') }) } },

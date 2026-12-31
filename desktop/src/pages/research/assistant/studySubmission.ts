@@ -1,3 +1,4 @@
+import { registerResearchInput } from '@/lib/researchRequest'
 import { useChatStore } from '@/stores/chatStore'
 import type { UIMessage } from '@/types/chat'
 import { currentResearchRequest } from '../../../../../src/shared/researchRequest'
@@ -9,6 +10,7 @@ type Human = Extract<UIMessage, { type: 'user_text' }>
 // requeued, so it is eligible only once its exact optimistic row is confirmed.
 export function observeStudySubmissions(sessionId: string, signal: AbortSignal, submit: (human: Human) => void) {
   if (signal.aborted) return
+  registerResearchInput(sessionId, signal)
   const queued = new Set<string>()
   const stop = useChatStore.subscribe((state, previous) => {
     const before = previous.sessions[sessionId]?.messages

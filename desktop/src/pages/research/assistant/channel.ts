@@ -6,6 +6,9 @@ import type { UIMessage } from '@/types/chat'
 import type { RunView } from '@/pages/research/brainstorm/client'
 import { validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
 import type { Progress, ResearchSession } from './run'
+import { currentResearchRequest, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
+import { researchTopics } from '../../../../../src/shared/researchTopics'
+import type { LocalDiscovery } from './localDiscovery'
 import type { ResearchTarget } from './study'
 import { observeStudySubmissions } from './studySubmission'
 import type { TableReportSource } from './trials'
@@ -16,6 +19,7 @@ type Turn = {
   target?: ResearchTarget
   language: Locale
 }
+type AgentProgress = { recording?: boolean; error?: TranslationKey; local?: LocalDiscovery; searching?: boolean }
 type Active = {
   sessionId: string
   enabled: boolean
@@ -28,7 +32,7 @@ type Active = {
   modules?: ResearchModules
   picks?: Selection['picks']
   repository?: ResearchRequest['selectedRepository']
-  agent?: { id: string; lifetime: AbortController; recording?: boolean; error?: TranslationKey }
+  agent?: AgentProgress & { id: string; lifetime: AbortController }
 }
 
 // The retained chat owns this ephemeral channel. Never serialize paths, excerpts,
@@ -83,6 +87,8 @@ export function setResearchEnabled(sessionId: string, enabled: boolean) {
         ...latest, modules,
         ...(modules.papers !== 'ready' && { picks: undefined }),
         ...(modules.github !== 'ready' && { repository: undefined }),
+        ...(latest.agent?.local && (modules.github !== 'ready' || modules.papers !== 'ready') &&
+          { agent: { ...latest.agent, local: undefined } }),
       } })
     }, () => {
       if (current()?.workspace === workspace) clearResearch(sessionId)
@@ -101,21 +107,30 @@ export function submittedStudy(sessionId: string, message: UIMessage | undefined
   const { active } = useResearchChannel.getState()
   if (active?.sessionId !== sessionId || !active.enabled || !active.workspace || active.busy ||
       message?.type !== 'user_text' || message.id === priorId || message.pending || message.optimisticQueued) return
-  if (active.agent?.id === message.id) return
+  if (active.agent?.id === message.id || message.teammateFrom || message.scheduledTask || message.collaboration ||
+      !currentResearchRequest(message.modelContent ?? '')) return
   const { workspace } = active
   if (active.turn || active.worker || active.progress) clearResearch(sessionId, true)
   active.agent?.lifetime.abort()
   const lifetime = new AbortController()
-  const agent = { id: message.id, lifetime }
+  const agent = { id: message.id, lifetime, searching: true }
   useResearchChannel.setState({ active: { sessionId, enabled: true, modules: active.modules, workspace, agent } })
 
-  function patch(fields: { recording?: boolean; error?: TranslationKey }, index?: TreeIndex) {
+  function patch(fields: AgentProgress, index?: TreeIndex) {
     const latest = useResearchChannel.getState().active
     if (lifetime.signal.aborted || latest?.agent?.lifetime !== lifetime || latest.workspace !== workspace) return
     useResearchChannel.setState({ active: {
       ...latest, agent: { ...latest.agent, ...fields }, ...(index && { index }),
     } })
   }
+  // Only metadata is read here. Local hits never enter the public index,
+  // model prompt, replay transcript or the retained project tree.
+  const question = stripResearchGuidance(message.content).content
+  const topics = researchTopics(question)
+  const phrase = topics.status === 'ready' ? topics.paper ?? topics.repository : undefined
+  void workspace.discoverLocal(question, lifetime.signal, phrase)
+    .then(local => patch({ local, searching: false }))
+    .catch(() => patch({ searching: false }))
   void import('./watchStudy').then(({ watchStudy }) =>
     watchStudy(sessionId, message.id, lifetime.signal, workspace, patch),
   ).catch(() => patch({ recording: false, error: 'research.tree.unsaved' }))

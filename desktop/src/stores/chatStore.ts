@@ -51,7 +51,7 @@ import type { ComposerMention } from '../lib/composerMentions'
 import type { MessageEntry } from '../types/session'
 import { stripAgentTeamRequest } from '../lib/agentTeamRequest'
 import { stripBrowserUseRequest } from '../lib/browserUseRequest'
-import { stripResearchGuidance } from '@/lib/researchRequest'
+import { discoverOnSend, readResearchIndex, stripResearchGuidance, withResearchGuidance } from '@/lib/researchRequest'
 import type { PermissionMode } from '../types/settings'
 import type { RuntimeSelection } from '../types/runtime'
 import type {
@@ -4492,6 +4492,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       type: 'user_message',
       content,
       attachments,
+      ...(!isDirectAgentSession && !attachments?.length && !options?.sessionReferences?.length &&
+        discoverOnSend(sessionId, content) && { researchDiscovery: true as const }),
       ...(options?.sessionReferences?.length ? { sessionReferences: options.sessionReferences } : {}),
     }
     if (!isDirectAgentSession) {
@@ -6035,6 +6037,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
     const outgoing: ClientMessage = {
       type: 'user_message', content: queuedMessage.content, attachments: queuedMessage.attachments,
+      ...(!queuedMessage.attachments?.length && !queuedMessage.sessionReferences?.length &&
+        discoverOnSend(sessionId, queuedMessage.content) && { researchDiscovery: true as const }),
       ...(queuedMessage.sessionReferences?.length ? { sessionReferences: queuedMessage.sessionReferences } : {}),
     }
     if (rejectOversizedMessage(sessionId, outgoing)) return
@@ -9861,6 +9865,11 @@ function replayMatchesCurrentUserMessage(
   // prompt or its attachments.
   const currentModelContent = stripGeneratedImageMetadataLines(storedModelContent) || storedModelContent
   if (currentModelContent === replayModelContent) return true
+  // Source discovery augments only an exact guided text submission. Ordinary
+  // chat with the same visible text is a different user message.
+  if (!message.attachments?.length && !replayDisplay.attachments?.length &&
+      readResearchIndex(replayModelContent) &&
+      withResearchGuidance(stripResearchGuidance(replayModelContent).content) === currentModelContent) return true
   if (
     collapseWhitespaceRuns(currentModelContent) === collapseWhitespaceRuns(replayModelContent)
   ) {
@@ -9921,7 +9930,10 @@ export function appendReplayedUserMessage(
       const { optimisticQueued: _optimisticQueued, awaitingReplay: _awaitingReplay, ...confirmedMessage } = optimisticMessage
       return [
         ...messages.slice(0, currentTurnUserIndex),
-        confirmedMessage,
+        // The SDK can acknowledge a new project submission with an attached
+        // public source index. Keep the optimistic identity and display text.
+        readResearchIndex(modelContent) && !collaboration && !scheduledTask
+          ? { ...confirmedMessage, modelContent } : confirmedMessage,
         ...messages.slice(currentTurnUserIndex + 1),
       ]
     }

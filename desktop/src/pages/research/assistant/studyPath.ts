@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
-import { currentResearchRequest, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
+import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
+import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
 import type { UIMessage } from '@/types/chat'
 
 type Call = Extract<UIMessage, { type: 'tool_use' }>
@@ -23,6 +24,8 @@ export type StudyPath = {
   question: string
   steps: { call: Call; result?: Result }[]
   objectives: Objective[]
+  sourceIndex?: ResearchIndex
+  awaiting?: boolean
 }
 
 function objectives(call: Call, result: Result) {
@@ -54,7 +57,10 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   if (user?.type !== 'user_text' || user.scheduledTask || user.teammateFrom || user.collaboration) return
   const raw = user.modelContent || user.content
   if (!currentResearchRequest(raw)) return
-  const path: StudyPath = { id: user.id, question: stripResearchGuidance(user.content).content, steps: [], objectives: [] }
+  const path: StudyPath = {
+    id: user.id, question: stripResearchGuidance(user.content).content, steps: [], objectives: [],
+    sourceIndex: readResearchIndex(raw), awaiting: user.awaitingReplay,
+  }
   const byId = new Map<string, StudyPath['steps'][number]>()
   for (let i = start + 1; i < messages.length; i++) {
     const item = messages[i]!
