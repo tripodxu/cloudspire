@@ -536,7 +536,8 @@ function passageSearch(text: string, quote: string, paper: boolean) {
     }
     return replacement
   }) : text
-  const key = paper ? quote.replace(gaps, space) : quote
+  const normalize = (value: string) => paper ? value.replace(gaps, space) : value
+  const key = normalize(quote)
   const raw = (i: number) => i + (edits.findLast(change => change.at <= i)?.removed ?? 0)
   function find(term: string) {
     const first = printed.indexOf(term)
@@ -544,7 +545,7 @@ function passageSearch(text: string, quote: string, paper: boolean) {
     const next = printed.indexOf(term, first + 1)
     return (next < 0 ? [first] : [first, next]).map(i => ({ start: raw(i), end: raw(i + term.length) }))
   }
-  return { key, find, matches: find(key) }
+  return { quote, key, find, normalize, matches: find(key) }
 }
 
 export function passage(text: string, quote: string, paper: boolean) {
@@ -575,26 +576,78 @@ function receiptPoint(text: string, offset: number) {
   return { first, line, position: `${line}:${offset - first + 1}` }
 }
 
-// Only a complete original can supply hints. A pair of exact ends can guide
-// rereading a small region, but can never be returned as a passage.
+// Try at most five exact windows of the trimmed field. Preserve its UTF-16
+// offsets even when the ordinary line wraps in a receipt and quote differ.
+function quoteLocator(text: string, { quote, key, find, normalize }: ReturnType<typeof passageSearch>,
+  head?: number, tail?: number) {
+  if (quote.length > 640 || !quote.isWellFormed() || /\f|\n\n/u.test(key)) return
+  const words = [...quote.matchAll(/\p{L}[\p{L}\p{M}\p{N}]*(?:['’\p{Pd}][\p{L}\p{M}\p{N}]+)*/gu)]
+  // Keep at least two possible starts for a short field.
+  const width = Math.min(80, quote.length - 1, Math.max(36, Math.ceil(quote.length * 0.6)))
+  const candidates: { start: number, end: number, from: number, to: number }[] = []
+  const steps = Math.min(4, quote.length - width)
+  for (let i = 0; i <= steps; i++) {
+    const left = Math.floor((quote.length - width) * i / steps)
+    const first = words.find(word => word.index >= left)
+    const last = words.findLast(word => word.index + word[0].length <= left + width)
+    if (!first || !last) continue
+    const from = first.index, to = last.index + last[0].length
+    if (to - from < 24 || candidates.some(candidate => candidate.from === from && candidate.to === to)) continue
+    // Do not suggest discarding measurements or turning a negation positive.
+    const omitted = quote.slice(0, from) + ' ' + quote.slice(to)
+    if (/\p{N}|\b(?:no|not|never|without)\b|不|未|无|否/iu.test(omitted)) continue
+    const part = normalize(quote.slice(from, to))
+    if (part.replace(/[^\p{L}]/gu, '').length < 16 || clipped(quote, from, to)) continue
+    const [match, repeated] = find(part)
+    if (!match || repeated || clipped(text, match.start, match.end)) continue
+    const boundary = /[\p{L}\p{N}\p{M}_'’\p{Pd}]/u
+    if (boundary.test(text[match.start - 1] ?? '') || boundary.test(text[match.end] ?? '')) continue
+    candidates.push({ ...match, from, to })
+  }
+  // All located fragments must follow the same order within one passage.
+  const first = candidates[0], last = candidates.at(-1)
+  if (!first || !last || candidates.some((hit, i) => i && hit.start < candidates[i - 1]!.start)) return
+  const start = head ?? first.start, end = tail ?? last.end
+  if (start > first.start || end < last.end || end - start > 2 * key.length) return
+  const piece = candidates.reduce((best, hit) => hit.to - hit.from > best.to - best.from ? hit : best)
+  return { start, end, piece }
+}
+
+// Only a complete original can supply hints. Report coordinates only.
 function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnType<typeof passageSearch>) {
   if (item.kind !== 'read' || !item.complete || !item.sourceHash || item.text.length > 128 * 1024) return ''
   const { text } = item
   const { key, find, matches } = search
   let ranges = matches
+  let extent: { start: number, end: number } | undefined
+  let hint = ''
   if (!matches.length) {
     if (!paper || key.length < 24) return ''
-    const ends = [key.slice(0, 12), key.slice(-12)] as const
-    if (ends.some(end => /\p{Cs}/u.test(end) || end.replace(/[^\p{L}]/gu, '').length < 6)) return ''
-    const [a, extraA] = find(ends[0])
-    const [b, extraB] = find(ends[1])
-    if (!a || !b || extraA || extraB || a.end > b.start || b.end - a.start > 2 * key.length) return ''
-    ranges = [{ start: a.start, end: b.end }]
+    const anchor = (end: string) => /\p{Cs}/u.test(end) || end.replace(/[^\p{L}]/gu, '').length < 6 ? [] : find(end)
+    const [a, extraA] = anchor(key.slice(0, 12))
+    const [b, extraB] = anchor(key.slice(-12))
+    if (extraA || extraB) return ''
+    if (a && b) {
+      if (a.end > b.start || b.end - a.start > 2 * key.length) return ''
+      ranges = [{ start: a.start, end: b.end }]
+      hint = ' Only the two ends were located.'
+    } else {
+      const located = quoteLocator(text, search, a?.start, b?.end)
+      if (!located) return ''
+      const { piece } = located
+      extent = located
+      ranges = [piece]
+      hint = ' Use the failed field’s trim().slice(' + piece.from + ', ' + piece.to +
+        ') as a locator only (zero-based UTF-16, end exclusive). Recheck context, numbers and qualifications before quoting.'
+    }
   }
   const bounds = ranges.flatMap(({ start, end }) => {
-    if (/\f|\n[^\S\n]*\n/u.test(text.slice(start, end).replace(/\r\n?/g, '\n'))) return []
+    // Check the complete region including any surviving endpoint, while
+    // reporting only the exact fragment's position.
+    const span = extent ?? { start, end }
+    if (/\f|\n[^\S\n]*\n/u.test(text.slice(span.start, span.end).replace(/\r\n?/g, '\n'))) return []
     if (paper) {
-      const found = locatePaper(paper, text, start, end)
+      const found = locatePaper(paper, text, span.start, span.end)
       if ('code' in found || found.section !== 'body') return []
     }
     const from = receiptPoint(text, start)
@@ -603,7 +656,7 @@ function reread(item: StudySource, paper: EvidenceLink['paper'], search: ReturnT
   if (!bounds.length) return ''
   const starts = [...new Set(bounds.map(b => b.first))]
   return ` Reread receipt line:column (1-based UTF-16, inclusive) ${bounds.map(b => b.range).join(', ')}.` +
-    (matches.length ? '' : ' Only the two ends were located.') +
+    hint +
     ` If the reader supports zero-based UTF-16 offsets, use line starts ${starts.join(', ')} for rereading only.`
 }
 

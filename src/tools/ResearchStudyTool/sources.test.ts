@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import { auditLink, evidenceLink, passage, studySources, type EvidenceLink } from './sources.js'
+import { runStudyAction, studyInput } from './study.js'
 import { createHash } from 'node:crypto'
 import type { StudyReceipt } from './receipts.js'
+import type { Message } from '../../types/message.js'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const quote = 'The second estimate exceeded the instrument uncertainty.'
@@ -230,6 +232,121 @@ test('two unique exact ends can point to a passage to reread but never repair a 
   expect(missing.error).toContain('No exact match')
   expect(missing.error).toMatch(/short direct quote.*signs.*multipliers/i)
   expect(missing.error).not.toMatch(/\d+:\d+|offset|unrelated assertion|Workers/i)
+})
+
+test('a failed quote can locate a single exact piece of its own text without granting evidence', () => {
+  for (const [attempt, original] of [
+    ['📍 Misquoted: the ceramic membrane retained the dissolved tracer after washing.',
+      'In trials the ceramic membrane retained the dissolved tracer after washing.'],
+    ['The archive   preserved handwritten annotations between adjacent catalogue records as claimed.',
+      'The archive preserved handwritten\r\n   annotations between adjacent catalogue records in storage.'],
+    ['Summary: independently sampled winds changed by −3.17e-2 units during the paired observation window; see appendix.',
+      'We found that independently sampled winds changed by −3.17e-2 units during the paired observation window.'],
+    ['说明：纵向裂纹在重复弯折后逐步扩展并集中在两种材料的结合部位。',
+      '纵向裂纹在重复弯折后逐步扩展并集中在两种材料的结合部位。'],
+  ] as const) {
+    const article = [...header, 'Results', original].join('\r\n')
+    const issue = audit({ quote: attempt }, file(article))
+    expect(issue).toMatchObject({ code: 'quote' })
+    expect(issue.error).toMatch(/^No exact match\./)
+    expect(issue.error).toMatch(/locator only/i)
+    expect(issue.error).toMatch(/zero-based UTF-16, end exclusive/i)
+    expect(issue.error).not.toMatch(/membrane|handwritten|sampled|3\.17|appendix|summary|misquoted|裂纹|说明/i)
+    expect(issue).not.toHaveProperty('start')
+    expect(passage(article, attempt, true)).toBeUndefined()
+    const match = /slice\((\d+), (\d+)\)/u.exec(issue.error!)
+    expect(match).not.toBeNull()
+    const candidate = attempt.slice(Number(match![1]), Number(match![2]))
+    expect(candidate.length).toBeLessThanOrEqual(80)
+    const proof = audit({ quote: candidate }, file(article))
+    expect(proof).toMatchObject({ paper: 'located', section: 'body' })
+    expect('start' in proof && article.slice(proof.start, proof.end).replace(/\s+/gu, ' ')).toBe(candidate.replace(/\s+/gu, ' '))
+    expect(audit({ quote: attempt }, file(article))).toEqual(issue)
+  }
+})
+
+test('single-fragment hints stay inside the verified body and never rescue ambiguous or altered measurements', () => {
+  const finding = 'The independent recorder measured a signed change of −12.34 degrees over the complete reference window.'
+  const text = [...header, 'Results', finding].join('\n')
+  const changed = { quote: 'Incorrect opening: ' + finding }
+  expect(audit(changed, file(text)).error).toMatch(/slice\(/)
+  for (const input of [
+    { ...file(text), complete: false }, { ...file(text), generated: true }, file(text, 'Unknown'), file(text, 'WebFetch'),
+    file(text.replace('Results', 'Abstract')), file(text.replace('Results', 'References')),
+    file(text.replace(paper.doi, '10.0000/alternate')), file(text + '\n' + finding),
+    file(text.replace('−12.34', '−12.3401')), file(text.replace('−12.34', '12.34')),
+    file(text.replace('−12.34', '−12.\n\n34')), file(text.replace('−12.34', '−12.\f34')),
+    file(text + ' '.repeat(128 * 1024)),
+  ]) {
+    const issue = audit(changed, input)
+    expect(issue).toHaveProperty('error')
+    expect(issue.error).not.toMatch(/slice\(|\d+:\d+|offset|recorder|12\.34/i)
+  }
+  for (const invalid of [
+    { ...changed, paper: undefined }, { ...changed, paper: { ...paper, year: 1994 } },
+    { quote: 'Wrong number 8. ' + finding }, { quote: 'Wrong paragraph.\n\n' + finding },
+    { quote: 'prefix'.repeat(120) + finding },
+  ]) expect(audit(invalid, file(text)).error).not.toMatch(/slice\(|\d+:\d+|offset/i)
+})
+
+test('a surviving end cannot be joined to another paragraph or used to drop a negation', () => {
+  const prefix = 'Primary endpoint.'
+  const full = 'Matched pairs remained stable across all independent sampling locations during winter.'
+  const sample = (body: string) => file([...header, 'Results', body].join('\n'))
+  for (const gap of ['\r\n\r\n', '\n \n', '\f']) {
+    expect(audit({ quote: prefix + ' ' + full + ' Apparent.' }, sample(prefix + gap + full)).error)
+      .not.toMatch(/slice\(|\d+:\d+|offset/)
+  }
+  expect(audit({ quote: 'Not ' + full }, sample(full)).error).not.toMatch(/slice\(|\d+:\d+|offset/)
+  const scopeQuote = 'During winter all independent sampling locations were included in the archive.'
+  const failed = audit({ scopeQuote: 'Extra label: ' + scopeQuote }, sample(scopeQuote + '\n' + quote))
+  expect(failed.error).toMatch(/^scopeQuote: No exact match\..*slice\(/)
+  expect(failed.error).not.toContain('archive')
+})
+
+test('a locator survives review, but the replacement quote and the retained study must still pass independently', () => {
+  const rows: Message[] = [{ type: 'user', uuid: 'human', message: { content: 'Compare sampling methods.' } } as Message]
+  function record(name: string, input: object, output: object) {
+    const id = String(rows.length)
+    rows.push(...[
+      { type: 'assistant', uuid: 'a' + id, message: { content: [{ type: 'tool_use', name, id, input }] } },
+      { type: 'user', uuid: 'r' + id, sourceToolAssistantUUID: 'a' + id, toolUseResult: output,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: JSON.stringify(output) }] } },
+    ] as Message[])
+  }
+  function run(input: object) {
+    const result = runStudyAction(studyInput.parse(input), rows)
+    record('ResearchStudy', input, result)
+    return result
+  }
+  run({ action: 'plan', purpose: 'literature', objectives: [
+    { id: 'design', question: 'Did the studies use replicates?', test: 'Read both methods.', alternative: 'Only one sample.' },
+  ] })
+  function original(name: string, phrase: string) {
+    const paper = { title: 'Replication study in ' + name, doi: '10.1234/replicates-' + name }
+    const text = [paper.title, 'Q. Reader', '2020', paper.doi, 'Methods', phrase].join('\n')
+    record('mcp__example__read', { name }, { name, text, sha256: sha(text), offset: 0, next: null })
+    const receipts = run({ action: 'inspect' }).receipts as { id: string }[]
+    return { id: receipts[0]!.id, paper, quote: phrase }
+  }
+  const basis = original('acoustics', 'The technicians recorded independent replicates for each enclosed chamber.')
+  const check = original('optics', 'Independent replicates were measured with the second detector.')
+  const assessment = { id: 'design', verdict: 'supported', claim: 'Both studies describe replication.' }
+  const invalid = { ...basis, quote: '  Extra label: ' + basis.quote + '\t' }
+  const failure = run({ action: 'review', assessments: [{ ...assessment, basis: invalid, check }] })
+  expect(failure).toMatchObject({ status: 'revise', issues: [{ code: 'quote', link: 'basis' }],
+    repair: { reuse: [{ id: 'design', link: 'check' }] } })
+  expect(JSON.stringify(failure)).not.toMatch(/technicians|detector|Extra label|acoustics|optics/i)
+  const { advice } = (failure.issues as { advice: string }[])[0]!
+  const slice = /trim\(\)\.slice\((\d+), (\d+)\)/u.exec(advice)
+  expect(slice).not.toBeNull()
+  const corrected = { ...basis, quote: invalid.quote.trim().slice(Number(slice![1]), Number(slice![2])) }
+  const repair = { action: 'review', resume: (failure.repair as { id: string }).id,
+    assessments: [{ ...assessment, basis: corrected, reuse: 'check' }] }
+  expect(run(repair)).toMatchObject({ status: 'reviewed', assessments: [
+    { links: [{ id: basis.id, section: 'body' }, { id: check.id, section: 'body' }] },
+  ] })
+  expect(run(repair)).toMatchObject({ status: 'revise', restart: { reason: 'resume' } })
 })
 
 test('no guessed location for an ambiguous, cross-boundary, incomplete or untrusted source', () => {
