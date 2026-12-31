@@ -371,6 +371,27 @@ test('unlinked review diagnostics count native issue codes without projecting pr
   }
 })
 
+test('inline citation diagnostics use exact field and reason labels without retaining advice or identifiers', () => {
+  const quote = 'In claim, check the quotation. Paraphrase a hypothesis without quotes. Put verbatim evidence on its link.'
+  const bracket = 'In limitation, check the bracketed number. Label data rows or stations explicitly. Use evidence links for citations.'
+  const data = { action: 'review', status: 'revise', issues: [
+    { code: 'citation', advice: quote, objective: 'private' }, { code: 'citation', advice: quote },
+    { code: 'citation', advice: bracket }, { code: 'citation', advice: quote + ' private' },
+    { code: 'citation', advice: quote.replace('claim', 'private') }, { code: 'source', advice: bracket },
+    { code: 'citation', advice: ['private'] },
+  ] }
+  const result = summarizeStudyResult('review', JSON.stringify(data), false, data)
+  expect(result).toEqual({
+    action: 'review', status: 'revise', issueCodes: ['citation', 'source'], issueCount: 7, blocked: 0, receiptCount: 0,
+    evidenceIssues: { claimQuotation: 2, limitationBracket: 1 }, repairAvailable: false,
+  })
+  for (const record of [
+    summarizeStudyResult('review', JSON.stringify(data), false, {}),
+    summarizeStudyResult('review', JSON.stringify({ ...data, status: 'partial' })),
+    summarizeStudyResult('analyze', JSON.stringify({ ...data, action: 'analyze' })),
+  ]) expect(record).not.toHaveProperty('evidenceIssues')
+})
+
 test('a delivered answer cannot stand in for the latest review of the active plan', () => {
   const plan = { tool: 'ResearchStudy', action: 'plan', status: 'planned', failed: false }
   const review = { ...plan, action: 'review', status: 'reviewed' }

@@ -8,6 +8,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { reviewCounts } from '../../../src/shared/researchReview'
+import { reviewCitationLabel } from '../../../src/shared/researchProse'
 import { combineValues, pointOperation } from '../../../src/tools/ResearchStudyTool/series'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
@@ -473,8 +474,10 @@ function issueSummary(issues: { code?: unknown, advice?: unknown }[], reviewed: 
       evidenceIssues.unlinked = (evidenceIssues.unlinked ?? 0) + 1
       continue
     }
-    if (typeof advice !== 'string' || (code !== 'alignment' && (!reviewed || (code !== 'quote' && code !== 'identity')))) continue
-    const label = reviewAdvice[code].find(([prefix]) => advice.startsWith(prefix))?.[1]
+    if (typeof advice !== 'string' || (code !== 'alignment' && (!reviewed ||
+        (code !== 'quote' && code !== 'identity' && code !== 'citation')))) continue
+    const label = code === 'citation' ? reviewCitationLabel(advice)
+      : reviewAdvice[code].find(([prefix]) => advice.startsWith(prefix))?.[1]
     const counts = code === 'alignment' ? alignmentIssues : evidenceIssues
     if (label) counts[label] = (counts[label] ?? 0) + 1
   }

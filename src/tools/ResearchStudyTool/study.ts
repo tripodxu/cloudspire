@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { groundedResearchText } from '../../shared/researchProse.js'
+import { reviewCitationAdvice } from '../../shared/researchProse.js'
 import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
@@ -500,10 +500,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
   if (row.papers && (state.plan.purpose !== 'literature' || row.basis || row.check)) {
     warn('objective', 'Use papers only for a literature objective and omit basis and check.')
   }
-  const prose = [row.claim, row.change ?? '', row.limitation ?? '']
-  if (!groundedResearchText(prose, () => evidence.flatMap(link => link?.paper ? [link.paper.title] : []))) {
-    warn('citation', 'Remove unsupported bibliographic claims and inline identifiers. Put original paper details on the corresponding evidence link.')
-  }
+  const citation = reviewCitationAdvice(row, () => evidence.flatMap(link => link?.paper ? [link.paper.title] : []))
+  if (citation) warn('citation', citation)
   const links = evidence.flatMap((link, index) => {
     if (!link) return []
     const role: Issue['link'] = row.papers ? `papers[${index}]` : index ? 'check' : 'basis'

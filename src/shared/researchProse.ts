@@ -17,30 +17,64 @@ function citationText(value: string) {
   return value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
 }
 
-function referenceFragments(text: string) {
-  const fragments = [...text.matchAll(parenthetical), ...text.matchAll(narrative), ...text.matchAll(reporting)].map(m => m[0])
+function* referenceFragments(text: string) {
+  for (const pattern of [parenthetical, narrative, reporting]) {
+    for (const [fragment] of text.matchAll(pattern)) yield { fragment, kind: 'AuthorYear' as const }
+  }
   for (const [, title, book, phrase] of text.matchAll(quoted)) {
     // Quoted variable names and short labels need not be literal citations.
     if (phrase && !/\S+\s+\S+\s+\S+|\p{Ideographic}{6}/u.test(phrase)) continue
-    fragments.push((title ?? book ?? phrase)!.trim())
+    yield { fragment: (title ?? book ?? phrase)!.trim(), kind: phrase ? 'Quotation' as const : 'Title' as const }
   }
-  return fragments
 }
 
-export function groundedResearchText(values: string[], excerpts: () => readonly string[]) {
+const remedies = {
+  Locator: 'remove the inline link. Cite the original through an evidence link.',
+  Identifier: 'move verified publication identifiers to the matching paper link.',
+  Bracket: 'check the bracketed number. Label data rows or stations explicitly. Use evidence links for citations.',
+  AuthorYear: 'check the author-year pattern. Label sites and dates separately. Cite publications through verified paper links.',
+  Quotation: 'check the quotation. Paraphrase a hypothesis without quotes. Put verbatim evidence on its link.',
+  Title: 'check the title. Use the exact title from the matching paper link.',
+}
+
+// Keep the boolean check and the first actionable diagnostic on the same
+// path. No excerpts, identifiers or model-supplied wording leave the check.
+function firstIssue(values: string[], excerpts: () => readonly string[]): { index: number, kind: keyof typeof remedies } | undefined {
   let anchors: Set<string> | undefined
-  for (const value of values) {
+  for (const [index, value] of values.entries()) {
     const normalized = citationText(value)
-    if (locator.test(normalized) || identifier.test(normalized)) return false
-    for (const fragment of referenceFragments(normalized)) {
+    if (locator.test(normalized)) return { index, kind: 'Locator' }
+    const id = identifier.exec(normalized)
+    if (id) return { index, kind: id[0].startsWith('[') ? 'Bracket' : 'Identifier' }
+    for (const { fragment, kind } of referenceFragments(normalized)) {
       // Only check passages explicitly included in this claim. A
       // substring of a surname, title or year disambiguator is insufficient.
       anchors ??= new Set(excerpts().flatMap(excerpt => {
         const text = citationText(excerpt)
-        return [text, ...referenceFragments(text)]
+        return [text, ...Array.from(referenceFragments(text), item => item.fragment)]
       }))
-      if (!anchors.has(fragment)) return false
+      if (!anchors.has(fragment)) return { index, kind }
     }
   }
-  return true
+}
+
+export function groundedResearchText(values: string[], excerpts: () => readonly string[]) {
+  return !firstIssue(values, excerpts)
+}
+
+const fields = ['claim', 'change', 'limitation'] as const
+type Field = typeof fields[number]
+const suggestion = (field: Field, remedy: string) => 'In ' + field + ', ' + remedy
+
+export function reviewCitationAdvice(row: Partial<Record<Field, string>>, titles: () => readonly string[]) {
+  const issue = firstIssue(fields.map(field => row[field] ?? ''), titles)
+  return issue && suggestion(fields[issue.index]!, remedies[issue.kind])
+}
+
+// Diagnostics accept only the complete fixed sentences emitted above.
+const labels = new Map(fields.flatMap(field => Object.entries(remedies).map(([kind, remedy]) =>
+  [suggestion(field, remedy), field + kind] as const)))
+
+export function reviewCitationLabel(advice: string) {
+  return labels.get(advice)
 }
