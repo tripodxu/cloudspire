@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
-// Separate from PR checks. Never discover documents or send an unverified file.
+// Manual only. Folder discovery is confined to a disposable offline copy.
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
-import { loadProviderIndex } from '../providerTargets'
 import { createResearchFiles } from '../../../desktop/electron/services/researchFiles'
 import { zh } from '../../../desktop/src/i18n/locales/zh'
 import { planResearch, sourceReadingScope } from '../../../desktop/src/pages/research/assistant/intent'
@@ -17,8 +16,18 @@ const documents = [
   ['Xiao-2023-HESS-4563.pdf', '1c68fc90697560cf884c1657ae9b6bda9abcf3c39d9031032baa042b69c95ef6'],
   ['Li-2023-HESS-1033.pdf', 'a80a799920046a9e4e79d8c2d63b58aac573aa7b6aa7f7e2e1b5adad211e72f9'],
 ] as const
-const usage = 'Use --local for offline evidence checks, or --allow-live for up to two calls to the active saved provider. Only the two published, digest-checked HESS PDFs in artifacts/Zhengzhou-720 are accepted.'
-const mode = process.argv[2]
+const usage = 'Use --local for offline direct-file checks, --local-folder for isolated offline folder discovery (exit 2 if a paper lacks directed hits), or --allow-live for up to two saved-provider calls on direct files only. Only the two published, digest-checked HESS PDFs in artifacts/Zhengzhou-720 are accepted.'
+
+export function assistantMode(args: string[]) {
+  if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
+  if (args.length !== 1) return 'invalid'
+  switch (args[0]) {
+    case '--local-folder': return 'folder'
+    case '--local': return 'local'
+    case '--allow-live': return 'live'
+    default: return 'invalid'
+  }
+}
 
 function requireCondition(value: unknown, message: string): asserts value {
   if (!value) throw new CheckFailed(message)
@@ -125,6 +134,7 @@ async function run(live: boolean) {
       phase = 'active saved provider'
       // Only the approved live process can read the selected provider. Its
       // credentials stay in memory, outside reports, sandboxes and prompts.
+      const { loadProviderIndex } = await import('../providerTargets')
       const { activeId } = loadProviderIndex(config)
       const { readSavedProviderRuntime } = await import('../../../src/server/services/providerRuntimeEnv')
       const { bindModel } = await import('../../../src/server/services/research/brainstorm/provider')
@@ -245,9 +255,13 @@ async function run(live: boolean) {
 }
 
 if (import.meta.main) {
-  if (process.argv.length === 3 && (mode === '--allow-live' || mode === '--local')) await run(mode === '--allow-live')
+  const mode = assistantMode(process.argv.slice(2))
+  if (mode === 'folder') {
+    const { runAssistantFolder } = await import('./assistantFolder')
+    await runAssistantFolder(documents)
+  } else if (mode === 'live' || mode === 'local') await run(mode === 'live')
   else {
     console.log(usage)
-    if (mode && mode !== '--help') process.exitCode = 1
+    if (mode === 'invalid') process.exitCode = 1
   }
 }
