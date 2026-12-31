@@ -125,6 +125,32 @@ test('a study retry releases only one complete verified action after its whole b
   }
 })
 
+test('a feasibility tool discards its preamble from the preview and transcript but preserves a prose-only explanation', async () => {
+  const text = 'Provisional statement.'
+  const reply = { type: 'assistant', message: { content: [{ type: 'text', text }] } } as AssistantMessage
+  const tool = { type: 'assistant', message: { content: [
+    { type: 'tool_use', name: 'ResearchStudy', id: 'calc', input: { action: 'analyze' } },
+  ] } } as AssistantMessage
+  const usage = frame({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 17 } })
+  for (const mode of ['ordinary', 'prose', 'step', 'cancel']) {
+    const controller = new AbortController()
+    async function* source() {
+      yield* [begin(0, text), delta(0, text), end(0), reply]
+      if (mode !== 'prose') yield tool
+      if (mode === 'cancel') controller.abort()
+      yield usage
+    }
+    const visible = []
+    for await (const item of guardStudyRetry(source(), () => true, () => { throw Error('Unexpected rejection') },
+      mode === 'ordinary' ? undefined : controller.signal)) visible.push(item)
+    if (mode === 'prose' || mode === 'ordinary') expect(visible).toContain(reply)
+    else expect(JSON.stringify(visible)).not.toContain(text)
+    if (mode === 'ordinary' || mode === 'step') expect(visible).toContain(tool)
+    else expect(visible).not.toContain(tool)
+    if (mode !== 'cancel') expect(visible).toContain(usage)
+  }
+})
+
 test('a publication split across deltas stays out of the preview and transcript', () => {
   const display = createStudyDisplay(filter)
   const events = [begin(0), delta(0, 'Study unlo'), delta(0, 'cated.work'), end(0)]

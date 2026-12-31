@@ -27,7 +27,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     process.chdir(root)
     const { query } = await import('../query.js')
     const { getDefaultAppState } = await import('../state/AppStateStore.js')
-    const { createAssistantAPIErrorMessage, createAssistantMessage, createUserMessage } = await import('../utils/messages.js')
+    const { createAssistantAPIErrorMessage, createAssistantMessage, createUserMessage, createCompactBoundaryMessage } =
+      await import('../utils/messages.js')
     const { asSystemPrompt } = await import('../utils/systemPromptType.js')
     const { ResearchStudyTool } = await import('../tools/ResearchStudyTool/ResearchStudyTool.js')
     const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
@@ -235,9 +236,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       }) },
     ] })
     const accepted = createUserMessage({ sourceToolAssistantUUID: empiricalPlan.uuid, content: reportStart.message.content })
-    for (const mode of ['gap', 'bounded', 'budget', 'cancel', 'refusal', 'unsafe', 'badSource', 'failedCheck'] as const) {
+    function correctionContext(remaining: number) {
       let state = getDefaultAppState()
-      const context = {
+      return {
         options: {
           commands: [], debug: false, mainLoopModel: 'fixture-model', tools: [ResearchStudyTool, FileWriteTool, FileReadTool],
           verbose: false, thinkingConfig: thinking, mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
@@ -246,12 +247,19 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         abortController: new AbortController(), readFileState: new Map(),
         getAppState: () => state, setAppState: update => { state = update(state) },
         setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
-        messages: [], apiAttemptBudget: { remaining: mode === 'budget' ? 2 : 4 },
+        messages: [], apiAttemptBudget: { remaining },
       } as ToolUseContext
+    }
+    const initial = [empirical, empiricalPlan, accepted, reading, read]
+    const { createAttachmentMessage } = await import('../utils/attachments.js')
+    const stop = 'Stop the previous task.'
+    const queued = createAttachmentMessage({ type: 'queued_command', commandMode: 'prompt', prompt: stop })
+    for (const mode of ['gap', 'bounded', 'budget', 'cancel', 'refusal', 'unsafe', 'badSource', 'failedCheck', 'stopped'] as const) {
+      const context = correctionContext(mode === 'budget' ? 2 : 4)
       let calls = 0
       const displayed: string[] = []
       const run = query({
-        messages: [empirical, empiricalPlan, accepted, reading, read], systemPrompt: asSystemPrompt([]),
+        messages: mode === 'stopped' ? [...initial, queued] : initial, systemPrompt: asSystemPrompt([]),
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns: mode === 'gap' ? undefined : 4, toolUseContext: context,
         canUseTool: async () => { throw Error('No external tool should reach execution') },
         deps: {
@@ -311,6 +319,71 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         else if (mode === 'unsafe' || mode === 'badSource') expect(displayed.join('')).toContain('No replacement action was run')
         else expect(displayed).toEqual(['Cannot match the valid times.'])
       } else if (mode !== 'cancel') expect(displayed).toEqual(['A plan without a test'])
+    }
+
+    const { collectStudyReceipts } = await import('../tools/ResearchStudyTool/receipts.js')
+    const source = collectStudyReceipts(initial).receipts[0]!.id
+    for (const mode of ['compact', 'newTurn', 'queued', 'notification', 'revise', 'denied', 'cancel'] as const) {
+      const context = correctionContext(5)
+      const calls: string[][] = [], prompts: string[] = [], visible: string[] = []
+      const nextHuman = mode === 'newTurn' || mode === 'queued'
+      const run = query({
+        messages: initial, systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
+        querySource: 'sdk', maxTurns: 5, toolUseContext: context,
+        canUseTool: async (tool, input) => tool.name === 'ResearchStudy' && mode !== 'denied'
+          ? { behavior: 'allow', updatedInput: input }
+          : { behavior: 'deny', message: 'Denied.', decisionReason: { type: 'other', reason: 'Test denial' } },
+        deps: {
+          async *callModel({ messages, tools }) {
+            calls.push(tools.map(tool => tool.name))
+            prompts.push(JSON.stringify(messages))
+            if (calls.length === 1) {
+              const draft = createAssistantMessage({ content: 'Initial unverified claim.' })
+              draft.message.stop_reason = 'end_turn'
+              yield draft
+            } else if (calls.length === 2) {
+              yield createAssistantMessage({ content: 'Preliminary unverified claim.' })
+              yield createAssistantMessage({ content: [{ type: 'tool_use', name: 'ResearchStudy', id: 'measure',
+                input: { action: 'analyze', source, objective: 'a', columns: {
+                  reference: mode === 'revise' ? 'absent' : 'observed', estimate: 'predicted',
+                } } }] })
+              if (mode === 'cancel') context.abortController.abort('interrupt')
+            } else if (calls.length === 3 && !nextHuman) {
+              yield createAssistantMessage({ content: 'Review unverified claim.' })
+              yield review
+            } else yield createAssistantMessage({ content: 'No further work.' })
+          },
+          microcompact: async messages => {
+            if (calls.length !== 2) return { messages }
+            if (mode === 'newTurn') return { messages: [...messages, createUserMessage({ content: stop })] }
+            if (mode === 'queued') return { messages: [...messages, queued] }
+            if (mode === 'notification') return { messages: [...messages, createAttachmentMessage({
+              type: 'queued_command', commandMode: 'task-notification', prompt: 'Background status.',
+            })] }
+            return { messages }
+          },
+          autocompact: async () => calls.length === 2 && mode === 'compact' ? { compactionResult: {
+            boundaryMarker: createCompactBoundaryMessage('auto', 90_000),
+            summaryMessages: [createUserMessage({ content: 'Summary only.', isCompactSummary: true })],
+            attachments: [], hookResults: [],
+          } } : {},
+          uuid: randomUUID,
+        },
+      })
+      for await (const row of run) {
+        if (row.type === 'assistant' || row.type === 'stream_event') visible.push(JSON.stringify(row))
+      }
+      const original = ['ResearchStudy', 'Write', 'Read']
+      const tail = mode === 'compact' || mode === 'cancel' ? [] : nextHuman ? [original] : [['ResearchStudy'], []]
+      expect(calls).toEqual([original, ['ResearchStudy'], ...tail])
+      expect(visible.join('')).not.toContain('unverified claim.')
+      expect(prompts.join('')).not.toContain('unverified claim.')
+      if (nextHuman) {
+        expect(prompts.at(-1)).toContain(stop)
+        expect(prompts.at(-1)).not.toContain('Active ResearchStudy.')
+      }
+      if (mode === 'cancel') expect(visible.join('')).not.toContain('measure')
+      if (mode === 'compact') expect(visible.join('')).toContain('isApiErrorMessage')
     }
 
     const { studyInput, runStudyAction } = await import('../tools/ResearchStudyTool/study.js')

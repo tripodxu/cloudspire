@@ -59,8 +59,13 @@ export function createStudyDeliveryGuard() {
 export async function* guardStudyRetry(
   stream: AsyncIterable<Visible | SystemAPIErrorMessage | SystemStreamingFallbackMessage>,
   valid: (input: unknown) => boolean, denied: () => AssistantMessage,
+  feasibilitySignal?: AbortSignal,
 ) {
   const preview = createStudyDeliveryGuard()
+  // A feasibility response is either an explanation or one proposed step.
+  // A preamble to a tool cannot report its result yet. Hold both text
+  // representations before they enter the transcript or the next request.
+  const prose = feasibilitySignal && createStudyDisplay(text => text, true)
   let request: AssistantMessage | undefined
   let streamedId: string | undefined
   let blocked = false
@@ -68,6 +73,7 @@ export async function* guardStudyRetry(
   const interrupted = (reason: string | null | undefined) =>
     reason === 'refusal' || reason === 'pause_turn' || reason === 'max_tokens' || reason === 'model_context_window_exceeded'
   for await (const row of stream) {
+    if (feasibilitySignal?.aborted) return
     if (row.type === 'system') {
       yield row
       continue
@@ -94,8 +100,13 @@ export async function* guardStudyRetry(
       }
     }
     const visible = preview.project(row)
-    if (visible) yield visible
+    if (!visible) continue
+    if (prose) yield* prose.push(visible)
+    else yield visible
   }
+  if (feasibilitySignal?.aborted) return
+  if (prose) yield* prose.finish(!!request || !!streamedId || blocked || !!failed)
+  if (feasibilitySignal?.aborted) return
   if (failed) yield failed
   else if (blocked || (streamedId && !request)) yield denied()
   else if (request) yield request

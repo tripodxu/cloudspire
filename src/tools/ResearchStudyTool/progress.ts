@@ -260,11 +260,17 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   const input = plan.input as { purpose?: string, deliverable?: string }
   if (input.purpose !== 'analysis' || input.deliverable) return
 
+  function queuedPrompt(row: Message) {
+    return row.type === 'attachment' && row.attachment.type === 'queued_command' &&
+      row.attachment.commandMode === 'prompt' && !row.attachment.isMeta &&
+      (!row.attachment.origin || row.attachment.origin.kind === 'human')
+  }
   // A failed or unpaired call, even one omitted by the receipt collector,
   // could represent a denial. Never open another attempt in that case.
   let calls = 0
   for (let i = rows.findLastIndex(isRecallPrompt) + 1; i < rows.length; i++) {
     const row = rows[i]!
+    if (queuedPrompt(row)) return
     if (row.type === 'assistant') {
       if (row.isApiErrorMessage) return
       calls += parts(row).filter(block => block.type === 'tool_use').length
@@ -295,7 +301,17 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   const turn = rows.findLast(isRecallPrompt)?.uuid
   return {
     message: feasibilityNote(sources),
-    current: (messages: Message[]) => !!turn && messages.findLast(isRecallPrompt)?.uuid === turn,
+    turnStatus(messages: readonly Message[]) {
+      // A summary can remove the original task or expose an older prompt.
+      // Only a later human request can start a different task.
+      const start = messages.findLastIndex(row => row.uuid === turn && isRecallPrompt(row))
+      if (!turn || start < 0) return 'missing'
+      for (let i = start + 1; i < messages.length; i++) {
+        const row = messages[i]!
+        if ((isRecallPrompt(row) && row.uuid) || queuedPrompt(row)) return 'new'
+      }
+      return 'current'
+    },
     allows(input: Record<string, unknown>) {
       return (input.action === 'analyze' || input.action === 'series') &&
         typeof input.objective === 'string' && ids.includes(input.objective) &&

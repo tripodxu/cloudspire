@@ -802,14 +802,19 @@ async function* queryLoop(
           const discardedWrite = retryStudy && getDiscardedStudyWrite(retryStudy)
           const budget = nextStudyBudget(turnCount)
           const sharedAttempts = toolUseContext.apiAttemptBudget
-          if (feasibilityCheck && !feasibilityCheck.current(messagesForQuery)) feasibilityCheck = undefined
+          if (feasibilityCheck && toolUseContext.abortController.signal.aborted) break
+          const checkTurn = feasibilityCheck?.turnStatus(messagesForQuery)
+          if (checkTurn === 'new') {
+            feasibilityCheck = undefined
+            retryStudy = undefined
+          }
           // A replacement can consume at most one calculation, one review
           // and one tool-free answer. It cannot open a new research branch.
           const remaining = discardedWrite ? 1 : !feasibilityCheck ? budget
             : Math.max(1, Math.min(feasibilityTurns--, budget ?? Infinity, sharedAttempts?.remaining ?? Infinity))
           const checkTable = !!feasibilityCheck && !!retryStudy
           const checkReview = !!feasibilityCheck && !retryStudy && remaining === 2
-          const requestMessages = projection?.messages ?? (checkTable ? [
+          const requestMessages = projection?.messages ?? (checkTurn === 'new' ? messagesForQuery : checkTable ? [
             ...messagesForQuery,
             createUserMessage({ isMeta: true, content: '<system-reminder>\n' + feasibilityCheck!.message + '\n</system-reminder>' }),
           ] : withStudyReminder(
@@ -828,7 +833,7 @@ async function* queryLoop(
           // checkpoint we can only report, once, without any tools.
           const closeFile = discardedWrite && activeStudy && budget !== undefined &&
             (!sharedAttempts || sharedAttempts.remaining >= 1)
-          if (feasibilityCheck && !retryTool && remaining !== 1) {
+          if (checkTurn === 'missing' || (feasibilityCheck && !retryTool && (checkTable || remaining !== 1))) {
             // A projected or incomplete history is no longer eligible. Do
             // not replay the discarded proposal or restore ordinary tools.
             yield createAssistantAPIErrorMessage({ content: emptyStudyResponse(messagesForQuery), error: 'unknown' })
@@ -861,7 +866,7 @@ async function* queryLoop(
             (typeof chosenEffort === 'string' && isEffortLevel(chosenEffort)))
           // Planning nudges do not opt a conversation into study control
           // flow. Keep projected contexts and restricted retries unchanged.
-          mayResumeReport = !!filter && !activeStudy && !projection && !retryStudy &&
+          mayResumeReport = checkTurn !== 'new' && !!filter && !activeStudy && !projection && !retryStudy &&
             !toolUseContext.agentId && !!nativeStudyTool(modelTools)
           let promptMessages = mayResumeReport
             ? withStudyPlanning(requestMessages, remaining, maxOutputTokensRecoveryCount > 0)
@@ -942,7 +947,7 @@ async function* queryLoop(
               (!feasibilityCheck || (checkTable ? feasibilityCheck.allows(parsed.data) : parsed.data.action === 'review'))
           }, () => createAssistantAPIErrorMessage({
             content: 'The replacement did not contain a single valid read-only research step. No replacement action was run.',
-          })) : responseStream
+          }), feasibilityCheck ? toolUseContext.abortController.signal : undefined) : responseStream
           for await (const rawEvent of stream) {
             if (contextRevoked) break
             if (rawEvent.type === 'stream_event') studyResponse?.observe(rawEvent)
