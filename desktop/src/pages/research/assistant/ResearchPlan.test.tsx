@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import type { UIMessage } from '@/types/chat'
 import { useResearchChannel } from './channel'
 import { ResearchPlan } from './ResearchPlan'
+import { studyPath } from './studyPath'
 import { planResearch, type ResearchRequest } from './intent'
 
 const question = '夜间温差的趋势有多稳定？'
@@ -16,17 +17,259 @@ const user: UIMessage = {
 const goal = { id: 't', question: '是否存在稳定趋势？', alternative: '观测站点迁移', test: '按同一批站点重算趋势' }
 const plan: UIMessage = {
   type: 'tool_use', id: 'p', toolName: 'ResearchStudy', toolUseId: 'test', timestamp: 2,
-  input: { action: 'plan', objectives: [goal] },
+  input: { action: 'plan', purpose: 'analysis', objectives: [goal] },
 }
 const result: UIMessage = {
   type: 'tool_result', id: 'r', toolUseId: 'test', timestamp: 3, isError: false,
   content: JSON.stringify({ action: 'plan', status: 'planned', objectives: ['t'], raw: 'not displayed' }),
 }
+const pair = (id: string, input: object, receipt: object): UIMessage[] => [
+  { type: 'tool_use', id, toolName: 'ResearchStudy', toolUseId: id, input, timestamp: 4 },
+  { type: 'tool_result', id: id + '-result', toolUseId: id, isError: false, timestamp: 5,
+    content: [{ type: 'text', text: JSON.stringify(receipt) }] },
+]
+const assessment = (id: string, verdict: string) => ({
+  id, verdict, claim: 'Private claim', limitation: 'Private gap',
+  ...(['supported', 'refuted'].includes(verdict) && {
+    basis: { id: (id === 't' ? 'a' : 'd').repeat(24), metric: 'mean' }, check: { id: 'b'.repeat(24), quote: 'Private observation' },
+  }),
+})
+const proof = (id: string, verdict: string) => ({
+  id, verdict, links: ['supported', 'refuted'].includes(verdict) ? [
+    { id: (id === 't' ? 'a' : 'd').repeat(24), via: 'calculation', metric: 'mean', value: 7 },
+    { id: 'b'.repeat(24), via: 'excerpt', start: 0, end: 19 },
+  ] : [],
+})
+const review = (verdict: string, record = proof('t', verdict)) => pair('review',
+  { action: 'review', assessments: [assessment('t', verdict)] },
+  { action: 'review', status: ['supported', 'refuted'].includes(verdict) ? 'reviewed' : 'partial',
+    blocked: Number(verdict === 'blocked'), assessments: [record], readBack: 0 })
 
 beforeEach(() => useSettingsStore.setState({ locale: 'zh' }))
 afterEach(() => {
   cleanup()
   useResearchChannel.setState({ active: undefined })
+})
+
+it('keeps a plan distinct from a check and withdraws an old verdict on a later failed or pending review', () => {
+  const initial: UIMessage[] = [user, plan, result,
+    { type: 'assistant_text', id: 'answer', content: '已核验，证据支持。', timestamp: 3 }]
+  const card = (...messages: UIMessage[]) => <ResearchPlan messages={[...initial, ...messages]} sessionId="chat" running={false} />
+  const { rerender } = render(card())
+  const status = screen.getByRole('status')
+  expect(status).toHaveTextContent('仅有计划')
+  expect(screen.getByRole('region')).toHaveTextContent('已收到 1 条研究回执')
+  const checked = review('supported')
+  rerender(card(...checked))
+  expect(status).toHaveTextContent('记录已核对')
+  expect(screen.getByRole('listitem')).toHaveTextContent('复核支持')
+  expect(screen.getByRole('region')).not.toHaveTextContent(/Private|aaaaaaaa/)
+  const correction = pair('correction', { action: 'review', assessments: [assessment('t', 'refuted')] },
+    { action: 'review', status: 'revise', issues: [{ code: 'reversal', objective: 't' }] })
+  rerender(card(...checked, ...correction))
+  expect(status).toHaveTextContent('复核需修正')
+  expect(screen.getByRole('region')).not.toHaveTextContent('复核支持')
+  for (const next of [
+    [correction[0]!],
+    [correction[0]!, { ...correction[1]!, isError: true } as UIMessage],
+    [{ ...correction[0]!, status: 'stopped' } as UIMessage, correction[1]!],
+  ]) {
+    rerender(card(...checked, ...next))
+    expect(status).toHaveTextContent('待核验')
+    expect(screen.getByRole('region')).not.toHaveTextContent('复核支持')
+  }
+})
+
+it('uses the complete repair receipt in plan order and identifies open goals without repeating claims', () => {
+  const ticket = 'c'.repeat(24)
+  const ids = ['t', 'failed', 'uncertain', 'counter']
+  const verdicts = ['supported', 'blocked', 'inconclusive', 'refuted']
+  const goals = ids.map(id => ({ ...goal, id, question: '检验目标 ' + id }))
+  const start = pair('plan', { action: 'plan', purpose: 'analysis', objectives: goals },
+    { action: 'plan', status: 'planned', objectives: ids })
+  const rejected = pair('first', { action: 'review', assessments: ids.map((id, i) => assessment(id, verdicts[i]!)) },
+    { action: 'review', status: 'revise', issues: [{ objective: 'uncertain', code: 'quote' }],
+      repair: { id: ticket, keep: ['t', 'failed', 'counter'], replace: ['uncertain'] } })
+  const repaired = pair('second', { action: 'review', resume: ticket, assessments: [assessment('uncertain', 'inconclusive')] },
+    { action: 'review', status: 'partial', blocked: 1, assessments: ids.map((id, i) => proof(id, verdicts[i]!)).reverse() })
+  const { rerender } = render(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...rejected, ...repaired]} />)
+  expect(screen.getByRole('status')).toHaveTextContent('4 项中 2 项待补')
+  const items = screen.getAllByRole('listitem')
+  for (const [index, label] of ['复核支持', '受阻', '证据不足', '复核反驳'].entries()) expect(items[index]).toHaveTextContent(label)
+  expect(screen.getByRole('region')).not.toHaveTextContent(/Private|cccccccc/)
+  const inspect = pair('inspect', { action: 'inspect' },
+    { action: 'inspect', status: 'working', recheck: { objectives: ['t'], reports: [] } })
+  rerender(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...rejected, ...repaired, ...inspect]} />)
+  expect(screen.getByRole('status')).toHaveTextContent('4 项中 3 项待补')
+  expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('待核验')
+  expect(screen.getAllByRole('listitem')[3]).toHaveTextContent('复核反驳')
+  rerender(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...repaired]} />)
+  expect(screen.getByRole('region')).not.toHaveTextContent(/复核支持|复核反驳/)
+})
+
+it('carries a repair across serial evidence gathering but a failed, parallel or repeated review consumes it', () => {
+  const ids = ['a', 'b']
+  const source = 'f'.repeat(24)
+  const metric = 'paired.mae'
+  const score = (id: string) => pair('compute-' + id,
+    { action: 'analyze', objective: id, source, columns: { reference: 'observed', estimate: 'model' } },
+    { action: 'analyze', status: 'computed', id: id.repeat(24), statistics: { paired: { mae: 3 } } })
+  const row = (id: string, from = id) => ({ ...assessment(id, 'inconclusive'), basis: { id: from.repeat(24), metric } })
+  const repair = { id: 'c'.repeat(24), keep: ['a'], replace: ['b'] }
+  const initial = [user, ...pair('start', { action: 'plan', purpose: 'analysis', objectives: ids.map(id => ({ ...goal, id })) },
+    { action: 'plan', status: 'planned', objectives: ids }), ...score('a'),
+    ...pair('first', { action: 'review', assessments: [row('a'), row('b', 'a')] },
+      { action: 'review', status: 'revise', issues: [{ code: 'objective', objective: 'b', link: 'basis' }], repair })]
+  const resume = (key: string) => pair(key, { action: 'review', resume: repair.id, assessments: [row('b')] },
+    { action: 'review', status: 'partial', blocked: 0, assessments: ids.map(id => ({
+      id, verdict: 'inconclusive', links: [{ id: id.repeat(24), via: 'calculation', metric, value: 3 }],
+    })) })
+  const computed = score('b')
+  const patched = resume('second')
+  const [retry, retried] = resume('retry')
+  const path = (...steps: UIMessage[]) => studyPath([...initial, ...steps])?.review
+  expect(path(...computed)).toEqual({ status: 'unverified' })
+  expect(path(...computed, ...patched)).toMatchObject({ status: 'checked', open: 2 })
+  const field = { variable: 'wind_speed', unit: 'm/s', statistic: 'instant', end: '2024-04-12T03:00Z',
+    level: { type: 'height', value: 10, unit: 'm' }, space: { support: 'station', id: 'S' }, coverage: { valid: 2, expected: 2 } }
+  const compare = pair('align', { action: 'compare', objective: 'b', source, comparison: { left: field, right: field } },
+    { action: 'compare', status: 'compatible' })
+  const control = { objective: 'b', source: 'd'.repeat(24), step: 'control' }
+  const trial = pair('control', { action: 'trial', ...control },
+    { action: 'trial', status: 'recorded', trial: { ...control, state: 'observed', repairs: 0 } })
+  expect(path(...compare, ...computed, ...trial, ...patched)).toMatchObject({ status: 'checked', open: 2 })
+  expect(path(...computed, ...patched, retry!, retried!)).toEqual({ status: 'unverified' })
+  expect(path(...computed, retry!, { ...retried!, isError: true } as UIMessage, ...patched)).toEqual({ status: 'unverified' })
+  expect(path(...computed, retry!, ...patched, retried!)).toEqual({ status: 'unverified' })
+  expect(path(computed[0]!, ...patched, computed[1]!)).toEqual({ status: 'unverified' })
+})
+
+it('keeps diagnostic calculations and observations open, never as support or refutation', () => {
+  const utc = '2024-04-12T03:00Z'
+  const basis = { id: 'd'.repeat(24), metric: 'combined.value', value: -3 }
+  const point = { utc: '2024-04-12T03:00:00.000Z', value: 4, row: 2 }
+  const initial = [user, ...pair('start', { action: 'plan', purpose: 'analysis', objectives: [{ ...goal, matchFields: true }] },
+    { action: 'plan', status: 'planned', objectives: ['t'] }),
+    ...pair('point', { action: 'series', objective: 't', source: 'e'.repeat(24), series: {
+      time: 'time', value: 'model', stepMinutes: 60, stamp: 'instant', at: [utc],
+      combine: { column: 'observed', operation: 'difference' },
+    } }, { action: 'series', status: 'computed', id: basis.id, scope: 'diagnostic',
+      statistics: { combined: { value: -3 }, points: { p0: { ...point, status: 'ok' } } } })]
+  function card(verdict: string) {
+    const outcome = pair('judge', { action: 'review', assessments: [{ ...assessment('t', verdict), basis }] },
+      { action: 'review', status: verdict === 'inconclusive' ? 'partial' : 'reviewed', blocked: 0, assessments: [{
+        id: 't', verdict, links: [{ ...basis, via: 'calculation', scope: 'diagnostic' }, ...proof('t', verdict).links.slice(1)],
+      }] })
+    return <ResearchPlan sessionId="chat" running={false} messages={[...initial, ...outcome]} />
+  }
+  const { rerender } = render(card('inconclusive'))
+  expect(screen.getByRole('status')).toHaveTextContent('1 项中 1 项待补')
+  expect(screen.getByRole('listitem')).toHaveTextContent('证据不足')
+  const blocked = pair('blocked', { action: 'review', assessments: [{ ...assessment('t', 'blocked'),
+    basis: { id: basis.id, observation: { column: 'model', utc, value: 4 } } }] },
+    { action: 'review', status: 'partial', blocked: 1, assessments: [{ id: 't', verdict: 'blocked', links: [
+      { id: basis.id, via: 'observation', scope: 'diagnostic', metric: 'points.p0.value', ...point },
+    ] }] })
+  rerender(<ResearchPlan sessionId="chat" running={false} messages={[...initial, ...blocked]} />)
+  expect(screen.getByRole('listitem')).toHaveTextContent('受阻')
+  for (const verdict of ['supported', 'refuted']) {
+    rerender(card(verdict))
+    expect(screen.getByRole('status')).toHaveTextContent('待核验')
+    expect(screen.getByRole('listitem')).not.toHaveTextContent(/复核支持|复核反驳/)
+  }
+})
+
+it('does not apply a late inspection of old originals to the replacement review', () => {
+  const [inspect, stale] = pair('inspect', { action: 'inspect' },
+    { action: 'inspect', status: 'working', recheck: { objectives: ['t'], reports: [] } })
+  const id = 'e'.repeat(24)
+  const updated = pair('analyze', { action: 'analyze', source: 'c'.repeat(24), objective: 't',
+    columns: { reference: 'observed', estimate: 'model' } },
+    { action: 'analyze', status: 'computed', id, statistics: { paired: { mae: 3 } } })
+  const basis = { id, metric: 'paired.mae' }
+  const checked = pair('fresh', { action: 'review', assessments: [{ ...assessment('t', 'supported'), basis }] },
+    { action: 'review', status: 'reviewed', blocked: 0, assessments: [{ id: 't', verdict: 'supported',
+      links: [{ ...basis, via: 'calculation', value: 3 }, proof('t', 'supported').links[1]] }] })
+  const before = [user, plan, result, ...review('supported')]
+  const current = [...updated, ...checked]
+  const open = (...steps: UIMessage[]) => studyPath([...before, ...steps])?.review
+  expect(open(inspect!, ...current, stale!)).toMatchObject({ status: 'checked', open: 0 })
+  expect(open(...current, inspect!, stale!)).toMatchObject({ status: 'checked', open: 1 })
+})
+
+it('matches the requested metric and optional exact value within a calculation receipt', () => {
+  const id = 'a'.repeat(24)
+  function status(metric: string, value?: number) {
+    const basis = { id, metric, value }
+    return studyPath([user, plan, result, ...pair('review',
+      { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis }] },
+      { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
+        links: [{ id, via: 'calculation', metric: 'paired.mae', value: 3 }] }] })])?.review?.status
+  }
+  expect(status('paired.mae')).toBe('checked')
+  expect(status('paired.mae', 3)).toBe('checked')
+  expect(status('paired.rmse', 3)).toBe('unverified')
+  expect(status('paired.mae', 4)).toBe('unverified')
+})
+
+it('matches a point to its value, instant and available series column across equivalent time zones', () => {
+  const id = 'a'.repeat(24), utc = '2024-06-10T04:00:00.000Z'
+  const point = { utc, row: 2, value: 4 }
+  const series = pair('series', { action: 'series', objective: 't', source: 'b'.repeat(24),
+    series: { time: 'time', stamp: 'instant', value: 'model', stepMinutes: 60, at: ['2024-06-10T04:00Z'] } },
+    { action: 'series', status: 'computed', id, statistics: { points: { p0: { ...point, status: 'ok' } } } })
+  function status(change: object) {
+    const basis = { id, observation: { column: 'model', utc, value: 4, ...change } }
+    return studyPath([user, plan, result, ...series, ...pair('review',
+      { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis }] },
+      { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
+        links: [{ id, via: 'observation', metric: 'points.p0.value', ...point }] }] })])?.review?.status
+  }
+  expect(status({})).toBe('checked')
+  expect(status({ utc: '2024-06-10T12:00+08:00' })).toBe('checked')
+  for (const change of [{ value: 5 }, { column: 'observed' }, { utc: '2024-06-10T12:00Z' }, { utc: '2024-06-10T04:00-00:00' }]) {
+    expect(status(change)).toBe('unverified')
+  }
+})
+
+it('rejects foreign, incomplete, mismatched and unsupported verdicts without crediting a claimed calculation', () => {
+  const data = proof('t', 'supported')
+  const card = (...steps: UIMessage[]) =>
+    <ResearchPlan sessionId="chat" running={false} messages={[user, plan, result, ...steps]} />
+  const { rerender } = render(card())
+  const wrong = review('supported', { ...data, links: data.links.map(link => ({ ...link, id: 'e'.repeat(24) })) })
+  const [call, returned] = review('supported')
+  const [parallel, parallelResult] = review('refuted').map(row => ({ ...row, toolUseId: 'other' }))
+  for (const steps of [
+    review('supported', { ...data, id: 'other' }), review('supported', proof('t', 'refuted')),
+    wrong, [call!, parallel!, returned!, parallelResult!],
+    review('supported', { ...data, links: [] }), review('supported', { ...data, links: data.links.slice(0, 1) }),
+    review('supported').map(item => ({ ...item, parentToolUseId: 'child' })),
+    review('supported').reverse(),
+  ]) {
+    rerender(card(...steps))
+    expect(screen.getByRole('region')).not.toHaveTextContent(/记录已核对|复核支持|复核反驳/)
+  }
+})
+
+it('binds a retained paper to the failed side, current ticket and two located original bodies', () => {
+  const first = { id: '1'.repeat(24), quote: 'Private first passage.', paper: { title: 'First study', doi: '10.0000/first' } }
+  const second = { id: '2'.repeat(24), quote: 'Private second passage.', paper: { title: 'Second study', doi: '10.0000/second' } }
+  const start = pair('plan', { action: 'plan', purpose: 'literature', objectives: [goal] },
+    { action: 'plan', status: 'planned', objectives: ['t'] })
+  const row = { id: 't', verdict: 'supported', claim: 'Private statement' }
+  const repair = { id: 'c'.repeat(24), keep: [], replace: ['t'], reuse: [{ id: 't', link: 'basis' }] }
+  function path(failed = 'check', section = 'body') {
+    const rejected = pair('r1', { action: 'review', assessments: [{ ...row, basis: first, check: { ...second, quote: 'Wrong quote.' } }] },
+      { action: 'review', status: 'revise', issues: [{ code: 'quote', objective: 't', link: failed }], repair })
+    const checked = pair('r2', { action: 'review', resume: repair.id, assessments: [{ ...row, reuse: 'basis', check: second }] },
+      { action: 'review', status: 'reviewed', blocked: 0, assessments: [{ id: 't', verdict: 'supported',
+        links: [first, second].map(({ id }) => ({ id, via: 'paper', paper: 'located', section, line: 7, endLine: 8 })) }] })
+    return studyPath([user, ...start, ...rejected, ...checked])?.review?.status
+  }
+  expect(path()).toBe('checked')
+  expect(path('basis')).toBe('unverified')
+  expect(path('check', 'abstract')).toBe('unverified')
 })
 
 it('uses the language of the question for tentative steps and the source panel without changing the desktop setting', async () => {

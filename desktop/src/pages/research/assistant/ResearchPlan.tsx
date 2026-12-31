@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
 import { useChatStore } from '@/stores/chatStore'
@@ -13,6 +14,13 @@ import { useResearchChannel } from './channel'
 import { presentObjective, studyPath, type StudyPath } from './studyPath'
 
 type Props = { sessionId: string; messages: readonly UIMessage[]; running: boolean }
+
+const decisions = {
+  supported: { key: 'research.plan.supported', tone: 'success' },
+  refuted: { key: 'research.plan.refuted', tone: 'info' },
+  inconclusive: { key: 'research.plan.inconclusive', tone: 'warning' },
+  blocked: { key: 'research.plan.blocked', tone: 'neutral' },
+} as const
 
 export function ResearchPlan({ sessionId, messages, running }: Props) {
   const turn = useResearchChannel(s => s.active?.sessionId === sessionId && s.active.enabled ? s.active.turn : undefined)
@@ -54,9 +62,13 @@ function Plan({ sessionId, path, request, running, interrupted }: {
   const goals = path?.objectives ?? []
   const original = goals.some(({ question, alternative, test }) =>
     [question, alternative, test].some(field => needsChineseTranslation(field, language)))
-  const receipts = path?.steps.filter(step => step.result && !step.result.isError && step.call.status !== 'stopped').length
+  const receipts = path?.receipts
+  const review = path?.review
+  const state = !review ? 'research.plan.only' : review.status === 'revise' ? 'research.plan.revise'
+    : review.status === 'unverified' ? 'research.tree.status.unverified' : 'study.reviewed'
   const status = interrupted ? t('research.plan.incomplete') : !path ? t(request?.localOnly ? 'research.plan.local' : 'research.plan.source')
-    : goals.length ? t('research.plan.count', { count: goals.length })
+    : review?.status === 'checked' && review.open ? t('study.openItems', { total: goals.length, pending: review.open })
+    : goals.length ? t(state) + ' · ' + t('research.plan.count', { count: goals.length })
     : t(running ? 'research.plan.preparing' : 'research.plan.missing')
 
   return <section aria-label={t('research.plan.title')} data-testid="research-plan"
@@ -81,8 +93,14 @@ function Plan({ sessionId, path, request, running, interrupted }: {
         <ol className="list-decimal space-y-2 ps-4 marker:tabular-nums">
           {goals.map(goal => {
             const item = presentObjective(goal, language)
+            const verdict = review?.status === 'checked' && review.verdicts.get(item.id)
             return <li key={item.id} className="ps-1">
-              <p className="font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <p className="min-w-0 font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
+                {review?.status === 'checked' && (verdict
+                  ? <Badge tone={decisions[verdict].tone}>{t(decisions[verdict].key)}</Badge>
+                  : <Badge variant="outline">{t('research.tree.status.unverified')}</Badge>)}
+              </div>
               <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
               <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>
             </li>

@@ -625,7 +625,7 @@ async function assistantQuestionOnly() {
   await wait(contains(plan + ' ol[aria-label="拟进行"]', '盘点资料，核对来源和可用范围') +
     ' && !' + contains(plan, '条研究回执') + ' && ' + composer)
   await shot('question-planning')
-  await wait([objective.question, objective.alternative, objective.test, '已收到 1 条研究回执']
+  await wait([objective.question, objective.alternative, objective.test, '仅有计划', '已收到 1 条研究回执']
     .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, '公开文献 1') +
     ' && ' + contains(status, '公开仓库 1') + ' && !' + contains(status, '检索中…'))
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')

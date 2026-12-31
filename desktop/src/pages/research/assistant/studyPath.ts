@@ -1,17 +1,53 @@
 import { z } from 'zod/v4'
 import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
+import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
+import { reviewCounts } from '../../../../../src/shared/researchReview'
 import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
 import type { UIMessage } from '@/types/chat'
+import { studyResultSummary } from '@/components/chat/toolCallPresentation'
 
 type Call = Extract<UIMessage, { type: 'tool_use' }>
 type Result = Extract<UIMessage, { type: 'tool_result' }>
 const note = z.string().trim().min(2).max(600)
-const objective = z.object({
-  id: z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/), question: note, alternative: note, test: note,
-})
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
+const objective = z.object({ id, question: note, alternative: note, test: note })
 const accepted = z.object({ action: z.literal('plan'), status: z.literal('planned'), objectives: z.array(z.string()).max(8) })
-const plan = z.object({ action: z.literal('plan'), objectives: z.array(objective).min(1).max(8) })
+const plan = z.object({
+  action: z.literal('plan'), purpose: z.enum(['analysis', 'literature', 'design']), objectives: z.array(objective).min(1).max(8),
+})
+const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
+const column = z.string().min(1).max(128)
+const series = z.object({ series: z.object({ value: z.string().trim().pipe(column) }) })
+const utc = z.string().min(1).max(32)
+const metric = z.string().max(96).optional()
+const link = z.object({
+  id: receiptId, quote: z.string().optional(), paper: z.object({ title: z.string() }).optional(),
+  metric, value: z.number().optional(), observation: z.object({ column, utc, value: z.number() }).optional(),
+})
+const side = z.enum(['basis', 'check'])
+const verdict = z.enum(['supported', 'refuted', 'inconclusive', 'blocked'])
+const request = z.object({
+  action: z.literal('review'), resume: receiptId.optional(),
+  assessments: z.array(z.object({
+    id, verdict, claim: note, limitation: note.optional(), basis: link.optional(), check: link.optional(),
+    papers: z.array(link).min(1).max(8).optional(), reuse: side.optional(),
+  })).min(1).max(8),
+})
+const ticket = z.object({
+  id: receiptId, keep: z.array(id).max(8), replace: z.array(id).min(1).max(8),
+  reuse: z.array(z.object({ id, link: side })).max(8).optional(),
+})
+const correction = z.object({
+  repair: ticket,
+  issues: z.array(z.object({ objective: id, link: z.string().optional() })).min(1).max(256),
+})
+const recheck = z.object({ objectives: z.array(id).max(8) })
+const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional() })
+const assessment = z.object({ id, verdict, links: z.array(proof).max(8) })
+type Rows = z.infer<typeof request>['assessments']
+type Repair = { ticket: z.infer<typeof ticket>, rows: Rows }
+type Verdict = z.infer<typeof verdict>
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -24,14 +60,15 @@ export type StudyPath = {
   question: string
   steps: { call: Call; result?: Result }[]
   objectives: Objective[]
+  receipts: number
+  review?: { status: 'unverified' | 'revise' } | { status: 'checked'; open: number; verdicts: Map<string, Verdict> }
   sourceIndex?: ResearchIndex
   awaiting?: boolean
 }
 
-function objectives(call: Call, result: Result) {
-  if (result.isError || call.status === 'stopped') return
-  const parsed = plan.safeParse(call.input)
-  if (!parsed.success) return
+function receiptData(call: Call, result: Result) {
+  if (result.isError || call.status === 'stopped' || call.isPending ||
+      (call.originalToolUseId && result.originalToolUseId && call.originalToolUseId !== result.originalToolUseId)) return
   let data = result.content
   if (Array.isArray(data)) {
     if (data.length !== 1 || data[0]?.type !== 'text') return
@@ -41,12 +78,111 @@ function objectives(call: Call, result: Result) {
     if (data.length > 32768) return
     try { data = JSON.parse(data) } catch { return }
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return
+  const action = (call.input as { action?: unknown } | null)?.action
+  // Share the timeline's known action/status pairs. An unknown object or an
+  // unpaired result is neither a receipt count nor a review decision.
+  if (studyResultSummary(action, { content: data, isError: false }, key => key)) return data as Record<string, unknown>
+}
+
+function confirmedPlan(call: Call, data: unknown) {
+  const parsed = plan.safeParse(call.input)
+  if (!parsed.success) return
   const receipt = accepted.safeParse(data)
   const items = parsed.data.objectives
   if (!receipt.success || items.length !== receipt.data.objectives.length ||
       new Set(receipt.data.objectives).size !== items.length ||
       items.some((item, i) => item.id !== receipt.data.objectives[i])) return
-  return items
+  return parsed.data
+}
+
+function sameIds(values: string[], expected: string[]) {
+  return values.length === expected.length && new Set(values).size === values.length && values.every(id => expected.includes(id))
+}
+
+function offeredRepair(rows: Rows, ids: string[], data: Record<string, unknown>): Repair | undefined {
+  const parsed = correction.safeParse(data)
+  if (!parsed.success) return
+  const { repair, issues } = parsed.data
+  if (!sameIds([...repair.keep, ...repair.replace], ids) ||
+      !sameIds(repair.replace, [...new Set(issues.map(issue => issue.objective))])) return
+  // Reuse is limited to the unaffected original passage opposite a failed
+  // link. Neither the failed passage nor an unrelated source can be carried.
+  for (const { id, link } of repair.reuse ?? []) {
+    const retained = rows.find(row => row.id === id)?.[link]
+    const bad = new Set(issues.filter(issue => issue.objective === id && issue.link).map(issue => issue.link))
+    if (!retained?.paper || !retained.quote || bad.size !== 1 || !bad.has(link === 'basis' ? 'check' : 'basis')) return
+  }
+  return { ticket: repair, rows }
+}
+
+// A repair replaces only named rows. Retained goals are still present in the
+// native result. A patch alone, or a ticket from a different turn, proves nothing.
+function requestedRows(input: unknown, ids: string[], prior?: Repair): Rows | undefined {
+  const parsed = request.safeParse(input)
+  if (!parsed.success) return
+  const { assessments, resume } = parsed.data
+  if (!sameIds(assessments.map(row => row.id), resume ? prior?.ticket.replace ?? [] : ids)) return
+  if (!resume) return assessments.some(row => row.reuse) ? undefined : assessments
+  if (!prior || prior.ticket.id !== resume) return
+  const rows = prior.rows.slice()
+  for (const row of assessments) {
+    const index = rows.findIndex(item => item.id === row.id)
+    if (index < 0) return
+    const reuse = row.reuse
+    if (reuse) {
+      if (row.papers || row[reuse] || !rows[index]![reuse] ||
+          !prior.ticket.reuse?.some(entry => entry.id === row.id && entry.link === reuse)) return
+      row[reuse] = rows[index]![reuse]
+    }
+    rows[index] = row
+  }
+  return rows
+}
+
+function instant(label?: string) {
+  return label && !label.endsWith('-00:00') ? trialInstant(label.replace(/(T\d\d:\d\d:\d\d)\.000Z$/, '$1Z')) : null
+}
+
+// An ID can name many metrics or instants. Compare what the receipt actually
+// returns. Point columns are carried by the preceding series call, not its proof.
+function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof proof>, columns: ReadonlyMap<string, string>) {
+  if (!ref || ref.id !== result.id) return false
+  if (ref.observation || result.via === 'observation') {
+    if (!ref.observation || result.via !== 'observation' || ref.metric || ref.value !== undefined || ref.quote || ref.paper) return false
+    const when = instant(ref.observation.utc)
+    const name = columns.get(ref.id)
+    return when !== null && when === instant(result.utc) && ref.observation.value === result.value &&
+      (name === undefined || name === ref.observation.column)
+  }
+  if (ref.metric !== undefined || ref.value !== undefined || result.via === 'calculation') {
+    return result.via === 'calculation' && !ref.quote && !ref.paper && ref.metric === result.metric &&
+      (ref.value === undefined || ref.value === result.value)
+  }
+  return true
+}
+
+function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: string, columns: ReadonlyMap<string, string>): StudyPath['review'] {
+  const counts = reviewCounts(data)
+  if (!counts || counts.objectives !== rows.length || !Array.isArray(data.assessments)) return
+  const verdicts = new Map<string, Verdict>()
+  for (const item of data.assessments) {
+    const parsed = assessment.safeParse(item)
+    if (!parsed.success) return
+    const { id, verdict, links } = parsed.data
+    const row = rows.find(entry => entry.id === id)
+    if (!row || row.verdict !== verdict || (row.papers && (purpose !== 'literature' || row.basis || row.check))) return
+    const refs = row.papers ?? [row.basis, row.check].filter(Boolean)
+    if (links.length !== refs.length || links.some((link, i) => !matches(refs[i], link, columns)) ||
+        (links.length && !counts.methods)) return
+    if (verdict === 'supported' || verdict === 'refuted') {
+      if (new Set(links.map(link => link.id)).size < 2 ||
+          (purpose === 'analysis' && !links.some(link => link.via === 'calculation' || link.via === 'program')) ||
+          (purpose === 'literature' && links.filter(link => link.via === 'paper').length < 2)) return
+    } else if (!row.limitation) return
+    verdicts.set(id, verdict)
+  }
+  return { status: 'checked', open: counts.blocked + counts.inconclusive, verdicts }
 }
 
 // Read only this human research turn. Subagents, ordinary chat, unmatched
@@ -58,23 +194,94 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   const raw = user.modelContent || user.content
   if (!currentResearchRequest(raw)) return
   const path: StudyPath = {
-    id: user.id, question: stripResearchGuidance(user.content).content, steps: [], objectives: [],
+    id: user.id, question: stripResearchGuidance(user.content).content, steps: [], objectives: [], receipts: 0,
     sourceIndex: readResearchIndex(raw), awaiting: user.awaitingReplay,
   }
   const byId = new Map<string, StudyPath['steps'][number]>()
+  const seen = new Set<string>()
+  const reviewing = new Set<string>()
+  const inspections = new Set<string>()
+  const columns = new Map<string, string>()
+  let active: Call | undefined, repair: Repair | undefined
+  let purpose: string | undefined
   for (let i = start + 1; i < messages.length; i++) {
     const item = messages[i]!
-    if (item.type === 'tool_use' && !item.parentToolUseId && item.toolName === 'ResearchStudy') {
+    if (item.type === 'tool_use' && !item.parentToolUseId) {
       if (byId.has(item.toolUseId)) return
+      if (item.toolName !== 'ResearchStudy') {
+        seen.add(item.toolUseId)
+        continue
+      }
+      if (!item.toolUseId.trim() || item.toolUseId.length > 512 || seen.has(item.toolUseId)) {
+        if (purpose) path.review = { status: 'unverified' }
+        active = undefined
+        repair = undefined
+        continue
+      }
       const step = { call: item }
       path.steps.push(step)
       byId.set(item.toolUseId, step)
+      const action = (item.input as { action?: string } | null)?.action
+      if (action === 'inspect' && path.review?.status === 'checked') inspections.add(item.toolUseId)
+      if (purpose && action !== 'inspect' && action !== 'stage') {
+        // Serial evidence gathering retires the verdict, not the repair.
+        // Overlapping attempts cannot establish which rows were retained.
+        if (active || action === 'plan') repair = undefined
+        if (action === 'review') reviewing.add(item.toolUseId)
+        active = reviewing.size > 1 ? undefined : item
+        path.review = { status: 'unverified' }
+      }
     } else if (item.type === 'tool_result' && !item.parentToolUseId) {
       const step = byId.get(item.toolUseId)
-      if (!step) continue
+      if (!step) {
+        seen.add(item.toolUseId)
+        continue
+      }
       if (step.result) return
       step.result = item
-      if (!path.objectives.length) path.objectives = objectives(step.call, item) ?? []
+      const data = receiptData(step.call, item)
+      const latest = active === step.call
+      const prior = repair
+      // As in fullReview, even a rejected review consumes the prior ticket.
+      if (reviewing.delete(item.toolUseId)) repair = undefined
+      if (latest) active = undefined
+      if (!data) continue
+      if (data.action === 'plan') {
+        const goal = confirmedPlan(step.call, data)
+        if (!goal) continue
+        if (!purpose) {
+          purpose = goal.purpose
+          path.objectives = goal.objectives
+        }
+      } else if (data.action === 'series' && data.status === 'computed' && typeof data.id === 'string') {
+        const input = series.safeParse(step.call.input)
+        if (input.success && receiptId.safeParse(data.id).success) columns.set(data.id, input.data.series.value)
+      } else if (data.action === 'inspect' && data.status === 'working' && path.review?.status === 'checked' &&
+                 inspections.delete(item.toolUseId)) {
+        // A later inspection can retire one corrected original without
+        // revoking the independent objectives from the same review.
+        const affected = recheck.safeParse(data.recheck)
+        if (affected.success) for (const id of affected.data.objectives) {
+          const prior = path.review.verdicts.get(id)
+          if (prior === 'supported' || prior === 'refuted') path.review.open++
+          path.review.verdicts.delete(id)
+        }
+      } else if (data.action === 'review') {
+        if (!purpose || !latest) continue
+        const ids = path.objectives.map(item => item.id)
+        const rows = requestedRows(step.call.input, ids, prior)
+        if (data.status === 'revise') {
+          path.review = { status: 'revise' }
+          repair = rows && offeredRepair(rows, ids, data)
+        } else {
+          const review = rows && checkedReview(rows, data, purpose, columns)
+          if (!review) continue
+          // A delayed inspection of the prior review cannot retire fresh rows.
+          inspections.clear()
+          path.review = review
+        }
+      }
+      path.receipts++
     }
   }
   return path
