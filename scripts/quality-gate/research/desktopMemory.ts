@@ -14,8 +14,8 @@ export type MemorySelection = {
   authorizedUntil: number | null
 }
 
-// The radio represents the saved choice. The context header also distinguishes
-// a cold CLI awaiting its first turn. Neither grants access to prior messages.
+// The radio represents the saved choice. Its explanation distinguishes a cold
+// CLI from an active one. Neither grants access to prior messages.
 export function memoryLabel(expected: MemoryMode, current: MemorySelection, prior?: MemorySelection) {
   assert.ok(current.available.includes('memory'), 'A degraded read cannot confirm the selected memory mode')
   assert.equal(current.selection.memory, expected)
@@ -32,10 +32,13 @@ export function memoryLabel(expected: MemoryMode, current: MemorySelection, prio
     if (expected !== prior.selection.memory) {
       assert.notEqual(current.revision, prior.revision, 'Missing selection change')
       assert.notEqual(current.moduleRevisions.memory, prior.moduleRevisions.memory, 'Missing memory change')
-    } else if (expected === 'billion-context') {
-      assert.equal(current.moduleRevisions.memory, prior.moduleRevisions.memory, 'Navigation replaced the memory selection')
+    } else if (expected === 'billion-context' && current.moduleRevisions.memory !== prior.moduleRevisions.memory) {
+      // Suspending a tab rotates its runtime generation. The new receipt must
+      // still select Billion Context and await the next CLI handshake.
+      assert.notEqual(current.revision, prior.revision, 'Untracked memory change')
+      assert.equal(current.pending, true, 'Navigation replaced an active memory selection')
     }
   }
-  return expected === 'standard' ? 'research.context.standard' :
-    current.pending ? 'research.context.awaiting' : 'research.context.enhanced'
+  return expected === 'standard' ? 'research.context.default' :
+    current.pending ? 'research.context.pending' : 'research.context.consent'
 }

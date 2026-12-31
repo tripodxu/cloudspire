@@ -851,10 +851,10 @@ async function assistant() {
 async function assistantMemoryOnly() {
   const { en } = await import('../../../desktop/src/i18n/locales/en')
   const { memoryLabel } = await import('./desktopMemory')
-  const chat = named('[role="tablist"]', 'Session view')
-  const panel = named('section', 'Context insights')
-  const manage = panel + ' button[title=' + quote(en['research.context.manage']) + ']'
   const modal = named(dialog, en['research.context.mode'])
+  const rows = all('button.sidebar-session-row--active') + '.filter(el=>el.getClientRects().length)'
+  const tabs = '[data-testid="tab-bar"] .tab-strip-item'
+  const scheduled = named(nav + ' button', en['sidebar.scheduled']) + '[aria-current="page"]'
   const editor = DESKTOP_SMOKE_COMPOSER_SELECTOR
   const draft = 'Keep this comparison in the unsent draft'
   const off = { papers: false, github: false, brainstorm: false }
@@ -864,48 +864,50 @@ async function assistantMemoryOnly() {
     one(editor) + '?.getClientRects().length>0 && ' + researchSwitches('Research Brainstorm') + '[0]?.checked===false'
   const selected = (label: string) => wait('!!' + one(modal + ' span[title=' + quote(id!) + ']') + ' && (' +
     button(label, modal) + ')?.matches(\'[role="radio"][aria-checked="true"]:not(:disabled)\')')
-  async function checkPanel(stage: string, expected: MemoryMode) {
+  // An unsent session has no Session view tabs. Its sidebar context menu
+  // opens the same memory dialog without having to manufacture a first turn.
+  async function openMenu() {
+    await wait(rows + '.length===1')
+    await step('eval', '(()=>{const [row]=' + rows + '; const rect=row.getBoundingClientRect();' +
+      'row.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,button:2,' +
+      'clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}))})()')
+    await click(en['research.context.mode'], '[role="menu"]')
+  }
+  async function checkModal(stage: string, expected: MemoryMode) {
+    await selected(expected === 'standard' ? standard : enhanced)
     const prior = previous
     const state = await observe(stage, off, 0, 'public', expected)
-    const label = en[memoryLabel(expected, state, prior)]
-    await wait(one(manage) + '?.getClientRects().length>0 && ' +
-      one(manage) + '?.textContent.trim()===' + quote(label) + ' && ' +
-      researchSwitches('Enable insights for this session') + '[0]?.checked===false')
-  }
-  async function backToChat() {
-    await click('Chat', chat)
-    await wait(preserved + ' && !' + one(panel) + '?.getClientRects().length')
+    await wait(contains(modal, en[memoryLabel(expected, state, prior)]))
   }
   await step('type', editor, draft)
   await wait(preserved)
-  await click('Context', chat)
-  await checkPanel('before memory change', 'standard')
-  await activate(one(manage))
-  await selected(standard)
+  await openMenu()
+  await checkModal('before memory change', 'standard')
   await click(enhanced, modal)
-  await selected(enhanced)
+  await checkModal('memory enabled', 'billion-context')
   await shot('memory-enabled')
   await closeModal(modal)
-  await checkPanel('memory enabled', 'billion-context')
-  await backToChat()
+  await wait(preserved)
+  await click(en['sidebar.scheduled'], nav)
+  const session = tabs + '[data-active="false"]'
+  await wait('!!' + one(scheduled) + ' && !!' + one(tabs + '[data-active="true"] [data-tab-type-icon="scheduled"]') +
+    ' && ' + all(session) + '.length===1 && !' + one(editor) + '?.getClientRects().length')
+  await shot('memory-scheduled')
+  await activate(one(session))
+  await wait(preserved + ' && !' + one(scheduled))
   await shot('memory-chat-draft')
-  await click('Context', chat)
-  await checkPanel('memory after returning', 'billion-context')
+  await openMenu()
+  await checkModal('memory after returning', 'billion-context')
   await shot('memory-returned')
-  await activate(one(manage))
-  await selected(enhanced)
   await click(standard, modal)
-  await selected(standard)
+  await checkModal('memory disabled', 'standard')
   await closeModal(modal)
-  await checkPanel('memory disabled', 'standard')
-  await backToChat()
+  await wait(preserved)
   assert.deepEqual(await promptHistory(), [], 'Switching views submitted the draft')
   await step('reload')
   await wait('document.readyState==="complete" && !!' + one(editor) + '?.getClientRects().length', true)
-  await click('Context', chat)
-  await checkPanel('memory after reload', 'standard')
-  await activate(one(manage))
-  await selected(standard)
+  await openMenu()
+  await checkModal('memory after reload', 'standard')
   await shot('memory-reloaded')
   assert.deepEqual(await promptHistory(), [], 'Reload submitted the draft')
 }

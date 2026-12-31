@@ -34,7 +34,7 @@ No arguments only shows this text. --self-test parses fixture code without start
   a real CLI study plan and the matching receipt. The model and both public catalogues are offline fixtures.
 --assistant-folder checks a local directory search and a version-bound script excerpt via the main composer.
   Uses temporary engineering fixtures, no model replies or public services. Captures planning, inventory and reading.
---assistant-memory checks Billion Context through Chat and Context, then disables it and reloads.
+--assistant-memory checks session memory in the sidebar before and after a visit to Scheduled, then disables it and reloads.
   Uses the local CLI with an unsent draft. No model requests, history grants or other research modules.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
 --tree checks a question-only project with parallel loopback investigators, reviews, a correction and a recheck.

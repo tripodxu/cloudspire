@@ -50,13 +50,17 @@ test('session memory smoke distinguishes a saved pending choice from a disabled 
     ...off, revision: 'r2', pending: true, selection: { ...off.selection, memory: 'billion-context' },
     moduleRevisions: { ...off.moduleRevisions, memory: 'm2' },
   }
-  expect(memoryLabel('standard', off)).toBe('research.context.standard')
-  expect(memoryLabel('billion-context', saved, off)).toBe('research.context.awaiting')
-  expect(memoryLabel('billion-context', { ...saved, pending: false }, saved)).toBe('research.context.enhanced')
-  expect(memoryLabel('standard', { ...off, revision: 'r3' }, saved)).toBe('research.context.standard')
+  expect(memoryLabel('standard', off)).toBe('research.context.default')
+  expect(memoryLabel('billion-context', saved, off)).toBe('research.context.pending')
+  const active = { ...saved, pending: false }
+  expect(memoryLabel('billion-context', active, saved)).toBe('research.context.consent')
+  const resumed = { ...saved, revision: 'r3', moduleRevisions: { ...saved.moduleRevisions, memory: 'm3' } }
+  expect(memoryLabel('billion-context', resumed, active)).toBe('research.context.pending')
+  expect(memoryLabel('standard', { ...off, revision: 'r4' }, resumed)).toBe('research.context.default')
   for (const invalid of [
     off, { ...saved, authorized: true }, { ...saved, authorizedUntil: 123 }, { ...saved, sessionId: 'other' },
     { ...saved, available: [] }, { ...saved, moduleRevisions: { ...saved.moduleRevisions, memory: 'm3' } },
+    { ...resumed, pending: false },
     { ...saved, selection: { ...saved.selection, insights: true } },
     { ...saved, moduleRevisions: { ...saved.moduleRevisions, github: 'changed' } },
   ]) expect(() => memoryLabel('billion-context', invalid, saved)).toThrow()
