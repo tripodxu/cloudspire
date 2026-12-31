@@ -27,7 +27,9 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 
 ## Research in a local session
 
-Start a new chat in **Standard mode** in a local project and turn on **Research Brainstorm** next to the chat box. Ask a question such as “Use the public temperature table in this project to compare the new and old forecasts and check whether missing observations change the conclusion.” The [weather research guide](../cases/weather-research.md) covers error checks, complete calendar periods for small tables and tracing citations back to papers.
+Start a new chat in **Standard mode** in a local project. Turn on **Research Brainstorm** beside the composer and enter your question and source locations together. When you send, Cloudspire connects **Research library**, **GitHub tracking** and **Brainstorm** automatically and uses them as needed.
+
+For example, ask “Use the public temperature table in this project to compare the new and old forecasts and check whether missing observations change the conclusion.” The [weather research guide](../cases/weather-research.md) covers error checks, complete calendar periods for small tables and tracing citations back to papers.
 
 With no sources selected, the agent may call the model and permitted tools over multiple rounds. When available, it uses the read-only `ResearchStudy` tool to organize checks. Chat shows short steps such as **Compare measurements** and **Review evidence**. **Records checked** means the evidence was matched to the objectives. The conclusion still needs validation. If you see **Evidence incomplete**, ask which comparison is missing.
 
@@ -35,19 +37,19 @@ With no sources selected, the agent may call the model and permitted tools over 
 
 - **Local table analysis** works with Research Brainstorm off. Send a CSV or TSV path on its own line to inspect columns, missing data and numeric ranges. Keep the results open and ask “Compare forecast against obs and report errors and correlation.” Substitute the actual column names. Calculations run locally on rows valid for both columns. Handle numeric missing-data codes and check units and time coverage first. See the [local table guide](../cases/weather-research.md#local-tables) for file limits and threshold trials.
 - Put each paper PDF or folder path on its own line. By default, Cloudspire imports the specified editions into the library and selects them. Only top-level PDFs are read. Turn on Research Brainstorm to propose hypotheses from selected excerpts, seek counterexamples and critique the proposals. Add a question on a new line or follow up in the same box.
-- Send `Follow and sync GitHub pydata/xarray` to follow this public repository and fetch its activity. A repository link by itself asks you to confirm once in chat. Include the command and paper paths on separate lines in one message to compare both sources.
+- With Research Brainstorm on, GitHub repositories you name join the local watchlist and sync anonymously when needed. Put a public repository link and paper paths on separate lines in one message to compare both sources. With Research Brainstorm off, a repository link on its own prompts you to confirm in chat.
 - A **research record for selected sources** uses at most **two model calls** per round. The question, excerpts and proposals for review may go to the displayed model. This limit applies only to that record. To organize the selected sources on this machine without calling a model, include “local only” in the same message.
-- Expand **Research record** to check citations and original pages, especially PDF math symbols, subscripts and superscripts. After locating a quote, verify the publication separately and read the surrounding text to decide whether the paper supports the conclusion. Export records you want to keep before changing sessions, replacing the sources or turning the switch off. Imported papers and the watchlist stay in the project.
+- Expand **Research record** to check citations and original pages, especially PDF math symbols, subscripts and superscripts. After locating a quote, verify the publication separately and read the surrounding text to decide whether the paper supports the conclusion. Export records you want to keep before replacing the sources or turning the switch off. Imported papers and the watchlist stay in the project.
 
-For source management, manual budgets or earlier records, open **Research** in the sidebar. Memory defaults to **Standard**. Each module applies to the selected session.
+For source management, manual budgets or earlier records, open **Research** in the sidebar. Research Brainstorm leaves context insights and memory mode unchanged. It grants no permission to retrieve history.
 
 | Goal | Where to start | What to check |
 | --- | --- | --- |
 | Organize papers | Research → Research library | Papers and notes belong to the project. Looking up metadata online and sharing a selection in chat are separate actions. |
 | Track a repository | Research → GitHub tracking | A watchlist stays in the project. Choose when to refresh, get alerts or share evidence with a model. Reading private sources requires online verification. |
-| Test a hypothesis | Research → Research Brainstorm | Paste material into **Compare sources** with a zero model budget, or try **Local calculation**. Export results before switching sessions or closing the window. |
-| Inspect context use | Context usage ring in the composer → Context insights | After a conversation, inspect the local request timeline. The dashboard can include other recent sessions. Basic usage stays visible when insights are off. |
-| Recall earlier work | Right-click a supported local CLI session → Session memory | **Billion Context** keeps a local archive. Authorize history tools separately for the next message if the model may read earlier content. |
+| Test a hypothesis | Research → Brainstorm | Paste material into **Compare sources** with a zero model budget, or try **Local calculation**. |
+| [Inspect context use](./sessions.md#context-insights) | Context next to the session title → Enable insights for this session | Find a spike in input, compare agent usage or review recent local sessions on the dashboard. |
+| [Recall earlier work](./sessions.md#session-memory) | Right-click a local CLI session → Session memory | Supported sessions default to Standard. **Billion Context** keeps a local archive. History tools need separate permission. |
 
 To try a calculation first, jump to the [exercise without a model](../cases/weather-research.md#practice). Local calculation samples stay on the machine. For samples restricted to a cluster, follow [the Linux and HPC instructions](../cases/weather-research.md#offline) where the data already lives.
 

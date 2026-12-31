@@ -29,17 +29,21 @@ If all the data files are CSV or TSV tables and the inventory is complete, follo
 
 A table with just one identifiable pair of observation and forecast columns, such as `obs` and `forecast`, allows an initial paired comparison. Review the valid pairs, missing values and direction of error. If the roles are unclear, name the columns and reference using the actual headers. Limit any conclusion to the stations and times represented in the sample.
 
-## Open a research tree to keep several explanations
+## Inspect an automatically recorded research tree
 
-Turn on **Research Brainstorm** beside the chat box, send this line and choose **Create tree**. You can also select **Research tree** and type just the question. Send paths, attachments or excerpts in a separate message.
+Turn on **Research Brainstorm** in the main chat box and send your question or a source location. **Research** expands in the sidebar, connecting the library, GitHub tracking and brainstorming to the same session. Open **Brainstorm** to see progress and choose **Back to research chat** to continue. Browsing these views makes no additional model calls.
+
+- **Ask a question.** When the research tool accepts a plan, the tree records questions, alternative explanations and tests as unverified plans. Select **Recorded automatically** and the node count beside the chat box to review the plan and tool activity in Brainstorm. Chat text alone cannot establish that an experiment ran.
+- **Work from sources.** When a completed study returns a report, its card shows **Research tree** and a node count. Open it, select a hypothesis and use **Check source** to trace a passage. Recheck missing or expired sources. A folder inventory alone cannot establish a claim. If a save is unconfirmed, inspect the project list before retrying. You can still read the report in chat.
+- **Choose a topic yourself.** To start a project before adding sources, send the line below in the same chat box. Send paths, attachments or excerpts separately.
 
 ```text
 Research tree: At the same forecast lead time, could changes in sample coverage explain differences in errors across stations?
 ```
 
-- **Attach a study.** If a completed study card offers **Research tree**, open it there. Choose a project and node, check the question and study ID, then choose **Attach this study here**. Use **Check source** to trace a passage. A folder inventory does not automatically become evidence on a node.
-- **Reopen a project.** Send `Research tree` in the same chat and select the project at the top. To follow up, note the node number, return to chat and send `Research tree #2: Does the difference persist with only the stations common to both samples?` Replace `2` with the actual number. Opening the draft makes no model call.
-- **Keep a record.** Questions, notes and attached results stay in local project storage. Switching sessions releases temporary sources. If results are hidden on reopening, run a study with the same source versions to recheck their location and content. **Export notebook** saves a Markdown snapshot with notes, source locations and resource records. Keep it within the project’s access boundaries.
+Send `Research tree` in the same conversation to reopen the current project. Use the selector at the top to switch projects. Sending `Research tree: …` with a new title creates a separate project. To revisit existing evidence, check the node number, return to chat and send `Research tree #2: Does the difference persist with only the stations common to both samples?` Replace `2` with the actual number. Opening a branch draft makes no model call. **Brainstorm → History and advanced controls** lets you set scope or attach records to a particular node manually.
+
+Questions, notes and attached results stay in local project storage. Switching sessions releases temporary sources. If results are hidden on reopening, run a study with the same source versions to recheck their location and content. **Export notebook** saves a Markdown snapshot with notes, source locations and resource records. Keep it within the project’s access boundaries.
 
 ## Optional steps for comparing and revising branches
 

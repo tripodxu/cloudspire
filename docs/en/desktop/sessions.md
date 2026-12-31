@@ -1,7 +1,7 @@
 ---
 title: Sessions, permissions, and review
 nav_title: Sessions
-description: A session from first question to reviewed diff, and which button to press when Claude asks.
+description: Ask questions, grant permissions, review changes, inspect context usage and manage Billion Context and history access.
 order: 1
 ---
 
@@ -113,7 +113,7 @@ Team members retry on their own when the model service drops a stream, rate-limi
 
 ## Trajectory: what actually happened, step by step
 
-Switch **Chat / Trajectory** next to the session title to **Trajectory** and the same session turns into a ledger, one line per event, with your composer and draft still in place. Lines run in order, with "Turn N" marked on the left:
+Select **Trajectory** next to the session title to see events in order, one per line, with “Turn N” marked on the left. Your draft stays in the composer when you return to **Chat**.
 
 - **System** — the system prompt sent to the model. The first one is "Initial system prompt"; after that, "System prompt updated" or "Tools updated" appears whenever the prompt or the tool catalog changes.
 - **User** — your messages, including ones queued while a turn was running.
@@ -127,6 +127,37 @@ Click any line to open its details on the right: overview, preview, input / resu
 
 With Agent Trace enabled in **Settings → General**, assistant lines also get a **Raw request** tab showing the request that call actually sent and the response it got back — useful when a provider returns an error.
 
+## Context insights {#context-insights}
+
+After sending your first message in a supported local CLI session, select **Context** next to the session title, then **Enable insights for this session**. You can also open **Context insights** from the usage ring in the composer. Viewing insights reads local records on demand without calling a model or uploading data. Basic usage stays available when insights are off.
+
+To keep asking questions while checking usage, select **Show beside chat** next to the title. Choose **Expand context view** for larger charts. If you can't see the side-by-side option, close the workspace and activity panels and widen the window until the session area is at least 960 pixels wide.
+
+### Find a spike in input
+
+1. Open **Window** to check used and remaining space and see what takes up the window. Categories such as messages, tools and memory files include local estimates. **Session totals** span multiple requests and can exceed the window size.
+2. In **Requests**, compare **Input tokens** and **Change**. When enough records are available, select a bar to inspect its request. Check cache reads, then inspect nearby tool results and compaction events. The cache read share divides cache reads by total input, including uncached input, cache reads and cache writes.
+3. Search loaded records by tool name, excerpt or ID. Select **Load earlier records** to search further back. Use **View original** where available and **Locate in chat** when the record maps to a message. **Trace** shows existing captures only and adds no usage to the totals.
+
+### Compare agents and sessions
+
+- On **Agents**, the **Agent fleet** shows measured usage by agent. Color intensity on the message timeline represents the number of messages in each interval. Messages without timestamps are counted separately. Select a row to inspect that agent's requests, then choose **Agent calls** to return and check handoffs. **Parent unconfirmed** means the records don't establish who made the call.
+- **Dashboard** shows the number of recent local sessions covered and the time zone. Compare usage by session, project or model over the last 30 days. Switch between the **Daily tokens by model** chart and the **Token usage by day** heatmap. Search by name or ID, then select **View conversation** beside an available session to open it.
+
+**Not recorded** means a measurement is missing. Don't count it as zero. **Not applicable** means the metric doesn't apply to this record. If you see **Partial history**, check how many requests were measured before comparing totals. Use the provider's bill for actual charges. If the local activity index isn't ready, wait a moment and select **Refresh usage** or **Retry**.
+
+## Session memory and Billion Context {#session-memory}
+
+**Research Brainstorm** and **Context insights** leave memory mode and history permissions unchanged. To keep references to earlier exchanges, right-click a local CLI session in the sidebar, select **Session memory**, check the session name and choose **Billion Context**. You can also select the current memory mode at the top of **Context** or go to **Settings → Memory → Manage session memory**.
+
+- **Standard** is the default and keeps your existing memory and compaction settings. **Billion Context** archives earlier exchanges locally for this session only. The model's window size stays the same. The selection grants no extra model calls or network access.
+- **Billion Context · Awaiting CLI** means you've selected the mode. Send a regular text message to connect it. When you return to a session, wait for the status check. If an idle background session pauses its connection, it keeps the mode selection and drops temporary access. If you see **Could not confirm the memory mode**, check the local connection and select **Retry**.
+- For an exact value from an earlier exchange, wait until the current reply finishes and the queue is empty. With **Billion Context** active, select **Allow for next message** and send your question within five minutes. History tools for that turn can send relevant excerpts, saved notes and tool results from this session to the current model. Check whether that model may receive the material. Extra charges may apply.
+
+A slash command or canceling after sending also uses the permission. Requests with images skip the enhancement and the permission doesn't carry over. To revoke it before sending, change models or switch back to **Standard**.
+
+To adjust what the next turn keeps, connect **Billion Context**, enable insights and open **Context → Manage**. Select exchanges and choose **Pin**, **Archive** or **Restore**. Tool calls stay with their results. For compaction, choose **Preview compaction**, check the estimated change and select **Apply this preview**. Request a new preview if it expires or your selection changes. **Next request plan** shows what to expect. Check **Last request input** for what was sent previously.
+
 ## What the composer can do
 
 ![The slash-command panel that opens when you type `/` (Chinese interface)](../../images/app/en/composer-slash.webp)
@@ -134,7 +165,7 @@ With Agent Trace enabled in **Settings → General**, assistant lines also get a
 - **`/` slash commands** — type `/` for the command panel. `/status` for session state and usage, `/context` for context breakdown, `/compact` to compress, `/review` to review changes, `/commit`, `/memory` to open project memory, `/doctor` to open the diagnostics check.
 - **`@` file and session references** — type `@` to search files and past sessions. Files are attached as paths; sessions appear as clickable references.
 - **Attachments** — click `+`, drag files in, or paste a screenshot. Images, PDFs, and directories all work.
-- **Context usage ring** — the small ring shows how much of the context window is used; hover it for used, free, and window size. When it fills up, run `/compact`.
+- **Context usage ring** — hover for used space, remaining space and window size. Open [Context insights](./sessions.md#context-insights) to find an input spike. Run `/compact` when the window is almost full.
 - **Model and effort** — switch models at any time. Effort has five levels — low, medium, high, xhigh, max — and models that don't support a level ignore it.
 - **Location** — shows the current project and branch. In a Git project you can switch branches here, or turn on **Isolated worktree** to keep an experiment off your main branch. See [Workspace](./workspace.md).
 
