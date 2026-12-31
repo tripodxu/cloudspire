@@ -1,4 +1,6 @@
+import { numericLevel } from './measurements.js'
 import type { StudySources } from './sources.js'
+import { knownInstant } from './timeAxis.js'
 
 type Located = {
   id: string
@@ -30,8 +32,21 @@ const statistics = {
   median: /\bmedian\b|中位/iu,
 }
 const populations = {
-  point: /\b(?:(?:each|individual|single|one) (?:station|site|gauge)|station[- ]level)\b|单站|各站|逐站/iu,
-  area: /\b(?:regional|area|spatial|basin)[- ](?:mean|average|averaged)\b|区域平均|面平均|流域平均/iu,
+  point: /\b(?:(?:a|the|each|individual|single|one) (?:station|site|gauge)|station[- ]level)\b|单站|各站|逐站|该站|站点|测站/iu,
+  grid: /\b(?:grid[- ](?:point|cell)|gridded)\b|格点|网格/iu,
+  area: /\b(?:regional|area|spatial|basin)[- ](?:mean|average|averaged)\b|区域平均|面平均|流域平均|区域均值/iu,
+}
+const origins = {
+  observation: /\b(?:observed|observations?|measured|direct measurements?)\b|实测|观测/iu,
+  derived: /\b(?:estimat(?:e[sd]?|ion)|inferred|retrieved|reanalysis|simulated|modelled|modeled|forecasts?|predicted)\b|估算|推算|估计|反演|再分析|模拟|预报|预测/iu,
+}
+const products = {
+  forecast: /\b(?:forecasts?|predicted)\b|预报|预测/iu,
+  reanalysis: /\breanalysis\b|再分析/iu,
+}
+const modelRoles = {
+  baseline: /\bbaseline\b|基线|基准模型/iu,
+  candidate: /\bcandidate (?:model|forecast|run)\b|候选(?:模型|预报|试验)/iu,
 }
 const roles = {
   gap: /\b(?:dry (?:period|interval|gap)|inter[- ]?event|separat(?:e|es|ed|ion)|gaps?)\b|间隔|间歇|划分|分割/iu,
@@ -39,8 +54,17 @@ const roles = {
   sampling: /\b(?:sampling|resolution|sampled)\b|采样|分辨率/iu,
   window: /\b(?:window|reporting period|study period)\b|时间窗|统计期|观察期/iu,
 }
+const timeRoles = {
+  issue: /\b(?:issued|initiali[zs]ed|issue time|forecast origin)\b|起报|发布时间/iu,
+  valid: /\b(?:valid (?:time|at|from)|verification time)\b|有效时[间刻]|有效期/iu,
+}
 const event = /\b(?:(?:individual|single|per|each)[- ](?:event|storm)|(?:storm|event)[- ](?:total|rainfall|amount|accumulation)s?)\b|单[次场]|每[次场]|逐[次场]|场次/iu
 const sum = /\b(?:total|sum|accumulated|cumulative|accumulation)\b|累计|累积|总量|总[雨降]|合计|总和/iu
+const supports = {
+  instantaneous: /\binstantaneous(?:ly)?\b|瞬时/iu,
+  accumulation: sum,
+  mean: /\b(?:time|temporally)[- ](?:mean|averaged)\b|时间平均|时段平均/iu,
+}
 const qualified = /\b(?:not|no|never|cannot|without|unclear|unknown|if|would|could|hypothetical|proposed|threshold|approximately|about|around|roughly|more than|less than|at least|up to)\b|n['’]t\b|并非|不是|不应|不能|无法|不足以|尚未|未能|未见|未说明|未报告|不确定|没有|无证据|若|如果|假设|拟用|阈值|约|超过|低于|至少|至多|[?？<>≤≥≈]/iu
 const boundary = /[。；;！!\f|]|\.(?!\d)|\r?\n\s*\r?\n|[,，](?!\d)|\b(?:whereas|while|but|and)\b/giu
 const numeric = String.raw`[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?`
@@ -53,10 +77,45 @@ function unique<T extends string>(patterns: Record<T, RegExp>, text: string): T 
   return found.length === 1 ? found[0] : undefined
 }
 
-function describe(text: string) {
+// Compare like calendars only. A calendar day does not name a UTC instant,
+// and an unknown offset cannot anchor a cross-zone comparison.
+function period(text: string) {
+  const labels = [...text.matchAll(/(?<!\d)(?:(\d{4})年(\d{1,2})月(\d{1,2})日|\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.000)?)?(?:Z|[+-]\d{2}:\d{2}))?(?![\dT]))/gu)]
+  const [first, last] = labels
+  if (!first || labels.length > 2) return
+  if (last && !/^\s*(?:to|through|and|至|到|[-–—~])\s*$/iu.test(text.slice(first.index + first[0].length, last.index))) return
+  const dateOnly = !first[0].includes('T')
+  if (last && last[0].includes('T') === dateOnly) return
+  function parse(label: RegExpMatchArray) {
+    const day = label[1] ? [label[1], label[2]!.padStart(2, '0'), label[3]!.padStart(2, '0')].join('-') : label[0]
+    return knownInstant(dateOnly ? day + 'T00:00Z' : day.replace('.000', ''))
+  }
+  const start = parse(first)
+  const end = last ? parse(last) : start
+  if (start !== null && end !== null && start <= end) return { start, end, dateOnly, role: unique(timeRoles, text) }
+}
+
+function vertical(text: string, values: ReturnType<typeof quantities>) {
+  const levels = values.flatMap(value => {
+    if (value.high !== undefined || !['pa', 'hpa', 'm'].includes(value.unit)) return []
+    const after = text.slice(value.end)
+    if (value.unit === 'm') {
+      if (!/^\s*(?:above ground|AGL|wind speed|air temperature|高度|风速|气温)/iu.test(after)) return []
+      return [numericLevel('height', value.low, 'm')]
+    }
+    if (!/\bat\s*$/iu.test(text.slice(0, value.start)) &&
+        !/^\s*(?:level|layer|wind speed|air temperature|层|等压面|风速|气温)/iu.test(after)) return []
+    return [numericLevel('pressure', value.low, value.unit === 'hpa' ? 'hPa' : 'Pa')]
+  })
+  return levels.length === 1 ? levels[0] ?? undefined : undefined
+}
+
+function describe(text: string, values = quantities(text)) {
   const single = event.test(text)
   const statistic = unique(statistics, text)
   return { variable: unique(variables, text), population: unique(populations, text), single,
+    origin: unique(origins, text), product: unique(products, text), model: unique(modelRoles, text),
+    support: unique(supports, text), period: period(text), level: vertical(text, values),
     statistic: statistic ?? (sum.test(text) && !single ? 'sum' as const : undefined) }
 }
 
@@ -64,6 +123,8 @@ const aliases: Record<string, string> = { 毫米: 'mm', 厘米: 'cm', 千米: 'k
 
 function quantities(text: string) {
   return [...text.matchAll(quantity)].flatMap(match => {
+    // In a calendar label 日 marks a day of month, not a duration.
+    if (match[4] === '日' && text[match.index - 1] === '月') return []
     // Do not reinterpret a mixed-unit interval as two values in the final unit.
     if (match[2] && match[2] !== match[4]) return []
     const raw = match[4]!.normalize('NFKC').replace(/\s/g, '').toLowerCase()
@@ -83,6 +144,7 @@ function clauses(text: string) {
     const part = text.slice(start, m.index)
     // "Minimum and maximum" is not a pair of separate findings.
     if (m[0].toLowerCase() === 'and' && part.search(quantity) < 0) continue
+    if (/[,，]/u.test(m[0]) && period(part) && !quantities(part).length) continue
     parts.push({ start, part })
     start = m.index + m[0].length
   }
@@ -97,7 +159,7 @@ function facts(text: string, definition = '') {
     const values = quantities(part)
     const durations = values.filter(q => q.unit === 'minutes')
     const role = unique(roles, part)
-    const local = describe(part)
+    const local = describe(part, values)
     const scope = !local.variable || !context.variable || context.variable === local.variable ? context : undefined
     const duration = durations.length === 1 && !role ? durations[0]!.low
       : /\bhourly\b|逐小时/iu.test(part) ? 60 : /\bdaily\b|逐日/iu.test(part) ? 1440 : undefined
@@ -106,10 +168,20 @@ function facts(text: string, definition = '') {
     const timeStatistic = unique(statistics, part.replace(/\bpeak\b|峰值/giu, ''))
     return values.map(value => ({ ...value, start: start + value.start, end: start + value.end, role, duration, single,
       variable: local.variable ?? scope?.variable, population: local.population ?? scope?.population,
+      origin: local.origin ?? scope?.origin, product: local.product ?? scope?.product, model: local.model ?? scope?.model,
+      support: local.support ?? scope?.support, period: local.period ?? scope?.period, level: local.level ?? scope?.level,
       statistic: value.unit === 'minutes' ? timeStatistic : local.statistic ?? scope?.statistic }))
   })
 }
 type Fact = ReturnType<typeof facts>[number]
+
+// Table point receipts carry an exact UTC instant. Reuse the same clause
+// boundaries as paper numbers without assigning a unit to a raw table cell.
+export function claimedInstants(text: string) {
+  return facts(text).flatMap(({ period, unit, low, high }) =>
+    period && !period.dateOnly && period.role !== 'issue' && period.start === period.end &&
+      unit !== 'minutes' && high === undefined ? [{ instant: period.start, value: low }] : [])
+}
 
 // These fields come only from the current audit's body offsets. A definition
 // can qualify the result, never donate a second result or another sample.
@@ -129,20 +201,28 @@ export function paperFacts(link: Located, sources: StudySources) {
   return [...result, ...facts(definition).filter(q => q.unit === 'minutes' && q.role)]
 }
 
+const scopeKeys = ['variable', 'population', 'origin', 'product', 'model', 'support', 'level'] as const
+
 function mismatch(claim: Fact, original: Fact) {
   if (original.unit !== claim.unit) return 'rate versus amount'
   if (claim.low !== original.low && claim.low !== original.high) return 'sign'
   const time = claim.unit === 'minutes'
   if (time && claim.role && original.role && claim.role !== original.role) return 'time role'
-  if (!time && claim.variable && original.variable && claim.variable !== original.variable) return 'variable'
-  if (!time && claim.population && original.population && claim.population !== original.population) return 'population'
+  if (!time) {
+    for (const key of scopeKeys) {
+      if (claim[key] && original[key] && claim[key] !== original[key]) return key
+    }
+    const a = claim.period, b = original.period
+    if (a?.role && b?.role && a.role !== b.role) return 'time role'
+    if (a && b && a.dateOnly === b.dateOnly && (a.start !== b.start || a.end !== b.end)) return 'valid period'
+    if (claim.duration && original.duration && claim.duration !== original.duration) return 'time interval'
+  }
   if (claim.high !== undefined && (claim.low !== original.low || claim.high !== original.high)) return 'range'
   if (original.high !== undefined && claim.high === undefined) {
     if ((claim.statistic === 'min' && claim.low === original.low) || (claim.statistic === 'max' && claim.low === original.high)) return
     if (claim.statistic || (time && claim.role)) return 'range'
   }
   if (time) return
-  if (claim.duration && original.duration && claim.duration !== original.duration) return 'time interval'
   if (!claim.single && claim.statistic === 'sum' && original.single) return 'event versus period'
   if (claim.statistic && original.statistic && claim.statistic !== original.statistic) return 'statistic'
 }
@@ -162,7 +242,11 @@ export function paperConflicts(claim: string, originals: Fact[]) {
       return f.low === assertion.low && (f.unit.startsWith(assertion.unit + '/') || assertion.unit.startsWith(f.unit + '/'))
     })
     if (!matches.length) return []
-    const conflicts = matches.map(f => mismatch(assertion, f))
+    // If two passages share a number, an unlabelled duplicate cannot
+    // resolve a specific conflict. A compatible labelled result still can.
+    const disputed = assertion.unit === 'minutes' ? [] : scopeKeys.filter(key =>
+      assertion[key] && matches.some(f => f[key] && f[key] !== assertion[key]))
+    const conflicts = matches.map(f => mismatch(assertion, f) ?? disputed.find(key => !f[key]))
     return conflicts.every(Boolean) ? [{ start: assertion.start, end: assertion.end, reason: conflicts[0] }] : []
   })
 }

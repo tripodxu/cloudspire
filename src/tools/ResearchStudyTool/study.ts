@@ -10,6 +10,7 @@ import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './recei
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { paperScopeIssue } from './paperScope.js'
+import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
@@ -59,6 +60,7 @@ type State = {
   trials: Trials
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
+    series?: TimelineInput['series']
     bound: boolean, expired?: boolean, clocks?: Map<string, string>, anchors?: string[], event?: EventCase, binding?: string,
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
@@ -538,6 +540,10 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (issue) warn('alignment', issue)
     const since = state.comparisons.get(row.id)?.index ?? state.index
     if (state.plan.purpose === 'analysis') {
+      if (row.verdict === 'supported' && links.length === evidence.length) {
+        const problem = analysisScopeIssue(row.claim, links, state.samples, state.sources)
+        if (problem) warn('alignment', problem)
+      }
       const unlinked = [a, b].some(item => item?.kind === 'command' && !execution(item, since))
       if (unlinked || ![a, b].some(item => item && execution(item, item.kind === 'calculation' ? state.index : since))) {
         warn('execution', 'Use an in-tool calculation or a completed run linked to a prior full program Read after planning and alignment. Ordinary command output cannot verify an analysis. Without a run use inconclusive with a basis and limitation, or blocked with a limitation.')
@@ -555,6 +561,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
   return { id: row.id, verdict: row.verdict, links: links.map(({ workKeys: _, ...link }) => link),
     ...(synthesis && { synthesis }), ...(cases.length > 0 && { cases }) }
 }
+
+export type ReviewedAssessment = ReturnType<typeof assess>
 
 // Recovery is a projection of successful calculations reconstructed above.
 // Exclude arbitrary tool strings, null diagnostics and superseded scores.

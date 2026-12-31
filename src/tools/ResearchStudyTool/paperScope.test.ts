@@ -118,6 +118,63 @@ test('paired method intervals are not event durations or additional observations
   expect(s.review('单场降水量最高为 11.7 mm。').status).toBe('reviewed')
 })
 
+for (const [scope, original, wrong, right] of [
+  ['origin', 'The estimated rainfall was 31.5 mm.', '实测降雨量为 31.5 毫米。', '推算降雨量为 31.5 毫米。'],
+  ['product', 'The reanalysis air temperature was 10 °C.', '预报气温为 10 ℃。', '再分析气温为 10 ℃。'],
+  ['spatial support', 'A station recorded rainfall of 9.2 mm.', '区域平均降水量为 9.2 mm。', '该站降水量为 9.2 mm。'],
+  ['temporal support', 'Instantaneous runoff was 5.8 mm.', '累计径流量为 5.8 mm。', '瞬时径流量为 5.8 mm。'],
+  ['model role', 'The baseline forecast wind speed was 6.2 m/s.', '候选模型预报风速为 6.2 m/s。', '基线模型预报风速为 6.2 m/s。'],
+  ['level', 'The wind speed at 850 hPa was 13 m/s.', '700 hPa 层风速为 13 m/s。', '85000 Pa 层风速为 13 m/s。'],
+  ['valid time', 'The air temperature at 2021-03-02T17:00Z was 4 °C.',
+    '2021-03-02T17:00+08:00 的气温为 4 ℃。', '2021-03-03T01:00+08:00 的气温为 4 ℃。'],
+  ['calendar interval', 'Rainfall from 2018-06-01 to 2018-06-08 totaled 52 mm.',
+    '2018-06-02 至 2018-06-09 累计降水 52 mm。', '2018-06-01 至 2018-06-08 累计降水 52 mm。'],
+  ['calendar day', 'On 2017-08-12, rainfall totaled 9 mm.',
+    '2017年8月13日，累计降水量为 9 毫米。', '2017年8月12日，累计降水量为 9 毫米。'],
+  ['issue and valid times', 'The forecast issued at 2024-08-03T00:00Z had a wind speed of 16 m/s.',
+    '有效时刻为 2024-08-03T00:00Z 的预报风速为 16 m/s。', '起报时间为 2024-08-03T08:00+08:00 的预报风速为 16 m/s。'],
+] as const) {
+  test('the same value cannot transfer between explicit descriptions of ' + scope, () => {
+    const s = comparison(original, undefined, '')
+    const rejected = s.review(wrong)
+    expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+    expect(JSON.stringify(rejected)).not.toContain(original)
+    expect(s.review(right).status).toBe('reviewed')
+    const show = s.display()
+    expect(show(wrong)).toContain('量值口径未核验')
+    expect(show(right)).toBe(right)
+  })
+}
+
+test('an unspecified duplicate value does not resolve contradictory provenance', () => {
+  const s = comparison('The model estimated 1.8 mm of rainfall.', 'The rainfall was 1.8 mm.', '')
+  expect(s.review('The observed rainfall was 1.8 mm.')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review('The rainfall was 1.8 mm.').status).toBe('reviewed')
+  expect(s.review('The estimated rainfall was 1.8 mm.').status).toBe('reviewed')
+})
+
+test('unrelated or unanchored labels cannot manufacture time conflicts', () => {
+  const s = comparison('Rainfall at 2020-02-29T01:00Z was 11 mm.', undefined, '')
+  for (const claim of [
+    'Rainfall at 2020-02-29T02:00-00:00 was 11 mm.',
+    'Rainfall at 2020-02-29T01:00 was 11 mm.',
+    'The 2020-03-01 summary was incomplete. Rainfall was 11 mm.',
+  ]) expect(s.review(claim).status, claim).toBe('reviewed')
+})
+
+test('a method qualifies a short passage without making nearby measurements or limitations interchangeable', () => {
+  const s = comparison('Rainfall was 18 mm. The observed rainfall was 21 mm.', 'Observed rainfall was 22 mm.',
+    'Rainfall was estimated from radar.', 'Rainfall was 18 mm.')
+  expect(s.review('Observed rainfall was 18 mm.')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review('The estimate was 18 mm. The observed rainfall was 22 mm.').status).toBe('reviewed')
+  const show = s.display()
+  for (const claim of [
+    'We cannot treat 18 mm as a direct observation.',
+    '无法将 18 mm 解释为实测降水。',
+    'Observed and estimated rainfall differ. Rainfall was 18 mm.',
+  ]) expect(show(claim)).toBe(claim)
+})
+
 test('a range endpoint, rate, or signed measurement cannot be silently redefined', () => {
   const s = comparison('Gusts ranged from 8–15 m/s. The peak rainfall rate was 6.3 mm/h.',
     'The minimum air temperature was −2.5 °C.', '')

@@ -75,6 +75,18 @@ function unit(s: string) {
   return units.get(s.normalize('NFKC').replace(/\s+/g, '').replace(/−/g, '-').replace(/\^(?=-?[12])/g, ''))
 }
 
+// Both table metadata and an explicit paper level use this coordinate. An
+// unknown unit (undefined) differs from a known, incompatible one (null).
+export function numericLevel(type: 'pressure' | 'height' | 'depth', value: number, symbol: string) {
+  const u = unit(symbol)
+  if (!u) return
+  const pressure = type === 'pressure'
+  const coordinate = u.scale * value
+  if (u.dimension !== (pressure ? 'pressure' : 'length') || !Number.isFinite(coordinate) ||
+      (pressure ? coordinate <= 0 : coordinate < 0)) return null
+  return type + ':' + coordinate
+}
+
 function known(s?: string) {
   return !!s && !/^(?:unknown|unspecified|n\/?a|\?|未知|不详)$/i.test(s)
 }
@@ -143,14 +155,13 @@ export function compareMeasurements(spec: MeasurementSpec) {
         issue(side, 'incompatible', 'level', 'Use a numeric layer for a specified pressure, height or depth.')
         return
       }
-      const u = level.unit && unit(level.unit)
-      if (u && level.value !== undefined) {
-        const pressure = level.type === 'pressure'
-        const value = u.scale * level.value
-        if (u.dimension === (pressure ? 'pressure' : 'length') && Number.isFinite(value) &&
-            (pressure ? value > 0 : value >= 0)) return level.type + ':' + value
-        issue(side, 'incompatible', 'level', 'Check the physical vertical coordinate, unit and sign.')
-        return
+      if (level.unit && level.value !== undefined) {
+        const coordinate = numericLevel(level.type, level.value, level.unit)
+        if (coordinate) return coordinate
+        if (coordinate === null) {
+          issue(side, 'incompatible', 'level', 'Check the physical vertical coordinate, unit and sign.')
+          return
+        }
       }
     }
     issue(side, 'incomplete', 'level', 'Recover the vertical reference and any level value and unit from metadata.')
