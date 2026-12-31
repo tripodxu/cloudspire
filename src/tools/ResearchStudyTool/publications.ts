@@ -452,10 +452,10 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
         const candidates = !index && previous?.kind === 'author' ? previous.matches
           : index === parts.length - 1 && next?.kind === 'author' && text[next.start] === '(' ? next.matches
           : papers
-        const facts = candidates?.flatMap(paper => paper.facts ?? []) ?? []
+        const readings = candidates?.map(paper => paper.facts ?? []) ?? []
         // An edition qualifier can precede the author, outside this gap.
         const lead = !index && previous?.kind === 'author' ? text.slice(Math.max(0, previous.start - 120), previous.start) : ''
-        for (const conflict of paperConflicts(part, facts, lead)) {
+        for (const conflict of paperConflicts(part, readings, lead, candidates !== papers)) {
           const replacement = notice.replace('citation', 'measurement scope').replace('文献', '量值口径')
             .replace('文獻', '量值定義').replace('出典', '測定範囲').replace('문헌', '측정 범위')
           changes.push({ start: start + conflict.start, end: start + conflict.end, replacement })

@@ -9,7 +9,7 @@ import { compareMeasurements, measurementSpec } from './measurements.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
-import { paperScopeIssue } from './paperScope.js'
+import { paperSampleKeys, paperScopeIssue } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
@@ -385,19 +385,25 @@ function execution(row: StudySource, since: number) {
     (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead))
 }
 
-type Located = { section?: string, workKeys?: string[] }
-const samePaper = (a?: Located, b?: Located) => a?.workKeys?.some(key => b?.workKeys?.includes(key))
+type Located = Parameters<typeof paperSampleKeys>[0] & { workKeys?: string[] }
+
+function paperDependency(links: Located[], sources: StudySources) {
+  const samples = links.map(link => paperSampleKeys(link, sources))
+  return (a: number, b: number) => links[a]?.workKeys?.some(key => links[b]?.workKeys?.includes(key)) ||
+    [...samples[a] ?? []].some(key => samples[b]?.has(key))
+}
 
 // Group by observed dependence, never by agreement. A revision can connect two
 // previously separate groups (same article as one, same sample as the other).
-function synthesize(papers: z.infer<typeof paperFinding>[], links: Located[], state: State) {
+function synthesize(papers: z.infer<typeof paperFinding>[], links: Located[], state: State,
+  dependent: ReturnType<typeof paperDependency>) {
   const groups: number[][] = []
   const leads: number[] = []
   for (const [i, paper] of papers.entries()) {
     if (links[i]?.section !== 'body') { leads.push(i); continue }
     const connected = (j: number) => {
       const other = papers[j]!
-      return (paper.cohort && paper.cohort === other.cohort) || samePaper(links[i], links[j]) ||
+      return (paper.cohort && paper.cohort === other.cohort) || dependent(i, j) ||
         !distinct(state.sources.get(paper.id)!, state.sources.get(other.id)!, state)
     }
     const group = [i]
@@ -507,7 +513,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const issue = paperScopeIssue(row.claim, supporting, state.sources)
     if (issue) warn('alignment', issue)
   }
-  const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state) : undefined
+  const dependent = paperDependency(links, state.sources)
+  const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state, dependent) : undefined
   if (!decisive) {
     if (!row.limitation) warn('limitation', 'Name the missing evidence or uncertainty and the next discriminating check.')
   } else {
@@ -541,7 +548,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       } else if (synthesis && (row.verdict === 'supported' ? synthesis.supports : synthesis.contradicts) < 2) {
         warn('dependent', 'Locate two distinct body evidence groups in the stated direction. Background, reused samples and incomparable results cannot corroborate a claim.')
       }
-    } else if (!a || !b || !distinct(a, b, state) || samePaper(links[0], links[1])) {
+    } else if (!a || !b || !distinct(a, b, state) || dependent(0, 1)) {
       warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
     }
     if (state.plan.purpose === 'literature' && !row.papers && (!row.basis?.paper || !row.check?.paper)) {

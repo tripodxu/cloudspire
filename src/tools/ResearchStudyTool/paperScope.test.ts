@@ -7,7 +7,8 @@ import { runStudyAction, studyInput } from './study.js'
 const definition = 'For each station we selected the largest storm total within a 4-day window.'
 const result = 'The maximum single-event rainfall was 82.4 mm.'
 
-function comparison(first = result, second = 'A peak storm total of 74 mm was observed.', method = definition, excerpt = first) {
+function comparison(first = result, second = 'A peak storm total of 74 mm was observed.', method = definition,
+  excerpt = first, secondMethod = method) {
   const rows = [{ type: 'user', uuid: 'human', message: { content: 'Compare observations.' } }] as Message[]
   function pair(name: string, input: object, output: object, content = JSON.stringify(output)) {
     const id = String(rows.length)
@@ -27,7 +28,8 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
   ] })
   function original(author: string, passage: string, quote = passage, doi = '10.1234/site-' + author[0], reader = 'mcp__test__read') {
     const paper = { title: 'Observations by ' + author, doi, author, year: 2022 }
-    const text = [paper.title, author, '2022', paper.doi, 'Methods', method, 'Results', passage].join('\n')
+    const scope = author === 'B. Reader' ? secondMethod : method
+    const text = [paper.title, author, '2022', paper.doi, 'Methods', scope, 'Results', passage].join('\n')
     if (reader.startsWith('mcp__')) {
       pair(reader, { name: author }, {
         name: author, sha256: createHash('sha256').update(text).digest('hex'), offset: 0, next: null, text,
@@ -39,7 +41,7 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
       } }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
     }
     const receipts = run({ action: 'inspect' }).receipts as { id: string }[]
-    return { id: receipts[0]!.id, quote, scopeQuote: method || undefined, paper }
+    return { id: receipts[0]!.id, quote, scopeQuote: scope || undefined, paper }
   }
   const basis = original('A. Field', first, excerpt)
   const check = original('B. Reader', second)
@@ -57,6 +59,80 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
   const replace = (passage: string, quote = passage, doi?: string, reader?: string) => original('A. Field', passage, quote, doi, reader)
   return { basis, check, review, report, replace, display: () => studyPublicationFilter(rows)! }
 }
+
+function findings(s: ReturnType<typeof comparison>) {
+  return { papers: [s.basis, s.check].map(link => ({ ...link, relation: 'supports' })), basis: undefined, check: undefined }
+}
+
+test('matching sample descriptions in located body passages cannot become independent by omitting or relabelling cohorts', () => {
+  for (const method of [
+    'We used the same ERA5 hourly rainfall sample at station K from 2001 to 2010.',
+    '两项分析使用同一批气象站逐小时观测样本，站号 K-201，时段 1985 至 2001 年。',
+    'The observations were drawn from sample ID S-R148.',
+  ]) {
+    const s = comparison(undefined, undefined, method)
+    const fields = findings(s)
+    const claim = 'Both studies reported storm totals.'
+    for (const links of [{}, fields, { ...fields, papers: fields.papers.map((p, i) => ({ ...p, cohort: 'data-' + i })) }]) {
+      expect(s.review(claim, links), method).toMatchObject({ status: 'revise', issues: [{ code: 'dependent' }] })
+    }
+    const scoped = s.review(claim, { ...fields, verdict: 'inconclusive', limitation: 'Same observations.' })
+    expect(scoped).toMatchObject({ status: 'partial', assessments: [{ synthesis: { groups: [[0, 1]], supports: 1 } }] })
+    expect(JSON.stringify(scoped)).not.toContain(method)
+  }
+})
+
+test('shared measurement conventions, a provider or a station alone are insufficient to infer shared samples', () => {
+  const first = 'We used the hourly rainfall observations at station K from 2001 to 2010.'
+  for (const [left, right] of [
+    [definition, definition],
+    ['The precipitation estimates are based on satellite data.', 'The precipitation estimates are based on satellite data.'],
+    [first, first.replace('2001 to 2010', '2011 to 2020')],
+    [first, first.replace('station K', 'station Y')],
+  ] as const) {
+    const s = comparison(undefined, undefined, left, undefined, right)
+    expect(s.review('The studies report single-event amounts.', findings(s)).status).toBe('reviewed')
+  }
+})
+
+test('a fabricated amount or incompatible check cannot pass as a common multi-paper result', () => {
+  const s = comparison('Maximum daily rainfall was 62 mm.', 'Maximum hourly rainfall was 62 mm.', '')
+  for (const claim of ['Both papers report maximum daily rainfall of 62 mm.', '两篇研究均报告最大日降水为 62 毫米。',
+    'The reviewed rainfall maximum is 999 mm.', '研究报告的降雨量为 999 毫米。']) {
+    for (const fields of [findings(s), {}]) {
+      expect(s.review(claim, fields), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+    }
+  }
+  expect(s.review('Daily and hourly rainfall had different definitions.', findings(s)).status).toBe('reviewed')
+  const show = s.display()
+  expect(show('Reader (2022) measured rainfall of 999 mm.')).toContain('unverified measurement scope')
+  expect(show('Both papers report maximum daily rainfall of 62 mm.')).toContain('unverified measurement scope')
+  expect(show('两篇研究均报告最大日降水为 62 毫米。')).toContain('量值口径未核验')
+  const actual = 'Field (2022) reports maximum daily rainfall of 62 mm.'
+  expect(show(actual)).toBe(actual)
+})
+
+test('equivalent pressure, distance and rate prefixes preserve the measurement and its denominator', () => {
+  const s = comparison('The station measured rainfall of 1.27 cm.', 'The peak rainfall rate was 2.1 cm/h.', '')
+  expect(s.review('The station measured rainfall of 12.7 mm.').status).toBe('reviewed')
+  expect(s.review('The peak rainfall rate was 21 mm/h.').status).toBe('reviewed')
+  for (const claim of ['The peak rainfall rate was 21 mm/d.', 'The rainfall was 12.7 cm.', 'The peak rainfall was 21 mm.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+})
+
+test('agreement requires a compatible reading per work while a comparison can retain different values', () => {
+  const s = comparison()
+  const fields = findings(s)
+  expect(s.review('Both papers agree on an event rainfall maximum of 82.4 mm.', fields)).toMatchObject({ status: 'revise' })
+  for (const claim of [
+    '两篇论文分别报告单场雨量 82.4 mm 和 74 mm。',
+    'One paper reports 82.4 mm for the maximum storm total.',
+    'Reported single-event amounts ranged from 74 to 82.4 mm.',
+  ]) expect(s.review(claim, fields).status, claim).toBe('reviewed')
+  const shared = comparison('The peak daily rainfall was 62 mm.', 'Peak daily precipitation was 62 mm.', '')
+  expect(shared.review('Both studies report daily rainfall maxima of 62 mm.', findings(shared)).status).toBe('reviewed')
+})
 
 test('the review cannot reassign an event maximum to the entire reporting window', () => {
   const s = comparison()
@@ -274,9 +350,14 @@ test('re-reading a correction invalidates that numeric result even with a fresh 
   expect(show('实测降水为 9.5 毫米（Field, 2022）。')).toContain('量值口径未核验')
   const history = 'The previous version of Field (2022) reported measured rainfall of 9.5 mm.'
   expect(show(history)).toBe(history)
+  // These were never identified as corrections. They are still not
+  // supported by either cited body passage.
+  for (const claim of ['The independent runoff record was 9.5 mm.', 'The rainfall in another experiment was 28 mm.']) {
+    expect(s.review(claim, { basis })).toMatchObject({ status: 'revise', issues: [{ advice: expect.stringContaining('unlocated reading') }] })
+    expect(show(claim)).toBe(claim)
+  }
   for (const claim of [
-    current, 'The measured rainfall was 14.25 mm.', 'The independent runoff record was 9.5 mm.',
-    'The rainfall in another experiment was 28 mm.',
+    current, 'The measured rainfall was 14.25 mm.',
     'The previous version reported rainfall of 9.5 mm. The corrected rainfall is 12.7 mm.',
     'Rainfall was corrected from 9.5 mm to 12.7 mm.',
     '旧版实测降水为 9.5 毫米，更正后为 12.7 毫米。',
@@ -292,17 +373,21 @@ test('a different paper at the same path is not a correction, even with a matchi
   const s = comparison(old, 'The measured rainfall was 13 mm.', '')
   const updated = old.replace('8.1', '11.8')
   const basis = s.replace(updated, updated, '10.1234/different')
-  expect(s.review(old, { basis }).status).toBe('reviewed')
-  expect(s.display()(old)).toBe(old)
+  expect(s.review(old, { basis })).toMatchObject({
+    status: 'revise', issues: [{ advice: expect.stringContaining('unlocated reading') }],
+  })
+  expect(s.review(updated, { basis }).status).toBe('reviewed')
+  expect(s.display()(old)).toContain('unverified measurement scope')
 })
 
 test('the same document can change readers without merging two unrelated connectors', () => {
   const old = 'The wind speed was 3 m/s.'
   const current = 'The wind speed was 8 m/s.'
-  for (const [reader, status] of [['mcp__test__refresh', 'revise'], ['mcp__other__read', 'reviewed']] as const) {
+  for (const [reader, reason] of [['mcp__test__refresh', 'superseded reading'], ['mcp__other__read', 'unlocated reading']] as const) {
     const s = comparison(old, 'The wind speed was 5 m/s.', '')
     const basis = s.replace(current, current, undefined, reader)
-    expect(s.review(old, { basis }).status, reader).toBe(status)
+    expect(s.review(old, { basis }), reader).toMatchObject({ status: 'revise', issues: [{ advice: expect.stringContaining(reason) }] })
+    if (reader === 'mcp__other__read') expect(s.review(old).status).toBe('reviewed')
   }
 })
 
@@ -327,8 +412,12 @@ test('a revised reading belongs to its passage and paper, not another number on 
   const show = s.display()
   const wrong = 'Field (2022) reported estimated rainfall of 18 mm.'
   expect(show(wrong)).toContain('unverified measurement scope')
-  for (const claim of [wrong.replace('Field', 'Reader'), 'Field (2022) reported observed runoff of 11 mm.',
+  for (const claim of [wrong.replace('Field', 'Reader'),
     'Field (2022) reported estimated rainfall of 21 mm.']) expect(show(claim), claim).toBe(claim)
+  const runoff = 'Field (2022) reported observed runoff of 11 mm.'
+  expect(show(runoff)).toContain('unverified measurement scope')
+  expect(s.review('Observed runoff was 11 mm.', { basis: { ...basis, quote: updated } }).status).toBe('reviewed')
+  expect(s.display()(runoff)).toBe(runoff)
 })
 
 test('a number retained at a second location cannot be treated as globally withdrawn', () => {
@@ -340,6 +429,8 @@ test('a number retained at a second location cannot be treated as globally withd
   expect(s.review(before, { basis })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
   expect(s.review(after, { basis }).status).toBe('reviewed')
   const current = 'Field (2022) measured rainfall of 8 mm at the second site.'
+  expect(s.display()(current)).toContain('unverified measurement scope')
+  expect(s.review(other, { basis: { ...basis, quote: other } }).status).toBe('reviewed')
   expect(s.display()(current)).toBe(current)
 })
 

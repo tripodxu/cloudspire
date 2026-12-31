@@ -251,6 +251,31 @@ function markReplacements(
   }
 }
 
+// Only the two audited body passages are eligible. Reused methods, a
+// provider name or overlapping years alone cannot identify a shared sample.
+// Keep these local comparisons out of persisted receipts and model output.
+export function paperSampleKeys(link: Located, sources: StudySources) {
+  const keys = new Set<string>()
+  const source = sources.get(link.id)
+  if (link.section !== 'body' || !source || source.superseded) return keys
+  for (const location of [link, link.scope]) {
+    if (!location || typeof location !== 'object' || location.start === undefined || location.end === undefined) continue
+    const text = source.text.slice(location.start, location.end).normalize('NFKC').toLowerCase()
+    for (const sentence of text.split(/[。!！;；\n]|\.(?!\d)/u)) {
+      const id = /(?:\b(?:cohort|sample)\s+(?:id|identifier)\b|(?:样本|群组)(?:编号|标识))\s*[#:=-]?\s*([a-z0-9][\w.-]{3,})/u.exec(sentence)?.[1]
+      if (id && /\d/u.test(id)) keys.add('id:' + id)
+      if (!/(?:\b(?:observations?|records?|samples?|cohorts?|measurements?|data(?:sets?)?|surveys?)\b|观测|样本|数据|记录)/u.test(sentence)) continue
+      const periods = sentence.match(/(?<!\d)(?:18|19|20|21)\d{2}(?!\d)/gu)
+      if (!periods || periods.length < 2) continue
+      // Match a detailed, identical cohort description, not all papers
+      // using one model or reanalysis during the same period.
+      if (!/(?:\b(?:station|site|gauge|buoy|basin|sample|cohort)\s+(?:id\s+)?[a-z0-9_-]+\b|(?:站号|站点|测站|站名|样本编号)\s*[a-z0-9_-]+|同一批|同一组)/u.test(sentence)) continue
+      keys.add('detail:' + sentence.trim().replace(/\s+/gu, ' '))
+    }
+  }
+  return keys
+}
+
 // These fields come only from the current audit's body offsets. A definition
 // can qualify the result, never donate a second result or another sample.
 export function paperFacts(link: Located, sources: StudySources): Fact[] {
@@ -305,9 +330,41 @@ function historicalReading(text: string, value: Fact, lead: string) {
     /^\s*(?:(?:was |has been )?(?:replaced by|corrected to|revised to)|(?:已|现)?(?:更正|修订|修正)为)/iu.test(after)
 }
 
-export function paperConflicts(claim: string, originals: Fact[], lead = '') {
-  if (!originals.length) return []
-  return facts(claim).flatMap(assertion => {
+// "Both measured X" needs the same scoped reading in each work. A range
+// across papers or a list of separate estimates is a different assertion.
+function claimsAgreement(sentence: string) {
+  return !/\b(?:respectively|range[sd]?|differ(?:ent|ed|s)?)\b|分别|各自|范围|不一致|不同/iu.test(sentence) &&
+    /(?:\bboth (?:the )?(?:studies|papers|sources|articles|reports|estimates)\b|\ball (?:the )?(?:studies|papers|sources|reports)\b|\b(?:studies|papers|sources|reports|they) (?:both |all )?(?:agree[ds]?|concur(?:red)?)\b|(?:研究|文献|论文|两者|报告|资料|結果|结果|文章).{0,14}(?:一致|均|都|共同))/iu.test(sentence)
+}
+
+// Normalize exact decimal prefixes for comparison only. Leave quoted units,
+// the rate denominator, and absolute vs relative temperature unchanged.
+function comparable(value: Fact): Fact {
+  const [base, rate] = value.unit.split('/')
+  const exponent = base === 'hpa' ? 2 :
+    base === 'cm' ? 1 : base === 'm' ? 3 : base === 'km' ? 6 : 0
+  if (!exponent) return value
+  function scale(n: number) {
+    const [mantissa, power] = n.toString().split('e')
+    return Number(mantissa + 'e' + (Number(power ?? 0) + exponent))
+  }
+  const unit = (base === 'hpa' ? 'pa' : 'mm') + (rate ? '/' + rate : '')
+  return { ...value, unit, low: scale(value.low), high: value.high === undefined ? undefined : scale(value.high),
+    replaced: value.replaced && { ...value.replaced, low: scale(value.replaced.low) } }
+}
+
+export function paperConflicts(claim: string, groups: Fact[][], lead = '', requireReading = false) {
+  if (!groups.length) return []
+  const readings = groups.map(group => group.map(comparable))
+  const originals = readings.flat()
+  return facts(claim).flatMap(raw => {
+    const assertion = comparable(raw)
+    const sentence = claim.slice(0, assertion.start).split(/[。；;!\n]|\.(?!\d)/u).at(-1)! +
+      claim.slice(assertion.start).split(/[。；;!\n]|\.(?!\d)/u, 1)[0]!
+    const failure = (reason: string) => [{ start: assertion.start, end: assertion.end, reason }]
+    if (claimsAgreement(sentence) && (readings.length < 2 || readings.some(group => !group.some(f =>
+      !mismatch(assertion, f) && (!assertion.aggregation || assertion.aggregation === f.aggregation) &&
+      (!assertion.duration || assertion.duration === f.duration))))) return failure('missing corroboration')
     // A synthesis may report the span of two separately located estimates.
     // Both endpoints still need the same unit and a compatible description.
     if (assertion.high !== undefined && assertion.low <= assertion.high &&
@@ -321,10 +378,14 @@ export function paperConflicts(claim: string, originals: Fact[], lead = '') {
     })
     if (!matches.length) {
       const replaced = originals.some(f => f.unit === assertion.unit && f.replaced?.low === assertion.low &&
-        (!f.replaced.context || f.replaced.context === readingKey(claim, assertion)) &&
+        (!f.replaced.context || f.replaced.context === readingKey(claim, raw)) &&
         !mismatch({ ...assertion, low: f.low, high: undefined }, f))
-      return replaced && !historicalReading(claim, assertion, lead)
-        ? [{ start: assertion.start, end: assertion.end, reason: 'superseded reading' }] : []
+      if (historicalReading(claim, assertion, lead)) return replaced ? [] : failure('unlocated earlier reading')
+      if (replaced) return failure('superseded reading')
+      // An absent number is not evidence. Check affirmative quantitative
+      // findings in a review and direct attributions in a published answer.
+      const reported = /\b(?:papers?|stud(?:y|ies)|articles?|reported|measured|observed)\b|论文|研究|文献|报告|实测|观测/iu.test(sentence)
+      return requireReading || reported ? failure('unlocated reading') : []
     }
     // If two passages share a number, an unlabelled duplicate cannot
     // resolve a specific conflict. A compatible labelled result still can.
@@ -336,7 +397,7 @@ export function paperConflicts(claim: string, originals: Fact[], lead = '') {
 }
 
 export function paperScopeIssue(claim: string, links: readonly Located[], sources: StudySources) {
-  const [conflict] = paperConflicts(claim, links.flatMap(link => paperFacts(link, sources)))
+  const [conflict] = paperConflicts(claim, links.map(link => paperFacts(link, sources)), '', true)
   if (conflict) return 'Check the reported quantity (' + conflict.reason + ') against the same body passage and its scopeQuote. ' +
     'Keep the original definition and interval, or state the unresolved comparison as inconclusive with a limitation.'
 }

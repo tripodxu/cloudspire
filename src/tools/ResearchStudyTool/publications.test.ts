@@ -450,8 +450,13 @@ test('bulleted author-year articles use a single verified record even without a 
     source.replace(first.doi, other.doi),
     source.replace('Fixture et al.', 'Example et al.'),
   ]) expect(checked(bad)).not.toMatch(/Invented|Journal|test-[ab]/u)
-  const finding = '- Fixture et al. (2020) reported a maximum of 45 mm at one station.'
+  const finding = '- Fixture et al. (2020) reported a maximum at one station.'
   expect(checked(finding)).toBe(finding)
+  // The checked body has no measurement. A valid author/year cannot
+  // authenticate an extra quantity in the bullet.
+  expect(checked(finding.replace('maximum', 'maximum of 45 mm'))).toBe(
+    finding.replace('maximum', 'maximum of 〔unverified measurement scope〕'),
+  )
 })
 
 test('a surname-first reference with a trailing date retains only verified fields and reviewed body lines', () => {
