@@ -32,8 +32,14 @@ type Lookup = ReadonlyMap<string, { text: string; rows: Quote[]; uncertainNotati
 type Status = ExplorationStep['status']
 
 export const directions = z.strictObject({
-  directions: z.array(text.max(280)).min(1).max(4).refine(values =>
-    new Set(values).size === values.length && groundedResearchText(values, () => [])),
+  directions: z.array(text.max(280)).min(1).max(4)
+    .refine(values => groundedResearchText(values, () => []))
+    .transform(values => {
+      // Validate all generated text first. Keep the first wording and order,
+      // since case, units and signs can distinguish a counter-test.
+      const keys = values.map(value => value.normalize('NFC').replace(/\s+/gu, ' '))
+      return values.filter((_, index) => keys.indexOf(keys[index]!) === index)
+    }),
 })
 
 // A reference to an omitted or foreign passage invalidates that role's entire

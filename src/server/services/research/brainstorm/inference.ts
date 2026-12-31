@@ -6,6 +6,7 @@ import type { EvidenceLink } from '../../../../shared/research.js'
 import { localTrialSchema } from '../../../../shared/researchLocalTrial.js'
 import type { NotationSpan } from '../library/pdfLayout.js'
 import { evidenceGroup, rank, supportRoles, uniqueLinks } from './analysis.js'
+import { evidenceOrigin } from './artifacts.js'
 import type { Candidate, Kind, LocalTrial, Quote, Report, RunInput } from './contracts.js'
 
 export type ModelStage = 'propose' | 'challenge' | 'dispute'
@@ -190,7 +191,7 @@ export function selectEvidence(
     Number(group.some(q => focus.has(q.ref.digest)))
   const ordered = [...groups.values()]
   const sorted = ordered.length > evidenceLimit
-    ? interleave(interleave(ordered, row => row.upstream), row => row.ref.kind)
+    ? interleave(interleave(ordered, evidenceOrigin), row => row.ref.kind)
     : ordered
   sorted.sort((a, b) => priority(b) - priority(a))
   const revisions = new Map<string, string>()
@@ -201,7 +202,7 @@ export function selectEvidence(
     if (ref.kind === 'github' && !revisions.has(ref.revision)) revisions.set(ref.revision, 'V' + (revisions.size + 1))
     return { id, ...modelExcerpt(group, notation), kind: ref.kind, version: ref.kind === 'github' ? revisions.get(ref.revision) : undefined,
       overview: group.every(row => row.overview) || undefined,
-      origins: new Set(group.map(row => row.upstream)).size }
+      origins: new Set(group.map(evidenceOrigin)).size }
   })
   return { lookup, evidence }
 }

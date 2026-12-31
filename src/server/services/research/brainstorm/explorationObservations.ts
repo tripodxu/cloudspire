@@ -1,4 +1,4 @@
-import { normalized, terms } from './artifacts.js'
+import { evidenceOrigin, normalized, terms } from './artifacts.js'
 import type { Quote } from './contracts.js'
 
 // The general report also compares qualitative trends. A reviewed tree
@@ -67,7 +67,8 @@ export function corroborates(a: Quote, b: Quote) {
   if (a.overview || b.overview) return false
   // The fallback material.N identifies an upload slot, not an independent study.
   const identified = (row: Quote) => row.ref.kind !== 'artifact' || row.upstream !== row.ref.sourceId
-  if (!identified(a) || !identified(b) || normalized(a.upstream) === normalized(b.upstream)) return false
+  if (!identified(a) || !identified(b) || normalized(a.upstream) === normalized(b.upstream) ||
+      evidenceOrigin(a) === evidenceOrigin(b)) return false
   const mirror = (text: string) => normalized(text).replace(/[\p{P}\s]+/gu, '')
   if (mirror(a.quote) === mirror(b.quote)) return false
   const primary = observation(a.quote)

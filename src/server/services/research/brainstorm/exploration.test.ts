@@ -120,6 +120,25 @@ test('the VM decomposes, actually overlaps research, independently checks and bi
   expect(new Set(view.exploration!.map(s => s.agentId)).size).toBe(5)
 })
 
+for (const repeated of ['Test 1 mW', ' Test   1 mW ']) {
+  test('planner repetition preserves the distinct counter-test and review for ' + JSON.stringify(repeated), async () => {
+    const first = 'Test 1 mW'
+    const second = 'Test 1 MW'
+    const agent = mock(data => data.role === 'decompose' ? { directions: [first, repeated, second] } : answer(data))
+    const result = await executeBrainstorm({
+      ...options, model: agent.model,
+      input: { ...input, exploration: { directions: [] }, budget: { ...input.budget, calls: 5 } },
+    })
+    expect(result.report?.subquestions).toEqual([input.question, first, second])
+    for (const role of ['investigate', 'review']) {
+      expect(agent.calls.filter(c => c.role === role).map(c => c.direction).sort()).toEqual([first, second].sort())
+    }
+    expect(result.usage).toMatchObject({ modelCalls: 5, reservedTokens: 0 })
+    expect(result.reasons).not.toContain('invalid-result')
+    expect(result.reasons).not.toContain('budget')
+  })
+}
+
 test('a question alone can produce an exploration, never a supported claim or fabricated evidence', async () => {
   const agent = mock()
   const result = await executeBrainstorm({
@@ -153,6 +172,47 @@ test('a ready direction can be reviewed before a slow sibling finishes', async (
     expect(result.status).toBe('completed')
     expect(reviewedEarly).toBeTrue()
   } finally { clearTimeout(fallback) }
+})
+
+test('a resolver or preprint version cannot independently support or refute the same study', async () => {
+  for (const [first, second] of [
+    ['doi:10.0000/Fixture', 'https://doi.org/10.0000/fixture'],
+    ['arXiv:2407.01234v1', 'https://arxiv.org/pdf/2407.01234v3.pdf'],
+    ['10.48550/arXiv.2407.01234', 'arXiv:2407.01234v1'],
+  ] as const) {
+    const upstreams = [first, second]
+    const agent = mock(data => {
+      const value = answer(data)
+      if (data.direction !== 'Independent test') return value
+      const citations = value.citations?.map(({ id }) => ({ id, relation: 'contradicts' }))
+      return data.role === 'investigate'
+        ? { ...value, hypothesis: claim.replace('fell', 'rose'), counterexample: claim, citations }
+        : { ...value, verdict: 'refuted', citations }
+    })
+    const result = await executeBrainstorm({
+      ...options, model: agent.model,
+      input: { ...input, materials: input.materials.map((m, i) => ({ ...m, upstream: upstreams[i] })) },
+    })
+    const conclusions = result.exploration!.filter(row => row.kind === 'conclusion')
+    expect(conclusions.map(row => row.status)).toEqual(['unverified', 'unverified'])
+    expect(conclusions.every(row => row.evidence.length === 2)).toBeTrue()
+    expect(result.report!.evidence.map(row => row.upstream).sort()).toEqual([...upstreams].sort())
+    for (const upstream of upstreams) expect(JSON.stringify(agent.requests)).not.toContain(upstream)
+  }
+})
+
+test('opposing readings in two versions stay disputed with both original anchors', async () => {
+  const agent = mock()
+  const materials = [
+    { ...input.materials[0]!, upstream: 'arXiv:2407.01234v1' },
+    { ...input.materials[1]!, text: claim.replace('fell', 'rose'), upstream: 'https://arxiv.org/abs/2407.01234v2' },
+  ]
+  const result = await executeBrainstorm({ ...options, model: agent.model, input: { ...input, materials } })
+  const anchors = result.report!.evidence.map(item => item.ref.digest).sort()
+  expect(anchors).toHaveLength(2)
+  const decisions = result.exploration!.filter(row => row.kind === 'conclusion')
+  expect(decisions.map(row => row.status)).toEqual(['disputed', 'disputed'])
+  for (const row of decisions) expect([...row.evidence].sort()).toEqual(anchors)
 })
 
 test('different agent IDs alone do not promote a single origin, verbatim mirror or numeric substitution', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { createResearchRun } from '../../../../services/research/run.js'
+import { normalizeArxiv, normalizeDoi } from '../../../../shared/researchIdentifiers.js'
 import { escapeRegExp } from '../../../../utils/stringUtils.js'
 import type {
   EvidenceRef, ResearchSelection, ResearchSource, ResearchUnit,
@@ -14,6 +15,15 @@ export function fingerprint(...values: unknown[]) {
 
 export function normalized(text: string) {
   return text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim()
+}
+
+// Group declared origins for weighting only. Keep each edition's text, locator
+// and revision intact so a changed observation can still challenge the others.
+export function evidenceOrigin({ upstream }: Quote) {
+  const preprint = normalizeArxiv(upstream)
+  if (preprint) return 'arxiv:' + preprint.replace(/v\d+$/u, '')
+  const doi = normalizeDoi(upstream)
+  return doi ? 'doi:' + doi : 'label:' + upstream
 }
 
 const common = new Set((

@@ -366,6 +366,29 @@ test('one repeated excerpt cannot outrank two distinct sources even with three d
   expect(new Set(copies.map(row => row.upstream)).size).toBe(3)
 })
 
+test('source aliases share one origin in evidence packets and proposal ranking without deleting citations', () => {
+  const first = quote('Observation one', 'a', 'artifact', '10.0000/Fixture')
+  const mirror = quote(first.quote, 'b', 'artifact', 'https://doi.org/10.0000/fixture')
+  const other = quote('Observation two', 'c', 'artifact', 'doi:10.0000/FIXTURE')
+  const rows = [first, mirror, other]
+  const { request } = packet('propose', input, rows, [])
+  expect(JSON.parse(request.content).evidence.map((row: { origins: number }) => row.origins)).toEqual([1, 1])
+  const idea = draft('Check the full series', 0)
+  idea.citations.push({ id: 'E2', relation: 'supports' })
+  for (const [upstream, count] of [[other.upstream, 1], ['10.0000/independent', 2]] as const) {
+    const report = proposals([idea], [first, mirror, { ...other, upstream }])
+    finishReport(report, input.language)
+    expect(report.candidates[0]!.reasons.quality.startsWith(count + ' ')).toBeTrue()
+    expect(report.candidates[0]!.links.map(link => link.ref)).toEqual(rows.map(row => row.ref))
+  }
+})
+
+test('ordinary source paths remain case-sensitive in the packet even when their query strings mention a DOI', () => {
+  const rows = ['A', 'a'].map(id => quote('Same excerpt', id, 'artifact', 'https://example.invalid/data/' + id + '?doi=10.0000/x'))
+  const { request } = packet('propose', input, rows, [])
+  expect(JSON.parse(request.content).evidence[0].origins).toBe(2)
+})
+
 test('support matches distinct upstreams to distinct passages in either input order', () => {
   // B and C can only support X. A must take Y or Z, so three origins and three texts earn two credits.
   const rows = [

@@ -1,6 +1,6 @@
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { researchDirections, researchLanguage } from '../../../../shared/researchLanguage.js'
-import { normalized, terms } from './artifacts.js'
+import { evidenceOrigin, normalized, terms } from './artifacts.js'
 import { comparable, observation } from './explorationObservations.js'
 import type { Candidate, Quote, Report, RunInput, Work } from './contracts.js'
 import type { Coverage } from './sources.js'
@@ -346,9 +346,10 @@ function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
   for (const digest of supporting) {
     const row = evidence.get(digest)
     if (!row) continue
-    const texts = byOrigin.get(row.upstream) ?? new Set<string>()
+    const origin = evidenceOrigin(row)
+    const texts = byOrigin.get(origin) ?? new Set<string>()
     texts.add(row.quote)
-    byOrigin.set(row.upstream, texts)
+    byOrigin.set(origin, texts)
   }
 
   // Maximum matching: each upstream and each verbatim text can earn credit once.
