@@ -56,6 +56,65 @@ test('the study gateway enforces the explicit output budget and the lower provid
   } finally { gateway.close() }
 })
 
+test('the gateway measures only admitted sends through response or rejection, never the response body', async () => {
+  const control = new AbortController()
+  const opened = Promise.withResolvers<AbortSignal>()
+  const pending = Promise.withResolvers<Response>()
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = stream.writable.getWriter()
+  const before = performance.now()
+  let attempts = 0
+  const gateway = studyGateway({
+    model: 'mock-model', close() {},
+    async send(_body, signal) {
+      if (++attempts === 1) return new Response(stream.readable)
+      opened.resolve(signal)
+      return pending.promise
+    },
+  }, 2, control.signal, false)
+  const send = () => fetch(gateway.endpoint + '/v1/messages', {
+    method: 'POST', headers: { 'x-api-key': gateway.key },
+    body: JSON.stringify({ model: 'mock-model', max_tokens: 1024, tools: expectedStudyTools(false).map(name => ({ name })) }),
+  })
+  try {
+    const first = send()
+    await writer.write(Uint8Array.of(65))
+    const row = { ...gateway.receipts[0]! }
+    const throughHeaders = performance.now() - before
+    await writer.close()
+    expect(await (await first).text()).toBe('A')
+    expect(row.status).toBe(200)
+    expect(row.sendOffsetMs).toBeGreaterThanOrEqual(0)
+    expect(row.sendDurationMs).toBeGreaterThanOrEqual(0)
+    expect(row.sendOffsetMs + row.sendDurationMs!).toBeLessThanOrEqual(throughHeaders)
+    expect(gateway.receipts[0]?.sendDurationMs).toBe(row.sendDurationMs)
+
+    const second = send()
+    const signal = await opened.promise
+    const waitingSince = performance.now()
+    await Bun.sleep(4)
+    const denied = await send()
+    control.abort()
+    const waiting = { ...gateway.receipts[1]! }
+    const observedWait = Math.floor(performance.now() - waitingSince)
+    pending.reject(signal.reason)
+    expect((await second).status).toBe(400)
+    expect(signal.aborted).toBeTrue()
+    expect(waiting.sendOffsetMs).toBeGreaterThanOrEqual(row.sendOffsetMs + row.sendDurationMs!)
+    expect(waiting).not.toHaveProperty('sendDurationMs')
+    expect(gateway.receipts[1]).toMatchObject({ status: 0, failure: 'aborted' })
+    expect(gateway.receipts[1]?.sendDurationMs).toBeGreaterThanOrEqual(observedWait)
+    expect(denied.status).toBe(400)
+    expect(gateway.rejectedBy()).toEqual(['budget'])
+    expect(gateway.receipts).toHaveLength(2)
+    expect(attempts).toBe(2)
+  } finally {
+    pending.resolve(new Response(null))
+    await writer.abort().catch(() => {})
+    gateway.close()
+  }
+})
+
 test('transport failures leave bounded categories without provider details, retries or fake HTTP codes', async () => {
   const failures = [
     { code: 'ENOTFOUND' }, { cause: { code: 'ECONNRESET' } }, { name: 'TimeoutError' },
@@ -74,7 +133,9 @@ test('transport failures leave bounded categories without provider details, retr
       })
       expect(res.status).toBe(400)
       expect(await res.text()).toBe('')
-      expect(gateway.receipts.at(-1)).toMatchObject({ status: 0, failure })
+      expect(gateway.receipts.at(-1)).toMatchObject({
+        status: 0, failure, sendOffsetMs: expect.any(Number), sendDurationMs: expect.any(Number),
+      })
     }
     expect(gateway.receipts).toHaveLength(5)
     expect(JSON.stringify(gateway.receipts)).not.toMatch(/private-|ENOTFOUND|CERT|ECONNRESET/)
@@ -837,7 +898,7 @@ test('request diagnostics distinguish a delivery constraint from instructions em
       expect(response.status).toBe(200)
       await response.body?.cancel()
     }
-    expect(gateway.receipts.map(({ bytes, maxTokens, status, requestControls, ...rest }) => rest)).toEqual([
+    expect(gateway.receipts.map(({ bytes, maxTokens, status, requestControls, sendOffsetMs, sendDurationMs, ...rest }) => rest)).toEqual([
       { forcedNoTools: false, studyReminder: false, finalReminder: false },
       { forcedNoTools: true, studyReminder: false, finalReminder: false },
       { forcedNoTools: false, studyReminder: true, finalReminder: true },

@@ -447,6 +447,7 @@ function restrictedCheck(body: StudyRequest, state: Check) {
 
 function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal, profile: GatewayProfile,
   outputTokens: number, scope?: StudyScope) {
+  const created = performance.now()
   const baseline = profile === 'baseline'
   const limit = studyOutputLimit(maxTurns, outputTokens)
   const outputCap = Math.min(target.outputCap ?? limit, limit)
@@ -454,6 +455,8 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
   const key = crypto.randomUUID()
   const receipts: (ReturnType<typeof deliveryFlags> & {
     bytes: number; maxTokens: number; status: number; deliveryControls?: DeliveryControls; requestControls?: DeliveryControls
+    // Offset from gateway creation and time to Response or throw. Neither measures body completion.
+    sendOffsetMs: number; sendDurationMs?: number
     failure?: ReturnType<typeof transportFailure>
   })[] = []
   // Keep no model-supplied values, request fragments or server errors in diagnostics.
@@ -513,7 +516,7 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
           controls.upstream = { format, ...wireControls(format, wire) }
         }
       }
-      const row: (typeof receipts)[number] = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
+      const details = { bytes: Buffer.byteLength(payload), maxTokens: body.max_tokens, status: 0, ...flags,
         ...(delivery ? { deliveryControls: controls } : { requestControls: controls }),
         ...(delivery && { toolCount: 0 }), ...((retry || follow) && { toolCount: 1 }) }
       if (transition && transition !== 'delivery') check = transition
@@ -522,9 +525,16 @@ function startGateway(target: StudyTarget, maxTurns: number, signal: AbortSignal
       } else check = undefined
       if (retry || follow) retried = true
       if (delivery) closed = true
+      const sent = performance.now()
+      const row: (typeof receipts)[number] = { ...details, sendOffsetMs: Math.floor(sent - created) }
       receipts.push(row)
       try {
-        const res = await target.send(payload, AbortSignal.any([signal, request.signal]), observe)
+        let res: Response
+        try {
+          res = await target.send(payload, AbortSignal.any([signal, request.signal]), observe)
+        } finally {
+          row.sendDurationMs = Math.floor(performance.now() - sent)
+        }
         row.status = res.status
         if (res.ok) return res
         await res.body?.cancel()
