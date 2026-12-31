@@ -1,0 +1,71 @@
+import { useId, useMemo, useState } from 'react'
+import { ChevronDown, ListChecks } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { useTranslation } from '@/i18n'
+import { useSettingsStore } from '@/stores/settingsStore'
+import type { UIMessage } from '@/types/chat'
+import { needsChineseTranslation, researchLanguage } from '../../../../../src/shared/researchLanguage'
+import { useResearchChannel } from './channel'
+import { presentObjective, studyPath, type StudyPath } from './studyPath'
+
+type Props = { sessionId: string; messages: readonly UIMessage[]; running: boolean }
+
+export function ResearchPlan({ sessionId, messages, running }: Props) {
+  const turn = useResearchChannel(s => s.active?.sessionId === sessionId && s.active.enabled ? s.active.turn : undefined)
+  const interrupted = useResearchChannel(s => s.active?.sessionId === sessionId && !!s.active.progress?.error)
+  const path = useMemo(() => !turn ? studyPath(messages) : undefined, [turn, messages])
+  if (!turn && !path) return null
+  return <Plan key={JSON.stringify([sessionId, path?.id])} path={path} running={running}
+    local={turn?.request.localOnly} interrupted={!!turn && interrupted} />
+}
+
+function Plan({ path, running, local, interrupted }: {
+  path?: StudyPath; running: boolean; local?: boolean; interrupted: boolean
+}) {
+  const t = useTranslation()
+  const locale = useSettingsStore(s => s.locale)
+  const id = useId()
+  const [expanded, setExpanded] = useState(true)
+  const language = researchLanguage(path?.question ?? '', locale)
+  const goals = path?.objectives ?? []
+  const original = goals.some(({ question, alternative, test }) =>
+    [question, alternative, test].some(field => needsChineseTranslation(field, language)))
+  const receipts = path?.steps.filter(step => step.result && !step.result.isError && step.call.status !== 'stopped').length
+  const status = interrupted ? t('research.plan.incomplete') : !path ? t(local ? 'research.plan.local' : 'research.plan.source')
+    : goals.length ? t('research.plan.count', { count: goals.length })
+    : t(running ? 'research.plan.preparing' : 'research.plan.missing')
+
+  return <section aria-label={t('research.plan.title')} data-testid="research-plan"
+    className="mt-2 min-w-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs leading-5 text-[var(--color-text-secondary)]">
+    <div className="flex items-center gap-2">
+      <Button size="sm" variant="ghost" onClick={() => setExpanded(value => !value)}
+        aria-expanded={expanded} aria-controls={expanded ? id : undefined}
+        icon={<ListChecks size={15} strokeWidth={1.75} aria-hidden />}>
+        {t('research.plan.title')}
+        <ChevronDown className={expanded ? '' : '-rotate-90'} size={13} aria-hidden />
+      </Button>
+      <span className="min-w-0 truncate" role="status">{status}</span>
+      {!!receipts && <span className="ml-auto min-w-0 truncate pr-1 tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
+    </div>
+    {expanded && <div id={id} className="max-h-[min(22vh,14rem)] overflow-y-auto px-2 pb-1 [overflow-wrap:anywhere]">
+      {goals.length ? <>
+        {original && <p>{t('research.tree.planOriginal')}</p>}
+        <ol className="list-decimal space-y-2 ps-4 marker:tabular-nums">
+          {goals.map(goal => {
+            const item = presentObjective(goal, language)
+            return <li key={item.id} className="ps-1">
+              <p className="font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
+              <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
+              <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>
+            </li>
+          })}
+        </ol>
+      </> : (!path || running) && !interrupted ? <ol aria-label={t('research.plan.proposed')}
+        className="flex list-decimal flex-wrap gap-x-7 gap-y-0.5 ps-4">
+        <li>{t('research.plan.scope')}</li>
+        <li>{t('research.plan.compare')}</li>
+        <li>{t('research.plan.audit')}</li>
+      </ol> : <p>{t('research.workspace.noReceipt')}</p>}
+    </div>}
+  </section>
+}

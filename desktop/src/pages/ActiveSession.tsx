@@ -23,6 +23,7 @@ import {
 import { getSessionById, useSessionStore } from '../stores/sessionStore'
 import { useSessionRuntimeStore } from '../stores/sessionRuntimeStore'
 import { useResearchChannel } from '@/pages/research/assistant/channel'
+import { ResearchPlan } from '@/pages/research/assistant/ResearchPlan'
 import { useUIStore } from '../stores/uiStore'
 import { useChatStore } from '../stores/chatStore'
 import { ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
@@ -1172,6 +1173,9 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                           : t('session.workspaceUnavailable', { dir: session.workDir || 'directory no longer exists' })}
                       </span>
                     </div>
+                  )}
+                  {activeTabId && !isHistoryLoading && !historyError && (
+                    <ResearchPlan sessionId={activeTabId} messages={messages} running={isActive} />
                   )}
                   <ActiveGoalStrip
                     goal={activeGoal}

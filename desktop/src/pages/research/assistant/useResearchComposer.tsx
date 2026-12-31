@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
+import { connectionSignal } from '@/api/connectionScope'
+import { researchLanguage } from '../../../../../src/shared/researchLanguage'
 import { StatusDot } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -18,6 +20,29 @@ import { clearResearch, setResearchEnabled, stageRepository, startResearch, unst
 import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 import { requestsPoint, requestsTimeChange } from './tableScope'
+
+// Only the switch follows an open tab. On return all project capabilities
+// must be acquired again. Never retain source selections or old worker state.
+const paused = new Map<string, { scope: string; forget(): void }>()
+
+function leaveTab(id: string, scope: string) {
+  const active = useResearchChannel.getState().active
+  if (active?.sessionId !== id) return
+  const open = () => useTabStore.getState().tabs.some(tab => tab.type === 'session' && tab.sessionId === id)
+  if (active.enabled && open()) {
+    paused.get(id)?.forget()
+    const connection = connectionSignal()
+    const unsubscribe = useTabStore.subscribe(() => { if (!open()) forget() })
+    function forget() {
+      unsubscribe()
+      connection.removeEventListener('abort', forget)
+      paused.delete(id)
+    }
+    paused.set(id, { scope, forget })
+    connection.addEventListener('abort', forget, { once: true })
+  }
+  clearResearch(id)
+}
 
 type Options = {
   eligible: boolean
@@ -65,6 +90,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
 
   useLayoutEffect(() => {
     if (!sessionId) return
+    const previous = paused.get(sessionId)
+    previous?.forget()
     if (owner.current?.id === sessionId && owner.current.scope !== scope) clearResearch(sessionId)
     if (!available) {
       clearResearch(sessionId)
@@ -72,6 +99,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     }
     // Library, GitHub, context and settings cover the same chat. Only a
     // different chat, a closed owner, or a scope change ends its live work.
+    if (previous?.scope === scope && useTabStore.getState().activeTabId === sessionId &&
+        !useResearchChannel.getState().active) setResearchEnabled(sessionId, true)
     const binding = { id: sessionId, scope }
     owner.current = binding
     function retained(state: ReturnType<typeof useTabStore.getState>) {
@@ -81,12 +110,12 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
         state.tabs.some(tab => tab.sessionId === sessionId && tab.type === 'session')
     }
     const unsubscribe = useTabStore.subscribe(state => {
-      if (!retained(state)) clearResearch(binding.id)
+      if (!retained(state)) leaveTab(binding.id, binding.scope)
     })
     return () => {
       unsubscribe()
       queueMicrotask(() => {
-        if (owner.current === binding && !retained(useTabStore.getState())) clearResearch(binding.id)
+        if (owner.current === binding && !retained(useTabStore.getState())) leaveTab(binding.id, binding.scope)
       })
     }
   }, [sessionId, available, scope])
@@ -202,7 +231,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
     if (request.innovate && !sessionId) setResearchEnabled(id, true)
-    if (!startResearch(id, { request, language, target })) return false
+    if (!startResearch(id, { request, language: researchLanguage(request.question, language), target })) return false
     if (!sessionId) armDraft(undefined)
     return true
   }

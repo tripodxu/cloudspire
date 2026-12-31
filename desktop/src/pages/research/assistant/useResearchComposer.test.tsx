@@ -56,6 +56,36 @@ it('preserves the same live research when browsing sources and drops it before a
   }
 })
 
+it('restores just the switch when returning to the same live project tab, never its grants, picks or worker', async () => {
+  const tabs = useTabStore.getState()
+  tabs.openTab('chat', 'Project')
+  const close = vi.fn(async () => {})
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled: true, worker: { close } as unknown as ResearchSession,
+    repository: { subscriptionId: 'private', name: 'example/code' } } })
+  const { result, rerender, unmount } = renderHook(({ id, dir }) => useResearchComposer({
+    eligible: true, visible: true, sessionId: id, workDir: dir, generation: '1',
+  }), { initialProps: { id: 'chat', dir: '/project' } })
+  try {
+    act(() => tabs.openTab('other', 'Unrelated'))
+    rerender({ id: 'other', dir: '/second' })
+    expect(result.current.enabled).toBe(false)
+    expect(close).toHaveBeenCalledOnce()
+    act(() => tabs.setActiveTab('chat'))
+    rerender({ id: 'chat', dir: '/project' })
+    expect(result.current.enabled).toBe(true)
+    expect(useResearchChannel.getState().active?.repository).toBeUndefined()
+    expect(useResearchChannel.getState().active?.worker).toBeUndefined()
+    act(() => tabs.setActiveTab('other'))
+    rerender({ id: 'other', dir: '/second' })
+    act(() => tabs.setActiveTab('chat'))
+    rerender({ id: 'chat', dir: '/different-project' })
+    expect(result.current.enabled).toBe(false)
+  } finally {
+    unmount()
+    act(() => useTabStore.setState({ tabs: [], activeTabId: null }))
+  }
+})
+
 it.each([true, false])('links directly to the agent plan and never describes an incomplete write as saved (confirmed=%s)', confirmed => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   useResearchChannel.setState({ active: {
