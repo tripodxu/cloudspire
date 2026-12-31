@@ -176,7 +176,7 @@ async function run(mode: '--local' | '--self-test' | '--allow-live') {
     } else check(!sync && !statuses.length && selected.incomplete, 'Offline follow must not claim a sync')
 
     phase = 'source verification'
-    const verified = await session.view(signal, selected.ids, async view => {
+    const { verified, history } = await session.view(signal, selected.ids, async view => {
       const item = view.selected[0]
       check(item?.target.kind === 'repository' && item.target.value === repo && item.active && !item.frozen &&
         (!shouldSync || item.repo === repo && !!item.repoId), 'Unexpected repository')
@@ -199,7 +199,31 @@ async function run(mode: '--local' | '--self-test' | '--allow-live') {
           !unsafe(event.title) && !unsafe(event.quote) && !unsafe(event.url) && !('author' in event) && !('text' in event),
         'Unverified or unsafe display data')
       }
-      return sample.map(event => event.kind)
+      // Inspect the graph produced from the same subscription snapshot. This
+      // must stay local even after a live sync, with no second GitHub request.
+      const { commitHistory } = await import('../../../src/server/services/research/github/history')
+      const { commitGraph } = await import('../../../desktop/src/pages/research/github/commitGraph')
+      const page = await commitHistory(view, {
+        subscriptionId: item.id, generation: item.generation, page: 1, online: false,
+      })
+      const graph = commitGraph(page.commits)
+      check(graph && graph.rows.length === page.commits.length &&
+        !!page.commits.length === sample.some(event => event.kind === 'commit'), 'Missing or inconsistent commit history')
+      const positions = new Map(graph.rows.map(({ commit }, i) => [commit.sha, i]))
+      for (const [index, row] of graph.rows.entries()) {
+        const parents = row.commit.parents ?? []
+        const visible = parents.filter(sha => positions.has(sha))
+        check(row.commit.repo === repo && row.parents.length === visible.length &&
+          row.outside === parents.length - visible.length && visible.every(sha => positions.get(sha)! > index),
+        'The history graph changed the original commit relationships')
+      }
+      const history = {
+        count: graph.rows.length, lanes: graph.rows.length ? graph.width : 0, more: page.more, incomplete: page.incomplete,
+        merges: graph.rows.filter(row => (row.commit.parents?.length ?? 0) > 1).length,
+        unknownAncestry: graph.rows.filter(row => !row.commit.parents).length,
+        links: graph.rows.reduce((sum, row) => sum + row.parents.length, 0),
+      }
+      return { verified: sample.map(event => event.kind), history }
     })
     let overview
     if (shouldSync) {
@@ -247,7 +271,7 @@ async function run(mode: '--local' | '--self-test' | '--allow-live') {
     check(!blocked && !githubHost.state(sessionId).selection.github && !githubHost.sourceGrant(sessionId),
       'GitHub access was not released')
     const partial = shouldSync && (!report?.complete || selected.incomplete)
-    console.log(JSON.stringify({ source, status: partial ? 'partial' : 'passed', verified, overview, released: true }))
+    console.log(JSON.stringify({ source, status: partial ? 'partial' : 'passed', verified, history, overview, released: true }))
     if (partial) process.exitCode = 2
   } catch (error) {
     console.error(error instanceof CheckFailed ? error.message : 'Check failed during ' + phase,
