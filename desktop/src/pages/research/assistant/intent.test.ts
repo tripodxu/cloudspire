@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { requestsQuality, requestsTimeChange } from './tableScope'
-import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
+import { folderReadingScope, hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, requestsSourceReading, requestsTrial, sourceReadingScope, type ComposerSource } from './intent'
 
 const cwd = 'C:\\项目\\工作区'
 function route(text: string, enabled = true, attachments: ComposerSource[] = [], reuse = false) {
@@ -8,6 +8,66 @@ function route(text: string, enabled = true, attachments: ComposerSource[] = [],
 }
 
 describe('one composer for research', () => {
+  const browse = (text: string, current = false) => planResearch({
+    text, enabled: true, catalog: true, reuse: false, attachments: [], workDir: 'D:/workspace',
+    ...(current && { pendingFolder: true, pendingResources: true, pendingInventory: [] }),
+  })
+
+  it.each([
+    ['List only the papers and scripts about precipitation in ./field', 'D:\\workspace\\field'],
+    ['请只列出 ./field 中与降水相关的论文和脚本。', 'D:\\workspace\\field'],
+    ['Find papers and scripts about precipitation in ./field.', 'D:\\workspace\\field'],
+    ['Only list the papers in D:\\Data\\Hill region.', 'D:\\Data\\Hill region'],
+    ['List papers about humidity under "/work/Field campaign".', '/work/Field campaign'],
+    ['请列出 D:\\资料库\\夏季 观测 里的论文和脚本。', 'D:\\资料库\\夏季 观测'],
+    ['僅列出「冬季」資料與論文所在的 "D:\\資料 2024"。', 'D:\\資料 2024'],
+    ['请只列出 “./Field campaign” 中与冰雹有关的论文和代码。', 'D:\\workspace\\Field campaign'],
+    ['List only the papers and notes in /home/research/archive.', '/home/research/archive'],
+  ])('keeps a named resource listing in its local directory: %s', (text, path) => {
+    const result = browse(text)
+    expect(result).toMatchObject({
+      type: 'local', folderScope: 'auto', folders: [path], localOnly: true, reuse: false, sync: false,
+      papers: [], repositories: [], samples: [],
+    })
+    if (result?.type !== 'local') throw Error('Missing folder')
+    expect(result.question).not.toMatch(/\.\/|[a-z]:[\\/]|\/(?:work|home)\//iu)
+    expect(folderReadingScope(result.question)).toBeUndefined()
+  })
+
+  it('does not widen a listing to file imports, more roots or execution', () => {
+    for (const path of [
+      './field.py.', './field.pdf.', './field.csv.', './field.nc.', './field..', './field/.', '../private.',
+      '~/other', './field and ./lab.', './field D:\\other', '"./field" and "./other".',
+      './field, then run scripts', './field; upload results', './field and https://example.com',
+    ]) {
+      const result = browse('List only the papers and scripts in ' + path)
+      expect(result, path).toMatchObject({ type: 'error' })
+    }
+    expect(browse('Read "./field/a.pdf".')).toMatchObject({ type: 'local', papers: [{ path: 'D:\\workspace\\field\\a.pdf' }], folders: [] })
+    expect(browse('Find scripts in "/work/kept.".')).toMatchObject({ type: 'local', folders: ['/work/kept.'] })
+  })
+
+  it.each(['刚才查到了哪些论文？', 'just list the scripts you found', '只看上面那些论文的标题', '只看刚才找到的脚本',
+    'Which reports did you find above?', '列出刚才找到的说明文档'])('keeps a question about the listing in the current snapshot: %s', question => {
+    expect(browse(question, true)).toMatchObject({
+      type: 'local', inventoryFollowUp: true, question, localOnly: true, reuse: false, sync: false,
+      folders: [], papers: [], samples: [], repositories: [],
+    })
+    expect(folderReadingScope(question)).toBeUndefined()
+  })
+
+  it.each([
+    ['只阅读刚才找到的论文', { papers: true, code: false, notes: false }],
+    ['请说明上面论文的主要结论', { papers: true, code: false, notes: false }],
+    ['请说明刚才找到的脚本如何计算风速', { papers: false, code: true, notes: false }],
+    ['请阅读刚才的说明文档', { papers: false, code: false, notes: true }],
+    ['请说明刚才找到的资料', { papers: true, code: true, notes: true }],
+    ['只看刚才找到的论文正文', { papers: true, code: false, notes: false }],
+  ] as const)('keeps an explicit reading distinct from listing metadata: %s', (question, expected) => {
+    expect(folderReadingScope(question)).toEqual({ ...expected, implicit: false })
+    expect(browse(question, true)).toMatchObject({ type: 'local', resourceFollowUp: true, localOnly: true, question })
+  })
+
   it.each([false, true])('keeps paper discovery inside the named folder even if reading is requested (%s)', enabled => {
     for (const text of [
       '请帮我查找 D:/实验 资料 中的论文',

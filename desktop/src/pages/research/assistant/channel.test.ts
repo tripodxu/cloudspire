@@ -192,6 +192,79 @@ test('a folder resource lookup never opens unrelated data headers or unrequested
   ])
 })
 
+test('a topic never grants access to unrelated headers or zero-score papers even outside the topic dictionary', async () => {
+  const request = scopedFolder('查找并核查与 aerosolization 相关的资料')
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'other/paper.pdf', kind: 'paper', title: 'Ocean tides', size: 355, version: 'a'.repeat(64) },
+      { name: 'old/budget.csv', kind: 'table', size: 123, version: 'b'.repeat(64) },
+      { name: 'other/forests.nc', kind: 'dataset', size: 413, version: 'c'.repeat(64) },
+    ],
+    coverage: { directories: 4, candidates: 3, scanned: 6, skipped: 0, truncated: false },
+  })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(readHeader).not.toHaveBeenCalled()
+  expect(inspect).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(active()?.progress?.folder?.reading).toMatchObject({ unmatched: true })
+})
+
+test('a narrower folder follow-up selects a script and its new passage by topic without opening its siblings', async () => {
+  const request = scopedFolder('请找出相关脚本')
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'src/temp.py', kind: 'code', title: 'Air temperature', size: 91, version: 'a'.repeat(64) },
+      { name: 'src/rainfall.py', kind: 'code', size: 91, version: 'b'.repeat(64) },
+    ],
+    coverage: { directories: 2, candidates: 2, scanned: 3, skipped: 0, truncated: false },
+  })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  preview.mockResolvedValue({ version: 'b'.repeat(64), text: '# start\nrainfall = acc - base', truncated: false })
+  const follow = (question: string) => turn({ question, localOnly: true, resourceFollowUp: true, papers: [] })
+  expect(startResearch('chat', follow('阅读刚才找到的降水脚本'))).toBe(true)
+  await done()
+  expect(preview).toHaveBeenCalledExactlyOnceWith('D:\\Papers', 'src/rainfall.py', 'b'.repeat(64))
+  expect(active()?.progress?.folder?.reading?.items).toEqual([
+    { name: 'src/rainfall.py', line: 2, text: 'rainfall = acc - base', truncated: false },
+  ])
+  expect(startResearch('chat', follow('再读刚才找到的“jellyfish”相关脚本'))).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.reading).toMatchObject({ unmatched: true, items: [] })
+  expect(preview).toHaveBeenCalledOnce()
+  expect(discover).toHaveBeenCalledOnce()
+})
+
+test('changing the paper focus within one listing releases the old selection before opening a different original', async () => {
+  const request = scopedFolder('找出目录中的论文')
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'snow.pdf', kind: 'paper', title: 'Snow rate', size: 91, version: 'a'.repeat(64) },
+      { name: 'haze.pdf', kind: 'paper', title: 'Haze', size: 91, version: 'b'.repeat(64) },
+    ],
+    coverage: { directories: 1, candidates: 2, scanned: 2, skipped: 0, truncated: false },
+  })
+  const closeFirst = vi.fn()
+  const readEvidence = vi.fn(async () => ({ papers: [], incomplete: true }))
+  library.mockResolvedValueOnce({ titles: ['Snow'], readable: 1, picks: [pick], close: closeFirst, readEvidence })
+    .mockResolvedValueOnce({ titles: ['Haze'], readable: 1, picks: [pick], close: vi.fn(), readEvidence })
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  for (const [term, title] of [['snow', 'Snow'], ['haze', 'Haze']]) {
+    expect(startResearch('chat', turn({ question: '请阅读刚才找到的“' + term + '”论文', localOnly: true,
+      resourceFollowUp: true, papers: [] }))).toBe(true)
+    await done()
+    expect(library.mock.calls.at(-1)?.[1]).toEqual([
+      expect.objectContaining({ resource: expect.objectContaining({ name: term + '.pdf' }) }),
+    ])
+    expect(active()?.progress?.loaded?.titles).toEqual([title])
+    expect(readEvidence).toHaveBeenLastCalledWith([term])
+  }
+  expect(closeFirst).toHaveBeenCalledOnce()
+  expect(discover).toHaveBeenCalledOnce()
+})
+
 test('a local research question with a directory can start a matching paper study without a module keyword', async () => {
   const request = scopedFolder('为什么近期降水偏少？')
   const evidence = { papers: [{ title: 'Paper', items: [{ text: 'Late rainfall' }] }], incomplete: false }
@@ -420,10 +493,17 @@ test('a table-only calculation in a mixed folder does not authorize reading the 
   expect(create).not.toHaveBeenCalled()
 })
 
-test('an explicit folder study checks a complete table locally even when the PDF is a scan', async () => {
+test.each([false, true])('an explicit folder study checks a complete table locally even when the PDF is a scan (versioned %s)', async versioned => {
   const file = 'D:\\Papers\\obs.csv'
   list.mockResolvedValue([path])
   listData.mockResolvedValue([file])
+  if (versioned) discover.mockResolvedValue({
+    resources: [
+      { name: 'study.pdf', kind: 'paper', size: 333, version: 'a'.repeat(64) },
+      { name: 'obs.csv', kind: 'table', size: 111, version: 'b'.repeat(64) },
+    ],
+    coverage: { directories: 1, candidates: 2, scanned: 2, skipped: 0, truncated: false },
+  })
   readHeader.mockResolvedValue('obs,sim')
   read.mockResolvedValue({ name: 'obs.csv', data: btoa('obs,sim\n1,3\n3,1') })
   library.mockResolvedValueOnce({ readable: 0, titles: ['Scan'], picks: [], close: vi.fn() })
@@ -434,6 +514,9 @@ test('an explicit folder study checks a complete table locally even when the PDF
   expect(active()?.progress).toMatchObject({
     stage: 'ready', loaded: { readable: 0 }, tables: [{ pair: { review: { verified: true, pairedRows: 2 } } }],
   })
+  if (versioned) expect(library.mock.calls[0]?.[1]).toEqual([{ path, resource: {
+    directory: 'D:\\Papers', name: 'study.pdf', version: 'a'.repeat(64),
+  } }])
   expect(active()?.worker?.restricted).toBe(true)
   expect(create).not.toHaveBeenCalled()
   expect(readHeader).toHaveBeenCalledExactlyOnceWith(file)

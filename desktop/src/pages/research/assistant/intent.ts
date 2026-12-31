@@ -422,13 +422,14 @@ function location(value: string, workDir: string) {
   return /^[a-z]:/i.test(path) ? path.replace(/\//g, '\\') : path
 }
 
+const folderList = /(?:^|[\s,，；。]|(?<=[)）]))(?:[中内內里裡下]\s*)?(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:只|[仅僅])?(?:列出|列[举舉]|[罗羅]列)|(?:^|[\s,;])list\b/iu
 const folderLookup = /(?:^|[\s,，；。]|(?<=[)）]))(?:[中内內里裡下]\s*)?(?:[请請]|麻[烦煩])?(?:[帮幫]我)?(?:自行|自己|自[动動]|主[动動])?(?:[查尋寻]?找[出到]?|搜[索尋]?|[检檢]索|[筛篩][选選])/u
 
 // Match both "find <path> 中的资料" and "在 <path> 里面查找资料".
 // Require a lookup on the other side of the path or the qualifier: a
 // directory label alone must preserve names containing these same words.
 function resourceClause(prefix: string, leaf: string) {
-  const lookup = folderLookup.test(prefix)
+  const lookup = folderLookup.test(prefix) || folderList.test(prefix)
   const inside = /(?:[在从從]|目[录錄]|文件[夹夾]|資料夾)\s*[(（]?\s*$/u.test(prefix)
   if (lookup || inside) {
     let joined: number | undefined
@@ -437,7 +438,7 @@ function resourceClause(prefix: string, leaf: string) {
       const rest = leaf.slice(marker.index + marker[0].length)
       // A space after a name like 华中 belongs to the existing verb split.
       if (!(lookup && /^(?:的|[与與和]|[关關][于於])/u.test(rest)) &&
-          !(inside && /^\S/u.test(rest) && folderLookup.exec(rest)?.index === 0)) continue
+          !(inside && /^\S/u.test(rest) && (folderLookup.exec(rest)?.index === 0 || folderList.exec(rest)?.index === 0))) continue
       if (!resourceCue.test(rest) && !otherAssets.test(rest) && !paperSubject.test(rest) &&
           !observation.test(rest) && !dataValues.test(rest)) continue
       // A separate qualifier takes precedence over one embedded in a name.
@@ -447,12 +448,12 @@ function resourceClause(prefix: string, leaf: string) {
     if (joined !== undefined) return joined
   }
   const english = /\bsearch\s*[(（]?\s*$/iu.test(prefix) ? /\s+for\s+/iu
-    : /\b(?:in|within|under|inside)\s*[(（]?\s*$/iu.test(prefix) ? /\s+(?:please\s+)?(?:find|search|locate|look for)\s+/iu
+    : /\b(?:in|within|under|inside)\s*[(（]?\s*$/iu.test(prefix) ? /\s+(?:please\s+)?(?:find|search|locate|look for|list)\s+/iu
       : undefined
-  const clause = english?.exec(leaf) ?? folderLookup.exec(leaf)
+  const clause = english?.exec(leaf) ?? folderLookup.exec(leaf) ?? (inside ? folderList.exec(leaf) : null)
   if (clause) {
     const rest = leaf.slice(clause.index)
-    if (resourceCue.test(rest) || otherAssets.test(rest)) return clause.index
+    if (resourceCue.test(rest) || otherAssets.test(rest) || paperSubject.test(rest)) return clause.index
   }
 }
 
@@ -509,32 +510,50 @@ function folderCommand(text: string) {
 const previousResources = /[刚剛][刚剛才]|[上前][面述一]|[这這那](?:些|批|[个個]目[录錄])|[找查搜][到出]的|[当當]前目[录錄]|\b(?:you found|found earlier|previous|above|these|those|listed|this folder|that folder)\b/iu
 const codeResource = /脚本|腳本|代[码碼]|程式|\b(?:scripts?|code)\b/iu
 const reportResource = /[报報]告|[笔筆][记記]|[说說]明|已有分析|\b(?:reports?|notes?|readme|documentation)\b/iu
+// “说明上面的论文” asks for an explanation. Only a noun such as
+// “说明文档” or “论文和说明” selects an additional text file.
+const explainResource = /(?:^|[请請再先并並、，；。\s]|[帮幫]我)(?:[简簡]要|[详詳][细細])?[说說]明(?!文[档檔]|文件|[书書])(?=\s*\p{L})/u
 const textOperation = /[阅閱研通解]?[读讀]取?|[核查][对對查]|[复復]核|提取|[摘引]录|找出?.{0,10}反[证證]|比[较較]|[对對]比|[归歸][纳納]|梳理|[总總][结結]|分析|[综綜]合|解[释釋]|[检檢][验驗]|核[实實]|如何[计計]算|\b(?:read|review|summari[zs]e|extract|interpret|explain|compare|verify|inspect|analyse|analyze|synthesi[sz]e)\b/iu
-const namesOnly = /(?:只|仅|僅)(?:要|需)?(?:列|看|[盘盤]点|查[找询]?|[检檢]索|[筛篩][选選])|清[单單]|元[数數][据據]|文件名|[标標][题題]列表|\b(?:list only|names only|inventory only|metadata only|just list)\b/iu
+const namesOnly = /(?:只|仅|僅)(?:要|需)?(?:列|[盘盤][点點]|查[找询]?|[检檢]索|[筛篩][选選])|清[单單]|元[数數][据據]|文件名|[标標][题題]列表|\b(?:list only|names only|inventory only|metadata only|(?:only|just) list)\b/iu
+const viewOnly = /(?:只|仅|僅)(?:要|需)?看/u
+const viewContent = /看[^，。；\n]{0,64}(?:[原正全]文|[内內]容|片段|摘要|段落|[结結][论論]|方法|源代[码碼])/u
+const resourceInventory = /哪些|哪[几幾]|多少|[几幾][篇份个個]|[标標][题題]|名称|名稱|列表|\b(?:which|what (?:papers?|files?|scripts?|reports?|notes?|resources?)|how many|names?|titles?)\b/iu
 
 export function refersToFolderResources(text: string) {
   return previousResources.test(text) && (paperSubject.test(text) || materialSubject.test(text) ||
-    codeResource.test(text) || reportResource.test(text) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
+    codeResource.test(text) || reportResource.test(text.replace(explainResource, ' ')) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
 }
 
 export function folderSubjects(text: string) {
   const papers = paperSubject.test(text) || /\bliterature\b/i.test(text)
   const code = codeResource.test(text)
-  const notes = reportResource.test(text)
+  const notes = reportResource.test(text.replace(explainResource, ' '))
   const data = /[数數][据據]|[观觀][测測]|表格|[样樣]本|\b(?:data(?:sets?)?|observations?|tables?|[ct]sv|netcdf)\b/iu.test(text)
   return { papers, code, notes, data }
 }
 
+// A listing refers to the selected files. Leave actual header, field and
+// dataset questions with the existing structural inventory.
+export function folderListingScope(question: string) {
+  const text = withoutLocalDirectives(question)
+  if (!refersToFolderResources(text) || !(folderList.test(text) || namesOnly.test(text) ||
+      viewOnly.test(text) || resourceInventory.test(text))) return
+  const kinds = folderSubjects(text)
+  if (!kinds.papers && !kinds.code && !kinds.notes &&
+      (kinds.data || headerSubject.test(text) || inspectData.test(text) || tableMetric.test(text) || rowMetric.test(text))) return
+  return kinds
+}
+
 export function folderReadingScope(value: string, innovate = false) {
   const text = discoveryTask(value)
-  if (!text || text.length > 1024 || namesOnly.test(text) ||
+  if (!text || text.length > 1024 || namesOnly.test(text) || (viewOnly.test(text) && !viewContent.test(text)) ||
       folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
       repositorySubject.test(text) || pathMarker.test(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
   // A search for an analysis is not an instruction to analyze the file.
   const action = text.replace(/(?:已有|现有|既有|历史|相關|相关)分析|分析(?:[报報]告|文件|[结結]果|[笔筆][记記])/gu, ' ')
   const { papers, code, notes, data } = folderSubjects(text)
   const all = !papers && !code && !notes && (materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
-  if (textOperation.test(action) && (all || papers || code || notes)) {
+  if ((textOperation.test(action) || explainResource.test(action) || viewContent.test(action)) && (all || papers || code || notes)) {
     return { papers: all || papers, code: all || code, notes: all || notes, implicit: false }
   }
   const asksWhy = /(?:[为為]什[么麼]|何因|为何|為何|如何解[释釋]|原因是什[么麼]|\b(?:why|what explains|how can we explain)\b)/iu
@@ -751,6 +770,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (!attachments.length && pendingInventory && tableReportRequest(text)?.follow) {
     return problem('research.assistant.reportNeeds')
   }
+  let listPrevious = false
   if (pendingResources && pendingFolder && !attachments.length && refersToFolderResources(commands)) {
     if (pathMarker.test(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
         folderCommand(discoveryTask(commands)) || folderDenial.test(discoveryTask(commands)) ||
@@ -762,10 +782,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
         samples: [], folders: [], papers: [], materials: [], repositories: [],
       }
     }
+    listPrevious = !!folderListingScope(commands)
   }
-  if (pendingInventory && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
+  if ((pendingInventory || listPrevious) && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
       !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
-      (inventoryQuestion(commands, pendingInventory) || (pendingFolder && isFolderStudy(commands)) || point || requestsTimeChange(commands))) {
+      (listPrevious || inventoryQuestion(commands, pendingInventory ?? []) || (pendingFolder && isFolderStudy(commands)) || point || requestsTimeChange(commands))) {
     // Reading rows needs the composer's exact live selection. A stale or
     // unavailable selection cannot be replaced with a fresh directory scan.
     if (point) return problem('research.assistant.pointIssue')
@@ -833,7 +854,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
-  const folderSearch = pathMarker.test(text) && (folderLookup.test(text) || !fileMention.test(text) && paperSearch.test(text)) &&
+  const folderSearch = pathMarker.test(text) && (folderLookup.test(text) || !fileMention.test(text) && (paperSearch.test(text) || folderList.test(text))) &&
     (resourceCue.test(text) || otherAssets.test(text) || paperSubject.test(text))
   const deniedFolder = !fileMention.test(text) && pathMarker.test(text) &&
     (paperSubject.test(commands) || resourceCue.test(commands) || otherAssets.test(commands)) &&
@@ -930,10 +951,20 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       const prefix = trimLabel(line.slice(0, folder.index))
       let path = folder[1]!.trim()
       let suffix = trimLabel(line.slice(folder.index + folder[0].length))
+      // Strip one sentence terminator only after an explicit lookup. Keep
+      // quoted and standalone locations literal. Never turn "/." into a root.
+      if (folderSearch && prefix) {
+        if (suffix === '.') suffix = ''
+        if (!suffix && folder[0] === folder[1] && path.endsWith('.')) {
+          if (!/[^.\\/\s]\.$/u.test(path)) return problem()
+          path = path.slice(0, -1)
+        }
+      }
       // A comma is legal inside a folder name. Only split an unquoted
       // location when the following clause is itself a reading request.
       const comma = !suffix && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
       if (comma > 0 && (resourceCue.test(path.slice(comma + 2)) || sourceReadingScope(path.slice(comma + 2), 'papers') ||
+          (folderSearch && folderCommand(discoveryTask(path.slice(comma + 2)))) ||
           (!prefix && folderDataQuestion(path.slice(comma + 2))))) {
         suffix = path.slice(comma + 2).trim()
         path = path.slice(0, comma).trim()

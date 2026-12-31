@@ -12,9 +12,10 @@ import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity, SourceVersion } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
 import { FolderResources } from './FolderResources'
+import { focusFolder } from './folderDiscovery'
 import { ResearchSources } from './ResearchSources'
 import { inventoryGroups } from './inventoryScope'
-import { openTableStudy } from './intent'
+import { folderListingScope, openTableStudy } from './intent'
 import { TableReport } from './TableReport'
 import { TripleCheck } from './TripleCheck'
 import { checks, numberLabel } from './tableReportContent'
@@ -328,12 +329,37 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
   )
 }
 
+// Listing follow-ups reuse the retained snapshot. Build a view containing
+// only matching metadata so previous readings and runs stay out of this turn.
+function listResources(progress: Progress, question: string): Progress | undefined {
+  const folder = progress.folder
+  if (!folder?.resources || !folder.coverage) return
+  const kinds = folderListingScope(question)
+  if (!kinds) return
+  const { papers, code, notes, data } = kinds
+  const selected = folder.resources.filter(item => {
+    if (!papers && !code && !notes && !data) return true
+    if (item.kind === 'paper') return papers
+    if (item.kind === 'code') return code
+    if (item.kind === 'note' || item.kind === 'analysis') return notes
+    return data
+  })
+  const { resources } = focusFolder({ resources: selected, queries: [], directed: false }, question)
+  return { stage: 'ready', runs: [], folder: {
+    entries: [], resources, coverage: folder.coverage, more: folder.more,
+  } }
+}
+
 export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const t = useTranslation()
   const slot = useResearchChannel(s => s.active?.sessionId === sessionId ? s.active : undefined)
   if (!slot) return null
-  const { progress, worker, busy } = slot
+  const { busy } = slot
   const request = slot.turn?.request
+  const listing = request?.inventoryFollowUp && !busy && slot.progress?.stage === 'ready' && !slot.progress.error
+    ? listResources(slot.progress, request.question) : undefined
+  const progress = listing ?? slot.progress
+  const worker = listing ? undefined : slot.worker
   const selected = progress?.loaded
   const current = progress?.runs[progress.runs.length - 1]?.view
   const waiting = request?.confirmFollow
@@ -344,7 +370,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const heading = progress?.tableHeader
   const folder = progress?.folder
   const headersOnly = !!heading || !!folder?.entries.length && folder.entries.every(entry => entry.kind === 'table')
-  const lookup = request?.inventoryFollowUp ? request.question : undefined
+  const lookup = request?.inventoryFollowUp && !listing ? request.question : undefined
   const proposed = worker?.folderHypothesis
   const tested = !busy && !progress?.error && progress?.folderStudy?.proposal === proposed ? progress?.folderStudy : undefined
   const sign = tested && progress?.tables?.[0]?.pair?.review?.signRobustness

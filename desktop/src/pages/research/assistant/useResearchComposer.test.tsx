@@ -27,6 +27,7 @@ it.each([false, true])('keeps the resource follow-up draft private and pinned to
   const { result } = renderHook(() => useResearchComposer({
     eligible: true, visible: true, sessionId: 'chat', workDir: '/work', generation: '1',
   }))
+  expect(result.current.placeholder).toBe(t('research.assistant.nextResources'))
   for (const text of ['请读刚才找到的论文', '读刚刚找到的论文并比较结果', '读取刚才的脚本，判断它如何计算降水']) {
     expect(result.current.protectDraft(text)).toBe(true)
     const request = result.current.plan(text, [])

@@ -299,6 +299,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     : staged ? t('research.assistant.followup')
     : pendingTable ? t('research.assistant.tableFollowup')
     : pendingTrial ? t('research.assistant.trialFollowup')
+    : folder?.resources?.some(row => row.kind !== 'dataset' && row.kind !== 'table') ? t('research.assistant.nextResources')
     : slot?.progress?.dataset || slot?.progress?.tableHeader || folder ? t('research.assistant.nextSource')
     : reuse ? t('research.assistant.followup')
     : enabled ? t('research.assistant.placeholder') : undefined

@@ -5,9 +5,9 @@ import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import {
   BrainstormClient, messageFor, type RunInput, type RunView, type SelectionView,
 } from '@/pages/research/brainstorm/client'
-import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
+import { AssistantSourceError, openAssistantGitHub, openAssistantPapers, type AssistantPaperInput } from './sources'
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
-import { discoverFolder } from './folderDiscovery'
+import { discoverFolder, focusFolder } from './folderDiscovery'
 import { readFolderSelection, type FolderSelection } from './folderReading'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
@@ -100,6 +100,7 @@ export class ResearchSession {
   private paperOverview?: BoundRun
   private release?: Promise<void>
   private papers?: Papers
+  private folderEdition?: string
   private github?: GitHub
   private loaded?: Loaded
   private excerpts: RunInput['materials'] = []
@@ -170,6 +171,7 @@ export class ResearchSession {
       this.controller.abort()
       this.folderSelection = undefined
       this.resources = undefined
+      this.folderEdition = undefined
       this.proposal = undefined
       this.mixed = undefined
       this.tables.clear()
@@ -225,16 +227,33 @@ export class ResearchSession {
     return { client: this.client, selection: this.selection }
   }
 
+  private async openFolderPapers(inputs: AssistantPaperInput[]) {
+    const { signal } = this.controller
+    const key = JSON.stringify(inputs)
+    if (this.papers && key !== this.folderEdition) {
+      // The user narrowed or changed the selection in this same snapshot.
+      // A verified old grant is still the wrong grant for the new question.
+      const old = this.papers
+      this.papers = this.loaded = this.paperOverview = undefined
+      this.results = []
+      await old.close()
+      signal.throwIfAborted()
+    }
+    if (this.papers) await this.papers.verifyOriginals().catch(changed)
+    else this.papers = await openAssistantPapers(this.id, inputs, signal, this.lost)
+    signal.throwIfAborted()
+    this.folderEdition = key
+    return this.papers
+  }
+
   private async checkFolderPapers(proposal: Proposal, papers: ResearchRequest['papers']) {
     const { signal } = this.controller
-    if (this.papers) await this.papers.verifyOriginals().catch(changed)
-    else this.papers = await openAssistantPapers(this.id, papers, signal, this.lost)
-    signal.throwIfAborted()
-    const { titles, readable, versions } = this.papers
+    const originals = await this.openFolderPapers(papers)
+    const { titles, readable, versions } = originals
     const loaded: Loaded = { titles, readable, repositories: [], incomplete: false }
     if (!readable) return { loaded }
     // readEvidence also verifies the exact managed editions and anchors.
-    const reading = await this.papers.readEvidence().catch(changed)
+    const reading = await originals.readEvidence().catch(changed)
     signal.throwIfAborted()
     if (reading.papers.length !== versions.length || reading.papers.some((paper, index) =>
       paper.title !== titles[index] || (paper.items.length && !versions[index]))) changed()
@@ -302,7 +321,14 @@ export class ResearchSession {
       const root = request.folders[0]!
       const found = await discoverFolder(root, request.question, signal, request.folderScope)
       const { paths, more, tablesOnly } = found ?? await listFolderData(root, signal)
-      const papers = found?.papers ?? (request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : [])
+      const papers = found ? found.papers.map(({ path }) => {
+        const name = folderPaperName(root, path)
+        const version = found.versions.get(name)
+        // The legacy direct-file API cannot enforce a discovery version.
+        // Keep an unavailable paper listed, but never open it by path alone.
+        return version ? { path, resource: { directory: root, name, version } } : undefined
+      }).filter(item => item !== undefined)
+        : request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : []
       signal.throwIfAborted()
       if (!found && !paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
       if (requestsPoint(request.question) && (!tablesOnly || paths.length !== 1 || more || papers.length ||
@@ -358,18 +384,20 @@ export class ResearchSession {
       }
     }
     if (reading && this.resources && folder) {
-      const result = await readFolderSelection(this.resources, reading, signal)
+      const found = request.resourceFollowUp ? focusFolder(this.resources.found, request.question) : this.resources.found
+      const result = await readFolderSelection({ ...this.resources, found }, reading, signal)
       signal.throwIfAborted()
       folder = { ...folder, reading: result.reading }
-      if (!result.papers.length) return update('ready')
-      if (this.papers) await this.papers.verifyOriginals().catch(changed)
-      else this.papers = await openAssistantPapers(this.id, result.papers, signal, this.lost)
-      signal.throwIfAborted()
-      const { titles, readable } = this.papers
+      if (!result.papers.length) {
+        this.loaded = undefined
+        return update('ready')
+      }
+      const originals = await this.openFolderPapers(result.papers)
+      const { titles, readable } = originals
       this.loaded = { titles, readable, repositories: [], incomplete: false }
       if (!readable) return update('ready')
-      const { queries } = this.resources.found
-      paperReading = await this.papers.readEvidence(queries.length ? queries : undefined)
+      const { queries } = found
+      paperReading = await originals.readEvidence(queries.length ? queries : undefined)
       signal.throwIfAborted()
       if (!request.innovate || !paperReading.papers.some(row => row.items.length)) return update('ready')
       // The validated local reading and its paper selection can use the

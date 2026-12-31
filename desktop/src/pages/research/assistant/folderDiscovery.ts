@@ -5,6 +5,7 @@ import {
 } from '@/lib/desktopHost/researchResources'
 import { hasResearchLiteral, researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 import { localTerms } from './localDiscovery'
+import { passageMatcher } from './passageMatch'
 import { folderSubjects } from './intent'
 import { AssistantSourceError } from './sources'
 
@@ -24,15 +25,29 @@ export type FolderDiscovery = {
 
 function invalid(): never { throw new AssistantSourceError('research.assistant.pathError') }
 const fold = (text: string) => text.normalize('NFKC').toLowerCase()
-const generic = new Set('folder directory files file existing relevant related resources 目录 文件 文件夹 已有 现有 资源 相关'.split(' '))
+const generic = new Set((
+  'folder directory files file existing relevant related resources materials inventory only list earlier previous ' +
+  'just found listed located scripts script code reports report notes note readme documentation inspect first again ' +
+  '哪些 上面 下面 上次 上回 刚刚 剛剛 前面 查出 刚查 查找 以前 那批 当前 快速 包括 之前 列举 列舉 罗列 名称 名稱 名字 下列 还有 ' +
+  '指定 自行 自动 自動 寻找 尋找 帮我 幫我 目录下 目錄下 里面 裡面 中的 其中 直接 分别 分別 归纳 歸納 局限 结论 結論 ' +
+  'automatically matching search full open identified content contents conclusions limitations available ' +
+  'propose test testable formulate compare integrate summarise inspect summarize resource script ' +
+  '提出 检验 檢驗 整合 汇总 彙總 一个 一個 一下 这个 這個 可用 齐全 该目录 现成 全文 对照 對照 ' +
+  'summarize summarise analyze analyse extract verify reading headings names titles compute calculate used ' +
+  '目录 目錄 文件 文件夹 資料夾 已有 现有 現有 资源 資源 相关 相關 有关 有關 材料 报告 報告 笔记 筆記 代码 代碼 ' +
+  '脚本 腳本 分析报告 全部 所有 最新 具体 内容 内容摘要 这些 那些 列表 标题 清单 清單 列出 只看 原始 查到 找到 找出 ' +
+  '查看 核对 核對 核查 复核 復核 读取 讀取 阅读 閱讀 再读 再讀 提取 总结 總結 计算 計算 再次 继续 繼續'
+).split(' '))
 
 function termsOf(question: string, root: string) {
-  const text = question.slice(0, 1024).replace(/\\/g, '/').replaceAll(root.replace(/\\/g, '/'), ' ')
+  const clean = question.slice(0, 1024).replace(/\\/g, '/')
+  const text = root ? clean.replaceAll(root.replace(/\\/g, '/'), ' ') : clean
   // Preserve literal years/file identifiers as well as the same multilingual
   // topic terms used to find original passages in local papers.
   const { words, concepts } = localTerms(withoutResearchSourceScope(text))
-  const terms = words.filter(term => !generic.has(term))
-  const ids = text.match(/\b\d{3,8}\b/g) ?? []
+  const exact = hasResearchLiteral(text)
+  const terms = words.filter(term => exact || !generic.has(term))
+  const ids = exact ? [] : text.match(/\b\d{3,8}\b/g) ?? []
   return { literal: [...new Set([...terms, ...ids])].slice(0, 12 - concepts.length), concepts }
 }
 
@@ -62,12 +77,34 @@ function rank(row: LocalResearchResource, { literal, concepts }: ReturnType<type
     }
   }
   for (const term of literal) {
-    const weight = (metadata.includes(term) ? 5 : 0) + (basename.includes(term) ? 4 : 0) + (folder.includes(term) ? 1 : 0)
+    const matches = passageMatcher(undefined, [term])!
+    const hit = (text: string) => matches(text) || (text.includes('_') && matches(text.replaceAll('_', ' ')))
+    const weight = (hit(metadata) ? 5 : 0) + (hit(basename) ? 4 : 0) + (hit(folder) ? 1 : 0)
     if (!weight) continue
     score += weight
     if (matched.length < 8 && !matched.some(s => s.includes(term))) matched.push(term)
   }
   return { score, item: { kind, name, size, ...(title && { title }), matched } }
+}
+
+function searchTerms({ concepts, literal }: ReturnType<typeof termsOf>) {
+  const queries = concepts.length
+    ? [...concepts.map(row => row.aliases[0]!), ...concepts.flatMap(row => row.aliases.slice(1, 3))]
+    : literal
+  return [...new Set(queries)].slice(0, 8)
+}
+
+// Focus only within the displayed selection. A new topic cannot authorize a
+// new scan or turn an unranked fallback from the original search into a hit.
+export function focusFolder<T extends Pick<FolderDiscovery, 'resources' | 'queries' | 'directed'>>(found: T, question: string) {
+  const terms = termsOf(question, '')
+  if (!terms.concepts.length && !terms.literal.length) return found
+  const resources = found.resources.flatMap(row => {
+    if (found.directed && !row.matched.length) return []
+    const hit = rank({ ...row, keywords: row.matched }, terms)
+    return hit.score ? [hit.item] : []
+  })
+  return { ...found, resources, queries: searchTerms(terms), directed: true }
 }
 
 function validCoverage(c: ResourceCoverage, length: number) {
@@ -117,17 +154,25 @@ export async function discoverFolder(
   const allData = ranked.filter(row => row.item.kind === 'table' || row.item.kind === 'dataset')
   const versions = new Map(listing.resources.flatMap(row =>
     typeof row.version === 'string' && /^[a-f0-9]{64}$/.test(row.version) ? [[row.name, row.version] as const] : []))
-  const directed = !!terms.concepts.length || hasResearchLiteral(question) || ranked.some(row => row.score > 0)
-  const queries = terms.concepts.length
-    ? [...terms.concepts.map(row => row.aliases[0]!), ...terms.concepts.flatMap(row => row.aliases.slice(1, 3))]
-    : terms.literal.filter(word => hasResearchLiteral(question) || ranked.some(row => row.item.matched.includes(word)))
+  const directed = !!(terms.concepts.length || terms.literal.length || hasResearchLiteral(question))
+  // A listing may contain fallback filenames, but a topical lookup must not
+  // inspect their headers or offer their originals to a mixed study.
+  const eligible = (row: typeof ranked[number]) => scope === 'data' || !directed || row.score > 0
+  const headers = data.filter(eligible)
+  const included = ranked.filter(({ item }) => {
+    if (!specific) return true
+    if (item.kind === 'paper') return kinds.papers
+    if (item.kind === 'code') return kinds.code
+    if (item.kind === 'table' || item.kind === 'dataset') return kinds.data
+    return kinds.notes
+  })
   return {
-    versions, directed, queries: [...new Set(queries)].slice(0, 8),
-    paths: data.map(row => row.path),
-    papers: papers.map(({ path }) => ({ path })),
-    tablesOnly: data.length > 0 && data.every(row => row.item.kind === 'table'),
-    more: listing.coverage.truncated || (!specific || kinds.data) && allData.length > data.length,
+    versions, directed, queries: searchTerms(terms),
+    paths: headers.map(row => row.path),
+    papers: papers.filter(eligible).map(({ path }) => ({ path })),
+    tablesOnly: headers.length > 0 && headers.every(row => row.item.kind === 'table'),
+    more: listing.coverage.truncated || (!specific || kinds.data) && allData.length > headers.length,
     resources: ranked.filter(row => selected.has(row)).map(row => row.item),
-    coverage: { ...listing.coverage, truncated: listing.coverage.truncated || selected.size < ranked.length },
+    coverage: { ...listing.coverage, truncated: listing.coverage.truncated || selected.size < included.length },
   }
 }

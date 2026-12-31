@@ -195,6 +195,50 @@ it('distinguishes an empty reading scope from previews with no match and an avai
   expect(screen.queryByText(/no match in the preview|No listed files matched|File excerpts/i)).toBeNull()
 })
 
+it('filters a metadata follow-up within the current folder without rerunning a worker or showing earlier evidence', async () => {
+  const folder = {
+    ...listing, coverage: { ...listing.coverage!, scanned: 10, candidates: 8 },
+    resources: [...listing.resources!,
+      { name: 'model/drought.py', kind: 'code' as const, size: 88, matched: [] },
+      { name: 'readings.csv', kind: 'table' as const, size: 140, matched: [] },
+    ],
+    entries: [{ name: 'readings.csv', kind: 'table' as const, fields: ['private_header'] }],
+    reading: { items: [{ name: 'src/filter.py', line: 8, text: 'Earlier script excerpt', truncated: false }],
+      unavailable: 0, unmatched: false, missed: 0 },
+  }
+  ready({ folder, loaded, model: 'Earlier model', tables: [
+    { name: 'previous.csv', ...inspectLocalTable('time,forecast,obs\n1,3,1\n2,6,3', '检验假设') },
+  ], paperReading: { incomplete: false, papers: [{ title: 'Paper', items: [
+    { text: 'Earlier PDF excerpt', section: 'methods', page: 3, paragraph: 2, ocr: false },
+  ] }] } })
+  const { container } = show('Find papers and scripts in ./field.')
+  expect(await screen.findByText('Earlier script excerpt')).toBeVisible()
+  expect(screen.getByText('Earlier PDF excerpt')).toBeVisible()
+  function list(text: string) {
+    const request = planResearch({ text, enabled: true, workDir: '/project', attachments: [], reuse: false,
+      pendingFolder: true, pendingResources: true, pendingInventory: ['private_header'] })
+    if (request?.type !== 'local' || !request.inventoryFollowUp) throw Error('Expected a local listing')
+    act(() => { expect(startResearch('chat', { request, language: 'en' })).toBe(true) })
+    expect(screen.getByText(text)).toBeVisible()
+    expect(container).not.toHaveTextContent(/Earlier|previous\.csv|Orography|private_header|No data rows|cannot confirm measurement/i)
+  }
+  list('刚才查到了哪些论文？')
+  expect(screen.getByText('paper.pdf')).toBeVisible()
+  expect(container).not.toHaveTextContent(/\.py|\.csv|\.md|\.txt|Read the papers you found/i)
+  list('just list the scripts you found')
+  expect(screen.getByText('src/filter.py')).toBeVisible()
+  expect(screen.getByText('model/drought.py')).toBeVisible()
+  expect(screen.queryByText('paper.pdf')).toBeNull()
+  list('List the scripts about drought you found')
+  expect(screen.getByText('model/drought.py')).toBeVisible()
+  expect(screen.queryByText('src/filter.py')).toBeNull()
+  list('List the scripts about hail you found')
+  expect(container).not.toHaveTextContent(/\.py|\.pdf|\.txt|\.csv|\.md/i)
+  expect(screen.getByText(/10 entries checked/)).toBeVisible()
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(useResearchChannel.getState().active?.progress?.folder).toBe(folder)
+})
+
 it.each([
   ['zh', '读刚才找到的论文'], ['zh-TW', '讀剛才找到的論文'], ['en', 'Read the papers you found'],
   ['jp', 'Read the papers you found'], ['kr', 'Read the papers you found'],
