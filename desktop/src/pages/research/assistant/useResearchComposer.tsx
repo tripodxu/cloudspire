@@ -164,14 +164,40 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     return enabled || !!plan(message, attachments)
   }
 
+  // A branch launch may asynchronously replace an empty chat. Only the switch
+  // belongs to the new chat. Even a paused trial can hold paths from the old one.
+  function canStartFresh(request: ResearchRequest) {
+    return !request.reuse && !request.atNode && !request.selectedPapers && !request.selectedRepository &&
+      !request.inventoryFollowUp && !request.tableFollowUp && request.samples !== pendingTrial?.samples &&
+      !(request.tree && !request.question && slot?.index)
+  }
+
+  function ownsSession(id = sessionId) {
+    const server = useServerConnectionStore.getState()
+    if (!sessionId || !id || !visible || useTabStore.getState().activeTabId !== id ||
+        server.switching || server.activeProfileId !== profile) return false
+    if (!available) return true
+    const current = useResearchChannel.getState().active
+    if (server.activeMode !== 'local' || (id === sessionId && owner.current?.scope !== scope)) return false
+    if (!enabled) return !current || (current.sessionId === id && !current.enabled)
+    if (current?.sessionId !== id || !current.enabled || current.busy) return false
+    if (id !== sessionId) return true
+    // Module readiness may change while creating the session. A fresh switch
+    // activation, including off then on, has a different workspace.
+    return slot?.workspace ? current.workspace === slot.workspace && !slot.workspace.closed : current === slot
+  }
+
   function submit(id: string, request: ResearchRequest) {
     if (!available || !visible || useTabStore.getState().activeTabId !== id ||
         useServerConnectionStore.getState().activeProfileId !== profile ||
         useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
     const current = useResearchChannel.getState().active
     if ((request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== current?.progress) return false
-    if (request.tree && sessionId && (!current?.enabled || current.sessionId !== id ||
-        slot?.worker !== current.worker || slot?.index !== current.index)) return false
+    if (sessionId && request.innovate && (!current?.enabled || current.sessionId !== id)) return false
+    if (sessionId && sessionId !== id) {
+      if (!canStartFresh(request) || current?.worker || current?.index) return false
+    } else if (request.tree && sessionId &&
+        (slot?.worker !== current?.worker || slot?.index !== current?.index)) return false
     const bound = useSessionRuntimeStore.getState().selections[id]
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
@@ -245,5 +271,8 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     : slot?.progress?.dataset || slot?.progress?.tableHeader || folder ? t('research.assistant.nextSource')
     : reuse ? t('research.assistant.followup')
     : enabled ? t('research.assistant.placeholder') : undefined
-  return { busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder, plan, protectDraft, submit }
+  return {
+    busy: !!slot?.busy, enabled, hasTarget: !!target, toggle, notice, placeholder,
+    plan, protectDraft, submit, ownsSession, canStartFresh,
+  }
 }

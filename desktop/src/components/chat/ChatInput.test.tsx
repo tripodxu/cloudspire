@@ -10,6 +10,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { promptHistoryApi } from '@/api/promptHistory'
+import * as apiClient from '@/api/client'
 import { withResearchGuidance } from '@/lib/researchRequest'
 import { clearResearch, useResearchChannel } from '@/pages/research/assistant/channel'
 import { withAgentTeamRequest } from '@/lib/agentTeamRequest'
@@ -78,6 +79,16 @@ vi.mock('@/pages/research/assistant/run', () => ({
   ResearchSession: class {
     run = mocks.researchRun
     async close() {}
+  },
+}))
+
+vi.mock('@/pages/research/assistant/workspace', () => ({
+  ResearchWorkspace: class {
+    constructor(readonly sessionId: string) {}
+    readonly lifetime = new AbortController()
+    readonly signal = this.lifetime.signal
+    readonly status = { papers: 'ready', github: 'ready', brainstorm: 'ready' }
+    async close() { this.lifetime.abort() }
   },
 }))
 
@@ -3234,6 +3245,145 @@ describe('ChatInput file mentions', () => {
         type: 'user_message',
         content: 'resolve this rebase conflict',
         attachments: [],
+      })
+    })
+
+    describe('research during an empty session replacement', () => {
+      beforeEach(() => {
+        installElectronFileHost()
+        mocks.getRepositoryContext.mockResolvedValue(movedToFeatureA())
+        mocks.getGitInfo.mockResolvedValue({
+          branch: 'feature/a', repoName: 'repo', workDir: '/repo', changedFiles: 0, worktree: null,
+          pendingLaunch: { branch: 'main', worktree: false },
+        })
+        seedEmptySession()
+      })
+
+      afterEach(() => {
+        const active = useResearchChannel.getState().active
+        if (active) act(() => clearResearch(active.sessionId))
+      })
+
+      async function openResearch() {
+        render(<ChatInput variant="hero" />)
+        await screen.findByRole('button', { name: 'Location: repo / feature/a' })
+        fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      }
+
+      async function sendFirstQuestion(text: string) {
+        await openResearch()
+        setComposerText(text)
+        fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+        await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1))
+      }
+
+      it('opens a fresh local tree in the replacement without sending a chat message', async () => {
+        await sendFirstQuestion('研究树：What explains the onset of rainfall?')
+        await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+        expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({
+          tree: true, question: 'What explains the onset of rainfall?', reuse: false,
+        })
+        expect(useResearchChannel.getState().active).toMatchObject({ enabled: true, sessionId: 'created-session' })
+        expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: 'user_message' }))
+      })
+
+      it('sends a single guided agent turn to the replacement', async () => {
+        const question = 'What explains the onset of rainfall?'
+        await sendFirstQuestion(question)
+        expect(mocks.wsSend.mock.calls.filter(([, frame]) => frame.type === 'user_message')).toHaveLength(1)
+        expect(mocks.wsSend).toHaveBeenCalledWith('created-session', {
+          type: 'user_message', content: withResearchGuidance(question), attachments: [],
+        })
+        expect(useResearchChannel.getState().active).toMatchObject({ enabled: true, sessionId: 'created-session' })
+        expect(mocks.researchRun).not.toHaveBeenCalled()
+      })
+
+      it('opens a new workspace and resolves a relative PDF in the actual replacement directory', async () => {
+        const auth = vi.spyOn(apiClient, 'getAuthToken').mockReturnValue('test-only')
+        try {
+          mocks.create.mockResolvedValueOnce({ sessionId: 'new-worktree', workDir: '/other' })
+          await sendFirstQuestion('./evidence/paper.pdf')
+          await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+          expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({ papers: [{ path: '/other/evidence/paper.pdf' }] })
+          expect(useResearchChannel.getState().active?.workspace).toMatchObject({ sessionId: 'new-worktree' })
+        } finally {
+          auth.mockRestore()
+        }
+      })
+
+      it('keeps the switch when choosing another project and drops old selections, nodes and permissions', async () => {
+        mocks.dialogOpen.mockResolvedValueOnce('/other')
+        mocks.create.mockResolvedValueOnce({ sessionId: 'new-project', workDir: '/other' })
+        useSessionStore.setState(state => ({
+          sessions: state.sessions.map(session => ({ ...session, permissionMode: 'acceptEdits' })),
+        }))
+        await openResearch()
+        act(() => useResearchChannel.setState({ active: {
+          sessionId, enabled: true, index: { id: 'old', nodeIds: ['root'] },
+          picks: [{ id: 'paper', sourceId: 'source', revision: 'revision' }],
+          repository: { name: 'old/repo', subscriptionId: 'old-grant' },
+        } }))
+        setComposerText('What causes rain?')
+        await openLocationMenu()
+        fireEvent.click(screen.getAllByTitle('/repo')[0]!)
+        fireEvent.click(await screen.findByRole('button', { name: /Choose a different folder/ }))
+        await waitFor(() => expect(useTabStore.getState().activeTabId).toBe('new-project'))
+        expect(mocks.create).toHaveBeenCalledWith({ workDir: '/other' })
+        expect(useResearchChannel.getState().active).toEqual({ sessionId: 'new-project', enabled: true })
+        expect(getComposerText()).toBe('What causes rain?')
+        expect(useChatStore.getState().sessions['new-project']?.repositoryLaunchDraft?.workDir).toBe('/other')
+      })
+
+      it('keeps a node question on its existing tree instead of replacing its owner', async () => {
+        await openResearch()
+        act(() => useResearchChannel.setState({ active: {
+          sessionId, enabled: true, index: { id: 'old', nodeIds: ['root', 'second'] },
+        } }))
+        setComposerText('#2: compare rainfall')
+        await act(async () => { fireEvent.keyDown(getComposerElement(), { key: 'Enter' }) })
+        expect(mocks.create).not.toHaveBeenCalled()
+        expect(mocks.researchRun).not.toHaveBeenCalled()
+        expect(useResearchChannel.getState().active?.index?.id).toBe('old')
+        expect(getComposerText()).toBe('#2: compare rainfall')
+      })
+
+      it.each(['disable', 'reactivate', 'switch', 'close'])('abandons a delayed launch after %s', async action => {
+        let finish!: (session: { sessionId: string; workDir: string }) => void
+        mocks.create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+        if (action === 'switch') {
+          addEmptySession('other', { workDir: '/repo', branch: 'feature/a', useWorktree: false })
+          mocks.list.mockResolvedValue({ sessions: useSessionStore.getState().sessions, total: 2 })
+        }
+        await sendFirstQuestion('What explains the onset of rainfall?')
+        if (action === 'disable' || action === 'reactivate') {
+          const toggle = screen.getByRole('switch', { name: 'Research Brainstorm' })
+          fireEvent.click(toggle)
+          if (action === 'reactivate') fireEvent.click(toggle)
+        } else {
+          act(() => useTabStore.setState(action === 'close' ? { tabs: [], activeTabId: null } : {
+            tabs: [...useTabStore.getState().tabs, { sessionId: 'other', type: 'session', title: 'Other', status: 'idle' }],
+            activeTabId: 'other',
+          }))
+          if (action === 'switch') {
+            fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+            expect(useResearchChannel.getState().active).toMatchObject({ sessionId: 'other', enabled: true })
+          }
+        }
+        const expected = useResearchChannel.getState().active
+        await act(async () => finish({ sessionId: 'created-session', workDir: '/repo' }))
+        expect(useResearchChannel.getState().active).toBe(expected)
+        expect(useSessionStore.getState().activeSessionId).toBe(useTabStore.getState().activeTabId)
+        expect(useTabStore.getState().tabs.some(tab => tab.sessionId === 'created-session')).toBe(false)
+        expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ type: 'user_message' }))
+        expect(mocks.researchRun).not.toHaveBeenCalled()
+      })
+
+      it('leaves the switch and draft intact on creation failure', async () => {
+        mocks.create.mockRejectedValueOnce(new Error('launch unavailable'))
+        await sendFirstQuestion('研究树：What causes rain?')
+        expect(useResearchChannel.getState().active).toMatchObject({ enabled: true, sessionId })
+        expect(getComposerText()).toBe('研究树：What causes rain?')
+        expect(mocks.researchRun).not.toHaveBeenCalled()
       })
     })
 

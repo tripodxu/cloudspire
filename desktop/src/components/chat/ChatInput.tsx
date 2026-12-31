@@ -1,5 +1,6 @@
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
 import { useResearchComposer } from '@/pages/research/assistant/useResearchComposer'
+import { planResearch } from '@/pages/research/assistant/intent'
 import { withResearchGuidance } from '@/lib/researchRequest'
 import { clearResearch, setResearchEnabled } from '@/pages/research/assistant/channel'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
@@ -1236,8 +1237,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     workDir: string,
     repository?: { branch?: string | null; worktree?: boolean },
   ) => {
-    if (!activeTabId) return null
+    if (!activeTabId || !research.ownsSession()) return null
     const oldId = activeTabId
+    const changingProject = workDir !== activeLaunchWorkDir
     const sessionStore = useSessionStore.getState()
     const { createSession, deleteSession } = sessionStore
     const { replaceTabSession } = useTabStore.getState()
@@ -1251,7 +1253,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const repositoryLaunchDraft = chatStore.sessions[oldId]?.repositoryLaunchDraft
     const oldSelection = useSessionRuntimeStore.getState().selections[oldId]
     const oldSession = sessionStore.sessions.find((session) => session.id === oldId)
-    const permissionMode = oldSession?.permissionMode as PermissionMode | undefined
+    const permissionMode = changingProject ? undefined : oldSession?.permissionMode as PermissionMode | undefined
     const antigravityModelId = isAntigravity
       ? (oldSelection?.providerId === ANTIGRAVITY_ACP_PROVIDER_ID ? oldSelection.modelId : undefined)
         ?? oldSession?.runtimeModelId
@@ -1277,13 +1279,28 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       workDir || undefined,
       isLean && !isAntigravity ? { ...createOptions, agentProfile: 'lean' } : createOptions,
     )
+    const sessions = useSessionStore.getState()
+    if (!research.ownsSession()) {
+      // createSession also selects its result. A late response must not take
+      // over a different tab or discard the original draft after cancellation.
+      if (sessions.activeSessionId === newId) {
+        const { tabs, activeTabId: foregroundId } = useTabStore.getState()
+        const foreground = tabs.find(tab => tab.sessionId === foregroundId)
+        sessions.setActiveSession(foreground?.type === 'session' ? foreground.sessionId : null)
+      }
+      return null
+    }
+    const created = sessions.sessions.find(session => session.id === newId)
+    const nextWorkDir = getSessionSeedWorkDir(created) ?? workDir
     if (inputRef.current.length > 0 || attachmentsRef.current.length > 0) {
       setComposerDraft(newId, {
         input: inputRef.current,
         attachments: attachmentsRef.current,
       })
     }
-    if (repositoryLaunchDraft) {
+    if (changingProject || nextWorkDir !== workDir) {
+      setRepositoryLaunchDraft(newId, { workDir: nextWorkDir, branch: null, useWorktree: false })
+    } else if (repositoryLaunchDraft) {
       setRepositoryLaunchDraft(newId, repositoryLaunchDraft)
     }
     useSessionRuntimeStore.getState().moveSelection(oldId, newId)
@@ -1293,6 +1310,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     )
     disconnectSession(oldId)
     replaceTabSession(oldId, newId)
+    if (research.enabled && useTabStore.getState().activeTabId === newId) setResearchEnabled(newId, true)
     connectToSession(newId)
     if (useSessionStore.getState().pinnedSessionIds.includes(oldId)) {
       void sessionStore.migratePinnedSession(oldId, newId)
@@ -1308,8 +1326,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     } else {
       deleteSession(oldId).catch(() => {})
     }
-    return newId
-  }, [activeTabId, isAntigravity, isLean, t])
+    return { newId, nextWorkDir }
+  }, [activeLaunchWorkDir, activeTabId, isAntigravity, isLean, research, t])
 
   const hasDraftForGuide = Boolean(input.trim()) || attachments.length > 0 || hasWorkspaceReferences
 
@@ -1393,17 +1411,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }
 
   const handleLaunchWorkDirChange = useCallback(async (newWorkDir: string) => {
-    updateRepositoryLaunchDraft(() => ({
-      workDir: newWorkDir,
-      branch: null,
-      useWorktree: false,
-    }))
-    setLaunchReady(!newWorkDir)
     if (!activeTabId) return
 
     setLaunchTransitioning(true)
     try {
-      await replaceEmptySession(newWorkDir)
+      const replacement = await replaceEmptySession(newWorkDir)
+      if (replacement) setLaunchReady(!replacement.nextWorkDir)
     } catch (error) {
       useUIStore.getState().addToast({
         type: 'error',
@@ -1412,7 +1425,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     } finally {
       setLaunchTransitioning(false)
     }
-  }, [activeTabId, replaceEmptySession, t, updateRepositoryLaunchDraft])
+  }, [activeTabId, replaceEmptySession, t])
 
   const handleSubmit = async () => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
@@ -1514,7 +1527,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       attachments: attachmentPayload,
       displayAttachments: visibleAttachmentPayload,
     } = buildComposerPayload(input, mentions, attachments, workspaceReferences)
-    const route = research.plan(serializedText, [...attachments, ...attachmentPayload.slice(attachments.length)], allSlashCommands)
+    const researchSources = [...attachments, ...attachmentPayload.slice(attachments.length)]
+    const route = research.plan(serializedText, researchSources, allSlashCommands)
     if (route?.type === 'error' || (route?.type === 'local' && (sessionReferences.length ||
         workspaceReferences.some(item => item.kind === 'chat-selection') || chatState !== 'idle'))) {
       useUIStore.getState().addToast({
@@ -1557,6 +1571,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     let targetSessionId = activeTabId!
+    let targetWorkDir = activeLaunchWorkDir
     // A chat can wait a long time for its first message, and the server switches
     // the checkout to any launch branch that is not the current one. A branch the
     // controls chose on their own is decided again now, against the checkout as it
@@ -1606,6 +1621,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           )
         )
       if (shouldReplaceForRepositoryLaunch) {
+        if (route?.type === 'local' && !research.canStartFresh(route)) {
+          useUIStore.getState().addToast({ type: 'error', message: t('research.brainstorm.changed') })
+          return
+        }
         setLaunchTransitioning(true)
         const placeholderSessionId = targetSessionId
         setPreparingTurn(placeholderSessionId, true)
@@ -1613,12 +1632,13 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           const replacementRepository = resolvedLaunchBranch
             ? { branch: resolvedLaunchBranch, worktree: launchUseWorktree }
             : undefined
-          const newSessionId = await replaceEmptySession(activeLaunchWorkDir, replacementRepository)
-          if (!newSessionId) {
+          const replacement = await replaceEmptySession(activeLaunchWorkDir, replacementRepository)
+          if (!replacement) {
             setPreparingTurn(placeholderSessionId, false)
             return
           }
-          targetSessionId = newSessionId
+          targetSessionId = replacement.newId
+          targetWorkDir = replacement.nextWorkDir
           // Keep the placeholder continuous across the old-id -> new-id swap.
           // sendMessage clears it in the same turn that appends the user row.
           setPreparingTurn(targetSessionId, true)
@@ -1636,10 +1656,16 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     const targetChatState = useChatStore.getState().sessions[targetSessionId]?.chatState ?? 'idle'
-    if (route?.type === 'agent' && targetSessionId !== activeTabId) setResearchEnabled(targetSessionId, true)
+    if (route && !research.ownsSession(targetSessionId)) {
+      if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
+      return
+    }
     if (route?.type === 'local') {
       if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
-      if (targetChatState !== 'idle' || !research.submit(targetSessionId, route)) {
+      const request = targetWorkDir === activeLaunchWorkDir ? route : planResearch({
+        text: serializedText, attachments: researchSources, workDir: targetWorkDir, enabled: research.enabled, reuse: false,
+      })
+      if (targetChatState !== 'idle' || request?.type !== 'local' || !research.submit(targetSessionId, request)) {
         useUIStore.getState().addToast({ type: 'error', message: t('research.brainstorm.changed') })
         return
       }
@@ -1660,12 +1686,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
     if (!route && targetChatState === 'idle') clearResearch(targetSessionId, true)
     if (text && route?.type !== 'local') {
+      const targetSession = targetSessionId === activeTabId ? activeSession
+        : useSessionStore.getState().sessions.find(session => session.id === targetSessionId)
       promptHistory.recordSubmission(
         { text: input, mentions },
         {
           sessionId: targetSessionId,
-          projectPath: activeLaunchWorkDir || resolvedWorkDir || null,
-          projectRoot: activeSession?.projectRoot ?? null,
+          projectPath: targetWorkDir || resolvedWorkDir || null,
+          projectRoot: targetSession?.projectRoot ?? null,
         },
       )
     } else {
