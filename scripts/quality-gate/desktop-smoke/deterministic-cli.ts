@@ -9,7 +9,10 @@ const artifactDir = process.argv.includes('--artifact-dir')
   ? String(process.argv[process.argv.indexOf('--artifact-dir') + 1])
   : join(rootDir, 'artifacts', 'desktop-ui-smoke')
 
-if (process.argv.includes('--research-context-only') || process.argv.includes('--research-question-only')) {
+const researchModes = ['--research-context-only', '--research-context-switch-only', '--research-question-only']
+  .filter(mode => process.argv.includes(mode))
+if (researchModes.length > 1) throw new Error('Choose a single research smoke mode')
+if (researchModes.length === 1) {
   const { runContextBrowserSmoke } = await import('./research-context')
   await runContextBrowserSmoke(rootDir, artifactDir)
   process.exit(0)

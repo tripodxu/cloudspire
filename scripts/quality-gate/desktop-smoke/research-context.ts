@@ -16,7 +16,8 @@ import {
 } from './execute'
 
 const questionOnly = process.argv.includes('--research-question-only')
-const scenario = questionOnly ? 'desktop-question' : 'desktop-context'
+const switchOnly = process.argv.includes('--research-context-switch-only')
+const scenario = questionOnly ? 'desktop-question' : switchOnly ? 'desktop-context-switch' : 'desktop-context'
 const model = 'mock-model'
 const localCredential = 'fixture-' + crypto.randomUUID()
 const code = 'CLOVER_8359'
@@ -64,6 +65,7 @@ export async function runContextBrowserSmoke(rootDir: string, artifactDir: strin
     const child = Bun.spawn([
       process.execPath, '--no-env-file', import.meta.path, resolve(artifactDir),
       ...(questionOnly ? ['--research-question-only'] : []),
+      ...(switchOnly ? ['--research-context-switch-only'] : []),
     ], { env, cwd: rootDir, stdout: 'inherit', stderr: 'inherit' })
     assert.equal(await child.exited, 0, 'Context desktop smoke failed')
   } finally {
@@ -319,6 +321,10 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer, port: n
     await screenshot('11-recovered')
     await close()
 
+    // A short run covers switching, one-turn authorization and recovery.
+    // Keep pagination and gallery checks on the full context lane.
+    if (switchOnly) return
+
     // Exercise an old exchange beyond the newest 32 using the real session
     // writer. Avoid synthetic renderer state and any editing of the transcript.
     const filler = await new SessionSocket(baseUrl, sessionId, 'token=' + localCredential).open()
@@ -415,7 +421,9 @@ if (import.meta.main) {
       },
       scenarios: [{ id: scenario, title: questionOnly
         ? 'One question through the desktop, study tool and research tree'
-        : 'Session memory through the desktop, CLI and loopback provider' }],
+        : switchOnly
+          ? 'Session memory switches, one-turn access and retry'
+          : 'Session memory through the desktop, CLI and loopback provider' }],
       runners: { [scenario]: ctx => browserSession(ctx, upstream, port) },
       async resolveTarget({ baseUrl }) {
         const response = await fetch(baseUrl + '/api/providers', {
