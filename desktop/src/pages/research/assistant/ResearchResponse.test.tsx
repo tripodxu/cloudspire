@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ensureLocaleLoaded } from '@/i18n'
 import { report, view } from '@/pages/research/brainstorm/report.fixture'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -22,6 +23,7 @@ vi.mock('./run', () => ({
   ResearchSession: class {
     run = execute
     close = release
+    hasFolderSelection = true
     client = {}
     selection = { recent: [] }
   },
@@ -124,6 +126,93 @@ it('shows discovery coverage, relative names, matching terms and a truncated sel
   expect(screen.getByRole('heading', { name: 'west/obs.csv' })).toBeVisible()
   expect(container).not.toHaveTextContent(/first 4 data files|top-level data files/i)
   expect(screen.queryByRole('button', { name: /run|execute/i })).toBeNull()
+})
+
+const listing: NonNullable<Progress['folder']> = {
+  entries: [], more: false, coverage: { directories: 3, scanned: 7, skipped: 1, candidates: 6, truncated: false },
+  resources: [
+    { name: 'paper.pdf', kind: 'paper', size: 100, matched: ['rain'] },
+    { name: 'east/report.md', kind: 'analysis', size: 12, matched: ['rain'] },
+    { name: 'west/report.md', kind: 'analysis', size: 55, matched: ['rain'] },
+    { name: 'east/notes.txt', kind: 'note', size: 48, matched: ['rain'] },
+    { name: 'west/notes.txt', kind: 'note', size: 21, matched: ['rain'] },
+    { name: 'src/filter.py', kind: 'code', size: 570, matched: ['rain'] },
+  ],
+}
+
+it('shows located lines ahead of metadata-only candidates, keeping code and links inert', () => {
+  const source = '  # rain <img src=x> [data](https://example.org) <script>void 0</script>'
+  const items = [
+    { name: 'west/report.md', text: '## [Rain](file:///local)', line: 7, truncated: false },
+    { name: 'west/notes.txt', text: 'Rain under a bridge', line: 12, truncated: false },
+    { name: 'src/filter.py', text: source, line: 301, truncated: true },
+  ]
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled: true, progress: {
+    stage: 'ready', runs: [], folder: { ...listing, reading: { items, unavailable: 1, unmatched: false, missed: 1 } },
+  } } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByRole('heading', { name: /File excerpts.*3/ })).toBeVisible()
+  expect(screen.getByText(/No scripts were run/i)).toBeVisible()
+  expect(screen.getByText(/verify.*context/i)).toBeVisible()
+  expect(screen.getByText(/no match in the preview.*1/i)).toBeVisible()
+  expect(screen.getByText(/unavailable.*1.*changed.*restricted/i)).toBeVisible()
+  for (const item of items) {
+    const label = screen.getByText(item.name)
+    expect(label).toBeVisible()
+    const row = label.closest('li')!
+    expect(row).toHaveTextContent('Line ' + item.line)
+    expect(row.querySelector('blockquote')?.textContent).toBe(item.text)
+    expect(!!row.textContent?.includes('Partial preview')).toBe(item.truncated)
+  }
+  expect(container.querySelector('blockquote code')?.textContent).toBe(source)
+  expect(container.querySelector('a, img, script, iframe, textarea, input')).toBeNull()
+  expect(screen.queryByText(/Read the papers you found/)).toBeNull()
+  expect(screen.getByText('east/report.md')).not.toBeVisible()
+  expect(screen.getByText('paper.pdf')).not.toBeVisible()
+  fireEvent.click(screen.getByText(/Show 3 more files/))
+  expect(screen.getByText('paper.pdf')).toBeVisible()
+  expect(screen.getByText('east/report.md')).toBeVisible()
+  expect(screen.getByText('east/report.md').closest('li')?.querySelector('blockquote')).toBeNull()
+})
+
+it('distinguishes an empty reading scope from previews with no match and an available PDF reading', () => {
+  const display = (unmatched: boolean, missed: number, paperReading?: Progress['paperReading']) => useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, progress: { stage: 'ready', runs: [], paperReading, folder: {
+      ...listing, reading: { items: [], unavailable: 0, unmatched, missed },
+    } },
+  } })
+  display(true, 0)
+  render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByText(/No listed files matched this reading request/)).toBeVisible()
+  expect(screen.queryByText(/no match in the preview/i)).toBeNull()
+  act(() => { display(false, 2) })
+  expect(screen.queryByText(/No listed files matched/)).toBeNull()
+  expect(screen.getByText(/no match in the preview.*2/i)).toBeVisible()
+  act(() => { display(false, 0, { incomplete: false, papers: [{ title: 'Paper', items: [
+    { text: 'Rainfall was measured hourly.', section: 'methods', page: 2, paragraph: 3, ocr: false },
+  ] }] }) })
+  expect(screen.getByText('Rainfall was measured hourly.')).toBeVisible()
+  expect(screen.queryByText(/no match in the preview|No listed files matched|File excerpts/i)).toBeNull()
+})
+
+it.each([
+  ['zh', '读刚才找到的论文'], ['zh-TW', '讀剛才找到的論文'], ['en', 'Read the papers you found'],
+  ['jp', 'Read the papers you found'], ['kr', 'Read the papers you found'],
+] as const)('offers a usable same-composer reading example only for matched papers in %s', async (locale, example) => {
+  await ensureLocaleLoaded(locale)
+  useSettingsStore.setState({ locale })
+  ready({ folder: listing })
+  show('请帮我查找 D:/实验 资料 中的论文')
+  expect(await screen.findByText(new RegExp(example))).toBeVisible()
+  expect(planResearch({ text: example, enabled: true, workDir: '/project', attachments: [], reuse: false,
+    pendingFolder: true, pendingResources: true, pendingInventory: [] })).toMatchObject({
+    type: 'local', resourceFollowUp: true, localOnly: true,
+  })
+  const active = useResearchChannel.getState().active!
+  act(() => { useResearchChannel.setState({ active: { ...active, progress: {
+    stage: 'ready', runs: [], folder: { ...listing, resources: listing.resources!.map(row => ({ ...row, matched: [] })) },
+  } } }) })
+  expect(screen.queryByText(new RegExp(example))).toBeNull()
 })
 
 it('keeps a limited folder inventory beside paper excerpts and isolates an unreadable file', () => {

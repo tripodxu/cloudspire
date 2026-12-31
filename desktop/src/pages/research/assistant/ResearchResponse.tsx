@@ -285,7 +285,7 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
   }) : []
   return (
     <section className="min-w-0 space-y-2 text-[13px] leading-5">
-      {resources && coverage ? <FolderResources resources={resources} coverage={coverage} more={more} /> : <div className="text-xs text-[var(--color-text-secondary)]">
+      {resources && coverage ? <FolderResources resources={resources} coverage={coverage} more={more} reading={folder.reading} /> : <div className="text-xs text-[var(--color-text-secondary)]">
         <p>{t('research.assistant.folderScope')}</p>
         {more && <p>{t('research.assistant.folderMore')}</p>}
       </div>}
@@ -420,6 +420,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
       {!busy && progress?.local && <ResearchSources local={progress.local} language={slot.turn?.language} initiallyOpen />}
       {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
+      {!busy && !progress?.error && progress?.stage === 'ready' && !progress.paperReading && !folder?.reading &&
+        worker?.hasFolderSelection && folder?.resources?.some(item => item.kind === 'paper' && item.matched.length) &&
+        <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.resourceReadNext')}</p>}
       {!busy && folder?.paperNames && !proposed && request && openTableStudy(request.question) &&
         <p className="text-[13px] leading-5">{t('research.assistant.mixedSelect')}</p>}
       {hypothesis && <section className="space-y-1.5 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2 text-[13px] leading-5">
