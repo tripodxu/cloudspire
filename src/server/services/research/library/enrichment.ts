@@ -20,7 +20,7 @@ const date = z.object({ 'date-parts': z.array(z.array(z.number().int())) }).opti
 
 // Parse only bibliographic fields. No attachments, private queries, provider
 // HTML, JATS abstracts, external links or response bodies are copied verbatim.
-const crossrefRecord = z.object({
+export const crossrefRecord = z.object({
   DOI: text, title: z.array(text).min(1), type: text.optional(), subtype: text.optional(),
   author: z.array(z.object({ name: text.optional(), given: text.optional(), family: text.optional() })).optional(),
   'container-title': strings, subject: strings, event: z.object({ name: text.optional() }).optional(),
@@ -48,7 +48,7 @@ function fromCrossref(body: string, requested: string): Citation {
   }
 }
 
-const atomEntry = z.object({
+export const atomEntry = z.object({
   id: text, title: text, summary: text.optional(), published: text.optional(),
   author: z.array(z.object({ name: text })).optional(), doi: text.optional(),
 })
@@ -77,7 +77,7 @@ async function fromArxiv(body: string, requested: string): Promise<Citation | nu
 
 const maxBodyBytes = 1024 * 1024
 
-async function readMetadata(response: Response, allowed: () => boolean, signal: AbortSignal): Promise<string> {
+export async function readMetadata(response: Response, allowed: () => boolean, signal: AbortSignal): Promise<string> {
   if (!response.body || Number(response.headers.get('content-length')) > maxBodyBytes) throw new RangeError()
   const reader = response.body.getReader()
   const cancel = () => { void reader.cancel().catch(() => {}) }
@@ -101,19 +101,19 @@ async function readMetadata(response: Response, allowed: () => boolean, signal: 
   }
 }
 
-function retryDelay(header: string | null, now: number) {
+export function retryDelay(header: string | null, now: number) {
   const number = header && /^\d+$/u.test(header) ? Number(header) * 1000 : NaN
   const delay = Number.isFinite(number) ? number : Date.parse(header ?? '') - now
   return delay >= 0 ? Math.min(delay, Number.MAX_SAFE_INTEGER - now) : 60_000
 }
 
-function crossrefInterval(headers: Headers) {
+export function crossrefInterval(headers: Headers) {
   const count = Number(headers.get('x-rate-limit-limit'))
   const interval = headers.get('x-rate-limit-interval')?.match(/^(\d+(?:\.\d+)?)s$/iu)
   return count > 0 && interval ? Math.ceil(Number(interval[1]) * 1000 / count) : 0
 }
 
-async function proxyFor(url: string) {
+export async function proxyFor(url: string) {
   const { getNetworkProxyFetchOptions, loadNetworkSettings } = await import('../../networkSettings.js')
   const options = getNetworkProxyFetchOptions(await loadNetworkSettings(), url)
   return typeof Bun !== 'undefined' && !options.proxy ? { ...options, proxy: false as const } : options
