@@ -2258,6 +2258,76 @@ function rainCase(s: ReturnType<typeof session>, name: string, start: string, en
 const day1 = '2024-06-01T00:00Z', day2 = '2024-06-02T00:00Z', day3 = '2024-06-03T00:00Z'
 const eventLink = (result: Record<string, unknown>) => ({ id: result.id, metric: 'event.delta.csi' })
 
+const gridColumns = { reference: 'obs', estimate: 'model', baseline: 'control', keys: ['cell'], cellArea: 'area' }
+function gridCase(s: ReturnType<typeof session>, day = '02', last = '2.5') {
+  const end = '2024-03-' + day + 'T12:00Z'
+  const left = { ...field, end, kind: 'analysis', coverage: { expected: 2, valid: last === 'NA' ? 1 : 2 },
+    space: { support: 'grid', id: 'domain', resolution: '1 degree', crs: 'EPSG:4326', longitude: '0..360' } }
+  const right = { ...left, kind: 'forecast', issuedAt: '2024-03-' + day + 'T06:00Z', leadHours: 6 }
+  const csv = ['cell,valid_time,obs,model,control,area', 'A,' + end + ',0,0,2.5,3', 'B,' + end + ',0,4,' + last + ',1'].join('\n')
+  const source = s.readTable('grid-' + day, csv)
+  return { csv, input: { action: 'analyze', objective: 'a', source, columns: gridColumns, comparison: { left, right } } }
+}
+
+test('listed area skill warns of a ranking reversal and keeps the metric through replay', () => {
+  const s = session()
+  s.run(plan)
+  const run = s.run(gridCase(s).input)
+  expect(run).toMatchObject({ status: 'computed', statistics: { byArea: { mseSkill: 0.36, orderChanged: true } } })
+  expect(run.next).toContain('ranking changes')
+  const basis = { id: run.id, metric: 'byArea.mseSkill' }
+  expect(s.run(review({ basis, verdict: 'inconclusive', limitation: 'One valid time only.' }))).toMatchObject({ status: 'partial' })
+  const other = gridCase(s, '03', '3').input
+  const check = s.run(other)
+  expect(check.status).toBe('computed')
+  const change = 'A second forecast window also has lower area-weighted error.'
+  expect(s.run(review({ basis, change, check: { id: check.id, metric: 'mseSkill' } }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]),
+  })
+  expect(s.run(review({ basis, change, check: { id: check.id, metric: 'byArea.mseSkill' } }))).toMatchObject({ status: 'reviewed' })
+})
+
+test('listed area cannot silently pool stations, events, ambiguous or mixed grid times', () => {
+  const s = session()
+  s.run(plan)
+  const { csv, input } = gridCase(s)
+  const { left, right } = input.comparison
+  expect(s.run({ ...input, comparison: undefined }).status).toBe('revise')
+  expect(s.run({ ...input, comparison: { left: { ...left, space: field.space }, right: { ...right, space: field.space } } }).status).toBe('revise')
+  for (const body of [csv.replace('valid_time', 'row_date'), csv.replace('valid_time', 'valid_time,有效时刻')
+    .replaceAll(left.end, left.end + ',' + left.end), csv.replace(left.end, '2024-03-02T11:00Z')]) {
+    expect(s.run({ ...input, source: s.readTable('bad', body) }).status).toBe('revise')
+  }
+  expect(s.run({ ...input, columns: { ...gridColumns, keys: ['cell', 'valid_time'] } }).status).toBe('revise')
+  const storms = session()
+  storms.run(weather())
+  const storm = rainCase(storms, 'case', '2024-03-01T00:00Z', '2024-03-02T00:00Z')
+  expect(storms.run({ action: 'analyze', objective: 'a', source: storm.source, comparison: storm.comparison,
+    columns: { ...rainColumns, cellArea: 'alt' } }).status).toBe('revise')
+})
+
+test('listed area on incomplete coverage is a replayable diagnostic only, never complete-domain skill', () => {
+  const s = session()
+  s.run(plan)
+  const { input } = gridCase(s, '02', 'NA')
+  const result = s.run(input)
+  expect(result).toMatchObject({ status: 'computed', scope: 'diagnostic', statistics: { rows: 2, valid: 1, byArea: { coverage: 0.75 } } })
+  expect(result.next).toContain('inconclusive')
+  const basis = { id: result.id, metric: 'byArea.coverage' }
+  const limited = { basis, verdict: 'inconclusive', limitation: 'The missing cell could change the ranking.' }
+  expect(s.run(review(limited)).status).toBe('partial')
+  expect(s.run(review({ ...limited, basis: { ...basis, metric: 'mseSkill' } })).status).toBe('revise')
+  const check = s.run(gridCase(s, '03').input)
+  expect(s.run(review({ basis: { ...basis, metric: 'byArea.mseSkill' },
+    check: { id: check.id, metric: 'byArea.mseSkill' } }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]),
+  })
+  const { left, right } = input.comparison
+  expect(s.run({ ...input, comparison: { left, right: { ...right, unit: 'km/h' } } }).status).toBe('revise')
+  expect(s.run({ ...input, comparison: { left, right: { ...right, coverage: field.coverage } } }).status).toBe('revise')
+  expect(s.run({ ...input, columns: { ...gridColumns, cellArea: undefined } }).status).toBe('revise')
+})
+
 test('weather experiment uses one fixed physical threshold, reports paired changes and requires another valid window', () => {
   const s = session()
   expect(s.run(weather())).toMatchObject({ status: 'planned' })

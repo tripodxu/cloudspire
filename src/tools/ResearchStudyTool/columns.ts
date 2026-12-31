@@ -12,16 +12,21 @@ const quality = z.strictObject({
 }).describe('Use only documented, accepted row flags. Match exact text including case and leading zeros. Never infer a code.').optional()
 export const columnSpec = z.strictObject({
   reference: name, estimate: name, baseline: name.optional(),
+  cellArea: name.optional().describe('Documented positive cell areas in one common unit. One valid window, unique grid cell keys and a baseline. Reports byArea in addition to equal-row scores.'),
   keys: z.array(name).min(1).max(8).optional().describe('Columns forming one unique observation key, e.g. station and time'),
   missing: z.array(z.number()).max(16).optional().describe('Documented numeric fill values shared by these columns'),
   quality,
-}).refine(({ quality, reference, estimate, baseline, keys }) => !quality ||
-  ![reference, estimate, baseline, ...keys ?? []].includes(quality.column), 'Use a separate quality column')
+}).refine(({ quality, reference, estimate, baseline, keys, cellArea }) => !quality ||
+  ![reference, estimate, baseline, cellArea, ...keys ?? []].includes(quality.column), 'Use a separate quality column')
+  .refine(({ cellArea, reference, estimate, baseline, keys }) => !cellArea ||
+    (!!baseline && !!keys?.length && ![reference, estimate, baseline, ...keys].includes(cellArea)),
+  'Use distinct grid cell keys, two forecasts, one reference and a separate cell area column')
 type Columns = z.infer<typeof columnSpec>
 export type ColumnQuality = NonNullable<Columns['quality']>
 type Sample = {
   reference: number[], estimate: number[], baseline: number[], ordinals: number[], rows: number,
   qualityRejected?: number, residuals?: ForecastResiduals,
+  areas?: string[]
 }
 type Selection = Partial<Columns> & { reference: string }
 
@@ -208,12 +213,13 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
   if ((!selected && !a.columns && !b.columns) || [a, b].some(({ text }) =>
     text.length > 1_048_576 || text.includes('\0') || /\r(?!\n)/.test(text))) return false
   try {
-    // Changing a flag or a mask does not create independent observations.
+    // Changing a cell weight or a quality mask does not create independent observations.
     // Never drop a field that either selection uses for data or identity.
     const flags = new Set<string>()
     for (const { columns, series } of [a, b]) {
       const flag = columns?.quality ?? series?.quality
       if (flag) flags.add(flag.column)
+      if (columns?.cellArea) flags.add(columns.cellArea)
     }
     for (const { columns, series, time } of [a, b]) {
       for (const field of [columns?.reference, columns?.estimate, columns?.baseline, ...columns?.keys ?? [],
@@ -357,11 +363,13 @@ export function inspectTable(
 
 export function parseSample(
   text: string,
-  { reference, estimate, baseline, missing: fill, keys, quality }: Selection,
+  { reference, estimate, baseline, missing: fill, keys, quality, cellArea }: Selection,
   axis?: Pick<TimeAxis, 'column'>,
 ) {
   const names = [reference, ...estimate ? [estimate] : [], ...baseline ? [baseline] : []]
-  const { fields, records, cells } = table(text, [...names, ...keys ?? [], ...quality ? [quality.column] : []])
+  const { fields, records, cells } = table(text, [...names, ...keys ?? [], ...quality ? [quality.column] : [],
+    ...cellArea ? [cellArea] : []])
+  if (axis && cellArea) throw Error('Score one grid window at a time before temporal aggregation')
   const timeIndex = axis ? fields.indexOf(axis.column) : -1
   if (axis && (timeIndex < 0 || names.includes(axis.column) || axis.column === quality?.column)) {
     throw Error('Select an independent time column')
@@ -373,6 +381,8 @@ export function parseSample(
   const keyIndices = keys?.map(key => fields.indexOf(key))
   const seen = new Set<string>()
   const sample: Sample = { reference: [], estimate: [], baseline: [], ordinals: [], rows: records.length }
+  const areaIndex = cellArea ? fields.indexOf(cellArea) : -1
+  if (cellArea) sample.areas = []
   if (baseline) sample.residuals = new ForecastResiduals()
   const timestamps: string[] = []
   for (const [index, row] of records.entries()) {
@@ -383,6 +393,14 @@ export function parseSample(
       const token = JSON.stringify(key)
       if (key.some(missing) || seen.has(token)) throw Error('Missing or duplicate observation keys')
       seen.add(token)
+    }
+    // A rejected or missing forecast still represents part of the listed
+    // grid. Losing its area here would silently inflate domain coverage.
+    if (sample.areas) {
+      const raw = values[areaIndex]!
+      const area = observationNumber(raw, fill)
+      if (area === null || area <= 0) throw Error('Each listed grid cell needs a finite positive area in the same unit')
+      sample.areas.push(raw)
     }
     // Check the full row and observation key first. A rejected observation
     // is not also a missing measurement, even if its value is a placeholder.
@@ -549,7 +567,9 @@ export function scoreSample(sample: Sample, columns: Columns) {
     const pearson = values.length < 2 || !norm ? null : Math.max(-1, Math.min(1, product.value() / norm))
     return { ...series.stats, pearson, maxAbsoluteError }
   }
-  return { ...stats, ...comparison, differences: signedDifferences(sample), ordering: ordering(sample), diagnostics: {
+  const byArea = columns.cellArea && sample.areas && sample.residuals
+    ? { column: columns.cellArea, ...sample.residuals.byArea(sample.areas, sample.ordinals) } : undefined
+  return { ...stats, ...comparison, ...(byArea && { byArea }), differences: signedDifferences(sample), ordering: ordering(sample), diagnostics: {
     reference: reference.stats, estimate: compare(sample.estimate, sample.residuals?.estimate),
     ...(columns.baseline && { baseline: compare(sample.baseline, sample.residuals?.baseline) }),
   } }

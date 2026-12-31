@@ -95,6 +95,26 @@ export function productTimeKey(key: string, columns: Columns) {
     .some(product => product && forecastRole(key, product))
 }
 
+// One row must represent one cell at a single verification instant or
+// interval. A timestamp in the key must not hide duplicate cells.
+export function gridWindow(text: string, columns: Columns, pair: MeasurementSpec) {
+  const { left, right } = pair
+  if (left.space?.support !== 'grid' || right.space?.support !== 'grid' ||
+      !left.kind || left.kind === 'forecast' || right.kind !== 'forecast') {
+    return { issue: 'Use a documented observed or analyzed grid and forecast on the same grid for cell area scores.' }
+  }
+  if (left.statistic === 'instant' && left.start && knownInstant(left.start) !== knownInstant(left.end)) {
+    return { issue: 'Select one common valid instant before spatial weighting.' }
+  }
+  const temporal = (key: string) => clockRole(key) || productTimeKey(key, columns)
+  if (!columns.keys?.length || columns.keys.some(temporal) || temporal(columns.cellArea!)) {
+    return { issue: 'Use only spatial cell keys and a separate area column. Keep clocks outside the cell identity.' }
+  }
+  const valid = table(text).fields.filter(key => clockRole(key) === 'valid')
+  if (valid.length !== 1) return { issue: 'Supply one common valid_time column for this grid window.' }
+  return { validTime: valid[0]! }
+}
+
 type ForecastClock = Partial<Record<NonNullable<ReturnType<typeof forecastRole>>, number>>
 type Timing = { issue: string } | { timing: 'retrospective' } | { timing: 'source-cutoff', decisionLeadHours: number }
 

@@ -30,6 +30,17 @@ function quotient(n: bigint, d: bigint, power = 0) {
   return result || 0
 }
 
+// Normalize the squared ratio before taking its root: a representable
+// forecast error need not have a representable square.
+function rootMean(square: bigint, weight: bigint, power: number) {
+  if (!square) return 0
+  const scale = Math.floor((String(square).length - String(weight).length) / 2)
+  const root = Math.sqrt(quotient(square, weight, -2 * scale))
+  const result = Number(root + 'e' + (power + scale))
+  if (!Number.isFinite(result) || !result) throw Error('Weighted RMSE is outside numeric range')
+  return result
+}
+
 type Row = { estimate: bigint, baseline: bigint, power: number }
 
 // Keep the original precision per row. A single very small value should
@@ -90,6 +101,53 @@ export class ForecastResiduals {
 
   mean(total: bigint) {
     return quotient(total, this.divisor * BigInt(this.rows.length), this.common)
+  }
+
+  // Raw grid cells only. Accumulate weighted error and area independently.
+  // Ordinals refer to the original table, including every excluded cell.
+  byArea(areas: readonly string[], ordinals: readonly number[]) {
+    if (ordinals.length !== this.rows.length || !ordinals.length || this.divisor !== 1n) {
+      throw Error('Cell areas require the original matched triples')
+    }
+    const values = areas.map(decimalCell)
+    const power = values.reduce((min, cell) => Math.min(min, cell.power), Infinity)
+    const sums = () => ({ absolute: 0n, square: 0n })
+    const estimate = sums(), baseline = sums()
+    const add = (sum: typeof estimate, error: bigint, weight: bigint) => {
+      sum.absolute += weight * (error < 0n ? -error : error)
+      sum.square += weight * error * error
+    }
+    let listed = 0n, used = 0n, equalGain = 0n, selected = 0
+    for (const [index, cell] of values.entries()) {
+      const weight = cell.coefficient * 10n ** BigInt(cell.power - power)
+      listed += weight
+      if (index + 1 !== ordinals[selected]) continue
+      used += weight
+      const row = this.units(selected++)
+      add(estimate, row.estimate, weight)
+      add(baseline, row.baseline, weight)
+      equalGain += row.baseline * row.baseline - row.estimate * row.estimate
+    }
+    if (selected !== ordinals.length || used <= 0n) throw Error('No common grid area')
+    const measured = (value: bigint, divisor: bigint, exponent = 0) => {
+      const ratio = quotient(value, divisor, exponent)
+      if (!ratio && value) throw Error('Weighted score is outside numeric range')
+      return ratio
+    }
+    const metrics = (sum: typeof estimate) => ({
+      mae: measured(sum.absolute, used, this.common),
+      rmse: rootMean(sum.square, used, this.common),
+    })
+    const gain = baseline.square - estimate.square
+    const sign = (n: bigint) => n < 0n ? -1 : n > 0n ? 1 : 0
+    const coverage = quotient(used, listed)
+    if (!coverage || (coverage === 1 && used !== listed)) throw Error('Area fraction exceeds numeric precision')
+    return {
+      listed: quotient(listed, 1n, power), used: quotient(used, 1n, power), coverage,
+      estimate: metrics(estimate), baseline: metrics(baseline),
+      mseSkill: baseline.square ? measured(gain, baseline.square) : null,
+      orderChanged: sign(gain) !== sign(equalGain),
+    }
   }
 
   scores() {

@@ -7,7 +7,7 @@ import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './c
 import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
-import { forecastTableTiming, measurementKeyIssue } from './measurementKeys.js'
+import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
@@ -103,11 +103,16 @@ function validPlan(input: Plan) {
     })
 }
 
-function alignment(state: State, id: string) {
+function alignment(state: State, id: string, partialGrid = false) {
   const current = state.comparisons.get(id)
   const goal = state.plan.objectives.find(row => row.id === id)
   if (current) {
     const result = compareMeasurements(current.input.comparison)
+    // Preserve a partial-area diagnostic only when missing cells are the
+    // sole problem. Conversion is unavailable on incomplete comparisons.
+    const { left, right } = current.input.comparison
+    if (partialGrid && result.status === 'incomplete' && left.unit === right.unit &&
+        left.statistic === right.statistic && result.issues.every(issue => issue.code === 'coverage')) return
     if (result.status !== 'compatible') return result.issues.map(row => row.advice).filter((value, i, all) => all.indexOf(value) === i).slice(0, 3).join(' ')
     if (result.conversion?.scale !== 1 || result.conversion.offset !== 0) {
       return 'Apply the reported conversion to the data and compare the aligned units before scoring.'
@@ -142,7 +147,7 @@ function bindAnalysis(state: State, input: z.infer<typeof analyze>, index: numbe
 
 function calculate(input: z.infer<typeof analyze>, state: State, started?: number) {
   bindAnalysis(state, input, started ?? state.index)
-  const issue = alignment(state, input.objective)
+  const issue = alignment(state, input.objective, !!input.columns.cellArea)
   if (issue) return revise('alignment', issue, input.objective)
   const bound = state.comparisons.get(input.objective)?.input.source
   if (bound && input.source !== bound) return revise('source', 'The comparison covers another source. Check this table separately.', input.objective)
@@ -154,6 +159,11 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     const pair = state.comparisons.get(input.objective)?.input.comparison
     const event = state.plan.objectives.find(item => item.id === input.objective)?.event
     const columns = event ? eventColumns(input.columns, event) : input.columns
+    if (columns.cellArea && (event || input.time || !bound || !pair)) {
+      return revise('alignment', 'Bind a grid comparison to this source. Keep spatial weighting separate from events and calendar aggregation.', input.objective)
+    }
+    const grid = columns.cellArea && pair ? gridWindow(source.text, columns, pair) : undefined
+    if (grid && 'issue' in grid) return revise('alignment', grid.issue, input.objective)
     if (event) {
       const error = eventAlignment(event, pair, columns)
       if (error) return revise('alignment', error, input.objective)
@@ -170,7 +180,7 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
       const problem = measurementKeyIssue(source.text, columns.keys, pair, input.time?.column)
       if (problem) return revise('coverage', problem, input.objective)
     }
-    const forecast = pair && forecastTableTiming(source.text, columns, pair, event?.validTime, input.time)
+    const forecast = pair && forecastTableTiming(source.text, columns, pair, event?.validTime ?? grid?.validTime, input.time)
     if (forecast && 'issue' in forecast) return revise('coverage', forecast.issue, input.objective)
     const timing = !forecast ? '' : forecast.timing === 'source-cutoff'
       ? 'Source cutoff checked against recorded availability only. This does not verify provenance or complete input history. '
@@ -194,20 +204,27 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     const check = { ...raw, scope: 'raw', independent: false,
       tolerance: 'absolute difference <= ' + pairReviewRelativeTolerance + ' times the larger magnitude' +
         (input.columns.baseline ? '. For MSE skill use max(1, absolute recomputed skill).' : '') }
+    const partial = statistics.byArea && statistics.valid < statistics.rows
+    const weighting = statistics.byArea
+      ? 'byArea uses only the listed cells. Check the area unit and the grid footprint against the source. ' +
+        (statistics.byArea.orderChanged ? 'The ranking changes with area weighting. Report both scores and explain the sensitivity. ' : '') +
+        (partial ? 'Incomplete coverage. Use inconclusive with the byArea coverage and limitations of the shared cells. ' : '')
+      : ''
     // Include separately supplied forecast metadata in the calculation identity.
     const identity = event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
     return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
+      ...(partial && { scope: 'diagnostic' as const }),
       // Reconstruct cutoff support only during replay. It is not a citable metric.
       ...(started !== undefined && forecast?.timing === 'source-cutoff' && { decisionLeadHours: forecast.decisionLeadHours }),
       statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
-      next: timing + (statistics.event
+      next: timing + weighting + (statistics.event
         ? eventAdvice(statistics.event) + ' The raw arithmetic check is on the same inputs. It does not verify event skill independently.'
         : 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
         ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
         (input.columns.baseline
           ? ' Compare absolute errors on common triples. skillSign uses squared residuals before rounding the skill. A perfect baseline makes it undefined. firstChangedRow is the first raw row whose removal changes sign or availability. A small positive skill need not be meaningful. This is sensitivity, not independent evidence.'
           : ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
-        (pair && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
+        (pair && !grid && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
         ' Challenge with a distinct check and cite a numeric metric path in review.') }
   } catch (error) {
     if (error instanceof TimeCoverageError) return revise('coverage', error.message, input.objective)
@@ -604,7 +621,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       if (item.objective !== row.id) {
         warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
       } else if (decisive && item.scope === 'diagnostic') {
-        warn('alignment', 'Raw point arithmetic cannot support or refute a physical comparison. Use a qualified finding or run an aligned test.', role)
+        warn('alignment', 'A diagnostic cannot support or refute a physical comparison. Use a qualified finding or run an aligned test.', role)
       } else if (state.samples.get(item.id)?.expired) {
         warn('objective', 'A subsequent comparison or change of time support superseded this calculation. Check the definitions and recompute.', role)
       }
@@ -723,7 +740,10 @@ function numericPaths(item: StudySource) {
 // A diagnostic can locate arithmetic even while physical alignment is unresolved.
 // Replayed calculation metadata only. Do not expose raw cells or infer a verdict.
 function diagnosticLink(item: StudySource) {
-  const { combined, points } = JSON.parse(item.text)
+  const { combined, points, byArea } = JSON.parse(item.text)
+  if (Number.isFinite(byArea?.coverage)) {
+    return [{ operation: 'area coverage', sourceHash: item.sourceHash, link: { id: item.id, metric: 'byArea.coverage' } }]
+  }
   if (combined?.status !== 'computed' || !Number.isFinite(combined.value) || points?.p0?.status !== 'ok') return []
   return [{ row: points.p0.row, operation: combined.operation, sourceHash: item.sourceHash,
     link: { id: item.id, metric: 'combined.value' } }]
@@ -819,7 +839,7 @@ function unlinkedResults(state: State, history: History, rows: ReviewedAssessmen
   })
 }
 
-const diagnosticAdvice = 'Copy a matching diagnostics.link exactly into basis or check. Check the row and operation. Use inconclusive with a limitation. Raw arithmetic cannot confirm a physical claim or independent replication.'
+const diagnosticAdvice = 'Copy a matching diagnostics.link exactly into basis or check. Check the scope and operation. Use inconclusive with a limitation. A diagnostic cannot confirm a physical claim or independent replication.'
 
 function currentFiles(history: History, state: State) {
   return reviewFiles(history, state.index, state.sources, state.previous, id => {

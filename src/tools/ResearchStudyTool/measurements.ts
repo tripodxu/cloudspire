@@ -132,6 +132,9 @@ export type MeasuredTable = { comparison: MeasurementSpec, time?: TimeAxis, deci
 // dates, station IDs and row counts may change. The quantity being tested,
 // its physical support and the roles of the two fields still have to agree.
 export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?: string, check?: string) {
+  if (basis && check && basis.startsWith('byArea.') !== check.startsWith('byArea.')) {
+    return 'Compare the same spatial weighting in both cases. Report equal-cell and area-weighted scores separately.'
+  }
   if (basis && check && basis.startsWith('aggregate.') !== check.startsWith('aggregate.')) {
     return 'Compare scores on the same time support. A calendar aggregate is not a raw observation.'
   }
