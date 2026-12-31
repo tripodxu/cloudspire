@@ -10,6 +10,7 @@ import { editPaper, editSchema, enrichPaper, revokeAttachment } from './edits.js
 import { createPaperEnricher } from './enrichment.js'
 import { importPaper, importSchema, parsingRevision, reparsePaper } from './ingest.js'
 import { type Paper, type SourceSelection } from './model.js'
+import { libraryNavigation } from './navigation.js'
 import { executePaperTool } from './operations.js'
 import * as pdf from './pdf.js'
 import { createSyntheticPdf } from './pdfFixture.js'
@@ -1333,6 +1334,40 @@ test('a concurrent commit on a second connection cancels a managed note review b
   } finally {
     writer.close()
   }
+})
+
+test('library navigation aggregates ancestors, folds duplicate labels and never loads individual papers', async () => {
+  using l = library()
+  const paper = await l.add('first', '10.1234/original')
+  l.store.atomic(() => {
+    for (let i = 0; i < 130; i++) {
+      l.store.save({
+        ...paper, id: 'item-' + i,
+        labels: { ...paper.labels, status: 'read', favorite: i % 2 === 0,
+          folder: i === 0 ? 'group' : 'group/papers', tags: ['Archive', 'archive', 'item-' + i],
+          categories: ['Archive'], collections: ['Private collection'], topics: ['rain'] },
+      })
+    }
+  })
+  const read = spyOn(l.store, 'require')
+  const result = await libraryNavigation(l.op)
+  expect(read).not.toHaveBeenCalled()
+  expect(result).toMatchObject({
+    total: 131, scanned: 131, incomplete: true,
+    counts: { read: 130, unread: 1, reading: 0, favorite: 65, paused: 0 },
+  })
+  expect(result.groups.find(group => group.field === 'tag')?.items).toHaveLength(128)
+  expect(result.groups.find(group => group.field === 'tag')?.items).toContainEqual({ name: 'Archive', count: 130 })
+  expect(result.groups.find(group => group.field === 'folder')?.items).toEqual([
+    { name: 'group', count: 130 }, { name: 'group/papers', count: 129 },
+  ])
+  expect(JSON.stringify(result)).not.toContain('10.1234/original')
+  const stale = libraryNavigation(l.op)
+  l.store.atomic(() => l.store.update({ ...paper, labels: { ...paper.labels, status: 'reading' } }))
+  await expect(stale).rejects.toThrow('Library changed')
+  const pending = libraryNavigation(l.op)
+  l.controller.abort(new Error('cancelled'))
+  await expect(pending).rejects.toThrow('cancelled')
 })
 
 test('deep catalogue pages skip note payloads, preserve all combined filters and point back to the same ordered page', async () => {

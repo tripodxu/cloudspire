@@ -12,6 +12,7 @@ import { ArchiveRestores, archiveInput, archivePart } from '../../services/resea
 import { backupLibrary, restoreLibrary } from '../../services/research/library/backup.js'
 import { editBase, editPaper, editSchema, enrichmentSchema, enrichPaper, organizePapers, organizeSchema, revokeAttachment } from '../../services/research/library/edits.js'
 import { catalogFilter, digestSchema, exportFormat, noteInput, parseOptions } from '../../services/research/library/model.js'
+import { libraryNavigation } from '../../services/research/library/navigation.js'
 import { getPaperOcrCapabilities } from '../../services/research/library/pdf.js'
 import { originalBytes } from '../../services/research/library/source.js'
 import { addNote, annotationRef, catalog, details, editNote, paperHistory, paperOverview, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, reviewPicks, selected, type PaperAccess } from '../../services/research/library/reading.js'
@@ -153,6 +154,7 @@ async function perform({ req, action, part, sub, session, revision, op, host }: 
   }
   if (method === 'GET' && !part) {
     if (action === 'capabilities') return respond({ ocr: getPaperOcrCapabilities(), indexed: store.index })
+    if (action === 'navigation') return respond(await libraryNavigation(op))
     // One legacy edition can exceed the catalog limit. Keep its controls
     // reachable, bounded by the same envelope as an individual archive part.
     return respond(details(op, id.parse(action)), 52 * MiB)

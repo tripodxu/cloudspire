@@ -61,6 +61,17 @@ export const catalogFilter = z.strictObject({
 })
 export type CatalogFilter = z.infer<typeof catalogFilter>
 
+export type LibraryNavigation = {
+  total: number
+  scanned: number
+  incomplete: boolean
+  counts: Record<Labels['status'] | 'favorite', number>
+  groups: {
+    field: 'folder' | 'collection' | 'category' | 'tag' | 'topic'
+    items: { name: string; count: number }[]
+  }[]
+}
+
 export const attachmentSchema = z.object({
   sourceId: id, fingerprint: digestSchema, revision: digestSchema,
   name: z.string().min(1).max(512), storage: z.enum(['managed', 'external']),

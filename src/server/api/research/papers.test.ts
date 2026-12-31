@@ -235,6 +235,25 @@ test('the owner can read long note and metadata histories in chronological slice
   expect((await h.call(route, { ...base, offset: 10 })).status).toBe(404)
 })
 
+test('the navigation sidebar is limited to an active local desktop and includes no titles or notes', async () => {
+  await using h = harness()
+  expect((await h.call('navigation')).status).toBe(403)
+  const enabled = await h.select()
+  expect(await h.json('navigation')).toMatchObject({ total: 0, scanned: 0, incomplete: false })
+  await h.json('import', {
+    requestId: 'new-paper', input: '10.1234/private',
+    labels: { status: 'reading', folder: 'work/clouds', topics: ['Rain'], tags: ['Climate'], review: 'private review' },
+  })
+  const navigation = await h.json('navigation')
+  expect(navigation).toMatchObject({ total: 1, scanned: 1, incomplete: false, counts: { reading: 1, favorite: 0 } })
+  expect(navigation.groups).toContainEqual({ field: 'topic', items: [{ name: 'Rain', count: 1 }] })
+  expect(JSON.stringify(navigation)).not.toContain('private')
+  expect((await h.call('navigation', undefined, 'GET', { requestKind: 'remote-desktop' })).status).toBe(403)
+  expect((await h.call('navigation', undefined, 'GET', undefined, 'wrong')).status).toBe(403)
+  await h.select(false, 'closed')
+  expect((await h.call('navigation', undefined, 'GET', undefined, undefined, enabled.revision)).status).toBe(403)
+})
+
 test('catalog pages contain only display and selection data and never lose a record to the byte budget', async () => {
   await using h = harness()
   await h.select()

@@ -384,6 +384,15 @@ export class PaperStore {
     return ids.map(row => row.id)
   }
 
+  // The project navigator does not need PDFs, citations, notes, or file paths.
+  // Read a bounded batch of display labels from the authoritative records.
+  navigationLabels(after: string, limit: number) {
+    return this.#db.query<{ id: string; fields: string }, [string, number]>(`
+      SELECT id, json_extract(data, '$.id', '$.labels.status', '$.labels.favorite',
+        '$.labels.folder', '$.labels.collections', '$.labels.categories', '$.labels.tags', '$.labels.topics') AS fields
+      FROM papers WHERE id > ? ORDER BY id LIMIT ?`).all(after, limit)
+  }
+
   ids(query = '', offset = 0, limit = 1001) {
     const body = projectionFor(query)
     if (!this.hasCatalog()) {
