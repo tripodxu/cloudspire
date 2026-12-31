@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import re
 import sys
-from collections import Counter
 from pathlib import Path
 
 BLOCKING = {
     'latex_error': re.compile(r'^! ', re.M),
     'undefined_ref': re.compile(r'Reference `[^\']+\' on page \d+ undefined|LaTeX Warning: Reference .* undefined'),
     'undefined_cite': re.compile(r'Citation `[^\']+\' on page \d+ undefined|LaTeX Warning: Citation .* undefined'),
+    'unresolved': re.compile(r'There were undefined (?:references|citations)', re.I),
     'missing_char': re.compile(r'Missing character: There is no'),
 }
 WARN = {
@@ -46,15 +46,14 @@ def strip_comments(line):
 
 def main():
     d = Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve()
-    problems, notes = [], []
+    problems = []
     log = d / 'main.log'
     pdf = d / 'main.pdf'
-    if not log.exists():
-        problems.append('缺 main.log')
-    if not pdf.exists():
-        notes.append('缺 main.pdf（可能尚未编译或编译失败）')
+    for file in (log, pdf, d / 'main.tex'):
+        if not file.is_file() or not file.stat().st_size:
+            problems.append(f'缺少 {file.name} 或内容为空')
 
-    text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
+    text = log.read_text(encoding='utf-8', errors='replace') if log.is_file() else ''
     stats = {}
     for k, pat in BLOCKING.items():
         n = len(pat.findall(text))
@@ -65,7 +64,7 @@ def main():
         stats[k] = len(pat.findall(text))
 
     # ---- 图件与 \input 存在性（扫 main.tex 与所有被 input 的 tex）----
-    texs = [d / 'main.tex'] if (d / 'main.tex').exists() else []
+    texs = [d / 'main.tex'] if (d / 'main.tex').is_file() else []
     missing_figs = set()
     seen = set()
     stack = list(texs)
@@ -74,18 +73,20 @@ def main():
         if t in seen or not t.exists():
             continue
         seen.add(t)
-        src = t.read_text(encoding='utf-8', errors='replace')
+        lines = t.read_text(encoding='utf-8', errors='replace').splitlines()
+        src = '\n'.join(strip_comments(line) for line in lines)
         for m in INPUT_RE.finditer(src):
             name = m.group(1).strip()
-            cand = t.parent / (name if name.endswith('.tex') else name + '.tex')
-            if not cand.exists():
+            path = name if name.endswith('.tex') else name + '.tex'
+            cand = (d / path).resolve()
+            if not cand.is_relative_to(d) or not cand.is_file():
                 problems.append(f'{t.name}: \\input{{{name}}} 文件不存在')
             else:
                 stack.append(cand)
         for m in INCLUDE_RE.finditer(src):
             f = m.group(1).strip()
-            cand = t.parent / f
-            if not cand.exists():
+            cand = (d / f).resolve()
+            if not cand.is_relative_to(d) or not cand.is_file() or not cand.stat().st_size:
                 missing_figs.add(f)
     if missing_figs:
         problems.append(f'图件缺失 {len(missing_figs)} 个: ' + ', '.join(sorted(missing_figs)[:10]))
@@ -99,10 +100,6 @@ def main():
         print('\n阻塞项：')
         for p in problems:
             print('  -', p)
-    if notes:
-        print('\n提示：')
-        for n in notes:
-            print('  -', n)
     ok = not problems
     print('\nRESULT:', 'PASS' if ok else 'FAIL')
     return 0 if ok else 1

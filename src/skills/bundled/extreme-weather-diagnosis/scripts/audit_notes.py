@@ -1,54 +1,45 @@
 #!/usr/bin/env python3
 """
-audit_notes.py — 只读核对脚本：把 notes_results.md 里每个可核对的数字与 results/ 的源文件逐项比对。
+按 notes_results.md 的 AUDIT 标记逐项核对 results/ 下 CSV 的唯一记录。
+python -I -B audit_notes.py --notes <笔记> --results <结果目录> --out <新核对表>
 
-为什么需要：报告里 90% 的定量错误不是算错，而是「笔记改了、正文没改」或
-「引了旧版结果文件」。参考个例靠一份 182 项自动核对表把这类漂移清零
-（notes_audit.md），并把每次订正留痕（订正记录）。
+<!-- AUDIT: file=<表.csv> | where=<键>=<值> | field=<列名> | value=<数值> | tol=<容差> -->
 
-用法：
-  python audit_notes.py --notes notes_results.md --results results/ --out notes_audit.md
-
-在 notes_results.md 中用特殊注释登记待核对数字（否则只靠正则猜不可靠）：
-  <!-- AUDIT: file=doksuri_key_nodes.csv | where=label=登陆 | field=pres_hpa | value=945 | tol=0.5 -->
-  <!-- AUDIT: file=x.csv | where=col=stage,val=残涡期 | field=mean | value=2.39 | tol=0.01 -->
-  <!-- AUDIT: file=x.csv | where=row=3 | field=zeta | value=1.2e-03 | tol=1e-4 | rel=1 -->
-
-字段说明：
-  file   相对 results/ 的 CSV 文件名
-  where  过滤条件：col=val 对（逗号分隔，全部满足）或 row=N（0 基数据行）
-  field  要比较的列
-  value  笔记声称的数值
-  tol    绝对容差（默认 1e-6）
-  rel    为 1 时按相对误差 |v-c|/|c| <= tol 判（tol 改成相对值，如 0.05）
-
-没有登记的数字不会被检查（坦白说明：自动猜数字不可靠）。
-输出：Markdown 核对表 + 逐项 PASS/FAIL + 汇总；退出码 0 全过，1 有未通过。
+where 用逗号连接多个等值条件，或用 row=<从零开始的行号>。
+默认绝对容差 1e-6。rel=1 表示相对误差，以源表值的绝对值为分母。
+源值为零时相对模式只接受声称值也为零。没有登记的数字不在核对范围内。
+退出码 0 表示至少一项且全部通过，1 表示未通过，2 表示参数或依赖不满足。
 """
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
 
-AUDIT_RE = re.compile(r'<!--\s*AUDIT:\s*(.*?)\s*-->')
+AUDIT_RE = re.compile(r'<!--\s*AUDIT:\s*((?:(?!<!--|-->).)*?)\s*-->', re.S)
+AUDIT_START = re.compile(r'<!--\s*AUDIT:')
 
 
 def parse_spec(s):
     d = {}
     for part in s.split('|'):
         part = part.strip()
-        if not part or '=' not in part:
-            continue
+        if '=' not in part:
+            return {}
         k, v = part.split('=', 1)
-        d[k.strip()] = v.strip()
+        k = k.strip()
+        if k in d or k not in ('file', 'where', 'field', 'value', 'tol', 'rel'):
+            return {}
+        d[k] = v.strip()
     return d
 
 
 def _num(s):
     try:
-        return float(str(s).strip().replace('−', '-').replace('–', '-'))
+        value = float(str(s).strip().replace('−', '-').replace('–', '-'))
+        return value if math.isfinite(value) else None
     except Exception:  # noqa: BLE001
         return None
 
@@ -61,7 +52,10 @@ def main():
     a = ap.parse_args()
 
     notes = Path(a.notes)
-    results = Path(a.results)
+    results = Path(a.results).resolve()
+    output = Path(a.out)
+    if output.exists():
+        ap.error('请指定新核对表，保留原件和历次订正记录')
     text = notes.read_text(encoding='utf-8', errors='replace')
 
     try:
@@ -85,27 +79,39 @@ def main():
                 hi = mid - 1
         return lo + 1
 
-    for m in AUDIT_RE.finditer(text):
-        spec, raw = parse_spec(m.group(1)), m.group(0)
+    for m in AUDIT_START.finditer(text):
+        marker = AUDIT_RE.match(text, m.start())
+        spec = parse_spec(marker.group(1)) if marker else {}
         line = line_of(m.start())
         file_, where, field = spec.get('file', ''), spec.get('where', ''), spec.get('field', '')
         claimed = _num(spec.get('value', ''))
-        tol = _num(spec.get('tol', '1e-6')) or 1e-6
-        rel = spec.get('rel', '0') in ('1', 'true', 'True')
+        tol = _num(spec.get('tol', '1e-6'))
+        rel = spec.get('rel', '0').lower() in ('1', 'true')
 
         status, computed, note = 'FAIL', None, ''
-        p = results / file_
-        if not file_ or not field:
+        p = (results / file_).resolve() if file_ and not Path(file_).anchor else None
+        if not marker:
+            note = '登记标记未闭合'
+        elif not file_ or not field:
             note = '规范不完整'
-        elif not p.exists():
+        elif p is None or not p.is_relative_to(results) or p.suffix.lower() != '.csv':
+            note = '需要结果目录内的相对 CSV 路径'
+        elif not p.is_file():
             note = f'缺文件 {file_}'
+        elif spec.get('rel', '0').lower() not in ('0', '1', 'false', 'true'):
+            note = 'rel 定义无效'
+        elif tol is None or tol < 0:
+            note = 'tol 须为非负有限数值'
         elif claimed is None:
             note = 'value 非数值'
         else:
             try:
-                df = pd.read_csv(p)
+                # 标识符按源文件的原文匹配，保留站号前导零和 NA 等字符。
+                df = pd.read_csv(p, dtype=str, keep_default_na=False)
                 if where.startswith('row='):
-                    sel = df.iloc[[int(where.split('=')[1])]]
+                    if not re.fullmatch(r'row=\d+', where):
+                        raise ValueError('行号无效')
+                    sel = df.iloc[[int(where[4:])]]
                 elif where:
                     sel = df
                     for kv in where.split(','):
@@ -115,36 +121,30 @@ def main():
                             note = f'无列 {k}'
                             sel = df.iloc[0:0]
                             break
-                        col = df[k]
-                        vn, cn = _num(v), None
-                        if col.dtype.kind in 'ifc' and vn is not None:
-                            sel = sel[sel[k].astype(float) == vn]
-                        else:
-                            sel = sel[sel[k].astype(str) == v]
+                        sel = sel[sel[k].str.strip() == v]
                 else:
                     sel = df
                 if sel.empty:
                     note = note or 'where 过滤后为空'
+                elif len(sel) != 1:
+                    note = 'where 匹配多行，请指定唯一记录'
                 elif field not in df.columns:
                     note = f'无列 {field}'
                 else:
-                    vals = pd.to_numeric(sel[field], errors='coerce').dropna()
-                    if vals.empty:
-                        note = 'field 非数值/全 NaN'
+                    computed = _num(sel[field].iloc[0])
+                    if computed is None:
+                        note = 'field 缺失或非有限数值'
                     else:
-                        computed = float(vals.iloc[0])
+                        err = abs(computed - claimed)
                         if rel:
-                            err = abs(computed - claimed) / abs(computed) if computed != 0 else abs(claimed)
-                            ok = err <= tol
-                        else:
-                            ok = abs(computed - claimed) <= tol
-                        status = 'PASS' if ok else 'FAIL'
+                            err = err / abs(computed) if computed else (math.inf if err else 0)
+                        status = 'PASS' if err <= tol else 'FAIL'
             except Exception as e:  # noqa: BLE001
                 note = f'读取出错: {e}'
 
         rows.append(dict(line=line, file=file_, where=where, field=field,
                          claimed=claimed, computed=computed, status=status,
-                         note=note, tol=tol, rel=rel, raw=raw))
+                         note=note, tol=tol, rel=rel))
 
     n = len(rows)
     npass = sum(1 for r in rows if r['status'] == 'PASS')
@@ -164,7 +164,8 @@ def main():
         err = ''
         if r['computed'] is not None and r['claimed'] is not None:
             if r['rel']:
-                d = abs(r['computed'] - r['claimed']) / abs(r['computed']) if r['computed'] else 0
+                delta = abs(r['computed'] - r['claimed'])
+                d = delta / abs(r['computed']) if r['computed'] else (math.inf if delta else 0)
                 err = f'{d:.2e} rel'
             else:
                 err = f'{abs(r["computed"]-r["claimed"]):.2e}'
@@ -174,7 +175,9 @@ def main():
     out.append('')
     out.append('## 未通过项')
     fails = [r for r in rows if r['status'] != 'PASS']
-    if not fails:
+    if not n:
+        out.append('没有登记可核对的数字，尚未核验。')
+    elif not fails:
         out.append('无。')
     else:
         for r in fails:
@@ -184,10 +187,11 @@ def main():
     out.append('## 订正记录')
     out.append('（每次订正后在此追加：日期 / 原表述 / 订正后 / 依据。）')
 
-    Path(a.out).write_text('\n'.join(out) + '\n', encoding='utf-8')
+    with output.open('x', encoding='utf-8') as stream:
+        stream.write('\n'.join(out) + '\n')
     print('\n'.join(out[:8]))
     print(f'written {a.out}')
-    return 0 if npass == n else 1
+    return 0 if n and npass == n else 1
 
 
 if __name__ == '__main__':

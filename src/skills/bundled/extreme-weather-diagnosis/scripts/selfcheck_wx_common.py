@@ -24,8 +24,9 @@ sys.path.insert(0, str(HERE if len(sys.argv) < 2 else Path(sys.argv[1]).resolve(
 import wx_common as dc  # noqa: E402
 
 R = dc.R_EARTH
-LAT = np.arange(55, 15 - 1e-9, -0.25)   # 降序（ERA5 真实方向）
-LON = np.arange(95, 140 + 1e-9, 0.25)
+# 仅用于解析场自检的对称网格，覆盖南北半球。实际诊断必须读取源网格。
+LAT = np.linspace(20, -20, 161)
+LON = np.linspace(-20, 20, 161)
 N = 0
 
 
@@ -108,7 +109,7 @@ def main():
     exp = np.array([min(1010, 1000) - 300, 900 - 300, 700 - 300, 0.0])
     all_ok &= _report('T8a pressure thickness total', total - exp, 1.0, rel_tol=1e-12)
     all_ok &= _report('T8b thickness nonneg', np.minimum(th, 0), 1.0, rel_tol=0.0)
-    all_ok &= _report('T8c below-ground zero', th[0, 3:], 1.0, rel_tol=0.0,
+    all_ok &= _report('T8c below-ground zero', th[0, 2:], 1.0, rel_tol=0.0,
                       extra='(925hPa at ps=700 -> 0)')
 
     # ---- T9 圆平均 ----
@@ -119,7 +120,7 @@ def main():
     all_ok &= ok9
 
     # ---- T10 距离：1° 纬距 ≈ 111.19 km ----
-    d = dc.haversine_km(30.0, 120.0, 31.0, 120.0)
+    d = dc.haversine_km(0.0, 0.0, 1.0, 0.0)
     ok10 = abs(d - 111.19) < 0.5
     N += 1
     print(f"[{'PASS' if ok10 else 'FAIL'}] T10 haversine 1deg lat = {d:.3f} km (expect ~111.19)")
@@ -127,7 +128,7 @@ def main():
 
     # ---- T11 区域平均：常数场原样返回 ----
     f11 = np.full((LAT.size, LON.size), 3.7)
-    m = dc.box_mean(f11, LAT, LON, 33, 43, 110, 122)
+    m = dc.box_mean(f11, LAT, LON, LAT[-2], LAT[1], LON[1], LON[-2])
     ok11 = abs(m - 3.7) < 1e-12
     N += 1
     print(f"[{'PASS' if ok11 else 'FAIL'}] T11 box_mean constant = {m:.6f}")

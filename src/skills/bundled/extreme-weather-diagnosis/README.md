@@ -1,34 +1,21 @@
-# extreme-weather-diagnosis · 使用说明
+# 内置极端天气诊断工具
 
-一个把「请深入分析××台风/极端暴雨」变成**可复现观测诊断报告**的 skill。
+在主输入框描述研究问题或给出获准的资料位置即可。需要时也可用 `/extreme-weather-diagnosis` 指定本技能。技能目录含工作流、六份参考文档与五个脚本。脚本是复算入口，日常使用无需手工配置每个阶段。
 
-## 安装
-把本目录整个放到 `~/.claude/skills/extreme-weather-diagnosis/`（或打包的 `.skill` 解包到那里）。
-下次新会话中，输入同类提示词（如"请深入分析2023年第5号台风杜苏芮……"）即可自动触发。
+## 复算入口
 
-## 一句话工作流
-深研（证据）→ 探针（数据）→ 00_common（口径+算子校验）→ 4 个实验任务（脚本→结果→图→笔记）
-→ 审计（数字对账）→ 报告（XeLaTeX）→ 交付复核。
+以下相对路径以解包后的技能目录为起点。将尖括号参数替换为本次获准的位置。路径中含空格时保留引号。所有输出写到工作区的新文件中。
 
-## 最小依赖
-- Python 3：numpy、pandas（数据任务再要 xarray、netCDF4、matplotlib；建议 scipy）
-- 报告：XeLaTeX + ctex + Noto CJK（无则降级为 Markdown 报告）
-- 数据：按环境实际（本机默认路径在 `scripts/wx_common.py` 与 `SKILL.md` 的降级一节）
-
-## 自检
-```bash
-python scripts/selfcheck_wx_common.py      # 16 项解析校验，应全 PASS
-python scripts/data_quicklook.py --help    # 数据探针
-python scripts/audit_notes.py --help       # 笔记数字对账
-python scripts/check_report.py <report_case_dir>
+```text
+python -I -B -X utf8 scripts/data_quicklook.py --root "<资料目录>" --out "<新清单日志>"
+python -I -B -X utf8 scripts/selfcheck_wx_common.py
+python -I -B -X utf8 scripts/audit_notes.py --notes "<笔记>" --results "<CSV目录>" --out "<新审计表>"
+python -I -B -X utf8 scripts/check_report.py "<已编译报告目录>"
 ```
 
-## 目录
-- `SKILL.md` — 7 条质量闸门 + 8 阶段流程（主文件）
-- `references/` — 01 深研协议 / 02 四任务交付物 / 03 诊断公式 / 04 数据陷阱 / 05 报告蓝图 / 06 写作证据规则
-- `scripts/` — wx_common.py（共用算子与绘图规范）、selfcheck_wx_common.py、data_quicklook.py、audit_notes.py、check_report.py
+- 探针可独立运行。默认只输出到终端，`--limit` 控制枚举文件数。`--area` 依次为南、北、西、东，经度可跨换日线。只有研究对象需要路径且资料已明确时，才给 `--track`、`--name` 和 `--year`。季年匹配 `SEASON`，不能推作事件年份。无匹配时保留未核实状态。
+- 共用算子和自检使用 numpy、pandas。网格读取另需 xarray 及与源文件相容的后端。文件清单和抽查日志不证明变量、时段或区域完整。网格未通过检查时须先核实元数据。
+- `read_pl` 需要带时区的逐小时时刻，`read_sl` 按已核实的 UTC 日读取。两者都需要 `template=` 指定本地路径模板。区域、层次、路径表和关键时刻由工作区按证据传入。读取后及时关闭数据集。
+- 审计使用 pandas，只核对显式登记的 CSV 数值。零条登记、重复候选、非有限数值或超差均未通过。报告检查只核对文件与日志，不能代替编译、物理验证或文献审查。
 
-## 维护
-- 每发现一个"实测过的坑"，追加到 `references/04_data_traps.md`。
-- 改了 `wx_common.py` 的算子后，重跑 `selfcheck_wx_common.py`。
-- 本 skill 为“通用协议”，不要把某个具体个例的数字写进 SKILL.md（个案放进你的报告）。
+完整流程见 `SKILL.md`。缺少依赖时保留已完成的检查和无法判断的项目。不得用演示参数或历史结论补齐缺口。
