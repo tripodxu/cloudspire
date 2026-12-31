@@ -17,15 +17,18 @@ export type DiscoveredPaper = {
 }
 
 export type Discovery = {
-  status: 'ok' | 'empty' | 'rate' | 'network' | 'unavailable' | 'invalid'
+  status: 'ok' | 'empty' | 'rate' | 'poll' | 'network' | 'unavailable' | 'invalid'
   items: DiscoveredPaper[]
   retryAt?: number
+  // Private to the paired lookups in a single turn. Never cache terms or
+  // carry a connection failure into an unrelated user's next search.
+  followUp?: { skipCrossref: 'network' | 'rate'; retryAt?: number; waitMs: number }
 }
 
 type Transport = (url: string, init: RequestInit) => Promise<Response>
-type Options = { transport?: Transport; now?: () => number; timeoutMs?: number }
+type Options = { transport?: Transport; now?: () => number; timeoutMs?: number; followUp?: Discovery['followUp'] }
 type Provider = DiscoveredPaper['source']
-type Limit = { busy: boolean; next: number }
+type Limit = { busy: boolean; next: number; throttled?: boolean }
 const limits = new WeakMap<Transport, Record<Provider, Limit>>()
 const maxRows = 12
 
@@ -213,7 +216,9 @@ function failure(status: Exclude<Discovery['status'], 'ok'>, retryAt?: number): 
 async function search(provider: Provider, query: string, parent: AbortSignal, options: Options, limit: Limit): Promise<Discovery> {
   const now = options.now ?? Date.now
   const interval = provider === 'arxiv' ? 3000 : 1000
-  if (limit.busy || now() < limit.next) return failure('rate', Math.max(limit.next, now() + Number(limit.busy) * interval))
+  if (limit.busy || now() < limit.next) {
+    return failure(limit.throttled ? 'rate' : 'poll', Math.max(limit.next, now() + Number(limit.busy) * interval))
+  }
   const url = endpoint(provider, query)
   const timeout = Number.isFinite(options.timeoutMs) ? Math.min(10_000, Math.max(1, options.timeoutMs!)) : 5000
   const signal = AbortSignal.any([parent, AbortSignal.timeout(timeout)])
@@ -225,6 +230,7 @@ async function search(provider: Provider, query: string, parent: AbortSignal, op
       signal.throwIfAborted()
       const start = now()
       limit.next = start + interval
+      limit.throttled = false
       const transport: Transport = options.transport ?? fetch
       response = await transport(url, {
         ...proxy, method: 'GET', signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
@@ -236,6 +242,7 @@ async function search(provider: Provider, query: string, parent: AbortSignal, op
       if (response.status === 429 || (!response.ok && retry)) {
         const received = now()
         limit.next = Math.max(limit.next, received + retryDelay(retry, received))
+        limit.throttled = true
         return failure('rate', limit.next)
       }
       if (!response.ok) return failure(response.status >= 500 ? 'network' : 'unavailable')
@@ -275,15 +282,28 @@ export async function discoverPapers(query: string, signal: AbortSignal, options
     slots = { crossref: { busy: false, next: 0 }, arxiv: { busy: false, next: 0 } }
     limits.set(transport, slots)
   }
-  const primary = await search('crossref', phrase, signal, options, slots.crossref)
+  const now = options.now ?? Date.now
+  const prior = options.followUp
+  const primary = prior && (prior.skipCrossref === 'network' || (prior.retryAt ?? 0) > now())
+    ? failure(prior.skipCrossref, prior.retryAt)
+    : await search('crossref', phrase, signal, options, slots.crossref)
   if (signal.aborted) return failure('unavailable')
   if (primary.status === 'ok') return primary
   const fallback = await search('arxiv', phrase, signal, options, slots.arxiv)
   if (signal.aborted) return failure('unavailable')
-  if (fallback.status === 'ok') return fallback
-  if (primary.retryAt !== undefined || fallback.retryAt !== undefined) {
-    return failure('rate', Math.min(primary.retryAt ?? Infinity, fallback.retryAt ?? Infinity))
+  if (fallback.status === 'ok') {
+    // The second angle can use the working index without paying a second
+    // timeout. Only wait out the remaining interval from the last start.
+    if (!prior && (primary.status === 'network' ||
+        primary.status === 'rate' && (primary.retryAt ?? 0) > slots.arxiv.next)) {
+      fallback.followUp = { skipCrossref: primary.status, waitMs: Math.max(0, slots.arxiv.next - now()),
+        ...(primary.retryAt !== undefined && { retryAt: primary.retryAt }) }
+    }
+    return fallback
   }
+  const next = Math.min(primary.retryAt ?? Infinity, fallback.retryAt ?? Infinity)
+  if (primary.status === 'rate' || fallback.status === 'rate') return failure('rate', next)
   if (primary.status === 'network' || fallback.status === 'network') return failure('network')
+  if (primary.status === 'poll' || fallback.status === 'poll') return failure('poll', next)
   return primary.status === 'empty' && fallback.status === 'empty' ? failure('empty') : failure('unavailable')
 }

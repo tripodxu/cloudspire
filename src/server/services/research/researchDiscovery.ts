@@ -13,7 +13,7 @@ import type { RepositoryDiscovery } from './github/discover.js'
 
 export type DiscoveryPorts = {
   grant(sessionId: string, module: 'papers' | 'github', signal: AbortSignal): Promise<AbortSignal>
-  papers(term: string, signal: AbortSignal): Promise<Discovery>
+  papers(term: string, signal: AbortSignal, followUp?: Discovery['followUp']): Promise<Discovery>
   repositories(term: string, signal: AbortSignal): Promise<RepositoryDiscovery>
   wait(ms: number, signal: AbortSignal): Promise<void>
 }
@@ -30,9 +30,9 @@ const live: DiscoveryPorts = {
     signal.throwIfAborted()
     return requireResearchModule(sessionId, module)
   },
-  async papers(term, signal) {
+  async papers(term, signal, followUp) {
     const { discoverPapers } = await import('./library/discover.js')
-    return discoverPapers(term, signal, { timeoutMs: 3400 })
+    return discoverPapers(term, signal, { timeoutMs: 3400, followUp })
   },
   async repositories(term, signal) {
     const { discoverRepositories } = await import('./github/discover.js')
@@ -107,15 +107,19 @@ export async function prepareDiscovery(
     const signal = AbortSignal.any([deadline, grant])
     const batches: IndexedPaper[][] = []
     const searches: IndexSearch[] = []
+    let route: Discovery['followUp']
     for (const query of [term, followUp]) {
-      if (!query || signal.aborted || searches.some(item => item.query === query)) break
-      if (searches.length) {
-        if (!['ok', 'empty'].includes(searches[0]!.status)) break
-        try { await lookup(signal, active => ports.wait(1050, active)) } catch { break }
-      }
-      if (signal.aborted) break
-      const result = await lookup(signal, active => ports.papers(query, active))
-        .catch((): Discovery => ({ status: 'network', items: [] }))
+      if (!query || searches.some(item => item.query === query)) break
+      if (searches.length && !['ok', 'empty'].includes(searches[0]!.status)) break
+      // Waiting is part of the same bounded search. If the turn budget
+      // expires here, keep prior hits and explicitly mark the missing angle.
+      const result = await lookup(signal, async active => {
+        const waitMs = searches.length ? route?.waitMs ?? 1050 : 0
+        if (waitMs > 0) await ports.wait(waitMs, active)
+        active.throwIfAborted()
+        return ports.papers(query, active, route)
+      }).catch((): Discovery => ({ status: 'network', items: [] }))
+      route = result.followUp
       const rows = result.status === 'ok' ? works(result.items, searches.length) : []
       searches.push(state(query, result, rows.length > 0))
       batches.push(rows)

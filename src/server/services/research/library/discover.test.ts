@@ -253,6 +253,46 @@ test('malformed or oversized metadata is discarded and empty results remain dist
     .toEqual({ status: 'network', items: [] })
 })
 
+test('a local fallback spacing guard never changes a primary network error into a provider rate limit', async () => {
+  let time = 5000
+  const calls: string[] = []
+  const options = { now: () => time, transport: async (url: string) => {
+    calls.push(new URL(url).hostname)
+    if (url.startsWith('https://api.crossref.org')) throw Error('Disconnected')
+    return feed(atom('2401.00001', query))
+  } }
+  expect((await discoverPapers(query, signal, options)).status).toBe('ok')
+  time += 1100
+  expect((await discoverPapers(query, signal, options)).status).toBe('network')
+  expect(calls).toEqual(['api.crossref.org', 'export.arxiv.org', 'api.crossref.org'])
+})
+
+test('a real Retry-After survives an empty second angle and the preference never bypasses either clock', async () => {
+  let now = 100_000
+  const hosts: string[] = []
+  const options = { now: () => now, transport: async (url: string) => {
+    hosts.push(new URL(url).hostname)
+    if (hosts.length === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '12' } })
+    return hosts.length === 2 ? feed(atom('2401.00001', query)) : feed()
+  } }
+  const first = await discoverPapers(query, signal, options)
+  expect(first.status).toBe('ok')
+  const followUp = () => discoverPapers(query + ' uncertainty', signal, { ...options, followUp: first.followUp })
+  now += 2999
+  expect((await followUp()).status).toBe('rate')
+  expect(hosts).toHaveLength(2)
+  now++
+  expect(await followUp()).toEqual({ status: 'rate', retryAt: 112_000, items: [] })
+  expect(hosts).toEqual(['api.crossref.org', 'export.arxiv.org', 'export.arxiv.org'])
+})
+
+test('when both indexes are locally paced, discovery reports the start window without claiming an upstream limit', async () => {
+  const options = { now: () => 100_000, transport: async (url: string) =>
+    url.startsWith('https://api.crossref.org/') ? rows() : feed() }
+  expect((await discoverPapers(query, signal, options)).status).toBe('empty')
+  expect(await discoverPapers(query, signal, options)).toEqual({ status: 'poll', items: [], retryAt: 101_000 })
+})
+
 test('abort stops a delayed transport before fallback, and a silent body cannot hold the caller indefinitely', async () => {
   const controller = new AbortController()
   const waiting = Promise.withResolvers<Response>()

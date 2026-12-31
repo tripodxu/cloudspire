@@ -64,13 +64,17 @@ function fixture({ source }: Target) {
   }] } })
 }
 
-export function summarize(index: ResearchIndex) {
+export function summarize(index: ResearchIndex, attempts: readonly Attempt[] = []) {
   const { searches, github } = index
   const complete = (row: ResearchIndex['github']) => row.status === 'ok' || row.status === 'empty'
   const rows = [...searches, github]
   const status = rows.every(complete) ? 'completed' : rows.some(complete) ? 'partial' : 'failed'
+  // Query coverage and endpoint health are independent: a second catalogue
+  // may supply the missing leads even after the first one timed out.
+  const degradedIndexes = [...new Set(attempts.filter(row =>
+    row.failure || !row.http || row.http < 200 || row.http >= 300).map(row => row.source))]
   return {
-    status, searches, github,
+    status, degradedIndexes, searches, github,
     papers: index.papers.map(({ source, title, doi, arxiv, matches }) => ({ source, title, doi, arxiv, matches })),
     repositories: index.repositories.map(row => row.name),
   }
@@ -149,7 +153,7 @@ async function worker(mode: Mode, home: string) {
       active = false
       const index = readResearchIndex(result)
       assert.ok(index && !grants.some(grant => grant.aborted))
-      report = summarize(index)
+      report = summarize(index, attempts)
       if (!live) {
         assert.equal(report.status, 'completed')
         assert.deepEqual(report.papers.map(row => row.matches), [[0, 1]])

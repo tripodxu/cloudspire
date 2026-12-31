@@ -39,6 +39,16 @@ test('denial and rate limiting are distinct from empty results, preserving only 
   expect(partial.papers[0]).not.toHaveProperty('abstract')
 })
 
+test('successful fallback still discloses which index degraded', () => {
+  const query = 'weather radar'
+  const hit = { query, status: 'ok' } as const
+  const summary = summarize({ searches: [hit], github: { query, status: 'empty' }, repositories: [],
+    papers: [{ title: 'Offline lead', source: 'arxiv', arxiv: '2501.00001', matches: [0] }],
+  }, [{ source: 'crossref', query, failure: 'timeout' }, { source: 'arxiv', query, http: 200 }])
+  expect(summary.degradedIndexes).toEqual(['crossref'])
+  expect(summary.papers).toHaveLength(1)
+})
+
 test('default run acquires real local grants, uses offline indexes and destroys the isolated session', async () => {
   const child = Bun.spawn([process.execPath, '--no-env-file', join(import.meta.dir, 'discoveryLive.ts')], {
     stdout: 'pipe', stderr: 'pipe',

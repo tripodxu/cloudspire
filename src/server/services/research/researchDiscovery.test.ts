@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readResearchIndex, stripResearchGuidance, withResearchGuidance } from '../../../shared/researchRequest.js'
 import { prepareDiscovery, type DiscoveryPorts } from './researchDiscovery.js'
-import type { DiscoveredPaper } from './library/discover.js'
+import { discoverPapers, type DiscoveredPaper } from './library/discover.js'
 
 const session = 'current-project'
 const question = '干旱期间，土壤湿度如何影响近地面气温？'
@@ -131,5 +131,52 @@ test('stop aborts all work, no metadata and no follow-up survive cancellation', 
   const { turn, ports, calls } = fixture()
   ports.wait = async () => { turn.abort() }
   expect(await prepareDiscovery(session, request, turn.signal, ports)).toBe(request)
+  expect(calls.filter(call => call.startsWith('paper '))).toHaveLength(1)
+})
+
+test('a timed-out first index is not retried on the second angle, respecting the fallback start interval', async () => {
+  const { turn, ports } = fixture()
+  const starts: [string, number][] = []
+  let now = 100_000
+  const transport = async (url: string, init: RequestInit) => {
+    const host = new URL(url).hostname
+    starts.push([host, now])
+    if (host === 'api.crossref.org') {
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+    }
+    now += 620
+    const i = starts.length
+    return new Response('<feed><entry><id>https://arxiv.org/abs/2501.0000' + i + '</id>' +
+      '<title>Soil moisture and drought temperature evaluation ' + i + '</title></entry></feed>')
+  }
+  ports.papers = (term, signal, followUp) => discoverPapers(term, signal, { transport, now: () => now, timeoutMs: 100, followUp })
+  ports.wait = async ms => { now += ms }
+  const data = readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+  expect(starts).toEqual([['api.crossref.org', 100_000], ['export.arxiv.org', 100_000], ['export.arxiv.org', 103_000]])
+  expect(data.searches.map(s => s.status)).toEqual(['ok', 'ok'])
+  expect(data.papers.map(p => p.matches)).toEqual([[0], [1]])
+  expect(JSON.stringify(data)).not.toContain('followUp')
+  // Scope the preference to one turn. A later turn must be free to try the primary again.
+  await discoverPapers('drought', turn.signal, { transport, now: () => now, timeoutMs: 8 })
+  expect(starts[3]?.[0]).toBe('api.crossref.org')
+})
+
+test('a deadline while waiting for the second angle retains the first and reports missing coverage', async () => {
+  const { turn, ports, calls } = fixture()
+  ports.wait = async () => { throw new DOMException('Timed out', 'TimeoutError') }
+  const data = readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+  expect(data.searches.map(s => s.status)).toEqual(['ok', 'network'])
+  expect(data.searches[1]?.query).not.toBe(data.searches[0]?.query)
+  expect(data.papers.map(p => p.matches)).toEqual([[0]])
+  expect(calls.filter(call => call.startsWith('paper '))).toHaveLength(1)
+})
+
+test('withdrawing the paper grant during the wait removes earlier candidates and never starts a second call', async () => {
+  const { turn, ports, paperGrant, calls } = fixture()
+  ports.wait = async () => { paperGrant.abort() }
+  const data = readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+  expect(data.searches).toEqual([{ status: 'unavailable' }])
+  expect(data.papers).toEqual([])
+  expect(data.github.status).toBe('ok')
   expect(calls.filter(call => call.startsWith('paper '))).toHaveLength(1)
 })
