@@ -322,8 +322,8 @@ export function withStudyReminder(
   const { available, checkpoints, receipts, truncated } = history
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
-  const { status, action, repair, restart, issues } = latest.result as {
-    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown }, issues?: unknown,
+  const { status, action, repair, restart, issues, readBack } = latest.result as {
+    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown }, issues?: unknown, readBack?: number,
   }
   const pending = history.reviewPending !== undefined
   const canRepair = !pending && status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
@@ -331,13 +331,31 @@ export function withStudyReminder(
   // The query loop uses array identity to keep a study active. A restricted
   // retry must retain a pending file goal without offering file operations.
   const sources = studySources(receipts)
-  const file = fileStep(history, tools, { remaining, recovering, discardedWrite, sources })
+  const plan = checkpoints.find(verifiedStudyPlan)
+  const planned = plan?.input as { purpose?: string, deliverable?: string } | undefined
+  const originals = planned?.purpose === 'literature' && !truncated &&
+    [...sources.values()].some(row => row.kind === 'read' && row.complete && row.sourceHash && usableForCheck(row))
+  const document = originals && planned?.deliverable === 'document' && !retryStudy && !discardedWrite ? plan : undefined
+  const write = document && receipts.findLast(row => row.started > document.index &&
+    (row.kind === 'write' || /^mcp__.+__write$/.test(row.tool)))
+  const nextFile = fileStep(history, tools, { remaining, recovering, discardedWrite, sources })
   const accepted = !pending && action === 'review' && (status === 'reviewed' || status === 'partial')
   const changed = accepted && receipts.some(row => row.index > latest.started)
     ? changedReviewPositions(rows, history, sources) : []
   const reviewed = accepted && !changed.length
-  if (remaining !== 1 && !file && reviewed) return rows
-  const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
+  // A literature review can validate the sources before a long write. It
+  // cannot validate a later report. Keep the normal save/readback machinery
+  // authoritative for drafts, denied operations and incomplete files.
+  const beforeWrite = document && nextFile && !nextFile.blocked && !write && !pending && !recovering &&
+    !checkpoints.some(row => (row.input as { action?: string }).action === 'stage')
+  const roomForBoth = remaining === undefined || remaining >= 5 // evidence, write, readback, report review, answer
+  const evidenceFirst = beforeWrite && roomForBoth && !checkpoints.some(row => (row.input as { action?: string }).action === 'review')
+  const repairFirst = beforeWrite && (changed.length > 0 || (action === 'review' && status === 'revise'))
+  const file = evidenceFirst || repairFirst ? undefined : nextFile
+  const compactDocument = beforeWrite && !!file && (remaining === undefined || remaining >= 4)
+  const laterWrite = reviewed && write?.state === 'ok' && write.index > latest.started
+  if (remaining !== 1 && !file && reviewed && !laterWrite) return rows
+  const review = remaining !== 1 && (!reviewed || laterWrite) && (!file || (file.blocked && !retryStudy))
   // A checked script may predate an inspection or review. Resolve the full
   // bounded history before selecting only new receipt metadata for display.
   const recent = [...sources.values()].filter(r => r.index > latest.index).slice(-8)
@@ -359,16 +377,15 @@ export function withStudyReminder(
   // Narrow only the first restart. Never repeat an interrupted action, alter
   // the tool set or add source text to a reminder.
   const last = rows.at(-1)
-  const checkingOriginals = review && !file && !retryStudy && !discardedWrite && !truncated && !pending &&
-    (checkpoints.find(verifiedStudyPlan)?.input as { purpose?: string } | undefined)?.purpose === 'literature' &&
-    [...sources.values()].some(row => row.kind === 'read' && row.complete && row.sourceHash && usableForCheck(row))
+  const checkingOriginals = originals && !retryStudy && !discardedWrite && !pending &&
+    ((review && !file) || compactDocument)
   const compactReview = checkingOriginals && recovering && action !== 'review' &&
     last?.type === 'user' && last.isMeta && parts(last)[0]?.text === studyRestart
   const revising = review && !pending && !restartReview && !recovering && !retryStudy && !file &&
     !discardedWrite && !truncated && action === 'review' && status === 'revise' && Array.isArray(issues)
   const freshPlan = action === 'plan' && status === 'planned' && !pending && !file && !truncated &&
     !recovering && !retryStudy && !discardedWrite && (remaining === undefined || remaining > 3) &&
-    latestStep(rows, latest.index) && checkpoints.find(verifiedStudyPlan) === latest
+    latestStep(rows, latest.index) && plan === latest
   const lastReview = remaining === 1 && reviewed && !file && !retryStudy && !discardedWrite &&
     !truncated && latestStep(rows, latest.index)
   const prompt = (freshPlan || lastReview) && currentPrompt(rows)
@@ -392,7 +409,19 @@ export function withStudyReminder(
       (remaining === 1 ? 'Disclose these unresolved findings and any affected reports. Do not use the previous verdicts.'
         : 'Use inspect to identify affected results. Recheck those and any dependent reports, keep independent results, then review again.'),
     reviewed && status === 'partial' && remaining === 1 && partialReviewNote,
-    !retryStudy && remaining !== 1 && file?.message,
+    document && remaining === 1 && reviewed && !write &&
+      'There is no document save receipt. Report the missing document separately from the evidence review.',
+    remaining === 1 && reviewed && write?.state === 'ok' && !laterWrite && readBack === 0 &&
+      'The evidence review included no file check. Report any separate readback and unresolved document checks.',
+    laterWrite && 'The evidence review predates the file operation. Do not claim it checked the document.' +
+      (remaining === 1 ? ' Disclose any unverified delivery.' : !file
+        ? ' Review the findings against the saved text. Omit deliveries to include verified native Write/Read pairs. Disclose any missing file checks.' : ''),
+    !retryStudy && remaining !== 1 && file && (compactDocument
+      ? 'If requested and permitted, write one compact document. Give each essential finding or gap with its source, scope and limitation. ' +
+        'Omit extended background and long quotations. Read back in full, review the saved version, then answer separately.'
+      : beforeWrite
+      ? 'There is too little time for separate write, readback, review and answer turns. Save only if ready and permitted. Disclose missing or unverified work.'
+      : file.message),
     checkingOriginals && !recovering && action !== 'review' &&
       'Before synthesis, copy one short unique continuous body phrase exactly from each original, preserving signs and word breaks. Exclude page labels. Use inconclusive with a limitation for a single source. If no evidence fits, use blocked without links.',
     revising && checkingOriginals && issues.some(issue => issue?.code === 'quote') &&
@@ -408,6 +437,9 @@ export function withStudyReminder(
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
+      : evidenceFirst ? 'Review the evidence before drafting. Once the necessary originals are available, make one short ResearchStudy review now. ' +
+        'Cover each plan ID once. Use deliveries: [] for this evidence check only. Match each phrase to its original receipt, title and identifier. ' +
+        'Keep separate turns for writing, readback, reviewing the document and answering.'
       : pending ? 'Do not retry a refused operation. For a permitted correction submit one complete review. ' +
         'Review all objectives with one assessments entry per plan ID (id, verdict, claim). Each basis or check is one object ' +
         'with a 24-character receipt ID (id) and a verbatim quote, calculation metric or observation. ' +

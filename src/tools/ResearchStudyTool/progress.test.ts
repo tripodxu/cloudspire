@@ -104,12 +104,12 @@ test('a capped delivery preserves the API failure and reports only verified prog
 })
 
 function interruptedPapers(options: {
-  repair?: boolean, purpose?: 'design', file?: boolean, many?: boolean, values?: boolean, passages?: string[],
+  repair?: boolean, purpose?: 'design', file?: true | 'program' | 'figure' | 'data', many?: boolean, values?: boolean, passages?: string[],
 } = {}) {
   const rows = [{ ...user, message: { content: '请复核文献。' } }] as Message[]
   const ids = ['private_gap', 'private_effect', 'private_limit']
   const plan = { action: 'plan', purpose: options.purpose ?? 'literature',
-    ...(options.file && { deliverable: 'document' }),
+    ...(options.file && { deliverable: options.file === true ? 'document' : options.file }),
     objectives: ids.map(id => ({ id, question: 'Private question?', test: 'Check cohorts', alternative: 'Selection' })) }
   function append(input: object, result: object) {
     rows.push(...pair('study' + rows.length, 'ResearchStudy', input, JSON.stringify(result)) as Message[])
@@ -277,6 +277,116 @@ test('a first literature review favors a short original passage and a failed quo
   }
   expect(note(reviewed('source'), 4)).not.toContain('a locator')
   expect(note(reviewed('quote'), 4, tools, true)).not.toContain('a locator')
+})
+
+test('a literature document checks original evidence before the first write when both reviews fit', () => {
+  const complete = interruptedPapers({ file: true }).complete()
+  const rows = complete.slice(0, -2)
+  const before = JSON.stringify(rows)
+  for (const available of [connector, fileTools]) {
+    for (const remaining of [5, 8]) {
+      const hint = note(rows, remaining, available)
+      expect(hint).toContain('Review the evidence before drafting')
+      expect(hint).toContain('each plan ID')
+      expect(hint).toContain('continuous body phrase')
+      expect(hint).toContain('deliveries: []')
+      expect(hint).not.toMatch(/save the smallest|one short write|private|fixture|10\.0000|body finding/i)
+    }
+    const writing = note(complete, 4, available)
+    expect(writing).toContain('compact document')
+    expect(writing).toContain('review the saved')
+    expect(writing).not.toContain('Review the evidence before drafting')
+  }
+  expect(JSON.stringify(rows)).toBe(before)
+  expect(reviewedReportReady(rows)).toBe(false)
+  expect(reviewedReportReady(complete)).toBe(false)
+  expect(note(complete, 1)).toContain('no document save')
+})
+
+test('a bounded literature document reserves write, readback and final review without inventing more turns', () => {
+  const rows = interruptedPapers({ file: true }).complete().slice(0, -2)
+  const four = note(rows, 4)
+  expect(four).toContain('compact document')
+  expect(four).toContain('continuous body phrase')
+  expect(four).not.toContain('before drafting')
+  for (const left of [2, 3]) {
+    const hint = note(rows, left)
+    expect(hint).toContain('unverified')
+    expect(hint).not.toMatch(/before drafting|review the saved|one short write|continuous body phrase/)
+  }
+  expect(note(rows, 1)).toContain('without tools')
+  const unavailable = rows.slice(0, 3)
+  const draft = [...rows, ...pair('draft', 'mcp__store__write', {}, '{"kind":"draft","saved":false,"parts":1}')] as Message[]
+  expect(note(draft, 8, connector)).toContain('unsaved')
+  const deniedWrite = [...rows, ...denied('denied', 'Write', { file_path: 'private.md' })] as Message[]
+  expect(note(deniedWrite, 8)).toContain('Do not repeat')
+  for (const file of ['data', 'figure', 'program'] as const) {
+    const other = interruptedPapers({ file }).complete().slice(0, -2)
+    expect(note(other, 8, connector)).not.toMatch(/before drafting|compact document/)
+  }
+  for (const other of [note(rows, 1), note(rows, 8, tools), note(unavailable, 8), note(rows, 8, fileTools, true),
+    note(draft, 8, connector), note(deniedWrite, 8), note(interruptedPapers({ purpose: 'design', file: true }).complete().slice(0, -2), 8)]) {
+    expect(other).not.toMatch(/before drafting|compact document/)
+  }
+})
+
+test('a rejected evidence check repairs the flagged quote before writing and a scoped retry never writes', () => {
+  const repaired = interruptedPapers({ file: true, repair: true }).complete()
+  const rejected = repaired.slice(0, -2)
+  const hint = note(rejected, 6, connector)
+  expect(hint).toContain('a locator')
+  expect(hint).toContain('repair.replace')
+  expect(hint).not.toMatch(/before drafting|compact document|one short write|private|fixture/i)
+  expect(note(repaired, 5, connector)).toContain('compact document')
+  expect(note(rejected, 6, connector, true)).not.toMatch(/before drafting|compact document|one short write|a locator/)
+  const discarded = withStudyReminder(repaired, connector, undefined, 1, false, true)
+  expect(JSON.stringify(discarded.at(-1))).toContain('Do not retry it')
+  expect(JSON.stringify(discarded.at(-1))).not.toMatch(/before drafting|compact document|no document save/)
+})
+
+test('a connector readback never silently extends an earlier literature verdict to the new report', () => {
+  const checked = interruptedPapers({ file: true }).complete()
+  const name = 'output/private.md'
+  const outputText = 'A confidential note'
+  const sha256 = createHash('sha256').update(outputText).digest('hex')
+  const saved = [...checked, ...pair('w', 'mcp__store__write', {}, JSON.stringify({
+    kind: 'output', readAs: name, sha256, executed: false,
+  }))] as Message[]
+  expect(note(saved, 3, connector)).toContain('Read back')
+  const verified = [...saved, ...pair('back', 'mcp__store__read', { name }, JSON.stringify({
+    kind: 'output', name, sha256, outputText, executed: false, offset: 0, next: null,
+  }))] as Message[]
+  const hint = note(verified, 2, connector)
+  expect(hint).toContain('review predates')
+  expect(hint).toContain('last opportunity')
+  expect(hint).not.toMatch(/confidential|private|before drafting|compact document|Read back/)
+})
+
+test('a new report needs its own review even after an accepted evidence review and complete readback', () => {
+  const study = interruptedPapers({ file: true })
+  const reviewed = study.complete()
+  const content = 'The evidence remains limited.'
+  const filePath = '/private/paper-review.md'
+  const saved = [...reviewed, ...pair('write', 'Write', { file_path: filePath, content }, 'Saved')] as Message[]
+  expect(note(saved, 3)).toContain('Read back')
+  const [call, result] = pair('back', 'Read', { file_path: filePath }, '1\t' + content)
+  const file = { filePath, startLine: 1, numLines: 1, totalLines: 1, content }
+  const readBack = [...saved, call, { ...result, toolUseResult: { type: 'text', file } }] as Message[]
+  expect(note(readBack, 2)).toContain('review predates')
+  expect(note(readBack, 2)).toContain('last opportunity')
+  expect(note(readBack, 1)).toContain('review predates')
+  expect(note(readBack, 1)).not.toMatch(/Review all objectives|private|fixture|evidence remains/)
+  const request = { action: 'review', assessments: [study.finding, study.gap, study.uncertain] }
+  const sourcesOnly = { ...request, deliveries: [] }
+  const omitted = runStudyAction(studyInput.parse(sourcesOnly), readBack)
+  expect(omitted).toMatchObject({ status: 'partial', readBack: 0 })
+  const excluded = [...readBack, ...pair('omitted', 'ResearchStudy', sourcesOnly, JSON.stringify(omitted))] as Message[]
+  expect(note(excluded, 1)).toContain('included no file check')
+  const review = runStudyAction(studyInput.parse(request), readBack)
+  expect(review).toMatchObject({ status: 'partial', readBack: 1 })
+  const done = [...readBack, ...pair('final', 'ResearchStudy', request, JSON.stringify(review))] as Message[]
+  expect(withStudyReminder(done, fileTools, undefined, 3)).toBe(done)
+  expect(note(done, 1)).not.toMatch(/review predates|no document save|included no file check/)
 })
 
 test('an interrupted literature turn can attempt a bounded review without replaying text or displacing delivery', () => {
