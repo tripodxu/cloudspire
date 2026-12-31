@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { withResearchGuidance } from '../../../src/shared/researchRequest'
 import { studyStep } from './researchStudy'
 import type { MockReply, MockRequest } from './scriptedModel'
+import type { RecordedRequest } from './server'
 import { runStudyCli } from './studyCli'
 
 const csv = 'obs,estimate\n4,5\n8,5\n'
@@ -13,6 +14,10 @@ const outline = '取各组预报和观测之差的绝对值，再求平均。未
 const early = '初步推断各地都很准确。下一步打算计算误差并另找站点。'
 const metric = 'paired.mae'
 const answer = (value: number) => `样本内平均绝对误差为 ${value}。缺少独立站点，暂不能判断能否推广。`
+const objective = {
+  id: 'transfer', question: '预报误差能否推广到其他站点？', test: '计算成对绝对误差并检查独立站点。', alternative: '误差依赖站点。',
+}
+export const feasibilityFixture = { csv, early, objective, final: answer(2) }
 
 function tableReceipt(request: MockRequest) {
   const last = request.messages?.at(-1)
@@ -56,9 +61,11 @@ export function studyFeasibilityReply(request: MockRequest, path: string, design
   // That choice does not give permission to reconsider a methods-only answer.
   const analysis = designOnly || design?.status === 'revise'
   if (design && !analysis) return finish('The design was accepted')
-  return call(analysis ? 'scope' : 'design', { action: 'plan', purpose: analysis ? 'analysis' : 'design', objectives: [{
-    id: 'transfer', question: '预报误差能否推广到其他站点？', test: '计算成对绝对误差并检查独立站点。', alternative: '误差依赖站点。',
-  }] })
+  return call(analysis ? 'scope' : 'design', { action: 'plan', purpose: analysis ? 'analysis' : 'design', objectives: [objective] })
+}
+
+export function feasibilityRequests(requests: RecordedRequest[]) {
+  return requests.filter(row => row.body.tools?.some(tool => tool.name === 'Read') || studyStep(row.body, 'sample'))
 }
 
 async function runCase(rootDir: string, artifactDir: string, designOnly: boolean) {
@@ -71,7 +78,7 @@ async function runCase(rootDir: string, artifactDir: string, designOnly: boolean
     }
   })
   assert.equal(exit, 0, stderr)
-  const main = requests.filter(row => row.body.tools?.some(tool => tool.name === 'Read') || studyStep(row.body, 'sample'))
+  const main = feasibilityRequests(requests)
   const frames = stdout.trim().split('\n').map(line => JSON.parse(line))
   const blocks = frames.filter(row => row.type === 'assistant').flatMap(row => row.message.content)
   const calls = blocks.filter(block => block.type === 'tool_use')
@@ -89,6 +96,16 @@ async function runCase(rootDir: string, artifactDir: string, designOnly: boolean
     assert.equal(results[0].result, outline)
     return
   }
+  const { source } = verifyFeasibilityRequests(main)
+  assert.deepEqual(calls.map(block => block.id),
+    ['design', 'scope', 'sample', 'score', 'judgement'].map(key => 'toolu_study_' + key))
+  assert.equal(calls.find(block => block.input?.action === 'analyze')?.input.source, source)
+  assert.ok(!stdout.includes(early), 'the premature end_turn leaked to the user')
+  assert.deepEqual(blocks.filter(block => block.type === 'text').map(block => block.text), [answer(2)])
+  assert.equal(results[0].result, answer(2))
+}
+
+export function verifyFeasibilityRequests(main: RecordedRequest[]) {
   assert.equal(studyStep(main[1]!.body, 'design')?.data?.status, 'revise', 'explicit computation requires analysis')
   const [, , , draft, retry, review, delivery] = main.map(row => row.body)
   assert.ok(studyStep(draft!, 'sample')?.text.includes('4,5'))
@@ -115,13 +132,7 @@ async function runCase(rootDir: string, artifactDir: string, designOnly: boolean
   assert.equal(link.id, score.id)
   assert.equal(link.metric, metric)
   assert.equal(link.value, 2)
-
-  assert.deepEqual(calls.map(block => block.id),
-    ['design', 'scope', 'sample', 'score', 'judgement'].map(key => 'toolu_study_' + key))
-  assert.equal(calls.find(block => block.input?.action === 'analyze')?.input.source, source)
-  assert.ok(!stdout.includes(early), 'the premature end_turn leaked to the user')
-  assert.deepEqual(blocks.filter(block => block.type === 'text').map(block => block.text), [answer(2)])
-  assert.equal(results[0].result, answer(2))
+  return { source, metric, value: link.value, review: reviewed.status, verdict: assessment.verdict }
 }
 
 export async function runStudyFeasibilityScenario(rootDir: string, artifactDir: string) {

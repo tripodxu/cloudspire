@@ -29,7 +29,8 @@ const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-dra
 const assistantCompute = process.argv.length === 3 && process.argv[2] === '--assistant-compute'
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
 const blockedOnly = process.argv.length === 3 && process.argv[2] === '--assistant-blocked'
-const questionOnly = blockedOnly || process.argv.length === 3 && process.argv[2] === '--assistant-question'
+const calculationOnly = process.argv.length === 3 && process.argv[2] === '--assistant-calculation'
+const questionOnly = blockedOnly || calculationOnly || process.argv.length === 3 && process.argv[2] === '--assistant-question'
 const folderOnly = process.argv.length === 3 && process.argv[2] === '--assistant-folder'
 const memoryOnly = process.argv.length === 3 && process.argv[2] === '--assistant-memory'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
@@ -599,6 +600,9 @@ async function assistantFolderOnly() {
 
 async function assistantQuestionOnly() {
   const { question, blockedQuestion, blockedAnswer, objective, paperTitle, repoName } = await import('./desktopQuestion')
+  const calculation = calculationOnly ? await import('./desktopCalculation') : undefined
+  const goal = calculation?.fixture.objective ?? objective
+  const publicCount = calculation ? '—' : '1'
   const off = { papers: false, github: false, brainstorm: false }
   const active = { papers: true, github: true, brainstorm: true }
   const group = await researchNav()
@@ -620,18 +624,31 @@ async function assistantQuestionOnly() {
   await observe('before ordinary question', off)
   await activate(toggle, 'Space')
   await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
-  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, blockedOnly ? blockedQuestion : question)
+  if (calculation) await step('eval', calculation.watchDraft)
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, calculation?.calculationQuestion ?? (blockedOnly ? blockedQuestion : question))
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait(contains(plan + ' ol[aria-label="拟进行"]', '盘点资料，核对来源和可用范围') +
     ' && !' + contains(plan, '条研究回执') + ' && ' + composer)
   await shot('question-planning')
-  await wait([objective.question, objective.alternative, objective.test, '仅有计划', '已收到 1 条研究回执']
-    .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, '公开文献 1') +
-    ' && ' + contains(status, '公开仓库 1') + ' && !' + contains(status, '检索中…'))
+  await wait([goal.question, goal.alternative, goal.test, '仅有计划', '已收到 1 条研究回执']
+    .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, '公开文献 ' + publicCount) +
+    ' && ' + contains(status, '公开仓库 ' + publicCount) + ' && !' + contains(status, '检索中…'))
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
   await observe('question and automatic sources', active, 0, 'offline')
   await shot('question-receipt')
+  if (calculation) {
+    const answer = all('[data-message-shell="assistant"] .chat-reading-markdown')
+    await wait(contains(plan + ' span[role="status"]', '1 项中 1 项待补') +
+      ' && ' + contains(plan + ' ol li', '证据不足') + ' && ' + contains(plan + ' ol li', '已引用计算结果') +
+      ' && ' + contains(plan, '已收到 3 条研究回执') + ' && ' + answer + '.length===1 && ' +
+      answer + '[0].innerText.trim()===' + quote(calculation.fixture.final) +
+      ' && ' + shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
+    await observe('one local calculation, inconclusive review, no imports', active, 0, 'offline')
+    await shot('question-calculation')
+    await step('eval', 'window.checkFixtureAnswer()')
+    return
+  }
   if (blockedOnly) {
     // Glob is a separate read-only tool. Only plan, inspect and review
     // contribute to the study count. Never accept prose as a verdict badge.

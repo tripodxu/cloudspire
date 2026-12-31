@@ -8,6 +8,7 @@ import { runStudyAction, studyInput } from '../../../src/tools/ResearchStudyTool
 import { requestsAnalysis } from '../../../src/shared/analysisRequest'
 import type { Message } from '../../../src/types/message'
 import type { MockRequest } from '../mock-llm/scriptedModel'
+import { calculationQuestion, fixture, watchDraft } from './desktopCalculation'
 import {
   blockedQuestion, paperTitle, question, questionNetwork, questionReply, repositoryResponse, repoName, verifyQuestion,
 } from './desktopQuestion'
@@ -110,6 +111,36 @@ test('missing observations require a real plan, an empty CSV search, inspection 
     expect(() => verifyQuestion(invalid, events, true)).toThrow()
   }
   expect(() => verifyQuestion(requests, events)).toThrow()
+})
+
+test('the calculation requests an empirical main turn and excludes all public catalogues', async () => {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  expect(planResearch({ text: calculationQuestion, enabled: true, reuse: false, workDir: '/fixture/project', attachments: [] }))
+    .toEqual({ type: 'agent' })
+  const attempts: string[] = []
+  const unexpected = async (request: string) => { attempts.push(request); throw Error('Unexpected public search') }
+  const content = await prepareDiscovery('offline', withResearchGuidance(calculationQuestion), new AbortController().signal,
+    { grant: unexpected, papers: unexpected, repositories: unexpected, wait: async () => {} })
+  expect(requestsAnalysis(content)).toBeTrue()
+  expect(attempts).toEqual([])
+  expect(readResearchIndex(content)).toEqual({
+    searches: [{ status: 'restricted' }], papers: [], github: { status: 'restricted' }, repositories: [],
+  })
+})
+
+test('the desktop guard catches a draft removed before the final screenshot', () => {
+  const start = new Function('document', 'window', 'MutationObserver', watchDraft)
+  function check(removed: string) {
+    const page = {} as { checkFixtureAnswer(): void }
+    start({ body: { textContent: fixture.final } }, page, class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return [{ addedNodes: [], removedNodes: [{ textContent: removed }] }] }
+    })
+    page.checkFixtureAnswer()
+  }
+  expect(() => check('仅有计划')).not.toThrow()
+  expect(() => check(fixture.early.slice(0, 7))).toThrow('Premature calculation answer displayed')
 })
 
 test('question network only forwards loopback and never follows redirects or forwards unexpected reads', async () => {
