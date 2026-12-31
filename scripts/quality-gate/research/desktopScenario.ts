@@ -861,7 +861,8 @@ async function assistantMemoryOnly() {
   const standard = en['research.context.standard']
   const enhanced = en['research.context.enhanced']
   const preserved = one(editor) + '?.innerText.trim()===' + quote(draft) + ' && ' +
-    one(editor) + '?.getClientRects().length>0 && ' + researchSwitches('Research Brainstorm') + '[0]?.checked===false'
+    one(editor) + '?.getClientRects().length>0 && !' + one(editor) + '?.closest(\'[aria-hidden="true"],[inert]\') && ' +
+    researchSwitches('Research Brainstorm') + '[0]?.checked===false'
   const selected = (label: string) => wait('!!' + one(modal + ' span[title=' + quote(id!) + ']') + ' && (' +
     button(label, modal) + ')?.matches(\'[role="radio"][aria-checked="true"]:not(:disabled)\')')
   // An unsent session has no Session view tabs. Its sidebar context menu
@@ -891,7 +892,8 @@ async function assistantMemoryOnly() {
   await click(en['sidebar.scheduled'], nav)
   const session = tabs + '[data-active="false"]'
   await wait('!!' + one(scheduled) + ' && !!' + one(tabs + '[data-active="true"] [data-tab-type-icon="scheduled"]') +
-    ' && ' + all(session) + '.length===1 && !' + one(editor) + '?.getClientRects().length')
+    // ContentRouter keeps the editor mounted with a layout box behind the current page.
+    ' && ' + all(session) + '.length===1 && !!' + one(editor) + '?.closest(\'[aria-hidden="true"][inert]\')')
   await shot('memory-scheduled')
   await activate(one(session))
   await wait(preserved + ' && !' + one(scheduled))
