@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BookMarked, ChevronLeft, ChevronRight, FileText, ListFilter, Search, Star } from 'lucide-react'
+import { ArrowRight, BookMarked, ChevronLeft, ChevronRight, FileText, ListFilter, NotebookPen, Star, X } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Checkbox } from '@/components/ui/Checkbox'
@@ -39,7 +39,16 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
   const [draft, setDraft] = useState<CatalogFilter>()
   const [text, setText] = useState(filter.query ?? '')
   useEffect(() => { setText(filter.query ?? '') }, [filter.query])
-  const count = Object.entries(filter).filter(([key, value]) => !['limit', 'offset', 'fullText', 'query'].includes(key) && value !== undefined).length
+  const applied = [
+    ...textFields.map(field => ({ field, value: filter[field] && t(`research.library.${field}`) + ' · ' + filter[field] })),
+    { field: 'status', value: filter.status && t(`research.library.${filter.status}`) },
+    { field: 'favorite', value: filter.favorite && t('research.library.favorite') },
+    { field: 'year', value: filter.year && String(filter.year) },
+    ...(['rating', 'importance'] as const).map(field => ({
+      field, value: filter[field] !== undefined && t(`research.library.min.${field}`) + ' · ' + filter[field],
+    })),
+  ].filter(item => item.value)
+  const count = applied.length
   const noMatches = !isLibraryEmpty({ catalog, filter, picks, currentId })
   const offset = filter.offset ?? 0
   const prev = catalog?.previous ?? Math.max(0, offset - (filter.limit ?? 50))
@@ -56,14 +65,14 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
 
   return (
     <>
-      <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] p-3">
+      <div className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-[var(--color-border)] px-3 py-3">
         <form role="search" className="flex items-center gap-1.5" onSubmit={event => { event.preventDefault(); update({}) }}>
           <SearchField value={text} onChange={setText} label={t('research.library.search')} maxLength={512}
             size="md" containerClassName="min-w-0 flex-1" clearLabel={t('common.clearSearch')}
             onClear={() => { setText(''); update({ query: undefined }) }}
-            placeholder={t('research.library.reader.search')}
+            placeholder={t(filter.fullText ? 'research.library.searchText' : 'research.library.searchMeta')}
             title={t(filter.fullText ? 'research.library.searchText' : 'research.library.searchMeta')} />
-          <IconButton type="submit" size="md" label={t('research.library.search')} icon={<Search size={16} strokeWidth={1.75} />} bordered />
+          <IconButton type="submit" size="md" label={t('research.library.search')} icon={<ArrowRight size={15} strokeWidth={1.75} />} bordered />
           <IconButton size="md" pressed={count > 0} label={t('research.library.filters')} icon={<ListFilter size={16} strokeWidth={1.75} />}
             onClick={() => setDraft({ ...filter })} />
         </form>
@@ -76,9 +85,16 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
             </Button>
           ) : catalog && <span className="tabular-nums">{t('research.library.total', { count: catalog.total })}</span>}
         </div>
-        {catalog && (!catalog.indexed || catalog.incomplete) && (
+        {count > 0 && <div className="scrollbar-autohide flex min-w-0 gap-1.5 overflow-x-auto pb-0.5">
+          {applied.map(({ field, value }) => <Button key={field} size="xs" variant="tonal" title={String(value)}
+            aria-label={t('research.library.removeFilter', { value: String(value) })} icon={<X size={12} strokeWidth={1.75} />} iconPosition="end"
+            onClick={() => onFilter({ ...filter, [field]: undefined, offset: 0 })}>
+            <span className="max-w-[140px] truncate">{value}</span>
+          </Button>)}
+        </div>}
+        {catalog && ((!catalog.indexed && filter.fullText && filter.query) || catalog.incomplete) && (
           <p role="status" className="text-xs text-[var(--color-text-secondary)]">
-            {!catalog.indexed && t('research.library.noIndex')} {catalog.incomplete && t('research.library.incomplete')}
+            {!catalog.indexed && filter.fullText && filter.query && t('research.library.noIndex')} {catalog.incomplete && t('research.library.incomplete')}
           </p>
         )}
       </div>
@@ -91,27 +107,28 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
               action={{ label: t(noMatches ? 'research.library.reset' : 'research.library.import'),
                 onClick: () => noMatches ? (setText(''), onFilter({})) : onImport() }} />
           ) : (
-            <ul className="divide-y divide-[var(--color-border)]">
+            <ul className="space-y-0.5 p-1.5">
               {catalog.records.map((paper, index) => {
                 const name = titleOf(paper) || t('research.library.untitled')
-                const picked = picks.some(p => p.id === paper.id)
                 const files = paper.attachments.filter(a => !a.revoked)
+                const picked = picks.some(p => p.id === paper.id && p.revision === paper.revision &&
+                  (p.sourceId === p.id || files.some(file => file.sourceId === p.sourceId && file.revision === p.sourceRevision)))
                 const { citation: c, labels, match } = paper
                 const hit = filter.fullText && filter.query && match
                   ? files.find(file => file.sourceId === match.sourceId && file.revision === match.revision)
                   : undefined
                 const active = paper.id === currentId
-                const byline = [c.authors?.join('、'), c.year, c.journal || c.conference || (c.title ? c.doi || c.arxiv : '')]
+                const byline = [c.year, c.authors?.join('、'), c.journal || c.conference || (c.title ? c.doi || c.arxiv : '')]
                   .filter(Boolean).join(' · ')
                 return (
-                  <li key={paper.id} className={`flex items-start gap-0.5 border-l-2 pl-1.5 pr-1.5 ${active
-                    ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]'
-                    : picked ? 'border-transparent bg-[var(--color-surface-container)] hover:bg-[var(--color-surface-hover)]'
-                      : 'border-transparent hover:bg-[var(--color-surface-hover)]'}`}>
+                  <li key={paper.id} className={`flex items-start gap-0.5 rounded-[var(--radius-md)] p-0.5 pr-1 ${active
+                    ? 'bg-[var(--color-brand-soft)] text-[var(--color-on-brand-soft)]'
+                    : picked ? 'bg-[var(--color-surface-container)] hover:bg-[var(--color-surface-hover)]'
+                      : 'hover:bg-[var(--color-surface-hover)]'}`}>
                     <Checkbox label={t('research.library.selectItem', { name })} labelHidden checked={picked}
                       containerClassName="mt-1 p-2" size="sm" disabled={busy}
                       onChange={() => void onChange(picked ? picks.filter(p => p.id !== paper.id)
-                        : [...picks, pickOf(paper, files.length === 1 ? files[0] : undefined)])} />
+                        : [...picks.filter(p => p.id !== paper.id), pickOf(paper, files.length === 1 ? files[0] : undefined)])} />
                     <button type="button" title={name} aria-current={active || undefined} onClick={() => onOpen(paper.id)}
                       onKeyDown={event => {
                         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
@@ -122,7 +139,7 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
                         const rows = event.currentTarget.closest('ul')?.querySelectorAll<HTMLButtonElement>('li > button')
                         rows?.[next]?.focus()
                       }}
-                      className="my-0.5 min-w-0 flex-1 rounded-[var(--radius-sm)] px-1.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+                      className="my-0.5 min-w-0 flex-1 rounded-[var(--radius-sm)] py-2 pr-1.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
                       <span className="flex items-start gap-1.5">
                         <span dir="auto" className={`line-clamp-2 min-w-0 flex-1 break-words text-[13px] leading-5 ${active ? 'font-semibold' : 'font-medium'}`}>{name}</span>
                         {labels.favorite && <Star className="mt-0.5 shrink-0" aria-label={t('research.library.favorite')} size={14} strokeWidth={1.75} fill="currentColor" />}
@@ -142,7 +159,10 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
                           </>
                         )}
                         {!!paper.conflicts && <Badge size="xs" tone="warning">{t('research.library.conflicts')}</Badge>}
-                        {labels.tags[0] && <span className="max-w-[120px] truncate">{labels.tags[0]}</span>}
+                        {paper.noteCount > 0 && <span className="inline-flex items-center gap-1 tabular-nums" aria-label={t('research.library.notes', { count: paper.noteCount })}>
+                          <NotebookPen size={12} strokeWidth={1.75} aria-hidden="true" />{paper.noteCount}
+                        </span>}
+                        {labels.tags[0] && <span className="max-w-[120px] truncate" title={labels.tags[0]}>{labels.tags[0]}</span>}
                       </span>
                     </button>
                   </li>

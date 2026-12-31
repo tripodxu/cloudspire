@@ -12,7 +12,7 @@ import { type Attachment, type LibraryApi, type ParseOptions } from './libraryAp
 type Props = {
   api: LibraryApi
   files: Attachment[]
-  selected?: string
+  selected?: readonly string[]
   match?: { file: Attachment; page: number }
   busy: boolean
   error?: TranslationKey
@@ -65,14 +65,13 @@ export function PaperAttachments({ api, files, match, selected, busy, error, onA
       </div>
       {!files.some(f => !f.revoked) && <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.library.metadataHint')}</p>}
       {ordered.map(file => {
-        const picked = selected === file.sourceId
+        const picked = selected?.includes(file.sourceId)
         const FileIcon = picked ? FileCheck2 : FileText
         return (
-          <div key={file.sourceId} className={`flex min-w-0 flex-col gap-2 rounded-[var(--radius-md)] border p-3 ${picked
-            ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)]'
-            : 'border-[var(--color-border)] bg-[var(--color-surface-container-low)]'}`}>
+          <div key={file.sourceId} className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <FileIcon size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
+              <FileIcon size={16} strokeWidth={1.75} aria-hidden="true"
+                className={picked ? 'shrink-0 text-[var(--color-brand)]' : 'shrink-0 text-[var(--color-text-secondary)]'} />
               <span className="min-w-0 flex-1 basis-28 truncate text-[13px] font-medium" title={file.name}>{file.name}</span>
               <Badge size="xs" tone={file.revoked ? 'neutral' : file.quality === 'text' ? 'success' : 'warning'}>
                 {file.revoked ? t(file.pendingScope ? 'research.library.pendingRelink' : 'research.library.revoked') :
@@ -81,9 +80,9 @@ export function PaperAttachments({ api, files, match, selected, busy, error, onA
             </div>
             <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-[var(--color-text-secondary)]">
               {file === match?.file && <Badge size="xs" tone="info">{t('research.library.matchPage', { page: match.page })}</Badge>}
-              <span>{t(`research.library.storage.${file.storage}`)}</span>
               <span>{t('research.library.pages', { count: file.pageCount })}</span>
               <span>{t('research.library.paragraphs', { count: file.count })}</span>
+              <span>{t(`research.library.storage.${file.storage}`)}</span>
               <span>{new Date(file.importedAt).toLocaleDateString()}</span>
             </div>
             {file.revoked && file.pendingScope && (
@@ -99,13 +98,6 @@ export function PaperAttachments({ api, files, match, selected, busy, error, onA
             {!file.revoked && (
               <>
                 {file.failedPages.length > 0 && <p className="text-xs text-[var(--color-error)]">{t('research.library.failedPages', { pages: file.failedPages.join(', ') })}</p>}
-                <details className="break-all text-xs leading-5 text-[var(--color-text-secondary)]">
-                  <summary className="cursor-pointer rounded-[var(--radius-xs)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
-                    {t('research.library.parser')} · {file.parser}
-                  </summary>
-                  <div className="py-1">{t('connectors.trust.hashLabel')} · {file.fingerprint}</div>
-                  <div>{t('research.library.revision')} · {file.revision}</div>
-                </details>
                 {warnings.filter(key => file.warnings.includes(key)).map(key => (
                   <p key={key} className="text-xs leading-5 text-[var(--color-text-secondary)]">
                     {t(`research.library.warning.${key}`)}
@@ -119,9 +111,18 @@ export function PaperAttachments({ api, files, match, selected, busy, error, onA
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => onRead(file, true)}>
                     {t(picked ? 'research.library.original' : 'research.library.selectPdf')}
                   </Button>
+                  <span className="flex-1" />
                   <IconButton size="sm" icon={<ScanText />} label={t('research.library.reparse')} disabled={busy} onClick={() => void configure(file)} />
                   <IconButton size="sm" icon={<Link2Off />} hoverTone="danger" label={t('research.library.revoke')} disabled={busy} onClick={() => onRevoke(file)} />
                 </div>
+                <details className="break-all text-xs leading-5 text-[var(--color-text-secondary)]">
+                  <summary className="cursor-pointer rounded-[var(--radius-xs)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+                    {t('research.library.parser')}
+                  </summary>
+                  <div className="select-text pt-1">{file.parser}</div>
+                  <div className="select-text py-1">{t('connectors.trust.hashLabel')} · {file.fingerprint}</div>
+                  <div className="select-text">{t('research.library.revision')} · {file.revision}</div>
+                </details>
               </>
             )}
           </div>

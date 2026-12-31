@@ -24,6 +24,31 @@ const cancel = () => confirm(tr('common.cancel'))
 const intent = { requestId: expect.any(String), expectedRevision: 'rev1' }
 
 describe('PaperDetails', () => {
+  it('opens a single available PDF from the reading tab only on an explicit selection', async () => {
+    const paper = detail()
+    const { props, api } = setup(paper)
+    expect(props.onChange).not.toHaveBeenCalled()
+    props.onChange.mockResolvedValueOnce(false)
+    await act(async () => { fireEvent.click(radio(tr('research.library.selectRead'))) })
+    expect(props.onChange).toHaveBeenCalledWith([pickOf(paper, paper.attachments[0])])
+    expect(api.post).not.toHaveBeenCalled()
+    expect(radio(tr('research.library.details'))).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows the abstract, filters by an existing tag and saves only reading status from the overview', async () => {
+    const paper = detail({ citation: { ...detail().citation, abstract: 'Study abstract' } })
+    const { props, rerender, api } = setup(paper)
+    const onFilter = vi.fn()
+    rerender(<PaperDetails {...props} onFilter={onFilter} />)
+    expect(screen.getByText('Study abstract')).toBeVisible()
+    click(tr('research.library.filterBy', { field: tr('research.library.tag'), value: 'Tag A' }))
+    expect(onFilter).toHaveBeenLastCalledWith({ tag: 'Tag A' })
+    api.update.mockResolvedValue({ id: paper.id, revision: 'new' })
+    fireEvent.change(screen.getByRole('combobox', { name: tr('research.library.status') }), { target: { value: 'reading' } })
+    await waitFor(() => expect(props.onUpdated).toHaveBeenCalledOnce())
+    expect(api.update).toHaveBeenCalledWith(paper.id, { ...intent, labels: { status: 'reading' } })
+  })
+
   it('replaces only this edition in the selection and never opens a denied pick', async () => {
     const paper = detail()
     const file = paper.attachments[0]!
@@ -74,6 +99,29 @@ describe('PaperDetails', () => {
     rerender(<PaperDetails {...props} picks={[pick]} />)
     expect(radio(tr('research.library.readingTab'))).toBeEnabled()
     expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('reads either already selected PDF for the same edition without replacing the agent selection', async () => {
+    const first = attachment()
+    const second = attachment({ sourceId: 'second', revision: 'e'.repeat(64), name: 'Another copy.pdf' })
+    const paper = detail({ attachments: [first, second] })
+    const picks = [pickOf(paper, first), pickOf(paper, second)]
+    const { props, api, rerender } = setup(paper, picks)
+    const hit = verified(second)
+    api.post.mockResolvedValue({ records: [{ ...hit.anchor, ref: hit.ref, quote: hit.quote }], incomplete: false })
+    const readers = screen.getAllByRole('button', { name: tr('research.library.readingTab') })
+    expect(readers).toHaveLength(2)
+    fireEvent.click(readers[1]!)
+    expect(await screen.findByText(hit.quote)).toBeVisible()
+    expect(api.post).toHaveBeenCalledWith('read', expect.objectContaining({ sourceId: 'second' }), expect.anything())
+    expect(props.onChange).not.toHaveBeenCalled()
+    click(tr('research.library.reader.verify'))
+    expect(props.onOriginal).toHaveBeenCalledWith('second', hit.ref)
+    // Removing the active copy cannot silently redirect its quotes to the other PDF.
+    rerender(<PaperDetails {...props} picks={[picks[0]!]} />)
+    expect(screen.queryByText(hit.quote)).toBeNull()
+    expect(radio(tr('research.library.details'))).toHaveAttribute('aria-checked', 'true')
+    expect(api.post).toHaveBeenCalledTimes(1)
   })
 
   it.each(['clear selection', 'change revision'] as const)('drops the excerpt on %s while preserving the user draft', async change => {
@@ -495,6 +543,28 @@ describe('PaperDetails', () => {
 })
 
 describe('Reader selection changes', () => {
+  it('drops a previous search cursor even when viewing the page surrounding a match', async () => {
+    const paper = detail()
+    const hit = verified(paper.attachments[0])
+    const pick = pickOf(paper, paper.attachments[0])
+    const { api, props, rerender } = setup(paper, [pick])
+    api.locate.mockResolvedValue(hit)
+    api.post.mockImplementation(async (path, data) => {
+      if (path === 'search') return { status: 'ok', page: data.cursor
+        ? { refs: [hit.ref], incomplete: false } : { refs: [], incomplete: false, nextCursor: 'first-selection' } }
+      return { records: data.page ? [{ ...hit.anchor, ref: hit.ref, quote: hit.quote }] : [], incomplete: false }
+    })
+    await act(async () => { fireEvent.click(radio(tr('research.library.readingTab'))) })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'result' } })
+    await act(async () => click(tr('research.library.reader.search')))
+    await act(async () => click(tr('research.library.reader.next')))
+    await act(async () => click(tr('research.library.reader.context')))
+    expect(button(tr('research.library.reader.backToMatches'))).toBeVisible()
+    await act(async () => rerender(<PaperDetails {...props} picks={[pick, { id: 'other', sourceId: 'other', revision: 'rev' }]} />))
+    expect(api.post).toHaveBeenLastCalledWith('search', expect.objectContaining({ query: 'result', cursor: undefined }), expect.anything())
+    expect(button(tr('research.library.reader.previous'))).toBeDisabled()
+  })
+
   it.each([false, true])('starts a fresh result page after the selection changes, including on tab return (%s)', async leave => {
     const paper = detail()
     const pick = pickOf(paper, paper.attachments[0])

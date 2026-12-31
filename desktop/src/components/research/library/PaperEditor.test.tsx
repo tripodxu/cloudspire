@@ -22,6 +22,21 @@ function setup(busy = false, labels: Partial<Detail['labels']> = {}) {
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
 describe('PaperEditor', () => {
+  it('keeps common tags and topics visible while retaining advanced study fields across a disclosure', () => {
+    const { onSave } = setup()
+    expect(screen.getByLabelText(label('tags'))).toBeVisible()
+    expect(screen.getByLabelText(label('topics'))).toBeVisible()
+    expect(screen.getByLabelText(label('methods'))).not.toBeVisible()
+    fireEvent.click(screen.getByText(label('classification')))
+    expect(screen.getByLabelText(label('methods'))).toBeVisible()
+    change('methods', 'Verification')
+    fireEvent.click(screen.getByText(label('classification')))
+    save()
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      labels: expect.objectContaining({ methods: ['Verification'] }),
+    }))
+  })
+
   it('sends only modified bibliographic fields with the visible revision and ordered author names', () => {
     const { paper, onSave } = setup()
     expect(screen.getByLabelText(label('authors'))).toHaveValue('Chen, Li\n林予')

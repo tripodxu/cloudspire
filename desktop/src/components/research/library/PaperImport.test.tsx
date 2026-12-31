@@ -50,6 +50,24 @@ function setup(ocr = false, target?: Detail) {
 }
 
 describe('PaperImport', () => {
+  it('validates drag and drop exactly like the picker, and does not read a staged file before confirmation', async () => {
+    const ui = setup()
+    await screen.findByText(key('noOcr'))
+    const stage = screen.getByText(key('drop'))
+    const invalid = { dataTransfer: { types: ['Files'], files: [pdf('wrong.exe')], dropEffect: '' } }
+    fireEvent.dragOver(stage, invalid)
+    expect(invalid.dataTransfer.dropEffect).toBe('copy')
+    fireEvent.drop(stage, invalid)
+    expect(screen.getByRole('alert')).toHaveTextContent(key('unsupported'))
+    expect(button('research.library.import')).toBeDisabled()
+    fireEvent.drop(stage, { dataTransfer: { files: [pdf('valid.pdf')] } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('valid.pdf')).toBeVisible()
+    expect(button('research.library.import')).toBeEnabled()
+    expect(ui.post).not.toHaveBeenCalled()
+    expect(ui.choose).not.toHaveBeenCalled()
+  })
+
   it('imports mixed local files one at a time without remote enrichment or automatic selection', async () => {
     const ui = setup()
     expect(button('research.library.import')).toBeDisabled()

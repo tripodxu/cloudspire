@@ -7,8 +7,10 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { SelectField } from '@/components/ui/SelectField'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { useUIStore } from '@/stores/uiStore'
+import { statuses } from './CatalogPane'
 import { PaperAttachments } from './PaperAttachments'
 import { PaperEditor } from './PaperEditor'
 import { PaperNotes } from './PaperNotes'
@@ -16,7 +18,7 @@ import { PaperReader, type ReaderHistory } from './PaperReader'
 import { usePaperHistory } from './usePaperHistory'
 import {
   assertNoteReceipt, assertPaperReceipt, libraryError, pickOf, requestId, titleOf, type Attachment, type Detail, type Entry, type EvidenceRef,
-  type LibraryApi, type SourceSelection, type Verified,
+  type CatalogFilter, type LibraryApi, type SourceSelection, type Verified,
 } from './libraryApi'
 
 type Props = {
@@ -26,6 +28,7 @@ type Props = {
   busy: boolean
   picks: SourceSelection[]
   onChange(next: SourceSelection[]): Promise<boolean>
+  onFilter?(next: CatalogFilter): void
   onUpdated(): void
   onNavigate(id: string): void
   onAttach(relinkSourceId?: string): void
@@ -39,7 +42,7 @@ const historyFields = ['title', ...typeFields, 'abstract', 'kind', 'citeKey', 's
 const groups = ['folder', 'collections', 'categories', 'topics', 'methods', 'datasets', 'experiments', 'repositories', 'questions', 'review'] as const
 type Tab = 'overview' | 'read' | 'notes' | 'edit'
 
-export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdated, onNavigate, onAttach, onOriginal, onRemove }: Props) {
+export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdated, onNavigate, onAttach, onOriginal, onRemove, onFilter }: Props) {
   const t = useTranslation()
   function fieldLabel(key: typeof historyFields[number] | 'edition') {
     if (key === 'title') return t('research.library.citationTitle')
@@ -69,8 +72,16 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
   const { id, citation, labels, revision } = paper
   const title = titleOf(paper) || t('research.library.untitled')
   const byline = [citation.authors?.join('、'), citation.year, citation.journal || citation.conference].filter(Boolean).join(' · ')
-  const selected = picks.find(p => p.id === id && p.revision === revision)
-  const file = paper.attachments.find(a => !a.revoked && a.sourceId === selected?.sourceId && a.revision === selected?.sourceRevision)
+  // A chat import can select several files for the same edition. Reading one
+  // must not change that selection or silently switch PDFs if it is removed.
+  const [reading, setReading] = useState<SourceSelection>()
+  const available = paper.attachments.filter(a => !a.revoked)
+  const selected = available.filter(a => picks.some(p => p.id === id && p.revision === revision &&
+    p.sourceId === a.sourceId && p.sourceRevision === a.revision))
+  const file = reading ? selected.find(a => reading.id === id && reading.revision === revision &&
+    reading.sourceId === a.sourceId && reading.sourceRevision === a.revision) : selected[0]
+  const direct = !picks.some(p => p.id === id) && available.length === 1 ? available[0] : undefined
+  const readable = file ?? direct
   const hit = match && paper.attachments.find(a => !a.revoked && a.sourceId === match.sourceId &&
     a.revision === match.revision && match.page > 0 && match.page <= a.pageCount)
   // Keep submitted requests across tab changes. Never retain a quote, PDF
@@ -81,7 +92,7 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
   const scope = JSON.stringify(picks)
   const historyForFile = resume && readerKey === resume.key && resume.signal === api.signal && !api.signal.aborted
     ? resume.history : undefined
-  const restart = historyForFile?.at(-1)?.cursor && scope !== resume?.scope
+  const restart = historyForFile?.some(entry => entry.cursor) && scope !== resume?.scope
   const currentHistory = restart ? historyForFile?.slice(0, 1) : historyForFile
   const activeMark = !api.signal.aborted && file && mark?.ref.sourceId === file.sourceId &&
     mark.ref.revision === file.revision ? mark : undefined
@@ -89,8 +100,9 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
     if (resume && !currentHistory) setResume(undefined)
     else if (resume && restart && currentHistory) setResume({ ...resume, scope, history: currentHistory })
     if (mark && !activeMark) setMark(undefined)
+    if (reading && !file) setReading(undefined)
     if (tab === 'read' && !file) setTab('overview')
-  }, [mark, activeMark, tab, file, resume, currentHistory, restart, scope])
+  }, [mark, activeMark, tab, file, reading, resume, currentHistory, restart, scope])
   // Choosing a file can outlive this tab or edition while the catalog stays open.
   const view = useRef(0)
   useLayoutEffect(() => () => { view.current++ }, [api, id, revision, tab])
@@ -136,10 +148,13 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
 
   async function read(attachment: Attachment, pdf: boolean, ref?: EvidenceRef) {
     const requestedView = view.current
-    if (attachment !== file && !await onChange([...picks.filter(p => p.id !== id), pickOf(paper, attachment)])) return
+    if (!selected.includes(attachment) && !await onChange([...picks.filter(p => p.id !== id), pickOf(paper, attachment)])) return
     if (api.signal.aborted || requestedView !== view.current) return
     if (pdf) onOriginal(attachment.sourceId, ref)
-    else setTab('read')
+    else {
+      setReading(pickOf(paper, attachment))
+      setTab('read')
+    }
   }
 
   function verify(ref: EvidenceRef) {
@@ -168,11 +183,11 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
 
   return (
     <>
-      <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--color-border)] px-4 pt-3">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--color-border)] px-5 pt-4">
         <div className="flex items-start gap-1">
           <div className="min-w-0 flex-1 pr-2">
-            <h2 dir="auto" title={title} className="line-clamp-2 break-words text-[18px] font-semibold leading-6">{title}</h2>
-            {byline && <p dir="auto" title={byline} className="mt-1 truncate text-xs leading-5 text-[var(--color-text-secondary)]">{byline}</p>}
+            <h2 dir="auto" title={title} className="line-clamp-2 select-text text-[18px] font-semibold leading-6 [overflow-wrap:anywhere]">{title}</h2>
+            {byline && <p dir="auto" title={byline} className="mt-1 truncate select-text text-xs leading-5 text-[var(--color-text-secondary)]">{byline}</p>}
           </div>
           <IconButton label={t('research.library.favorite')} pressed={labels.favorite} disabled={disabled || tab === 'edit'}
             icon={<Star size={16} strokeWidth={1.75} fill={labels.favorite ? 'currentColor' : 'none'} />} onClick={() => {
@@ -184,18 +199,30 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
               run: () => api.remove(id, intent()),
             })} />
         </div>
-        <div className="scrollbar-autohide flex items-center gap-1.5 overflow-x-auto text-xs text-[var(--color-text-secondary)] [&>*]:shrink-0">
+        {tab !== 'read' && <div className="scrollbar-autohide flex items-center gap-1.5 overflow-x-auto text-xs text-[var(--color-text-secondary)] [&>*]:shrink-0">
           <Badge size="xs">{t(`research.library.${paper.edition}`)}</Badge>
-          <Badge tone={labels.status === 'read' ? 'success' : labels.status === 'reading' ? 'info' : 'neutral'} size="xs">
+          {tab === 'overview' ? <SelectField size="sm" labelHidden label={t('research.library.status')} disabled={disabled}
+            value={labels.status} options={statuses.map(value => ({ value, label: t(`research.library.${value}`) }))}
+            onChange={status => {
+              if (status !== labels.status) void savePaper({ ...intent(), labels: { status } })
+            }} /> : <Badge tone={labels.status === 'read' ? 'success' : labels.status === 'reading' ? 'info' : 'neutral'} size="xs">
             {t(`research.library.${labels.status}`)}
-          </Badge>
-          {labels.tags.slice(0, 6).map(tag => <Badge size="xs" key={tag} className="max-w-[160px] truncate">{tag}</Badge>)}
-        </div>
+          </Badge>}
+          {labels.tags.slice(0, 6).map(tag => onFilter && tab === 'overview'
+            ? <Button key={tag} size="xs" variant="tonal" title={tag} disabled={disabled}
+              aria-label={t('research.library.filterBy', { field: t('research.library.tag'), value: tag })}
+              onClick={() => onFilter({ tag })}><span className="max-w-[144px] truncate">{tag}</span></Button>
+            : <Badge size="xs" key={tag} className="max-w-[160px] truncate">{tag}</Badge>)}
+        </div>}
         <div className="scrollbar-autohide overflow-x-auto">
-          <SegmentedControl<Tab> label={t('research.library.views')} appearance="underline" value={tab} size="sm" onChange={setTab}
+          <SegmentedControl<Tab> label={t('research.library.views')} appearance="underline" value={tab} size="sm" onChange={next => {
+            if (next === 'read' && readable) void read(readable, false)
+            else setTab(next)
+          }}
             items={[
               { value: 'overview', label: t('research.library.details') },
-              { value: 'read', label: t('research.library.readingTab'), icon: <BookOpen size={14} strokeWidth={1.75} />, disabled: !file?.count && file?.quality !== 'scan' },
+              { value: 'read', label: t(direct ? 'research.library.selectRead' : 'research.library.readingTab'), icon: <BookOpen size={14} strokeWidth={1.75} />,
+                disabled: !!direct && disabled || !readable?.count && readable?.quality !== 'scan' },
               { value: 'notes', label: t('research.library.notes', { count: paper.noteCount ?? paper.notes.length }), icon: <NotebookPen size={14} strokeWidth={1.75} /> },
               { value: 'edit', label: t('research.library.edit'), icon: <Pencil size={13} strokeWidth={1.75} /> },
             ]} />
@@ -208,7 +235,7 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
           onAnnotate={value => { setMark(value); setTab('notes') }}
           onOpen={ref => onOriginal(file.sourceId, ref)} />
       ) : (
-        <div key={tab} className="scrollbar-autohide min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <div key={tab} className="scrollbar-autohide min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {tab === 'edit' ? (
             <PaperEditor paper={paper} signal={api.signal} busy={disabled} onSave={savePaper}
               onCancel={() => { setError(undefined); setTab('overview') }} />
@@ -223,8 +250,12 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
                 run: () => api.post(id + '/notes/' + noteId, intent()),
               })} />
           ) : (
-            <div className="flex min-w-0 flex-col gap-4">
-              <PaperAttachments api={api} error={error} files={paper.attachments} onAdd={onAttach} selected={file?.sourceId} busy={disabled}
+            <div className="mx-auto flex min-w-0 max-w-[800px] flex-col gap-5">
+              {citation.abstract && <section className="space-y-2">
+                <h3 className="text-[13px] font-semibold">{t('research.library.abstract')}</h3>
+                <p dir="auto" className="select-text whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">{citation.abstract}</p>
+              </section>}
+              <PaperAttachments api={api} error={error} files={paper.attachments} onAdd={onAttach} selected={selected.map(a => a.sourceId)} busy={disabled}
                 match={hit && match ? { file: hit, page: match.page } : undefined}
                 onRead={(a, pdf) => void read(a, pdf)}
                 onReparse={(a, options) => commit(() => api.post('reparse', { ...intent(), sourceId: a.sourceId, options }))}
@@ -234,7 +265,7 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
                 })} />
               <section className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4">
                 <h3 className="text-[13px] font-semibold">{t('research.library.bibliography')}</h3>
-                <dl className="grid grid-cols-[minmax(72px,22%)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px] leading-5">
+                <dl className="grid select-text grid-cols-[minmax(72px,22%)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px] leading-5">
                   {typeFields.map(key => citation[key] != null && (
                     <div className="contents" key={key}>
                       <dt className="text-[var(--color-text-secondary)]">{t(`research.library.field.${key}`)}</dt>
@@ -248,7 +279,6 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
                   {citation.doi && <Button size="sm" variant="secondary" disabled={disabled} onClick={() => enrich('crossref')}>{t('research.library.enrich', { remote: 'Crossref' })}</Button>}
                   {citation.arxiv && <Button size="sm" variant="secondary" disabled={disabled} onClick={() => enrich('arxiv')}>{t('research.library.enrich', { remote: 'arXiv' })}</Button>}
                 </div>
-                {citation.abstract && <p className="whitespace-pre-wrap break-words text-[13px] leading-6">{citation.abstract}</p>}
                 <details className="text-xs text-[var(--color-text-secondary)]">
                   <summary className="cursor-pointer rounded-[var(--radius-xs)] py-1 focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
                     {t('research.library.provenance', { count: history.total })}
@@ -277,7 +307,7 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
                   </div>
                 </details>
               </section>
-              <section className="flex flex-col gap-2 text-[13px]">
+              <section className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4 text-[13px] leading-5">
                 <h3 className="font-semibold">{t('research.library.classification')}</h3>
                 <p>{t('research.library.scores', { rating: labels.rating, importance: labels.importance })}</p>
                 {groups.map(key => {

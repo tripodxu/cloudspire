@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom/vitest'
+import '@/components/research/library/abortSignalAny.testHelpers'
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,14 +40,17 @@ vi.mock('@/components/composite/DirectoryPicker', () => ({
     <input aria-label="Local directory" value={value} onChange={e => onChange(e.target.value)} />,
 }))
 vi.mock('@/pages/research/library/LibraryWorkspace', () => ({
-  LibraryWorkspace: ({ workDir, onDisable, onChat, onSelection }: {
-    workDir: string; onDisable(): void; onChat(selection: Selection): void; onSelection(state: Selection): void
+  LibraryWorkspace: ({ workDir, onDisable, onChat, onSelection, onBack, onUseSelection }: {
+    workDir: string; onDisable?(): void; onChat?(selection: Selection): void; onSelection?(state: Selection): void
+    onBack?(): void; onUseSelection?(selection: Selection): void
   }) => (
     <div data-testid="workspace">
       {workDir}
-      <button onClick={onDisable}>Disable reader</button>
-      <button onClick={() => onSelection(selection('alpha'))}>Clear sharing</button>
-      <button onClick={() => onChat({ ...selection('alpha'), chatId: 'paired-chat' })}>Pair chat</button>
+      {onDisable && <button onClick={onDisable}>Disable reader</button>}
+      {onBack && <button onClick={onBack}>Back to composer</button>}
+      {onUseSelection && <button onClick={() => onUseSelection(selection('beta'))}>Stage selection</button>}
+      <button onClick={() => onSelection?.(selection('alpha'))}>Clear sharing</button>
+      {onChat && <button onClick={() => onChat({ ...selection('alpha'), chatId: 'paired-chat' })}>Pair chat</button>}
     </div>
   ),
 }))
@@ -118,6 +122,58 @@ afterEach(() => {
 })
 
 describe('ResearchLibrary activation', () => {
+  it('opens the originating research chat directly, never offers another switch and detaches its own reader on exit', async () => {
+    const onBack = vi.fn()
+    const onUseSelection = vi.fn()
+    const onSelection = vi.fn()
+    const { rerender } = render(<StrictMode><ResearchLibrary active sessionId="beta" autoEnable
+      onBack={onBack} onUseSelection={onUseSelection} onSelection={onSelection} /></StrictMode>)
+    expect(await screen.findByTestId('workspace')).toHaveTextContent('/beta')
+    expect(host.open).toHaveBeenCalledExactlyOnceWith('beta', expect.anything())
+    expect(host.watch).toHaveBeenCalledOnce()
+    expect(host.create).not.toHaveBeenCalled()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByText('Disable reader')).toBeNull()
+    expect(screen.queryByText('Pair chat')).toBeNull()
+    fireEvent.click(button('Stage selection'))
+    expect(onUseSelection).toHaveBeenCalledWith(selection('beta'))
+    fireEvent.click(button('Back to composer'))
+    expect(onBack).toHaveBeenCalledOnce()
+    rerender(page())
+    expect(screen.getByText(disabled)).toBeVisible()
+    expect(host.close).toHaveBeenCalledOnce()
+  })
+
+  it('waits for the exact local chat without opening another project and rejects late results from it', async () => {
+    const activation = deferred<{ base: string; state: Selection }>()
+    host.open.mockReturnValueOnce(activation.promise)
+    const auto = (sessionId: string) => <ResearchLibrary active sessionId={sessionId} autoEnable />
+    const { rerender } = render(auto('removed'))
+    expect(screen.getByRole('alert')).toHaveTextContent(translate('en', 'research.library.unavailable'))
+    expectNoLibraryWork()
+    rerender(auto('alpha'))
+    await waitFor(() => expect(host.open).toHaveBeenCalledOnce())
+    rerender(auto('beta'))
+    expect(await screen.findByTestId('workspace')).toHaveTextContent('/beta')
+    await act(async () => activation.resolve({ base, state: selection('alpha') }))
+    expect(screen.getByTestId('workspace')).toHaveTextContent('/beta')
+    expect(host.watch).toHaveBeenCalledExactlyOnceWith(selection('beta'), base, expect.anything())
+    expect(host.close).toHaveBeenCalledExactlyOnceWith(selection('alpha'), base, expect.anything())
+  })
+
+  it('keeps a failed automatic activation in the same session and retries only on request', async () => {
+    host.open.mockRejectedValueOnce(new Error('private details'))
+    const onBack = vi.fn()
+    render(<ResearchLibrary active sessionId="alpha" autoEnable onBack={onBack} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(translate('en', 'research.library.error'))
+    expect(host.open).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(document.body.textContent).not.toContain('private details')
+    fireEvent.click(button(translate('en', 'common.retry')))
+    expect(await screen.findByTestId('workspace')).toHaveTextContent('/alpha')
+    expect(host.open.mock.calls.map(args => args[0])).toEqual(['alpha', 'alpha'])
+  })
+
   it('does no library work on mount, project selection, tab switches or page exit while off', () => {
     const { rerender, unmount } = render(<StrictMode>{page(true, 'beta')}</StrictMode>)
     expect(screen.getByText(disabled)).toBeVisible()
@@ -161,7 +217,7 @@ describe('ResearchLibrary activation', () => {
     expect(screen.getByTestId('workspace')).toHaveTextContent('/beta')
     expect(host.create).not.toHaveBeenCalled()
     expect(host.open).toHaveBeenCalledExactlyOnceWith('beta', signal)
-    expect(host.bind).toHaveBeenCalledExactlyOnceWith('beta', 'r-beta', base, signal)
+    expect(host.bind).toHaveBeenCalledExactlyOnceWith('beta', 'r-beta', base, expect.any(AbortSignal))
     expect(host.watch).toHaveBeenCalledExactlyOnceWith(selection('beta'), base, signal)
     expect(signal.aborted).toBe(false)
     fireEvent.click(button('Disable reader'))
@@ -333,8 +389,7 @@ describe('ResearchLibrary lifetime', () => {
     expect(host.watch).toHaveBeenCalledOnce()
     rerender(page(false, 'beta'))
     expect(signal.aborted).toBe(true)
-    expect(host.close).toHaveBeenCalledExactlyOnceWith(
-      { ...selection('alpha'), chatId: 'paired-chat' }, base, 'close-1')
+    expect(host.close).toHaveBeenCalledExactlyOnceWith(selection('alpha'), base, 'close-1')
     rerender(page(true, 'beta'))
     await screen.findByText(disabled)
     expect(project()).toHaveValue('beta')
@@ -369,7 +424,7 @@ describe('ResearchLibrary lifetime', () => {
     fireEvent.click(button(translate('en', 'research.library.disable')))
     await screen.findByText(disabled)
     expect(host.close.mock.calls[0]).toEqual(host.close.mock.calls[1])
-    expect(host.close.mock.calls[0]![0].chatId).toBe('paired-chat')
+    expect(host.close.mock.calls[0]![0]).toEqual(selection('alpha'))
   })
 
   it.each(['pagehide', 'unmount', 'remote', 'non-session', 'unpaired owner'])('ends the active grant on %s', async event => {
@@ -450,7 +505,7 @@ describe('ResearchLibrary lifetime', () => {
     choose('beta')
     const next = await activate()
     expect(host.watch).toHaveBeenLastCalledWith(selection('beta'), replacement, next)
-    expect(host.bind).toHaveBeenLastCalledWith('beta', 'r-beta', replacement, next)
+    expect(host.bind).toHaveBeenLastCalledWith('beta', 'r-beta', replacement, expect.any(AbortSignal))
     expect(host.close).not.toHaveBeenCalled()
   })
 

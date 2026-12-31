@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, BookOpenCheck, Files, LibraryBig, NotebookPen } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpenCheck, Files, LibraryBig, NotebookPen } from 'lucide-react'
 import { ResearchStart } from '@/components/research/ResearchHeader'
 import { researchSessionLabel } from '@/components/research/researchSession'
 import { isSideChatSession } from '@/lib/sideChatSessions'
 import { DirectoryPicker } from '@/components/composite/DirectoryPicker'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { SelectField } from '@/components/ui/SelectField'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { getBaseUrl } from '@/api/client'
@@ -15,19 +16,85 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { useTabStore } from '@/stores/tabStore'
 import { useTranslation, type TranslationKey } from '@/i18n'
-import {
-  closeLibrary, libraryApi, libraryError, localLibraryAvailable, openLibrary, requestId, watchLibrary, type LibraryGrant,
-} from '@/components/research/library/libraryApi'
+import { libraryError, localLibraryAvailable, type Selection } from '@/components/research/library/libraryApi'
+import { acquireLibrary, type LibraryLease } from '@/components/research/library/libraryLease'
 import { LibraryWorkspace } from '@/pages/research/library/LibraryWorkspace'
 
-type Open = { state: LibraryGrant; base: string; workDir: string; controller: AbortController; closeId: ReturnType<typeof requestId> }
+type Open = LibraryLease & { workDir: string; controller: AbortController }
 
-export default function ResearchLibrary({ active, sessionId, withGitHub }: {
-  active: boolean; sessionId: string | null; withGitHub?: boolean
-}) {
+type Props = {
+  active: boolean
+  sessionId: string | null
+  withGitHub?: boolean
+  autoEnable?: boolean
+  onBack?: () => void
+  onSelection?: (selection: Selection) => void
+  onUseSelection?: (selection: Selection) => void
+}
+
+export default function ResearchLibrary(props: Props) {
+  const { active, autoEnable, sessionId } = props
+  const local = useServerConnectionStore(s => s.activeMode === 'local' && !s.switching) && getDesktopHost().isDesktop
+  const session = useSessionStore(s => autoEnable && sessionId && !isSideChatSession(sessionId)
+    ? s.sessions.find(item => item.id === sessionId && item.workDir && item.workDirExists !== false && !item.archived)
+    : undefined)
+  if (!autoEnable) return <ManualLibrary {...props} local={local} />
+  if (!active || !local) return null
+  // Never fall back to a different project when the originating session is
+  // missing, archived, or still being restored from the session list.
+  return <ChatLibrary key={JSON.stringify([sessionId, session?.workDir])} {...props} workDir={session?.workDir ?? undefined} />
+}
+
+function ChatLibrary({ sessionId, workDir, onBack, onSelection, onUseSelection }: Props & { workDir?: string }) {
+  const t = useTranslation()
+  const [lease, setLease] = useState<LibraryLease>()
+  const [error, setError] = useState<TranslationKey>()
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (!sessionId || !workDir) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setError(undefined)
+    // StrictMode replays this effect before the first frame. Avoid a needless
+    // open/close pair when the view has already been discarded.
+    queueMicrotask(() => {
+      if (signal.aborted) return
+      void acquireLibrary(sessionId, signal).then(value => {
+        if (signal.aborted) return
+        setLease(value)
+        void value.closed.then(() => {
+          if (signal.aborted) return
+          setLease(undefined)
+          setError('research.library.changed')
+        })
+      }, cause => {
+        if (!signal.aborted) setError(libraryError(cause))
+      })
+    })
+    return () => controller.abort()
+  }, [sessionId, workDir, attempt])
+  return (
+    <section aria-label={t('research.library.title')} className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]">
+      {lease && !lease.api.signal.aborted && workDir ? (
+        <LibraryWorkspace api={lease.api} subscribe={lease.subscribe} workDir={workDir} onBack={onBack}
+          onSelection={onSelection} onUseSelection={onUseSelection} />
+      ) : (
+        <div className="m-auto flex max-w-[480px] flex-col items-center gap-4 px-6">
+          {error || !workDir ? <ErrorState title={t(error ?? 'research.library.unavailable')}
+            onRetry={workDir ? () => setAttempt(n => n + 1) : undefined} retryLabel={t('common.retry')} />
+            : <LoadingState label={t('common.loading')} />}
+          {onBack && <Button variant="secondary" onClick={onBack} icon={<ArrowLeft size={15} strokeWidth={1.75} />}>
+            {t('research.library.backToResearch')}
+          </Button>}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function ManualLibrary({ active, sessionId, withGitHub, local }: Props & { local: boolean }) {
   const t = useTranslation()
   const sessions = useSessionStore(s => s.sessions)
-  const local = useServerConnectionStore(s => s.activeMode === 'local' && !s.switching) && getDesktopHost().isDesktop
   const choices = useMemo(() => sessions.filter(s => s.workDir && s.workDirExists !== false &&
     !s.archived && !isSideChatSession(s.id)), [sessions])
   const [chosen, setChosen] = useState<string | undefined>()
@@ -73,7 +140,7 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
     setError(undefined)
     setPending(true)
     try {
-      await closeLibrary(value.state, value.base, value.closeId)
+      await value.close()
       if (closing.current === value) {
         closing.current = undefined
         setUnconfirmed(undefined)
@@ -144,9 +211,9 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
       if (controller.signal.aborted || getBaseUrl() !== base) return
       if (!selected) created.current = { id: owner, workDir, base }
       setChosen(owner)
-      const value = { ...await openLibrary(owner, controller.signal), workDir, controller, closeId: requestId() }
+      const value = { ...await acquireLibrary(owner, controller.signal), workDir, controller }
       if (controller.signal.aborted) {
-        if (!scope.aborted && getBaseUrl() === value.base) await closeLibrary(value.state, value.base, value.closeId)
+        await value.close()
         return
       }
       current.current = value
@@ -156,9 +223,7 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
           if (closed && !current.current && !opening.current) setError('research.library.changed')
         })
       }
-      const watch = await watchLibrary(value.state, value.base, controller.signal)
-      if (controller.signal.aborted || current.current !== value) return
-      void watch.closed.then(disconnected, disconnected)
+      void value.closed.then(disconnected)
       setOpened(value)
     } catch (cause) {
       if (!controller.signal.aborted && current.current?.controller === controller) {
@@ -173,9 +238,6 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
     }
   }
 
-  const api = useMemo(() => opened && libraryApi(opened.state.sessionId, opened.state.revision,
-    opened.base, opened.controller.signal), [opened])
-
   if (!active || !local) return null
   return (
     <section aria-label={t('research.library.title')} className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]">
@@ -187,9 +249,10 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
             setError(undefined)
           }}>{t('research.library.chooseAgain')}</Button>
         </div>
-      ) : opened && api ? (
+      ) : opened ? (
         <LibraryWorkspace
-          api={api}
+          api={opened.api}
+          subscribe={opened.subscribe}
           workDir={opened.workDir}
           onDisable={() => void close()}
           onSelection={selection => {
@@ -210,7 +273,7 @@ export default function ResearchLibrary({ active, sessionId, withGitHub }: {
         </div>
       ) : (
         <ResearchStart icon={LibraryBig} title={t('research.library.title')} status={t('research.library.closed')}
-          intro={t('research.library.intro')} note={t('research.library.scope')}
+          intro={t('research.library.intro', { mode: t('research.brainstorm.title') })} note={t('research.library.scope')}
           features={[
             [Files, t('research.library.useImport')],
             [BookOpenCheck, t('research.library.useRead')],

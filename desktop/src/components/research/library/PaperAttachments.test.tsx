@@ -4,7 +4,7 @@ import { PaperAttachments } from '@/components/research/library/PaperAttachments
 import { attachment, button, client, pending, tr } from '@/components/research/library/details.testHelpers'
 import type { Attachment } from '@/components/research/library/libraryApi'
 
-function setup(files: Attachment[], selected?: string) {
+function setup(files: Attachment[], selected?: string[]) {
   const { api, controller } = client()
   const props = {
     api, files, selected, busy: false, onAdd: vi.fn(), onRead: vi.fn(), onRevoke: vi.fn(),
@@ -19,13 +19,23 @@ const layout = () => screen.getByRole('checkbox', { name: tr('research.library.i
 const submit = () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: reparse() }))
 
 describe('PaperAttachments', () => {
+  it('keeps the revision and parser details behind the disclosure while leaving reading controls visible', () => {
+    const file = attachment()
+    setup([file])
+    expect(button(tr('research.library.selectRead'))).toBeVisible()
+    expect(screen.getByText(file.parser)).not.toBeVisible()
+    fireEvent.click(screen.getByText(tr('research.library.parser')))
+    expect(screen.getByText(file.parser)).toBeVisible()
+    expect(screen.getByText(new RegExp(file.revision))).toBeVisible()
+  })
+
   it('distinguishes managed and linked copies and directs every action to the chosen attachment', () => {
     const managed = attachment()
     const linked = attachment({
       name: 'linked.pdf', storage: 'external', sourceId: 'linked', quality: 'partial', failedPages: [1, 4],
       warnings: ['ocr-review', 'ocr-failed', 'unknown private warning'],
     })
-    const { api, props } = setup([managed, linked], managed.sourceId)
+    const { api, props } = setup([managed, linked], [managed.sourceId])
     expect(screen.getByText(tr('research.library.storage.managed'))).toBeInTheDocument()
     expect(screen.getByText(tr('research.library.storage.external'))).toBeInTheDocument()
     expect(screen.getByText(tr('research.library.failedPages', { pages: '1, 4' }))).toBeInTheDocument()

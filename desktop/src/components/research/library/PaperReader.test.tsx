@@ -66,6 +66,90 @@ afterEach(() => {
 })
 
 describe('PaperReader', () => {
+  it('opens the verified hit in its page context and returns to the same query without opening a PDF', async () => {
+    const { props, post, locate } = fixture()
+    const row = { ...passage('Matched text', 6), paragraph: 4 }
+    const before = passage('Earlier paragraph', 6)
+    const context = 'Matched text and explanation'
+    const records = [
+      { ...before, paragraph: 3, ref: { ...before.ref, unitId: 'prev', digest: '1'.repeat(64) } },
+      { ...row, quote: context, ref: { ...row.ref, end: context.length } },
+    ]
+    post.mockImplementation(async action => action === 'search'
+      ? { status: 'ok', page: { refs: [row.ref], incomplete: false } }
+      : { records, incomplete: false })
+    locate.mockResolvedValue(verified(row))
+    render(<PaperReader {...props} initialQuery="Matched" />)
+    await screen.findByText('Matched')
+    click('context')
+    await screen.findByText('Earlier paragraph')
+    expect(screen.getByRole('spinbutton')).toHaveValue(6)
+    expect(screen.getByRole('searchbox')).toHaveValue('')
+    expect(screen.getByText('Matched').closest('p')).toHaveTextContent('Matched text and explanation')
+    expect(post).toHaveBeenLastCalledWith('read', expect.objectContaining({ page: 6, offset: 2, sourceId: file.sourceId }), expect.anything())
+    click('backToMatches')
+    await waitFor(() => expect(locate).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('searchbox')).toHaveValue('Matched')
+    expect(screen.queryByText('Earlier paragraph')).toBeNull()
+    expect(props.onOpen).not.toHaveBeenCalled()
+  })
+
+  it('reads around a verified hit deep in a long paragraph and goes back to the exact cursor', async () => {
+    const { props, post, locate } = fixture()
+    const row = { ...passage('Evidence', 6, 8_777), paragraph: 4 }
+    const expanded = { ...passage('Evidence with additional context.', 6, 8_777), paragraph: 4 }
+    post.mockImplementation(async action => action === 'search'
+      ? { status: 'ok', page: { refs: [row.ref], incomplete: false } }
+      : { records: [expanded], incomplete: false })
+    locate.mockResolvedValue(verified(row))
+    const query = 'Evidence'
+    render(<PaperReader {...props} history={[{ query }, { query, cursor: 'second' }]} />)
+    await screen.findByText('Evidence')
+    click('context')
+    await waitFor(() => expect(screen.getByText('Evidence').closest('p')).toHaveTextContent(expanded.quote))
+    expect(post).toHaveBeenLastCalledWith('read',
+      expect.objectContaining({ sourceId: file.sourceId, page: 6, offset: 3, limit: 1, charOffset: 8_777 }), expect.anything())
+    click('backToMatches')
+    await waitFor(() => expect(locate).toHaveBeenCalledTimes(2))
+    expect(post).toHaveBeenLastCalledWith('search', expect.objectContaining({ query, cursor: 'second' }), expect.anything())
+  })
+
+  it.each(['wrong page', 'wrong unit', 'wrong scope', 'wrong paragraph', 'short excerpt'])('withholds a context page for a %s and allows a return to verified matches', async mismatch => {
+    const { props, post, locate } = fixture()
+    const row = passage('Match', 6)
+    post.mockImplementation(async action => action === 'search'
+      ? { status: 'ok', page: { refs: [row.ref], incomplete: false } }
+      : { records: [{
+        ...row, page: mismatch === 'wrong page' ? 7 : 6, paragraph: mismatch === 'wrong paragraph' ? 2 : 1,
+        quote: mismatch === 'short excerpt' ? 'Ma' : row.quote,
+        ref: {
+          ...row.ref, unitId: mismatch === 'wrong unit' ? 'foreign' : row.ref.unitId,
+          scopeId: mismatch === 'wrong scope' ? 'other' : row.ref.scopeId,
+          end: mismatch === 'short excerpt' ? 2 : row.ref.end,
+        },
+      }], incomplete: false })
+    locate.mockResolvedValue(verified(row))
+    render(<PaperReader {...props} initialQuery="Match" />)
+    await screen.findByText('Match')
+    click('context')
+    expect(await screen.findByRole('alert')).toHaveTextContent(key('failed'))
+    expect(screen.queryByText('Match')).toBeNull()
+    click('backToMatches')
+    await screen.findByText('Match')
+    expect(locate).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not render an out-of-range search locator even if the excerpt itself matches', async () => {
+    const { props, post, locate } = fixture()
+    const row = passage('Match', file.pageCount + 1)
+    post.mockResolvedValue({ status: 'ok', page: { refs: [row.ref], incomplete: false } })
+    locate.mockResolvedValue(verified(row))
+    render(<PaperReader {...props} initialQuery="Match" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(key('failed'))
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(props.onOpen).not.toHaveBeenCalled()
+  })
+
   it('scopes reading to one file, filters and pages both ways, clears, and opens verified locations', async () => {
     const { props, post } = fixture()
     const filtered = passage('Filtered', 6)

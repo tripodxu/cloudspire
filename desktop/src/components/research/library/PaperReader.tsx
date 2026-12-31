@@ -1,5 +1,6 @@
 import { originalRange, PAPER_READER_PAGE_SIZE } from '../../../../../src/server/services/research/library/textMatch'
-import { BookOpen, FileText, PencilLine } from 'lucide-react'
+import { MAX_EVIDENCE_CHARS } from '../../../../../src/shared/research'
+import { BookOpen, FileText, PencilLine, TextSearch } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   libraryError, type Anchor, type Attachment, type EvidenceRef, type Extract, type LibraryApi, type Located, type Verified,
@@ -35,6 +36,7 @@ type Request = {
   charOffset?: number
   query?: string
   cursor?: string
+  context?: Pick<EvidenceRef, 'scopeId' | 'unitId' | 'start' | 'end'> & { paragraph: number; term: string }
 }
 export type ReaderHistory = Request[]
 type Page = { records: Passage[]; incomplete: boolean; next?: Request }
@@ -84,12 +86,27 @@ function message(error: unknown): TranslationKey {
   return error instanceof Unverified ? 'research.library.reader.failed' : libraryError(error)
 }
 
+function aroundHit({ page, paragraph, ref }: Passage, term: string): Request {
+  const { start, end, scopeId, unitId } = ref
+  const context = { scopeId, unitId, start, end, paragraph, term }
+  // For a long paragraph, start at the verified excerpt's first character.
+  // Arbitrary offsets can split a surrogate pair or miss the actual hit.
+  return end > MAX_EVIDENCE_CHARS
+    ? { page, offset: paragraph - 1, charOffset: start, context }
+    : { page, offset: Math.max(0, paragraph - 2), context }
+}
+
 async function loadPage(
-  api: LibraryApi, sourceId: string, revision: string, request: Request, signal: AbortSignal,
+  api: LibraryApi, file: Attachment, request: Request, signal: AbortSignal,
 ): Promise<Page> {
+  const { sourceId, revision } = file
   const { query, cursor, section, page, offset = 0, charOffset, unitId } = request
   function current(ref: EvidenceRef) {
     return ref.kind === 'paper' && ref.sourceId === sourceId && ref.revision === revision
+  }
+  function validLocation(anchor: Pick<Anchor, 'page' | 'paragraph'>) {
+    return Number.isSafeInteger(anchor.page) && anchor.page > 0 && anchor.page <= file.pageCount &&
+      Number.isSafeInteger(anchor.paragraph) && anchor.paragraph > 0
   }
   if (query) {
     const result = await api.post<SearchResult>('search', {
@@ -116,6 +133,7 @@ async function loadPage(
         hit.ref.scopeId === ref.scopeId && hit.ref.unitId === ref.unitId &&
         hit.ref.start === ref.start && hit.ref.end === ref.end && hit.quote.length === ref.end - ref.start)
       const { page, paragraph, section, method, minOcrConfidence } = hit.anchor
+      check(validLocation(hit.anchor))
       records.push({ ref, quote: hit.quote, page, paragraph, section, method, minOcrConfidence })
     }
     const { nextCursor, incomplete } = result.page
@@ -126,8 +144,13 @@ async function loadPage(
     sourceId, section, page, offset, limit: charOffset === undefined ? 12 : 1, charOffset,
   }, signal)
   if (unitId) check(result.records.length === 1 && result.records[0]!.ref.unitId === unitId)
+  const { context } = request
+  if (context) check(result.records.some(row => row.ref.unitId === context.unitId &&
+    row.paragraph === context.paragraph && row.ref.start <= context.start && row.ref.end >= context.end))
   for (const row of result.records) {
-    check(current(row.ref) && row.ref.start === (charOffset ?? 0) && row.quote.length === row.ref.end - row.ref.start)
+    check(current(row.ref) && validLocation(row) && (!page || row.page === page) && (!section || row.section === section) &&
+      (!context || row.ref.scopeId === context.scopeId) &&
+      row.ref.start === (charOffset ?? 0) && row.quote.length === row.ref.end - row.ref.start)
   }
   const { records, incomplete, next } = result
   return { records, incomplete, next: next === undefined ? undefined : { section, page, offset: next } }
@@ -186,13 +209,13 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
     setResult(null)
     setMarking(undefined)
     setSelection(null)
-    void loadPage(api, sourceId, revision, request, signal).then(page => {
+    void loadPage(api, file, request, signal).then(page => {
       if (!signal.aborted && !api.signal.aborted) setResult(page)
     }, error => {
       if (!signal.aborted && !api.signal.aborted) setResult(message(error))
     })
     return () => controller.abort()
-  }, [api, sourceId, revision, request, attempt])
+  }, [api, file, request, attempt])
 
   const capture = () => setSelection(selectionIn(root.current))
   useEffect(() => {
@@ -225,8 +248,15 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
 
   if (!result) return <LoadingState label={t('common.loading')} />
   if (typeof result === 'string') {
-    return <ErrorState title={t(result)} onRetry={restart ?? (() => setAttempt(attempt + 1))}
-      retryLabel={t(restart ? 'research.library.reader.restart' : 'common.retry')} />
+    return (
+      <>
+        <ErrorState title={t(result)} onRetry={restart ?? (() => setAttempt(attempt + 1))}
+          retryLabel={t(restart ? 'research.library.reader.restart' : 'common.retry')} />
+        {request.context && previous && <Button size="sm" variant="secondary" onClick={previous}>
+          {t('research.library.reader.backToMatches')}
+        </Button>}
+      </>
+    )
   }
 
   const next = result.next
@@ -247,9 +277,9 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
             const chosen = selection?.digest === ref.digest ? selection : undefined
             const excerpt = !!request.query || row.truncated || ref.start > 0
             return (
-              <article key={ref.digest} className="space-y-2 py-3">
+              <article key={ref.digest} className="space-y-2.5 py-4">
                 <header className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)]">
-                  <Badge>{sectionLabel(t, row.section)}</Badge>
+                  <Badge size="xs">{sectionLabel(t, row.section)}</Badge>
                   <span>{t('research.library.reader.location', { page, paragraph })}</span>
                   {row.method === 'ocr' && (
                     <>
@@ -260,11 +290,15 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
                 </header>
                 <p data-paper-quote={ref.digest} dir="auto"
                   className="select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-[15px] leading-7 text-[var(--color-text-primary)]"
-                >{highlighted(row.quote, request.query)}</p>
+                >{highlighted(row.quote, request.query ?? request.context?.term)}</p>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button size="xs" variant="secondary" onClick={() => onOpen(ref)}>
+                  <Button size="xs" variant="ghost" icon={<FileText size={13} strokeWidth={1.75} />} onClick={() => onOpen(ref)}>
                     {t('research.library.reader.verify')}
                   </Button>
+                  {request.query && <Button size="xs" variant="tonal" icon={<TextSearch size={13} strokeWidth={1.75} />}
+                    onClick={() => advance(aroundHit(row, request.query!))}>
+                    {t('research.library.reader.context')}
+                  </Button>}
                   <Button size="xs" variant="ghost" icon={<PencilLine size={13} strokeWidth={1.75} />}
                     disabled={!!marking} loading={!chosen && marking === ref.digest} onClick={() => void annotate(row)}>
                     {excerpt ? t('research.library.reader.excerpt') : t('research.library.reader.annotate')}
@@ -277,7 +311,7 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
                   )}
                   {row.truncated && (
                     <Button size="xs" variant="link" onClick={() => advance({
-                      ...request, offset: (request.offset ?? 0) + index, charOffset: ref.end, unitId: ref.unitId,
+                      ...request, context: undefined, offset: (request.offset ?? 0) + index, charOffset: ref.end, unitId: ref.unitId,
                     })}>{t('research.library.reader.nextPart')}</Button>
                   )}
                 </div>
@@ -288,7 +322,9 @@ function Passages({ api, file, onOpen, onAnnotate, request, previous, restart, a
       </ScrollArea>
       {(previous || next) && (
         <div className="flex shrink-0 items-center justify-between gap-2">
-          <Button size="sm" variant="secondary" disabled={!previous} onClick={previous}>{t('research.library.reader.previous')}</Button>
+          <Button size="sm" variant="secondary" disabled={!previous} onClick={previous}>
+            {t(request.context ? 'research.library.reader.backToMatches' : 'research.library.reader.previous')}
+          </Button>
           <Button size="sm" variant="secondary" disabled={!next} onClick={() => next && advance(next)}>{t('research.library.reader.next')}</Button>
         </div>
       )}
@@ -306,25 +342,27 @@ function ReaderSession(props: ReaderProps) {
   const [page, setPage] = useState(request.page?.toString() ?? '')
   const [query, setQuery] = useState(request.query ?? '')
   function setHistory(next: ReaderHistory) {
+    const destination = next.at(-1)!
+    setSection(destination.section ?? '')
+    setPage(destination.page?.toString() ?? '')
+    setQuery(destination.query ?? '')
     updateHistory(next)
     props.onHistory?.(next)
   }
   const filter = () => setHistory([{ section: section || undefined, page: page ? Number(page) : undefined }])
-  const clear = () => {
-    setSection('')
-    setPage('')
-    setQuery('')
-    setHistory([{}])
-  }
+  const clear = () => setHistory([{}])
   const pageHint = t('research.library.reader.pageHint', { pages: file.pageCount })
   const readable = file.count > 0 && (file.quality === 'text' || file.quality === 'partial')
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-4 py-3">
+    <div className="@container mx-auto flex min-h-0 w-full min-w-0 max-w-[820px] flex-1 flex-col gap-2.5 px-5 py-3">
       <div className="flex items-center gap-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--color-text-primary)]" title={file.name}>
           {file.name}
         </h3>
+        <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">
+          {t('research.library.pages', { count: file.pageCount })}
+        </span>
         <Button size="sm" variant="secondary" icon={<FileText size={14} strokeWidth={1.75} />} onClick={() => onOpen()}>
           {t('research.library.reader.fullPdf')}
         </Button>
@@ -344,45 +382,47 @@ function ReaderSession(props: ReaderProps) {
         />
       ) : (
         <>
-          <form role="search" className="flex flex-wrap items-center gap-2" onSubmit={event => {
-            event.preventDefault()
-            if (query.trim()) setHistory([{ query: query.trim() }])
-            else filter()
-          }}>
-            <SearchField
-              size="sm" containerClassName="min-w-0 flex-1" value={query} maxLength={512}
-              label={t('research.library.reader.query')} placeholder={t('research.library.reader.query')}
-              clearLabel={t('common.clearSearch')}
-              onChange={value => {
-                setQuery(value)
-                if (!value && request.query) filter()
-              }}
-            />
-            <Button size="sm" type="submit" variant="secondary" disabled={!query.trim()}>{t('research.library.reader.search')}</Button>
-            <Button size="sm" variant="ghost" onClick={clear}>{t('research.library.reader.clear')}</Button>
-          </form>
-          {request.query ? (
-            <p role="status" className="truncate text-xs text-[var(--color-text-secondary)]">
-              {t('research.library.reader.resultsFor', { query: request.query })}
-            </p>
-          ) : (
-            <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); filter() }}>
-              <SelectField
-                label={t('research.library.reader.section')} labelHidden size="sm"
-                containerClassName="min-w-0 flex-1" value={section} onChange={setSection}
-                options={[
-                  { value: '', label: t('research.library.reader.allSections') },
-                  ...file.sections.map(value => ({ value, label: sectionLabel(t, value) })),
-                ]}
+          <div className="grid min-w-0 gap-2 @[680px]:grid-cols-2">
+            <form role="search" className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={event => {
+              event.preventDefault()
+              if (query.trim()) setHistory([{ query: query.trim() }])
+              else filter()
+            }}>
+              <SearchField
+                size="sm" containerClassName="min-w-0 flex-1" value={query} maxLength={512}
+                label={t('research.library.reader.query')} placeholder={t('research.library.reader.query')}
+                clearLabel={t('common.clearSearch')}
+                onChange={value => {
+                  setQuery(value)
+                  if (!value && request.query) filter()
+                }}
               />
-              <Input
-                aria-label={t('research.library.reader.page')} placeholder={pageHint} title={pageHint}
-                containerClassName="w-24" size="sm" type="number" min={1} max={file.pageCount} step={1}
-                value={page} onChange={event => setPage(event.target.value)}
-              />
-              <Button size="sm" type="submit" variant="secondary">{t('research.library.reader.apply')}</Button>
+              <Button size="sm" type="submit" variant="secondary" disabled={!query.trim()}>{t('research.library.reader.search')}</Button>
+              <Button size="sm" variant="ghost" onClick={clear}>{t('research.library.reader.clear')}</Button>
             </form>
-          )}
+            {request.query ? (
+              <p role="status" className="self-center truncate text-xs text-[var(--color-text-secondary)]">
+                {t('research.library.reader.resultsFor', { query: request.query })}
+              </p>
+            ) : (
+              <form className="flex min-w-0 flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); filter() }}>
+                <SelectField
+                  label={t('research.library.reader.section')} labelHidden size="sm"
+                  containerClassName="min-w-0 flex-1" value={section} onChange={setSection}
+                  options={[
+                    { value: '', label: t('research.library.reader.allSections') },
+                    ...file.sections.map(value => ({ value, label: sectionLabel(t, value) })),
+                  ]}
+                />
+                <Input
+                  aria-label={t('research.library.reader.page')} placeholder={pageHint} title={pageHint}
+                  containerClassName="w-24" size="sm" type="number" min={1} max={file.pageCount} step={1}
+                  value={page} onChange={event => setPage(event.target.value)}
+                />
+                <Button size="sm" type="submit" variant="secondary">{t('research.library.reader.apply')}</Button>
+              </form>
+            )}
+          </div>
           <Passages
             key={JSON.stringify(request)} {...props} request={request}
             previous={history.length > 1 ? () => setHistory(history.slice(0, -1)) : undefined}

@@ -1,26 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, BookOpen, Database, FilePlus2, FolderInput, GitCompareArrows, LibraryBig, MessageSquareText, Power, RefreshCw, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Database, FilePlus2, FolderInput, GitCompareArrows, LibraryBig, ListChecks, Maximize2, MessageSquareText, Minimize2, PanelLeft, Power, RefreshCw, X } from 'lucide-react'
 import { sessionsApi } from '@/api/sessions'
 import { ResearchHeader } from '@/components/research/ResearchHeader'
 import { researchSessionLabel } from '@/components/research/researchSession'
-import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { IconButton } from '@/components/ui/IconButton'
 import { LoadingState } from '@/components/ui/LoadingState'
+import { Modal } from '@/components/ui/Modal'
 import { useElementSize } from '@/hooks/useElementSize'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { CatalogPane, isLibraryEmpty } from '@/components/research/library/CatalogPane'
+import { LibraryNavigator } from '@/components/research/library/LibraryNavigator'
 import { PaperImport } from '@/components/research/library/PaperImport'
 import { PaperDetails } from '@/components/research/library/PaperDetails'
 import { LibraryTransfer } from '@/components/research/library/LibraryTransfer'
 import { ComparisonView } from '@/components/research/library/ComparisonView'
 import { OrganizePapers } from '@/components/research/library/OrganizePapers'
 import { OriginalView } from '@/components/research/library/OriginalView'
+import { usePaperDrop } from '@/components/research/library/usePaperDrop'
+import type { LibraryLease } from '@/components/research/library/libraryLease'
 import {
   libraryError, type LibraryApi, type CatalogFilter, type Catalog, type Detail,
   type Selection, type SourceSelection, type EvidenceRef,
@@ -29,9 +32,12 @@ import {
 type Props = {
   api: LibraryApi
   workDir: string
-  onDisable(): void
-  onChat(selection: Selection): void
+  onDisable?(): void
+  onBack?(): void
+  onChat?(selection: Selection): void
+  onUseSelection?(selection: Selection): void
   onSelection?(selection: Selection): void
+  subscribe?: LibraryLease['subscribe']
 }
 
 type Review = Pick<Selection, 'sessionId' | 'revision' | 'chatId' | 'picks'> & { api: LibraryApi; names: string[] }
@@ -45,15 +51,21 @@ function matches(value: Selection, review: Review | Selection) {
     })
 }
 
-export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection }: Props) {
+export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSelection, onUseSelection, subscribe }: Props) {
   const t = useTranslation()
   const toast = useUIStore(s => s.addToast)
   const [measure, size] = useElementSize<HTMLDivElement>()
   const narrow = !!size && size.width < 760
+  const showNavigator = !!size && size.width >= 1020
+  const automatic = !onDisable
   const [state, setState] = useState<Selection>()
   const [page, setPage] = useState<Catalog>()
   const [filter, setFilter] = useState<CatalogFilter>({})
   const [id, setId] = useState<string>()
+  const [expanded, setExpanded] = useState(false)
+  const readerOnly = !!id && !narrow && expanded
+  const [dropped, setDropped] = useState<File[]>()
+  const [labelsRevision, setLabelsRevision] = useState(0)
   const backButton = useRef<HTMLButtonElement>(null)
   const returnButton = useRef<HTMLButtonElement | null>(null)
   useLayoutEffect(() => {
@@ -72,7 +84,10 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState<TranslationKey>()
   const [loadFailed, setLoadFailed] = useState<TranslationKey>()
-  const [panel, setPanel] = useState<'import' | 'attach' | 'data' | 'chat' | 'comparison' | 'organize'>()
+  const [panel, setPanel] = useState<'import' | 'attach' | 'data' | 'chat' | 'comparison' | 'organize' | 'navigation' | 'selection'>()
+  useEffect(() => {
+    if (showNavigator && panel === 'navigation') setPanel(undefined)
+  }, [showNavigator, panel])
   const [target, setTarget] = useState<Detail & { relinkSourceId?: string }>()
   const [original, setOriginal] = useState<{ sourceId: string; revision?: string; ref?: EvidenceRef }>()
   const [reviewed, setReviewed] = useState<Review>()
@@ -91,9 +106,11 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
   const originalAllowed = !!original?.revision && picks.some(p =>
     p.sourceId === original.sourceId && p.sourceRevision === original.revision)
 
+  const notify = useRef(onSelection)
+  useLayoutEffect(() => { notify.current = onSelection }, [onSelection])
   useEffect(() => {
-    if (state) onSelection?.(state)
-  }, [state, onSelection])
+    if (state && !api.signal.aborted) notify.current?.(state)
+  }, [state, api])
 
   useEffect(() => {
     mounted.current = true
@@ -121,11 +138,40 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
     setRevision(r => r + 1)
   }, [])
 
+  useEffect(() => subscribe?.(() => {
+    // Another reader changed the selection. Withdraw stale file access before
+    // fetching the latest catalog, even when the old request completes later.
+    acknowledge(undefined)
+    setId(undefined)
+    setDetail(undefined)
+    setOriginal(undefined)
+    closeReview()
+    refresh()
+  }), [refresh, subscribe])
+
   function afterEdit(changedId: string) {
     if (focusedId.current === changedId) return refresh()
     // Refresh the catalog and selection without resetting another paper's editor.
+    setLabelsRevision(n => n + 1)
     setFilter(current => ({ ...current }))
   }
+
+  function filterCatalog(next: CatalogFilter) {
+    setExpanded(false)
+    setId(undefined)
+    setPage(undefined)
+    setFilter(next)
+  }
+
+  // On a wide display use the reading pane immediately. Previewing an
+  // edition never modifies the selection or grants access to the model.
+  useEffect(() => {
+    if (!size || narrow || id || !page?.records.length) return
+    const selected = page.records.find(row => picks.some(p => p.id === row.id && p.revision === row.revision))
+    // A duplicate import can select an older paper without moving it to page one.
+    const fromChat = automatic && !Object.keys(filter).length ? picks[0]?.id : undefined
+    setId(selected?.id ?? fromChat ?? page.records[0]!.id)
+  }, [size, narrow, id, page, picks, automatic, filter])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -186,8 +232,15 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
         setDecide(undefined)
         if (!approved) return false
       }
+      const epoch = selectionEpoch.current
       const selection = await api.choose(next)
       if (!mounted.current || api.signal.aborted) return false
+      if (epoch !== selectionEpoch.current) {
+        // A simultaneous import may have changed the live selection. A late
+        // response cannot establish which write won or authorize a PDF.
+        refresh()
+        return false
+      }
       acknowledge(selection)
       return true
     } catch (cause) {
@@ -202,7 +255,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
     }
   }
 
-  async function reviewSelection(action: 'chat' | 'organize') {
+  async function reviewSelection(action: 'chat' | 'organize' | 'selection' | 'research') {
     if (!state || changingRef.current || !picks.length || api.signal.aborted) return
     changingRef.current = true
     setChanging(true)
@@ -214,17 +267,26 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
         const current = await api.state()
         if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
         acknowledge(current)
-        if (current.chatId === state.chatId && matches(current, state)) onChat(current)
+        if (current.chatId === state.chatId && matches(current, state)) onChat?.(current)
         else toast({ type: 'error', message: t('research.library.changed') })
         return
       }
       // Fetch only the labels for this exact grant, including off-page items.
       // Avoid presenting UUIDs as a substitute for reviewable document names.
+      const epoch = selectionEpoch.current
       const review = await api.post<{ sourceId: string; title?: string; file?: string }[]>('review', { expectedPicks: picks })
-      if (!mounted.current || api.signal.aborted) return
+      if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
       if (review.length !== picks.length || review.some((r, i) => r.sourceId !== picks[i]?.sourceId)) {
         toast({ type: 'error', message: t('research.library.changed') })
         refresh()
+        return
+      }
+      if (action === 'research') {
+        const current = await api.state()
+        if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
+        acknowledge(current)
+        if (!current.chatId && matches(current, state)) onUseSelection?.(current)
+        else toast({ type: 'error', message: t('research.library.changed') })
         return
       }
       const names = review.map(({ title, file }, i) => {
@@ -245,7 +307,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
   }
 
   async function chat() {
-    if (!state || !sharing || changingRef.current) return
+    if (!onChat || !state || !sharing || changingRef.current) return
     changingRef.current = true
     setChanging(true)
     try {
@@ -321,37 +383,83 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
     }
     toast({ type: 'success', message: t('research.library.organized', { changed: changed.size, count: total }) })
     if (focusedId.current && changed.has(focusedId.current)) refresh()
-    else setFilter(previous => ({ ...previous }))
+    else {
+      setLabelsRevision(n => n + 1)
+      setFilter(previous => ({ ...previous }))
+    }
   }
 
-  function showImport(attach?: Detail & { relinkSourceId?: string }) {
+  function showImport(attach?: Detail & { relinkSourceId?: string }, files?: File[]) {
     setTarget(attach)
+    setDropped(files)
     setPanel(attach ? 'attach' : 'import')
   }
 
   const selectionReady = !!state && !changing
   const empty = isLibraryEmpty({ catalog: page, filter, picks, currentId: id })
-  const hideCatalog = narrow && !!id
-  const showDetail = !!id || (!narrow && !!page?.records.length)
+  const hideCatalog = (narrow && !!id) || readerOnly
+  const canDrop = selectionReady && !panel && !original && !decide && !api.signal.aborted
+  const drop = usePaperDrop(canDrop, files => showImport(undefined, files))
+  const showDetail = !!id || (!narrow && (!page || !!page.records.length))
+  const navigator = <LibraryNavigator api={api} filter={filter} revision={revision + labelsRevision} onFilter={next => {
+    setPanel(undefined)
+    filterCatalog(next)
+  }} />
+  const back = onBack && (
+    <Button variant={empty ? 'primary' : 'secondary'} size={empty ? 'md' : 'base'} onClick={onBack}
+      icon={<ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />}>
+      {t('research.library.backToResearch')}
+    </Button>
+  )
+  const useSelection = onUseSelection && !!picks.length && (
+    <Button size="sm" variant="inverse" disabled={changing || !!state?.chatId}
+      onClick={() => void reviewSelection('research')} icon={<MessageSquareText size={14} strokeWidth={1.75} />}>
+      {t('research.library.useSelection')}
+    </Button>
+  )
+  const disable = onDisable && <IconButton size="md" label={t('research.library.disable')}
+    icon={<Power size={16} strokeWidth={1.75} />} hoverTone="danger" onClick={onDisable} />
   const importButton = (
-    <Button size={empty ? 'md' : 'base'} variant="primary" disabled={!selectionReady} onClick={() => showImport()}
+    <Button size={empty ? 'md' : 'base'} variant={automatic ? 'secondary' : 'primary'} disabled={!selectionReady} onClick={() => showImport()}
       icon={<FilePlus2 size={16} strokeWidth={1.75} aria-hidden="true" />}>{t('research.library.import')}</Button>
   )
   return (
-    <>
-      <ResearchHeader icon={LibraryBig} title={t('research.library.title')} scope={state ? researchSessionLabel(state.sessionId, workDir) : workDir}>
+    <div {...drop.events} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {drop.dragging && <div className="pointer-events-none absolute inset-2 z-[var(--z-raised)] flex items-center justify-center gap-3 rounded-[var(--radius-xl)] border border-dashed border-[var(--color-brand)] bg-[var(--color-brand-soft)] p-6 text-center text-sm font-medium text-[var(--color-on-brand-soft)]">
+        <FilePlus2 size={22} strokeWidth={1.75} aria-hidden="true" />
+        {t('research.library.ingest.drop')}
+      </div>}
+      {narrow && id ? (
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] px-3 py-2">
+          <Button ref={backButton} size="base" variant="ghost" onClick={() => setId(undefined)}
+            icon={<ArrowLeft size={14} strokeWidth={1.75} />}>{t('research.library.back')}</Button>
+          {useSelection || back || disable}
+        </header>
+      ) : <ResearchHeader icon={LibraryBig} title={t('research.library.title')}
+        scope={automatic ? t('research.library.projectLibrary', { path: workDir }) : state ? researchSessionLabel(state.sessionId, workDir) : workDir}>
         {!empty && <>
+          {back}
+          {readerOnly && useSelection}
+          {!showNavigator && !readerOnly && <IconButton size="md" label={t('research.library.navigator')} icon={<PanelLeft size={16} strokeWidth={1.75} />}
+            onClick={() => setPanel('navigation')} disabled={!selectionReady} />}
+          {id && !narrow && <IconButton size="md" pressed={readerOnly}
+            label={t(readerOnly ? 'research.library.showList' : 'research.library.expand')}
+            icon={readerOnly ? <Minimize2 size={16} strokeWidth={1.75} /> : <Maximize2 size={16} strokeWidth={1.75} />}
+            onClick={() => setExpanded(!readerOnly)} />}
           {importButton}
           <IconButton size="md" label={t('research.library.data')} icon={<Database size={16} strokeWidth={1.75} />}
             onClick={() => setPanel('data')} disabled={!selectionReady} />
         </>}
         <IconButton size="md" label={t('research.library.refresh')} icon={<RefreshCw size={16} strokeWidth={1.75} />} onClick={() => refresh()} />
-        <IconButton size="md" label={t('research.library.disable')} icon={<Power size={16} strokeWidth={1.75} />} hoverTone="danger" onClick={onDisable} />
-      </ResearchHeader>
-      {state && picks.length > 0 && (
+        {disable}
+      </ResearchHeader>}
+      {!hideCatalog && state && picks.length > 0 && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-            <Badge tone="brand" tabularNums aria-live="polite">{t('research.library.selected', { count: picks.length })}</Badge>
+            <Button size="sm" variant="ghost" icon={<ListChecks size={15} strokeWidth={1.75} />} disabled={changing}
+              onClick={() => void reviewSelection('selection')}>
+              <span aria-live="polite" className="tabular-nums">{t('research.library.selected', { count: picks.length })}</span>
+            </Button>
             <IconButton size="sm" icon={<X size={14} strokeWidth={1.75} />} label={t('research.library.clearSelection')}
               onClick={() => void change([])} disabled={changing} />
             {state.chatId && <span className="max-w-[36ch] text-xs leading-4 text-[var(--color-text-secondary)]">{t('research.library.linked')}</span>}
@@ -361,10 +469,11 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
               icon={<FolderInput size={14} strokeWidth={1.75} />}>{t('research.library.organize')}</Button>
             <Button size="sm" variant="secondary" disabled={changing} onClick={() => setPanel('comparison')}
               icon={<GitCompareArrows size={14} strokeWidth={1.75} />}>{t('research.library.compare')}</Button>
-            <Button size="sm" variant="inverse" disabled={changing} onClick={() => void reviewSelection('chat')}
+            {useSelection}
+            {onChat && <Button size="sm" variant="inverse" disabled={changing} onClick={() => void reviewSelection('chat')}
               icon={<MessageSquareText size={14} strokeWidth={1.75} />}>
               {t(state.chatId ? 'research.library.return' : 'research.library.chat')}
-            </Button>
+            </Button>}
           </div>
         </div>
       )}
@@ -381,8 +490,10 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
         : empty ? (
           <div className="scrollbar-autohide flex min-h-0 flex-1 overflow-auto">
             <EmptyState className="m-auto w-full max-w-[480px]" variant="plain" size="lg" headingLevel={2}
-              icon={<LibraryBig size={22} strokeWidth={1.75} />} title={t('research.library.empty')} description={t('research.library.emptyHint')}>
+              icon={<LibraryBig size={22} strokeWidth={1.75} />} title={t('research.library.empty')}
+              description={t(automatic ? 'research.library.researchHint' : 'research.library.emptyHint')}>
               <div className="mt-2 flex flex-wrap justify-center gap-2">
+                {back}
                 {importButton}
                 <Button variant="secondary" size="md" icon={<Database size={16} strokeWidth={1.75} aria-hidden="true" />}
                   disabled={!selectionReady} onClick={() => setPanel('data')}>{t('research.library.data')}</Button>
@@ -391,12 +502,15 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
           </div>
         ) : (
           <div ref={measure} className="flex min-h-0 min-w-0 flex-1">
+            {showNavigator && <aside hidden={readerOnly} className="scrollbar-autohide w-[18%] min-w-[168px] max-w-[232px] shrink-0 overflow-y-auto border-r border-[var(--color-border)] bg-[var(--color-surface-container-low)] p-2">
+              {navigator}
+            </aside>}
             {/* Retain the catalog scroll position and keyboard target in the single-pane layout. */}
             <div hidden={hideCatalog} className={hideCatalog ? 'hidden' : showDetail
-              ? 'flex min-h-0 w-[35%] min-w-[288px] max-w-[412px] flex-col border-r border-[var(--color-border)]'
+              ? 'flex min-h-0 w-[32%] min-w-[288px] max-w-[412px] flex-col border-r border-[var(--color-border)]'
               : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
               <CatalogPane filter={filter} catalog={page} picks={picks} currentId={id} busy={changing}
-                onFilter={value => { setId(undefined); setFilter(value) }}
+                onFilter={filterCatalog}
                 onOpen={paperId => {
                   if (narrow && document.activeElement instanceof HTMLButtonElement) returnButton.current = document.activeElement
                   setId(paperId)
@@ -405,19 +519,17 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
             </div>
             {showDetail && (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                {narrow && <Button ref={backButton} size="base" variant="ghost" className="mx-2 mt-2 self-start" onClick={() => setId(undefined)}
-                  icon={<ArrowLeft size={14} strokeWidth={1.75} />}>{t('research.library.back')}</Button>}
-                {!id ? (
+                {!id && !page ? <LoadingState label={t('common.loading')} /> : !id ? (
                   <EmptyState className="m-auto max-w-[380px]" variant="plain" headingLevel={2} icon={<BookOpen size={20} strokeWidth={1.75} />}
                     title={t('research.library.chooseItem')} description={t('research.library.chooseHint')} />
                 ) : loadFailed ? <ErrorState title={t(loadFailed)} onRetry={() => refresh()} retryLabel={t('common.retry')} />
                   : !detail || detail.id !== id ? <LoadingState label={t('common.loading')} />
                   : (
-                    <PaperDetails key={detail.id} api={api} paper={detail} picks={picks} busy={changing} onChange={change}
+                    <PaperDetails key={detail.id} api={api} paper={detail} picks={picks} busy={changing} onChange={change} onFilter={filterCatalog}
                       match={match && query ? { ...match, query } : undefined}
                       onAttach={relinkSourceId => showImport(relinkSourceId ? { ...detail, relinkSourceId } : detail)}
                       onUpdated={() => afterEdit(detail.id)} onNavigate={setId}
-                      onRemove={() => { setId(undefined); refresh() }}
+                      onRemove={() => { setId(undefined); setExpanded(false); refresh() }}
                       onOriginal={(sourceId, ref) => setOriginal({
                         sourceId, ref, revision: ref?.revision ?? detail.attachments.find(a => a.sourceId === sourceId)?.revision,
                       })} />
@@ -426,8 +538,26 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
             )}
           </div>
         )}
+      {panel === 'navigation' && !showNavigator &&
+        <Modal open width={420} title={t('research.library.navigator')} onClose={() => setPanel(undefined)}>{navigator}</Modal>}
+      {panel === 'selection' && sharing && state && (
+        <Modal open title={t('research.library.selected', { count: sharing.picks.length })} onClose={closeReview}>
+          {!matches(state, sharing) ? <ErrorState title={t('research.library.changed')} /> :
+            <div className="flex flex-col gap-1">
+              {sharing.picks.map((pick, index) => (
+                <div key={pick.sourceId} className="flex min-w-0 items-center gap-2">
+                  <button type="button" className="min-w-0 flex-1 rounded-[var(--radius-md)] p-2 text-left text-[13px] leading-5 [overflow-wrap:anywhere] hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                    onClick={() => { closeReview(); setId(pick.id) }}>{sharing.names[index]}</button>
+                  <IconButton size="sm" icon={<X size={14} strokeWidth={1.75} />}
+                    label={t('research.library.unselectItem', { name: sharing.names[index]! })} disabled={changing}
+                    onClick={() => { closeReview(); void change(picks.filter(p => p.sourceId !== pick.sourceId)) }} />
+                </div>
+              ))}
+            </div>}
+        </Modal>
+      )}
       {(panel === 'import' || panel === 'attach') &&
-        <PaperImport api={api} target={target} onClose={() => setPanel(undefined)}
+        <PaperImport api={api} target={target} initialFiles={dropped} onClose={() => { setPanel(undefined); setDropped(undefined) }}
           onImported={paperId => { setFilter({}); refresh(paperId ?? target?.id) }} />}
       {panel === 'data' &&
         <LibraryTransfer api={api} picks={picks} total={page?.total} onClose={() => setPanel(undefined)}
@@ -454,6 +584,6 @@ export function LibraryWorkspace({ api, workDir, onDisable, onChat, onSelection 
         )}
         cancelLabel={t('common.cancel')} confirmLabel={t('research.library.newChat')} confirmVariant="primary" loading={changing} />
       {original && <OriginalView api={api} authorized={originalAllowed} sourceId={original.sourceId} evidence={original.ref} onClose={() => setOriginal(undefined)} />}
-    </>
+    </div>
   )
 }

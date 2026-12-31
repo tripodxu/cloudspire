@@ -15,6 +15,24 @@ const catalog: Catalog = { records: [record('a')], total: 1, indexed: true, inco
 const select = (name: string) => screen.getByRole('checkbox', { name: label('selectItem', { name }) })
 
 describe('CatalogPane', () => {
+  it('makes active filters removable without accidentally submitting pending search text', () => {
+    const p = props({ query: 'applied', offset: 50, status: 'read', topic: 'storms' })
+    render(<CatalogPane {...p} catalog={catalog} />)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'draft' } })
+    fireEvent.click(screen.getByRole('button', { name: label('removeFilter', { value: label('read') }) }))
+    expect(p.onFilter).toHaveBeenLastCalledWith({ query: 'applied', offset: 0, topic: 'storms' })
+  })
+
+  it('does not mark an outdated file as selected or duplicate it when reselecting the latest version', () => {
+    const p = props({}, [{ ...pick('a'), sourceRevision: 'old' }, pick('other')])
+    const row = { ...record('a', [attachment('pdf-a')]), noteCount: 7 }
+    render(<CatalogPane {...p} catalog={{ ...catalog, records: [row] }} />)
+    expect(select('Study a')).not.toBeChecked()
+    expect(screen.getByLabelText(label('notes', { count: 7 }))).toHaveTextContent('7')
+    fireEvent.click(select('Study a'))
+    expect(p.onChange).toHaveBeenCalledWith([pick('other'), pick('a')])
+  })
+
   it.each(['en', 'zh', 'zh-TW', 'jp', 'kr'] as const)('names the search and empty-library import in %s', async locale => {
     await language(locale)
     const p = props()
@@ -22,7 +40,7 @@ describe('CatalogPane', () => {
     expect(screen.getByRole('status')).toBeInTheDocument()
     rerender(<CatalogPane {...p} catalog={{ ...catalog, total: 0, records: [] }} />)
     const search = screen.getByRole('searchbox', { name: label('search') })
-    expect(search).toHaveAttribute('placeholder', label('reader.search'))
+    expect(search).toHaveAttribute('placeholder', label('searchMeta'))
     expect(search).toHaveAccessibleDescription(label('searchMeta'))
     expect(screen.getByText(label('empty'))).toBeVisible()
     fireEvent.click(button('import'))
@@ -63,7 +81,7 @@ describe('CatalogPane', () => {
     const p = props({ offset: 100, limit: 25, fullText: true, author: 'Chen' })
     render(<CatalogPane {...p} catalog={catalog} />)
     const search = screen.getByRole('searchbox')
-    expect(search).toHaveAttribute('placeholder', label('reader.search'))
+    expect(search).toHaveAttribute('placeholder', label('searchText'))
     expect(search).toHaveAccessibleDescription(label('searchText'))
     fireEvent.change(search, { target: { value: '  双盲  ' } })
     fireEvent.click(button('filters'))
@@ -122,7 +140,7 @@ describe('CatalogPane', () => {
   })
 
   it('distinguishes no matches from an empty library and identifies incomplete, unindexed searches', () => {
-    const p = props({ query: 'unknown' })
+    const p = props({ query: 'unknown', fullText: true })
     const page = { ...catalog, records: [], incomplete: true, indexed: false }
     render(<CatalogPane {...p} catalog={page} />)
     expect(screen.getByText(label('noResults'))).toBeVisible()

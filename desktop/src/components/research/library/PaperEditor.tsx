@@ -115,47 +115,59 @@ export function PaperEditor({ paper, signal, busy: pending, onSave, onCancel }: 
   }
 
   return (
-    <form className="flex flex-col gap-4" onSubmit={e => { e.preventDefault(); void submit() }}
+    <form className="@container mx-auto flex w-full max-w-[760px] flex-col gap-4" onSubmit={e => { e.preventDefault(); void submit() }}
       onKeyDown={e => {
         if (busy || e.target instanceof HTMLSelectElement) return
         shortcut(e, () => e.currentTarget.requestSubmit(), cancel)
       }}>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 items-end gap-3 @[380px]:grid-cols-2">
         <SelectField label={t('research.library.edition')} value={edition} size="md" disabled={busy} onChange={value => change('edition', value)}
           options={editions.map(value => ({ value, label: t(`research.library.${value}`) }))} />
         <SelectField label={t('research.library.status')} value={status} size="md" disabled={busy} onChange={value => change('status', value)}
           options={statuses.map(value => ({ value, label: t(`research.library.${value}`) }))} />
-        <Input size="md" label={t('research.library.rating')} type="number" min={0} max={5} value={rating}
-          disabled={busy} onChange={e => change('rating', Number(e.target.value))} />
-        <Input size="md" label={t('research.library.importance')} type="number" min={0} max={5} value={importance}
-          disabled={busy} onChange={e => change('importance', Number(e.target.value))} />
         <Input label={t('research.library.folder')} value={values.folder} size="md" maxLength={512}
           disabled={busy} onChange={e => change('folder', e.target.value)} />
         <Checkbox label={t('research.library.favorite')} checked={favorite} disabled={busy} onChange={e => change('favorite', e.target.checked)} />
+        <TextArea rows={2} label={t('research.library.tags')} value={values.tags}
+          disabled={busy} onChange={e => change('tags', e.target.value)} />
+        <TextArea rows={2} label={t('research.library.topics')} value={values.topics}
+          disabled={busy} onChange={e => change('topics', e.target.value)} />
       </div>
-      <TextArea rows={2} label={t('research.library.review')} maxLength={8000} value={review}
-        disabled={busy} onChange={e => change('review', e.target.value)} />
-      <h3 className="text-sm font-semibold">{t('research.library.bibliography')}</h3>
-      <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.library.editHint')}</p>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="space-y-1 border-t border-[var(--color-border)] pt-4">
+        <h3 className="text-sm font-semibold">{t('research.library.bibliography')}</h3>
+        <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.library.editHint')}</p>
+      </div>
+      <div className="grid grid-cols-1 gap-3 @[380px]:grid-cols-2">
         {fields.map(key => {
           const props = {
             label: key === 'title' ? t('research.library.citationTitle') : t(`research.library.${key}`), value: values[key], disabled: busy,
             onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(key, e.target.value),
           }
           return key === 'authors' || key === 'keywords' || key === 'abstract'
-            ? <TextArea key={key} {...props} containerClassName={key === 'abstract' ? 'col-span-2' : undefined} rows={key === 'abstract' ? 4 : 2} />
-            : <Input key={key} {...props} size="md" maxLength={4096} containerClassName={key === 'title' ? 'col-span-2' : undefined}
+            ? <TextArea key={key} {...props} containerClassName={key === 'abstract' ? 'col-span-full' : undefined} rows={key === 'abstract' ? 4 : 2} />
+            : <Input key={key} {...props} size="md" maxLength={4096} containerClassName={key === 'title' ? 'col-span-full' : undefined}
                 {...(key === 'year' ? { type: 'number', min: 1, max: 9999 } : {})} />
         })}
       </div>
-      <h3 className="text-sm font-semibold">{t('research.library.classification')}</h3>
-      <div className="grid grid-cols-2 gap-3">
-        {tagFields.map(key => (
-          <TextArea key={key} rows={2} label={t(`research.library.${key}`)} value={values[key]}
-            containerClassName={key === 'questions' ? 'col-span-2' : undefined}
-            disabled={busy} onChange={e => change(key, e.target.value)} />
-        ))}
+      <details className="border-t border-[var(--color-border)] pt-3">
+        <summary className="cursor-pointer rounded-[var(--radius-xs)] py-1 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.library.classification')}
+        </summary>
+        <div className="mt-3 grid grid-cols-1 gap-3 @[380px]:grid-cols-2">
+          {tagFields.filter(key => key !== 'tags' && key !== 'topics').map(key => (
+            <TextArea key={key} rows={2} label={t(`research.library.${key}`)} value={values[key]}
+              containerClassName={key === 'questions' ? 'col-span-full' : undefined}
+              disabled={busy} onChange={e => change(key, e.target.value)} />
+          ))}
+        </div>
+      </details>
+      <div className="grid grid-cols-1 gap-3 border-t border-[var(--color-border)] pt-4 @[380px]:grid-cols-2">
+        <Input size="md" label={t('research.library.rating')} type="number" min={0} max={5} value={rating}
+          disabled={busy} onChange={e => change('rating', Number(e.target.value))} />
+        <Input size="md" label={t('research.library.importance')} type="number" min={0} max={5} value={importance}
+          disabled={busy} onChange={e => change('importance', Number(e.target.value))} />
+        <TextArea containerClassName="col-span-full" rows={2} label={t('research.library.review')} maxLength={8000} value={review}
+          disabled={busy} onChange={e => change('review', e.target.value)} />
       </div>
       <div className="sticky bottom-0 flex justify-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] py-3">
         <Button onClick={cancel} variant="secondary" disabled={busy}>{t('common.cancel')}</Button>

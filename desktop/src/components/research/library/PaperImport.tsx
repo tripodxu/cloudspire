@@ -11,12 +11,14 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { TextArea } from '@/components/ui/TextArea'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { readFileAsDataUrl } from '@/lib/composerAttachments'
+import { usePaperDrop } from './usePaperDrop'
 import {
   libraryError, requestId, titleOf, type Detail, type ImportResult, type Job, type LibraryApi,
 } from '@/components/research/library/libraryApi'
 
 type PaperImportProps = {
   api: LibraryApi
+  initialFiles?: File[]
   target?: Detail & { relinkSourceId?: string }
   onClose(): void
   onImported(id?: string): void
@@ -89,12 +91,12 @@ function beforePoll(signal: AbortSignal) {
   })
 }
 
-export function PaperImport({ api, target, onClose, onImported }: PaperImportProps) {
+export function PaperImport({ api, target, initialFiles, onClose, onImported }: PaperImportProps) {
   const t = useTranslation()
   const relink = target?.attachments.find(file => file.sourceId === target.relinkSourceId &&
     file.revoked && file.pendingScope && file.storage === 'external')
   const [source, setSource] = useState<Source>(target?.relinkSourceId ? 'project' : 'files')
-  const [files, setFiles] = useState<File[]>([])
+  const [files, setFiles] = useState<File[]>(initialFiles ?? [])
   const [path, setPath] = useState('')
   const [drafts, setDrafts] = useState({ files: '', paste: '', project: '' })
   const text = drafts[source]
@@ -117,6 +119,10 @@ export function PaperImport({ api, target, onClose, onImported }: PaperImportPro
   const mismatched = !!target?.relinkSourceId && (!relink || relink.options.layout !== layout ||
     relink.options.ocr !== (!!available && ocr))
   const running = current !== undefined
+  const drop = usePaperDrop(source === 'files' && !running && !revoked && !api.signal.aborted, files => {
+    setFiles(files)
+    setText('')
+  })
   const hasPdf = source === 'project' || (source === 'files' && (!!target || !files.length || files.some(isPdf)))
   const single = source === 'project' || (source === 'files' && files.length === 1 && isPdf(files[0]!))
   const empty = source === 'files' ? !files.length : source === 'paste' ? !text.trim() : !relative
@@ -375,10 +381,15 @@ export function PaperImport({ api, target, onClose, onImported }: PaperImportPro
                     event.currentTarget.value = ''
                   }}
                 />
-                <Button variant="secondary" icon={<FolderOpen size={16} strokeWidth={1.75} aria-hidden />}
-                  onClick={() => picker.current?.click()} aria-describedby={problem ? errorId : undefined}>
-                  {choose}
-                </Button>
+                <div {...drop.events} className={`flex flex-col items-center gap-2 rounded-[var(--radius-lg)] border border-dashed px-4 py-5 text-center ${drop.dragging
+                  ? 'border-[var(--color-brand)] bg-[var(--color-brand-soft)] text-[var(--color-on-brand-soft)]'
+                  : 'border-[var(--color-outline)] bg-[var(--color-surface-container-low)]'}`}>
+                  <Button variant="secondary" icon={<FolderOpen size={16} strokeWidth={1.75} aria-hidden />}
+                    onClick={() => picker.current?.click()} aria-describedby={problem ? errorId : undefined}>
+                    {choose}
+                  </Button>
+                  <p className="text-xs leading-5">{t('research.library.ingest.drop')}</p>
+                </div>
                 {!!files.length && (
                   <ul className="max-h-28 overflow-y-auto text-[var(--color-text-primary)]">
                     {files.map((file, index) => (

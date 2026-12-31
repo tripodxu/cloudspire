@@ -7,10 +7,10 @@ import { isLoopbackHostname } from '@/lib/desktopRuntime'
 import { isRemoteServerMode } from '@/lib/serverModeState'
 import { resolveResearchSelection, type EvidenceRef, type EvidenceLink, type ResearchSelection } from '../../../../../src/shared/research'
 import type {
-  Attachment, card, CatalogFilter, Labels, Note, Paper, ParseOptions, SourceSelection,
+  Attachment, card, CatalogFilter, Labels, LibraryNavigation, Note, Paper, ParseOptions, SourceSelection,
 } from '../../../../../src/server/services/research/library/model'
 
-export type { Attachment, CatalogFilter, EvidenceLink, EvidenceRef, Labels, Note, ParseOptions, SourceSelection }
+export type { Attachment, CatalogFilter, EvidenceLink, EvidenceRef, Labels, LibraryNavigation, Note, ParseOptions, SourceSelection }
 export type NoteEdit = { expectedRevision: string; requestId: string; text: string }
 export type NoteCreate = NoteEdit & Pick<Note, 'kind' | 'links'>
 export type Entry = ReturnType<typeof card>

@@ -63,6 +63,183 @@ const confirm = () => fireEvent.click(within(consent()).getByRole('button', { na
 const retry = () => fireEvent.click(screen.getByRole('button', { name: translate('en', 'common.retry') }))
 
 describe('LibraryWorkspace navigation', () => {
+  it('returns to the same research chat from an empty project without a second toggle or a new session', async () => {
+    const { api, workDir, create } = setup(receipt([]))
+    const onBack = vi.fn()
+    api.post.mockResolvedValue({ ...catalog, records: [], total: 0 })
+    render(<LibraryWorkspace api={api} workDir={workDir} onBack={onBack} />)
+    expect(await screen.findByText(label('researchHint'))).toBeVisible()
+    expect(screen.queryByRole('button', { name: label('disable') })).toBeNull()
+    fireEvent.click(button('backToResearch'))
+    expect(onBack).toHaveBeenCalledOnce()
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('refreshes a project already open when the agent makes its selection, then stages only its verified picks', async () => {
+    const { api, workDir, create, onSelection } = setup(receipt([]))
+    const onUseSelection = vi.fn()
+    let notify!: () => void
+    const dispose = vi.fn()
+    const subscribe = (listener: () => void) => { notify = listener; return dispose }
+    api.post.mockResolvedValueOnce({ ...catalog, total: 0, records: [] })
+    const { unmount } = render(<LibraryWorkspace api={api} workDir={workDir} subscribe={subscribe}
+      onSelection={onSelection} onUseSelection={onUseSelection} />)
+    await screen.findByText(label('researchHint'))
+    api.state.mockResolvedValue(receipt([pdf]))
+    act(() => notify())
+    await ready()
+    expect(checkbox('Study alpha')).toBeChecked()
+    expect(onSelection).toHaveBeenLastCalledWith(receipt([pdf]))
+    expect(onUseSelection).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: label('chat') })).toBeNull()
+    fireEvent.click(button('useSelection'))
+    await waitFor(() => expect(onUseSelection).toHaveBeenCalledExactlyOnceWith(receipt([pdf])))
+    expect(api.post).toHaveBeenLastCalledWith('review', { expectedPicks: [pdf] })
+    expect(api.chat).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+    unmount()
+    expect(dispose).toHaveBeenCalledOnce()
+  })
+
+  it('will not stage a selection changed between review and return to the composer', async () => {
+    const { api, workDir, toast, create } = setup()
+    const onUseSelection = vi.fn()
+    render(<LibraryWorkspace api={api} workDir={workDir} onUseSelection={onUseSelection} />)
+    await ready()
+    api.state.mockResolvedValue(receipt([metadata]))
+    fireEvent.click(button('useSelection'))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ type: 'error', message: label('changed') }))
+    expect(onUseSelection).not.toHaveBeenCalled()
+    expect(checkbox('Study beta')).toBeChecked()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('discards a label review that returns after the agent replaced the selection', async () => {
+    const { api, workDir } = setup()
+    let notify!: () => void
+    const old = deferred<{ sourceId: string; title: string }[]>()
+    render(<LibraryWorkspace api={api} workDir={workDir} subscribe={listener => { notify = listener; return () => {} }} />)
+    await ready()
+    api.post.mockReturnValueOnce(old.promise)
+    fireEvent.click(screen.getByRole('button', { name: label('selected', { count: 1 }) }))
+    api.state.mockResolvedValue(receipt([metadata]))
+    act(() => notify())
+    await waitFor(() => expect(checkbox('Study beta')).toBeChecked())
+    await act(async () => old.resolve([{ sourceId: pdf.sourceId, title: 'Old edition' }]))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(checkbox('Study beta')).toBeChecked()
+  })
+
+  it('keeps an older pending selection response from replacing a newer agent selection', async () => {
+    const { api, workDir, onSelection } = setup()
+    let notify!: () => void
+    const old = deferred<Selection>()
+    render(<LibraryWorkspace api={api} workDir={workDir} onSelection={onSelection}
+      subscribe={listener => { notify = listener; return () => {} }} />)
+    await ready()
+    api.choose.mockReturnValueOnce(old.promise)
+    fireEvent.click(button('clearSelection'))
+    api.state.mockResolvedValue(receipt([metadata]))
+    act(() => notify())
+    await waitFor(() => expect(checkbox('Study beta')).toBeChecked())
+    await act(async () => old.resolve(receipt([])))
+    await waitFor(() => expect(checkbox('Study beta')).toBeChecked())
+    expect(onSelection).toHaveBeenLastCalledWith(receipt([metadata]))
+  })
+
+  it('automatically previews a picked paper on wide screens without mutating the selection or reading a PDF', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1080)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(680)
+    const { api, mount } = setup(receipt([metadata]))
+    api.get.mockImplementation(async (id: string) => id === 'navigation'
+      ? { total: 2, scanned: 2, counts: { unread: 2 }, groups: [] } : details(1))
+    mount()
+    await screen.findByRole('navigation', { name: label('navigator') })
+    expect(await screen.findByRole('heading', { name: 'Study beta' })).toBeVisible()
+    expect(api.get.mock.calls.map(call => call[0]).sort()).toEqual(['beta', 'navigation'])
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(api.file).not.toHaveBeenCalled()
+    fireEvent.click(button('expand'))
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(screen.queryByRole('navigation')).toBeNull()
+    fireEvent.click(button('showList'))
+    expect(screen.getByRole('searchbox')).toBeVisible()
+    expect(screen.getByRole('navigation')).toBeVisible()
+    expect(api.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows an existing edition brought back by the agent even when a duplicate import did not move it to page one', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(850)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(680)
+    const original = record('older', [attachment('pdf-older')])
+    const { api, workDir } = setup(receipt([pick('older')]))
+    api.post.mockResolvedValue({ ...catalog, total: 75, next: 2 })
+    api.get.mockImplementation(async (id: string) => id === 'older'
+      ? detailsFor(original, [attachment('pdf-older')]) : details(0))
+    render(<LibraryWorkspace api={api} workDir={workDir} onBack={vi.fn()} />)
+    expect(await screen.findByRole('heading', { name: 'Study older' })).toBeVisible()
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('older', expect.any(AbortSignal))
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(api.file).not.toHaveBeenCalled()
+  })
+
+  it('opens a compact project directory on narrow screens and applies the filter without changing the selection', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(425)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(680)
+    const { api, mount } = setup()
+    api.get.mockResolvedValue({ total: 2, scanned: 2, counts: { unread: 2 }, groups: [
+      { field: 'folder', items: [{ name: 'Station', count: 2 }] },
+    ] })
+    mount()
+    await ready()
+    expect(api.get).not.toHaveBeenCalled()
+    fireEvent.click(button('navigator'))
+    const directory = within(await screen.findByRole('navigation'))
+    fireEvent.click(directory.getByTitle('Station'))
+    await ready()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.post).toHaveBeenLastCalledWith('catalog', { folder: 'Station', offset: 0 }, expect.any(AbortSignal))
+    expect(api.choose).not.toHaveBeenCalled()
+  })
+
+  it('stages a dropped file in the import dialog without reading it or sending it to a model', async () => {
+    const { api, mount } = setup(receipt([]))
+    api.post.mockResolvedValue({ ...catalog, records: [], total: 0 })
+    api.get.mockResolvedValue({ ocr: { available: false } })
+    mount()
+    const empty = await screen.findByRole('heading', { name: label('empty') })
+    const file = new File(['%PDF'], 'review-me.pdf', { type: 'application/pdf' })
+    const transfer = { dataTransfer: { types: ['Files'], files: [file], dropEffect: '' } }
+    fireEvent.dragOver(empty, transfer)
+    expect(screen.getByText(label('ingest.drop'))).toBeVisible()
+    fireEvent.dragLeave(empty)
+    expect(screen.queryByText(label('ingest.drop'))).toBeNull()
+    fireEvent.drop(empty, transfer)
+    const dialog = within(await screen.findByRole('dialog', { name: label('import') }))
+    expect(dialog.getByText('review-me.pdf')).toBeVisible()
+    expect(dialog.getByRole('button', { name: label('import') })).toBeEnabled()
+    expect(api.post).toHaveBeenCalledOnce()
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(api.chat).not.toHaveBeenCalled()
+  })
+
+  it('reviews off-page records and removes only a specific source from the selection', async () => {
+    const other = pick('other')
+    const { api, mount } = setup(receipt([pdf, other]))
+    api.choose.mockResolvedValue(receipt([pdf]))
+    mount()
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: label('selected', { count: 2 }) }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/Study other/)).toBeVisible()
+    const labelText = dialog.getByText(/Study other/).textContent!
+    fireEvent.click(dialog.getByRole('button', { name: label('unselectItem', { name: labelText }) }))
+    await waitFor(() => expect(api.choose).toHaveBeenCalledExactlyOnceWith([pdf]))
+    expect(api.chat).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('shows one empty workspace and keeps import, data management, refresh and power available', async () => {
     const { mount, api, onDisable } = setup(receipt([]))
     api.post.mockResolvedValue({ ...catalog, records: [], total: 0 })
