@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi } from '../../../../shared/researchIdentifiers.js'
+import { candidateGroups } from './discoveryIdentity.js'
 import { atomEntry, crossrefInterval, crossrefRecord, proxyFor, readMetadata, retryDelay } from './enrichment.js'
 import { projectionFor } from './textMatch.js'
 
@@ -145,7 +146,7 @@ async function parseArxiv(body: string): Promise<DiscoveredPaper[]> {
   return papers
 }
 
-function rank(query: string, papers: DiscoveredPaper[]) {
+function rank(query: string, papers: DiscoveredPaper[]): Discovery {
   const terms = (text: string) => projectionFor(text).match(/[\p{L}\p{N}]+/gu) ?? []
   const keywords = [...new Set(terms(query).flatMap(term => {
     if (/^\p{Script=Han}{3,}$/u.test(term)) {
@@ -154,23 +155,19 @@ function rank(query: string, papers: DiscoveredPaper[]) {
     }
     return /^(?:a|an|and|of|the|in|on|for|to|with)$/u.test(term) ? [] : [term]
   }))]
-  const seen = new Set<string>()
-  const ranked = papers.map(paper => {
+  const { groups, conflict } = candidateGroups(papers)
+  const ranked = groups.map(group => {
+    // Keep a real edition carrying both IDs when possible. Copying its DOI
+    // onto a different version would manufacture a new citation.
+    const paper = group.find(row => row.arxiv && row.doi) ?? group[0]!
     const words = terms(paper.title)
     const title = words.join(' ')
     const hits = keywords.filter(term => /\p{Script=Han}/u.test(term) ? title.includes(term) :
       words.some(word => word === term || word === term + 's' || word + 's' === term)).length
-    return { paper, title, hits }
+    return { paper, hits }
   }).sort((a, b) => b.hits - a.hits)
-  const items: DiscoveredPaper[] = []
-  for (const { paper, title, hits } of ranked) {
-    const ids = [title, paper.doi, paper.arxiv?.replace(/v\d+$/u, '')].filter((id): id is string => !!id)
-    if (!hits || ids.some(id => seen.has(id))) continue
-    for (const id of ids) seen.add(id)
-    items.push(paper)
-    if (items.length === 5) break
-  }
-  return items
+  const items = ranked.filter(item => item.hits > 0).slice(0, 5).map(item => item.paper)
+  return { status: items.length ? 'ok' : conflict ? 'unavailable' : 'empty', items }
 }
 
 function failure(status: Exclude<Discovery['status'], 'ok'>, retryAt?: number): Discovery {
@@ -210,8 +207,7 @@ async function search(provider: Provider, query: string, parent: AbortSignal, op
       signal.throwIfAborted()
       const records = provider === 'crossref' ? await parseCrossref(body) : await parseArxiv(body)
       if (signal.aborted) return stopped()
-      const items = rank(query, records)
-      return { status: items.length ? 'ok' : 'empty', items }
+      return rank(query, records)
     } catch {
       return !response || signal.aborted ? stopped() : failure('unavailable')
     } finally {

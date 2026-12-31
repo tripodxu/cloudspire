@@ -23,6 +23,8 @@ import { migrationMaintenance } from '../migrationMaintenance.js'
 
 import type { ServerWebSocket } from 'bun'
 import { researchLifecycle } from '../services/research/lifecycle.js'
+import { currentResearchRequest, readResearchIndex } from '../../shared/researchRequest.js'
+import { prepareDiscovery } from '../services/research/researchDiscovery.js'
 import { isPaperSession, paperLaunch } from '../services/research/library/sdk.js'
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { sessionMessageUuid } from '../../utils/sessionMessageInbox.js'
@@ -279,6 +281,7 @@ type RuntimeOverride = {
 const strictCollaborationRuntimeSessions = new Set<string>()
 
 type ActiveUserTurnState = {
+  discovery?: AbortController
   prepareContext?: (uuid: string, current: () => boolean) => Promise<void>
   powerCompletionRecorded?: boolean
   admissionPending?: boolean
@@ -1738,6 +1741,18 @@ async function handleUserMessage(
     refreshDisconnectedTurnCleanupWatcher(sessionId)
 
     await waitForTeamRuntimeLeadReady(sessionId)
+    if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+    let prompt = content
+    // Only a new, local, armed submission can start public index requests.
+    // Never derive permission from pasted text, a replay or an attachment.
+    if (message.researchDiscovery === true && ws.data.localRenderer && !ws.data.remoteClient && ws.data.clientKind !== 'pet' &&
+        !delivery && !desktopSlashCommand && !github && !isPaperSession(sessionId) && !message.attachments?.length &&
+        !message.sessionReferences?.length && currentResearchRequest(content) && !readResearchIndex(content)) {
+      activeTurn.discovery = new AbortController()
+      prompt = await prepareDiscovery(sessionId, content, activeTurn.discovery.signal).catch(() => content)
+      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled || activeTurn.discovery.signal.aborted) return
+      activeTurn.discovery = undefined
+    }
     const prepare = activeTurn.prepareContext
     if (prepare && !desktopSlashCommand) {
       await prepare(activeTurn.expectedReplayUuid, () =>
@@ -1764,7 +1779,7 @@ async function handleUserMessage(
         })()
       : await conversationService.sendMessage(
       sessionId,
-      content,
+      prompt,
       message.attachments,
       {
         canSend: () =>
@@ -2093,7 +2108,10 @@ export async function applyCollaborationRuntime(sessionId: string, selection: Se
 
 export function revokeSessionAdmissionsForMigration(): void {
   for (const sessionId of userAdmissionQueues.keys()) cancelQueuedUserAdmissions(sessionId)
-  for (const turn of activeUserTurns.values()) turn.cancelled = true
+  for (const turn of activeUserTurns.values()) {
+    turn.cancelled = true
+    turn.discovery?.abort()
+  }
   for (const timer of prewarmIdleTimers.values()) clearTimeout(timer)
   for (const timer of sessionCleanupTimers.values()) clearTimeout(timer)
   prewarmIdleTimers.clear()
@@ -2185,6 +2203,7 @@ function clearSessionTurnObserver(sessionId: string): void {
 }
 
 function clearActiveUserTurn(sessionId: string, activeTurn: ActiveUserTurnState): void {
+  activeTurn.discovery?.abort()
   if (activeUserTurns.get(sessionId) === activeTurn) {
     powerActivityClock.changed()
     activeUserTurns.delete(sessionId)
@@ -2559,7 +2578,10 @@ async function handleDesktopClearCommand(
   }
   cancelQueuedUserAdmissions(sessionId)
   const turnToCancel = activeUserTurns.get(sessionId)
-  if (turnToCancel) turnToCancel.cancelled = true
+  if (turnToCancel) {
+    turnToCancel.cancelled = true
+    turnToCancel.discovery?.abort()
+  }
   await enqueueRuntimeTransition(sessionId, () =>
     performDesktopClearCommand(ws, turnToCancel),
   )

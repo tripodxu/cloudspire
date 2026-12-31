@@ -56,8 +56,44 @@ test('one anonymous Crossref search returns at most five ranked works with consi
   expect(result.items[0]).toEqual({
     title: query, doi: '10.1234/top', url: 'https://doi.org/10.1234/top', authors: ['Researcher, A'], year: 2024, source: 'crossref',
   })
-  expect(result.items.slice(1).every(item => item.doi?.startsWith('10.1234/i'))).toBeTrue()
+  expect(result.items[1]?.doi).toBe('10.1234/twin')
+  expect(result.items.slice(2).every(item => item.doi?.startsWith('10.1234/i'))).toBeTrue()
   expect(JSON.stringify(result.items)).not.toMatch(/Unverified|untrusted|private/)
+})
+
+test('a conflicting title disqualifies the whole DOI before matching terms or limiting results', async () => {
+  const result = await discoverPapers(query, signal, { transport: async () => rows(
+    record('one', query), ...Array.from({ length: 5 }, (_, i) => record('other' + i, 'Ocean ' + i)),
+    record('ONE', 'Completely unrelated title'),
+  ) })
+  expect(result.items.map(item => item.doi)).toEqual(
+    Array.from({ length: 5 }, (_, i) => '10.1234/other' + i))
+  const conflict = await discoverPapers(query, signal, { transport: async url => url.includes('crossref')
+    ? rows(record('same', 'Ocean change +2'), record('same', 'Ocean change -2')) : feed() })
+  expect(conflict).toEqual({ status: 'unavailable', items: [] })
+})
+
+test('a journal DOI and an arXiv revision cannot bridge conflicting records into a ranked lead', async () => {
+  const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref') ? rows() : feed(
+    atom('2309.12345v1', query),
+    atom('2309.32345v1', 'Ocean circulation'),
+    atom('2309.12345v2', 'Different title', '<arxiv:doi>10.1234/journal</arxiv:doi>'),
+    atom('2309.12345v3', query, '<arxiv:doi>10.1234/journal</arxiv:doi>'),
+  ) })
+  expect(result.items.map(item => item.arxiv)).toEqual(['2309.32345v1'])
+})
+
+test('retains an actual edition with both identifiers when an earlier hit only carried a preprint ID', async () => {
+  const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref') ? rows() : feed(
+    atom('2309.12345v1', query),
+    atom('2309.12345v2', query, '<arxiv:doi>10.1234/journal</arxiv:doi>'),
+    atom('2309.32345v1', 'Ocean average', '<arxiv:doi>10.1234/first</arxiv:doi>'),
+    atom('2309.32345v1', 'Ocean average', '<arxiv:doi>10.1234/second</arxiv:doi>'),
+  ) })
+  expect(result.items).toMatchObject([{
+    arxiv: '2309.12345v2', doi: '10.1234/journal', url: 'https://arxiv.org/abs/2309.12345v2',
+  }])
+  expect(result.items).toHaveLength(1)
 })
 
 test('empty primary discovery can fall back to arXiv, retaining a verified version and ignoring foreign IDs', async () => {

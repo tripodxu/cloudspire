@@ -31,6 +31,8 @@ import {
   __setDisconnectGraceMsForTests,
 } from '../ws/disconnectGraceConfig.js'
 import { conversationService } from '../services/conversationService.js'
+import * as researchDiscovery from '../services/research/researchDiscovery.js'
+import { withResearchGuidance, withResearchIndex } from '../../shared/researchRequest.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
 import { sessionService } from '../services/sessionService.js'
@@ -182,6 +184,74 @@ function mockSavedDeepSeekProvider(): void {
 async function flushMicrotasks(count = 12): Promise<void> {
   for (let index = 0; index < count; index++) await Promise.resolve()
 }
+
+describe('project research admission', () => {
+  afterEach(() => {
+    __resetWebSocketHandlerStateForTests()
+    resetSettingsCache()
+    mock.restore()
+  })
+
+  function setup() {
+    const sessionId = crypto.randomUUID()
+    const ws = makeClientSocket(sessionId)
+    ws.data.localRenderer = true
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+    spyOn(conversationService, 'onOutput').mockImplementation(() => {})
+    spyOn(conversationService, 'removeOutputCallback').mockImplementation(() => {})
+    spyOn(sessionService, 'getCustomTitle').mockResolvedValue('Existing title')
+    const send = spyOn(conversationService, 'sendMessage').mockResolvedValue(true)
+    const content = withResearchGuidance('Accurate night fog forecasting?')
+    const enriched = withResearchIndex(content, {
+      searches: [{ query: 'fog', status: 'empty' }], papers: [],
+      github: { status: 'network', query: 'fog' }, repositories: [],
+    })
+    const discover = spyOn(researchDiscovery, 'prepareDiscovery').mockResolvedValue(enriched)
+    const question = { type: 'user_message', content, researchDiscovery: true }
+    handleWebSocket.open(ws)
+    return { ws, question, sessionId, enriched, send, discover }
+  }
+
+  it('hands the public index to the same admitted SDK turn before its first model request', async () => {
+    const { ws, question, send, discover, sessionId, enriched } = setup()
+    handleWebSocket.message(ws, JSON.stringify(question))
+    await flushMicrotasks(80)
+    expect(discover).toHaveBeenCalledExactlyOnceWith(sessionId, question.content, expect.any(AbortSignal))
+    expect(send).toHaveBeenCalledExactlyOnceWith(sessionId, enriched, undefined, expect.objectContaining({ messageUuid: expect.any(String) }))
+  })
+
+  it('does not dispatch a late source lookup after stop', async () => {
+    const { ws, question, send, discover, enriched } = setup()
+    const pending = Promise.withResolvers<string>()
+    discover.mockImplementation(async () => pending.promise)
+    handleWebSocket.message(ws, JSON.stringify(question))
+    await flushMicrotasks(80)
+    const signal = discover.mock.calls[0]?.[2]
+    expect(signal?.aborted).toBe(false)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'stop_generation' }))
+    await flushMicrotasks(40)
+    pending.resolve(enriched)
+    await flushMicrotasks(50)
+    expect(signal?.aborted).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  for (const kind of ['ordinary', 'stale', 'remote', 'attachment', 'replayed'] as const) {
+    it('never starts public searches for ' + kind + ' messages', async () => {
+      const { ws, question, discover, enriched } = setup()
+      if (kind === 'remote') ws.data.localRenderer = false
+      handleWebSocket.message(ws, JSON.stringify({ ...question,
+        ...(kind === 'ordinary' && { content: 'Literal rain observation' }),
+        ...(kind === 'stale' && { researchDiscovery: undefined }),
+        ...(kind === 'attachment' && { attachments: [{ type: 'file', path: '/private/observations.csv' }] }),
+        ...(kind === 'replayed' && { content: enriched }),
+      }))
+      await flushMicrotasks(80)
+      expect(discover).not.toHaveBeenCalled()
+    })
+  }
+})
 
 describe('WebSocket ordered attachment admission', () => {
   afterEach(() => {
