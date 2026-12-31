@@ -116,6 +116,9 @@ type CheckedLink = ReviewedAssessment['links'][number]
 // Display only dimensions classified by paperFacts. Never interpolate the model's
 // claim, source path, quoted prose, bibliography or requested tool input.
 const names: Record<string, readonly string[]> = {
+  event: ['单场', '單場', '単一事例の', '단일 사례', 'per-event'],
+  daily: ['日', '日', '日', '일', 'daily'],
+  hourly: ['小时', '小時', '時間', '시간', 'hourly'],
   forecast: ['预报', '預報', '予報', '예보'],
   reanalysis: ['再分析', '再分析', '再解析', '재분석'],
   issue: ['起报', '起報', '初期時刻', '발표 시각', 'issue time'],
@@ -170,8 +173,9 @@ function readings(link: CheckedLink, sources: StudySources, label: Labels) {
   const language = ['zh-CN', 'zh-TW', 'ja', 'ko', 'en'].indexOf(label.lang)
   const values = new Set<string>()
   for (const fact of paperFacts(link, sources)) {
-    const { unit, low, high, role, variable, origin, model, population, statistic, support, period } = fact
-    const symbol = units[unit] ?? unit
+    const { unit, role, variable, origin, model, population, statistic, support, period } = fact
+    const { low, high } = fact.time ?? fact
+    const symbol = fact.time?.unit ?? units[unit] ?? unit
     const duration = unit === 'minutes'
     if (duration ? !role : !variable || !quantities[measurementDimension(symbol) ?? '']?.includes(variable)) continue
     const name = (key?: string) => key && (names[key]?.[language] ?? key)
@@ -182,13 +186,15 @@ function readings(link: CheckedLink, sources: StudySources, label: Labels) {
           (period.dateOnly ? '' : 'Z')
         qualifiers.push(name(period.role), date(period.start) + (period.start === period.end ? '' : '–' + date(period.end)))
       }
-      if (fact.duration !== undefined) qualifiers.push(fact.duration + ' min')
+      if (fact.interval) qualifiers.push(fact.interval.low + ' ' + fact.interval.unit)
       qualifiers.push(layer(fact.level))
     }
-    const keys = duration ? [role, statistic] : [fact.product ?? origin, model, population, support, statistic, variable]
-    const terms = new Set([...qualifiers, ...keys.map(name)].filter(Boolean))
+    const keys = duration ? [role, statistic] : [fact.product ?? origin, model, population,
+      support, statistic, fact.single ? 'event' : fact.cadence, variable]
+    const terms = new Set(keys.map(name).filter(Boolean))
+    const noun = [...terms].join(label.lang === 'en' || label.lang === 'ko' ? ' ' : '')
     const value = String(low) + (high !== undefined ? '–' + high : '')
-    values.add([...terms, value, symbol].join(' '))
+    values.add([...qualifiers, noun, value, symbol].filter(Boolean).join(' '))
   }
   return [...values].slice(0, 3).join(' · ') + (values.size > 3 ? ' …' : '')
 }

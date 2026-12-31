@@ -130,10 +130,12 @@ function quantities(text: string) {
     const raw = match[4]!.normalize('NFKC').replace(/\s/g, '').toLowerCase()
       .replace(/([hsd])\^?[−-]1$/u, '/$1').replace(/\/hr$/u, '/h').replace(/\/day$/u, '/d')
     const scale = /^(?:min|分钟)/u.test(raw) ? 1 : /^(?:h(?:rs?|ours?)?|小时)$/u.test(raw) ? 60 : /^(?:d|天|日)/u.test(raw) ? 1440 : 0
-    const value = (n: string) => Number(n.replace('−', '-')) * (scale || 1)
+    const low = Number(match[1]!.replace('−', '-'))
+    const high = match[3] ? Number(match[3].replace('−', '-')) : undefined
+    const time = scale ? { unit: scale === 1440 ? 'd' : scale === 60 ? 'h' : 'min', low, high } : undefined
     return [{ start: match.index, end: match.index + match[0].length,
-      unit: scale ? 'minutes' : aliases[raw] ?? raw, low: value(match[1]!),
-      high: match[3] ? value(match[3]) : undefined }]
+      unit: scale ? 'minutes' : aliases[raw] ?? raw, low: low * (scale || 1), time,
+      high: high !== undefined ? high * (scale || 1) : undefined }]
   }).filter(q => Number.isFinite(q.low) && (q.high === undefined || Number.isFinite(q.high)))
 }
 
@@ -161,12 +163,16 @@ function facts(text: string, definition = '') {
     const role = unique(roles, part)
     const local = describe(part, values)
     const scope = !local.variable || !context.variable || context.variable === local.variable ? context : undefined
-    const duration = durations.length === 1 && !role ? durations[0]!.low
-      : /\bhourly\b|逐小时/iu.test(part) ? 60 : /\bdaily\b|逐日/iu.test(part) ? 1440 : undefined
+    // Compare explicit durations on common units, but preserve the paper's
+    // calendar wording for display. A daily aggregate need not be a rolling 24 h.
+    const span = durations.length === 1 && !role && durations[0]!.high === undefined ? durations[0] : undefined
+    const cadence = unique({ hourly: /\bhourly\b|逐小时/iu, daily: /\bdaily\b|逐日/iu }, part)
+    const duration = span?.low ?? (cadence === 'hourly' ? 60 : cadence === 'daily' ? 1440 : undefined)
     const single = local.single || (!!scope?.single && !local.statistic)
     // A peak flow can have many durations. Its peak is not a maximum duration.
     const timeStatistic = unique(statistics, part.replace(/\bpeak\b|峰值/giu, ''))
     return values.map(value => ({ ...value, start: start + value.start, end: start + value.end, role, duration, single,
+      cadence, interval: span?.time,
       variable: local.variable ?? scope?.variable, population: local.population ?? scope?.population,
       origin: local.origin ?? scope?.origin, product: local.product ?? scope?.product, model: local.model ?? scope?.model,
       support: local.support ?? scope?.support, period: local.period ?? scope?.period, level: local.level ?? scope?.level,

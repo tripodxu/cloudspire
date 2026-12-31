@@ -168,6 +168,19 @@ test('a level is a constraint, never a temperature or speed in an interrupted re
   expect(report).not.toMatch(/气温 850|风速 10|850 hPa.*850 hPa/u)
 })
 
+test('calendar aggregates and per-event readings keep distinct labels without inventing fixed UTC windows', () => {
+  const rows = interruptedPapers({ passages: [
+    'Maximum event rainfall was 32 mm and maximum daily rainfall was 19 mm.',
+    'The hourly rainfall was 10 mm. A 0.03 h rainfall accumulation measured 21 mm.',
+  ] }).complete()
+  const report = interruptedStudyReport(rows)
+  expect(report).toContain('最大单场降水量 32 mm')
+  expect(report).toContain('最大日降水量 19 mm')
+  expect(report).toContain('小时降水量 10 mm')
+  expect(report).toContain('0.03 h')
+  expect(report).not.toMatch(/1440 min|60 min|180 min|UTC/)
+})
+
 test('a later rejected review leaves corrections only and cannot replay an earlier finding', () => {
   const { complete, finding, gap, uncertain } = interruptedPapers({ values: true })
   const previous = complete()
