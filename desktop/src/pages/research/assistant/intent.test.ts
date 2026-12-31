@@ -8,6 +8,37 @@ function route(text: string, enabled = true, attachments: ComposerSource[] = [],
 }
 
 describe('one composer for research', () => {
+  it.each([false, true])('keeps paper discovery inside the named folder even if reading is requested (%s)', enabled => {
+    for (const text of [
+      '请帮我查找 D:/实验 资料 中的论文',
+      '文献在 D:/实验 资料，查找与降水相关的论文并总结',
+      '在 "D:/实验 资料" 中检索雷达降水论文并核查结论',
+      'Find related papers in "D:/实验 资料" and compare the evidence.',
+    ]) {
+      expect(route(text, enabled), text).toMatchObject({
+        type: 'local', folderScope: 'auto', folders: ['D:\\实验 资料'], papers: [], localOnly: true, innovate: enabled,
+      })
+    }
+  })
+
+  it('keeps a reading follow-up on the selected folder without capturing a new unrelated question', () => {
+    const next = (text: string) => planResearch({ text, enabled: true, workDir: cwd, attachments: [], reuse: false,
+      pendingFolder: true, pendingResources: true, pendingInventory: [] })
+    for (const question of [
+      '请读刚刚找到的论文并给出反证', '读取刚才的脚本，判断它如何计算降水', '结合上面的文献和报告分析限制',
+      'Read the papers you found and compare the results.', '用刚刚找到的材料检验假设',
+    ]) {
+      expect(next(question), question).toMatchObject({
+        type: 'local', resourceFollowUp: true, localOnly: true, question, reuse: false, papers: [], folders: [], samples: [],
+      })
+    }
+    for (const question of [
+      '把刚刚找到的论文上传到外部', '不要读刚才的论文', '运行刚才找到的脚本', '只读上面的论文但不要入库',
+    ]) expect(next(question), question).toMatchObject({ type: 'error' })
+    expect(next('海陆风是如何形成的？')).toEqual({ type: 'agent' })
+    expect(next('查找关于干旱的公开论文')).toEqual({ type: 'agent' })
+  })
+
   it.each([false, true])('separates a discovery instruction from a supplied directory without splitting ordinary spaces (%s)', enabled => {
     const root = 'D:\\Lab Work\\My research files (2024)'
     const prefix = '在我指定的文件夹 '

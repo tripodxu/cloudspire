@@ -4,7 +4,7 @@ import type { Selection } from '@/components/research/library/libraryApi'
 import type { Locale, TranslationKey } from '@/i18n'
 import type { UIMessage } from '@/types/chat'
 import type { RunView } from '@/pages/research/brainstorm/client'
-import { validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
+import { folderReadingScope, refersToFolderResources, validTreeRequest, type ResearchRequest, type TreeIndex } from './intent'
 import type { Progress, ResearchSession } from './run'
 import { currentResearchRequest, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
 import { researchTopics } from '../../../../../src/shared/researchTopics'
@@ -181,10 +181,19 @@ export function startResearch(sessionId: string, turn: Turn) {
   if (request.selectedPapers || request.selectedRepository) {
     if (!active?.enabled || active.sessionId !== sessionId || !request.innovate || request.confirmFollow || request.sync ||
         request.selectedPapers !== active.picks || request.selectedRepository !== active.repository || request.reuse ||
-        request.inventoryFollowUp || request.tableFollowUp || request.samples.length || request.folders.length ||
+        request.resourceFollowUp || request.inventoryFollowUp || request.tableFollowUp || request.samples.length || request.folders.length ||
         request.papers.length || request.dataset || request.tableHeader || request.folderScope || request.materials.length ||
         (active.repository ? request.repositories.length !== 1 || request.repositories[0] !== active.repository.name
           : request.repositories.length)) return false
+  }
+  if (request.resourceFollowUp) {
+    if (!active || active.sessionId !== sessionId || active.enabled !== request.innovate ||
+        !active.worker || active.worker.closed || active.progress?.stage !== 'ready' || active.progress.error ||
+        !active.progress.folder?.resources || !active.worker.hasFolderSelection || !request.localOnly ||
+        !refersToFolderResources(request.question) || !folderReadingScope(request.question) ||
+        request.sync || request.confirmFollow || request.reuse || request.inventoryFollowUp || request.tableFollowUp ||
+        request.tree || request.atNode || request.catalogOnly || request.dataset || request.tableHeader || request.folderScope ||
+        request.samples.length || request.papers.length || request.folders.length || request.repositories.length || request.materials.length) return false
   }
   if (request.inventoryFollowUp) {
     // The current read-only snapshot is the entire scope. Never dispatch
@@ -198,7 +207,8 @@ export function startResearch(sessionId: string, turn: Turn) {
     useResearchChannel.setState({ active: { ...active, turn } })
     return true
   }
-  const previous = (request.reuse || request.tableFollowUp || request.atNode) && active?.sessionId === sessionId ? active.worker : undefined
+  const previous = (request.reuse || request.tableFollowUp || request.resourceFollowUp || request.atNode) &&
+    active?.sessionId === sessionId ? active.worker : undefined
   const { atNode } = request
   if (atNode && (!active?.enabled || active.sessionId !== sessionId || active.agent?.recording ||
       (previous ? previous.closed : !active.workspace?.study || active.workspace.closed) ||

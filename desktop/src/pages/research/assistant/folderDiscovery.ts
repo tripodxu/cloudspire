@@ -3,7 +3,7 @@ import {
   isResearchResourceDirectory, resourceHint, resourceKind, resourceLimits, resourcePath,
   type LocalResearchResource, type ResourceCoverage, type ResourceKind,
 } from '@/lib/desktopHost/researchResources'
-import { researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
+import { hasResearchLiteral, researchConcepts, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 import { localTerms } from './localDiscovery'
 import { AssistantSourceError } from './sources'
 
@@ -11,6 +11,10 @@ export type FolderResource = Pick<LocalResearchResource, 'kind' | 'size' | 'name
 export type FolderDiscovery = {
   paths: string[]
   papers: { path: string }[]
+  /** Session only. Never expose file identities to a chat, model or renderer view. */
+  versions: Map<string, string>
+  directed: boolean
+  queries: string[]
   tablesOnly: boolean
   more: boolean
   resources: FolderResource[]
@@ -105,7 +109,14 @@ export async function discoverFolder(
   const data = select(4, 'table', 'dataset')
   const selected = new Set([...papers, ...data, ...select(4, 'code'), ...select(4, 'analysis'), ...select(4, 'note')])
   const allData = ranked.filter(row => row.item.kind === 'table' || row.item.kind === 'dataset')
+  const versions = new Map(listing.resources.flatMap(row =>
+    typeof row.version === 'string' && /^[a-f0-9]{64}$/.test(row.version) ? [[row.name, row.version] as const] : []))
+  const directed = !!terms.concepts.length || hasResearchLiteral(question) || ranked.some(row => row.score > 0)
+  const queries = terms.concepts.length
+    ? [...terms.concepts.map(row => row.aliases[0]!), ...terms.concepts.flatMap(row => row.aliases.slice(1, 3))]
+    : terms.literal.filter(word => hasResearchLiteral(question) || ranked.some(row => row.item.matched.includes(word)))
   return {
+    versions, directed, queries: [...new Set(queries)].slice(0, 8),
     paths: data.map(row => row.path),
     papers: papers.map(({ path }) => ({ path })),
     tablesOnly: data.length > 0 && data.every(row => row.item.kind === 'table'),

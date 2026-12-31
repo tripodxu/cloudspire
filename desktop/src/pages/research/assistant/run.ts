@@ -8,9 +8,10 @@ import {
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { discoverFolder } from './folderDiscovery'
+import { readFolderSelection, type FolderSelection } from './folderReading'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
-import { openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
+import { folderReadingScope, openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import { comparisonPassages, paperLookupTerms } from './passageMatch'
@@ -104,6 +105,7 @@ export class ResearchSession {
   private excerpts: RunInput['materials'] = []
   private localOnly = false
   private folderSelection?: string[]
+  private resources?: FolderSelection
   private proposal?: Proposal
   private mixed?: { folder: FolderInventory, papers: ResearchRequest['papers'] }
   private results: BoundRun[] = []
@@ -122,6 +124,7 @@ export class ResearchSession {
   // Keep paths out of rendered progress. A follow-up uses the selected
   // files, never a fresh enumeration of a directory that may have changed.
   get folderTables() { return this.folderSelection?.slice() }
+  get hasFolderSelection() { return !!this.resources && !this.closed }
   get folderHypothesis() { return this.proposal }
   get treeIndex() { return this.record?.current }
 
@@ -154,7 +157,7 @@ export class ResearchSession {
 
   get closed() { return this.controller.signal.aborted }
   get restricted() { return this.localOnly }
-  get reusable() { return !this.closed && !this.mixed && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
+  get reusable() { return !this.closed && !this.mixed && !this.resources && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
 
   private lost = () => {
     if (this.closed) return
@@ -166,6 +169,7 @@ export class ResearchSession {
     if (!this.release) {
       this.controller.abort()
       this.folderSelection = undefined
+      this.resources = undefined
       this.proposal = undefined
       this.mixed = undefined
       this.tables.clear()
@@ -283,6 +287,13 @@ export class ResearchSession {
       signal.throwIfAborted()
       return report({ stage: 'ready', runs, ...item })
     }
+    const reading = request.resourceFollowUp || request.folderScope === 'auto'
+      ? folderReadingScope(request.question) : undefined
+    if (request.resourceFollowUp) {
+      if (!reading || !this.resources || !request.localOnly) changed()
+      update('reading')
+      folder = this.resources.folder
+    }
     if (request.folderScope) {
       if (request.folders.length !== 1 || request.reuse || request.sync || request.confirmFollow ||
           request.inventoryFollowUp || request.tableFollowUp || request.samples.length || request.papers.length ||
@@ -299,9 +310,13 @@ export class ResearchSession {
       this.localOnly ||= !!paths.length || !!found
       if (found) {
         folder = { entries: [], more, resources: found.resources, coverage: found.coverage }
-        // A resource lookup never grants a full-file read. Preserve the
-        // existing document workflow for a bare, complete PDF-only folder.
-        if (!paths.length && (!papers.length || request.question || request.localOnly ||
+        // Search alone stops at the listing. Explicit reading below binds to
+        // these versions, never to a second enumeration of the directory.
+        if (request.folderScope === 'auto' && (request.question || request.localOnly || paths.length ||
+            found.resources.some(item => item.kind !== 'paper'))) {
+          this.resources = { directory: root, found, folder }
+        }
+        if (!reading && !paths.length && (!papers.length || request.question || request.localOnly ||
           found.coverage.truncated || found.resources.some(item => item.kind !== 'paper'))) return update('ready')
       }
       request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
@@ -335,10 +350,31 @@ export class ResearchSession {
             }
           }
         }
-        if (!rows || !this.folderSelection) return update('ready')
-        request.samples = this.folderSelection
-        folder = undefined
+        if (this.resources) this.resources.folder = folder
+        if (rows && this.folderSelection) {
+          request.samples = this.folderSelection
+          folder = undefined
+        } else if (!reading || !this.resources) return update('ready')
       }
+    }
+    if (reading && this.resources && folder) {
+      const result = await readFolderSelection(this.resources, reading, signal)
+      signal.throwIfAborted()
+      folder = { ...folder, reading: result.reading }
+      if (!result.papers.length) return update('ready')
+      if (this.papers) await this.papers.verifyOriginals().catch(changed)
+      else this.papers = await openAssistantPapers(this.id, result.papers, signal, this.lost)
+      signal.throwIfAborted()
+      const { titles, readable } = this.papers
+      this.loaded = { titles, readable, repositories: [], incomplete: false }
+      if (!readable) return update('ready')
+      const { queries } = this.resources.found
+      paperReading = await this.papers.readEvidence(queries.length ? queries : undefined)
+      signal.throwIfAborted()
+      if (!request.innovate || !paperReading.papers.some(row => row.items.length)) return update('ready')
+      // The validated local reading and its paper selection can use the
+      // existing offline brainstorm. Never forward preview text or paths.
+      request = { ...request, papers: [], localOnly: true }
     }
     const selectsPapers = !!(request.papers.length || request.folders.length)
     if (request.samples.length && (request.sync || request.reuse || request.confirmFollow ||
@@ -350,14 +386,14 @@ export class ResearchSession {
       const selected = this.tables.size ? [...this.tables.keys()] : this.folderSelection
       if (selectsPapers || !request.localOnly || !selected || selected.length !== request.samples.length ||
           request.samples.some((path, index) => path !== selected[index])) changed()
-    } else {
+    } else if (!folder?.reading) {
       this.tables.clear()
       this.paperOverview = undefined
     }
     const study = this.mixed && openTableStudy(request.question)
     // Mentioning a metric while proposing a hypothesis is not permission
     // to read the observations. Keep unresolved modifiers at the inventory.
-    if (this.mixed && (study || /假[设設]|\bhypothes[ie]s\b/iu.test(request.question)) &&
+    if (!folder?.reading && this.mixed && (study || /假[设設]|\bhypothes[ie]s\b/iu.test(request.question)) &&
         (study !== 'verify' || !this.proposal || !requestsFolderRows(request.question))) {
       return report({ stage: 'ready', runs, folder: this.mixed.folder })
     }
@@ -404,7 +440,7 @@ export class ResearchSession {
       }
     }
     if (request.reuse && !this.reusable) changed()
-    if (!request.reuse && !request.tableFollowUp) {
+    if (!folder?.reading && !request.reuse && !request.tableFollowUp) {
       update('reading')
       const papers = await resolvePapers(request, signal)
       signal.throwIfAborted()
@@ -448,7 +484,7 @@ export class ResearchSession {
     const scope = request.samples.length ? undefined : request.implicitReading ?? sourceReadingScope(request.question)
     const lookup = scope === 'papers' && paperSearch.test(request.question)
     const localLookup = this.localOnly && lookup
-    if ((!request.innovate || request.implicitReading === 'github' || localLookup) && !request.samples.length) {
+    if (!folder?.reading && (!request.innovate || request.implicitReading === 'github' || localLookup) && !request.samples.length) {
       if (!scope) return update('ready')
       update('reading')
       const terms = lookup ? paperLookupTerms(request.question) : undefined
@@ -470,7 +506,7 @@ export class ResearchSession {
     // Publish the import receipt even when a scan has no text or a repository
     // has no events. Neither case should start a model request.
     update('starting')
-    if (!trials && !this.reusable) {
+    if (!trials && !this.reusable && !folder?.reading) {
       throw new AssistantSourceError(this.github ? 'research.github.noEventsHint' : 'research.assistant.noText')
     }
     const { client, selection } = await this.connect()

@@ -14,6 +14,7 @@ const repositories = vi.fn()
 const list = vi.fn()
 const listData = vi.fn()
 const discover = vi.fn()
+const preview = vi.fn()
 const read = vi.fn()
 const readHeader = vi.fn()
 const inspect = vi.fn()
@@ -29,6 +30,7 @@ vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
   getDesktopHost: () => ({ files: {
     listResearchResources: discover.getMockImplementation() ? discover : undefined,
+    readResearchResource: preview,
     listResearchPapers: list, listResearchData: listData, readResearchFile: read, readResearchTableHeader: readHeader, inspectResearchDataset: inspect,
   }, shell: { open } }),
 }))
@@ -93,6 +95,77 @@ afterEach(async () => {
   await worker?.close()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+})
+
+function scopedFolder(question: string) {
+  discover.mockResolvedValue({
+    resources: [
+      { name: 'src/data.py', kind: 'code', title: 'rainfall', size: 91, version: 'a'.repeat(64) },
+      { name: 'docs/paper.pdf', kind: 'paper', title: 'Rainfall bias', size: 205, version: 'b'.repeat(64) },
+      { name: 'drafts/Memo.md', kind: 'note', title: 'Schedules', size: 42, version: 'c'.repeat(64) },
+    ],
+    coverage: { directories: 4, candidates: 3, scanned: 6, skipped: 0, truncated: false },
+  })
+  return turn({ question, folderScope: 'auto', folders: ['D:\\Papers'], papers: [], localOnly: true })
+}
+
+test('an explicit folder question follows the selected paper into local reading and innovation only', async () => {
+  const evidence = { papers: [{ title: 'Paper', items: [{ text: 'Located rainfall', page: 5, paragraph: 4 }] }], incomplete: false }
+  const readEvidence = vi.fn(async () => evidence)
+  library.mockResolvedValue({ picks: [pick], titles: ['Paper'], readable: 1, readEvidence, close: vi.fn() })
+  const request = scopedFolder('查找与降水相关的论文并核查证据')
+  expect(startResearch('chat', request)).toBe(true)
+  await done()
+  expect(library).toHaveBeenCalledOnce()
+  expect(library.mock.calls[0]![1]).toEqual([{ path: 'D:\\Papers\\docs\\paper.pdf', resource: {
+    directory: 'D:\\Papers', name: 'docs/paper.pdf', version: 'b'.repeat(64),
+  } }])
+  expect(active()?.progress).toMatchObject({ stage: 'ready', paperReading: evidence, runs: [{ view: { runId: 'result' } }] })
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0]![0]).toMatchObject({ chosen: { online: false }, budget: { calls: 0, tokens: 0 } })
+  expect(create.mock.calls[0]![0].model).toBeUndefined()
+  expect(JSON.stringify(create.mock.calls)).not.toMatch(/Papers|data\.py|drafts\/|paper\.pdf|bbbbbbbb/)
+  expect(preview).not.toHaveBeenCalled()
+  expect(repositories).not.toHaveBeenCalled()
+})
+
+test('an inventory permits a targeted read on a later turn, with no re-scan or general chat fallback', async () => {
+  expect(startResearch('chat', scopedFolder('找与降水相关的资料'))).toBe(true)
+  await done()
+  const worker = active()!.worker
+  expect(preview).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  preview.mockResolvedValue({ version: 'a'.repeat(64), text: '# example\n\nrainfall = obs * 2\n', truncated: true })
+  const follow = turn({ question: '读取刚才的脚本，判断它如何计算降水', localOnly: true, resourceFollowUp: true, papers: [] })
+  expect(startResearch('other', follow)).toBe(false)
+  expect(startResearch('chat', { ...follow, request: { ...follow.request, localOnly: false } })).toBe(false)
+  expect(startResearch('chat', { ...follow, request: { ...follow.request, folders: ['D:\\Other'] } })).toBe(false)
+  expect(startResearch('chat', follow)).toBe(true)
+  await done()
+  expect(active()?.worker).toBe(worker)
+  expect(preview).toHaveBeenCalledExactlyOnceWith('D:\\Papers', 'src/data.py', 'a'.repeat(64))
+  expect(active()?.progress).toMatchObject({ folder: { reading: {
+    items: [{ name: 'src/data.py', line: 3, text: 'rainfall = obs * 2', truncated: true }],
+  } } })
+  expect(JSON.stringify(active()?.progress)).not.toMatch(/D:|aaaaaaaa|example/)
+  expect(create).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(discover).toHaveBeenCalledOnce()
+  preview.mockResolvedValue({ version: 'd'.repeat(64), text: 'rainfall = 99', truncated: false })
+  expect(startResearch('chat', follow)).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.reading).toMatchObject({ items: [], unavailable: 1 })
+  expect(JSON.stringify(active()?.progress)).not.toMatch(/rainfall =/)
+  expect(discover).toHaveBeenCalledOnce()
+})
+
+test('a topic with no metadata match does not open an unrelated folder paper or script', async () => {
+  expect(startResearch('chat', scopedFolder('查找和核查与海面气压有关的论文和脚本'))).toBe(true)
+  await done()
+  expect(active()?.progress?.folder?.reading).toMatchObject({ items: [], unmatched: true })
+  expect(preview).not.toHaveBeenCalled()
+  expect(library).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
 })
 
 test('a local folder containing only scripts and analyses returns related resources without opening an external workflow', async () => {

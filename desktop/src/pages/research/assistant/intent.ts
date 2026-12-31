@@ -31,6 +31,8 @@ export type ResearchRequest = {
   tableHeader?: string
   /** Display the current inventory without opening its source again. */
   inventoryFollowUp?: true
+  /** Reopen only the versions visible in the current local folder inventory. */
+  resourceFollowUp?: true
   /** A short question bound to the existing, in-memory table selection. */
   tableFollowUp?: true
   /** Subject omitted from the question but unambiguous in this turn's locations. */
@@ -502,6 +504,31 @@ function folderCommand(text: string) {
     (folderAction.test(tableReportRequest(text)?.analysis ?? text) && openTableStudy(text) !== 'verify')
 }
 
+// Listing a folder and reading its contents are separate intents. A reference
+// to the current inventory never authorizes public discovery or a fresh scan.
+const previousResources = /[刚剛][刚剛才]|[上前][面述一]|[这這那](?:些|批|[个個]目[录錄])|[找查搜][到出]的|[当當]前目[录錄]|\b(?:you found|found earlier|previous|above|these|those|listed|this folder|that folder)\b/iu
+const codeResource = /脚本|腳本|代[码碼]|程式|\b(?:scripts?|code)\b/iu
+const reportResource = /[报報]告|[笔筆][记記]|[说說]明|已有分析|\b(?:reports?|notes?|readme|documentation)\b/iu
+const textOperation = /[阅閱研通解]?[读讀]取?|[核查][对對查]|[复復]核|提取|[摘引]录|找出?.{0,10}反[证證]|比[较較]|[对對]比|[归歸][纳納]|梳理|[总總][结結]|分析|[综綜]合|解[释釋]|[检檢][验驗]|核[实實]|如何[计計]算|\b(?:read|review|summari[zs]e|extract|interpret|explain|compare|verify|inspect|analyse|analyze|synthesi[sz]e)\b/iu
+const namesOnly = /(?:只|仅|僅)(?:要|需)?(?:列|看|[盘盤]点|查[找询]?|[检檢]索|[筛篩][选選])|清[单單]|元[数數][据據]|文件名|[标標][题題]列表|\b(?:list only|names only|inventory only|metadata only|just list)\b/iu
+
+export function refersToFolderResources(text: string) {
+  return previousResources.test(text) && (paperSubject.test(text) || materialSubject.test(text) ||
+    codeResource.test(text) || reportResource.test(text) || /[资資]源|目[录錄]|\b(?:resources?|folder)\b/iu.test(text))
+}
+
+export function folderReadingScope(value: string) {
+  const text = discoveryTask(value)
+  if (!text || text.length > 1024 || namesOnly.test(text) || !textOperation.test(text) ||
+      folderCommand(text) || folderDenial.test(text) || forbidReading.test(text) || negative.test(text) ||
+      repositorySubject.test(text) || pathMarker.test(text) || fileMention.test(text) || withoutWebLinks(text) !== text) return
+  const papers = paperSubject.test(text)
+  const code = codeResource.test(text)
+  const notes = reportResource.test(text)
+  const all = !papers && !code && !notes && (materialSubject.test(text) || /[资資]源|\bresources?\b/iu.test(text))
+  if (all || papers || code || notes) return { papers: all || papers, code: all || code, notes: all || notes }
+}
+
 // Keep a joint folder request local, including proposals that mention PDFs.
 // A paper question on its own still uses the explicitly selected library.
 const mixedSubjects = /(?:[结結]合|[参參]考)?(?:[论論]文|文[献獻]|pdf)\s*(?:[和与與及、+]|以及)\s*(?:表格|[数數][据據])|(?:[结結]合|[参參]考)?(?:表格|[数數][据據])\s*(?:[和与與及、+]|以及)\s*(?:[论論]文|文[献獻]|pdf)|\b(?:(?:papers?|pdfs?) and (?:the )?(?:tables?|data)|(?:tables?|data) and (?:the )?(?:papers?|pdfs?))\b/iu
@@ -646,7 +673,7 @@ export function isTreeRequest(raw: string) {
 export function validTreeRequest(request: ResearchRequest) {
   return !!request.tree && request.innovate && request.localOnly && !request.sync && !request.confirmFollow &&
     !request.dataset && !request.tableHeader && !request.folderScope && !request.implicitReading &&
-    !request.inventoryFollowUp && !request.tableFollowUp && !request.samples.length && !request.folders.length &&
+    !request.resourceFollowUp && !request.inventoryFollowUp && !request.tableFollowUp && !request.samples.length && !request.folders.length &&
     !request.papers.length && !request.repositories.length && !request.materials.length &&
     !request.selectedPapers && !request.selectedRepository
 }
@@ -674,7 +701,7 @@ function treeRequest(text: string, enabled: boolean, attachments: ComposerSource
   }
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, tree, index }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, pendingResources, tree, index }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
   catalog?: boolean
   loaded?: { readable: number; repositories: readonly string[] }
@@ -685,6 +712,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   pendingColumns?: string[][]
   pendingInventory?: readonly string[]
   pendingFolder?: boolean
+  pendingResources?: boolean
 }): ResearchRoute | undefined {
   const input = raw.trim()
   if (!input && !attachments.length) return
@@ -708,6 +736,18 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     attachments.some(file => file.isDirectory || /\.pdf$/i.test(file.path ?? '') || /\.pdf$/i.test(file.name ?? '')))
   if (!attachments.length && pendingInventory && tableReportRequest(text)?.follow) {
     return problem('research.assistant.reportNeeds')
+  }
+  if (pendingResources && pendingFolder && !attachments.length && refersToFolderResources(commands)) {
+    if (pathMarker.test(text) || commands !== localText || fileMention.test(text) || datasetFile.test(localText) ||
+        folderCommand(discoveryTask(commands)) || folderDenial.test(discoveryTask(commands)) ||
+        forbidReading.test(commands) || negative.test(commands) || repositorySubject.test(commands) || commands.length > 1024) return problem()
+    if (folderReadingScope(text)) {
+      return {
+        type: 'local', innovate: enabled, resourceFollowUp: true, question: text,
+        localOnly: true, reuse: false, sync: false, confirmFollow: false,
+        samples: [], folders: [], papers: [], materials: [], repositories: [],
+      }
+    }
   }
   if (pendingInventory && !attachments.length && !fileMention.test(text) && !datasetFile.test(localText) &&
       !isCommand(commands, true) && !codingTask.test(commands) && !editFile.test(commands) && !repairTask.test(commands) &&
@@ -779,8 +819,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const study = !isCommand(commands, table) && !chatOnly.test(commands) && !codingTask.test(commands) &&
     !editFile.test(commands) && !negative.test(commands)
   const tableSource = study && (/\.[ct]sv\b/i.test(commands) || tableAttachment)
-  const folderSearch = pathMarker.test(text) && folderLookup.test(text) && (resourceCue.test(text) || otherAssets.test(text))
-  const deniedFolder = pathMarker.test(text) && (paperSubject.test(commands) || resourceCue.test(commands) || otherAssets.test(commands)) &&
+  const folderSearch = pathMarker.test(text) && (folderLookup.test(text) || !fileMention.test(text) && paperSearch.test(text)) &&
+    (resourceCue.test(text) || otherAssets.test(text) || paperSubject.test(text))
+  const deniedFolder = !fileMention.test(text) && pathMarker.test(text) &&
+    (paperSubject.test(commands) || resourceCue.test(commands) || otherAssets.test(commands)) &&
     (negative.test(commands) || forbidReading.test(commands))
   const protectedTurn = localOnly || explicitImport || tableSource || condition || mixedInput || folderSearch || deniedFolder ||
     (!!source && (enabled || study && studyInstruction(commands, attachments)))
@@ -887,7 +929,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
       const filePrompt = !prefix && folder[0] === folder[1] && /\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
       const surrounding = prefix + ' ' + suffix
-      const resourceLocation = (resourceCue.test(surrounding) || otherAssets.test(surrounding)) && !folderCommand(discoveryTask(surrounding)) &&
+      const resourceLocation = (resourceCue.test(surrounding) || otherAssets.test(surrounding) || folderSearch && paperSubject.test(surrounding)) && !folderCommand(discoveryTask(surrounding)) &&
         !datasetFile.test(path) && !/\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@') ||
           isFolderStudy(surrounding, true) || resourceLocation || restrictedFolder) &&
@@ -930,7 +972,9 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const assetLookup = folderSearch && !attachments.length &&
     (request.folders.length || /目[录錄]|文件[夹夾]|資料夾|\b(?:folder|directory)\b/iu.test(request.question)) &&
     (otherAssets.test(request.question) || /[资資][源料]|素材|[线線]索/u.test(request.question))
-  if (restrictedFolder || discover || assetLookup) {
+  const paperLookup = (folderSearch || droppedDirectory && paperSearch.test(request.question)) &&
+    request.folders.length && (paperSubject.test(request.question) || paperSubject.test(commands)) && !importPaper.test(commands)
+  if (restrictedFolder || discover || assetLookup || paperLookup) {
     const folder = request.folders[0]
     const task = discoveryTask(request.question)
     if (!folder || invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||

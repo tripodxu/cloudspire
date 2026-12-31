@@ -17,7 +17,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import { clearResearch, setResearchEnabled, stageRepository, startResearch, unstagePapers, useResearchChannel } from './channel'
-import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
+import { hasResearchSource, isFolderStudy, refersToFolderResources, planResearch, requestsFolderRows, isTreeRequest, spacedDirectoryRoot, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 import { requestsPoint, requestsTimeChange } from './tableScope'
 
@@ -180,13 +180,15 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
-      pendingInventory, pendingFolder: !!folder, index: slot?.index, catalog: enabled && (!sessionId || !!slot?.workspace),
+      pendingInventory, pendingFolder: !!folder, pendingResources: !!folder?.resources,
+      index: slot?.index, catalog: enabled && (!sessionId || !!slot?.workspace),
     })
   }
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
     const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
     if (staged || isTreeRequest(message) || (folder && isFolderStudy(message)) ||
+        (folder?.resources && refersToFolderResources(message)) ||
         (pendingInventory && (requestsPoint(message) || requestsTimeChange(message)))) return true
     if (pendingTrial || pendingTable || (!attachments.length && asksForRows(message)) || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
@@ -197,7 +199,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   // belongs to the new chat. Even a paused trial can hold paths from the old one.
   function canStartFresh(request: ResearchRequest) {
     return !request.reuse && !request.atNode && !request.selectedPapers && !request.selectedRepository &&
-      !request.inventoryFollowUp && !request.tableFollowUp && request.samples !== pendingTrial?.samples &&
+      !request.resourceFollowUp && !request.inventoryFollowUp && !request.tableFollowUp && request.samples !== pendingTrial?.samples &&
       !(request.tree && !request.question && slot?.index)
   }
 
@@ -221,7 +223,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
         useServerConnectionStore.getState().activeProfileId !== profile ||
         useServerConnectionStore.getState().switching || useServerConnectionStore.getState().activeMode !== 'local') return false
     const current = useResearchChannel.getState().active
-    if ((request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== current?.progress) return false
+    if ((request.resourceFollowUp || request.inventoryFollowUp || request.tableFollowUp) && slot?.progress !== current?.progress) return false
     if (sessionId && request.innovate && (!current?.enabled || current.sessionId !== id)) return false
     if (sessionId && sessionId !== id) {
       if (!canStartFresh(request) || current?.worker || current?.index) return false

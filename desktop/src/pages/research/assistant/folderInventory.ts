@@ -2,6 +2,7 @@ import { getDesktopHost } from '@/lib/desktopHost'
 import { hasDatasetName, type ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
 import { resourceKind, resourcePath } from '@/lib/desktopHost/researchResources'
 import type { FolderDiscovery } from './folderDiscovery'
+import type { FolderReading } from './folderReading'
 import { AssistantSourceError } from './sources'
 import { tableHeaderFields } from './tableHeader'
 
@@ -14,6 +15,7 @@ export type FolderInventory = {
   paperNames?: string[]
   resources?: FolderDiscovery['resources']
   coverage?: FolderDiscovery['coverage']
+  reading?: FolderReading
 }
 
 const tableFile = /\.[ct]sv$/i
