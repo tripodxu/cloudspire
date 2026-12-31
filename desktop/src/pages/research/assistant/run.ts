@@ -15,6 +15,8 @@ import type { PaperReading } from './paperReading'
 import { comparisonPassages, paperLookupTerms } from './passageMatch'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
+import type { ResearchWorkspace } from './workspace'
+import { ResearchRecord } from './researchRecord'
 
 type Papers = Awaited<ReturnType<typeof openAssistantPapers>>
 type GitHub = Awaited<ReturnType<typeof openAssistantGitHub>>
@@ -44,6 +46,7 @@ export type Progress = {
   paperReading?: PaperReading
   repositoryReading?: RepositoryReading[]
   error?: TranslationKey
+  recordError?: TranslationKey
   model?: string
 }
 
@@ -104,12 +107,36 @@ export class ResearchSession {
   private results: BoundRun[] = []
   client?: BrainstormClient
   selection?: SelectionView
-  constructor(private readonly id: string, private readonly onLost: () => void) {}
+  private record?: ResearchRecord
+  private recordError?: TranslationKey
+  private unsubscribe?: () => void
+  private running = false
+  constructor(private readonly id: string, private readonly onLost: () => void, private workspace?: ResearchWorkspace) {}
+
+  joinWorkspace(workspace: ResearchWorkspace) {
+    if (!this.closed && !this.client) this.workspace = workspace
+  }
 
   // Keep paths out of rendered progress. A follow-up uses the selected
   // files, never a fresh enumeration of a directory that may have changed.
   get folderTables() { return this.folderSelection?.slice() }
   get folderHypothesis() { return this.proposal }
+  get treeIndex() { return this.record?.current }
+
+  async recordResults(runs: BoundRun[], question?: string) {
+    const client = this.client
+    if (!client || this.selection?.treeVersion !== 1 || this.closed) return
+    this.record ??= new ResearchRecord(client, this.controller.signal)
+    try {
+      await this.record.record(runs.map(run => run.view), question)
+      this.recordError = undefined
+    } catch (error) {
+      this.controller.signal.throwIfAborted()
+      // An expired tree revision must not hide an otherwise valid report.
+      this.recordError = messageFor(error)
+    }
+    return this.recordError
+  }
 
   // Use the latest in-session review on the next tree request. A result from
   // another run or a stale tab cannot replace the current selection.
@@ -147,7 +174,9 @@ export class ResearchSession {
   }
 
   private async dispose() {
-    await this.client?.close()
+    this.unsubscribe?.()
+    if (this.client && this.workspace) await this.workspace.detach(this.client, this.running)
+    else await this.client?.close()
     await this.github?.close()
     await this.papers?.close()
     this.excerpts = []
@@ -168,11 +197,23 @@ export class ResearchSession {
     const signal = this.controller.signal
     signal.throwIfAborted()
     if (!this.client) {
-      this.client = new BrainstormClient(this.id, this.lost)
-      const selection = await this.client.enable()
+      if (this.workspace) {
+        const study = await this.workspace.connect(!!(this.papers || this.github), this.lost, signal)
+        this.client = study.client
+        this.selection = study.selection
+      } else {
+        this.client = new BrainstormClient(this.id, this.lost)
+        this.selection = await this.client.enable()
+      }
       signal.throwIfAborted()
-      if (selection.sessionId !== this.id) changed()
-      this.selection = selection
+      if (this.selection.sessionId !== this.id) changed()
+      this.unsubscribe = this.client.onSourceLoss(notice => {
+        if (notice?.kind === 'github' && (!this.github ||
+            (notice.sourceId && !this.github.ids.includes(notice.sourceId)))) return
+        if (notice?.kind === 'paper' && !this.papers) return
+        if (notice?.kind === 'run' && !this.results.some(run => notice.runs.includes(run.view.runId))) return
+        this.lost()
+      })
     }
     if (!this.selection || this.client.closed) changed()
     return { client: this.client, selection: this.selection }
@@ -203,6 +244,7 @@ export class ResearchSession {
     const update = (stage: Progress['stage'], model?: string) => {
       signal.throwIfAborted()
       report({ stage, loaded: this.loaded, runs: [...runs], model,
+        ...(this.recordError && { recordError: this.recordError }),
         ...(stage === 'ready' && folder && { folder }),
         ...(stage === 'ready' && tables && { tables }),
         ...(stage === 'ready' && paperReading && { paperReading }) })
@@ -211,11 +253,11 @@ export class ResearchSession {
     if (request.tree || request.atNode) {
       if (!validTreeRequest(request) || (request.reuse && !this.reusable)) changed()
       update('starting')
-      const { client, selection } = await this.connect()
+      const { selection } = await this.connect()
       signal.throwIfAborted()
       if (selection.treeVersion !== 1) changed()
-      client.onSourceLoss(this.lost)
       if (request.reuse) runs.push(...this.results)
+      if (request.question && !request.atNode && !this.treeIndex) await this.recordResults(runs, request.question)
       return update('ready')
     }
     this.localOnly ||= request.localOnly
@@ -348,14 +390,18 @@ export class ResearchSession {
       signal.throwIfAborted()
       // Each module activation advances the same CAS revision. The brainstorm
       // grant snapshots picks, so activate it only after choosing exact editions.
-      if (papers.length) this.papers = await openAssistantPapers(this.id, papers, signal, this.lost)
+      if (papers.length || request.selectedPapers) {
+        this.papers = await openAssistantPapers(this.id, papers, signal, this.lost, request.selectedPapers)
+      }
       signal.throwIfAborted()
       this.loaded = {
         titles: this.papers?.titles ?? [], readable: this.papers?.readable ?? 0, repositories: [], incomplete: false,
       }
       if (request.repositories.length) {
         update('github')
-        this.github = await openAssistantGitHub(this.id, request.repositories, request.sync, signal, this.lost)
+        this.github = await openAssistantGitHub(this.id, request.repositories, request.sync, signal, this.lost, {
+          subscriptionId: request.selectedRepository?.subscriptionId, cacheOnly: request.cacheOnly,
+        })
         signal.throwIfAborted()
         this.loaded = {
           ...this.loaded, repositories: this.github.names, incomplete: this.github.incomplete, inserted: this.github.inserted,
@@ -409,8 +455,6 @@ export class ResearchSession {
     }
     const { client, selection } = await this.connect()
     signal.throwIfAborted()
-    client.onSourceLoss(this.lost)
-    signal.throwIfAborted()
     if (trials && selection.localTrialVersion !== 1) changed()
     const inputs = trials ?? [prepareStudy({
       ...request, materials: localLookup ? [] : this.excerpts, localOnly: this.localOnly,
@@ -423,6 +467,7 @@ export class ResearchSession {
     for (const input of inputs) {
       signal.throwIfAborted()
       update('working', label)
+      this.running = true
       let view = await client.create(input)
       while (view.status === 'running') {
         signal.throwIfAborted()
@@ -432,12 +477,16 @@ export class ResearchSession {
         view = await client.get(view.runId)
       }
       signal.throwIfAborted()
+      this.running = false
       if (!client.current(view.runId)) changed()
       runs.push({ view, model: input.model, label: trials ? input.materials[0]?.title : undefined })
       if (view.status !== 'completed') break
     }
     if ((tables || folder) && this.papers && runs[0]?.view.status === 'completed') this.paperOverview = runs[0]
     this.results = runs
+    if (request.innovate && runs.some(run => run.view.report && run.view.status === 'completed')) {
+      await this.recordResults(runs)
+    }
     update('ready', label)
   }
 }

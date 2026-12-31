@@ -1,3 +1,4 @@
+import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
@@ -14,6 +15,8 @@ export type ResearchRequest = {
   reuse: boolean
   question: string
   papers: PaperInput[]
+  selectedPapers?: SourceSelection[]
+  selectedRepository?: { name: string; subscriptionId: string }
   folders: string[]
   /** One local data directory, or a location whose contents have not yet been classified. */
   folderScope?: 'data' | 'auto'
@@ -29,6 +32,8 @@ export type ResearchRequest = {
   implicitReading?: 'papers' | 'github'
   materials: RunInput['materials']
   sync: boolean
+  /** An explicit offline restriction also forbids scheduling a new watch. */
+  cacheOnly?: true
   confirmFollow: boolean
   localOnly: boolean
   tree?: boolean
@@ -578,7 +583,8 @@ export function validTreeRequest(request: ResearchRequest) {
   return !!request.tree && request.innovate && request.localOnly && !request.sync && !request.confirmFollow &&
     !request.dataset && !request.tableHeader && !request.folderScope && !request.implicitReading &&
     !request.inventoryFollowUp && !request.tableFollowUp && !request.samples.length && !request.folders.length &&
-    !request.papers.length && !request.repositories.length && !request.materials.length
+    !request.papers.length && !request.repositories.length && !request.materials.length &&
+    !request.selectedPapers && !request.selectedRepository
 }
 
 function treeRequest(text: string, enabled: boolean, attachments: ComposerSource[], reuse: boolean, index?: TreeIndex): ResearchRoute {
@@ -597,7 +603,9 @@ function treeRequest(text: string, enabled: boolean, attachments: ComposerSource
     return problem('research.tree.questionOnly')
   }
   return {
-    type: 'local', innovate: true, tree: true, localOnly: true, reuse, question, atNode,
+    type: 'local', innovate: true, tree: true, localOnly: true, question, atNode,
+    // A new named project must not reopen the previous report or inherit its runs.
+    reuse: reuse && (!index || !!atNode || !question),
     papers: [], folders: [], repositories: [], materials: [], samples: [], sync: false, confirmFollow: false,
   }
 }
@@ -870,7 +878,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   if (!wantsReading && !wantsFollow && !hasSamples && !pasted && supplied &&
       sourceReadingScope(request.question, supplied) === supplied) {
     request.implicitReading = supplied
-    if (supplied === 'github') request.localOnly = true
+    if (supplied === 'github' && !enabled) request.localOnly = true
   }
   if (followUp === 'papers' && localOnly && paperSearch.test(commands)) request.implicitReading = 'papers'
   const unresolvedPath = invalid || pathMarker.test(request.question) || fileMention.test(request.question.replace(/https?:\/\/\S+/gi, ''))
@@ -912,8 +920,10 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     request.reuse = true
   }
   if (request.question.length > 1024) return problem('research.brainstorm.invalid')
-  request.confirmFollow = hasGitHub && !wantsFollow
-  // An inferred activity question can only use local events after confirmation.
+  // In research mode only a repository explicitly named by the user can be
+  // added to the local watchlist. Ordinary chat keeps the existing consent step.
+  if (hasGitHub && localOnly) request.cacheOnly = true
+  request.confirmFollow = hasGitHub && !wantsFollow && !enabled && !request.cacheOnly
   request.sync = hasGitHub && !request.localOnly && (enabled || ((wantsFollow || wantsLibrary) && sync.test(request.question)))
   // A command names the sources. Keep any separate research question verbatim.
   if (hasGitHub) request.question = fragments.filter(line => !repositoryCommand.test(line)).join('\n').trim()

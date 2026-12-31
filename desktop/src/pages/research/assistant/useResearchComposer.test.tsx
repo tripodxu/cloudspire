@@ -1,8 +1,9 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { preloadAllLocales, t, translate } from '@/i18n'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { clearResearch, useResearchChannel } from './channel'
+import { PAPERS_TAB_ID, GITHUB_TAB_ID, useTabStore } from '@/stores/tabStore'
 import type { ResearchSession } from './run'
 import { useResearchComposer } from './useResearchComposer'
 
@@ -14,6 +15,50 @@ vi.mock('@/lib/desktopRuntime', async original => ({
 afterEach(() => {
   cleanup()
   clearResearch('chat')
+})
+
+it('preserves the same live research when browsing sources and drops it before another conversation', async () => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const tabs = useTabStore.getState()
+  tabs.openTab('chat', 'Project')
+  const close = vi.fn(async () => {})
+  const worker = { close, reusable: true } as unknown as ResearchSession
+  useResearchChannel.setState({ active: { sessionId: 'chat', enabled: true, worker, busy: true } })
+  const { result, rerender } = renderHook(({ visible }) => useResearchComposer({
+    eligible: true, visible, sessionId: 'chat', workDir: '/project', generation: '1',
+  }), { initialProps: { visible: true } })
+  try {
+    act(() => tabs.openTab(PAPERS_TAB_ID, 'Papers', 'papers'))
+    rerender({ visible: false })
+    act(() => tabs.openTab(GITHUB_TAB_ID, 'GitHub', 'github'))
+    await act(async () => { tabs.setActiveTab('chat') })
+    rerender({ visible: true })
+    expect(close).not.toHaveBeenCalled()
+    expect(result.current.enabled).toBe(true)
+    expect(useResearchChannel.getState().active?.worker).toBe(worker)
+    act(() => tabs.openTab('other', 'Unrelated'))
+    expect(useResearchChannel.getState().active).toBeUndefined()
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    act(() => useTabStore.setState({ tabs: [], activeTabId: null }))
+  }
+})
+
+it.each([true, false])('links directly to the agent plan and never describes an incomplete write as saved (confirmed=%s)', confirmed => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, index: { id: 'project', nodeIds: ['root', 'plan'] },
+    agent: { id: 'current', lifetime: new AbortController(), error: confirmed ? undefined : 'research.tree.unsaved' },
+  } })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  render(<>{result.current.notice}</>)
+  const saved = t('research.workspace.recorded', { count: 2 })
+  if (!confirmed) expect(screen.queryByText(saved)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: confirmed ? saved : t('research.tree.unsaved') }))
+  expect(useResearchChannel.getState().openPanel).toBe('chat')
+  useResearchChannel.setState({ openPanel: undefined })
 })
 
 function composer(readable: number, repositories: string[]) {

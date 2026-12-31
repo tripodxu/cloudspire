@@ -1636,6 +1636,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
 
     const targetChatState = useChatStore.getState().sessions[targetSessionId]?.chatState ?? 'idle'
+    if (route?.type === 'agent' && targetSessionId !== activeTabId) setResearchEnabled(targetSessionId, true)
     if (route?.type === 'local') {
       if (targetSessionId !== activeTabId) setPreparingTurn(targetSessionId, false)
       if (targetChatState !== 'idle' || !research.submit(targetSessionId, route)) {
@@ -1657,10 +1658,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         displayAttachments: visibleAttachmentPayload,
       })
     }
-    if (route?.type !== 'local') {
-      clearResearch(targetSessionId, true)
-      if (route?.type === 'agent' && targetSessionId !== activeTabId) setResearchEnabled(targetSessionId, true)
-    }
+    if (!route && targetChatState === 'idle') clearResearch(targetSessionId, true)
     if (text && route?.type !== 'local') {
       promptHistory.recordSubmission(
         { text: input, mentions },

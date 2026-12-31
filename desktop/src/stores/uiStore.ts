@@ -332,6 +332,7 @@ export type NewSessionDraft = {
 
 /** A workspace action the draft composer should perform after it assigns a session. */
 export type DraftWorkspaceAction = 'toggle-side' | 'toggle-bottom' | 'toggle-fullscreen'
+  | 'research-papers' | 'research-github' | 'research-brainstorm'
 
 export type DraftWorkspaceRequest = {
   action: DraftWorkspaceAction

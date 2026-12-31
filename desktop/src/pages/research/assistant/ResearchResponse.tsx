@@ -444,10 +444,13 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && folder && progress?.paperReading && <h3 className="text-sm font-semibold">{t('research.assistant.passages')}</h3>}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined && !tested ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}
+      {!busy && progress?.recordError && <p role="alert" className="text-xs text-[var(--color-error)]">
+        {t('research.tree.unsaved')} {t(progress.recordError)}
+      </p>}
       {!busy && !progress?.error && slot.enabled && worker?.client && worker.selection?.treeVersion === 1 && <ResearchTreeLauncher
         client={worker.client} selection={worker.selection} runs={progress?.runs.map(run => run.view) ?? []}
         initialQuestion={request?.tree ? request.question : undefined} openInitially={request?.tree}
-        atNode={request?.atNode} onReturn={index => rememberTree(worker, index)}
+        recorded={slot.index} atNode={request?.atNode} onReturn={index => rememberTree(worker, index)}
         allowModel={modelMatches && !worker.restricted} />}
       {!busy && worker?.client && worker.selection && progress?.runs.map(run => (
         <div key={run.view.runId} className="min-w-0 space-y-2">

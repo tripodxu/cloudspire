@@ -504,16 +504,12 @@ describe('ChatInput file mentions', () => {
       expect(mocks.researchRun).not.toHaveBeenCalled()
     })
 
-    it.each(['button', 'prefix'])('opens a local research tree via %s without sending the question to chat or prompt history', async route => {
+    it('uses one switch and honors an explicit local tree question without a second setting or chat send', async () => {
       render(<ChatInput compact />)
       const question = 'How do wetland label definitions vary by region?'
       fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
-      const tree = screen.getByRole('button', { name: 'Research tree' })
-      if (route === 'button') {
-        fireEvent.click(tree)
-        expect(tree).toHaveAttribute('aria-pressed', 'true')
-      }
-      setComposerText(route === 'button' ? question : '研究树：' + question)
+      expect(screen.queryByRole('button', { name: 'Research tree' })).not.toBeInTheDocument()
+      setComposerText('研究树：' + question)
       expect(screen.getByTestId('prompt-optimize-button')).toBeDisabled()
       fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
       await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
@@ -522,7 +518,7 @@ describe('ChatInput file mentions', () => {
       })
       expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
-      expect(tree).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).toBeChecked()
       expect(getComposerText()).toBe('')
     })
 

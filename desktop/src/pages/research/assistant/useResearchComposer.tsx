@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Network } from 'lucide-react'
+import { X } from 'lucide-react'
+import { StatusDot } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { Switch } from '@/components/ui/Switch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useTranslation } from '@/i18n'
@@ -12,7 +14,7 @@ import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTabStore } from '@/stores/tabStore'
 import type { RuntimeSelection } from '@/types/runtime'
-import { clearResearch, setResearchEnabled, startResearch, useResearchChannel } from './channel'
+import { clearResearch, setResearchEnabled, stageRepository, startResearch, unstagePapers, useResearchChannel } from './channel'
 import { hasResearchSource, isFolderStudy, planResearch, requestsFolderRows, isTreeRequest, withoutLocalDirectives, type ComposerSource, type ResearchRequest } from './intent'
 import { inventoryQuestion } from './inventoryScope'
 import { requestsPoint, requestsTimeChange } from './tableScope'
@@ -39,11 +41,12 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
   const providers = useProviderStore(s => s.providers)
   const slot = useResearchChannel(s => sessionId && s.active?.sessionId === sessionId ? s.active : undefined)
   const [armedDraft, armDraft] = useState<string>()
-  const [treeScope, chooseTree] = useState<string>()
   const scope = JSON.stringify([generation, profile, workDir, sessionId])
   const owner = useRef<{ id: string; scope: string }>()
   const enabled = available && (sessionId ? !!slot?.enabled : armedDraft === scope)
-  const tree = enabled && treeScope === scope
+  const picks = enabled ? slot?.picks : undefined
+  const repository = enabled ? slot?.repository : undefined
+  const staged = !!(picks?.length || repository)
   const selection = !available ? null : runtime ?? resolveActiveProviderRuntimeSelection(
     providerId, providerName, providers, defaultModel,
   )
@@ -52,26 +55,41 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     ? { provider: provider.name, model: selection.modelId.replace(/\[(?:1|2)m\]/gi, '') } : undefined
 
   useLayoutEffect(() => {
+    if (sessionId || !visible || !enabled) return
+    const draft = Symbol()
+    useResearchChannel.setState({ draft })
+    return () => {
+      if (useResearchChannel.getState().draft === draft) useResearchChannel.setState({ draft: undefined })
+    }
+  }, [enabled, sessionId, visible])
+
+  useLayoutEffect(() => {
     if (!sessionId) return
     if (owner.current?.id === sessionId && owner.current.scope !== scope) clearResearch(sessionId)
-    if (!available || !visible) {
+    if (!available) {
       clearResearch(sessionId)
       return
     }
-    // A cleared transcript or a change of worktree/profile ends this scope.
-    // StrictMode can immediately remount the same chat on its first render.
+    // Library, GitHub, context and settings cover the same chat. Only a
+    // different chat, a closed owner, or a scope change ends its live work.
     const binding = { id: sessionId, scope }
     owner.current = binding
+    function retained(state: ReturnType<typeof useTabStore.getState>) {
+      if (state.activeTabId === sessionId) return true
+      const foreground = state.tabs.find(tab => tab.sessionId === state.activeTabId)
+      return foreground && foreground.type !== 'session' &&
+        state.tabs.some(tab => tab.sessionId === sessionId && tab.type === 'session')
+    }
     const unsubscribe = useTabStore.subscribe(state => {
-      if (state.activeTabId !== sessionId) clearResearch(sessionId)
+      if (!retained(state)) clearResearch(binding.id)
     })
     return () => {
       unsubscribe()
       queueMicrotask(() => {
-        if (owner.current === binding) clearResearch(sessionId)
+        if (owner.current === binding && !retained(useTabStore.getState())) clearResearch(binding.id)
       })
     }
-  }, [sessionId, available, scope, visible])
+  }, [sessionId, available, scope])
 
   const pendingTrial = slot?.progress?.error === 'research.assistant.trialNeeds' ? slot.turn?.request : undefined
   const folder = slot?.progress?.folder
@@ -103,6 +121,16 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       }
       return
     }
+    if (staged) {
+      const route = planResearch({ text, attachments, workDir, enabled, reuse: true })
+      if (route?.type !== 'local' || !route.reuse || attachments.length || route.tree) {
+        return { type: 'error', key: 'research.workspace.scopeConflict' } as const
+      }
+      return {
+        ...route, reuse: false, selectedPapers: picks, selectedRepository: repository,
+        repositories: repository ? [repository.name] : [],
+      }
+    }
     if (!attachments.length && asksForRows(text)) {
       const paths = slot?.worker?.folderTables
       if (!paths || folder?.more) return { type: 'error', key: folder?.more
@@ -119,13 +147,13 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
-      pendingInventory, pendingFolder: !!folder, tree, index: slot?.index,
+      pendingInventory, pendingFolder: !!folder, index: slot?.index,
     })
   }
 
   function protectDraft(text: string, attachments: ComposerSource[] = []) {
     const message = text.replace(/^\s*\/btw(?:\s+|$)/i, '')
-    if (tree || isTreeRequest(message) || (folder && isFolderStudy(message)) ||
+    if (staged || isTreeRequest(message) || (folder && isFolderStudy(message)) ||
         (pendingInventory && (requestsPoint(message) || requestsTimeChange(message)))) return true
     if (pendingTrial || pendingTable || (!attachments.length && asksForRows(message)) || (pendingInventory && inventoryQuestion(message, pendingInventory))) return true
     if (!attachments.length && !hasResearchSource(text, reuse)) return false
@@ -143,9 +171,9 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const bound = useSessionRuntimeStore.getState().selections[id]
     if (request.innovate && selection && bound &&
         (bound.providerId !== selection.providerId || bound.modelId !== selection.modelId)) return false
+    if (request.innovate && !sessionId) setResearchEnabled(id, true)
     if (!startResearch(id, { request, language, target })) return false
     if (!sessionId) armDraft(undefined)
-    chooseTree(undefined)
     return true
   }
 
@@ -155,26 +183,59 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
       <span className="inline-flex shrink-0 items-center px-1.5">
         <Switch size="sm" checked={enabled} label={title} labelHidden={compact}
           onChange={value => {
-            chooseTree(undefined)
             if (sessionId) setResearchEnabled(sessionId, value)
             else armDraft(value ? scope : undefined)
           }} />
       </span>
     </Tooltip>
   )
+  const modules = slot?.modules
+  const partial = sessionId && (!modules || Object.values(modules).includes('unavailable'))
+  const connecting = modules && Object.values(modules).includes('connecting')
+  const model = target && target.provider + ' · ' + target.model
   const notice = enabled && (
-    <div className="mx-1 mb-1 rounded-[var(--radius-control)] bg-[var(--color-brand-soft)] px-2.5 py-1.5 text-xs leading-5 text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
-      {compact && <span className="font-medium text-[var(--color-text-primary)]">{title} · </span>}
-      <span>{tree ? t('research.tree.prompt') : target ? t('research.assistant.share', { model: target.provider + ' · ' + target.model }) : t('research.assistant.local')}</span>
-      <Button size="sm" variant={tree ? 'tonal' : 'ghost'} aria-pressed={tree} disabled={!!slot?.busy}
-        icon={<Network size={14} strokeWidth={1.75} aria-hidden="true" />} onClick={() => chooseTree(tree ? undefined : scope)}>
-        {t('research.tree.title')}
-      </Button>
+    <div className="mx-2 mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-[var(--color-text-secondary)]">
+      <details className="min-w-0 flex-1 basis-52">
+        <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          <StatusDot tone={partial ? 'warning' : connecting ? 'info' : 'brand'} pulse={connecting} />
+          <span className="shrink-0 font-medium text-[var(--color-text-primary)]">
+            {partial ? t('research.workspace.unavailable') : connecting ? t('research.workspace.connecting')
+              : compact ? title : !sessionId ? t('research.workspace.draft') : t('research.workspace.ready')}
+          </span>
+          <span className="truncate">{model ? t('research.workspace.model', { model }) : t('research.assistant.local')}</span>
+        </summary>
+        <div className="mt-1 space-y-1 [overflow-wrap:anywhere]">
+          <p>{t('research.workspace.auto')}</p>
+          {model && <p>{t('research.assistant.share', { model })}</p>}
+          <p>{t('research.workspace.policy')}</p>
+        </div>
+      </details>
+      {partial && sessionId && <Button variant="ghost" size="sm" disabled={connecting || slot?.busy}
+        onClick={() => slot?.workspace ? void slot.workspace.retry() : setResearchEnabled(sessionId, true)}>
+        {t('common.retry')}
+      </Button>}
+      {sessionId && slot?.agent && !slot.agent.recording && (slot.index || slot.agent.error) && (
+        <Button variant="ghost" size="sm" className="min-w-0 max-w-full"
+          onClick={() => useResearchChannel.setState({ openPanel: sessionId })}>
+          <span className="truncate">{slot.agent.error ? t('research.tree.unsaved')
+            : t('research.workspace.recorded', { count: slot.index!.nodeIds.length })}</span>
+        </Button>
+      )}
+      {sessionId && repository && <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-brand-soft)] ps-2 text-[var(--color-on-brand-soft)]">
+        <span className="truncate" dir="ltr">{repository.name}</span>
+        <IconButton size="xs" label={t('research.workspace.removeRepo')} onClick={() => stageRepository(sessionId)}
+          icon={<X size={13} strokeWidth={1.75} />} />
+      </span>}
+      {sessionId && picks?.length ? <span className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-brand-soft)] ps-2 text-[var(--color-on-brand-soft)]">
+        {t('research.workspace.picks', { count: picks.length })}
+        <IconButton size="xs" label={t('research.workspace.removePicks')} onClick={() => unstagePapers(sessionId)}
+          icon={<X size={13} strokeWidth={1.75} />} />
+      </span> : null}
     </div>
   )
   // The inventory can answer questions only about the already displayed metadata.
   const placeholder = !available || !visible ? undefined
-    : tree ? t('research.tree.ask')
+    : staged ? t('research.assistant.followup')
     : pendingTable ? t('research.assistant.tableFollowup')
     : pendingTrial ? t('research.assistant.trialFollowup')
     : slot?.progress?.dataset || slot?.progress?.tableHeader || folder ? t('research.assistant.nextSource')

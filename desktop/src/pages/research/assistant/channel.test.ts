@@ -21,7 +21,7 @@ const create = vi.fn()
 const close = vi.fn()
 const open = vi.fn()
 const events: string[] = []
-let lose: () => void
+let lose: (event?: { kind: 'github' | 'paper' | 'run'; sourceId?: string; runs: string[] }) => void
 let selection: SelectionView
 
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
@@ -681,6 +681,21 @@ test('never accepts a source operation disguised as a tree or a stale node after
   expect(create).not.toHaveBeenCalled()
 })
 
+test('a bare tree route reopens an indexed plan in this chat without requiring a previous materials run', async () => {
+  selection.treeVersion = 1
+  const index = { id: 'project', nodeIds: ['root', 'trial'] }
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, index, agent: { id: 'recent', lifetime: new AbortController() },
+  } })
+  expect(startResearch('chat', turn({ tree: true, localOnly: true, papers: [] }))).toBe(true)
+  await done()
+  expect(active()?.index).toEqual(index)
+  expect(events).toEqual(['selection'])
+  expect(startResearch('chat', turn({ tree: true, localOnly: true, papers: [], question: 'Other project' }))).toBe(true)
+  await done()
+  expect(active()?.index).toBeUndefined()
+})
+
 test('a numbered follow-up keeps a question-only worker alive and rejects a stale tab or a switched project', async () => {
   selection.treeVersion = 1
   const first = turn({ tree: true, papers: [], localOnly: true })
@@ -763,7 +778,31 @@ test('a directory question resolves its local PDFs and displays the original rea
   expect(create).not.toHaveBeenCalled()
 })
 
-test.each([false, true])('implicit repository updates require confirmation and only read local activity (innovation %s)', async enabled => {
+test('unrelated repository and manual-run revocations do not discard a separate active report', async () => {
+  startResearch('chat', turn({ repositories: ['org/x'], papers: [] }))
+  await done()
+  const original = active()?.progress
+  expect(original?.runs.length).toBe(1)
+  lose({ kind: 'github', sourceId: 'unrelated', runs: [] })
+  lose({ kind: 'run', runs: ['manual'] })
+  expect(active()?.progress).toBe(original)
+  lose({ kind: 'github', sourceId: 'chosen', runs: [] })
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+})
+
+test('an explicit local-only repository request cannot schedule new network work', async () => {
+  const route = planResearch({ text: '仅本机 https://github.com/org/x 有哪些更新？',
+    enabled: true, workDir: '', attachments: [], reuse: false })
+  if (route?.type !== 'local') throw new Error('Expected the local GitHub cache')
+  repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], incomplete: false,
+    readEvidence: async () => [], close: vi.fn(async () => {}) })
+  expect(startResearch('chat', turn(route))).toBe(true)
+  await done()
+  expect(repositories.mock.calls[0]![5]).toMatchObject({ cacheOnly: true })
+  expect(create).not.toHaveBeenCalled()
+})
+
+test.each([false, true])('repository updates use the research switch or await confirmation in ordinary chat (%s)', async enabled => {
   const route = planResearch({
     text: 'https://github.com/org/x What changed?', enabled, workDir: '', attachments: [], reuse: false,
   })
@@ -773,12 +812,14 @@ test.each([false, true])('implicit repository updates require confirmation and o
   repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], readEvidence, close: vi.fn() })
   expect(startResearch('chat', turn(route))).toBe(true)
   expect(active()?.enabled).toBe(enabled)
-  expect(active()?.turn?.request.confirmFollow).toBe(true)
-  expect(repositories).not.toHaveBeenCalled()
-  confirmFollow('chat')
+  expect(active()?.turn?.request.confirmFollow).toBe(!enabled)
+  if (!enabled) {
+    expect(repositories).not.toHaveBeenCalled()
+    confirmFollow('chat')
+  }
   await done()
   expect(repositories).toHaveBeenCalledTimes(1)
-  expect(repositories.mock.calls[0]!.slice(0, 3)).toEqual(['chat', ['org/x'], false])
+  expect(repositories.mock.calls[0]!.slice(0, 3)).toEqual(['chat', ['org/x'], enabled])
   expect(readEvidence).toHaveBeenCalledTimes(1)
   expect(active()?.progress?.repositoryReading).toEqual(rows)
   expect(create).not.toHaveBeenCalled()

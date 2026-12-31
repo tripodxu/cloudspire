@@ -29,6 +29,7 @@ type Props = {
   selection: SelectionView
   runs: RunView[]
   initialQuestion?: string
+  recorded?: TreeIndex
   atNode?: Location
   onReturn?: (index?: TreeIndex) => void
   openInitially?: boolean
@@ -184,6 +185,8 @@ export function ResearchTreeLauncher(props: Props) {
 
   if (props.selection.treeVersion !== 1 || client.closed) return null
   const revised = last && props.runs.some(run => run.revision > (last.revisions.get(run.runId) ?? run.revision))
+  const recorded = props.recorded
+  const initial = recorded?.nodeIds[0] ? { id: recorded.id, nodeId: recorded.nodeIds[0] } : undefined
   function locate(nodeId: string) {
     if (last) remember({ ...last, nodeId })
     setOpen(true)
@@ -197,6 +200,7 @@ export function ResearchTreeLauncher(props: Props) {
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Button variant="secondary" size="base" disabled={props.disabled} onClick={() => setOpen(true)}
         icon={<Network size={15} strokeWidth={1.75} aria-hidden />}>{t('research.tree.title')}</Button>
+      {!last && recorded && <span className={muted}>{t('research.workspace.recorded', { count: recorded.nodeIds.length })}</span>}
       {last && <span className={muted + ' min-w-0 truncate'} dir="auto">{last.question} · {t('research.tree.count', {
         count: last.nodeIds.length, calls: last.calls,
       })}</span>}
@@ -217,6 +221,6 @@ export function ResearchTreeLauncher(props: Props) {
         </Button>
       </div>)}
     </div>}
-    {open && <Workspace {...props} previous={last ?? props.atNode} atNode={last ? undefined : props.atNode} close={close} />}
+    {open && <Workspace {...props} previous={last ?? props.atNode ?? initial} atNode={last ? undefined : props.atNode} close={close} />}
   </div>
 }

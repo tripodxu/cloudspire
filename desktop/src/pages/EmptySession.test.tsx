@@ -449,6 +449,7 @@ describe('EmptySession', () => {
     afterEach(() => {
       const active = useResearchChannel.getState().active
       if (active) clearResearch(active.sessionId)
+      useResearchChannel.setState({ draft: undefined, openPanel: undefined })
     })
 
     async function submitResearch(text: string, brainstorm = true) {
@@ -464,6 +465,38 @@ describe('EmptySession', () => {
       const run = screen.getByRole('button', { name: /Run/i })
       await waitFor(() => expect(run).toBeEnabled())
       fireEvent.click(run)
+    }
+
+    // Match the desktop router: leaving a draft hides it, while clearing its
+    // store entry unmounts the editor and discards its private in-memory input.
+    function RetainedDraft() {
+      const draft = useUIStore(s => s.newSessionDraft)
+      const active = useTabStore(s => s.activeTabId)
+      return draft && <EmptySession key={draft.revision} draftRevision={draft.revision}
+        initialWorkDir={draft.workDir} visible={!active} />
+    }
+
+    function pendingDraft(text: string, brainstorm = true) {
+      let complete!: (value: { sessionId: string }) => void
+      mocks.createSession.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+      useUIStore.getState().startNewSessionDraft('/workspace/project')
+      render(<RetainedDraft />)
+      if (brainstorm) fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      setComposerText(text)
+      return () => act(async () => { complete({ sessionId: 'late-session' }) })
+    }
+
+    async function runDraft() {
+      const button = screen.getByRole('button', { name: /Run/i })
+      await waitFor(() => expect(button).toBeEnabled())
+      fireEvent.click(button)
+      await waitFor(() => expect(mocks.createSession).toHaveBeenCalled())
+    }
+
+    function expectNoChatUpload() {
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'user_message' }))
+      expect(mocks.optimizeDraftPrompt).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
     }
 
     it('opens a new session for a local paper without sending the path to chat or prompt history', async () => {
@@ -525,6 +558,155 @@ describe('EmptySession', () => {
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
+    async function attachPaper() {
+      const path = '/workspace/project/private/rainfall.pdf'
+      const file = new File(['fixture'], 'rainfall.pdf', { type: 'application/pdf' })
+      Object.defineProperty(file, 'path', { configurable: true, value: path })
+      fireEvent.drop(screen.getByTestId('empty-session-composer-panel'), {
+        dataTransfer: { types: ['Files'], files: [file], dropEffect: '' },
+      })
+      await screen.findByText('rainfall.pdf')
+      return path
+    }
+
+    it('retains a private draft and its attachment when creation finishes over another chat, then accepts one retry', async () => {
+      const text = 'Compare the rainfall methods'
+      const complete = pendingDraft(text)
+      const path = await attachPaper()
+      await runDraft()
+      act(() => useTabStore.getState().openTab('other-session', 'Other session'))
+      await complete()
+      expect(useUIStore.getState().newSessionDraft).toMatchObject({ workDir: '/workspace/project', hasContent: true })
+      expect(useSessionStore.getState().activeSessionId).toBe('other-session')
+      expect(useTabStore.getState().activeTabId).toBe('other-session')
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      act(() => useTabStore.getState().setActiveTab(null))
+      expect(getComposerText()).toBe(text)
+      expect(screen.getByText('rainfall.pdf')).toBeVisible()
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).toBeChecked()
+      setComposerText('Summarize rainfall methods')
+      await runDraft()
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0]).toMatchObject({ papers: [{ path }], question: 'Summarize rainfall methods' })
+      expect(useUIStore.getState().newSessionDraft).toBeNull()
+      expectNoChatUpload()
+    })
+
+    it.each(['project', 'draft'] as const)('does not submit to a stale %s after a late local activation', async kind => {
+      const complete = pendingDraft('D:\\private\\source.pdf')
+      await runDraft()
+      act(() => {
+        if (kind === 'project') {
+          useUIStore.setState(state => ({ newSessionDraft: { ...state.newSessionDraft!, workDir: '/next' } }))
+        } else {
+          useUIStore.setState({ newSessionDraft: null })
+          useUIStore.getState().startNewSessionDraft('/next')
+        }
+      })
+      setComposerText('New draft in the next project')
+      await complete()
+      expect(useUIStore.getState().newSessionDraft?.workDir).toBe('/next')
+      expect(getComposerText()).toBe('New draft in the next project')
+      expect(useTabStore.getState().activeTabId).toBeNull()
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expectNoChatUpload()
+    })
+
+    it('keeps unsent edits in their draft when a source is no longer in the foreground', async () => {
+      const complete = pendingDraft('D:\\private\\study.pdf')
+      const path = await attachPaper()
+      act(() => useUIStore.getState().requestDraftWorkspace('research-papers'))
+      await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1))
+      const latest = 'D:\\private\\revised.pdf'
+      setComposerText(latest)
+      act(() => useTabStore.getState().openTab('other-session', 'Other session'))
+      await complete()
+      expect(useTabStore.getState().activeTabId).toBe('other-session')
+      expect(useChatStore.getState().sessions['late-session']?.composerPrefill).toBeUndefined()
+      expect(useUIStore.getState().draftWorkspaceRequest).toBeNull()
+      act(() => useTabStore.getState().setActiveTab(null))
+      expect(getComposerText()).toBe(latest)
+      act(() => useUIStore.getState().requestDraftWorkspace('research-papers'))
+      await waitFor(() => expect(useChatStore.getState().sessions['draft-session']?.composerPrefill).toMatchObject({
+        text: latest, attachments: [{ path, name: 'rainfall.pdf' }],
+      }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expectNoChatUpload()
+    })
+
+    it.each([true, false])('keeps the editor available when local activation fails (brainstorm %s)', async brainstorm => {
+      const text = 'Import D:\\private\\study.pdf'
+      const complete = pendingDraft(text, brainstorm)
+      await runDraft()
+      const prior = useServerConnectionStore.getState().switching
+      try {
+        act(() => useServerConnectionStore.setState({ switching: true }))
+        await complete()
+      } finally { act(() => useServerConnectionStore.setState({ switching: prior })) }
+      expect(useTabStore.getState().activeTabId).toBeNull()
+      expect(getComposerText()).toBe(text)
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      setComposerText('Import D:\\private\\other.pdf')
+      await runDraft()
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expect(mocks.researchRun.mock.calls[0]?.[0].papers).toEqual([{ path: 'D:\\private\\other.pdf' }])
+      expectNoChatUpload()
+    })
+
+    it.each([
+      ['local', 'D:\\private\\study.pdf'], ['agent', 'How do we test the role of terrain?'],
+    ])('retains edits to a %s draft when a research panel is waiting on the same Run', async (_, text) => {
+      const complete = pendingDraft(text)
+      await runDraft()
+      const replacement = 'D:\\private\\replacement.pdf'
+      setComposerText(replacement)
+      act(() => useUIStore.getState().requestDraftWorkspace('research-github'))
+      await complete()
+      expect(useUIStore.getState().draftWorkspaceRequest).toBeNull()
+      expect(useTabStore.getState().activeTabId).toBeNull()
+      expect(getComposerText()).toBe(replacement)
+      expect(mocks.createSession).toHaveBeenCalledTimes(1)
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expectNoChatUpload()
+    })
+
+    it('opens a panel once after the shared research Run accepts the original input', async () => {
+      const complete = pendingDraft('D:\\private\\study.pdf')
+      await runDraft()
+      act(() => useUIStore.getState().requestDraftWorkspace('research-papers'))
+      await complete()
+      expect(useUIStore.getState().draftWorkspaceRequest).toBeNull()
+      expect(useUIStore.getState().newSessionDraft).toBeNull()
+      expect(useTabStore.getState().tabs.find(tab => tab.sessionId === useTabStore.getState().activeTabId)?.type).toBe('papers')
+      expect(useChatStore.getState().sessions['late-session']?.composerPrefill).toBeFalsy()
+      expect(mocks.createSession).toHaveBeenCalledTimes(1)
+      expect(mocks.researchRun).toHaveBeenCalledTimes(1)
+      expectNoChatUpload()
+    })
+
+    it('returns an unaccepted first chat turn to the draft and lets the user retry locally', async () => {
+      const sendMessage = useChatStore.getState().sendMessage
+      const reject = vi.fn(() => false)
+      const text = 'How do we test the role of terrain?'
+      try {
+        useChatStore.setState({ sendMessage: reject })
+        const complete = pendingDraft(text)
+        await runDraft()
+        await complete()
+      } finally {
+        act(() => useChatStore.setState({ sendMessage }))
+      }
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(useTabStore.getState().activeTabId).toBeNull()
+      expect(useResearchChannel.getState().active).toBeUndefined()
+      expect(getComposerText()).toBe(text)
+      expect(screen.getByRole('switch', { name: 'Research Brainstorm' })).toBeChecked()
+      setComposerText('D:\\private\\revised.pdf')
+      await runDraft()
+      await waitFor(() => expect(mocks.researchRun).toHaveBeenCalledTimes(1))
+      expectNoChatUpload()
+    })
+
     it('does not submit a local paper path to the new-session prompt optimizer', () => {
       render(<EmptySession initialWorkDir="/workspace/project" />)
       fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
@@ -571,6 +753,27 @@ describe('EmptySession', () => {
       expect(mocks.researchRun).not.toHaveBeenCalled()
       expect(mocks.wsSend).not.toHaveBeenCalled()
       expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it.each(['papers', 'github', 'brainstorm'] as const)('opens %s from a research draft without submitting or losing text', async module => {
+      const sessionId = 'draft-' + module
+      mocks.createSession.mockResolvedValueOnce({ sessionId })
+      useUIStore.getState().startNewSessionDraft('/workspace/project')
+      const draft = useUIStore.getState().newSessionDraft!
+      render(<EmptySession draftRevision={draft.revision} initialWorkDir="/workspace/project" />)
+      const text = 'Compare two independent measurements'
+      setComposerText(text)
+      fireEvent.click(screen.getByRole('switch', { name: 'Research Brainstorm' }))
+      expect(useResearchChannel.getState().draft).toBeDefined()
+      act(() => useUIStore.getState().requestDraftWorkspace(`research-${module}`))
+      await waitFor(() => expect(useResearchChannel.getState().active).toMatchObject({ sessionId, enabled: true }))
+      const { tabs, activeTabId } = useTabStore.getState()
+      expect(tabs.find(tab => tab.sessionId === activeTabId)?.type).toBe(module === 'brainstorm' ? 'session' : module)
+      if (module === 'brainstorm') expect(useResearchChannel.getState().openPanel).toBe(sessionId)
+      expect(useChatStore.getState().sessions[sessionId]?.composerPrefill?.text).toBe(text)
+      expect(mocks.createSession).toHaveBeenCalledTimes(1)
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
     })
 
     it('carries the switch into the first chat turn and only wraps the model request', async () => {

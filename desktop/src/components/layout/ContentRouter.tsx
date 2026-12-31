@@ -1,6 +1,9 @@
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
+import { Button } from '@/components/ui/Button'
+import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
+import { clearResearch, setResearchEnabled, stagePapers, stageRepository, useResearchChannel } from '@/pages/research/assistant/channel'
 import { useUIStore } from '@/stores/uiStore'
 import { useTabStore } from '../../stores/tabStore'
 import { EmptySession } from '../../pages/EmptySession'
@@ -52,6 +55,16 @@ function ResearchLoading({ module }: { module: 'library' | 'github' }) {
   return <LoadingState label={t(`research.${module}.title`) + ' · ' + t('common.loading')} />
 }
 
+function ResearchUnavailable({ sessionId, onBack }: { sessionId: string; onBack?: () => void }) {
+  const t = useTranslation()
+  const slot = useResearchChannel(s => s.active?.sessionId === sessionId ? s.active : undefined)
+  return <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
+    <ErrorState title={t('research.workspace.unavailable')} retryLabel={t('common.retry')}
+      onRetry={() => slot?.workspace ? void slot.workspace.retry() : setResearchEnabled(sessionId, true)} />
+    <Button size="base" variant="secondary" onClick={onBack}>{t('research.workspace.back')}</Button>
+  </div>
+}
+
 export function ContentRouter({ homePage }: ContentRouterProps = {}) {
   useBrowserUseEventBridge()
   useWorkspaceBrowserEventBridge(!homePage)
@@ -61,12 +74,27 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
   const activeTabType = tabs.find((t) => t.sessionId === activeTabId)?.type
   const terminalTabs = tabs.filter((tab) => tab.type === 'terminal')
   const activeSessionId = activeTabType === 'session' ? activeTabId : null
+  const researchOwner = useResearchChannel(s => s.active?.enabled ? s.active.sessionId : undefined)
+  const modules = useResearchChannel(s => s.active?.modules)
+  const t = useTranslation()
   const [lastSessionId, setLastSessionId] = useState<string | null>(activeSessionId)
+  // Opening a source directly from a new draft may create both tabs in one
+  // render. Bind to the actual owner before falling back to the preceding tab.
+  const sourceOwner = researchOwner && (activeTabType === 'papers' || activeTabType === 'github') &&
+    tabs.some(tab => tab.sessionId === researchOwner && tab.type === 'session') ? researchOwner : lastSessionId
   const retainedSessionId = activeSessionId ?? (
-    tabs.some((tab) => tab.sessionId === lastSessionId && tab.type === 'session')
-      ? lastSessionId
-      : null
+    tabs.some((tab) => tab.sessionId === sourceOwner && tab.type === 'session') ? sourceOwner : null
   )
+  const automatic = !!retainedSessionId && retainedSessionId === researchOwner
+  const back = automatic ? () => {
+    const store = useTabStore.getState()
+    if (store.tabs.some(tab => tab.type === 'session' && tab.sessionId === researchOwner)) store.setActiveTab(researchOwner)
+  } : undefined
+
+  useEffect(() => {
+    if (researchOwner && (!tabs.some(tab => tab.type === 'session' && tab.sessionId === researchOwner) ||
+        (activeSessionId && activeSessionId !== researchOwner))) clearResearch(researchOwner)
+  }, [activeSessionId, researchOwner, tabs])
 
   useEffect(() => {
     if (activeSessionId) setLastSessionId(activeSessionId)
@@ -188,16 +216,33 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
       )}
       {tabs.some(tab => tab.type === 'papers') && (
         <Suspense fallback={activeTabType === 'papers' ? <ResearchLoading module="library" /> : null}>
-          <ResearchLibrary
-            active={activeTabType === 'papers'}
-            withGitHub={activeTabType === 'github'}
-            sessionId={activeTabType === 'papers' || activeTabType === 'github' ? retainedSessionId : activeSessionId}
-          />
+          {automatic && modules?.papers !== 'ready'
+            ? activeTabType === 'papers' && (modules?.papers === 'connecting'
+              ? <ResearchLoading module="library" /> : <ResearchUnavailable sessionId={researchOwner} onBack={back} />)
+            : <ResearchLibrary
+                active={activeTabType === 'papers'}
+                autoEnable={automatic}
+                onBack={back}
+                onSelection={automatic ? selection => { stagePapers(researchOwner, selection, false) } : undefined}
+                onUseSelection={automatic ? selection => {
+                  if (stagePapers(researchOwner, selection, true)) back?.()
+                  else useUIStore.getState().addToast({ type: 'error', message: t('research.assistant.busy') })
+                } : undefined}
+                withGitHub={activeTabType === 'github'}
+                sessionId={automatic || activeTabType === 'papers' || activeTabType === 'github' ? retainedSessionId : activeSessionId}
+              />}
         </Suspense>
       )}
       {tabs.some(tab => tab.type === 'github') && (
         <Suspense fallback={activeTabType === 'github' ? <ResearchLoading module="github" /> : null}>
-          <GitHubIntelligence active={activeTabType === 'github'} sessionId={retainedSessionId} />
+          {automatic && modules?.github !== 'ready'
+            ? activeTabType === 'github' && (modules?.github === 'connecting'
+              ? <ResearchLoading module="github" /> : <ResearchUnavailable sessionId={researchOwner} onBack={back} />)
+            : <GitHubIntelligence active={activeTabType === 'github'} autoEnable={automatic}
+                onUseRepository={automatic ? (name, subscriptionId) => {
+                  if (stageRepository(researchOwner, { name, subscriptionId })) back?.()
+                } : undefined}
+                onBack={back} sessionId={retainedSessionId} />}
         </Suspense>
       )}
       {terminalTabs.map((tab) => {

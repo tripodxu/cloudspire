@@ -50,7 +50,7 @@ export class BrainstormClient {
   private ready = false
   private unsubscribe?: () => void
   private readonly lifetimes = new Map<string, AbortController>()
-  private listener?: (notice: SourceLoss) => void
+  private readonly listeners = new Set<(notice: SourceLoss) => void>()
   private readonly pending: SourceLoss[] = []
   private release?: Promise<void>
 
@@ -142,10 +142,10 @@ export class BrainstormClient {
   }
 
   onSourceLoss(listener: (notice: SourceLoss) => void) {
-    this.listener = listener
+    this.listeners.add(listener)
     // An invalidation may arrive in the same read as the watch acknowledgement.
     for (const notice of this.pending.splice(0)) listener(notice)
-    return () => { this.listener = undefined }
+    return () => { this.listeners.delete(listener) }
   }
 
   private lifetime(id: string) {
@@ -169,8 +169,8 @@ export class BrainstormClient {
 
   private lost(notice: SourceLoss) {
     for (const run of notice.runs) this.lifetime(run).abort()
-    if (this.listener) this.listener(notice)
-    else this.pending.push(notice)
+    if (!this.listeners.size) this.pending.push(notice)
+    else for (const listener of this.listeners) listener(notice)
   }
 
   private async watch(acknowledge: () => void) {

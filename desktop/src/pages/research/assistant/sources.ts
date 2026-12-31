@@ -1,9 +1,10 @@
 import { z } from 'zod/v4'
 import { ApiError } from '@/api/client'
 import {
-  closeLibrary, libraryApi, libraryError, openLibrary, pickOf, requestId, titleOf, watchLibrary,
+  libraryError, pickOf, requestId, titleOf,
   type Detail, type ImportResult, type Job as PaperJob, type LibraryApi, type SourceSelection,
 } from '@/components/research/library/libraryApi'
+import { acquireLibrary, type LibraryLease } from '@/components/research/library/libraryLease'
 import type { TranslationKey } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { GitHubClient, messageFor, type Job, type Subscription } from '@/pages/research/github/client'
@@ -155,33 +156,56 @@ async function choosePapers(api: LibraryApi, inputs: AssistantPaperInput[]) {
   return { picks, titles, readable, versions, verifyOriginals }
 }
 
+// A library selection is a request for these exact editions, not a new import
+// or permission to pick another attachment from the same citation.
+async function selectedPapers(api: LibraryApi, picks: SourceSelection[]) {
+  const titles: string[] = []
+  const versions: (string | undefined)[] = []
+  let readable = 0
+  const verifyOriginals = async () => {
+    await api.post('review', { expectedPicks: picks })
+    api.signal.throwIfAborted()
+  }
+  await verifyOriginals()
+  for (const pick of picks) {
+    const paper = await api.get<Detail>(researchIdSchema.parse(pick.id))
+    if (paper.id !== pick.id || paper.revision !== pick.revision) throw new ApiError(409, null)
+    const file = pick.sourceRevision ? paper.attachments.find(item =>
+      item.sourceId === pick.sourceId && item.revision === pick.sourceRevision) : undefined
+    if (pick.sourceRevision) {
+      if (!file || file.revoked || file.count < 1 || !['text', 'partial'].includes(file.quality)) throw new ApiError(409, null)
+      readable++
+    } else if (pick.sourceId !== pick.id) throw new ApiError(409, null)
+    titles.push(titleOf(paper))
+    versions.push(file?.fingerprint)
+  }
+  await verifyOriginals()
+  return { picks, titles, readable, versions, verifyOriginals }
+}
+
 export async function openAssistantPapers(
-  sessionId: string, inputs: AssistantPaperInput[], signal: AbortSignal, onLost: () => void,
+  sessionId: string, inputs: AssistantPaperInput[], signal: AbortSignal, onLost: () => void, picks?: SourceSelection[],
 ) {
   signal.throwIfAborted()
-  if (!inputs.length || inputs.length > 64) throw new AssistantSourceError('research.library.invalid')
-  const lifetime = new AbortController()
-  let opened: Awaited<ReturnType<typeof openLibrary>> | undefined
-  let release: Promise<void> | undefined
+  const count = picks?.length ?? inputs.length
+  if (!count || count > 64 || (picks && inputs.length)) throw new AssistantSourceError('research.library.invalid')
+  let lease: LibraryLease | undefined
+  let closing = false
   function close() {
-    lifetime.abort()
-    if (!opened) return Promise.resolve()
-    return release ??= closeLibrary(opened.state, opened.base).catch(() => {})
+    closing = true
+    return lease?.close().catch(() => {}) ?? Promise.resolve()
   }
   try {
-    opened = await openLibrary(sessionId, signal)
+    lease = await acquireLibrary(sessionId, signal)
     signal.throwIfAborted()
-    signal.addEventListener('abort', close, { once: true, signal: lifetime.signal })
-    const { state, base } = opened
-    const watch = await watchLibrary(state, base, lifetime.signal)
-    void watch.closed.then(() => {
-      if (lifetime.signal.aborted) return
+    void lease.closed.then(() => {
+      if (closing || signal.aborted) return
       void close()
       onLost()
     })
-    const api = libraryApi(sessionId, state.revision, base, lifetime.signal)
-    const selection = await choosePapers(api, inputs)
-    lifetime.signal.throwIfAborted()
+    const { api } = lease
+    const selection = picks ? await selectedPapers(api, picks) : await choosePapers(api, inputs)
+    api.signal.throwIfAborted()
     return { ...selection, close, readEvidence: (terms?: readonly string[]) =>
       readPaperEvidence(api, selection.picks, selection.titles, terms) }
   } catch (error) {
@@ -194,8 +218,19 @@ export async function openAssistantPapers(
 
 // Only an exact active repository subscription in the anonymous github.com
 // partition can be used. Do not resume paused targets or include unrelated rows.
-async function selectedRepositories(client: GitHubClient, targets: Map<string, string>, signal: AbortSignal) {
+async function selectedRepositories(
+  client: GitHubClient, targets: Map<string, string>, signal: AbortSignal, cached?: Set<string>,
+) {
   const { subscriptions } = await client.request<{ subscriptions: Subscription[] }>('subscriptions', undefined, signal)
+  // A local-only lookup is read-only even when this anonymous connection has
+  // scheduled refreshes. A new active watch would join a future network sync.
+  if (cached) {
+    for (const sub of subscriptions) {
+      if (!sub.active || sub.frozen || sub.target.kind !== 'repository' || !sub.lastSuccess) continue
+      const name = sub.target.value.toLowerCase()
+      if (cached.has(name)) targets.set(researchIdSchema.parse(sub.id), name)
+    }
+  }
   const byId = new Map(subscriptions.map(sub => [sub.id, sub]))
   const accepted: Subscription[] = []
   for (const [id, name] of targets) {
@@ -208,6 +243,7 @@ async function selectedRepositories(client: GitHubClient, targets: Map<string, s
 
 export async function openAssistantGitHub(
   sessionId: string, repositories: string[], sync: boolean, signal: AbortSignal, onLost: () => void,
+  { subscriptionId, cacheOnly }: { subscriptionId?: string; cacheOnly?: boolean } = {},
 ) {
   signal.throwIfAborted()
   const names = new Set(repositories.map(value => value.trim().toLowerCase()))
@@ -217,7 +253,7 @@ export async function openAssistantGitHub(
   }
   const lifetime = new AbortController()
   const client = new GitHubClient(sessionId, notice => {
-    if (notice.type !== 'revoked' || lifetime.signal.aborted) return
+    if (lifetime.signal.aborted || !(notice.type === 'revoked' || notice.type === 'access' && notice.rotated)) return
     void close()
     onLost()
   })
@@ -228,19 +264,32 @@ export async function openAssistantGitHub(
   signal.addEventListener('abort', close, { once: true, signal: lifetime.signal })
   try {
     const access = await client.enable()
-    if (access.mode !== 'offline' || access.host !== 'github.com' || access.login) throw new ApiError(403, null)
+    // The watchlist may already have an anonymous public connection. Reuse
+    // it without resetting its schedule. Never borrow a private account.
+    if (!['offline', 'public'].includes(access.mode) || access.host !== 'github.com' || access.login) throw new ApiError(403, null)
     const targets = new Map<string, string>()
+    if ((subscriptionId !== undefined && (sync || names.size !== 1)) || (cacheOnly && sync)) throw new ApiError(409, null)
     for (const value of names) {
+      if (subscriptionId !== undefined) {
+        targets.set(researchIdSchema.parse(subscriptionId), value)
+        continue
+      }
+      if (cacheOnly) continue
       const result = await client.request<{ id: string }>('subscriptions', {
         requestId: requestId(), change: { action: 'follow', target: { kind: 'repository', value } },
       }, lifetime.signal)
       targets.set(researchIdSchema.parse(result.id), value)
     }
-    let selected = await selectedRepositories(client, targets, lifetime.signal)
+    let selected = await selectedRepositories(client, targets, lifetime.signal,
+      cacheOnly && subscriptionId === undefined ? names : undefined)
+    if (cacheOnly && (selected.length !== names.size || new Set(selected.map(sub => targets.get(sub.id))).size !== names.size)) {
+      throw new AssistantSourceError('research.workspace.noCache')
+    }
+    if (subscriptionId !== undefined && !selected[0]?.lastSuccess) throw new ApiError(409, null)
     let incomplete = selected.length !== names.size
     let inserted = 0
     if (sync && selected.length) {
-      const online = await client.configure('access', { mode: 'public', host: 'github.com' })
+      const online = access.mode === 'public' ? access : await client.configure('access', { mode: 'public', host: 'github.com' })
       if (online.mode !== 'public' || online.host !== 'github.com' || online.login) throw new ApiError(403, null)
       const requested = new Map<string, string>()
       for (const { id: subscriptionId } of selected) {
@@ -273,6 +322,7 @@ export async function openAssistantGitHub(
   } catch (error) {
     await close()
     signal.throwIfAborted()
+    if (error instanceof AssistantSourceError) throw error
     throw new AssistantSourceError(messageFor(error))
   }
 }

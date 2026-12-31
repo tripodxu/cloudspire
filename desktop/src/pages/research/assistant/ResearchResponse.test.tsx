@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { report, view } from '@/pages/research/brainstorm/report.fixture'
 import type { ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
@@ -585,12 +585,20 @@ it.each([
   expect(container).not.toHaveTextContent(/9876|present,|Mean |RMSE|end − start/i)
 })
 
-it('requires confirmation before following a repository and reports partial public coverage', async () => {
-  ready({ loaded: { titles: [], readable: 0, repositories: ['pydata/xarray'], inserted: 3, incomplete: true } })
-  show('https://github.com/pydata/xarray')
-  expect(screen.getByText('Track pydata/xarray locally and sync public activity from GitHub?')).toBeVisible()
+it('keeps ordinary chat offline until the user approves a local watch', async () => {
+  ready({ loaded: { titles: [], readable: 0, repositories: ['pydata/xarray'], incomplete: true } })
+  show('https://github.com/pydata/xarray', false)
+  expect(screen.getByText('Track pydata/xarray locally without going online?')).toBeVisible()
   expect(execute).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+  await waitFor(() => expect(execute).toHaveBeenCalledOnce())
+  expect(execute.mock.calls[0]![0]).toMatchObject({ sync: false, innovate: false, confirmFollow: false })
+})
+
+it('automatically follows an explicitly supplied repository in research mode and reports partial coverage', async () => {
+  ready({ loaded: { titles: [], readable: 0, repositories: ['pydata/xarray'], inserted: 3, incomplete: true } })
+  show('https://github.com/pydata/xarray')
+  expect(screen.queryByRole('button', { name: 'Follow' })).toBeNull()
 
   expect(await screen.findByText(/pydata\/xarray · 3 new events/)).toBeVisible()
   expect(execute).toHaveBeenCalledTimes(1)

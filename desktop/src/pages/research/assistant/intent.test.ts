@@ -23,6 +23,15 @@ describe('one composer for research', () => {
       .toMatchObject({ type: 'local', tree: true, question: 'Why?' })
   })
 
+  it('keeps the current project on a plain or numbered request and starts a fresh one for a new title', () => {
+    const open = (text: string) => planResearch({
+      text, index: { id: 'field', nodeIds: ['root'] }, enabled: true, workDir: cwd, attachments: [], reuse: true,
+    })
+    expect(open('研究树')).toMatchObject({ tree: true, reuse: true, question: '' })
+    expect(open('研究树 #1：对比控制组')).toMatchObject({ tree: true, reuse: true, atNode: { id: 'field', nodeId: 'root' } })
+    expect(open('研究树：另一个课题')).toMatchObject({ tree: true, reuse: false, question: '另一个课题' })
+  })
+
   it('binds a numbered follow-up only to the project returned to this chat, never to a newly opened tree', () => {
     const index = { id: 'coastal', nodeIds: ['root', 'station', 'season'] }
     const follow = (text: string, tree = false) => planResearch({
@@ -417,7 +426,7 @@ describe('one composer for research', () => {
       question: 'Which changes affect calendars?', repositories: ['pydata/xarray'], sync: true, confirmFollow: false,
     })
     expect(route('https://github.com/pydata/xarray')).toMatchObject({
-      type: 'local', repositories: ['pydata/xarray'], sync: true, confirmFollow: true,
+      type: 'local', repositories: ['pydata/xarray'], sync: true, confirmFollow: false,
     })
     expect(route('https://github.com.evil.test/pydata/xarray', false)).toBeUndefined()
     expect(route('不要订阅 https://github.com/pydata/xarray', false)).toBeUndefined()
@@ -444,7 +453,7 @@ describe('one composer for research', () => {
     expect(route('分析 ' + url + '，不联网', false)).toMatchObject({ localOnly: true, sync: false })
     for (const ask of ['分析 ' + url + ' 最近哪些更新值得关注？', 'Review ' + url + ' for changes to watch']) {
       expect(route(ask, false)).toMatchObject({ type: 'local', confirmFollow: true, sync: false })
-      expect(route(ask, true)).toMatchObject({ type: 'local', confirmFollow: true })
+      expect(route(ask, true)).toMatchObject({ type: 'local', confirmFollow: false, sync: true })
     }
     expect(route('https://github.com/org/project.', false)).toMatchObject({ repositories: ['org/project'] })
     for (const message of ['请修复并分析', '只聊天，分析', '请分析并重构', 'Write code to analyze']) {
@@ -452,16 +461,17 @@ describe('one composer for research', () => {
     }
     expect(route('请分析 ' + url + ' 的构建报错', false, [], true)).toBeUndefined()
   })
-  it('keeps implicit activity questions on the named repository offline pending confirmation', () => {
+  it('automates only named repositories in research mode and respects explicit local limits', () => {
     const url = 'https://github.com/org/project'
     for (const question of ['有哪些更新？', '最近改了什么？', 'What changed recently?', "What's new?", 'Which updates affect imports?']) {
       for (const enabled of [false, true]) {
         expect(route(url + ' ' + question, enabled, [], true), question).toMatchObject({
-          type: 'local', innovate: enabled, repositories: ['org/project'], question, localOnly: true,
-          sync: false, confirmFollow: true, reuse: false,
+          type: 'local', innovate: enabled, repositories: ['org/project'], question, localOnly: !enabled,
+          sync: enabled, confirmFollow: !enabled, reuse: false,
         })
       }
       expect(route(question, false)).toBeUndefined()
+      expect(route('仅本机 ' + url + ' ' + question)).toMatchObject({ localOnly: true, sync: false, confirmFollow: false })
     }
     for (const other of ['How do I update this?', '怎么更新？', 'Compare React and Vue', 'What changed in the build error?', '请不要订阅']) {
       expect(route(url + ' ' + other, false), other).toBeUndefined()
@@ -478,7 +488,7 @@ describe('one composer for research', () => {
       expect(route('分析 ' + url, true, [], true)).toMatchObject({ type: 'error' })
     }
     expect(route('分析 https://github.com/org/repo', true, [], true)).toMatchObject({
-      type: 'local', reuse: false, repositories: ['org/repo'], confirmFollow: true,
+      type: 'local', reuse: false, repositories: ['org/repo'], confirmFollow: false,
     })
     expect(route('只聊天，分析 https://github.com/org/repo', true, [], true)).toBeUndefined()
     expect(route('修复 https://github.com/org/repo/issues/123', false)).toBeUndefined()

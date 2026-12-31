@@ -6,6 +6,7 @@ import { browserHost } from '@/lib/desktopHost/browserHost'
 import { setActiveServerMode } from '@/lib/serverModeState'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { openAssistantGitHub, openAssistantPapers } from './sources'
+import { GitHubClient } from '@/pages/research/github/client'
 
 const base = 'http://127.0.0.1:20164'
 const localMode = useServerConnectionStore.getState().activeMode
@@ -109,6 +110,29 @@ afterEach(() => {
   readResearchFile.mockClear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('reads the staged edition without importing, reselecting or opening another attachment', async () => {
+  const { calls } = serve('papers', ({ route, body }) => {
+    if (route === 'review') {
+      expect(body).toEqual({ expectedPicks: [pick] })
+      return { ok: true }
+    }
+    if (route === 'paper') return edition
+  })
+  const source = await openAssistantPapers('chat', [], new AbortController().signal, vi.fn(), [pick])
+  expect(source.versions).toEqual([fingerprint])
+  expect(source.picks).toEqual([pick])
+  expect(calls.map(call => call.route)).toEqual(['review', 'paper', 'review'])
+  expect(readResearchFile).not.toHaveBeenCalled()
+  await source.close()
+})
+
+it('rejects a staged file that was replaced or revoked after leaving the library', async () => {
+  const { calls } = serve('papers', ({ route }) => route === 'paper'
+    ? { ...edition, attachments: [{ ...file, revoked: true }] } : { ok: true })
+  await expect(openAssistantPapers('chat', [], new AbortController().signal, vi.fn(), [pick])).rejects.toThrow()
+  expect(calls.map(call => call.route)).toEqual(['review', 'paper'])
 })
 
 it('imports sequentially, chooses the exact PDF and keeps an identifier-only edition metadata-only', async () => {
@@ -272,6 +296,38 @@ it('stops before an import if the user cancels while the native file chooser is 
   expect(lost).not.toHaveBeenCalled()
 })
 
+it.each([true, false])('an explicitly local question only queries existing cached repositories (present=%s)', async present => {
+  const { calls } = serve('github', () => ({ subscriptions: [
+    { ...sub, id: 'paused', active: false },
+    { ...sub, id: 'other', target: { kind: 'branch', value: 'org/rain' } },
+    ...(present ? [sub] : []),
+  ] }))
+  const open = openAssistantGitHub('chat', ['Org/Rain'], false, new AbortController().signal, vi.fn(), { cacheOnly: true })
+  if (present) {
+    const result = await open
+    expect(result.ids).toEqual([sub.id])
+    await result.close()
+  } else await expect(open).rejects.toMatchObject({ key: 'research.workspace.noCache' })
+  expect(calls.map(call => [call.route, call.body])).toEqual([['subscriptions', undefined]])
+})
+
+it('uses only the active public subscription passed from the watchlist, with no follow or sync mutation', async () => {
+  const { calls } = serve('github', () => ({ subscriptions: [{ ...sub, id: 'other' }, sub] }))
+  const result = await openAssistantGitHub('chat', ['Org/Rain'], false, new AbortController().signal, vi.fn(), { subscriptionId: sub.id })
+  expect(result.ids).toEqual([sub.id])
+  expect(calls.map(call => [call.route, call.body])).toEqual([['subscriptions', undefined]])
+  await result.close()
+})
+
+it.each([{ active: false }, { frozen: true }, { lastSuccess: null }, { repo: 'org/changed' }, { id: 'new' }])(
+  'rejects a changed watchlist item %j instead of silently following it again', async fields => {
+    const { calls } = serve('github', () => ({ subscriptions: [{ ...sub, ...fields }] }))
+    await expect(openAssistantGitHub('chat', ['org/rain'], false, new AbortController().signal, vi.fn(), { subscriptionId: sub.id }))
+      .rejects.toThrow()
+    expect(calls.map(call => [call.route, call.body])).toEqual([['subscriptions', undefined]])
+  },
+)
+
 it('keeps following offline, ignores unrelated subscriptions and awaits the exact grant release', async () => {
   let confirm!: () => void
   const pending = new Promise<void>(resolve => { confirm = resolve })
@@ -334,6 +390,33 @@ it('rejects an unexpected private connection before any sync', async () => {
   await expect(openAssistantGitHub('chat', ['org/rain'], true, new AbortController().signal, vi.fn()))
     .rejects.toMatchObject({ key: 'research.github.revoked' })
   expect(calls.map(c => c.route)).not.toContain('sync')
+  expect(releases).toHaveLength(1)
+})
+
+it('uses the already authorized public partition without changing its preferences or following private targets', async () => {
+  const { calls, releases } = serve('github', ({ route, body }) => {
+    if (route === 'access') return { ...access, mode: body?.mode, epoch: String(body?.mode) }
+    if (route === 'subscriptions') return body ? { id: sub.id } : { subscriptions: [sub] }
+    if (route === 'sync') return { id: body?.requestId, status: 'done', total: 1,
+      reports: [{ subscriptionId: sub.id, inserted: 2, complete: true, gaps: [] }] }
+  })
+  const existing = new GitHubClient('chat', vi.fn())
+  await existing.enable()
+  await existing.configure('access', { mode: 'public', host: 'github.com' })
+  const lost = vi.fn()
+  const user = await openAssistantGitHub('chat', ['org/rain'], true, new AbortController().signal, lost)
+  expect(calls.filter(c => c.route === 'access')).toHaveLength(1)
+  expect(calls.find(c => c.route === 'sync')?.epoch).toBe('public')
+  expect(user.inserted).toBe(2)
+  await existing.configure('access', { mode: 'private', host: 'github.com' })
+  expect(lost).toHaveBeenCalledOnce()
+  await user.close()
+  const count = calls.length
+  await expect(openAssistantGitHub('chat', ['org/rain'], false, new AbortController().signal, lost))
+    .rejects.toMatchObject({ key: 'research.github.revoked' })
+  expect(calls).toHaveLength(count)
+  expect(releases).toHaveLength(0)
+  await existing.close()
   expect(releases).toHaveLength(1)
 })
 

@@ -1,7 +1,7 @@
 import type { AgentProfile } from '@/types/session'
 import { useResearchComposer } from '@/pages/research/assistant/useResearchComposer'
 import { withResearchGuidance } from '@/lib/researchRequest'
-import { setResearchEnabled } from '@/pages/research/assistant/channel'
+import { clearResearch, setResearchEnabled, useResearchChannel } from '@/pages/research/assistant/channel'
 import { preloadActiveSession } from './activeSessionModule'
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
 import { isLeanSlashCommand, isUnsupportedLeanSlashInput } from '@/lib/agentProfile'
@@ -33,7 +33,7 @@ import { useSessionRuntimeStore, DRAFT_RUNTIME_SELECTION_KEY } from '../stores/s
 import { useSettingsStore } from '../stores/settingsStore'
 import { useUIStore } from '../stores/uiStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
-import { SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
+import { GITHUB_TAB_ID, PAPERS_TAB_ID, SETTINGS_TAB_ID, useTabStore } from '../stores/tabStore'
 import { RepositoryLaunchControls, type RepositoryLaunchControlsHandle } from '@/components/chat/RepositoryLaunchControls'
 import { PermissionModeSelector, type PermissionModeSelectorHandle } from '../components/controls/PermissionModeSelector'
 import { PERMISSION_MODE_LABEL_KEYS } from '../components/controls/permissionModeState'
@@ -273,6 +273,25 @@ function reportDraftWorkspaceStaleRequest() {
   })
 }
 
+type DraftSession = {
+  sessionId: string
+  ownsDraft: () => boolean
+  consumeDraft: () => void
+  launchBranch: string | null
+  launchBranchAutomatic: boolean
+  launchUseWorktree: boolean
+}
+
+// createSession makes its result active even if the user moved on while it
+// was pending. Follow the current tab unless another session already won.
+function restoreForegroundSession(createdId: string) {
+  const sessions = useSessionStore.getState()
+  if (sessions.activeSessionId !== createdId) return
+  const { tabs, activeTabId } = useTabStore.getState()
+  const active = tabs.find(tab => tab.sessionId === activeTabId)
+  sessions.setActiveSession(active?.type === 'session' ? active.sessionId : null)
+}
+
 type EmptySessionProps = {
   /** The folder the task starts in; the phone's new-task sheet suggests one. */
   initialWorkDir?: string
@@ -370,13 +389,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   }, [isSubmitting, visible])
   const materializingRef = useRef<{
     revision: number | undefined
-    promise: Promise<{
-      sessionId: string
-      ownedDraft: boolean
-      launchBranch: string | null
-      launchBranchAutomatic: boolean
-      launchUseWorktree: boolean
-    } | null>
+    promise: Promise<DraftSession | null>
   } | null>(null)
   const workspaceRequestInFlightRef = useRef(new Set<number>())
   const runSubmittingRef = useRef(false)
@@ -896,21 +909,17 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
    *
    * Both Enter and a workspace control need this: the draft holds no server
    * session until then (the immutable agent profile has to be chosen first),
-   * while every workspace panel is keyed by a session id. The draft is cleared
-   * only when this call still owns it, so a late response cannot discard a
-   * newer draft.
+   * while every workspace panel is keyed by a session id. Keep the editor and
+   * its private data alive until the receiving action accepts this draft.
    */
-  const createDraftSession = useCallback(async (requiresModel: boolean): Promise<{
-    sessionId: string
-    ownedDraft: boolean
-    launchBranch: string | null
-    launchBranchAutomatic: boolean
-    launchUseWorktree: boolean
-  } | null> => {
+  const createDraftSession = useCallback(async (requiresModel: boolean): Promise<DraftSession | null> => {
     const runtimeStore = useSessionRuntimeStore.getState()
     const explicitDraftSelection = runtimeStore.selections[DRAFT_RUNTIME_SELECTION_KEY]
     const submittedDraft = useUIStore.getState().newSessionDraft
-    const ownsDraft = () => mounted.current && useUIStore.getState().newSessionDraft?.revision === submittedDraft?.revision
+    const ownsDraft = () => {
+      const current = useUIStore.getState().newSessionDraft
+      return mounted.current && current?.revision === submittedDraft?.revision && current?.workDir === submittedDraft?.workDir
+    }
 
     try {
       // Pick up external providers.json changes (for example Magpie Connect,
@@ -1066,8 +1075,8 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       if (runtimeSelection) {
         runtimeStore.setSelection(sessionId, runtimeSelection)
       }
-      const ownedDraft = ownsDraft()
-      if (ownedDraft) {
+      const consumeDraft = () => {
+        if (!ownsDraft()) return
         if (explicitDraftSelection && useSessionRuntimeStore.getState().selections[DRAFT_RUNTIME_SELECTION_KEY] === explicitDraftSelection) {
           runtimeStore.clearSelection(DRAFT_RUNTIME_SELECTION_KEY)
         }
@@ -1077,7 +1086,8 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       }
       return {
         sessionId,
-        ownedDraft,
+        ownsDraft,
+        consumeDraft,
         launchBranch,
         launchBranchAutomatic,
         launchUseWorktree: useWorktree,
@@ -1206,6 +1216,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     }
 
     const submittedTabId = useTabStore.getState().activeTabId
+    const submittedResearchDraft = useResearchChannel.getState().draft
     const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
     const route = research.plan(serializedText, attachments)
     if (route?.type === 'error') {
@@ -1260,7 +1271,18 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         route.samples.length > 0 || !research.hasTarget)
       const materialized = await materializeDraftSession(!offline)
       if (!materialized) return
-      const { sessionId, ownedDraft } = materialized
+      const { sessionId } = materialized
+      const ownedDraft = materialized.ownsDraft()
+      if (route?.type === 'local' || route?.type === 'agent') {
+        const current = draftComposerRef.current
+        if (!ownedDraft || useTabStore.getState().activeTabId !== submittedTabId ||
+            useResearchChannel.getState().draft !== submittedResearchDraft ||
+            current.input !== input || current.attachments !== attachments || current.mentions !== mentions) {
+          restoreForegroundSession(sessionId)
+          addToast({ type: 'error', message: t('research.brainstorm.changed') })
+          return
+        }
+      }
       const sentFirstMessage = Boolean(serializedText || attachmentPayload.length > 0)
       if (!sentFirstMessage && workDir) {
         const createdSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
@@ -1278,21 +1300,33 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           useTabStore.getState().openTab(sessionId, 'New Session')
         }
       } else {
-        const activeTab = useTabStore.getState().tabs.find(tab => tab.sessionId === useTabStore.getState().activeTabId)
-        useSessionStore.getState().setActiveSession(activeTab?.type === 'session' ? activeTab.sessionId : null)
+        restoreForegroundSession(sessionId)
+      }
+      const returnToDraft = () => {
+        clearResearch(sessionId)
+        const tabs = useTabStore.getState()
+        if (tabs.activeTabId === sessionId) tabs.setActiveTab(submittedTabId)
+        tabs.closeTab(sessionId)
+        restoreForegroundSession(sessionId)
+      }
+      if (route?.type === 'local' && !research.submit(sessionId, route)) {
+        returnToDraft()
+        addToast({ type: 'error', message: t('research.brainstorm.changed') })
+        return
       }
       connectToSession(sessionId)
-      if (route?.type === 'local') {
-        if (!ownedDraft || !research.submit(sessionId, route)) {
-          addToast({ type: 'error', message: t('research.brainstorm.changed') })
-          return
-        }
-      } else if (sentFirstMessage) {
+      if (route?.type !== 'local' && sentFirstMessage) {
         if (route?.type === 'agent' && ownedDraft && useTabStore.getState().activeTabId === sessionId) {
           setResearchEnabled(sessionId, true)
         }
-        sendMessage(sessionId, contentForModel, attachmentPayload, { displayContent: text })
-      } else {
+        const sent = sendMessage(sessionId, contentForModel, attachmentPayload, { displayContent: text })
+        if (sent === false) {
+          useChatStore.getState().disconnectSession(sessionId)
+          returnToDraft()
+          addToast({ type: 'error', message: t('settings.providers.requestFailed') })
+          return
+        }
+      } else if (route?.type !== 'local') {
         const expectedDefaultTeamArmed =
           agentTeamsEnabled && agentTeamsDefaultForNewSessions && !isLean
         if (capabilityMenu.agentTeamArmed !== expectedDefaultTeamArmed) {
@@ -1303,6 +1337,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           })
         }
       }
+      materialized.consumeDraft()
       if (text && route?.type !== 'local') {
         const createdSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
         promptHistory.recordSubmission(
@@ -1349,24 +1384,35 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     workspaceRequestInFlightRef.current.add(request.nonce)
 
     const draftWorkDir = workDir
+    const researchDraft = useResearchChannel.getState().draft
+    const source = request.action.startsWith('research-')
     const runAlreadySubmitting = runSubmittingRef.current
     setIsSubmitting(true)
     void (async () => {
-      let consumed = false
+      let accepted: DraftSession | undefined
       try {
-        const materialized = await materializeDraftSession()
+        const materialized = await materializeDraftSession(!source)
         const currentRequest = useUIStore.getState().draftWorkspaceRequest
-        if (
-          !materialized ||
-          !materialized.ownedDraft ||
-          currentRequest?.nonce !== request.nonce ||
-          currentRequest.revision !== request.revision
-        ) {
-          if (materialized && !materialized.ownedDraft) reportDraftWorkspaceStaleRequest()
+        if (!materialized) return
+        const { sessionId } = materialized
+        if (!materialized.ownsDraft()) {
+          restoreForegroundSession(sessionId)
+          reportDraftWorkspaceStaleRequest()
           return
         }
-
-        const { sessionId } = materialized
+        if (currentRequest?.nonce !== request.nonce || currentRequest.revision !== request.revision) return
+        const activeTabId = useTabStore.getState().activeTabId
+        const foreground = activeTabId === request.originatingTabId && useUIStore.getState().activeView === request.originatingView
+        // Only move private input from the same foreground draft. A panel
+        // sharing Run must wait for that handoff to succeed first.
+        const channel = useResearchChannel.getState()
+        const ownsSource = runAlreadySubmitting
+          ? activeTabId === sessionId && channel.active?.sessionId === sessionId
+          : foreground && researchDraft && researchDraft === channel.draft
+        if (source && !ownsSource) {
+          restoreForegroundSession(sessionId)
+          return
+        }
         const createdSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
         if (!runAlreadySubmitting && draftWorkDir) {
           const launchWorkDir = getSessionSeedWorkDir(createdSession) || draftWorkDir
@@ -1377,10 +1423,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
             branchAutomatic: materialized.launchBranchAutomatic,
           })
         }
-        const activeTabId = useTabStore.getState().activeTabId
-        if (activeTabId === request.originatingTabId && useUIStore.getState().activeView === request.originatingView) {
-          setActiveView('code')
-        }
+        if (foreground) setActiveView('code')
         useTabStore.getState().openTab(sessionId, t('sidebar.newSession'))
         if (activeTabId !== request.originatingTabId && activeTabId !== sessionId) useTabStore.getState().setActiveTab(activeTabId)
         connectToSession(sessionId)
@@ -1407,7 +1450,15 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
 
         const bottomCwd = getSessionBrowsablePath(createdSession) ?? draftWorkDir
         const workspace = useWorkspaceStore.getState()
-        if (request.action === 'toggle-side') {
+        if (source) {
+          // Reuse the normal draft materialization and its prefill. Inspecting
+          // the project never requires provider credentials or sends a message.
+          setResearchEnabled(sessionId, true)
+          const tabs = useTabStore.getState()
+          if (request.action === 'research-papers') tabs.openTab(PAPERS_TAB_ID, t('research.library.title'), 'papers')
+          else if (request.action === 'research-github') tabs.openTab(GITHUB_TAB_ID, t('research.github.title'), 'github')
+          else useResearchChannel.setState({ openPanel: sessionId })
+        } else if (request.action === 'toggle-side') {
           workspace.toggleWorkspace(sessionId)
         } else if (request.action === 'toggle-bottom') {
           workspace.toggleBottomPanel(sessionId, bottomCwd)
@@ -1415,14 +1466,12 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
           workspace.toggleWorkspace(sessionId)
           workspace.toggleFullscreen(sessionId)
         }
-        consumed = true
+        accepted = materialized
       } finally {
         if (mounted.current) setIsSubmitting(false)
-        if (consumed) {
+        if ((accepted || source) && useUIStore.getState().draftWorkspaceRequest?.nonce === request.nonce) {
           useUIStore.getState().clearDraftWorkspaceRequest(request.nonce)
-          if (useUIStore.getState().newSessionDraft?.revision === request.revision) {
-            useUIStore.setState({ newSessionDraft: null })
-          }
+          accepted?.consumeDraft()
           if (materializingRef.current?.revision === request.revision) {
             materializingRef.current = null
           }

@@ -285,6 +285,7 @@ import { researchContextApi } from '@/api/researchContext'
 import { getBaseUrl, setBaseUrl } from '@/api/client'
 import { resetLiveSessionActivity } from '../../hooks/useLiveSessionActivity'
 import { browserHost } from '@/lib/desktopHost/browserHost'
+import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { GITHUB_TAB_ID, PAPERS_TAB_ID, useTabStore } from '../../stores/tabStore'
@@ -3584,6 +3585,25 @@ describe('Sidebar', () => {
     }
   })
 
+  it('expands research for an armed draft and opens a source through the same draft workspace', async () => {
+    const previousHost = window.desktopHost
+    window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
+    try {
+      useUIStore.getState().startNewSessionDraft('/workspace')
+      render(<Sidebar />)
+      act(() => useResearchChannel.setState({ draft: Symbol() }))
+      expect(screen.getByRole('button', { name: 'Research' })).toHaveAttribute('aria-expanded', 'true')
+      const papers = screen.getByRole('button', { name: 'Research library' })
+      expect(papers).toHaveAttribute('aria-description', 'research.workspace.draft')
+      fireEvent.click(papers)
+      expect(useUIStore.getState().draftWorkspaceRequest).toMatchObject({ action: 'research-papers' })
+      expect(useTabStore.getState().tabs).toHaveLength(0)
+    } finally {
+      act(() => useResearchChannel.setState({ draft: undefined }))
+      window.desktopHost = previousHost
+    }
+  })
+
   it('opens Research Brainstorm on demand and closes it with Escape without adding a tab', async () => {
     const previousHost = window.desktopHost
     window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
@@ -3595,9 +3615,9 @@ describe('Sidebar', () => {
       fireEvent.click(research)
       expect(research).toHaveAttribute('aria-expanded', 'true')
       expect(useTabStore.getState().tabs).toHaveLength(0)
-      const entry = screen.getByRole('button', { name: 'research.brainstorm.title' })
+      const entry = screen.getByRole('button', { name: 'research.workspace.brainstorm' })
       fireEvent.click(entry)
-      const dialog = screen.getByRole('dialog', { name: 'research.brainstorm.title' })
+      const dialog = screen.getByRole('dialog', { name: 'research.workspace.brainstorm' })
       expect(await within(dialog).findByText('research.brainstorm.noSessions')).toBeInTheDocument()
       fireEvent.keyDown(dialog, { key: 'Escape' })
       expect(dialog).not.toBeInTheDocument()
@@ -3625,8 +3645,8 @@ describe('Sidebar', () => {
       fireEvent.click(screen.getByRole('button', { name: 'GitHub intelligence' }))
       const expected = ['owner', PAPERS_TAB_ID, GITHUB_TAB_ID]
       expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(expected)
-      fireEvent.click(screen.getByRole('button', { name: 'research.brainstorm.title' }))
-      const dialog = screen.getByRole('dialog', { name: 'research.brainstorm.title' })
+      fireEvent.click(screen.getByRole('button', { name: 'research.workspace.brainstorm' }))
+      const dialog = screen.getByRole('dialog', { name: 'research.workspace.brainstorm' })
       expect(await within(dialog).findByRole('combobox', { name: 'research.brainstorm.session' })).toHaveValue('owner')
       expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(expected)
       act(() => useServerConnectionStore.setState({ switching: true }))
@@ -3645,7 +3665,7 @@ describe('Sidebar', () => {
   it('keeps the desktop phone setup entry out of the browser sidebar', () => {
     render(<Sidebar />)
     expect(screen.queryByRole('button', { name: 'Phone connection' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'research.brainstorm.title' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'research.workspace.brainstorm' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'GitHub intelligence' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Research library' })).not.toBeInTheDocument()
   })
