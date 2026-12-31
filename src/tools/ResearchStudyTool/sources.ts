@@ -728,6 +728,9 @@ function auditSingle(link: EvidenceLink, sources: StudySources): LinkResult {
     return { code: 'quote', error: 'Use observation with the same value column, UTC timestamp and numeric value from one ok point of this series.at receipt. Do not infer or substitute unavailable readings.' }
   }
   if (link.metric && !link.quote && !link.paper && item.kind === 'calculation') {
+    if (item.scope === 'diagnostic' && link.metric !== 'combined.value') {
+      return { code: 'quote', error: 'This diagnostic can locate a reading or a computed combined.value only. Selection counts do not measure a physical difference.' }
+    }
     const value = metricValue(item, link.metric)
     if (value !== undefined) {
       if (link.value !== undefined && value !== link.value) {

@@ -6,7 +6,8 @@ import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
 import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
-import { compareMeasurements, measurementSpec } from './measurements.js'
+import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
+import { measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
@@ -14,15 +15,22 @@ import { sampleRows } from './rowReferences.js'
 import { paperSampleKeys, paperScopeIssue } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
+import { comparisons } from './series.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
+import { selectSeriesRows } from './seriesSelection.js'
 import { compareSeries } from './seriesReplication.js'
 import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
 import { programTrialSteps, recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
 import { bindReportScope, fullReview, note, objective, outdatedReports, review, reviewFiles, reviewInvocation, reviewRepair,
   type ReviewHistory, type ReviewLink } from './review.js'
-import { auditLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
+import { auditLink, evidenceLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
+const criterion = z.strictObject({
+  metric: evidenceLink.shape.metric.unwrap().describe('Same outcome path in both results, e.g. change.delta or paired.mae.'),
+  op: z.enum(['gt', 'gte', 'lt', 'lte']),
+  value: z.number(),
+}).describe('Analysis only. Register a quantitative prediction on a computed outcome before testing. Both cases must use this exact metric and cutoff. Omit for open exploration and event skill.')
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
     .describe('literature: assess published evidence. analysis: run tests on data. design: propose a protocol.'),
@@ -32,6 +40,7 @@ const plan = z.strictObject({
     id: objective, question: note, test: note, alternative: note,
     searches: z.array(plannedSearch).min(1).max(4).optional()
       .describe('Literature only, if public search is permitted. Plan distinct public queries, up to eight overall. Never include private terms. No searches are executed here.'),
+    criterion: criterion.optional(),
     event: eventSpec.optional().describe('Analysis only. Predeclare event skill for a common forecast window, one station or cell per row.'),
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
   })).min(1).max(8),
@@ -66,6 +75,7 @@ type State = {
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
     series?: TimelineInput['series']
+    measurement?: MeasuredTable
     bound: boolean, expired?: boolean, clocks?: Map<string, string>, anchors?: string[], event?: EventCase, binding?: string,
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
@@ -81,7 +91,12 @@ const revise = (code: IssueCode, advice: string, id?: string) =>
 function validPlan(input: Plan) {
   return validSearches(input.purpose, input.objectives) &&
     new Set(input.objectives.map(row => row.id)).size === input.objectives.length &&
-    (input.purpose === 'analysis' || !input.objectives.some(row => row.event))
+    input.objectives.every(row => {
+      if (!row.criterion) return !row.event || input.purpose === 'analysis'
+      const { metric } = row.criterion
+      return input.purpose === 'analysis' && !row.event && !metric.startsWith('points.') && !metric.endsWith('.row') &&
+        !['threshold.value', 'stepMinutes', 'durationMinutes', 'change.elapsedMinutes'].includes(metric)
+    })
 }
 
 function alignment(state: State, id: string) {
@@ -146,6 +161,10 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     if (input.time?.reduction === 'sum' && (input.time.stamp === 'instant' || (pair &&
         (pair.left.statistic !== 'accumulation' || pair.right.statistic !== 'accumulation')))) {
       return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
+    }
+    if (pair && !event) {
+      const problem = measurementKeyIssue(source.text, columns.keys, pair, input.time?.column)
+      if (problem) return revise('coverage', problem, input.objective)
     }
     // Alignment already requires both fields to cover the same UTC range.
     const statistics: Statistics = event && pair ? scoreEventTable(source.text, columns, event, pair.left.end)
@@ -214,7 +233,8 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
       }
       return { status: 'computed' as const, scope: 'diagnostic' as const,
         id: fingerprint([input, table.digest, 'diagnostic']).slice(0, 24), sourceHash: table.sourceHash,
-        statistics: { points: statistics.points, combined: statistics.combined }, settings,
+        statistics: { points: statistics.points, combined: statistics.combined,
+          ...(settings.selection && { rows: statistics.rows }) }, settings,
         next: 'Raw arithmetic only. Check both field definitions, their units and the row at this UTC instant. ' +
           'Use metric combined.value only if computed, with verdict inconclusive and a limitation. ' +
           'The calculation does not establish comparability, skill, persistence or independent evidence.' }
@@ -232,7 +252,20 @@ function calculateSeries(input: TimelineInput, state: State, before = Infinity) 
   }
 }
 
-function bindSeries(input: TimelineInput, state: State, original: StudySource, index: number) {
+// Row maps use one-based original ordinals. Missing maps cover the entire
+// input. A change of interpretation only retires overlapping observations.
+function intersects(a?: readonly number[], b?: readonly number[]) {
+  if (!a || !b) return true
+  let i = 0, j = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) return true
+    if (a[i]! < b[j]!) i++
+    else j++
+  }
+  return false
+}
+
+function bindSeries(input: TimelineInput, state: State, original: StudySource, index: number, sourceRows?: readonly number[]) {
   const clocks = new Map([[input.series.value, seriesSignature(input)]])
   const second = input.series.combine?.column
   if (second) clocks.set(second, seriesSignature(input, second))
@@ -241,11 +274,12 @@ function bindSeries(input: TimelineInput, state: State, original: StudySource, i
     const existing = state.sources.get(id)
     if (!sample.clocks || existing?.objective !== input.objective ||
         (existing.parentDigest !== original.digest && (!original.artifact || original.artifact !== existing.artifact))) continue
+    if (existing.parentDigest === original.digest && !intersects(sample.sourceRows, sourceRows)) continue
     for (const [field, signature] of clocks) {
       if (sample.clocks.has(field) && sample.clocks.get(field) !== signature) sample.expired = true
     }
   }
-  return { text: original.text, series: input.series, bound: false, clocks, anchors }
+  return { text: original.text, series: input.series, bound: false, clocks, anchors, sourceRows }
 }
 
 // Reconstruct exclusively from successful tool pairs in the current turn.
@@ -330,18 +364,22 @@ function restore(history: History, sources: StudySources) {
     // Choosing different labels from the same series cannot turn a prior
     // calculation into a new experiment for a verdict reversal.
     const spec = state.plan.objectives.find(row => row.id === input.objective)?.event
+    const sourceRows = input.action === 'series' && input.series.where
+      ? selectSeriesRows(original.text, input.series).sourceRows : undefined
+    // Reordering equivalent predicates cannot create a new experiment.
     const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest,
-      { ...input.series, at: undefined, combine: undefined }])
+      { ...input.series, at: undefined, combine: undefined, where: sourceRows }])
       : fingerprint([input.objective, original.digest, spec ? eventColumns(input.columns, spec) : input.columns, input.time])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
     if (input.action === 'series') {
-      state.samples.set(result.id, bindSeries(input, state, original, entry.started))
+      state.samples.set(result.id, bindSeries(input, state, original, entry.started, sourceRows))
     } else {
       const columns = spec ? eventColumns(input.columns, spec) : input.columns
       const comparison = state.comparisons.get(input.objective)?.input
       const event = 'event' in result.statistics ? result.statistics.event : undefined
       state.samples.set(result.id, { text: original.text, columns, time: input.time?.column,
         bound: comparison?.source === input.source,
+        ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time } }),
         ...(event && comparison && {
           event: eventCase(comparison.comparison, columns, event, original.digest, original.text),
           binding: fingerprint([original.digest, comparison.comparison]),
@@ -390,7 +428,9 @@ function compareEvidence(a: StudySource, b: StudySource, state: State, basis?: s
   }
   const left = target(a, basis), right = target(b, check)
   const series = compareSeries(left, right)
-  return { alignment: series.alignment, independent: !series.shared && !sharesInput(a, b) && !sharesInput(b, a) &&
+  const alignment = series.alignment ??
+    measurementConflict(left.sample?.measurement, right.sample?.measurement, left.metric, right.metric)
+  return { alignment, independent: !series.shared && !sharesInput(a, b) && !sharesInput(b, a) &&
     distinct(left.calculation, right.calculation, state, series.differentSites) }
 }
 
@@ -410,6 +450,20 @@ function distinct(a: StudySource, b: StudySource, state: State, differentSites =
 function execution(row: StudySource, since: number) {
   return row.scope !== 'diagnostic' && row.started > since &&
     (row.kind === 'calculation' || (row.kind === 'command' && !!row.programRead))
+}
+
+// Each registered reproduction runs after its own aligned calculation.
+// A comparison for another table cannot rewind that transaction. Unbound
+// commands still have to follow the latest alignment of this objective.
+function analysisExecution(state: State, item: StudySource, objective?: string) {
+  if (item.kind === 'calculation') return execution(item, state.index)
+  const trial = state.trials.get(item.id)?.entry
+  if (trial?.verification === 'matched' && trial.objective === objective && trial.reproduce) {
+    const score = state.sources.get(trial.reproduce.id)
+    return !!score && score.objective === objective && !invalidReproduction(state, item.id) && execution(item, score.started)
+  }
+  const since = objective ? state.comparisons.get(objective)?.index ?? state.index : state.index
+  return execution(item, since)
 }
 
 type Located = Parameters<typeof paperSampleKeys>[0] & { workKeys?: string[] }
@@ -494,6 +548,27 @@ function sameInputRun(state: State, id: string, metric: string) {
   if (source && usableForCheck(source)) return run.source
 }
 
+// A criterion is a prediction about every tested case of one objective.
+// Reconstruct scores from current receipts, including counterexamples the
+// proposed review omitted. Never use a model-provided value as the result.
+function criterionIssue(rule: z.infer<typeof criterion>, state: State, row: Assessment,
+  links: readonly { via: string, metric?: string, value?: number }[]) {
+  const { metric, op, value } = rule
+  if (links.length !== 2 || links.some(link => link.via !== 'calculation' || link.metric !== metric || link.value === undefined)) {
+    return 'Cite the planned metric ' + metric + ' in both calculation links or keep the finding inconclusive.'
+  }
+  for (const [id, sample] of state.samples) {
+    const score = state.sources.get(id)
+    if (sample.expired || score?.objective !== row.id || score.scope === 'diagnostic') continue
+    const proof = auditLink({ id, metric }, state.sources)
+    if ('code' in proof || proof.value === undefined) continue
+    if (comparisons[op](proof.value, value) !== (row.verdict === 'supported')) {
+      return 'Calculation ' + id + ' gives ' + metric + '=' + proof.value + '. Check the registered rule ' +
+        op + ' ' + value + ' before rounding. If tests disagree, preserve both and use inconclusive with a limitation.'
+    }
+  }
+}
+
 function assess(row: Assessment, state: State, issues: Issue[]) {
   const warn = (code: IssueCode, advice: string, link?: Issue['link']) =>
     issues.push({ objective: row.id, code, advice, ...(link && { link }) })
@@ -558,7 +633,12 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (unresolvedMismatch(state.trials, row.id)) {
       warn('conflict', 'Reconcile the recorded code mismatch against the same calculation or keep the finding inconclusive.')
     }
-    const event = state.plan.objectives.find(item => item.id === row.id)?.event
+    const goal = state.plan.objectives.find(item => item.id === row.id)
+    if (goal?.criterion) {
+      const problem = criterionIssue(goal.criterion, state, row, links)
+      if (problem) warn('conflict', problem)
+    }
+    const event = goal?.event
     if (event) {
       const cases = [...state.samples].flatMap(([id, sample]) =>
         sample.event && !sample.expired && state.sources.get(id)?.objective === row.id ? [sample.event] : [])
@@ -586,14 +666,13 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     // tests would otherwise generate a second warning for the same error.
     const issue = alignment(state, row.id) ?? pair?.alignment
     if (issue) warn('alignment', issue)
-    const since = state.comparisons.get(row.id)?.index ?? state.index
     if (state.plan.purpose === 'analysis') {
       if (!issue && row.verdict === 'supported' && links.length === evidence.length) {
         const problem = analysisScopeIssue(row.claim, links, state.samples, state.sources)
         if (problem) warn('alignment', problem)
       }
-      const unlinked = [a, b].some(item => item?.kind === 'command' && !execution(item, since))
-      if (unlinked || ![a, b].some(item => item && execution(item, item.kind === 'calculation' ? state.index : since))) {
+      const unlinked = [a, b].some(item => item?.kind === 'command' && !analysisExecution(state, item, row.id))
+      if (unlinked || ![a, b].some(item => item && analysisExecution(state, item, row.id))) {
         warn('execution', 'Use an in-tool calculation or a completed run linked to a prior full program Read after planning and alignment. Ordinary command output cannot verify an analysis. Without a run use inconclusive with a basis and limitation, or blocked with a limitation.')
       }
     }
@@ -642,10 +721,9 @@ function diagnosticLink(item: StudySource) {
 // it to an objective. Never expose the command, its output or the file path.
 function programRuns(state: State, objective?: string) {
   if (state.plan.purpose !== 'analysis') return []
-  const since = objective ? state.comparisons.get(objective)?.index ?? state.index : state.index
   return [...state.sources.values()].reverse().flatMap(item => {
     if (item.kind !== 'command' || !item.programRead || !usableForCheck(item) ||
-        !execution(item, since) || invalidReproduction(state, item.id)) return []
+        !analysisExecution(state, item, objective) || invalidReproduction(state, item.id)) return []
     const trial = state.trials.get(item.id)?.entry
     if (trial?.objective !== objective || (trial && trial.state !== 'observed')) return []
     if (trial && (item.text.trim().length < 6 || !/[\p{L}\p{N}]/u.test(item.text))) return []
@@ -895,7 +973,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     if (!validPlan(input) || (state && fingerprint(state.plan) !== fingerprint(input))) {
       const advice = !validSearches(input.purpose, input.objectives)
         ? 'Use up to eight distinct nonblank public queries only for a literature review with permission to search. Omit searches for local work.'
-        : 'Keep the original plan and unique objective IDs. Use events only in analysis. Record corrections and negative results in review.'
+        : 'Keep the original plan and unique objective IDs. Only analysis can use a criterion on a computed outcome or an event, one per objective. Do not use parameters or row positions as predictions. Record corrections and negative results in review.'
       return { action, ...revise('plan', advice) }
     }
     return { action, status: 'planned', objectives: input.objectives.map(row => row.id),

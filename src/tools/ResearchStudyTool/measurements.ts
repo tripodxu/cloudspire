@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { knownInstant } from './timeAxis.js'
+import { knownInstant, type TimeAxis } from './timeAxis.js'
 
 const label = z.string().trim().min(1).max(120)
 const stamp = z.string().trim().min(1).max(48).describe('ISO date and time with Z or a documented offset')
@@ -124,6 +124,58 @@ function physicalUnit(variable: string, u: Unit): Unit | undefined {
   }
   const expected = dimensions.find(([pattern]) => pattern.test(base))?.[1]
   return !expected || expected.includes(u.dimension) ? u : undefined
+}
+
+export type MeasuredTable = { comparison: MeasurementSpec, time?: TimeAxis }
+
+// These descriptors were already checked within each table. Between cases,
+// dates, station IDs and row counts may change. The quantity being tested,
+// its physical support and the roles of the two fields still have to agree.
+export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?: string, check?: string) {
+  if (basis && check && basis.startsWith('aggregate.') !== check.startsWith('aggregate.')) {
+    return 'Compare scores on the same time support. A calendar aggregate is not a raw observation.'
+  }
+  if (!a || !b) return
+  function coordinate({ level }: Field) {
+    if (!level || level.type === 'surface' || level.type === 'column') return level?.type
+    return numericLevel(level.type, level.value!, level.unit!)
+  }
+  function duration(item: Field) {
+    return knownInstant(item.end)! - knownInstant(item.start ?? item.end)!
+  }
+  function offset(axis: TimeAxis) {
+    return !axis.bucketOffset || axis.bucketOffset === 'Z' ? '+00:00' : axis.bucketOffset
+  }
+  for (const side of ['left', 'right'] as const) {
+    const x = a.comparison[side], y = b.comparison[side]
+    if (x.variable !== y.variable) return 'Use the same physical variable and component in both cases.'
+    const first = unit(x.unit), second = unit(y.unit)
+    const u = first && physicalUnit(x.variable, first), v = second && physicalUnit(y.variable, second)
+    if (!u || !v || u.dimension !== v.dimension || u.scale !== v.scale || u.offset !== v.offset) {
+      return 'Convert both cases to the same physical units before scoring. Do not relabel a result.'
+    }
+    if (coordinate(x) !== coordinate(y) || x.space?.support !== y.space?.support ||
+        (x.space?.support === 'grid' && x.space.resolution !== y.space?.resolution)) {
+      return 'Match the vertical level, spatial support and grid resolution between cases.'
+    }
+    const roleX = x.kind ?? (x.issuedAt && 'forecast'), roleY = y.kind ?? (y.issuedAt && 'forecast')
+    if (roleX && roleY && roleX !== roleY) return 'Match the reference and estimate roles between cases.'
+    if (x.issuedAt && y.issuedAt &&
+        knownInstant(x.end)! - knownInstant(x.issuedAt)! !== knownInstant(y.end)! - knownInstant(y.issuedAt)!) {
+      return 'Compare forecasts at the same lead in both cases.'
+    }
+    if (x.statistic !== y.statistic ||
+        (!a.time && !b.time && x.statistic !== 'instant' && duration(x) !== duration(y))) {
+      return 'Use the same sampling statistic and observation window in both cases.'
+    }
+  }
+  if (a.time && b.time) {
+    if (a.time.cadence !== b.time.cadence) return 'Check the source sampling cadence in both cases.'
+    if (basis?.startsWith('aggregate.') && check?.startsWith('aggregate.') &&
+        (a.time.aggregate !== b.time.aggregate || a.time.reduction !== b.time.reduction || offset(a.time) !== offset(b.time))) {
+      return 'Align calendar bins, reductions and bucket offsets before comparing aggregate scores.'
+    }
+  }
 }
 
 export function compareMeasurements(spec: MeasurementSpec) {

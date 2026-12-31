@@ -64,13 +64,13 @@ export function timeEvidence(input: TimelineInput, sources: StudySources, before
 }
 
 export function seriesSignature(input: TimelineInput, value = input.series.value) {
-  const { threshold: _criterion, change: _endpoints, at: _labels, combine: _operation, ...clock } = input.series
+  const { threshold: _criterion, change: _endpoints, at: _labels, combine: _operation, where: _selection, ...clock } = input.series
   return fingerprint({ ...clock, value })
 }
 
 export function measuredSeries(text: string, input: TimelineInput) {
   const result = summarizeSeries(text, input.series)
-  const { stamp, stepMinutes, durationMinutes, threshold, combined, ...base } = result
+  const { stamp, stepMinutes, durationMinutes, threshold, combined, selection, ...base } = result
   // Only the derived number is a calculation. Keep its two observations
   // available for replay, outside the namespace of citable metrics.
   const operation = input.series.combine?.operation
@@ -83,6 +83,7 @@ export function measuredSeries(text: string, input: TimelineInput) {
   } } : observations
   return { statistics, settings: {
     stamp, stepMinutes, durationMinutes, threshold: input.series.threshold,
+    ...(selection && { selection }),
     ...(input.series.change && { change: input.series.change }),
     ...(combined && { combine: { operation,
       ...(combined.status === 'computed' && { left: combined.left, right: combined.right }),

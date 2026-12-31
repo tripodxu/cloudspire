@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { ForecastResiduals } from './forecastResiduals.js'
+import { seriesDimension } from './seriesDimension.js'
 import { groupTimeAxis, knownInstant, type TimeAxis, type TimeWindow } from './timeAxis.js'
 
 const name = z.string().trim().min(1).max(128)
@@ -133,6 +134,7 @@ export function table(text: string, selected: string[] = []) {
 
 export type TableSample = {
   text: string
+  sourceRows?: readonly number[]
   columns?: Columns
   time?: string
   series?: {
@@ -142,21 +144,37 @@ export type TableSample = {
 
 // Keep the whole row for projection checks. Explicit site IDs stay textual:
 // neither a measured column nor a missing label can identify a station.
-export function seriesRows(text: string, series: NonNullable<TableSample['series']>) {
+export function seriesRows(text: string, series: NonNullable<TableSample['series']>, sourceRows?: readonly number[]) {
   const { fields, cells, records } = table(text)
   const measurements = [series.time, series.value, series.combine?.column, series.quality?.column]
   const station = fields.findIndex(name => !measurements.includes(name) &&
-    /^(?:(?:station|site|gauge)(?:[ _-]?(?:id|code|name))?|站号|站点|站名|测站)$/iu.test(name))
+    seriesDimension(name) === 'site')
   const clock = fields.indexOf(series.time)
   function siteOf(values: string[]) {
     const label = values[station]?.trim()
     return label && !missing(label) ? label : undefined
   }
+  function* selectedCells() {
+    if (sourceRows) {
+      for (const row of sourceRows) yield cells(records[row - 1]!)
+    } else {
+      for (const record of records) yield cells(record)
+    }
+  }
+  function* observations() {
+    if (station < 0) return
+    const value = fields.indexOf(series.value)
+    const quality = series.quality && fields.indexOf(series.quality.column)
+    for (const row of selectedCells()) {
+      if (series.quality && quality !== undefined && !series.quality.allow.includes(row[quality]!)) continue
+      if (observationNumber(row[value]!, series.missing) !== null) yield { label: row[clock]!.trim(), site: siteOf(row) }
+    }
+  }
   function singleSite() {
     if (station < 0) return
     let site: string | undefined
-    for (const record of records) {
-      const label = siteOf(cells(record))
+    for (const values of selectedCells()) {
+      const label = siteOf(values)
       if (!label || (site && site !== label)) return
       site = label
     }
@@ -168,7 +186,7 @@ export function seriesRows(text: string, series: NonNullable<TableSample['series
     values[clock] = time.replace(/\.000Z$/, 'Z')
     return { time, site: siteOf(values), sample: { text: fields.join('\t') + '\n' + values.join('\t'), series } }
   }
-  return { selected, singleSite }
+  return { selected, singleSite, observations }
 }
 
 // Local labels match literally. Only a known explicit offset identifies a
@@ -203,7 +221,10 @@ export function sharedTableSample(a: TableSample, b: TableSample) {
     }
     const tables = [a, b].map(source => {
       const parsed = table(source.text)
-      return { ...parsed, names: parsed.fields.filter(field => !flags.has(field)) }
+      // Compare only the replayed selection. A second station in the original
+      // can repeat a valid time or move these observations to different rows.
+      const records = source.sourceRows?.map(row => parsed.records[row - 1]!) ?? parsed.records
+      return { ...parsed, records, names: parsed.fields.filter(field => !flags.has(field)) }
     })
     if (tables.some(t => !t.records.length || t.fields.length > 256 ||
         t.records.length * t.fields.length > 100_000)) return false

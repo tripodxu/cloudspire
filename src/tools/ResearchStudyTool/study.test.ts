@@ -796,6 +796,138 @@ test('a failed alignment forces correction before scoring and a dependent calcul
   expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise' })
 })
 
+test.each([
+  ['S', '2024-03-02T09:00Z', 'end', 'change.delta', 'revise'],
+  ['S', '2024-03-02T09:00Z', 'end', 'threshold.matches', 'revise'],
+  ['S', '2024-03-02T11:00+02:00', 'end', 'threshold.matches', 'revise'],
+  ['S', '2024-03-02T06:00Z', 'start', 'threshold.matches', 'reviewed'],
+  ['T', '2024-03-02T09:00Z', 'end', 'change.delta', 'reviewed'],
+] as const)('window independence uses measured support at %s, %s (%s), on %s', (site, first, stamp, metric, expected) => {
+  const s = session()
+  s.run(plan)
+  function interval(label: string, station: string, start: string, direction: string, value: number) {
+    const end = new Date(Date.parse(start) + 12 * 3600000).toISOString().replace('.000Z', 'Z')
+    const source = s.readTable(label, 'station,clock,rain\n' + station + ',' + start + ',' + value + '\n' + station + ',' + end + ',12')
+    const quote = 'rain covers the ' + (direction === 'end' ? 'previous' : 'following') + ' 6 hours.'
+    const id = s.tool('mcp__docs__get', { name: label }, data(label, quote)).id
+    const result = s.run({ action: 'series', objective: 'a', source, windowProof: { id, quote },
+      series: { time: 'clock', value: 'rain', stamp: direction, durationMinutes: 360, stepMinutes: 720,
+        threshold: { op: 'gt', value: 1 }, change: { from: start, to: end } } })
+    expect(result.status).toBe('computed')
+    return { id: result.id, metric }
+  }
+  const basis = interval('alpha', 'S', '2024-03-02T00:00Z', 'start', 4)
+  const check = interval('beta', site, first, stamp, 5)
+  const result = s.run(review({ basis, check }))
+  expect(result.status).toBe(expected)
+  if (expected === 'revise') expect(result).toMatchObject({ issues: [expect.objectContaining({ code: 'dependent' })] })
+})
+
+test('a distinct series state coexists with a previous measurement, a correction only retires overlapping support', () => {
+  const s = session()
+  s.run(plan)
+  const source = s.readTable('values', [
+    'station,clock,flux',
+    'A,2024-03-01T00:00Z,3', 'B,2024-03-01T00:00Z,7',
+    'A,2024-03-01T01:00Z,4', 'B,2024-03-01T02:00Z,8',
+  ].join('\n'))
+  const measure = (station: string, stepMinutes: number) => s.run({ action: 'series', objective: 'a', source,
+    series: { time: 'clock', value: 'flux', stamp: 'instant', stepMinutes,
+      where: [{ column: 'station', equals: station }] } })
+  const basis = (id: unknown) => ({ id, metric: 'max.value' })
+  const check = (id: unknown) => s.run(review({ verdict: 'inconclusive', limitation: 'One instrument.', basis: basis(id) }))
+  const a = measure('A', 60), b = measure('B', 120)
+  expect(a.status).toBe('computed')
+  expect(b.status).toBe('computed')
+  expect(check(a.id)).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: 4 }] }] })
+  expect(check(b.id)).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: 8 }] }] })
+  // Changing cadence on the same station supersedes its earlier derivations only.
+  const changed = measure('B', 60)
+  expect(changed).toMatchObject({ status: 'computed', statistics: { missingSteps: 1 } })
+  expect(s.inspect()).toMatchObject({ recheck: { objectives: ['a'] } })
+  expect(check(b.id)).toMatchObject({ status: 'revise', issues: [expect.objectContaining({ code: 'objective' })] })
+  expect(check(a.id).status).toBe('partial')
+  expect(check(changed.id).status).toBe('partial')
+  expect(s.run(review({ basis: basis(a.id), check: basis(changed.id) })).status).toBe('revise')
+})
+
+test('a scoped diagnostic reports its sample and preserves original row references without promoting selection metadata', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  const source = s.readTable('signals', 'station,clock,x,y\nO,2024-03-01T06:00Z,10,1\nP,2024-03-01T06:00Z,4,2')
+  const where = [{ column: 'station', equals: 'P' }]
+  const result = s.run({ action: 'series', objective: 'a', source, series: { where,
+    time: 'clock', value: 'x', at: ['2024-03-01T06:00Z'], combine: { column: 'y', operation: 'difference' },
+    stamp: 'instant', stepMinutes: 60 } })
+  expect(result).toMatchObject({ status: 'computed', scope: 'diagnostic', statistics: { rows: 1,
+    points: { p0: { value: 4, row: 2 } }, combined: { value: 2 } },
+    settings: { selection: { conditions: where, matchedRows: 1, totalRows: 2 } } })
+  const partial = (metric: string) => s.run(review({ verdict: 'inconclusive', limitation: 'One sample.',
+    basis: { id: result.id, metric } }))
+  expect(partial('combined.value').status).toBe('partial')
+  expect(partial('selection.matchedRows').status).toBe('revise')
+  expect(partial('rows').status).toBe('revise')
+})
+
+test.each([
+  ['gt', 4, 1, 'supported', 'reviewed'],
+  ['gt', 4, -1, 'supported', 'revise'],
+  ['gt', 4, -1, 'refuted', 'revise'],
+  ['gt', -4, 0, 'refuted', 'reviewed'],
+  ['gte', 0, 1, 'supported', 'reviewed'],
+  ['lte', 0, 4, 'supported', 'revise'],
+  ['lt', -2, -1, 'refuted', 'revise'],
+] as const)('a planned criterion %s 0 checks signed changes %i and %i before %s', (op, first, second, verdict, expected) => {
+  const s = session()
+  const criterion = { metric: 'change.delta', op, value: 0 }
+  expect(s.run({ ...plan, objectives: [{ ...plan.objectives[0], criterion }] }).status).toBe('planned')
+  const basis = measuredChange(s, 'first', 1, first)
+  const check = measuredChange(s, 'second', 2, second)
+  const result = s.run(review({ basis, check, verdict, claim: 'Both samples were checked.' }))
+  expect(result.status).toBe(expected)
+  if (expected === 'revise') {
+    expect(result).toMatchObject({ issues: [expect.objectContaining({ code: 'conflict' })] })
+    expect(s.run(review({ basis, check, verdict: 'inconclusive', limitation: 'The result needs interpretation.' })).status).toBe('partial')
+  }
+})
+
+function measuredChange(s: ReturnType<typeof session>, file: string, day: number, delta: number) {
+  const from = '2024-02-0' + day + 'T00:00Z'
+  const to = '2024-02-0' + day + 'T01:00Z'
+  const source = s.readTable(file, 'clock,v\n' + from + ',10\n' + to + ',' + (10 + delta))
+  const result = s.run({ action: 'series', objective: 'a', source,
+    series: { time: 'clock', value: 'v', stamp: 'instant', stepMinutes: 60, change: { from, to } } })
+  expect(result.status).toBe('computed')
+  return { id: result.id, metric: 'change.delta' }
+}
+
+test('a planned criterion cannot move, switch scores or silently drop a contradictory case', () => {
+  const s = session()
+  const criterion = { metric: 'change.delta', op: 'gt', value: 1 }
+  const goal = { ...plan.objectives[0], criterion }
+  const start = { ...plan, objectives: [goal] }
+  expect(s.run({ ...start, purpose: 'literature' }).status).toBe('revise')
+  expect(s.run(start).status).toBe('planned')
+  const basis = measuredChange(s, 'alpha', 1, 2)
+  const check = measuredChange(s, 'beta', 2, 3)
+  const positive = { verdict: 'supported', claim: 'The changes exceeded the planned minimum.', basis, check }
+  expect(s.run(review({ ...positive, check: { ...check, metric: 'max.value' } }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]),
+  })
+  measuredChange(s, 'gamma', 3, 1)
+  expect(s.run({ ...plan, objectives: [{ ...goal, criterion: { ...criterion, value: 0 } }] }).status).toBe('revise')
+  expect(s.run(review(positive))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]),
+  })
+})
+
+test('a criterion must refer to an outcome, not a parameter, ordinal or request slot', () => {
+  for (const metric of ['threshold.value', 'durationMinutes', 'max.first.row', 'points.p0.value']) {
+    const criterion = { metric, op: 'gt', value: 0 }
+    expect(session().run({ ...plan, objectives: [{ ...plan.objectives[0], criterion }] }).status).toBe('revise')
+  }
+})
+
 test('a timestamped inventory distinguishes the documented measurement window, observed labels, missing rows and gaps', () => {
   const s = session()
   s.run(plan)
@@ -1691,6 +1823,106 @@ test('multiple objectives can explicitly share alignment for exactly one origina
   expect(s.run({ action: 'inspect' })).toMatchObject({ pendingComparisons: ['c'] })
 })
 
+test('ordinary physical scores check selected valid and issue keys against distinct UTC roles', () => {
+  const end = '2024-01-02T00:00Z', issuedAt = '2024-01-01T18:00Z'
+  function score(key: string, rows: string[], extra = {}, keys = ['station', key]) {
+    const s = session()
+    s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+    const source = s.readTable('wind', ['station,' + key + ',ref,model', ...rows].join('\n'))
+    const obs = { ...field, kind: 'observation', end, ...extra }
+    return s.run({ action: 'analyze', objective: 'a', source,
+      comparison: { left: obs, right: { ...obs, kind: 'forecast', issuedAt, leadHours: 6 } },
+      columns: { reference: 'ref', estimate: 'model', keys } })
+  }
+  const valid = ['01,2024-01-02T08:00+08:00,4,5', '1,' + end + ',6,9']
+  const issued = ['A,' + issuedAt + ',4,5', 'B,2024-01-02T02:00+08:00,6,9']
+  const mismatch = { status: 'revise', issues: [{ code: 'coverage' }] }
+  expect(score('valid_time', issued)).toMatchObject(mismatch)
+  expect(score('起报时间', valid)).toMatchObject(mismatch)
+  expect(score('預報起報時間', valid)).toMatchObject(mismatch)
+  expect(score('forecast_reference_time', issued)).toMatchObject({ status: 'computed' })
+  expect(score('有效时刻', valid)).toMatchObject({ status: 'computed' })
+  expect(score('issueTime', issued)).toMatchObject({ status: 'computed' })
+  expect(score('valid_time', [valid[0]!, '01,' + end + ',6,9'])).toMatchObject(mismatch)
+  expect(score('valid_time', [valid[0]!, 'B,2024-01-02T00:00,6,9'])).toMatchObject(mismatch)
+  // A station label, a generic identifier and an unselected timestamp are not an assertion of valid time.
+  expect(score('site_code', ['A,1002,4,5', 'B,1003,6,9'])).toMatchObject({ status: 'computed' })
+  expect(score('issue_time', valid, {}, ['station'])).toMatchObject({ status: 'computed' })
+  const range = { start: '2024-01-01T23:00Z' }
+  expect(score('validTime', valid, range)).toMatchObject(mismatch)
+  expect(score('validTime', [valid[0]!, 'B,2024-01-01T23:00Z,6,9'], range)).toMatchObject({ status: 'computed' })
+})
+
+test('ordinary scores retain the comparison in force for each calculation, including different metrics', () => {
+  function compareCases(changes: object, forecast = {}, metric = 'paired.rmse', initial = {}) {
+    const s = session()
+    s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+    const columns = { reference: 'ref', estimate: 'model', keys: ['site'] }
+    const score = (day: string, change: object, right: object) => {
+      const source = s.readTable(day, 'site,ref,model\nA,3,' + day + '\nB,5,7')
+      const obs = { ...field, kind: 'observation', end: '2024-04-' + day + 'T12:00Z',
+        space: { support: 'station', id: 'network-' + day }, ...change }
+      const comparison = { left: obs, right: { ...obs, kind: 'forecast', issuedAt: '2024-04-' + day + 'T00:00Z', ...right } }
+      // Restore the separate compare as well as the inline one. The second must not relabel the first.
+      if (day === '11') expect(s.run({ action: 'compare', source, objective: 'a', comparison }).status).toBe('compatible')
+      const result = s.run({ action: 'analyze', objective: 'a', source, columns, ...(day !== '11' && { comparison }) })
+      expect(result.status).toBe('computed')
+      return result.id
+    }
+    const basis = { id: score('11', initial, {}), metric: 'paired.rmse' }
+    const check = { id: score('12', changes, forecast), metric }
+    return s.run(review({ basis, check, verdict: 'supported', claim: 'The wind error recurs.' }))
+  }
+  const mismatch = { status: 'revise', issues: [{ code: 'alignment' }] }
+  expect(compareCases({ variable: 'air_pressure', unit: 'hPa' })).toMatchObject(mismatch)
+  expect(compareCases({ variable: 'eastward_wind' }, {}, 'paired.mae')).toMatchObject(mismatch)
+  expect(compareCases({ unit: 'km/h' })).toMatchObject(mismatch)
+  expect(compareCases({ level: { type: 'height', value: 2, unit: 'm' } })).toMatchObject(mismatch)
+  expect(compareCases({ kind: 'reanalysis' })).toMatchObject(mismatch)
+  expect(compareCases({ space: { support: 'area', id: 'region' } })).toMatchObject(mismatch)
+  expect(compareCases({ statistic: 'mean', start: '2024-04-12T06:00Z' })).toMatchObject(mismatch)
+  expect(compareCases({ statistic: 'mean', start: '2024-04-12T06:00Z' }, {}, 'paired.mae',
+    { statistic: 'mean', start: '2024-04-11T00:00Z' })).toMatchObject(mismatch)
+  expect(compareCases({}, { issuedAt: '2024-04-12T06:00Z' })).toMatchObject(mismatch)
+  expect(compareCases({ unit: 'm s-1', level: { type: 'height', value: 1000, unit: 'cm' } },
+    { issuedAt: '2024-04-12T08:00+08:00' }, 'paired.mae')).toMatchObject({ status: 'reviewed' })
+})
+
+test('calendar reductions affect cited aggregate scores only, including replay without an objective label', () => {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  function annual(year: number, reduction: string) {
+    const cells = Array.from({ length: 12 }, (_, i) =>
+      year + '-' + String(i + 1).padStart(2, '0') + ',' + i + ',' + (i + year % 10))
+    const source = s.readTable(String(year), ['valid_time,rain,estimate', ...cells].join('\n'))
+    const amount = { ...field, variable: 'precipitation', unit: 'mm', level: { type: 'surface' },
+      statistic: 'accumulation', start: year + '-01-01T00:00Z', end: (year + 1) + '-01-01T00:00Z',
+      coverage: { valid: 12, expected: 12 } }
+    const input = { action: 'analyze', objective: 'a', source, comparison: { left: amount, right: amount },
+      columns: { reference: 'rain', estimate: 'estimate', keys: ['valid_time'] },
+      time: { column: 'valid_time', cadence: 'month', aggregate: 'year', reduction } }
+    const result = runStudyAction(studyInput.parse(input), s.rows as Message[])
+    expect(result.status).toBe('computed')
+    if (year === 2024) delete result.objective
+    s.record('ResearchStudy', input, JSON.stringify(result), false, result)
+    return result.id
+  }
+  const sum = annual(2024, 'sum'), mean = annual(2025, 'mean')
+  const assess = (metric: string, other = metric) =>
+    s.run(review({ basis: { id: sum, metric }, check: { id: mean, metric: other } }))
+  expect(assess('aggregate.paired.mae')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(assess('aggregate.paired.mae', 'paired.rmse')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(assess('paired.mae')).toMatchObject({ status: 'reviewed' })
+  const source = s.readTable('raw', 'station,rain,estimate\nA,3,6\nB,7,10')
+  const amount = { ...field, variable: 'precipitation', unit: 'mm', level: { type: 'surface' },
+    statistic: 'accumulation', start: '2023-01-01T00:00Z', end: '2023-01-02T00:00Z' }
+  const raw = s.run({ action: 'analyze', objective: 'a', source, comparison: { left: amount, right: amount },
+    columns: { reference: 'rain', estimate: 'estimate', keys: ['station'] } })
+  expect(raw.status).toBe('computed')
+  expect(s.run(review({ basis: { id: sum, metric: 'aggregate.paired.mae' }, check: { id: raw.id, metric: 'paired.mae' } })))
+    .toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
+})
+
 test('independently aligned tables support one objective without stale scores or a false reversal', () => {
   const s = session()
   s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
@@ -2193,4 +2425,69 @@ test('weather experiment invalidates the old reproduction when a separate compar
   expect(receipts.find(item => item.id === first.id)).toMatchObject({ usable: false })
   expect(receipts.find(item => item.id === run.id)).toMatchObject({ usable: false })
   expect(receipts.find(item => item.id === revised.id)).toMatchObject({ usable: true, event: { leadHours: 36 } })
+})
+
+test.each(['001', '1'])('selected series compare original observations after row permutations (second station=%s)', station => {
+  const s = session()
+  s.run(plan)
+  const sample = (name: string, sites: string[], selected: string) => {
+    const rows = [0, 1].flatMap(i => sites.map(site => '2024-03-01T0' + i + ':00Z,' + site + ',' + (i + 1)))
+    const source = s.readTable(name, ['time,station,v', ...rows].join('\n'))
+    const result = s.run({ action: 'series', objective: 'a', source, series: {
+      time: 'time', value: 'v', stepMinutes: 60, stamp: 'instant', where: [{ column: 'station', equals: selected }],
+    } })
+    expect(result).toMatchObject({ status: 'computed', statistics: {
+      rows: 2, max: { value: 2, first: { row: 3 + sites.indexOf(selected) } },
+    } })
+    const metric = 'max.value'
+    const command = s.compute(source, JSON.stringify({ metric, value: 2, sourceHash: result.sourceHash }), name)
+    return { command, link: { id: result.id, metric } }
+  }
+  const a = sample('first', ['001', '1'], '001')
+  expect(s.run({ ...trial(a.command.id), reproduce: a.link })).toMatchObject({ trial: { verification: 'matched' } })
+  const b = sample('second', ['1', '001'], station)
+  const replication = s.run({ ...trial(b.command.id, 'replication', a.command.id), change: 'Check the other export.', reproduce: b.link })
+  const direct = s.run(review({ basis: a.link, check: b.link }))
+  const program = s.run(review({ basis: a.command, check: b.command }))
+  if (station === '001') {
+    expect([replication.status, direct.status, program.status]).toEqual(['revise', 'revise', 'revise'])
+    for (const response of [replication, direct]) expect(response.issues).toMatchObject([{ code: 'dependent' }])
+  } else {
+    expect(replication).toMatchObject({ trial: { verification: 'matched' } })
+    expect([direct.status, program.status]).toEqual(['reviewed', 'reviewed'])
+  }
+})
+
+function physicalReplication(change: object = {}) {
+  const s = session()
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], matchFields: true }] })
+  function calculate(day: number, definition: object) {
+    const source = s.readTable('case' + day, 'station,ref,model\nA,5,' + (5 + day) + '\nB,8,' + (8 + day))
+    const item = { ...field, end: '2024-03-0' + day + 'T00:00Z', ...definition }
+    const result = s.run({ action: 'analyze', objective: 'a', source, comparison: { left: item, right: item },
+      columns: { reference: 'ref', estimate: 'model', keys: ['station'] } })
+    expect(result.status).toBe('computed')
+    const metric = 'paired.mae'
+    const command = s.compute(source, JSON.stringify({ metric, value: day, sourceHash: result.sourceHash }), 'case' + day)
+    return { command, link: { id: result.id, metric } }
+  }
+  const a = calculate(1, {})
+  expect(s.run({ ...trial(a.command.id), reproduce: a.link })).toMatchObject({ trial: { verification: 'matched' } })
+  const b = calculate(2, change)
+  const replication = s.run({ ...trial(b.command.id, 'replication', a.command.id), change: 'Check a second day.', reproduce: b.link })
+  return { s, a, b, replication }
+}
+
+test('ordinary physical replication checks measurement definitions before accepting a new branch', () => {
+  for (const change of [{ variable: 'air_pressure', unit: 'hPa' }, { unit: 'kt' }]) {
+    const { replication } = physicalReplication(change)
+    expect(replication).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+})
+
+test('ordinary physical replication accepts two separately aligned program checks', () => {
+  const { s, a, b, replication } = physicalReplication()
+  expect(replication).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.run(review({ basis: a.link, check: b.link }))).toMatchObject({ status: 'reviewed' })
+  expect(s.run(review({ basis: a.command, check: b.command }))).toMatchObject({ status: 'reviewed' })
 })

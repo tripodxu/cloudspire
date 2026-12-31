@@ -30,7 +30,7 @@ function mismatch(a: SeriesSpec, b: SeriesSpec, metric: string) {
   }
 }
 
-type Point = { status: string, row: number, utc: string, start?: string }
+type Point = { status: string, row: number, utc: string, start?: string, end?: string }
 
 // Row ordinals come only from the calculation reconstructed by restore.
 // Never infer a measured window from an incidental at[] on a global score.
@@ -48,6 +48,38 @@ function points({ calculation, metric }: Target) {
 
 type Comparison = { alignment?: string, shared?: boolean, differentSites?: boolean }
 
+// Compare the support of each used observation, not the timestamp printed
+// on a rolling total. Endpoint metrics do not consume the intervening rows.
+function* windows(spec: SeriesSpec, rows: ReturnType<typeof seriesRows>, marked: Point[]) {
+  if (marked.length) {
+    for (const point of marked) {
+      const site = rows.selected(point).site
+      if (site && point.start && point.end) yield { site, start: Date.parse(point.start), end: Date.parse(point.end) }
+    }
+    return
+  }
+  const duration = spec.durationMinutes! * 60_000
+  for (const { site, label } of rows.observations()) {
+    if (!site) continue
+    const ms = knownInstant(label.replace(/^(\d{4}-\d\d-\d\d) /, '$1T') + (spec.zone ?? ''))
+    if (ms === null) continue
+    const start = spec.stamp === 'start' ? ms : ms - duration
+    yield { site, start, end: start + duration }
+  }
+}
+
+// Timestamps are already strictly ordered. Adjacent half-open windows
+// may touch without sharing any measured support.
+function sharesWindow(first: ReturnType<typeof windows>, second: ReturnType<typeof windows>) {
+  let a = first.next(), b = second.next()
+  while (!a.done && !b.done) {
+    if (a.value.site === b.value.site && a.value.start < b.value.end && b.value.start < a.value.end) return true
+    if (a.value.end <= b.value.end) a = first.next()
+    else b = second.next()
+  }
+  return false
+}
+
 export function compareSeries(left: Target, right: Target): Comparison {
   const a = left.sample?.series, b = right.sample?.series
   if (!a || !b) return {}
@@ -56,8 +88,11 @@ export function compareSeries(left: Target, right: Target): Comparison {
   const overlap = a.durationMinutes === b.durationMinutes &&
     first.some(x => second.some(y => (x.start ?? x.utc) === (y.start ?? y.utc)))
   const sameSummary = !!left.calculation && left.calculation.digest === right.calculation?.digest
-  if (!overlap && !sameSummary) return { alignment }
-  const l = seriesRows(left.sample!.text, a), r = seriesRows(right.sample!.text, b)
+  const measured = a.durationMinutes && b.durationMinutes && a.value === b.value
+  if (!overlap && !sameSummary && !measured) return { alignment }
+  const l = seriesRows(left.sample!.text, a, left.sample!.sourceRows)
+  const r = seriesRows(right.sample!.text, b, right.sample!.sourceRows)
+  if (measured && sharesWindow(windows(a, l, first), windows(b, r, second))) return { alignment, shared: true }
   if (!overlap) {
     const firstSite = l.singleSite(), secondSite = r.singleSite()
     return { alignment, differentSites: !!firstSite && !!secondSite && firstSite !== secondSite }

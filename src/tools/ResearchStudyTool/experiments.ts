@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { sharedTableSample, type TableSample } from './columns.js'
+import { measurementConflict, type MeasuredTable } from './measurements.js'
 import type { SeriesSpec } from './series.js'
 import { compareSeries } from './seriesReplication.js'
 import { knownInstant } from './timeAxis.js'
@@ -36,7 +37,7 @@ type Entry = Pick<Request, 'objective' | 'source' | 'parent' | 'step' | 'reprodu
   verification?: 'matched'
 }
 export type Trials = Map<string, { entry: Entry, index: number }>
-type Sample = TableSample & { expired?: boolean, event?: EventCase, series?: SeriesSpec }
+type Sample = TableSample & { expired?: boolean, event?: EventCase, series?: SeriesSpec, measurement?: MeasuredTable }
 type Context = { plan: { purpose: string }, index: number, trials: Trials, sources: StudySources,
   samples: ReadonlyMap<string, Sample> }
 const maxTrials = 8
@@ -157,7 +158,11 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
       const first = sources.get(target.id), second = sources.get(reproduce.id)
       const comparison = compareSeries({ sample: prior, metric: target.metric, calculation: first },
         { sample: next, metric: reproduce.metric, calculation: second })
-      if (step === 'replication' && comparison.alignment) return reject(comparison.alignment, 'alignment')
+      if (step === 'replication') {
+        const issue = comparison.alignment ??
+          measurementConflict(prior.measurement, next.measurement, target.metric, reproduce.metric)
+        if (issue) return reject(issue, 'alignment')
+      }
       const shared = comparison.shared || (first?.parentDigest && first.parentDigest === second?.parentDigest) ||
         (first?.fileKey && first.fileKey === second?.fileKey) || sharedTableSample(prior, next)
       if (step === 'replication' && shared && !separateWindows(prior.series, next.series, target.metric)) {

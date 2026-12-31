@@ -1,10 +1,11 @@
 import { z } from 'zod/v4'
-import { columnSpec, observationNumber, parseSample, sampleCounts, table } from './columns.js'
+import { columnSpec, observationNumber, sampleCounts } from './columns.js'
+import { selectSeriesRows, seriesWhere } from './seriesSelection.js'
 import { knownInstant } from './timeAxis.js'
 
 const minute = 60_000
 const minutes = z.int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / minute))
-const comparisons = {
+export const comparisons = {
   gt: (x: number, target: number) => x > target,
   gte: (x: number, target: number) => x >= target,
   lt: (x: number, target: number) => x < target,
@@ -46,6 +47,7 @@ type LabelSpec = z.infer<typeof labelSpec>
 
 export const seriesSpec = z.strictObject({
   ...fields,
+  where: seriesWhere.optional(),
   zone: z.string().trim().max(6)
     .refine(zone => knownInstant('1970-01-01T00:00:00' + zone) !== null, 'Use Z or a known fixed offset ±HH:MM')
     .optional().describe('Documented fixed offset only when all timestamps lack an offset. Never infer a local time zone.'),
@@ -58,6 +60,9 @@ export const seriesSpec = z.strictObject({
   combine: combine.optional(),
 }).refine(spec => spec.time !== spec.value, 'Select distinct time and value columns')
   .refine(spec => !spec.quality || ![spec.time, spec.value].includes(spec.quality.column), 'Use a separate quality column')
+  .refine(spec => !spec.where?.some(({ column }) =>
+    [spec.time, spec.value, spec.quality?.column, spec.combine?.column].includes(column)),
+    'Use separate series.where columns, distinct from the time, observations and quality flag')
   .refine(spec => !spec.combine || (spec.at?.length === 1 && spec.stamp === 'instant' &&
     ![spec.time, spec.value, spec.quality?.column].includes(spec.combine.column)),
     'Combine two distinct value columns at one exact instant. Do not reuse a time or quality column.')
@@ -68,26 +73,24 @@ export type SeriesSpec = z.infer<typeof seriesSpec>
 // Validate every time label, even when its observation is missing. Count
 // missing steps arithmetically, never by allocating a gap-filled timeline.
 function readAxis(text: string, spec: SeriesSpec | LabelSpec | PointSpec) {
-  if (text.length > 4_194_304) throw Error('Series exceeds the table size limit')
-  if (text.includes('\0') || /\r(?!\n)/.test(text)) throw Error('Expected plain CSV or TSV with LF or CRLF line endings')
   const { quality } = spec
-  const second = 'combine' in spec && spec.combine
-  const { fields, records, cells } = table(text, [
-    spec.time, spec.value, ...(second ? [second.column] : []), ...(quality ? [quality.column] : []),
-  ])
-  if (records.length > 100_000) throw Error('Series exceeds the 100000 row limit')
+  const selected = selectSeriesRows(text, spec)
+  const { fields, records, cells } = selected
   const column = fields.indexOf(spec.time)
-  // Retain only exclusion bits, never raw quality labels. The sample parser
-  // still decides which observations can contribute a numeric value.
+  // The desktop point-only API reads numbers at just the requested instant.
+  // For a timeline collect the sample now, without reparsing the source table.
+  const valueColumn = 'stepMinutes' in spec || 'change' in spec ? fields.indexOf(spec.value) : -1
+  const sample: Parameters<typeof sampleCounts>[0] = {
+    rows: records.length, reference: [], ordinals: [], estimate: [], baseline: [],
+  }
   const flag = quality ? fields.indexOf(quality.column) : -1
   const rejected = quality && new Uint8Array(records.length)
   const times: number[] = []
   const step = 'stepMinutes' in spec ? spec.stepMinutes * minute : undefined
   const zone = 'zone' in spec ? spec.zone ?? '' : ''
-  let gaps = 0, missingSteps = 0
+  let gaps = 0, missingSteps = 0, qualityRejected = 0
   for (const record of records) {
     const row = cells(record)
-    if (quality && rejected && !quality.allow.includes(row[flag]!)) rejected[times.length] = 1
     const label = row[column]!.trim()
     const time = label.length > 32 ? null : knownInstant(label.replace(/^(\d{4}-\d\d-\d\d) /, '$1T') + zone)
     if (time === null) throw Error('Expected valid timestamps with known offsets, or all without offsets plus a documented zone')
@@ -103,14 +106,20 @@ function readAxis(text: string, spec: SeriesSpec | LabelSpec | PointSpec) {
       }
     }
     times.push(time)
+    if (quality && rejected && !quality.allow.includes(row[flag]!)) {
+      rejected[times.length - 1] = 1
+      qualityRejected++
+    } else if (valueColumn !== -1) {
+      const value = observationNumber(row[valueColumn]!, spec.missing)
+      if (value !== null) {
+        sample.ordinals.push(times.length)
+        sample.reference.push(value)
+      }
+    }
   }
-  return { times, gaps, missingSteps, rejected, fields, records, cells }
-}
-
-function timeline(text: string, spec: SeriesSpec | LabelSpec) {
-  const axis = readAxis(text, spec)
-  const { sample } = parseSample(text, { reference: spec.value, missing: spec.missing, quality: spec.quality })
-  return { ...axis, sample }
+  if (valueColumn !== -1 && !sample.reference.length) throw Error('No usable rows on the common sample')
+  if (quality) sample.qualityRejected = qualityRejected
+  return { ...selected, times, gaps, missingSteps, rejected, sample }
 }
 
 function iso(ms: number) {
@@ -141,7 +150,7 @@ function combineAt(axis: ReturnType<typeof readAxis>, spec: PointSpec): Combined
   const utc = iso(ms)
   const index = exactIndex(axis.times, ms)
   if (index < 0) return { status: 'absent', utc }
-  const row = index + 1
+  const row = axis.sourceRows?.[index] ?? index + 1
   if (axis.rejected?.[index]) return { status: 'qualityRejected', utc, row }
   const cells = axis.cells(axis.records[index]!)
   const read = (column: string) => observationNumber(cells[axis.fields.indexOf(column)]!, spec.missing)
@@ -199,11 +208,10 @@ export function combineSeriesPoint(text: string, input: PointSpec) {
 }
 
 function observed<P extends { row: number, utc: string }>(
-  { times, rejected, sample }: ReturnType<typeof timeline>,
-  ms: number,
+  { rejected, sample }: ReturnType<typeof readAxis>,
+  index: number,
   point: (row: number) => P,
 ) {
-  const index = exactIndex(times, ms)
   if (index < 0) return { status: 'absent' } as const
   const row = index + 1
   const sampleIndex = exactIndex(sample.ordinals, row)
@@ -212,24 +220,32 @@ function observed<P extends { row: number, utc: string }>(
 }
 
 function endpointDifference<P extends { row: number, utc: string }>(
-  data: ReturnType<typeof timeline>,
+  data: ReturnType<typeof readAxis>,
   request: LabelSpec['change'],
   point: (row: number) => P,
+  stepMinutes?: number,
 ) {
   const { times, rejected, sample: { ordinals } } = data
-  const from = observed(data, knownInstant(request.from)!, point)
-  const to = observed(data, knownInstant(request.to)!, point)
+  const start = exactIndex(times, knownInstant(request.from)!)
+  const end = exactIndex(times, knownInstant(request.to)!)
+  const from = observed(data, start, point)
+  const to = observed(data, end, point)
   if (from.status === 'absent' || to.status === 'absent') return { status: 'unavailable', from, to } as const
 
-  // Count exclusions only among existing records strictly between the endpoints.
-  const elapsedMinutes = (times[to.row - 1]! - times[from.row - 1]!) / minute
-  let qualityRejected = 0
-  if (rejected) {
-    for (let i = from.row; i < to.row - 1; i++) qualityRejected += rejected[i]!
+  // The endpoint rows shown to the caller are original table ordinals.
+  // Distances and exclusion counts use only the selected timeline.
+  const elapsedMinutes = (times[end]! - times[start]!) / minute
+  let qualityRejected = 0, gaps = 0
+  for (let i = start + 1; i <= end; i++) {
+    if (i < end && rejected) qualityRejected += rejected[i]!
+    if (stepMinutes && times[i]! - times[i - 1]! > stepMinutes * minute) gaps++
   }
-  const valid = ordinals.reduce((count, row) => count + Number(row > from.row && row < to.row), 0)
-  const missing = to.row - from.row - 1 - valid - qualityRejected
-  const interior = { missing, qualityRejected }
+  const valid = ordinals.reduce((count, row) => count + Number(row > start + 1 && row < end + 1), 0)
+  const missing = end - start - 1 - valid - qualityRejected
+  const interior = {
+    ...(stepMinutes && { gaps, missingSteps: elapsedMinutes / stepMinutes - (end - start) }),
+    missing, qualityRejected,
+  }
   if (from.status !== 'ok' || to.status !== 'ok') {
     return { status: 'unavailable', from, to, elapsedMinutes, interior } as const
   }
@@ -242,7 +258,7 @@ function endpointDifference<P extends { row: number, utc: string }>(
  * Row numbers are one-based data ordinals. A difference alone is not a trend. */
 export function compareSeriesLabels(text: string, input: LabelSpec) {
   const spec = labelSpec.parse(input)
-  const data = timeline(text, spec)
+  const data = readAxis(text, spec)
   const change = endpointDifference(data, spec.change, row => ({ row, utc: iso(data.times[row - 1]!) }))
   return { ...sampleCounts(data.sample), change }
 }
@@ -251,13 +267,14 @@ export function compareSeriesLabels(text: string, input: LabelSpec) {
  * are observed samples only, never inferred onset or completion of an event. */
 export function summarizeSeries(text: string, input: SeriesSpec) {
   const spec = seriesSpec.parse(input)
-  const data = timeline(text, spec)
+  const data = readAxis(text, spec)
   const { times, gaps, missingSteps, sample } = data
   const { rows, reference: values, ordinals } = sample
   const { stamp, stepMinutes, durationMinutes, threshold } = spec
   const duration = (durationMinutes ?? 0) * minute
-  function point(row: number) {
-    const ms = times[row - 1]!
+  function point(ordinal: number) {
+    const row = data.sourceRows?.[ordinal - 1] ?? ordinal
+    const ms = times[ordinal - 1]!
     const utc = iso(ms)
     if (stamp === 'instant') return { row, utc }
     const start = stamp === 'start' ? ms : ms - duration
@@ -266,20 +283,8 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
 
   function requested(label: string) {
     const ms = knownInstant(label)!
-    const result = observed(data, ms, point)
+    const result = observed(data, exactIndex(times, ms), point)
     return result.status === 'absent' ? { ...result, utc: iso(ms) } : result
-  }
-
-  function difference(request: NonNullable<SeriesSpec['change']>) {
-    const result = endpointDifference(data, request, point)
-    if (!result.interior) return result
-    const { from, to, elapsedMinutes } = result
-    const missingSteps = elapsedMinutes / stepMinutes - (to.row - from.row)
-    let gaps = 0
-    for (let i = from.row; i < to.row; i++) {
-      if (times[i]! - times[i - 1]! > stepMinutes * minute) gaps++
-    }
-    return { ...result, interior: { gaps, missingSteps, ...result.interior } } as const
   }
 
   function select(match: (value: number) => boolean) {
@@ -308,12 +313,13 @@ export function summarizeSeries(text: string, input: SeriesSpec) {
   }
   return {
     ...sampleCounts(sample), gaps, missingSteps,
+    ...(spec.where && { selection: { conditions: spec.where, totalRows: data.totalRows, matchedRows: rows } }),
     stamp, stepMinutes, ...(durationMinutes !== undefined && { durationMinutes }),
     first: point(1), last: point(rows),
     min: extreme(values.reduce((a, b) => Math.min(a, b))),
     max: extreme(values.reduce((a, b) => Math.max(a, b))),
     ...(threshold && { threshold: matches(threshold) }),
-    ...(spec.change && { change: difference(spec.change) }),
+    ...(spec.change && { change: endpointDifference(data, spec.change, point, stepMinutes) }),
     ...(spec.combine && { combined: combineAt(data, { ...spec, at: spec.at![0]!, combine: spec.combine }) }),
     ...(spec.at && { points: Object.fromEntries(spec.at.map((label, i) => ['p' + i, requested(label)] as const)) }),
   }
