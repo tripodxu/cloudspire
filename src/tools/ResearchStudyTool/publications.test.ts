@@ -122,6 +122,34 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   expect(s.run(review).status).toBe('revise')
 })
 
+test('a newly written report cannot reintroduce a prior reading with an otherwise valid current citation', () => {
+  const s = turn()
+  s.run({ ...s.plan, deliverable: 'document' })
+  const old = 'The measured rainfall was 9.5 mm.'
+  const current = 'The measured rainfall was 12.7 mm.'
+  s.read(first, false, '2020', [old])
+  const check = s.read(other)
+  const basis = { ...s.read(first, false, '2020', [current]), quote: current }
+  function deliver(content: string) {
+    const filePath = '/fixtures/revision.md'
+    s.add('Write', { file_path: filePath, content }, { filePath, content, type: 'create' }, 'Saved.')
+    s.add('Read', { file_path: filePath }, { type: 'text', file: {
+      filePath, startLine: 1, numLines: 1, totalLines: 1, content,
+    } }, '1\t' + content)
+    return s.run({ action: 'review', assessments: [
+      { id: 'a', verdict: 'supported', claim: current, basis, check },
+    ] })
+  }
+  const stale = 'Fixture (2020) reported measured rainfall of 9.5 mm.'
+  const rejected = deliver(stale)
+  expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+  expect(JSON.stringify(rejected)).not.toMatch(/Fixture|9\.5|12\.7/u)
+  for (const text of [stale.replace('9.5', '12.7'),
+    'Fixture (2020) originally reported rainfall of 9.5 mm. The corrected value is 12.7 mm.']) {
+    expect(deliver(text)).toMatchObject({ status: 'reviewed', readBack: 1 })
+  }
+})
+
 test('a repair can explicitly reuse only the verified side of the same paper comparison', () => {
   for (const link of ['basis', 'check'] as const) {
     const s = turn()

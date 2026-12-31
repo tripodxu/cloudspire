@@ -181,6 +181,27 @@ test('calendar aggregates and per-event readings keep distinct labels without in
   expect(report).not.toMatch(/1440 min|60 min|180 min|UTC/)
 })
 
+test('a corrected source reopens just its linked plan positions in the next request without quoting the paper', () => {
+  const study = interruptedPapers({ values: true })
+  const rows = study.complete()
+  const original = JSON.stringify(rows)
+  const read = (name: string, text: string) => [...rows, ...pair('newread', 'mcp__local__read', { name }, JSON.stringify({
+    name, text, offset: 0, next: null, sha256: createHash('sha256').update(text).digest('hex'),
+  }))] as Message[]
+  const revised = read('private/1', 'Confidential revised value 38.2 mm.')
+  const next = note(revised, 5, tools)
+  expect(next).toContain('Reviewed evidence changed for plan positions 2, 3.')
+  expect(next).toContain('inspect')
+  expect(next).not.toMatch(/private|38\.2|9\.5|14\.25|Confidential|10\.0000/i)
+  const end = note(revised, 1, tools)
+  expect(end).toContain('Reviewed evidence changed')
+  expect(end).toContain('without tools')
+  expect(end).not.toContain('Call review')
+  expect(note(read('private/2', 'A different version'), 5, tools)).toContain('Reviewed evidence changed for plan positions 2.')
+  expect(note(read('other', 'An unrelated source'), 5, tools)).toBe('')
+  expect(JSON.stringify(rows)).toBe(original)
+})
+
 test('a later rejected review leaves corrections only and cannot replay an earlier finding', () => {
   const { complete, finding, gap, uncertain } = interruptedPapers({ values: true })
   const previous = complete()

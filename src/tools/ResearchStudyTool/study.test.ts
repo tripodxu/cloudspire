@@ -1388,6 +1388,84 @@ test('review finds current verified native files without asking for delivery ids
   result(1)
 })
 
+function revisedStudy() {
+  const s = session()
+  s.run({ ...plan, deliverable: 'document', objectives: ['rain', 'wind'].map(id => ({ ...plan.objectives[0], id })) })
+  const compute = (objective: string, body: string) => {
+    const source = s.readTable(objective, body)
+    const result = s.run({ action: 'analyze', source, objective, columns: { reference: 'ref', estimate: 'model' } })
+    expect(result.status).toBe('computed')
+    return { id: String(result.id), metric: 'paired.mae' }
+  }
+  let rain = compute('rain', text)
+  const wind = compute('wind', text.replace('3,6', '3,7'))
+  const update = () => { rain = compute('rain', text.replace('3,6', '3,8')) }
+  const save = (name: string, body: string) => {
+    const path = '/reports/' + name + '.md'
+    const write = s.tool('Write', { file_path: path, content: body }, 'Created a file').id
+    const read = s.readScript(path, body)
+    return { write, read }
+  }
+  const check = (extra = {}) => s.run({ action: 'review', assessments: [
+    { id: 'rain', basis: rain }, { id: 'wind', basis: wind },
+  ].map(row => ({ ...row, claim: 'One comparison.', verdict: 'inconclusive', limitation: 'Missing a second sample.' })), ...extra })
+  return { ...s, check, save, update, wind }
+}
+
+test('a checked report cannot silently switch to corrected evidence when its own bytes stay the same', () => {
+  const s = revisedStudy()
+  const old = s.save('combined', 'Private description from an earlier analysis')
+  expect(s.check()).toMatchObject({ status: 'partial', readBack: 1 })
+  s.readTable('unrelated', text)
+  s.readTable('unrelated', text.replace('3,6', '3,9'))
+  s.readTable('rain', text)
+  expect(s.inspect()).not.toHaveProperty('recheck')
+  expect(s.check()).toMatchObject({ status: 'partial', readBack: 1 })
+  s.update()
+  const inspection = s.inspect()
+  expect(inspection).toMatchObject({ recheck: { objectives: ['rain'], reports: [old.write] } })
+  expect(inspection.receipts).toContainEqual(expect.objectContaining({ id: s.wind.id, usable: true }))
+  for (const result of [s.check(), s.check({ deliveries: [old] })]) {
+    expect(result).toMatchObject({ status: 'revise', issues: [expect.objectContaining({ code: 'delivery' })] })
+    expect(JSON.stringify(result)).not.toMatch(/Private description|earlier analysis|\/reports|\.csv/)
+  }
+  expect(s.check({ deliveries: [] })).toMatchObject({ status: 'partial', readBack: 0 })
+  expect(s.check().status).toBe('revise')
+  s.save('combined', 'Recomputed summary')
+  expect(s.check()).toMatchObject({ status: 'partial', readBack: 1 })
+  expect(s.inspect()).not.toHaveProperty('recheck')
+})
+
+test('a correction between writing and first review needs a new report, even when the old one was never registered', () => {
+  const s = revisedStudy()
+  const early = s.save('draft', 'Old analysis without an attached review')
+  const other = { ...s.save('separate', 'Independent wind analysis'), objectives: ['wind'] }
+  s.update()
+  expect(s.check({ deliveries: [early] })).toMatchObject({ status: 'revise', issues: [{ code: 'delivery' }] })
+  expect(s.check({ deliveries: [other] })).toMatchObject({ status: 'partial', readBack: 1 })
+  expect(s.inspect()).toMatchObject({ recheck: { reports: [early.write] } })
+  const current = s.save('draft', 'Independent reanalysis')
+  s.readTable('rain', text.replace('3,6', '3,8'))
+  expect(s.check({ deliveries: [current] })).toMatchObject({ status: 'partial', readBack: 1 })
+})
+
+test('only reports linked to the corrected objective lose delivery eligibility', () => {
+  const s = revisedStudy()
+  const rain = { ...s.save('rain', 'Precipitation summary'), objectives: ['rain'] }
+  const wind = { ...s.save('wind', 'Wind speed summary'), objectives: ['wind'] }
+  for (const objectives of [['unknown'], ['wind', 'wind']]) {
+    expect(s.check({ deliveries: [{ ...wind, objectives }] })).toMatchObject({ status: 'revise', issues: [{ code: 'delivery' }] })
+  }
+  expect(s.check({ deliveries: [rain, wind] })).toMatchObject({ status: 'partial', readBack: 2 })
+  s.update()
+  expect(s.inspect()).toMatchObject({ recheck: { objectives: ['rain'], reports: [rain.write] } })
+  expect(s.check({ deliveries: [wind] })).toMatchObject({ status: 'partial', readBack: 1 })
+  expect(s.check({ deliveries: [{ ...rain, objectives: ['wind'] }] }).status).toBe('revise')
+  const fixed = { ...s.save('rain', 'Updated precipitation summary'), objectives: ['rain'] }
+  expect(s.check({ deliveries: [fixed, wind] })).toMatchObject({ status: 'partial', readBack: 2 })
+  expect(s.inspect()).not.toHaveProperty('recheck')
+})
+
 test('a same-path replacement or missing write content cannot verify a native delivery', () => {
   for (const supplied of [{ content: 'original file' }, {}]) {
     const s = session()

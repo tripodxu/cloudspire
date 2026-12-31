@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import { fingerprint } from '../../services/research/context/history.js'
-import type { collectStudyReceipts } from './receipts.js'
-import { evidenceLink, paperFinding, receiptId } from './sources.js'
+import { verifiedReadBack, type collectStudyReceipts } from './receipts.js'
+import { evidenceLink, paperFinding, receiptId, type StudySources } from './sources.js'
 
 export const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
 export const note = z.string().trim().min(2).max(600)
@@ -16,7 +16,11 @@ function reviewSchema(link: typeof evidenceLink) {
         .describe('Literature only. Use instead of basis/check to compare original papers against the same claim.'),
       claim: note, basis: link.optional(), check: link.optional(), limitation: note.optional(), change: note.optional(),
     })).min(1).max(8),
-    deliveries: z.array(z.strictObject({ write: receiptId, read: receiptId })).max(12).optional(),
+    deliveries: z.array(z.strictObject({
+      write: receiptId, read: receiptId,
+      objectives: z.array(objective).min(1).max(8).optional()
+        .describe('For a separate report, list the plan IDs it covers. Omit for the whole study.'),
+    })).max(12).optional(),
   })
 }
 
@@ -29,6 +33,77 @@ type History = ReturnType<typeof collectStudyReceipts>
 type Review = z.infer<typeof review>
 type Side = 'basis' | 'check'
 export type ReviewLink = Side | `papers[${number}]`
+
+// Rebuild dependencies from the current turn. They can withhold a report,
+// never certify a verdict or turn a stale file into a successful readback.
+export type ReviewHistory = {
+  accepted: { input: Review, started: number, readBack: number }[]
+  corrections: { objective: string, computed: number, corrected: number }[]
+}
+type Report = { text: string, written: number, first: number, objectives?: string[], changes: Set<string> }
+type LinkedGoal = { id: string, basis?: { id: string }, check?: { id: string }, papers?: { id: string }[] }
+
+export function affectedGoals(rows: LinkedGoal[], stale: (id: string) => boolean) {
+  return rows.filter(row => (row.papers ?? [row.basis, row.check]).some(ref => ref && stale(ref.id)))
+    .map(row => row.id)
+}
+
+export function bindReportScope(report: Report | undefined, scope: string[] | undefined, required: string[]) {
+  if (!scope) return true
+  if (!report || new Set(scope).size !== scope.length || scope.some(id => !required.includes(id))) return false
+  const prior = report.objectives
+  if (prior && (prior.length !== scope.length || scope.some(id => !prior.includes(id)))) return false
+  report.objectives = scope
+  return true
+}
+
+export function outdatedReports(reports: Map<string, Report>) {
+  const ids = new Set<string>()
+  for (const [id, report] of reports) {
+    if (report.objectives ? report.objectives.some(goal => report.changes.has(goal)) : report.changes.size) ids.add(id)
+  }
+  return ids
+}
+
+export function reviewFiles(
+  history: History, start: number, sources: StudySources, previous: ReviewHistory, stale: (id: string) => boolean,
+) {
+  const checked = new Map<string, string>()
+  const reports = new Map<string, Report>()
+  let objectives: string[] = []
+  if (history.truncated) return { checked, reports, objectives }
+  const writes = new Map(history.receipts.filter(row => row.kind === 'write' && row.started > start)
+    .map(row => [row.id, row]))
+  for (const read of history.receipts) {
+    const write = read.writtenBy && writes.get(read.writtenBy)
+    if (!write || !verifiedReadBack(write, read) || sources.get(read.id)?.superseded) continue
+    checked.set(read.id, write.id)
+    if (write.document && !reports.has(write.id)) {
+      reports.set(write.id, { text: read.text, written: write.started, first: read.index, changes: new Set() })
+    }
+  }
+  for (const { input, started, readBack } of previous.accepted) {
+    objectives = affectedGoals(input.assessments, stale)
+    if (!readBack) continue
+    for (const [id, report] of reports) {
+      if (report.first >= started) continue
+      const delivery = input.deliveries?.find(item => item.write === id && checked.get(item.read) === id)
+      if (input.deliveries && !delivery) continue
+      // Legacy reviews cover every goal. A new declaration cannot remove
+      // a dependency from a report that has not itself been replaced.
+      report.objectives ??= delivery?.objectives ?? input.assessments.map(row => row.id)
+      for (const goal of objectives) report.changes.add(goal)
+    }
+  }
+  // The source may have changed before the first review. A document
+  // prepared between the score and that correction still needs a check.
+  for (const report of reports.values()) {
+    for (const change of previous.corrections) {
+      if (change.computed < report.written && change.corrected >= report.written) report.changes.add(change.objective)
+    }
+  }
+  return { checked, reports, objectives }
+}
 type Prior = { input: Review, id: string, index: number, replace: string[], reuse?: { id: string, link: Side }[] }
 
 function key(scope: string, input: Review) {

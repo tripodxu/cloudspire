@@ -1,9 +1,10 @@
 import { numericLevel } from './measurements.js'
-import type { StudySources } from './sources.js'
+import { paperHeader, type EvidenceLink, type StudySource, type StudySources } from './sources.js'
 import { knownInstant } from './timeAxis.js'
 
 type Located = {
   id: string
+  identity?: EvidenceLink['paper']
   start?: number
   end?: number
   section?: string
@@ -186,7 +187,7 @@ function facts(text: string, definition = '') {
       statistic: value.unit === 'minutes' ? timeStatistic : local.statistic ?? scope?.statistic }))
   })
 }
-type Fact = ReturnType<typeof facts>[number]
+type Fact = ReturnType<typeof facts>[number] & { replaced?: { low: number, context?: string } }
 
 // Table point receipts carry an exact UTC instant. Reuse the same clause
 // boundaries as paper numbers without assigning a unit to a raw table cell.
@@ -196,9 +197,63 @@ export function claimedInstants(text: string) {
       unit !== 'minutes' && high === undefined ? [{ instant: period.start, value: low }] : [])
 }
 
+// Match a changed number to the same sentence, not every number in the
+// superseded paper. Repeated contexts are ambiguous and cannot identify a row.
+function readingKey(text: string, value: Pick<Fact, 'start' | 'end' | 'unit'>) {
+  const stop = /[\r\n\f。；;!]|\.(?!\d)/u
+  const left = text.slice(Math.max(0, value.start - 160), value.start).split(stop).at(-1)!.trim()
+  const right = text.slice(value.end, value.end + 160).split(stop)[0]!.trim()
+  if (!/\p{L}.*\p{L}/u.test(left + right)) return
+  return JSON.stringify([value.unit, left, right])
+}
+
+function markReplacements(
+  original: StudySource, sources: StudySources, identity: NonNullable<Located['identity']>,
+  start: number, passage: string, result: Fact[],
+) {
+  if (!original.artifact || !result.length) return
+  const revision = original.revisionKey ?? original.artifact
+  let previous: StudySource | undefined
+  for (const item of sources.values()) {
+    if ((item.revisionKey ?? item.artifact) !== revision || item.index >= original.started ||
+        item.kind !== 'read' || !item.complete || item.generated || item.state !== 'ok') continue
+    if (item.superseded && (!previous || item.index > previous.index)) previous = item
+  }
+  if (!previous || previous.digest === original.digest) return
+  // Only the adjacent full version, its short header and a bounded window
+  // around this body passage are relevant. A reused path is not an identity.
+  const current = paperHeader(identity, original.text.slice(0, Math.min(4096, start + result[0]!.start)))
+  if (!current) return
+  const offset = Math.max(0, start - 1024)
+  const limit = start + passage.length + 1024
+  const nearby = previous.text.slice(offset, limit)
+  const prior = new Map<string, { low: number, start: number } | null>()
+  for (const value of quantities(nearby)) {
+    if (value.high !== undefined) continue
+    const key = readingKey(nearby, value)
+    if (key) prior.set(key, prior.has(key) ? null : { low: value.low, start: offset + value.start })
+  }
+  let active: ReturnType<typeof quantities> | undefined
+  for (const fact of result) {
+    if (fact.high !== undefined) continue
+    const key = readingKey(passage, fact)
+    const old = key && prior.get(key)
+    if (!key || !old || fact.low === old.low) continue
+    if (!active) {
+      const header = paperHeader(identity, previous.text.slice(0, Math.min(4096, old.start)))
+      if (!header || header.doi.own !== current.doi.own || header.preprint.own !== current.preprint.own) return
+      active = quantities(original.text.slice(offset, limit))
+    }
+    // If the same value is still present nearby, only an exact repetition
+    // of the old sentence identifies which measurement was meant.
+    const retained = active.some(q => q.unit === fact.unit && (q.low === old.low || q.high === old.low))
+    fact.replaced = { low: old.low, context: retained ? key : undefined }
+  }
+}
+
 // These fields come only from the current audit's body offsets. A definition
 // can qualify the result, never donate a second result or another sample.
-export function paperFacts(link: Located, sources: StudySources) {
+export function paperFacts(link: Located, sources: StudySources): Fact[] {
   const { id, start, end, section, scope } = link
   if (section !== 'body' || start === undefined || end === undefined) return []
   const original = sources.get(id)
@@ -209,8 +264,10 @@ export function paperFacts(link: Located, sources: StudySources) {
   // immediate context for interpretation, but no numbers outside the quote.
   const before = text.slice(Math.max(0, start - 640), start).split(/[\r\n\f]/u).at(-1)!
   const after = text.slice(end, end + 640).split(/[\r\n\f]/u)[0]!
-  const result = facts(before + text.slice(start, end) + after, definition)
+  const passage = before + text.slice(start, end) + after
+  const result = facts(passage, definition)
     .filter(q => q.start >= before.length && q.end <= before.length + end - start)
+  if (link.identity) markReplacements(original, sources, link.identity, start - before.length, passage, result)
   return [...result, ...facts(definition).filter(q => q.unit === 'minutes' && q.role)]
 }
 
@@ -240,7 +297,15 @@ function mismatch(claim: Fact, original: Fact) {
   if (claim.statistic && original.statistic && claim.statistic !== original.statistic) return 'statistic'
 }
 
-export function paperConflicts(claim: string, originals: Fact[]) {
+function historicalReading(text: string, value: Fact, lead: string) {
+  const prefix = text.slice(Math.max(0, value.start - 120), value.start)
+  const before = (lead + prefix).slice(-120).split(/[。；;，,\n]|\.(?!\d)/u).at(-1)!
+  const after = text.slice(value.end, value.end + 48)
+  return /\b(?:(?:earlier|previous|old|original|prior|initial) (?:edition|version|report|reading|value)|originally|(?:changed|corrected|revised|updated) from)\b|旧版|旧值|初版|原先|此前版本|(?:更正|修订|修正)前/iu.test(before) ||
+    /^\s*(?:(?:was |has been )?(?:replaced by|corrected to|revised to)|(?:已|现)?(?:更正|修订|修正)为)/iu.test(after)
+}
+
+export function paperConflicts(claim: string, originals: Fact[], lead = '') {
   if (!originals.length) return []
   return facts(claim).flatMap(assertion => {
     // A synthesis may report the span of two separately located estimates.
@@ -254,7 +319,13 @@ export function paperConflicts(claim: string, originals: Fact[]) {
       if (f.unit === assertion.unit) return f.low === -assertion.low && f.high === undefined
       return f.low === assertion.low && (f.unit.startsWith(assertion.unit + '/') || assertion.unit.startsWith(f.unit + '/'))
     })
-    if (!matches.length) return []
+    if (!matches.length) {
+      const replaced = originals.some(f => f.unit === assertion.unit && f.replaced?.low === assertion.low &&
+        (!f.replaced.context || f.replaced.context === readingKey(claim, assertion)) &&
+        !mismatch({ ...assertion, low: f.low, high: undefined }, f))
+      return replaced && !historicalReading(claim, assertion, lead)
+        ? [{ start: assertion.start, end: assertion.end, reason: 'superseded reading' }] : []
+    }
     // If two passages share a number, an unlabelled duplicate cannot
     // resolve a specific conflict. A compatible labelled result still can.
     const disputed = assertion.unit === 'minutes' ? [] : scopeKeys.filter(key =>

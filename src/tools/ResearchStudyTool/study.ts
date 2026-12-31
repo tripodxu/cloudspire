@@ -6,7 +6,7 @@ import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './c
 import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementSpec } from './measurements.js'
-import { collectStudyReceipts, STUDY_TOOL_NAME, verifiedReadBack } from './receipts.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { paperScopeIssue } from './paperScope.js'
@@ -16,7 +16,8 @@ import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type Time
 import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
 import { recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
-import { fullReview, note, objective, review, reviewInvocation, reviewRepair, type ReviewLink } from './review.js'
+import { bindReportScope, fullReview, note, objective, outdatedReports, review, reviewFiles, reviewInvocation, reviewRepair,
+  type ReviewHistory, type ReviewLink } from './review.js'
 import { auditLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
 const plan = z.strictObject({
@@ -65,6 +66,7 @@ type State = {
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
+  previous: ReviewHistory
 }
 type IssueCode = 'plan' | 'objective' | 'alignment' | 'coverage' | 'table' | 'source' | 'quote' | 'identity' |
   'execution' | 'dependent' | 'reversal' | 'limitation' | 'delivery' | 'truncated' | 'citation' | 'conflict'
@@ -254,7 +256,7 @@ function restore(history: History, sources: StudySources) {
     if (output.action !== input.action) continue
     if (input.action === 'plan' && output.status === 'planned' && validPlan(input) && !state) {
       state = { plan: input, index: entry.index, sources, trials: new Map(), disputes: new Map(),
-        samples: new Map(), comparisons: new Map(), verdicts: new Map() }
+        samples: new Map(), comparisons: new Map(), verdicts: new Map(), previous: { accepted: [], corrections: [] } }
     }
     if (!state) continue
     if (input.action === 'trial' && output.status === 'recorded' && output.trial &&
@@ -271,6 +273,11 @@ function restore(history: History, sources: StudySources) {
     }
     if (input.action === 'review') {
       const resolved = fullReview(history, input, entry.started)
+      if (resolved && (output.status === 'reviewed' || output.status === 'partial') &&
+          resolved.assessments.every(item => state!.plan.objectives.some(goal => goal.id === item.id))) {
+        state.previous.accepted.push({ input: resolved, started: entry.started,
+          readBack: typeof output.readBack === 'number' ? output.readBack : 0 })
+      }
       for (const row of resolved?.assessments ?? []) {
         if (output.status === 'reviewed' || output.status === 'partial') {
           state.verdicts.set(row.id, { verdict: row.verdict, index: entry.index })
@@ -286,6 +293,9 @@ function restore(history: History, sources: StudySources) {
     const original = sources.get(input.source)
     if (!original || original.index >= entry.started || state.index >= entry.started) continue
     if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
+    if (original.supersededAt !== undefined && original.supersededAt > entry.index) {
+      state.previous.corrections.push({ objective: input.objective, computed: entry.index, corrected: original.supersededAt })
+    }
     const result = input.action === 'series' ? calculateSeries(input, state, entry.started) : calculate(input, state, entry.started)
     if ('settings' in result && fingerprint(result.settings) !== fingerprint(output.settings ?? null)) continue
     const scope = 'scope' in result ? result.scope : undefined
@@ -492,7 +502,8 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
   if (state.plan.purpose === 'literature' && row.verdict === 'supported' && links.length === evidence.length) {
-    const supporting = links.filter(link => !row.papers || link.relation === 'supports')
+    const supporting = links.flatMap((link, index) => !row.papers || link.relation === 'supports'
+      ? [{ ...link, identity: evidence[index]?.paper }] : [])
     const issue = paperScopeIssue(row.claim, supporting, state.sources)
     if (issue) warn('alignment', issue)
   }
@@ -620,6 +631,13 @@ function reviewRepairs(state: State, issues: Issue[]) {
 
 const diagnosticAdvice = 'Copy a matching diagnostics.link exactly into basis or check. Check the row and operation. Use inconclusive with a limitation. Raw arithmetic cannot confirm a physical claim or independent replication.'
 
+function currentFiles(history: History, state: State) {
+  return reviewFiles(history, state.index, state.sources, state.previous, id => {
+    const item = state.sources.get(id)
+    return !item || !usableForCheck(item) || !!state.samples.get(id)?.expired || !!invalidReproduction(state, id)
+  })
+}
+
 function reviewStudy(request: z.infer<typeof review>, state: State, history: History) {
   const required = state.plan.objectives.map(item => item.id)
   // Return a correction, never a checkpoint or reusable ticket for malformed evidence.
@@ -667,30 +685,27 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   // Count only matching native writes and later reads from this plan. An
   // omitted deliveries array must not hide a successful read or infer that
   // every requested artifact exists. An explicit list is checked verbatim.
-  const checked = new Map<string, string>()
-  const reports = new Map<string, string>()
-  if (!history.truncated) {
-    const writes = new Map(history.receipts.filter(row => row.kind === 'write' && row.started > state.index)
-      .map(row => [row.id, row]))
-    for (const read of history.receipts) {
-      const write = read.writtenBy && writes.get(read.writtenBy)
-      if (write && verifiedReadBack(write, read) && !state.sources.get(read.id)?.superseded) {
-        checked.set(read.id, write.id)
-        if (write.document) reports.set(write.id, read.text)
-      }
-    }
-  }
+  const { checked, reports } = currentFiles(history, state)
   const artifacts = new Set(input.deliveries ? [] : checked.values())
   for (const item of input.deliveries ?? []) {
     if (checked.get(item.read) !== item.write) {
       issues.push({ code: 'delivery', advice: 'Verify the complete file after its last Write, in a separate Read. Its text must match the saved content.' })
+    } else if (!bindReportScope(reports.get(item.write), item.objectives, required)) {
+      issues.push({ code: 'delivery', advice: 'Only a report can name distinct planned objectives. Keep its reviewed scope or write and verify a replacement.' })
     } else artifacts.add(item.write)
+  }
+  const outdated = outdatedReports(reports)
+  if (!issues.length && [...artifacts].some(id => outdated.has(id))) {
+    issues.push({ code: 'delivery', advice: 'Evidence behind a saved report changed. Inspect recheck.reports, update and read back affected reports if authorized, or list only current deliveries (use [] for none) and disclose the gap.' })
   }
   // A correct review of the source articles must not clear an unrelated
   // citation in a saved report. The artifact remains untouched for repair.
-  const documents = [...reports].filter(([write]) => artifacts.has(write)).map(([, text]) => text)
-  if (!issues.length && documents.length &&
-      !checkReportCitations(documents, input.assessments, assessments, state.sources, state.plan.purpose)) {
+  if (!issues.length && [...reports].some(([write, report]) => {
+    if (!artifacts.has(write)) return false
+    const covers = (row: { id: string }) => !report.objectives || report.objectives.includes(row.id)
+    return !checkReportCitations([report.text], input.assessments.filter(covers), assessments.filter(covers),
+      state.sources, state.plan.purpose)
+  })) {
     issues.push({ code: 'citation', advice: 'Check citations, quotations, line numbers and measurement scope against the original body passages in this review. ' +
       (state.plan.purpose === 'analysis' ? 'Descriptive measurements alone cannot rule out anomalies or establish causality. ' : '') +
       'Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
@@ -735,9 +750,16 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     const offset = input.offset ?? 0
     const drafts = state ? [...currentDrafts(history, state.index).values()].map(({ id, parts, bytes }) => ({ id, parts, bytes })) : []
     const items = [...sources.values()].sort((a, b) => b.index - a.index)
+    const files = !offset && state && (state.previous.accepted.length || state.previous.corrections.length)
+      ? currentFiles(history, state) : undefined
+    const outdated = files ? [...outdatedReports(files.reports)] : []
     return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
       ...(drafts.length > 0 && { drafts }),
+      ...(files && (files.objectives.length || outdated.length) && { recheck: {
+        objectives: files.objectives, reports: outdated.slice(0, 12),
+        next: 'Recheck affected objectives and their saved reports. Keep independent results. Report any unverified files.',
+      } }),
       ...(!offset && state?.trials.size && { trials: [...state.trials.values()].slice(-8).map(row => row.entry) }),
       ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated) }),
       ...(screening.length && { screening }),

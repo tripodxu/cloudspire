@@ -115,7 +115,7 @@ function linkedPapers(
         const reviewed = line && endLine && recorded.line === line && recorded.endLine === endLine &&
           (!scope || (recorded.scope.line === scope.line && recorded.scope.endLine === scope.endLine))
           ? { id: link.id, line, endLine, scope } : undefined
-        papers.push({ ...link.paper, author, year, doi, reviewed, facts: paperFacts(proof, sources), locates(quote) {
+        papers.push({ ...link.paper, author, year, doi, reviewed, facts: paperFacts({ ...proof, identity: link.paper }, sources), locates(quote) {
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known
@@ -453,7 +453,9 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
           : index === parts.length - 1 && next?.kind === 'author' && text[next.start] === '(' ? next.matches
           : papers
         const facts = candidates?.flatMap(paper => paper.facts ?? []) ?? []
-        for (const conflict of paperConflicts(part, facts)) {
+        // An edition qualifier can precede the author, outside this gap.
+        const lead = !index && previous?.kind === 'author' ? text.slice(Math.max(0, previous.start - 120), previous.start) : ''
+        for (const conflict of paperConflicts(part, facts, lead)) {
           const replacement = notice.replace('citation', 'measurement scope').replace('文献', '量值口径')
             .replace('文獻', '量值定義').replace('出典', '測定範囲').replace('문헌', '측정 범위')
           changes.push({ start: start + conflict.start, end: start + conflict.end, replacement })

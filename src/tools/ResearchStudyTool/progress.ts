@@ -6,6 +6,7 @@ import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { studySources, usableForCheck } from './sources.js'
+import { affectedGoals } from './review.js'
 import { fileStep } from './fileStep.js'
 import { missingReviewNote, partialReviewNote, studyRestart } from './reportNotes.js'
 
@@ -261,6 +262,30 @@ function fewerReviewIssues({ checkpoints, receipts, reviewFailures }: ReturnType
   return compared
 }
 
+// A new read can retire an accepted finding without a new ResearchStudy
+// call. Follow only receipts already linked by this review. The model gets
+// plan ordinals, never a filename, claim, objective name or tool payload.
+function changedReviewPositions(
+  rows: Message[], history: ReturnType<typeof collectStudyReceipts>, sources: ReturnType<typeof studySources>,
+) {
+  const result = reviewProgress(rows, history)
+  if (!result?.review || result.unresolved === undefined) return []
+  const retired = new Set<string>()
+  for (const source of sources.values()) {
+    if (source.superseded || (source.kind === 'command' && !usableForCheck(source))) retired.add(source.id)
+  }
+  if (!retired.size) return []
+  for (const entry of history.checkpoints) {
+    if (entry.index >= result.review.started) continue
+    const input = entry.input as { action?: string, source?: string }
+    const output = entry.result as { action?: string, status?: string, id?: string }
+    if ((input.action === 'analyze' || input.action === 'series') && input.action === output.action &&
+        output.status === 'computed' && output.id && input.source && retired.has(input.source)) retired.add(output.id)
+  }
+  const changes = affectedGoals(result.review.claims, id => retired.has(id))
+  return result.ids.flatMap((id, index) => changes.includes(id) ? [index + 1] : [])
+}
+
 // Per-request only. No additional model call, transcript entry, cost override
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
@@ -282,7 +307,10 @@ export function withStudyReminder(
   // retry must retain a pending file goal without offering file operations.
   const sources = studySources(receipts)
   const file = fileStep(history, tools, { remaining, recovering, discardedWrite, sources })
-  const reviewed = !pending && action === 'review' && (status === 'reviewed' || status === 'partial')
+  const accepted = !pending && action === 'review' && (status === 'reviewed' || status === 'partial')
+  const changed = accepted && receipts.some(row => row.index > latest.started)
+    ? changedReviewPositions(rows, history, sources) : []
+  const reviewed = accepted && !changed.length
   if (remaining !== 1 && !file && reviewed) return rows
   const review = remaining !== 1 && !reviewed && (!file || (file.blocked && !retryStudy))
   // A checked script may predate an inspection or review. Resolve the full
@@ -320,6 +348,9 @@ export function withStudyReminder(
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
     truncated && 'Incomplete evidence window. Do not claim full coverage.',
     pending && missingReviewNote,
+    changed.length && 'Reviewed evidence changed for plan positions ' + changed.join(', ') + '. ' +
+      (remaining === 1 ? 'Disclose these unresolved findings and any affected reports. Do not use the previous verdicts.'
+        : 'Use inspect to identify affected results. Recheck those and any dependent reports, keep independent results, then review again.'),
     reviewed && status === 'partial' && remaining === 1 && partialReviewNote,
     !retryStudy && remaining !== 1 && file?.message,
     review && repeated && (improving

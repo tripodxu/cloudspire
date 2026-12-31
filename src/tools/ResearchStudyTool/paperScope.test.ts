@@ -25,12 +25,19 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
   run({ action: 'plan', purpose: 'literature', objectives: [
     { id: 'a', question: 'Which measurement?', test: 'Check definitions', alternative: 'Different scope' },
   ] })
-  function original(author: string, passage: string, quote = passage) {
-    const paper = { title: 'Observations by ' + author, doi: '10.1234/site-' + author[0], author, year: 2022 }
+  function original(author: string, passage: string, quote = passage, doi = '10.1234/site-' + author[0], reader = 'mcp__test__read') {
+    const paper = { title: 'Observations by ' + author, doi, author, year: 2022 }
     const text = [paper.title, author, '2022', paper.doi, 'Methods', method, 'Results', passage].join('\n')
-    pair('mcp__test__read', { name: author }, {
-      name: author, sha256: createHash('sha256').update(text).digest('hex'), offset: 0, next: null, text,
-    })
+    if (reader.startsWith('mcp__')) {
+      pair(reader, { name: author }, {
+        name: author, sha256: createHash('sha256').update(text).digest('hex'), offset: 0, next: null, text,
+      })
+    } else {
+      const lines = text.split('\n')
+      pair('Read', { file_path: reader }, { type: 'text', file: {
+        filePath: reader, content: text, startLine: 1, numLines: lines.length, totalLines: lines.length,
+      } }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
+    }
     const receipts = run({ action: 'inspect' }).receipts as { id: string }[]
     return { id: receipts[0]!.id, quote, scopeQuote: method || undefined, paper }
   }
@@ -47,7 +54,8 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
     } }, '1\t' + content)
     return review('The studies report measurements for individual events.')
   }
-  return { basis, check, review, report, display: () => studyPublicationFilter(rows)! }
+  const replace = (passage: string, quote = passage, doi?: string, reader?: string) => original('A. Field', passage, quote, doi, reader)
+  return { basis, check, review, report, replace, display: () => studyPublicationFilter(rows)! }
 }
 
 test('the review cannot reassign an event maximum to the entire reporting window', () => {
@@ -248,4 +256,102 @@ test('a saved literature report must correct the actual text and line range befo
     expect(JSON.stringify(failed)).not.toMatch(/82\.4|Field|reading\.md|L400/u)
   }
   expect(s.report(quoted)).toMatchObject({ status: 'reviewed', readBack: 1 })
+})
+
+test('re-reading a correction invalidates that numeric result even with a fresh paper link', () => {
+  const old = 'The measured rainfall was 9.5 mm.'
+  const current = 'The measured rainfall was 12.7 mm.'
+  const s = comparison(old, 'The measured rainfall was 14.25 mm.', '')
+  expect(s.review(old).status).toBe('reviewed')
+  const basis = s.replace(current)
+  expect(s.review(old)).toMatchObject({ status: 'revise', issues: [{ code: 'source' }] })
+  const rejected = s.review('实测降水为 9.5 毫米。', { basis })
+  expect(rejected).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(JSON.stringify(rejected)).not.toMatch(/9\.5|12\.7|Field/u)
+  expect(s.review(current, { basis }).status).toBe('reviewed')
+  const show = s.display()
+  expect(show('Field (2022) reported measured rainfall of 9.5 mm.')).toContain('unverified measurement scope')
+  expect(show('实测降水为 9.5 毫米（Field, 2022）。')).toContain('量值口径未核验')
+  const history = 'The previous version of Field (2022) reported measured rainfall of 9.5 mm.'
+  expect(show(history)).toBe(history)
+  for (const claim of [
+    current, 'The measured rainfall was 14.25 mm.', 'The independent runoff record was 9.5 mm.',
+    'The rainfall in another experiment was 28 mm.',
+    'The previous version reported rainfall of 9.5 mm. The corrected rainfall is 12.7 mm.',
+    'Rainfall was corrected from 9.5 mm to 12.7 mm.',
+    '旧版实测降水为 9.5 毫米，更正后为 12.7 毫米。',
+    '实测降水从 9.5 毫米修订为 12.7 毫米。',
+  ]) {
+    expect(s.review(claim, { basis }).status, claim).toBe('reviewed')
+    expect(show(claim), claim).toBe(claim)
+  }
+})
+
+test('a different paper at the same path is not a correction, even with a matching byline and title', () => {
+  const old = 'The measured rainfall was 8.1 mm.'
+  const s = comparison(old, 'The measured rainfall was 13 mm.', '')
+  const updated = old.replace('8.1', '11.8')
+  const basis = s.replace(updated, updated, '10.1234/different')
+  expect(s.review(old, { basis }).status).toBe('reviewed')
+  expect(s.display()(old)).toBe(old)
+})
+
+test('the same document can change readers without merging two unrelated connectors', () => {
+  const old = 'The wind speed was 3 m/s.'
+  const current = 'The wind speed was 8 m/s.'
+  for (const [reader, status] of [['mcp__test__refresh', 'revise'], ['mcp__other__read', 'reviewed']] as const) {
+    const s = comparison(old, 'The wind speed was 5 m/s.', '')
+    const basis = s.replace(current, current, undefined, reader)
+    expect(s.review(old, { basis }).status, reader).toBe(status)
+  }
+})
+
+test('a correction at an equivalent Windows path also retires a reading in the same paper', () => {
+  const s = comparison('The rainfall was 2 mm.', 'The wind speed was 7 m/s.', '')
+  const old = 'The wind speed was 5 m/s.'
+  const current = 'The wind speed was 10 m/s.'
+  const before = s.replace(old, old, undefined, 'C:\\Studies\\wind.txt')
+  expect(s.review(old, { basis: before }).status).toBe('reviewed')
+  const basis = s.replace(current, current, undefined, 'c:/studies/./Wind.txt')
+  expect(s.review(old, { basis })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review(current, { basis }).status).toBe('reviewed')
+  expect(s.display()('Field (2022) reports a wind speed of 5 m/s.')).toContain('unverified measurement scope')
+})
+
+test('a revised reading belongs to its passage and paper, not another number on the same line', () => {
+  const original = 'The estimated rainfall was 18 mm. The observed runoff was 11 mm.'
+  const s = comparison(original, 'The estimated rainfall was 18 mm.', '', 'rainfall was 18 mm.')
+  const updated = original.replace('18 mm', '21 mm')
+  const basis = s.replace(updated, 'rainfall was 21 mm.')
+  expect(s.review('The estimated rainfall was 18 mm.', { basis }).status).toBe('reviewed')
+  const show = s.display()
+  const wrong = 'Field (2022) reported estimated rainfall of 18 mm.'
+  expect(show(wrong)).toContain('unverified measurement scope')
+  for (const claim of [wrong.replace('Field', 'Reader'), 'Field (2022) reported observed runoff of 11 mm.',
+    'Field (2022) reported estimated rainfall of 21 mm.']) expect(show(claim), claim).toBe(claim)
+})
+
+test('a number retained at a second location cannot be treated as globally withdrawn', () => {
+  const before = 'The measured rainfall at the first site was 8 mm.'
+  const after = 'The measured rainfall at the first site was 17 mm.'
+  const other = 'The measured rainfall at the second site was 8 mm.'
+  const s = comparison(before + '\n' + other, 'The measured rainfall was 13 mm.', '', before)
+  const basis = s.replace(after + '\n' + other, after)
+  expect(s.review(before, { basis })).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review(after, { basis }).status).toBe('reviewed')
+  const current = 'Field (2022) measured rainfall of 8 mm at the second site.'
+  expect(s.display()(current)).toBe(current)
+})
+
+test('an unchanged reread preserves the correction and a later rollback uses the immediately prior version', () => {
+  const before = 'The wind speed was 15 m/s.'
+  const after = 'The wind speed was 23 m/s.'
+  const s = comparison(before, 'The wind speed was 11 m/s.', '')
+  s.replace(after)
+  const same = s.replace(after)
+  expect(s.review(before, { basis: same }).status).toBe('revise')
+  expect(s.review(after, { basis: same }).status).toBe('reviewed')
+  const restored = s.replace(before)
+  expect(s.review(after, { basis: restored }).status).toBe('revise')
+  expect(s.review(before, { basis: restored }).status).toBe('reviewed')
 })
