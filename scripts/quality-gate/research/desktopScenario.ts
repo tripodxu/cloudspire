@@ -579,9 +579,13 @@ async function assistantFolderOnly() {
   await observe('local inventory only', active, 0, 'offline')
   await shot('folder-inventory')
   await submit('再读刚才找到的脚本')
-  await wait(inventory + ' && ' + all(ready + ' blockquote') + '.length===1' +
+  // Once excerpts exist, unopened resources move under the disclosure.
+  // Check the visible preview first, then expand to check the full inventory.
+  await wait('!!' + one(ready + ' details:not([open]) > summary') + ' && ' + all(ready + ' blockquote') + '.length===1' +
     ' && ' + contains(ready + ' figure figcaption', scriptName) + ' && ' + contains(ready + ' figure figcaption', 'Line 4') +
     ' && ' + one(ready + ' blockquote code') + '?.textContent===' + quote(line) + ' && ' + composer + ' && ' + toggle + '.checked')
+  await activate(one(ready + ' details > summary'), 'Enter')
+  await wait(inventory + ' && !!' + one(ready + ' details[open]') + ' && ' + all(ready + ' blockquote') + '.length===1')
   await observe('bound local script excerpt only', active, 0, 'offline')
   assert.deepEqual(await promptHistory(), [], 'Folder requests must stay out of ordinary history')
   await shot('folder-reading')
