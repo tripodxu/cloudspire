@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createQualityGateSandbox } from '../sandbox'
 import type { MockReply, MockRequest } from './scriptedModel'
 import { startMockLlmServer, type MockLlmServer } from './server'
@@ -29,7 +29,9 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
     upstream = startMockLlmServer(fixture.reply)
     // A release check can exercise the extracted executable through the
     // same isolated provider, inputs, assertions and user-state guard.
-    const cli = compiledCli ? [compiledCli] : [
+    const cli = compiledCli ? [
+      compiledCli, 'cli', '--app-root', resolve(dirname(compiledCli), '..', '..'),
+    ] : [
       process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload', join(rootDir, 'preload.ts'),
       join(rootDir, 'src/entrypoints/cli.tsx'),
     ]
