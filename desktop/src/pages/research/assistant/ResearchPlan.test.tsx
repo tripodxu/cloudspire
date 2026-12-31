@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import type { UIMessage } from '@/types/chat'
 import { useResearchChannel } from './channel'
 import { ResearchPlan } from './ResearchPlan'
+import { planResearch, type ResearchRequest } from './intent'
 
 const question = '夜间温差的趋势有多稳定？'
 const user: UIMessage = {
@@ -59,6 +60,34 @@ it('shows a tentative path first, replaces it with accepted goals and never labe
   expect(screen.queryByText(goal.question)).not.toBeInTheDocument()
   rerender(<ResearchPlan messages={[user, plan, result, { ...user, id: 'ordinary', modelContent: '' }]} sessionId="chat" running />)
   expect(screen.queryByRole('region')).not.toBeInTheDocument()
+})
+
+it('distinguishes folder discovery, reading previous matches and reading in one turn', async () => {
+  await ensureLocaleLoaded('zh')
+  useSettingsStore.setState({ locale: 'en' })
+  function request(text: string) {
+    const route = planResearch({ text, enabled: true, workDir: '/tmp', attachments: [], reuse: false })
+    if (route?.type !== 'local') throw new Error('Expected a local folder request')
+    return route
+  }
+  const show = (request: ResearchRequest) => act(() => {
+    useResearchChannel.setState({ active: { sessionId: 'chat', enabled: true, busy: true,
+      turn: { language: 'zh', request }, progress: { stage: 'reading', runs: [] } } })
+  })
+  const listing = request('请查找 "/private/field notes" 中与降水相关的论文和脚本，只列清单。')
+  show(listing)
+  render(<ResearchPlan sessionId="chat" messages={[]} running={false} />)
+  const steps = () => within(screen.getByRole('list', { name: '拟进行' }))
+    .getAllByRole('listitem').map(item => item.textContent)
+  expect(steps()).toEqual(['在指定目录中筛选资料', '列出可用资料与限制'])
+  show({ ...listing, question: '再读刚才找到的脚本', folders: [], folderScope: undefined, resourceFollowUp: true })
+  expect(steps()).toEqual(['从上次清单中筛选资料', '核对文件版本，定位原文'])
+  show({ ...listing, question: '只看刚才找到的论文', folders: [], folderScope: undefined, inventoryFollowUp: true })
+  expect(steps()).toEqual(['从上次清单中筛选资料', '列出可用资料与限制'])
+  show(request('请查找并阅读 "/private/field notes" 中与降水相关的论文。'))
+  expect(steps()).toEqual(['在指定目录中筛选资料', '核对文件版本，定位原文'])
+  expect(screen.getByRole('region')).not.toHaveTextContent('/private')
+  expect(screen.getByRole('region')).not.toHaveTextContent('竞争假设')
 })
 
 it('gives a local turn priority over older chat history without copying a private path or showing another session', () => {

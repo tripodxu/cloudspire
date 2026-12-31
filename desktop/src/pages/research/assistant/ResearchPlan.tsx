@@ -6,6 +6,8 @@ import { useChatStore } from '@/stores/chatStore'
 import { publicPaperUrl, publicRepositoryUrl } from '../../../../../src/shared/researchIndex'
 import { ResearchSources } from './ResearchSources'
 import type { UIMessage } from '@/types/chat'
+import type { TranslationKey } from '@/i18n'
+import { folderReadingScope, type ResearchRequest } from './intent'
 import { needsChineseTranslation } from '../../../../../src/shared/researchLanguage'
 import { useResearchChannel } from './channel'
 import { presentObjective, studyPath, type StudyPath } from './studyPath'
@@ -18,13 +20,29 @@ export function ResearchPlan({ sessionId, messages, running }: Props) {
   const path = useMemo(() => !turn ? studyPath(messages) : undefined, [turn, messages])
   if ((!turn && !path) || turn?.request.catalogOnly) return null
   return <Plan key={JSON.stringify([sessionId, path?.id])} sessionId={sessionId} path={path} running={running}
-    question={turn?.request.question ?? path?.question} local={turn?.request.localOnly} interrupted={!!turn && interrupted} />
+    request={turn?.request} interrupted={!!turn && interrupted} />
 }
 
-function Plan({ sessionId, path, question, running, local, interrupted }: {
-  sessionId: string; path?: StudyPath; question?: string; running: boolean; local?: boolean; interrupted: boolean
+function proposedSteps(request?: ResearchRequest): TranslationKey[] {
+  if (request?.inventoryFollowUp) return ['research.plan.filterInventory', 'research.plan.listSources']
+  if (request?.folderScope === 'auto' || request?.resourceFollowUp) {
+    const reading = folderReadingScope(request.question, request.innovate)
+    return [
+      request.resourceFollowUp ? 'research.plan.filterInventory' : 'research.plan.scanFolder',
+      reading ? 'research.plan.locateSource' : 'research.plan.listSources',
+    ]
+  }
+  if (request?.folderScope || request?.tableHeader || request?.dataset) {
+    return ['research.plan.scope', 'research.plan.listSources']
+  }
+  if (request?.localOnly || request?.sync) return ['research.plan.scope', 'research.plan.audit']
+  return ['research.plan.scope', 'research.plan.compare', 'research.plan.audit']
+}
+
+function Plan({ sessionId, path, request, running, interrupted }: {
+  sessionId: string; path?: StudyPath; request?: ResearchRequest; running: boolean; interrupted: boolean
 }) {
-  const language = useResearchLanguage(question)
+  const language = useResearchLanguage(request?.question ?? path?.question)
   const t = useResearchTranslation(language)
   const agent = useResearchChannel(s => s.active?.sessionId === sessionId && path && s.active.agent?.id === path.id
     ? s.active.agent : undefined)
@@ -37,7 +55,7 @@ function Plan({ sessionId, path, question, running, local, interrupted }: {
   const original = goals.some(({ question, alternative, test }) =>
     [question, alternative, test].some(field => needsChineseTranslation(field, language)))
   const receipts = path?.steps.filter(step => step.result && !step.result.isError && step.call.status !== 'stopped').length
-  const status = interrupted ? t('research.plan.incomplete') : !path ? t(local ? 'research.plan.local' : 'research.plan.source')
+  const status = interrupted ? t('research.plan.incomplete') : !path ? t(request?.localOnly ? 'research.plan.local' : 'research.plan.source')
     : goals.length ? t('research.plan.count', { count: goals.length })
     : t(running ? 'research.plan.preparing' : 'research.plan.missing')
 
@@ -72,9 +90,7 @@ function Plan({ sessionId, path, question, running, local, interrupted }: {
         </ol>
       </> : (!path || running) && !interrupted ? <ol aria-label={t('research.plan.proposed')}
         className="flex list-decimal flex-wrap gap-x-7 gap-y-0.5 ps-4">
-        <li>{t('research.plan.scope')}</li>
-        <li>{t('research.plan.compare')}</li>
-        <li>{t('research.plan.audit')}</li>
+        {proposedSteps(request).map(step => <li key={step}>{t(step)}</li>)}
       </ol> : <p>{t('research.workspace.noReceipt')}</p>}
     </div>}
   </section>

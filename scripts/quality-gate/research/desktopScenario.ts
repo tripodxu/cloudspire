@@ -574,13 +574,16 @@ async function assistantFolderOnly() {
   await observe('before local folder search', off)
   await activate(toggle, 'Space')
   await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
+  const proposed = '[data-testid="research-plan"] ol[aria-label="拟进行"]'
   await submit('请自行查找 ' + directory + ' 中的降水相关论文和脚本')
-  await wait('!!' + one(response + '[data-stage="reading"]') + ' && ' + composer)
+  await wait('!!' + one(response + '[data-stage="reading"]') + ' && ' + composer +
+    ' && ' + contains(proposed, '在指定目录中筛选资料') + ' && ' + contains(proposed, '列出可用资料与限制'))
   await shot('folder-planning')
   await wait(inventory + ' && !' + one(ready + ' blockquote') + ' && !' + contains(ready, line) + ' && ' + composer)
   await observe('local inventory only', active, 0, 'offline')
   await shot('folder-inventory')
   await submit('再读刚才找到的脚本')
+  await wait(contains(proposed, '从上次清单中筛选资料') + ' && ' + contains(proposed, '核对文件版本，定位原文'))
   // Once excerpts exist, unopened resources move under the disclosure.
   // Check the visible preview first, then expand to check the full inventory.
   await wait('!!' + one(ready + ' details:not([open]) > summary') + ' && ' + all(ready + ' blockquote') + '.length===1' +
