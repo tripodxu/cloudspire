@@ -9,6 +9,15 @@ import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
 
+// Keep dependency checks usable while the CLI loads. The review schema
+// evaluates the source validators that initialize the query loop.
+type LinkedGoal = { id: string, basis?: { id: string }, check?: { id: string }, papers?: { id: string }[] }
+
+export function affectedGoals(rows: LinkedGoal[], stale: (id: string) => boolean) {
+  return rows.filter(row => (row.papers ?? [row.basis, row.check]).some(ref => ref && stale(ref.id)))
+    .map(row => row.id)
+}
+
 // This hint changes the suggested editing workflow only. An extension
 // cannot establish executability, authorship or permission to run a file.
 export function scriptName(name: string) {

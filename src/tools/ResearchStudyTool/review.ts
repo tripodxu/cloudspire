@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import { fingerprint } from '../../services/research/context/history.js'
-import { verifiedReadBack, type collectStudyReceipts } from './receipts.js'
+import { affectedGoals, verifiedReadBack, type collectStudyReceipts } from './receipts.js'
 import { evidenceLink, paperFinding, receiptId, type StudySources } from './sources.js'
 
 export const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
@@ -41,13 +41,6 @@ export type ReviewHistory = {
   corrections: { objective: string, computed: number, corrected: number }[]
 }
 type Report = { text: string, written: number, first: number, objectives?: string[], changes: Set<string> }
-type LinkedGoal = { id: string, basis?: { id: string }, check?: { id: string }, papers?: { id: string }[] }
-
-export function affectedGoals(rows: LinkedGoal[], stale: (id: string) => boolean) {
-  return rows.filter(row => (row.papers ?? [row.basis, row.check]).some(ref => ref && stale(ref.id)))
-    .map(row => row.id)
-}
-
 export function bindReportScope(report: Report | undefined, scope: string[] | undefined, required: string[]) {
   if (!scope) return true
   if (!report || new Set(scope).size !== scope.length || scope.some(id => !required.includes(id))) return false
