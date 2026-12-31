@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { reviewCounts } from '../../../src/shared/researchReview'
 import { reviewCitationLabel } from '../../../src/shared/researchProse'
 import { combineValues, pointOperation } from '../../../src/tools/ResearchStudyTool/series'
+import { measuredSeries, timelineInput } from '../../../src/tools/ResearchStudyTool/seriesEvidence'
 import { withResearchGuidance } from '../../../desktop/src/lib/researchRequest'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
 import {
@@ -315,9 +316,34 @@ function projectCombined(raw: unknown, settings: unknown, point: unknown) {
   }
 }
 
-function projectSeries(input: unknown, settings: unknown) {
+type SelectionCall = { input: unknown, sources: readonly Pick<StudySource, 'sha256' | 'text'>[] }
+
+// Never expand the accepted row range on the strength of an asserted count.
+// Replay only the selected calculation against the frozen in-memory input.
+function verifySelection(call: SelectionCall, result: Record<string, unknown>) {
+  const parsed = timelineInput.safeParse(call.input)
+  const hash = result.sourceHash
+  if (!parsed.success || !parsed.data.series.where || result.objective !== parsed.data.objective ||
+      typeof hash !== 'string' || !/^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(hash)) return
+  const inputs = call.sources.filter(source => source.sha256.startsWith(hash))
+  const original = inputs[0]
+  if (!original || inputs.some(item => item.sha256 !== original.sha256) || digest(original.text) !== original.sha256) return
+  const { settings, statistics } = measuredSeries(original.text, parsed.data)
+  if (!settings.selection || (result.scope !== undefined && result.scope !== 'diagnostic')) return
+  const expected = result.scope === 'diagnostic'
+    ? 'combined' in statistics && statistics.points && { rows: statistics.rows, points: statistics.points, combined: statistics.combined }
+    : statistics
+  // Match the actual JSON wire representation, including omitted optional fields.
+  if (!expected || !isDeepStrictEqual(JSON.parse(JSON.stringify({ settings, statistics: expected })),
+    { settings: result.settings, statistics: result.statistics })) return
+  const { totalRows, matchedRows } = settings.selection
+  return { totalRows, matchedRows }
+}
+
+function projectSeries(input: unknown, settings: unknown, totalRows?: number) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return
-  const { rows, points, change, combined } = input as Record<string, unknown>
+  const { rows: matched, points, change, combined } = input as Record<string, unknown>
+  const rows = totalRows ?? matched
   const out: Record<string, unknown> = projectStatistics(input, seriesFields) ?? {}
   if (points && typeof points === 'object' && !Array.isArray(points)) {
     const selected: Record<string, unknown> = {}
@@ -493,7 +519,8 @@ function issueSummary(issues: { code?: unknown, advice?: unknown }[], reviewed: 
 
 // Results and requests can contain private quotes, hypotheses or tool inputs.
 // Only computed analyses can expose their projected measurements.
-export function summarizeStudyResult(requested: unknown, content: unknown, failed = false, details?: unknown) {
+export function summarizeStudyResult(requested: unknown, content: unknown, failed = false, details?: unknown,
+  selectionCall?: SelectionCall) {
   const action = safeAction(requested)
   const empty = { action, status: failed ? 'error' : 'invalid', issueCount: 0, issueCodes: [] as string[], blocked: 0, receiptCount: 0 }
   if (failed) return { ...empty, failure: failureSummary(action, content, details) }
@@ -507,9 +534,15 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
         (result.blocked !== undefined && (!Number.isSafeInteger(result.blocked) || result.blocked < 0))) return empty
     const consistent = details === undefined || isDeepStrictEqual(details, result)
     const computed = consistent && (action === 'analyze' || action === 'series') && result.status === 'computed'
+    let selection
+    if (computed && action === 'series' && (selectionCall || result.settings?.selection !== undefined)) {
+      selection = selectionCall && verifySelection(selectionCall, result)
+      if (!selection) return empty
+    }
     const statistics = !computed ? undefined : action === 'series'
-      ? projectSeries(result.statistics, result.settings) : projectStatistics(result.statistics, analysisFields)
-    const settings = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
+      ? projectSeries(result.statistics, result.settings, selection?.totalRows) : projectStatistics(result.statistics, analysisFields)
+    const method = computed && action === 'series' ? projectStatistics(result.settings, seriesSettings) : undefined
+    const settings = selection ? { ...method, selection } : method
     const sourceHash = computed && typeof result.sourceHash === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{52})?$/.test(result.sourceHash)
       ? result.sourceHash.slice(0, 12) : undefined
     const restartReason = action === 'review' && result.status === 'revise' ? result.restart?.reason : undefined
@@ -736,6 +769,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
     const calls: StudyCall[] = []
     const readback = createReadbackTrace()
     const byId = new Map<string, typeof calls[number]>()
+    // Calls are serialized in the report. Keep selector values out of them.
+    const selections = new WeakMap<StudyCall, SelectionCall>()
     try {
       const raw = await new Response(cli.stdout).text()
       for (const line of raw.trim().split('\n')) {
@@ -789,6 +824,9 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
               if (streamId && frame.message.id === streamId) call.reply = stream.replies
               if (call.tool === nativeStudyTool) {
                 call.action = safeAction(block.input?.action)
+                if (call.action === 'series' && block.input?.series?.where !== undefined) {
+                  selections.set(call, { input: block.input, sources })
+                }
                 const goal = block.input?.deliverable
                 if (call.action === 'plan' && (goal === 'program' || goal === 'document' || goal === 'data' || goal === 'figure')) {
                   call.deliverable = goal
@@ -816,7 +854,8 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
               readback.finish(call, block.content)
               const details = frame.message.content.length === 1 ? frame.tool_use_result : undefined
               if (call.tool === nativeStudyTool) {
-                Object.assign(call, summarizeStudyResult(call.action, block.content, call.failed, details))
+                Object.assign(call, summarizeStudyResult(call.action, block.content, call.failed, details, selections.get(call)))
+                selections.delete(call)
                 if (call.status === 'invalid') {
                   malformed = true
                   call.failed = true

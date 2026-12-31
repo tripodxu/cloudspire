@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { measuredSeries, timelineInput } from '../../../src/tools/ResearchStudyTool/seriesEvidence'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../pr/test-environment'
 import { startMockLlmServer, type RecordedRequest } from '../mock-llm/server'
 import { interruptedReply, type MockReply } from '../mock-llm/scriptedModel'
@@ -569,6 +570,117 @@ test('a review keeps quality exclusions separate from missing measurements and w
     expect(JSON.stringify(result)).not.toContain('private')
   }
 })
+
+function selectedSeriesFixture(diagnostic = false) {
+  const from = '2024-01-01T00:00Z', to = '2024-01-01T01:00Z'
+  const text = ['private_site,t,private_reading,v', '1,' + from + ',8,2', '001,' + from + ',2,3',
+    '1,' + to + ',9,1', '001,' + to + ',4,3'].join('\n')
+  const sha256 = digest(text)
+  const sources = [{ name: 'private.csv', text, sha256 }]
+  const input = timelineInput.parse({ action: 'series', objective: 'private_scope', source: 'a'.repeat(24),
+    series: { time: 't', value: 'private_reading', stamp: 'instant', stepMinutes: 60,
+      where: [{ column: 'private_site', equals: '001' }],
+      ...(diagnostic ? { at: [to], combine: { operation: 'sum', column: 'v' } } : { at: [from, to], change: { from, to } }),
+    } })
+  const { settings, statistics } = measuredSeries(text, input)
+  const result = JSON.parse(JSON.stringify({
+    action: 'series', objective: input.objective, status: 'computed', sourceHash: sha256.slice(0, 12), settings, statistics,
+    ...(diagnostic && 'combined' in statistics && { scope: 'diagnostic',
+      statistics: { points: statistics.points, combined: statistics.combined, rows: statistics.rows } }),
+  }))
+  return { input, sources, result }
+}
+
+test('selected series retain only verified coverage and original rows beyond the matched sample size', () => {
+  for (const diagnostic of [false, true]) {
+    const { result, input, sources } = selectedSeriesFixture(diagnostic)
+    const summary = summarizeStudyResult('series', JSON.stringify(result), false, result, { input, sources })
+    expect(summary).toHaveProperty('settings.selection', { totalRows: 4, matchedRows: 2 })
+    expect(summary).toHaveProperty('statistics.rows', 2)
+    expect(summary).not.toHaveProperty('statistics.selection')
+    expect(JSON.stringify(summary)).not.toMatch(/private|conditions|equals|column|"001"/)
+    if (diagnostic) {
+      expect(summary).toMatchObject({ scope: 'diagnostic', statistics: { points: { p0: { row: 4 } }, combined: { value: 7 } } })
+    } else {
+      expect(summary).toMatchObject({ statistics: {
+        change: { from: { row: 2 }, to: { row: 4 }, delta: 2 }, points: { p0: { row: 2 }, p1: { row: 4 } },
+      } })
+    }
+    expect(summarizeStudyProgress([{ ...summary, tool: 'ResearchStudy', failed: false }]).studyAnalyses).toBe(diagnostic ? 0 : 1)
+  }
+})
+
+test('selected series reject forged sizes, substituted input, unpaired receipts and invented source rows', () => {
+  const { input, sources, result } = selectedSeriesFixture()
+  const { settings, statistics } = result
+  const selection = (alter: object) => ({ ...result, settings: { ...settings, selection: { ...settings.selection, ...alter } } })
+  const context = { input, sources }
+  const project = (data: unknown) => summarizeStudyResult('series', JSON.stringify(data), false, data, context)
+  const raw = JSON.stringify(result)
+  const wrong = { ...input, series: { ...input.series, where: [{ column: 'private_site', equals: '1' }] } }
+  for (const invalid of [
+    ...[0, 1, 4.5, '4', 5, 100001, null].map(totalRows => project(selection({ totalRows }))),
+    ...[0, -1, 1, 2.5, 3, '2', null].map(matchedRows => project(selection({ matchedRows }))),
+    project(selection({ conditions: wrong.series.where })),
+    project({ ...result, settings: {} }),
+    project({ ...result, objective: 'other' }),
+    project({ ...result, sourceHash: 'f'.repeat(12) }),
+    project({ ...result, statistics: { ...statistics, rows: 3 } }),
+    project({ ...result, statistics: { ...statistics, points: { ...statistics.points,
+      p1: { ...statistics.points.p1, row: 3 } } } }),
+    summarizeStudyResult('series', raw, false, result),
+    summarizeStudyResult('series', raw, false, result, { input: wrong, sources }),
+    summarizeStudyResult('series', raw, false, result, { input, sources: [] }),
+    summarizeStudyResult('series', raw, true, result, context),
+    summarizeStudyResult('series', raw, false, {}, context),
+    summarizeStudyResult('analyze', raw, false, result, context),
+  ]) {
+    expect(invalid).not.toHaveProperty('settings.selection')
+    expect(invalid).not.toHaveProperty('statistics')
+    expect(JSON.stringify(invalid)).not.toMatch(/private|conditions|"001"/)
+  }
+})
+
+test('selected series cross the CLI and frozen input boundary without persisting selectors in calls', async () => {
+  const f = fixture()
+  const { input, sources } = selectedSeriesFixture()
+  const mock = startMockLlmServer((request): MockReply => {
+    const call = (key: string, args: Record<string, unknown>, name = 'ResearchStudy'): MockReply => ({
+      kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', name, id: 'toolu_study_' + key, input: args }],
+    })
+    if (!studyStep(request, 'plan')) return call('plan', { action: 'plan', purpose: 'analysis', objectives: [{
+      id: input.objective, question: 'Can the change generalize?', test: 'Measure the change.', alternative: 'Site dependence.',
+    }] })
+    if (!studyStep(request, 'read')) return call('read', { name: 'input/数据.csv' }, 'mcp__study__read')
+    const inspected = studyStep(request, 'inventory')
+    if (!inspected) return call('inventory', { action: 'inspect' })
+    const calculation = studyStep(request, 'selected')
+    if (!calculation) return call('selected', { ...input, source: inspected.data?.receipts?.[0]?.id })
+    if (!studyStep(request, 'review')) return call('review', { action: 'review', assessments: [{
+      id: input.objective, claim: 'The change generalizes.', verdict: 'inconclusive', limitation: 'No independent sample.',
+      basis: { id: calculation.data?.id, metric: 'change.delta' },
+    }] })
+    return { kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: 'Only one sample was checked.' }] }
+  })
+  try {
+    writeFileSync(join(f.source, '数据.csv'), sources[0]!.text)
+    writeFileSync(f.question, 'Calculate the hourly change at the selected site and assess generalizability.')
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '6']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(record).toMatchObject({ status: 'completed', evidence: { studyAnalyses: 1, reviewStatus: 'partial' } })
+    const { calls } = JSON.parse(readFileSync(join(f.out, 'summary.json'), 'utf8'))
+    expect(calls[3]).toMatchObject({ action: 'series', settings: { selection: { matchedRows: 2, totalRows: 4 } },
+      statistics: { rows: 2, change: { delta: 2, from: { row: 2 }, to: { row: 4 } } } })
+    expect(JSON.stringify(calls)).not.toMatch(/private|conditions|equals|数据\.csv|"001"/)
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 20_000)
 
 test('series changes retain only actual endpoint rows, times, valid differences and known gap fields', () => {
   const from = { status: 'ok', utc: '2023-09-04T01:30:00.000Z', row: 3, value: 7 }

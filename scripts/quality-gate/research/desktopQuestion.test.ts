@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { withResearchGuidance, readResearchIndex } from '../../../src/shared/researchRequest'
 import { discoverPapers } from '../../../src/server/services/research/library/discover'
 import { discoverRepositories } from '../../../src/server/services/research/github/discover'
@@ -7,8 +10,11 @@ import { prepareDiscovery } from '../../../src/server/services/research/research
 import { runStudyAction, studyInput } from '../../../src/tools/ResearchStudyTool/study'
 import { requestsAnalysis } from '../../../src/shared/analysisRequest'
 import type { Message } from '../../../src/types/message'
+import { removeTestSandbox } from '../../pr/test-environment'
 import type { MockRequest } from '../mock-llm/scriptedModel'
+import type { RecordedRequest } from '../mock-llm/server'
 import { calculationQuestion, fixture, watchDraft } from './desktopCalculation'
+import { fixture as selectionFixture, selectionProbe, selectionQuestion, watchSelection } from './desktopSelection'
 import {
   blockedQuestion, paperTitle, question, questionNetwork, questionReply, repositoryResponse, repoName, verifyQuestion,
 } from './desktopQuestion'
@@ -113,19 +119,92 @@ test('missing observations require a real plan, an empty CSV search, inspection 
   expect(() => verifyQuestion(requests, events)).toThrow()
 })
 
-test('the calculation requests an empirical main turn and excludes all public catalogues', async () => {
+async function localQuestion(prompt: string) {
   const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
-  expect(planResearch({ text: calculationQuestion, enabled: true, reuse: false, workDir: '/fixture/project', attachments: [] }))
+  expect(planResearch({ text: prompt, enabled: true, reuse: false, workDir: '/fixture/project', attachments: [] }))
     .toEqual({ type: 'agent' })
   const attempts: string[] = []
   const unexpected = async (request: string) => { attempts.push(request); throw Error('Unexpected public search') }
-  const content = await prepareDiscovery('offline', withResearchGuidance(calculationQuestion), new AbortController().signal,
+  const content = await prepareDiscovery('offline', withResearchGuidance(prompt), new AbortController().signal,
     { grant: unexpected, papers: unexpected, repositories: unexpected, wait: async () => {} })
   expect(requestsAnalysis(content)).toBeTrue()
   expect(attempts).toEqual([])
   expect(readResearchIndex(content)).toEqual({
     searches: [{ status: 'restricted' }], papers: [], github: { status: 'restricted' }, repositories: [],
   })
+  return content
+}
+
+test('local calculation requests an empirical main turn without public catalogues', async () => {
+  await localQuestion(calculationQuestion)
+})
+
+test('selection replays a two-column filter using the original rows and a linked inconclusive review', async () => {
+  const content = await localQuestion(selectionQuestion)
+  const project = mkdtempSync(join(tmpdir(), 'cs-study-test-'))
+  try {
+    const probe = selectionProbe(project)
+    const history = [{ type: 'user', uuid: crypto.randomUUID(), message: { role: 'user', content } }] as Message[]
+    const body: MockRequest = { tools: [{ name: 'Read' }, { name: 'ResearchStudy' }], messages: [{ role: 'user', content }] }
+    const requests: RecordedRequest[] = []
+    for (const action of ['plan', 'Read', 'inspect', 'series', 'review', 'final']) {
+      const reply = probe.reply(body)
+      if (reply.kind !== 'message') throw Error('Missing ' + action)
+      requests.push({ body: { ...body }, stream: true, receivedAt: 0, outcome: 'completed', path: '/v1/messages', stopReason: reply.stopReason })
+      if (action === 'final') {
+        expect(reply.content).toEqual([{ type: 'text', text: selectionFixture.final }])
+        break
+      }
+      const call = reply.content[0]
+      if (call?.type !== 'tool_use') throw Error('Missing ' + action)
+      expect(call.name === 'Read' ? call.name : call.input.action).toBe(action)
+      let result: unknown
+      let text: string
+      if (action === 'Read') {
+        const filePath = join(project, 'synthetic-atmosphere.csv')
+        expect(call.input.file_path).toBe(filePath)
+        const content = readFileSync(filePath, 'utf8')
+        const lines = content.split('\n')
+        text = lines.map((line, i) => String(i + 1).padStart(6) + '→' + line).join('\n') +
+          '\n\n<system-reminder>Offline fixture</system-reminder>'
+        result = { type: 'text', file: { filePath, startLine: 1, numLines: lines.length, totalLines: lines.length, content } }
+      } else {
+        result = runStudyAction(studyInput.parse(call.input), history)
+        text = JSON.stringify(result)
+      }
+      const user = { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: text }] }
+      const assistant = { role: 'assistant', content: [call] }
+      const uuid = crypto.randomUUID()
+      history.push({ type: 'assistant', uuid, message: assistant } as Message,
+        { type: 'user', uuid: crypto.randomUUID(), sourceToolAssistantUUID: uuid, toolUseResult: result, message: user } as Message)
+      body.messages = [...body.messages!, assistant, user]
+    }
+    expect(probe.verify(requests)).toEqual({ fixture: 'synthetic', matchedRows: 3, totalRows: 9, calculations: 1,
+      review: 'partial', verdict: 'inconclusive' })
+    expect(() => probe.verify([...requests.slice(0, 3), ...requests.slice(4)])).toThrow()
+  } finally {
+    removeTestSandbox(project, 'study-test')
+  }
+})
+
+test('the selection guard rejects early counts or raw identifiers on the plan even before the final screenshot', () => {
+  const start = new Function('document', 'window', 'MutationObserver', watchSelection)
+  function check(textContent: string) {
+    let scan = () => {}
+    const plan = { textContent }
+    const page = {} as { checkFixtureAnswer(): void }
+    start({ body: {}, querySelector: () => plan }, page, class {
+      constructor(callback: () => void) { scan = callback }
+      observe() {}
+      disconnect() {}
+    })
+    scan()
+    plan.textContent = '证据不足 已引用计算结果 ' + selectionFixture.label
+    page.checkFixtureAnswer()
+  }
+  expect(() => check('仅有计划')).not.toThrow()
+  for (const unsafe of [selectionFixture.label, '证据不足 已引用计算结果 选用 6 / 9 行', '007', '17.125', 'fixture_temp_c',
+    'synthetic-atmosphere.csv', '0123456789ab']) expect(() => check(unsafe)).toThrow('Early coverage or source data')
 })
 
 test('the desktop guard catches a draft removed before the final screenshot', () => {

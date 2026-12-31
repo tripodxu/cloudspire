@@ -30,7 +30,8 @@ const assistantCompute = process.argv.length === 3 && process.argv[2] === '--ass
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
 const blockedOnly = process.argv.length === 3 && process.argv[2] === '--assistant-blocked'
 const calculationOnly = process.argv.length === 3 && process.argv[2] === '--assistant-calculation'
-const questionOnly = blockedOnly || calculationOnly || process.argv.length === 3 && process.argv[2] === '--assistant-question'
+const selectionOnly = process.argv.length === 3 && process.argv[2] === '--assistant-selection'
+const questionOnly = blockedOnly || calculationOnly || selectionOnly || process.argv.length === 3 && process.argv[2] === '--assistant-question'
 const folderOnly = process.argv.length === 3 && process.argv[2] === '--assistant-folder'
 const memoryOnly = process.argv.length === 3 && process.argv[2] === '--assistant-memory'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
@@ -601,8 +602,10 @@ async function assistantFolderOnly() {
 async function assistantQuestionOnly() {
   const { question, blockedQuestion, blockedAnswer, objective, paperTitle, repoName } = await import('./desktopQuestion')
   const calculation = calculationOnly ? await import('./desktopCalculation') : undefined
-  const goal = calculation?.fixture.objective ?? objective
-  const publicCount = calculation ? '—' : '1'
+  const selection = selectionOnly ? await import('./desktopSelection') : undefined
+  const local = selection?.fixture ?? calculation?.fixture
+  const goal = local?.objective ?? objective
+  const publicCount = local ? '—' : '1'
   const off = { papers: false, github: false, brainstorm: false }
   const active = { papers: true, github: true, brainstorm: true }
   const group = await researchNav()
@@ -624,8 +627,10 @@ async function assistantQuestionOnly() {
   await observe('before ordinary question', off)
   await activate(toggle, 'Space')
   await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
-  if (calculation) await step('eval', calculation.watchDraft)
-  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, calculation?.calculationQuestion ?? (blockedOnly ? blockedQuestion : question))
+  const watch = selection?.watchSelection ?? calculation?.watchDraft
+  if (watch) await step('eval', watch)
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR,
+    selection?.selectionQuestion ?? calculation?.calculationQuestion ?? (blockedOnly ? blockedQuestion : question))
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait(contains(plan + ' ol[aria-label="拟进行"]', '盘点资料，核对来源和可用范围') +
@@ -637,15 +642,16 @@ async function assistantQuestionOnly() {
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
   await observe('question and automatic sources', active, 0, 'offline')
   await shot('question-receipt')
-  if (calculation) {
+  if (local) {
     const answer = all('[data-message-shell="assistant"] .chat-reading-markdown')
     await wait(contains(plan + ' span[role="status"]', '1 项中 1 项待补') +
       ' && ' + contains(plan + ' ol li', '证据不足') + ' && ' + contains(plan + ' ol li', '已引用计算结果') +
-      ' && ' + contains(plan, '已收到 3 条研究回执') + ' && ' + answer + '.length===1 && ' +
-      answer + '[0].innerText.trim()===' + quote(calculation.fixture.final) +
+      ' && ' + contains(plan, selection ? '已收到 4 条研究回执' : '已收到 3 条研究回执') +
+      (selection ? ' && ' + contains(plan + ' ol li', selection.fixture.label) : '') +
+      ' && ' + answer + '.length===1 && ' + answer + '[0].innerText.trim()===' + quote(local.final) +
       ' && ' + shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
     await observe('one local calculation, inconclusive review, no imports', active, 0, 'offline')
-    await shot('question-calculation')
+    await shot(selection ? 'question-selection' : 'question-calculation')
     await step('eval', 'window.checkFixtureAnswer()')
     return
   }

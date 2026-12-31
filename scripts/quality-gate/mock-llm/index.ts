@@ -34,6 +34,7 @@ import { runContextUsageScenario } from './contextUsage'
 import { runOutputTokensRecoveryScenario } from './outputTokensRecovery'
 import { runStudyCutoffScenario } from './studyCutoff'
 import { runStudyFeasibilityScenario } from './studyFeasibility'
+import { runStudyScopeScenario } from './studyScope'
 import { runBackgroundNotificationScenario } from './backgroundNotifications'
 import { runShellJobScenario } from './shellJobs'
 import { runPlanModeModelSwitchScenario } from './planModeModelSwitch'
@@ -58,6 +59,7 @@ const CONTEXT_SUMMARY_SCENARIO = 'mock-context-summary'
 const OUTPUT_TOKENS_SCENARIO = 'mock-output-tokens-recovery'
 const STUDY_CUTOFF_SCENARIO = 'mock-study-cutoff'
 const STUDY_FEASIBILITY_SCENARIO = 'mock-study-feasibility'
+const STUDY_SCOPE_SCENARIO = 'mock-study-scope'
 const BACKGROUND_NOTIFICATIONS_SCENARIO = 'mock-background-notifications'
 const SHELL_JOBS_SCENARIO = 'mock-shell-jobs'
 const PLAN_MODE_MODEL_SWITCH_SCENARIO = 'mock-plan-mode-model-switch'
@@ -82,6 +84,7 @@ async function main() {
     console.log(`  ${OUTPUT_TOKENS_SCENARIO.padEnd(32)} Bounded output escalation, clean replay and continuation preserve native and explicit budgets`)
     console.log(`  ${STUDY_CUTOFF_SCENARIO.padEnd(32)} Reviewed literature evidence survives a reasoning-only limit while the CLI still fails`)
     console.log(`  ${STUDY_FEASIBILITY_SCENARIO.padEnd(32)} A premature plan is replaced by one receipt-bound calculation, review and tool-free answer`)
+    console.log(`  ${STUDY_SCOPE_SCENARIO.padEnd(32)} Mixed station and level readings require an explicit selection and a qualified review`)
     console.log(`  ${RESEARCH_CONTEXT_SCENARIO.padEnd(32)} Opt-in memory, reversible compaction, scoped history tool and immediate exit`)
     console.log(`  ${CONTEXT_SUMMARY_SCENARIO.padEnd(32)} Resumed Qwen/DeepSeek context summary, full details and fast repeat controls without model requests`)
     console.log(`  ${CONNECTOR_PROXY_SCENARIO.padEnd(32)} Proxied connector save, persisted plugin reload and real old/new CLI tool calls`)
@@ -117,12 +120,13 @@ async function main() {
   const runOutputTokens = only.length === 0 || only.includes(OUTPUT_TOKENS_SCENARIO)
   const runStudyCutoff = only.length === 0 || only.includes(STUDY_CUTOFF_SCENARIO)
   const runStudyFeasibility = only.length === 0 || only.includes(STUDY_FEASIBILITY_SCENARIO)
+  const runStudyScope = only.length === 0 || only.includes(STUDY_SCOPE_SCENARIO)
   const runBackgroundNotifications = only.length === 0 || only.includes(BACKGROUND_NOTIFICATIONS_SCENARIO)
   const runShellJobs = only.length === 0 || only.includes(SHELL_JOBS_SCENARIO)
   const runPlanModeModelSwitch = only.length === 0 || only.includes(PLAN_MODE_MODEL_SWITCH_SCENARIO)
   const runPaperLibrary = only.length === 0 || only.includes(PAPER_LIBRARY_SCENARIO)
   const runGitHub = only.length === 0 || only.includes(GITHUB_SCENARIO)
-  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runStudyCutoff && !runStudyFeasibility && !runBackgroundNotifications && !runShellJobs && !runPlanModeModelSwitch) {
+  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runStudyCutoff && !runStudyFeasibility && !runStudyScope && !runBackgroundNotifications && !runShellJobs && !runPlanModeModelSwitch) {
     throw new Error(`--only ${only.join(',')} matches no scenario. Use --list.`)
   }
 
@@ -164,6 +168,10 @@ async function main() {
   if (runStudyFeasibility) {
     await runStudyFeasibilityScenario(rootDir, join(artifactDir, 'study-feasibility'))
     console.log(`[agent-e2e] PASS ${STUDY_FEASIBILITY_SCENARIO}`)
+  }
+  if (runStudyScope) {
+    await runStudyScopeScenario(rootDir, join(artifactDir, 'study-scope'))
+    console.log(`[agent-e2e] PASS ${STUDY_SCOPE_SCENARIO}`)
   }
   if (runContextSummary) {
     await runContextUsageScenario(rootDir, join(artifactDir, 'context-summary'))

@@ -27,6 +27,20 @@ export const watchDraft = `(() => {
   }
 })()`
 
+export function localTurn(requests: RecordedRequest[], prompt: string) {
+  const main = feasibilityRequests(requests)
+  const expected = withResearchIndex(withResearchGuidance(prompt), {
+    searches: [{ status: 'restricted' }], papers: [], github: { status: 'restricted' }, repositories: [],
+  })
+  const question = main[0]?.body.messages?.at(-1)
+  const text = typeof question?.content === 'string' ? question.content : question?.content?.map(b => b.text).join('\n')
+  assert.ok(question?.role === 'user' && text?.includes(expected), 'Missing restricted research question')
+  assert.ok(main.every(row => row.stream && row.outcome === 'completed'))
+  const history = main.at(-1)!.body.messages!.flatMap(row =>
+    row.role === 'assistant' && Array.isArray(row.content) ? row.content as MockContentBlock[] : [])
+  return { main, calls: history.filter(block => block.type === 'tool_use') }
+}
+
 export function calculationProbe(project: string) {
   const path = join(project, 'engineering-fixture.csv')
   writeFileSync(path, feasibilityFixture.csv, { flag: 'wx' })
@@ -38,19 +52,9 @@ export function calculationProbe(project: string) {
       return reply
     },
     verify(requests: RecordedRequest[]) {
-      const main = feasibilityRequests(requests)
-      const expected = withResearchIndex(withResearchGuidance(calculationQuestion), {
-        searches: [{ status: 'restricted' }], papers: [], github: { status: 'restricted' }, repositories: [],
-      })
-      const question = main[0]?.body.messages?.at(-1)
-      const text = typeof question?.content === 'string' ? question.content : question?.content?.map(b => b.text).join('\n')
-      assert.ok(question?.role === 'user' && text?.includes(expected), 'Missing restricted research question')
-      assert.ok(main.every(row => row.stream && row.outcome === 'completed'))
+      const { main, calls } = localTurn(requests, calculationQuestion)
       assert.equal(premature, 1, 'The provider must try to deliver an unverified answer')
       const { source, ...review } = verifyFeasibilityRequests(main)
-      const history = main.at(-1)!.body.messages!.flatMap(row =>
-        row.role === 'assistant' && Array.isArray(row.content) ? row.content as MockContentBlock[] : [])
-      const calls = history.filter(block => block.type === 'tool_use')
       assert.deepEqual(calls.map(b => b.id), ['design', 'scope', 'sample', 'score', 'judgement'].map(key => 'toolu_study_' + key))
       assert.equal(calls[2]!.input.file_path, path)
       assert.equal(calls[3]!.input.source, source)

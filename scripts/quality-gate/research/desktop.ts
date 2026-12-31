@@ -16,6 +16,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-question
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-blocked
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-calculation
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-selection
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-folder
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-memory
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-compute
@@ -38,6 +39,8 @@ No arguments only shows this text. --self-test parses fixture code without start
   must search the project, inspect the result and return a partial review with a blocked objective.
 --assistant-calculation checks one real CLI computation on a synthetic CSV and an inconclusive review.
   The premature answer must stay hidden. No public search is allowed.
+--assistant-selection checks a real CLI station and level filter on a synthetic CSV. Only reviewed
+  row counts may appear on the plan. No public search is allowed.
 --assistant-folder checks a local directory search and a version-bound script excerpt via the main composer.
   Uses temporary engineering fixtures, no model replies or public services. Captures planning, inventory and reading.
 --assistant-memory checks session memory in the sidebar before and after a visit to Scheduled, then disables it and reloads.
@@ -55,7 +58,7 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-blocked' | 'assistant-calculation' | 'assistant-folder' | 'assistant-memory' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-blocked' | 'assistant-calculation' | 'assistant-selection' | 'assistant-folder' | 'assistant-memory' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
@@ -67,6 +70,7 @@ export function parse(args: string[]): Mode {
   if (args.length === 1 && args[0] === '--assistant-question') return 'assistant-question'
   if (args.length === 1 && args[0] === '--assistant-blocked') return 'assistant-blocked'
   if (args.length === 1 && args[0] === '--assistant-calculation') return 'assistant-calculation'
+  if (args.length === 1 && args[0] === '--assistant-selection') return 'assistant-selection'
   if (args.length === 1 && args[0] === '--assistant-folder') return 'assistant-folder'
   if (args.length === 1 && args[0] === '--assistant-memory') return 'assistant-memory'
   if (args.length === 1 && args[0] === '--assistant-compute') return 'assistant-compute'
@@ -91,6 +95,7 @@ async function selfTest() {
   assert.equal(parse(['--assistant-question']), 'assistant-question')
   assert.equal(parse(['--assistant-blocked']), 'assistant-blocked')
   assert.equal(parse(['--assistant-calculation']), 'assistant-calculation')
+  assert.equal(parse(['--assistant-selection']), 'assistant-selection')
   assert.throws(() => parse(['--assistant-question', '--assistant-blocked']))
   assert.equal(parse(['--assistant-folder']), 'assistant-folder')
   assert.equal(parse(['--assistant-memory']), 'assistant-memory')
@@ -146,7 +151,8 @@ async function selfTest() {
   }
   const ts = new Bun.Transpiler({ loader: 'ts' })
   for (const name of ['desktopTransport.ts', 'desktopScenario.ts', 'desktopTrial.ts', 'desktopAssistant.ts', 'desktopDraft.ts',
-    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts', 'desktopQuestion.ts', 'desktopQuestionCli.ts', 'desktopCalculation.ts', 'desktopMemory.ts']) {
+    'desktopTree.ts', 'desktopCompute.ts', 'desktopTableReport.ts', 'desktopQuestion.ts', 'desktopQuestionCli.ts',
+    'desktopCalculation.ts', 'desktopSelection.ts', 'desktopMemory.ts']) {
     ts.transformSync(readFileSync(join(import.meta.dir, name), 'utf8'))
   }
   console.log(`PASS desktop ${version} (display ${formatDesktopVersion(version)}), argument gating, 20 appearance combinations, desktop entry and fixture syntax. No UI or server started.`)
@@ -167,10 +173,11 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const mode = scenario === 'assistant-compute' ? 'assistant' : scenario
   const blocked = mode === 'assistant-blocked'
   const question = mode === 'assistant-question' || blocked ? await import('./desktopQuestion') : undefined
-  const calculation = mode === 'assistant-calculation' ? await import('./desktopCalculation') : undefined
+  const selection = mode === 'assistant-selection'
+  const calculation = selection || mode === 'assistant-calculation'
   const folderMode = mode === 'assistant-folder' ? await import('./desktopFolder') : undefined
   const memory = mode === 'assistant-memory'
-  const realCli = !!question || !!calculation || memory
+  const realCli = !!question || calculation || memory
   assert.equal(resolve(process.cwd()), root, 'Launch from the integration root')
   const { createOfflineTestEnvironment } = await import('../../pr/test-environment')
   const { applyUserStateGuard, createQualityGateSandbox, realUserConfigDir } = await import('../sandbox')
@@ -250,7 +257,8 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   try {
     const project = join(sandbox.home, 'project')
     mkdirSync(project)
-    const probe = calculation?.calculationProbe(project)
+    const probe = selection ? (await import('./desktopSelection')).selectionProbe(project)
+      : calculation ? (await import('./desktopCalculation')).calculationProbe(project) : undefined
     if (question || probe) upstream = (await import('../mock-llm/server')).startMockLlmServer(async request => {
       const reply = probe ? probe.reply(request) : question!.questionReply(request, blocked)
       // Do not race the renderer with a zero-latency scripted tool call.
@@ -355,10 +363,12 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         }
       }
       if (probe) {
-        assert.ok(upstream && existsSync(join(out, 'question-calculation.png')))
+        const label = selection ? 'selection' : 'calculation'
+        assert.ok(upstream && existsSync(join(out, 'question-' + label + '.png')))
         assert.equal(unexpectedCalls + state.requests.length + upstream.searchRequests.length + upstream.imageRequests.length, 0)
         assert.ok(!existsSync(join(sandbox.home, 'question-network.log')), 'Unexpected public lookup')
-        writeFileSync(join(out, 'calculation-checks.json'), JSON.stringify(probe.verify(upstream.requests)) + '\n')
+        const checks = selection ? 'question-selection-checks.json' : 'calculation-checks.json'
+        writeFileSync(join(out, checks), JSON.stringify(probe.verify(upstream.requests)) + '\n')
       } else if (memory) {
         assert.equal(unexpectedCalls, 0, 'Changing session memory reached the model or GitHub endpoint')
         assert.ok(!existsSync(join(sandbox.home, 'question-network.log')), 'Unexpected public lookup')
