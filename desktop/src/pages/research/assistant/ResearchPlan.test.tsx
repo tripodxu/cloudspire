@@ -145,6 +145,31 @@ it('shows the evidence used for each objective separately from requested file de
   expect(region).not.toHaveTextContent(/已引用|未关联|回读记录|相同输入/)
 })
 
+it('withholds calculated evidence when the call, receipt and assessment disagree about the goal', () => {
+  const basis = { id: 'a'.repeat(24), metric: 'paired.mae' }
+  const checked = pair('review', { action: 'review', assessments: [{ ...assessment('t', 'supported'), basis }] },
+    { action: 'review', status: 'reviewed', blocked: 0, assessments: [{ id: 't', verdict: 'supported',
+      links: [{ ...basis, via: 'calculation', value: 7.25 }, ...proof('t', 'supported').links.slice(1)] }] })
+  const card = (objective?: string, returned?: string) => {
+    const score = objective ? pair('compute',
+      { action: 'analyze', objective, source: 'd'.repeat(24), columns: { reference: 'observed', estimate: 'model' } },
+      { action: 'analyze', status: 'computed', objective: returned, id: basis.id, statistics: { paired: { mae: 7.25 } } }) : []
+    return <ResearchPlan sessionId="s" messages={[user, plan, result, ...score, ...checked]} running={false} />
+  }
+  const { rerender } = render(card())
+  const region = screen.getByRole('region')
+  for (const history of [card(), card('t'), card('t', 't')]) {
+    rerender(history)
+    expect(region).toHaveTextContent('已引用计算结果')
+    expect(region).not.toHaveTextContent(/Private|aaaaaaaa|7\.25/)
+  }
+  for (const wrong of [card('t', 'other'), card('other', 't'), card('other', 'other'), card('other')]) {
+    rerender(wrong)
+    expect(region).toHaveTextContent('待核验')
+    expect(region).not.toHaveTextContent(/记录已核对|复核支持|已引用计算结果/)
+  }
+})
+
 it('carries a repair across serial evidence gathering but a failed, parallel or repeated review consumes it', () => {
   const ids = ['a', 'b']
   const source = 'f'.repeat(24)
@@ -253,17 +278,20 @@ it('matches the requested metric and optional exact value within a calculation r
 it('matches a point to its value, instant and available series column across equivalent time zones', () => {
   const id = 'a'.repeat(24), utc = '2024-06-10T04:00:00.000Z'
   const point = { utc, row: 2, value: 4 }
-  const series = pair('series', { action: 'series', objective: 't', source: 'b'.repeat(24),
+  const series = (objective: string, returned?: string) => pair('series', { action: 'series', objective, source: 'b'.repeat(24),
     series: { time: 'time', stamp: 'instant', value: 'model', stepMinutes: 60, at: ['2024-06-10T04:00Z'] } },
-    { action: 'series', status: 'computed', id, statistics: { points: { p0: { ...point, status: 'ok' } } } })
-  function status(change: object) {
+    { action: 'series', status: 'computed', id, objective: returned, statistics: { points: { p0: { ...point, status: 'ok' } } } })
+  function status(change: object, earlier = series('t')) {
     const basis = { id, observation: { column: 'model', utc, value: 4, ...change } }
-    return studyPath([user, plan, result, ...series, ...pair('review',
+    return studyPath([user, plan, result, ...earlier, ...pair('review',
       { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis }] },
       { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
         links: [{ id, via: 'observation', metric: 'points.p0.value', ...point }] }] })])?.review?.status
   }
   expect(status({})).toBe('checked')
+  expect(status({}, series('t', 't'))).toBe('checked')
+  expect(status({}, series('t', 'other'))).toBe('unverified')
+  expect(status({}, series('other'))).toBe('unverified')
   expect(status({ utc: '2024-06-10T12:00+08:00' })).toBe('checked')
   for (const change of [{ value: 5 }, { column: 'observed' }, { utc: '2024-06-10T12:00Z' }, { utc: '2024-06-10T04:00-00:00' }]) {
     expect(status(change)).toBe('unverified')

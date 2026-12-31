@@ -51,6 +51,7 @@ type Rows = z.infer<typeof request>['assessments']
 type Repair = { ticket: z.infer<typeof ticket>, rows: Rows }
 type Verdict = z.infer<typeof verdict>
 type Decision = { verdict: Verdict; method?: TranslationKey }
+type Calculation = { objective?: string | null; column?: string }
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -150,12 +151,13 @@ function instant(label?: string) {
 
 // An ID can name many metrics or instants. Compare what the receipt actually
 // returns. Point columns are carried by the preceding series call, not its proof.
-function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof proof>, columns: ReadonlyMap<string, string>) {
+function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof proof>, goal: string, calculation?: Calculation) {
   if (!ref || ref.id !== result.id) return false
+  if (calculation?.objective !== undefined && calculation.objective !== goal) return false
   if (ref.observation || result.via === 'observation') {
     if (!ref.observation || result.via !== 'observation' || ref.metric || ref.value !== undefined || ref.quote || ref.paper) return false
     const when = instant(ref.observation.utc)
-    const name = columns.get(ref.id)
+    const name = calculation?.column
     return when !== null && when === instant(result.utc) && ref.observation.value === result.value &&
       (name === undefined || name === ref.observation.column)
   }
@@ -166,7 +168,7 @@ function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof p
   return true
 }
 
-function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: string, columns: ReadonlyMap<string, string>): StudyPath['review'] {
+function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: string, calculations: ReadonlyMap<string, Calculation>): StudyPath['review'] {
   const counts = reviewCounts(data)
   if (!counts || counts.objectives !== rows.length || !Array.isArray(data.assessments)) return
   const verdicts = new Map<string, Decision>()
@@ -177,7 +179,7 @@ function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: strin
     const row = rows.find(entry => entry.id === id)
     if (!row || row.verdict !== verdict || (row.papers && (purpose !== 'literature' || row.basis || row.check))) return
     const refs = row.papers ?? [row.basis, row.check].filter(Boolean)
-    if (links.length !== refs.length || links.some((link, i) => !matches(refs[i], link, columns)) ||
+    if (links.length !== refs.length || links.some((link, i) => !matches(refs[i], link, id, calculations.get(link.id))) ||
         (links.length && !counts.methods)) return
     if (verdict === 'supported' || verdict === 'refuted') {
       if (new Set(links.map(link => link.id)).size < 2 ||
@@ -209,7 +211,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   const seen = new Set<string>()
   const reviewing = new Set<string>()
   const inspections = new Set<string>()
-  const columns = new Map<string, string>()
+  const calculations = new Map<string, Calculation>()
   let active: Call | undefined, repair: Repair | undefined
   let purpose: string | undefined
   for (let i = start + 1; i < messages.length; i++) {
@@ -262,9 +264,20 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
           if (goal.deliverable) path.fileRequested = true
           path.objectives = goal.objectives
         }
-      } else if (data.action === 'series' && data.status === 'computed' && typeof data.id === 'string') {
-        const input = series.safeParse(step.call.input)
-        if (input.success && receiptId.safeParse(data.id).success) columns.set(data.id, input.data.series.value)
+      } else if ((data.action === 'series' || data.action === 'analyze') && data.status === 'computed' &&
+                 typeof data.id === 'string' && receiptId.safeParse(data.id).success) {
+        const calculation: Calculation = calculations.get(data.id) ?? {}
+        // Old receipts omit the objective. A known conflict stays invalid even if the ID recurs.
+        for (const target of [(step.call.input as { objective?: unknown }).objective, data.objective]) {
+          if (target === undefined) continue
+          calculation.objective = typeof target === 'string' &&
+            (calculation.objective === undefined || calculation.objective === target) ? target : null
+        }
+        if (data.action === 'series') {
+          const input = series.safeParse(step.call.input)
+          if (input.success) calculation.column = input.data.series.value
+        }
+        calculations.set(data.id, calculation)
       } else if (data.action === 'inspect' && data.status === 'working' && path.review?.status === 'checked' &&
                  inspections.delete(item.toolUseId)) {
         // A later inspection can retire one corrected original without
@@ -283,7 +296,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
           path.review = { status: 'revise' }
           repair = rows && offeredRepair(rows, ids, data)
         } else {
-          const review = rows && checkedReview(rows, data, purpose, columns)
+          const review = rows && checkedReview(rows, data, purpose, calculations)
           if (!review) continue
           // A delayed inspection of the prior review cannot retire fresh rows.
           inspections.clear()
