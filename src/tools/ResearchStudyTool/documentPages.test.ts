@@ -62,6 +62,38 @@ test('only the last ordered UTF-16 page supplies the full original, its quote an
   expect(inspection).not.toContain(digest(table))
 })
 
+test('two connectors can interleave pages of distinct same-named documents', () => {
+  const s = session()
+  const other = { tool: 'mcp__other__obtain' }
+  const revised = table.replace('B\t2\t4', 'B\t2\t3')
+  s.add(first)
+  s.add(page(revised, 0, 4), other)
+  const one = s.add(page(table, 4))
+  const two = s.add(page(revised, 4), other)
+  expect(s.sources().get(one)).toMatchObject({ kind: 'read', text: table })
+  expect(s.sources().get(two)).toMatchObject({ kind: 'read', text: revised })
+  expect(usable(s.sources().get(one))).toBe(true)
+  expect(usable(s.sources().get(two))).toBe(true)
+  const correction = s.add(page(revised, 0, 4))
+  expect(usable(s.sources().get(one))).toBe(false)
+  expect(s.sources().get(one)?.supersededAt).toBe(s.sources().get(correction)!.index)
+  expect(usable(s.sources().get(two))).toBe(true)
+})
+
+test('a failed page on another connector cannot interrupt an open chain or fill its missing page', () => {
+  const s = session()
+  s.add(first)
+  s.add(middle, { tool: 'mcp__other__obtain', failed: true })
+  s.add(middle)
+  const complete = s.add(last)
+  expect(usable(s.sources().get(complete))).toBe(true)
+  const mixed = session()
+  mixed.add(first)
+  mixed.add(middle, { tool: 'mcp__example__fetch' })
+  mixed.add(last)
+  expect([...mixed.sources().values()].some(usable)).toBe(false)
+})
+
 test('a discontinuity cannot be bridged by a valid tail or an overlapping call', () => {
   for (const interrupt of [
     [first], [middle, middle], [last], [page(table, 3, 4)], [page(table, 5, 8)],

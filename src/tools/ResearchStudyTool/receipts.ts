@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path'
 import { fingerprint, isRecallPrompt, parts, type HistoryRow } from '../../services/research/context/history.js'
 import type { Message } from '../../types/message.js'
 import { stripLineNumberPrefix } from '../../utils/file.js'
@@ -24,6 +25,8 @@ export type StudyReceipt = {
   digest: string
   requestDigest: string
   artifact?: string
+  /** Invalidation and generated-file detection only. Never proves a read-back or a program match. */
+  revisionKey?: string
   /** Only a complete, contiguous built-in Read can establish whole-file coverage. */
   complete?: boolean
   /** A confirmed change in total lines or overlapping text retires older reads. */
@@ -129,6 +132,20 @@ function visibleText(content: unknown, history: StudyHistory) {
 export function dependencyKey(path: string) {
   const file = /^[A-Za-z]:[\\/]/.test(path) ? path.replaceAll('\\', '/').toLowerCase() : path
   return fingerprint(['file', file])
+}
+
+// No filesystem lookup. A POSIX double slash is ambiguous, and both WSL
+// shares and Windows verbatim/device paths may address case-sensitive files.
+function revisionKey(path: string, fileKey: string) {
+  if (/^\\\\(?![?.][\\/]|wsl(?:\$|\.localhost)[\\/])[^\\/]+[\\/][^\\/]+/i.test(path)) {
+    return fingerprint(['unc', win32.normalize(path).toLowerCase()])
+  }
+  // dependencyKey already handles drive letter, slash and case differences.
+  if (!/[\\/](?:[\\/]|\.\.?(?:[\\/]|$))/.test(path)) return fileKey
+  if (/^[A-Za-z]:[\\/]/.test(path)) return dependencyKey(win32.normalize(path))
+  // A parent segment can traverse a symlink on POSIX.
+  if (/^\/(?!\/)/.test(path) && !/\/\.\.(?:\/|$)/.test(path)) return dependencyKey(posix.normalize(path))
+  return fileKey
 }
 
 function artifactKey(tool: string, input: Record<string, unknown>) {
@@ -425,18 +442,22 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
     if (artifact && (result.kind === 'read' || result.kind === 'write') && typeof call.input.file_path === 'string') {
       receipt.fileKey = dependencyKey(call.input.file_path)
+      const revision = revisionKey(call.input.file_path, receipt.fileKey)
+      if (revision !== artifact) receipt.revisionKey = revision
       if (call.tool === 'Write' && /\.(?:md|markdown|txt)$/i.test(call.input.file_path)) receipt.document = true
       if (call.tool === 'Read' && scriptName(call.input.file_path)) receipt.scriptFile = true
     }
-    const prior = artifact ? writes.get(artifact) : undefined
-    if (artifact && range && changed(versions, artifact, range)) receipt.versionChanged = true
-    if (artifact && result.kind === 'write' && result.state !== 'failed') {
-      versions.delete(artifact)
+    const key = receipt.revisionKey ?? artifact
+    const prior = key ? writes.get(key) : undefined
+    if (key && range && changed(versions, key, range)) receipt.versionChanged = true
+    if (key && result.kind === 'write' && result.state !== 'failed') {
+      versions.delete(key)
       if (call.tool === 'Write' && result.state === 'ok' && (!prior || prior.latest.index < call.started)) {
         receipt.writtenDigest = writtenDigest(call.input, metadata)
       }
-      writes.set(artifact, { first: Math.min(prior?.first ?? Infinity, call.started), latest: receipt })
-    } else if (call.tool === 'Read' && prior && prior.latest.index < call.started && prior.latest.writtenDigest) {
+      writes.set(key, { first: Math.min(prior?.first ?? Infinity, call.started), latest: receipt })
+    } else if (call.tool === 'Read' && prior && prior.latest.artifact === artifact &&
+        prior.latest.index < call.started && prior.latest.writtenDigest) {
       receipt.writtenBy = prior.latest.id
     }
     if (screen && call.tool === 'WebSearch' && typeof call.input.query === 'string') {
@@ -467,7 +488,8 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
   }
   for (const receipt of history.receipts) {
     if (receipt.tool === 'Read') {
-      receipt.generated = !!receipt.artifact && (writes.get(receipt.artifact)?.first ?? Infinity) < receipt.index
+      const key = receipt.revisionKey ?? receipt.artifact
+      receipt.generated = !!key && (writes.get(key)?.first ?? Infinity) < receipt.index
     }
   }
   return history

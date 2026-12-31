@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi } from '../../shared/researchIdentifiers.js'
+import { mcpInfoFromString } from '../../services/mcp/mcpStringUtils.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { type StudyReceipt, verifiedReadBack } from './receipts.js'
 import { knownInstant } from './timeAxis.js'
@@ -44,6 +45,8 @@ export type EvidenceLink = z.infer<typeof evidenceLink>
 export type StudySource = Omit<StudyReceipt, 'kind'> & {
   kind: StudyReceipt['kind'] | 'calculation'
   superseded?: boolean
+  /** Replay only. Index of the first receipt that retired this read. */
+  supersededAt?: number
   parentDigest?: string
   observedColumn?: string
   scope?: 'diagnostic'
@@ -84,19 +87,24 @@ function source(row: StudyReceipt, pending: Map<string, Pages>, revisions: Map<s
     return { ...row, sourceHash: createHash('sha256').update(row.text).digest('hex').slice(0, 12) }
   }
   if (row.kind !== 'other' || !row.tool.startsWith('mcp__')) return row
+  // Revisions belong to a document on one connector. Pages still have
+  // to come from the exact same tool, and identical bytes share a digest.
+  const connector = mcpInfoFromString(row.tool)?.serverName ?? row.tool
+  const documentKey = (name: string) => fingerprint(['document', connector, name])
   let data: Record<string, unknown> | undefined
   try { data = JSON.parse(row.text) } catch { /* Failed or elided pages may have no envelope. */ }
   const parsed = data && row.state === 'ok' && !row.generated && document.safeParse(data)
   if (!parsed || !parsed.success || !data || contextual(data)) {
     // With no reliable name, a failed read may have interrupted any chain
     // on this connector. Never bridge a missing page with a later retry.
-    if (typeof data?.name === 'string') pending.delete(data.name)
+    if (typeof data?.name === 'string') pending.delete(documentKey(data.name))
     else for (const [name, pages] of pending) if (pages.tool === row.tool) pending.delete(name)
     return row
   }
   const { name, sha256, offset, next, text: part } = parsed.data
-  const prior = pending.get(name)
-  pending.delete(name)
+  const artifact = documentKey(name)
+  const prior = pending.get(artifact)
+  pending.delete(artifact)
   if (next !== null && next !== offset + part.length) return row
   if (offset === 0) {
     if (next !== null && prior?.sha256 === sha256) return row
@@ -110,16 +118,15 @@ function source(row: StudyReceipt, pending: Map<string, Pages>, revisions: Map<s
   if ((pages || next !== null) && bytes > 128 * 1024) return row
   const parts = pages?.parts ?? []
   parts.push(part)
-  const artifact = fingerprint(['document', name])
   if (next !== null) {
-    pending.set(name, { tool: row.tool, sha256, index: row.index, next, bytes, parts })
-    const previous = revisions.get(name)
-    revisions.set(name, sha256)
+    pending.set(artifact, { tool: row.tool, sha256, index: row.index, next, bytes, parts })
+    const previous = revisions.get(artifact)
+    revisions.set(artifact, sha256)
     return previous && previous !== sha256 ? { ...row, artifact, versionChanged: true } : row
   }
   const text = parts.join('')
   if (createHash('sha256').update(text).digest('hex') !== sha256) return row
-  revisions.set(name, sha256)
+  revisions.set(artifact, sha256)
   return { ...row, text, kind: 'read', complete: true, digest: fingerprint(text),
     sourceHash: sha256.slice(0, 12), artifact }
 }
@@ -134,7 +141,7 @@ export function studySources(rows: StudyReceipt[]): StudySources {
   const items = rows.map(row => source(row, pending, revisions))
   // Walk the completed reads backwards. Once the bytes change, even an
   // eventual return to the first version needs a fresh analysis.
-  const versions = new Map<string, string | null>()
+  const versions = new Map<string, { read?: StudySource, supersededAt?: number }>()
   const changed = new Map<string, number>()
   const unverified = new Map<string, number>()
   const completed = new Map<symbol, number>()
@@ -151,19 +158,24 @@ export function studySources(rows: StudyReceipt[]): StudySources {
       }
     }
     if (!item.artifact || item.state === 'failed') continue
-    if (item.fileKey && (item.kind === 'write' || item.versionChanged) && !changed.has(item.fileKey)) {
-      changed.set(item.fileKey, item.index)
+    const revision = item.revisionKey ?? item.artifact
+    const file = item.revisionKey ?? item.fileKey
+    if (file && (item.kind === 'write' || item.versionChanged) && !changed.has(file)) {
+      changed.set(file, item.index)
     }
-    if (item.kind === 'write' || (item.kind === 'other' && item.versionChanged)) versions.set(item.artifact, null)
+    if (item.kind === 'write' || (item.kind === 'other' && item.versionChanged)) {
+      versions.set(revision, { supersededAt: item.index })
+    }
     if (item.kind !== 'read') continue
-    const current = versions.get(item.artifact)
-    if (current === null || (current && item.complete && current !== item.digest)) {
-      items[i] = { ...item, superseded: true }
-      versions.set(item.artifact, null)
-    } else if (item.complete && item.state === 'ok') versions.set(item.artifact, item.digest)
-    // A conflicting fragment retires only earlier reads. Even a later
-    // restoration of the original bytes cannot revive the old execution.
-    if (item.versionChanged) versions.set(item.artifact, null)
+    // Repeats share the same expiry. A different digest places the boundary
+    // at the nearest later complete read, even if it too was later retired.
+    const next = versions.get(revision)
+    const supersededAt = item.complete && next?.read && next.read.digest !== item.digest
+      ? next.read.index : next?.supersededAt
+    if (supersededAt !== undefined) items[i] = { ...item, superseded: true, supersededAt }
+    // A conflicting fragment retires only earlier reads.
+    if (item.versionChanged) versions.set(revision, { supersededAt: item.index })
+    else if (item.complete && item.state === 'ok') versions.set(revision, { read: item, supersededAt })
   }
   // Link a command to an earlier complete Read of the exact program that
   // was invoked. A changed file invalidates its older results. A generated
