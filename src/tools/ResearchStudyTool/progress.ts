@@ -2,6 +2,7 @@ import { isRecallPrompt, parts } from '../../services/research/context/history.j
 import { lineRange, replayLatestReview, reviewLabels } from './reviewBrief.js'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../shared/researchRequest.js'
 import { researchLanguage, researchLanguageInstruction } from '../../shared/researchLanguage.js'
+import { reviewCounts } from '../../shared/researchReview.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
@@ -10,7 +11,8 @@ import { studySources, usableForCheck } from './sources.js'
 import { fileStep } from './fileStep.js'
 import { inspectTable, table } from './columns.js'
 import { knownInstant } from './timeAxis.js'
-import { missingReviewNote, partialReviewNote, studyRestart } from './reportNotes.js'
+import { empiricalNote, feasibilityNote, lastReviewNote, missingReviewNote, partialReviewNote,
+  pointRowsNote, studyRestart } from './reportNotes.js'
 import { sourceGuidance, sourceReport } from './sourceGuidance.js'
 import { analysisGoal, currentPrompt, requestsAnalysis } from './analysisRequest.js'
 
@@ -290,20 +292,28 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   }
   if (!tables.length) return
   const sources = tables.slice(-3)
-  const message = 'Research feasibility check. The user requested analysis but no test has been attempted. ' +
-    'Already read numeric table receipt IDs: ' + sources.join(', ') + '. ' +
-    'Check the objective, units, windows, missingness and coverage. If appropriate, make one small ResearchStudy analyze or series call on a listed source now. ' +
-    'Otherwise answer with the specific mismatch, what remains untested and the smallest missing input. ' +
-    'Do not force a comparison, invent data, access other sources or repeat the plan.'
   const turn = rows.findLast(isRecallPrompt)?.uuid
   return {
-    message,
+    message: feasibilityNote(sources),
     current: (messages: Message[]) => !!turn && messages.findLast(isRecallPrompt)?.uuid === turn,
     allows(input: { action?: string, objective?: string, source?: string }) {
       return (input.action === 'analyze' || input.action === 'series') &&
         ids.includes(input.objective ?? '') && sources.includes(input.source ?? '')
     },
   }
+}
+
+// Only a replayed review can describe what was linked. Never put retrieved
+// language, proposed verdict prose or raw measurements into a system reminder.
+function empiricalHandoff(rows: Message[], history: ReturnType<typeof collectStudyReceipts>, prompt: string) {
+  if (!requestsAnalysis(prompt)) return
+  const plan = history.checkpoints.find(verifiedStudyPlan)
+  if (!plan || (plan.input as { purpose?: string }).purpose !== 'analysis') return
+  const replay = replayLatestReview(rows, history, plan.index)
+  const counts = reviewCounts(replay)
+  if (!counts) return
+  if (!counts.methods && Array.isArray(replay?.assessments) && replay.assessments.some(row => row?.links?.length)) return
+  return empiricalNote(counts)
 }
 
 // Advisory only. It is deliberately separate from withStudyReminder:
@@ -320,13 +330,14 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
     const latest = history.checkpoints.at(-1)!
     if (recovering || (latest.input as { action?: string }).action !== 'review' || !latestStep(rows, latest.index)) return rows
     const indexed = readResearchIndex(prompt)
-    if (!indexed && (!remaining || remaining > 3)) return rows
+    const evidence = empiricalHandoff(rows, history, prompt)
+    if (!indexed && !evidence && (!remaining || remaining > 3)) return rows
     const result = reviewProgress(rows, history)
     if (!result || !reportReady(result)) return rows
     const note = 'Research report. The latest review has ' + result.unresolved + '/' + result.ids.length + ' unresolved. ' +
       'Lead with the best supported answer or the decisive gap. Give one short finding per objective before expanding. ' +
       'Use the latest checked links. Keep each value with its own sample, units and interval. Include exceptions and one next test. ' +
-      'Avoid repeating the review history.' + (indexed ? ' ' + sourceReport : '')
+      'Avoid repeating the review history.' + (indexed ? ' ' + sourceReport : '') + (evidence ? ' ' + evidence : '')
     return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + note + '\n</system-reminder>' })]
   }
   const inventory = history.receipts.find(row => row.state === 'ok' &&
@@ -484,8 +495,9 @@ export function withStudyReminder(
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
     prompt && freshPlan && sourceGuidance(prompt),
-    indexed && 'Cite points by UTC and column. A point’s row is a one-based data row including missing records, excluding the header. Omit indices if unsure.',
+    indexed && pointRowsNote,
     prompt && lastReview && readResearchIndex(prompt) && sourceReport,
+    prompt && lastReview && empiricalHandoff(rows, history, prompt),
     discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
     remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
@@ -533,7 +545,7 @@ export function withStudyReminder(
       : restartReview ? 'Submit one complete review now without resume. Use every ID in restart.required exactly once. Keep valid evidence. For missing tests give a blocked assessment with a specific limitation.'
       : canRepair ? 'Use one short review with resume set to the latest repair.id. Send just the flagged replacement rows. Cover repair.replace exactly. Omit deliveries and kept rows. Set reuse only for a listed repair.reuse side and omit that side. All retained evidence will be checked again.'
       : compactReview ? 'Make one compact literature review now. Cover each plan ID once. Start with one short exact body phrase from an original and its matching title and identifier. Use inconclusive with a limitation for a single source. For untested objectives use blocked with the specific gap and no links. Save synthesis for the answer.'
-      : remaining === 2 ? 'This is the last opportunity to review. Stop expanding the analysis. Review all objectives now, using inconclusive or blocked with limitations when independent evidence is missing.'
+      : remaining === 2 ? lastReviewNote
       : repeated ? 'Use a short correction or finish with the gaps. Omit unverified records.'
       : 'Use inspect if needed. Call review before delivery. Cite only located sources, never guessed bibliographic details.',
   ].filter(Boolean).join(' ')

@@ -1058,6 +1058,51 @@ function requestTurn(question: string, index?: ResearchIndex) {
   return { ...user, message: { content: index ? withResearchIndex(text, index) : text } }
 }
 
+test('empirical handoff reports the actual evidence links and does not erase bounded negative work', () => {
+  const initial = [requestTurn('根据观测数据计算站点误差并复核。'), ...planned] as Message[]
+  function study(rows: Message[], id: string, input: object) {
+    const result = runStudyAction(studyInput.parse(input), rows)
+    rows.push(...pair(id, 'ResearchStudy', input, JSON.stringify(result)) as Message[])
+    return result
+  }
+  const allBlocked = [...initial]
+  const blocked = { action: 'review', assessments: [{ id: 'a', verdict: 'blocked',
+    claim: 'Private hypothesis', limitation: 'Private explanation' }] }
+  expect(study(allBlocked, 'gap', blocked).status).toBe('partial')
+  for (const closing of [withStudyPlanning(allBlocked), withStudyPlanning(allBlocked, 6),
+    withStudyReminder(allBlocked, tools, undefined, 1)]) {
+    const text = JSON.stringify(closing.at(-1))
+    expect(text).toContain('1 blocked')
+    expect(text).toContain('no linked evidence')
+    expect(text).toContain('minimum input')
+    expect(text).not.toMatch(/Private|hypothesis|explanation|program runs: 1/)
+    expect(withStudyPlanning(closing)).toBe(closing)
+  }
+  const table = 'ref,pred\n2,4\n4,5'
+  const rows = [...initial, ...pair('r', 'mcp__data__read', {}, JSON.stringify({
+    name: 'secret.csv', sha256: createHash('sha256').update(table).digest('hex'), offset: 0, next: null, text: table,
+  }))] as Message[]
+  const source = collectStudyReceipts(rows).receipts[0]!.id
+  const measured = study(rows, 'calc', { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'pred' } })
+  expect(measured.status).toBe('computed')
+  expect(study(rows, 'score', { action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive',
+    claim: 'Private finding', limitation: 'Additional observations needed', basis: { id: measured.id, metric: 'paired.mae' } }] }).status).toBe('partial')
+  for (const closing of [withStudyPlanning(rows), withStudyReminder(rows, tools, undefined, 1)]) {
+    const text = JSON.stringify(closing.at(-1))
+    expect(text).toContain('1 inconclusive')
+    expect(text).toContain('1 calculation')
+    expect(text).toContain('same input')
+    expect(text).not.toMatch(/Private|secret|no linked evidence|paired\.mae/)
+  }
+  const forged = structuredClone(rows)
+  const result = forged.at(-1) as unknown as { message: { content: [{ content: string }] } }
+  const block = result.message.content[0]
+  block.content = block.content.replace('paired.mae', 'paired.bias')
+  expect(withStudyPlanning(forged)).toBe(forged)
+  const updated = [...rows, ...read] as Message[]
+  expect(withStudyPlanning(updated)).toBe(updated)
+})
+
 test('a fresh human study asks for a visible plan before inventory in the question language', () => {
   for (const indexed of [false, true]) {
     const start = requestTurn('请研究降水趋势及其不确定性', indexed ? publicIndex : undefined)

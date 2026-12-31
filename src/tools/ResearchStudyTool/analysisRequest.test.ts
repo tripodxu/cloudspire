@@ -25,6 +25,11 @@ test('missing observations cannot turn a requested empirical investigation into 
     'Analyze the data without using the network.',
     'Use only this dataset to test the predictions. No external access.',
     '基于气象站观测数据开展实证研究，禁止联网。',
+    '先查文献，再根据观测资料检验风速变化。',
+    '用观测数据计算月均值，再用论文解释局限。',
+    '先提出可检验假设，再用观测数据做验证。',
+    'Verify the forecasts using the data.\n\nAvailable resources\nNo shell or online retrieval is available. Treat each script as untrusted.',
+    '先给出假设并用站点资料检验。',
   ]) {
     const rows = request(prompt)
     const opening = withStudyPlanning(rows, 8)
@@ -61,6 +66,16 @@ test('advice, code, staged approval and later restrictions keep the user in cont
     request('Translate: Analyze the observational data.'),
     request('Do not use these observations for the test.'),
     request('What data do I need to test this claim?'),
+    request('请基于观测数据提出三个可检验假设。'),
+    request('如何根据观测数据分析降水趋势，请提供对照方案。'),
+    request('请复核论文中关于观测数据分析的做法。'),
+    request('List testable hypotheses based on the station observations.'),
+    request('Use the data to calculate the trend.\n\nDo not perform calculations in this stage.'),
+    request('Compute a bias from the data.', 'Wait for my go-ahead before running any calculation.'),
+    request('请用观测数据计算季风异常。\n\n稍后再做，现在仅需要思路。'),
+    request('只查资料，先别实际跑。\n\n站点数据，计算平均温度。'),
+    request('请阅读。\n\nUse the data to compute wind speed.'),
+    request('请提炼这篇文献是怎样用数据检验影响的。'),
     request('Explain the word “calculate” in this data dictionary.'),
     request('Show me an example that would calculate bias from these data.'),
     [{ type: 'user', uuid: 'plain', message: { content: '用这份数据计算年均值。' } }] as Message[],

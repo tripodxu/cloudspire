@@ -16,23 +16,28 @@ export function requestsAnalysis(prompt: string | undefined): boolean {
   const task = stripResearchGuidance(prompt).content
   if (task.length > 4096) return false
   const text = task.normalize('NFKC').trim()
-  // Assess the entire request before discarding quoted examples. Pasted
-  // restrictions and requests for a first step take priority over verbs.
-  const proposal = /方案|思路|[设設][计計]|[计計][划劃]|代[码碼]|[脚腳]本|示例|教程|翻[译譯]|概述|[总總][结結]|文[献獻]|[论論]文/u
-  const limited = /先(?:[给給]|列|[盘盤][点點])|[仅僅只](?:列|看|[给給]|[讨討][论論])|[给給]我.{0,24}假[设設]/u
-  const deferred = /[审審]批|[确確][认認]|同意|等我|稍[后後]|[暂暫]停|停止|(?:别|別|不(?:要|用|准|必)?|禁止|勿|[无無]需)[^，。；\n]{0,24}(?:算|[运運]行|[执執]行|分析|[检檢][验驗]|[验驗][证證]|[处處]理|[实實][验驗])/u
-  if (proposal.test(text) || limited.test(text) || deferred.test(text)) return false
-  const directive = text
-    .replace(/\b(?:without (?:using |accessing )?(?:the )?(?:network|internet|web)|no (?:external|internet|network|web) access)\b/giu, ' ')
+  // A later instruction can veto execution. File lists, excerpts and
+  // background paragraphs must never supply a missing positive request.
+  const wait = /[审審]批|[确確][认認]|等我|同意|稍[后後]|[暂暫]停|停止|先(?:列|[盘盤][点點])|[仅僅只](?:列|看|[给給]|[讨討][论論])|\b(?:approval|confirm\w*|wait|later|go-ahead|pause|stop)\b/iu
+  const limited = /(?:别|別|不(?:要|用|准|必)?|禁止|勿|[无無]需)[^，。；\n]{0,24}(?:算|[运運]行|[执執]行|分析|[检檢][验驗]|[验驗][证證]|[处處]理|[实實][验驗])|[仅僅只](?:要|需|做|提供|需要)(?:方法|[设設][计計]|方案|思路|[计計][划劃]|假[设設])/u
+  const denied = /\b(?:do not|don['’]t|must not|never|without|no|only|just) (?:actually |any |actual )?(?:perform\w*|comput\w*|calculat\w*|analy[sz]\w*|execut\w*|run\w*|propos\w*|describe|explain|outline|plan|design|methods?)\b/iu
+  if (wait.test(text) || limited.test(text) || denied.test(text)) return false
+
+  const opening = text.split(/\n[ \t]*\n/u, 1)[0]!
     .replace(/["“「『][^"”」』\n]*["”」』]/gu, ' ')
-  if (/\b(?:propos\w*|design|plan|protocol|example|code|script|summari[sz]e|translate|literature|papers?|approval|confirm\w*|wait|later|go-ahead|inventory|pause|stop|without|not|never|don['’]t|no)\b/iu.test(directive)) return false
+    .replace(/\b(?:without (?:using |accessing )?(?:the )?(?:network|internet|web)|no (?:external|internet|network|web) access)\b/giu, ' ')
+    .replace(/可(?:[检檢][验驗]|[验驗][证證]|[证證][伪偽])的?/gu, '')
+  const proposal = /方案|思路|[设設][计計]|[计計][划劃]|代[码碼]|[脚腳]本|示例|教程|翻[译譯]|概述|[总總][结結]|[给給]我.{0,24}假[设設]/u
+  const advice = /\b(?:propos\w*|design|plan|protocol|example|code|script|summari[sz]e|translate|inventory|without|not|never|don['’]t|no)\b/iu
+  if (proposal.test(opening) || advice.test(opening)) return false
 
   // A later question about interpretation cannot erase a preceding
   // calculation request. Keep stop conditions above scoped to the full turn.
   const inquiry = /如何|怎[样樣么麼]|能否|可否|[解說说][释釋明]|\b(?:how|what|explain|would|should)\b/iu
-  const parts = directive.split(/[，,。;；\n]/u)
-  const question = parts.findIndex(part => inquiry.test(part))
-  const command = question < 0 ? directive : parts.slice(0, question).join(' ')
+  const clauses = opening.split(/[，,。;；\n]/u)
+  const question = clauses.findIndex(part => inquiry.test(part))
+  const command = clauses.slice(0, question < 0 ? clauses.length : question)
+    .filter(part => !/文[献獻]|[论論]文|\b(?:literature|papers?)\b/iu.test(part)).join(' ')
 
   const data = /[数數][据據]|[观觀][测測]|[资資]料|[记記][录錄]|[样樣]本|[这這]份表|\b(?:data(?:sets?)?|observations?|measurements?|records?|samples?|table|csv|tsv)\b/iu
   if (!data.test(command)) return false
