@@ -96,6 +96,58 @@ test('reselection cannot revive a captured admission or consume the new grant', 
   expect(f.requests.at(-1)?.payload).toMatchObject({ authorized: true })
 })
 
+test('an idle release keeps only the choice, expires admitted work and reconnects to a fresh CLI', async () => {
+  const f = fixture()
+  await f.select()
+  await f.grant()
+  const previous = f.admit()
+  await f.grant()
+  const original = f.requests[0]!.generation
+  f.host.suspend(session, async () => true)
+  f.host.detachRuntime(session)
+  expect(await f.host.read(session)).toMatchObject({
+    pending: true, authorized: false, authorizedUntil: null, selection: { memory: 'billion-context' },
+  })
+  await expect(f.grant()).rejects.toThrow()
+  await expect(f.host.request(session, 'state', {}, signal)).rejects.toThrow()
+  f.setInstance(2)
+  await previous!(crypto.randomUUID(), () => true)
+  expect(f.requests.map(r => r.operation)).toEqual(['select', 'disable'])
+  await f.turn()
+  expect(f.requests.map(r => r.operation)).toEqual(['select', 'disable', 'select', 'turn'])
+  expect(f.requests.at(-1)?.generation).not.toBe(original)
+  expect(f.requests.at(-1)?.payload).toMatchObject({ authorized: false })
+  expect((await f.host.read(session)).pending).toBe(false)
+  f.host.detachRuntime(session)
+  expect((await f.host.read(session)).selection.memory).toBe('standard')
+})
+
+test('an idle release cannot carry a choice across projects or ignore an unconfirmed disable', async () => {
+  const f = fixture()
+  await f.select()
+  const initial = f.runtime.control
+  f.runtime.control = async () => { throw Error('detached') }
+  f.host.suspend(session, async () => true)
+  await expect(f.host.read(session)).rejects.toThrow()
+  f.runtime.control = initial
+  expect(await f.host.read(session)).toMatchObject({ pending: true, authorized: false })
+  expect(f.requests.at(-1)?.generation).toBe(f.requests[0]?.generation)
+  f.switchScope('other')
+  expect((await f.host.read(session)).selection.memory).toBe('standard')
+  expect(f.enabled()).toBe(false)
+})
+
+test('a parked tab cannot start another CLI if its owner was replaced while idle', async () => {
+  const f = fixture()
+  await f.select()
+  f.host.suspend(session, async () => false)
+  f.setInstance(2)
+  await f.turn()
+  expect(f.requests.map(request => request.operation)).toEqual(['select', 'disable'])
+  expect((await f.host.read(session)).selection.memory).toBe('standard')
+  expect(f.enabled()).toBe(false)
+})
+
 test('queued grants are checked again for model and expiry when preparing the turn', async () => {
   const f = fixture()
   await f.select()

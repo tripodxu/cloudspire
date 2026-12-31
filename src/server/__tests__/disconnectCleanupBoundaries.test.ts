@@ -8,6 +8,7 @@ import {
 } from '../ws/handler.js'
 import { __resetDisconnectGraceMsForTests } from '../ws/disconnectGraceConfig.js'
 import { conversationService } from '../services/conversationService.js'
+import { researchLifecycle } from '../services/research/lifecycle.js'
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
 import { sessionService } from '../services/sessionService.js'
 import { SettingsService } from '../services/settingsService.js'
@@ -101,6 +102,32 @@ afterEach(() => {
   __resetDisconnectGraceMsForTests()
   migrationMaintenance.resetForTests()
   mock.restore()
+})
+
+it.each([
+  [1000, 'tab-idle', false, 'tab-idle'],
+  [1000, 'tab-idle', true, undefined],
+  [1001, 'tab-idle', false, undefined],
+  [1000, 'tab closed', false, undefined],
+] as const)('limits parked research choices to an idle desktop close (%i %s busy=%s)', async (code, reason, busy, expected) => {
+  const sessionId = 'context-idle-' + crypto.randomUUID()
+  const clock = installClock()
+  installRuntime(sessionId, clock, true)
+  const ws = client(sessionId)
+  ws.data.localRenderer = true
+  const previous = researchLifecycle.disconnect
+  const disconnect = mock(() => {})
+  researchLifecycle.disconnect = disconnect
+  try {
+    handleWebSocket.open(ws)
+    if (busy) __markActiveTurnForTests(sessionId)
+    handleWebSocket.close(ws, code, reason)
+    await flush()
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    expect(disconnect).toHaveBeenCalledWith(sessionId, expected)
+  } finally {
+    researchLifecycle.disconnect = previous
+  }
 })
 
 describe('idle grace that expires while the CLI is still starting', () => {

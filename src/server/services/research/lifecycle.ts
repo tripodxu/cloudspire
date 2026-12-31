@@ -2,6 +2,6 @@
 // selection, a reader or any of the research stores.
 export const researchLifecycle: {
   revoke?(sessionId: string): void
-  disconnect?(sessionId: string): void
+  disconnect?(sessionId: string, reason?: 'tab-idle'): void
   close?(): void
 } = {}

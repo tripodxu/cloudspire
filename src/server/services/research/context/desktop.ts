@@ -29,7 +29,7 @@ export const contextHost = new ContextHost({
   register(id, claim) {
     if (claim) {
       conversationService.contextTurns ??= new Map()
-      conversationService.contextTurns.set(id, { claim, revoke: () => contextHost.revoke(id) })
+      conversationService.contextTurns.set(id, { claim, revoke: () => contextHost.detachRuntime(id) })
     } else {
       conversationService.contextTurns?.delete(id)
       if (!conversationService.contextTurns?.size) conversationService.contextTurns = undefined

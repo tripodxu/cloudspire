@@ -102,16 +102,20 @@ const totalsSchema = z.object({
 })
 export type Totals = z.infer<typeof totalsSchema>
 
+export const ACTIVITY_BINS = 48
+const activityTime = z.int().min(-8640000000000000).max(8640000000000000)
 const agentSchema = z.object({
   id: label, owner: label.nullable(), toolId: label.nullable(), name: label.nullable(),
   state: z.enum(['completed', 'failed', 'pending', 'unknown']),
   inputBytes: measured, resultBytes: measured, durationMs: measured,
   tools: count, toolBytes: measured, totals: totalsSchema,
+  activity: z.object({ counts: z.array(count).length(ACTIVITY_BINS), undated: count }).optional(),
 })
 export type AgentNode = z.infer<typeof agentSchema>
 export const agentPageSchema = z.object({
   version: z.literal(1), sessionId: researchIdSchema, revision: researchIdSchema,
   agents: z.array(agentSchema).max(33), incomplete: z.boolean(), priceSource: label,
+  activityRange: z.object({ start: activityTime, end: activityTime }).refine(range => range.end >= range.start).optional(),
 })
 
 const daySchema = z.object({

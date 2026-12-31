@@ -1384,7 +1384,10 @@ export const handleWebSocket = {
 
     // Stream-bound readers have their own transport. A chat socket may be
     // replaced when the user enters the library or a dedicated review.
-    if (ws.data.localRenderer) researchLifecycle.disconnect?.(sessionId)
+    if (ws.data.localRenderer) {
+      const idle = code === 1000 && reason === 'tab-idle' && !hasActiveSessionWork(sessionId)
+      researchLifecycle.disconnect?.(sessionId, idle ? 'tab-idle' : undefined)
+    }
     if (isGitHubAgent(sessionId) && activeUserTurns.has(sessionId)) {
       handleStopGeneration(ws, { reapBackgroundTasks: true })
     }

@@ -56,6 +56,22 @@ async function report(...records: object[]) {
   return readAgents(read)
 }
 
+test('family activity uses a shared time axis without counting inherited, replayed or undated messages as new events', async () => {
+  const timestamp = '2026-02-14T09:00:00.000Z'
+  const launch = { ...response('first', use('start')), timestamp }
+  const done = { ...response('answer'), timestamp: '2026-02-14T09:01:00.000Z' }
+  await child('worker', { toolUseId: 'start' }, launch, done, done, question)
+  const tree = await report(launch, { ...response('unknown'), timestamp: 'invalid' })
+  expect(tree.activityRange).toEqual({ start: Date.parse(timestamp), end: Date.parse(done.timestamp) })
+  const [main, worker] = tree.agents.map(agent => agent.activity!)
+  expect(main!.counts[0]).toBe(1)
+  expect(worker!.counts.at(-1)).toBe(1)
+  for (const row of [main!, worker!]) {
+    expect(row.counts.reduce((sum, count) => sum + count, 0)).toBe(1)
+    expect(row.undated).toBe(1)
+  }
+})
+
 test('ownerless legacy metadata cannot pick a parent by a colliding tool ID', async () => {
   const rootLaunch = response('first', use('start'), use('same'))
   await child('worker', { toolUseId: 'start' }, response('nested', use('same')))

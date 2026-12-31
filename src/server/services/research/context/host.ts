@@ -28,7 +28,8 @@ type Session = {
   revision: string
   generation: string
   controller: AbortController
-  clearing?: Promise<boolean> | 'retry'
+  clearing?: { generation: string; instance: number; ack?: Promise<boolean> }
+  resume?: () => Promise<boolean>
   selected: boolean
   pending: boolean
   instance: number | null
@@ -58,33 +59,69 @@ export class ContextHost {
     for (const id of this.sessions.keys()) this.revoke(id)
   }
 
+  // A retained tab is different from a lost connection. Retire the entire
+  // CLI generation, including queued claims and previews, then keep only the
+  // explicit local mode as a cold selection. No CLI is kept alive for this.
+  suspend(sessionId: string, resume: () => Promise<boolean>) {
+    const session = this.sessions.get(sessionId)
+    if (!session?.selected || !this.runtime.permit(sessionId)) return this.revoke(sessionId)
+    this.stop(sessionId, session)
+    session.receipts.clear()
+    session.controller = new AbortController()
+    const generation = session.generation = randomUUID()
+    session.instance = null
+    session.resume = resume
+    session.selected = session.pending = true
+    this.runtime.register(sessionId, content => this.claim(sessionId, session, generation, content))
+  }
+
+  detachRuntime(sessionId: string) {
+    // The old SDK can disconnect well after the tab has been parked.
+    // Only a new handshake may attach the next generation to a process.
+    const session = this.sessions.get(sessionId)
+    if (session?.resume && session.instance === null) return
+    this.revoke(sessionId)
+  }
+
   private stop(sessionId: string, session: Session) {
     const { selected, instance } = session
     session.controller.abort()
     session.authorization = undefined
+    session.resume = undefined
     session.pending = session.selected = false
     session.revision = randomUUID()
     this.runtime.register(sessionId)
-    if (instance === null || this.runtime.instance(sessionId) !== instance) {
-      session.clearing = undefined
-      return
+    const live = this.runtime.instance(sessionId)
+    if (session.clearing && session.clearing.instance !== live) session.clearing = undefined
+    if (selected && instance !== null && live === instance) {
+      this.disable(sessionId, session, instance, session.generation)
     }
-    if (selected) this.disable(sessionId, session)
   }
 
-  private disable(sessionId: string, session: Session) {
-    const { generation, instance } = session
+  private disable(sessionId: string, session: Session, instance: number, generation: string) {
     // Outlive a cancelled HTTP request. A failed attempt waits for an explicit
     // selection read, and concurrent readers share the same in-flight attempt.
     const clearing = this.runtime.control(sessionId, {
       subtype: 'research_context', version: 1, sessionId, generation, operation: 'disable', payload: null,
     }, 4000, AbortSignal.timeout(4000), () => this.runtime.instance(sessionId) === instance)
       .then(reply => reply?.status === 'disabled' && reply.version === 1 && reply.generation === generation, () => false)
-    session.clearing = clearing
+    session.clearing = { generation, instance, ack: clearing }
     void clearing.then(done => {
-      if (session.clearing === clearing) session.clearing = done ? undefined : 'retry'
+      if (session.clearing?.ack === clearing) session.clearing = done ? undefined : { generation, instance }
     })
     return clearing
+  }
+
+  private async confirmDisabled(sessionId: string, session: Session) {
+    const prior = session.clearing
+    if (!prior) return
+    if (prior.instance !== this.runtime.instance(sessionId)) {
+      session.clearing = undefined
+      return
+    }
+    // A retry always targets the retired generation, never the new choice.
+    const ack = prior.ack ?? this.disable(sessionId, session, prior.instance, prior.generation)
+    if (!await ack || session.clearing) unavailable()
   }
 
   private async session(sessionId: string) {
@@ -189,6 +226,8 @@ export class ContextHost {
     authorization: Session['authorization']) {
     const generation = session.generation
     try {
+      if (session.clearing) await this.confirmDisabled(sessionId, session)
+      if (session.resume && !await session.resume()) unavailable()
       if (!session.selected || !current() || !this.runtime.permit(sessionId) ||
           (!session.pending && this.runtime.instance(sessionId) !== session.instance) ||
           await this.runtime.scope(sessionId, !session.pending) !== session.scope || generation !== session.generation) unavailable()
@@ -197,6 +236,8 @@ export class ContextHost {
       // A first message already has to wait for the new CLI's SDK connection.
       // Keep this cold-start wait separate from every subsequent turn.
       if (session.pending) await this.handshake(sessionId, session, signal, current)
+      if (!session.selected || generation !== session.generation) unavailable()
+      session.resume = undefined
       const validGrant = () => Boolean(authorization && authorization.expires > Date.now() &&
         authorization.model === this.runtime.model(sessionId))
       const authorized = validGrant()
@@ -225,13 +266,10 @@ export class ContextHost {
 
   async read(sessionId: string) {
     const previous = this.sessions.get(sessionId)
-    if (previous?.clearing && previous.instance === this.runtime.instance(sessionId)) {
-      const ack = previous.clearing === 'retry' ? this.disable(sessionId, previous) : previous.clearing
-      if (!await ack) unavailable()
-    }
+    if (previous?.clearing) await this.confirmDisabled(sessionId, previous)
     const session = await this.session(sessionId)
     if (session.selected && !this.runtime.permit(sessionId)) this.stop(sessionId, session)
-    if (session.clearing && (session.clearing === 'retry' || !await session.clearing)) unavailable()
+    if (session.clearing) await this.confirmDisabled(sessionId, session)
     if (session !== this.sessions.get(sessionId)) unavailable()
     return this.view(sessionId, session)
   }
@@ -250,7 +288,7 @@ export class ContextHost {
     if ('value' in input) {
       this.stop(sessionId, session)
       const stopped = session.revision
-      if (session.clearing && !await session.clearing) unavailable()
+      if (session.clearing) await this.confirmDisabled(sessionId, session)
       if (stopped !== session.revision || session !== this.sessions.get(sessionId)) throw ApiError.conflict('Stale selection')
       signal.throwIfAborted()
       session.clearing = undefined

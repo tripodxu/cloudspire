@@ -15,7 +15,7 @@ import { conversationService } from '../conversationService.js'
 import { getActiveServerMode } from '../serverRuntimeMode.js'
 import { sessionService } from '../sessionService.js'
 import { isSessionObservedByRemoteClient } from '../../ws/handler.js'
-import { checkedFile, revokeInsights, selectInsights, sessionPath } from './insights/access.js'
+import { checkedFile, revokeInsights, selectInsights, sessionPath, suspendInsights } from './insights/access.js'
 import { researchLifecycle } from './lifecycle.js'
 import { researchWorkspace } from './project.js'
 import { isPaperSession } from './library/sdk.js'
@@ -48,14 +48,27 @@ let papers: typeof import('./library/host.js').paperHost | undefined
 let github: typeof import('./github/host.js').githubHost | undefined
 let brainstorm: typeof import('./brainstorm/host.js').brainstormHost | undefined
 
-function disconnect(id: string) {
+function disconnect(id: string, reason?: 'tab-idle') {
   const entry = entries.get(id)
   if (entry) {
     entry.socket.abort()
     entry.socket = new AbortController()
     if (entry.selection.memory !== 'standard' || entry.selection.insights) {
-      entry.selection = { ...entry.selection, memory: 'standard', insights: false }
       entry.revision = randomUUID()
+      if (reason === 'tab-idle') {
+        if (entry.selection.insights) suspendInsights(id)
+        else revokeInsights(id)
+        if (entry.selection.memory === 'billion-context') {
+          // A user message can be the first operation after a tab wakes,
+          // before any inspector has re-read the selection.
+          memory?.suspend(id, async () => {
+            const { owner, available } = await binding(id)
+            return entries.get(id) === entry && entry.identity === owner && available.includes('memory')
+          })
+        } else memory?.revoke(id)
+        return
+      }
+      entry.selection = { ...entry.selection, memory: 'standard', insights: false }
     }
   }
   memory?.revoke(id)

@@ -205,6 +205,19 @@ test('insights and context share a session but keep independent read, grant and 
     await ok(context + 'authorize', {
       requestId: crypto.randomUUID(), expectedRevision: resumed.moduleRevisions.memory,
     })
+    researchLifecycle.disconnect!(id, 'tab-idle')
+    expect(control.inactive).toBe(true)
+    const paused = await ok('selection/' + id)
+    expect(paused).toMatchObject({
+      authorized: false, pending: true, selection: { memory: 'billion-context', insights: true },
+    })
+    expect(paused.moduleRevisions.insights).not.toBe(insights.moduleRevisions.insights)
+    expect((await call(timeline)).status).toBe(409)
+    const prepare = conversationService.contextTurns?.get(id)?.claim('Resume the discussion')
+    expect(prepare).toBeDefined()
+    await prepare!(crypto.randomUUID(), () => true)
+    expect(await ok('selection/' + id)).toMatchObject({ pending: false, authorized: false })
+    expect(transport.mock.calls.at(-1)?.[1]).toMatchObject({ operation: 'turn', payload: { authorized: false } })
     researchLifecycle.disconnect!(id)
     expect(control.inactive).toBe(true)
     const disconnected = await ok('selection/' + id)

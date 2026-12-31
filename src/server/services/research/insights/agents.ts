@@ -6,9 +6,38 @@ import { agentPath, checkedFile, sourceStamp } from './access.js'
 import { identifier, PRICE_SOURCE, stableKey } from './accounting.js'
 import { sampleSession, scanBudget, type Budget } from './sample.js'
 import type { SessionRead } from './timeline.js'
-import type { AgentNode } from './wire.js'
+import { ACTIVITY_BINS, type AgentNode } from './wire.js'
 
 type Sample = Awaited<ReturnType<typeof sampleSession>>
+
+// Use the same bounded, de-duplicated sample as the usage cards. A time bin
+// represents recorded messages, not inferred process uptime. Never fill gaps
+// using file dates, parent activity, or the moment the dashboard was opened.
+function messageActivity(samples: Map<string, Sample>, agents: AgentNode[]) {
+  let start = Infinity
+  let end = -Infinity
+  for (const sample of samples.values()) {
+    for (const { timestamp } of sample.counts) {
+      if (timestamp === null) continue
+      const time = Date.parse(timestamp)
+      start = Math.min(start, time)
+      end = Math.max(end, time)
+    }
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return
+  for (const agent of agents) {
+    const counts = Array<number>(ACTIVITY_BINS).fill(0)
+    let undated = 0
+    for (const { timestamp } of samples.get(agent.id)!.counts) {
+      if (timestamp === null) { undated++; continue }
+      const position = end === start ? 0 : (Date.parse(timestamp) - start) / (end - start)
+      const bin = Math.min(ACTIVITY_BINS - 1, Math.floor(position * ACTIVITY_BINS))
+      counts[bin] = counts[bin]! + 1
+    }
+    agent.activity = { counts, undated }
+  }
+  return { start, end }
+}
 
 function node(id: string, sample: Sample): AgentNode {
   const calls = [...sample.tools.values()].filter(tool => tool.name !== null)
@@ -194,5 +223,7 @@ export async function readAgents(read: SessionRead) {
     else if (call.status === 'completed') agent.state = 'completed'
     else if (call.status === 'async_launched' && agent.state === 'unknown') agent.state = 'pending'
   }
-  return { version: 1, sessionId: read.sessionId, revision: read.revision, priceSource: PRICE_SOURCE, agents, incomplete }
+  const activityRange = messageActivity(family.samples, agents)
+  return { version: 1, sessionId: read.sessionId, revision: read.revision, priceSource: PRICE_SOURCE, agents, incomplete,
+    ...(activityRange && { activityRange }) }
 }

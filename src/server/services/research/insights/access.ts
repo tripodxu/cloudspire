@@ -100,6 +100,14 @@ function save(id: string, control: Control) {
   controls.set(id, control)
 }
 
+// A parked desktop tab keeps its choice but none of its readers, continuation
+// cursors or replay receipts. The next read still has to match the saved scope.
+export function suspendInsights(id: string) {
+  const saved = controls.get(id)
+  if (!saved?.enabled) return revokeInsights(id)
+  save(id, { scope: saved.scope, pages: new Map(), revision: randomUUID(), enabled: true, controller: new AbortController() })
+}
+
 export async function selectInsights(req: Request, sessionId: string, intent?: Intent) {
   const { scope } = await resolveSession(req, sessionId)
   authorized(req)
