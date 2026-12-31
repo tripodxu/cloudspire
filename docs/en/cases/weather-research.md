@@ -11,19 +11,40 @@ Is the new forecast more accurate? Ask in one sentence in the local desktop app.
 
 ## Start with a research question
 
-First check what the current model and tools may receive. **A local session can still use an external model.** Keep private data in its original environment by default. Avoid sending files, internal paths, station names or tool output to an external model. If data must stay on Linux or an HPC cluster, use approved models and tools there or [run the calculation where the data lives](#offline).
+Open a project in **Standard mode** in the local desktop app and turn on **Research Brainstorm** beside the chat box. When you see **Starts when you send**, enter a question or the location of your materials. **Research library**, **GitHub tracking** and **Brainstorm** connect to the same session automatically. Hover over the three icons at the top right to check their status. If one is **Unavailable**, you can keep using the others and select **Retry** beside the chat box.
 
-If your project already contains a daily temperature table and documentation cleared for sharing, start a new chat in **Standard mode** in that project. Turn on **Research Brainstorm** next to the chat box and send this request.
+**A local session can still use an external model.** Turning on the switch alone does not read papers, sync repositories or call a model. For on-device work, use the folder search below or include `local only` with the specified materials. If data must stay on Linux or an HPC cluster, [run the calculation where the data lives](#offline). Keep internal paths, station names and tool output out of chats with external models.
 
-> Use the daily temperatures in this project to compare the mean absolute errors of the new and old forecasts at matching stations, lead times and valid dates, and check whether missing observations change the conclusion.
+For a study design discussion, start with a question you can share publicly.
 
-If a new chat says **Starts when you send**, enter your question or the location of your sources. Once the session starts, **Research** expands in the sidebar and connects **Research library**, **GitHub tracking** and **Brainstorm** in turn. Open these views whenever you want to check sources or progress. If one shows **Unavailable**, the others can stay active. Select **Retry** next to the chat box to reconnect the unavailable tools.
+> How can I test whether forecasts underestimate extreme precipitation during tropical cyclones?
 
-Turning on the switch alone does not read paper text, sync repositories or call a model. Expand the status next to the chat box to check the selected model and how it will use the sources. To process the specified materials on this device only, include **local only** in the same message.
+The agent can use the current model and permitted tools to find candidates, suggest competing explanations and design a test. To stop at the design, add “Propose the smallest useful comparison and a stopping rule. Wait before running it.” Expand **Research plan** to see proposed steps and returned results. To compare explanations, [open the research tree](./research-tree.md).
 
-For a design discussion, add “Propose the smallest useful comparison and a stopping rule. Wait before running it.” With no sources selected, the agent may use the current model and permitted tools over multiple rounds. The agent fills in the research steps itself. You can skip tool names.
+Moving between the original chat and its research views keeps the study active. Turning off **Research Brainstorm** or switching chats releases temporary access. Imported papers and saved subscriptions remain in the project.
 
-Moving between the three research views and the original chat keeps the study active. Turning off **Research Brainstorm** or switching to another chat ends the session’s access. Imported papers and saved subscriptions remain in the project. If you reopen immediately, you may briefly see **Connecting** while previous access ends. Check the selected sources once the connection is ready.
+## Ask the agent to search one folder {#folder-sources}
+
+Replace `./Field Notes` with a folder in your project or an absolute local path. Specify one folder at a time and use straight double quotes around paths with spaces.
+
+> Find papers and scripts about precipitation in "./Field Notes". List only.
+
+Under **Folder resources**, check the relative paths, matched terms, entries scanned and items skipped. The search uses file and folder names, titles and keywords where available. It may inspect file headers, comments or PDF metadata. The files on the list are candidates. Papers with similar titles may use different precipitation windows.
+
+Keep the list open and ask a follow-up in the same box.
+
+- To inspect code, send “Read the scripts you found.” Look for the relative path and line number under **File excerpts**.
+- To check a paper, send “Read the papers you found.” Use page and paragraph numbers to locate the extracted passages. You can also combine search and reading in one request, such as `Find and read papers about precipitation in "./Field Notes".`
+
+These folder operations run locally. They do not send paths or contents to a model or public index, or run scripts. Follow-ups use the files and versions from the current list. A targeted search only reads matching files on follow-up. If the file changed, its version is missing or access failed, send the folder and question again. To include another type of material, specify the new scope.
+
+| Scope | How to interpret the results |
+| --- | --- |
+| Search | The search goes up to four levels below the folder, checking up to 80 folders and 2,000 entries and keeping up to 256 candidates. It skips hidden folders, symbolic links and some generated directories. |
+| List | The first four results are visible. Expand to see the rest of the selection. It can contain up to eight papers, four tables and datasets combined, and four each of code files, existing analyses and notes. |
+| Scripts and text | The preview checks the first 32 KiB of each file and locates one line, showing up to about 320 characters. A **Partial preview** or a missed match leaves the rest of the file unchecked. |
+
+If coverage is incomplete, narrow the search to a subfolder or refine the topic. To calculate errors, see [local table analysis](#local-tables).
 
 ## Inspect a local dataset
 
@@ -101,7 +122,7 @@ Missing and excluded counts between the endpoints cover only rows present in the
 
 ### Check a paper alongside local measurements
 
-When a folder contains PDFs and a small table, send its path and add “Using the papers and tables, propose a testable hypothesis” on a new line. This step looks only at file names and headers. A paired hypothesis needs unambiguous observation and forecast columns.
+When a folder contains PDFs and a small table, send its path and add “Using the papers and tables, propose a testable hypothesis” on a new line. This step checks the inventory, file details and table headers without calculating over rows. A paired hypothesis needs unambiguous observation and forecast columns.
 
 Keep the result open and ask “Using the papers and tables, test the hypothesis”. The test reads the rows and papers and records the file versions. Follow the page and paragraph numbers to check related passages. Matching column names and a metric help locate a passage. Check the sample, units and time window before interpreting it. Repeat the check after changing sources.
 
@@ -117,9 +138,9 @@ The combined request stays local. Even with Research Brainstorm on, the paper ov
 
 ## Read the agent’s research results
 
-When available, the agent uses the read-only `ResearchStudy` tool to organize the checks. Reading files and running other analyses depend on the tools and permissions in the session. The short activity labels help you decide what to check next.
+Expand **Research plan** and check the **Alternative explanation** and **Test** for each question. The initial steps describe the intended work. The receipt count covers research tool calls that returned without an error or stop, including a call that records a plan. To see what actually ran, open **Brainstorm** at the top right, inspect **Research path**, then check the samples and original records behind the results.
 
-In a model-backed chat with Research Brainstorm on and the research tool available, the agent gets a reminder after inventory to start with a compact plan, a feasible test and a competing explanation. An inventory-only request can end there. The session’s existing permissions still govern file access and command execution.
+If you see **No confirmed plan received**, **Interrupted** or a tool error, check where work stopped. When verified material is available, you may see a **Partial research report** followed by the original error. A timeout, cancellation or unfinished step cannot count as a passed test. The session’s existing permissions still govern file access and commands.
 
 - **Compare measurements** covers the variable, unit, vertical level, time zone, valid period and station or grid coverage. If grid cells have yet to be matched to stations, establish the matching method and the error from differences in spatial coverage before interpreting scores.
 - **Compute statistics** works with a small, unquoted CSV or TSV with unique headers read in full during the current turn. For forecast errors, name the observations as the reference. Compare jointly valid sample counts with gaps in the original table and revisit the rows with the largest errors to see what the average hides.
@@ -157,7 +178,7 @@ Include the deliverable in your question. For example, “Save the calculation a
 
 ## Find papers for a research idea
 
-For an offline search, include readable PDF paths and the following question on separate lines in one message. Alternatively, turn off **Research Brainstorm**, send the paths to import the papers, then ask in the same chat box.
+To look up existing local materials, turn on **Research Brainstorm** and send “Local only: find papers and repositories about monsoon rainfall”. Expand **Source candidates** to see matches in the local library and followed repositories. To search the text of particular papers, send the paths to readable PDFs and the following question on separate lines in one message.
 
 > Search offline for papers about “water balance” and “moisture transport” with contrary results.
 
@@ -165,13 +186,19 @@ Local search checks the text of the selected papers. Put each phrase in quotes. 
 
 An explicit offline request keeps materials away from the model even with **Research Brainstorm** on. After a match in the text, the agent can explore the selection locally. It prioritizes direct references that uniquely identify another selected original.
 
-For public research, start a separate request with a topic approved for sharing and specify the permitted scope. The regular agent can plan searches for the hypothesis, alternatives, contrary results and citation trails. Ask it to distinguish hits, empty results, skipped searches, failures and incomplete results, then locate the relevant original passages. Search results are reading leads.
+To search public papers and repositories, send a separate question cleared for sharing. Leave out local paths, private data and internal project names.
+
+> Find public papers and open-source repositories on monsoon precipitation uncertainty.
+
+The regular research chat can send the question to the current model. When permitted, the agent extracts general topic terms for anonymous searches on Crossref or arXiv and GitHub. Open **Research plan → Source candidates** to see the search terms, indexes and status. The public results include up to five papers and five repositories. **No matching candidates** applies only to a completed search. Check the status and any retry time if the index is rate-limited or unreachable, the scope is unclear or access is restricted.
+
+Titles, authors, years, index abstracts and repository descriptions help you choose what to inspect. **Use paper** or **Use repository** adds the link to the chat box so you can edit the question before sending it. Listing candidates does not download full texts or follow repositories. Before citing a result, check the paper or the relevant code version. Check whether the authors’ data and scripts share a source with the material you are testing.
 
 ## If you already have papers
 
-Send a PDF path on its own or write “My papers are in ./papers, please compare the methods.” Replace `./papers` with your actual folder. Only top-level PDFs are read from a paper folder. With **Research Brainstorm** on, the agent can propose hypotheses from selected excerpts, look for counterexamples and critique the proposals. Expand **Research record** to check original pages. With the switch off, a PDF path alone imports the paper. Include the comparison question to review excerpts by page under **Selected passages**.
+To import known papers directly, send a PDF path or write `My papers are in "./papers". Compare the methods.` This direct paper import checks top-level PDFs. For a topic search across subfolders, use [folder search](#folder-sources). With **Research Brainstorm** on, the agent can propose hypotheses from selected excerpts, look for counterexamples and critique the proposals. Expand **Research record** to check original pages. With the switch off, send a PDF path alone to import the paper or add a comparison question to review excerpts by page.
 
-**Check the papers and adjust the selection.** Open **Research → Research library**. Filter by folder or tag, or select **Full text**. Open a paper, choose **Read** or **Select and read**, then search the text. Use **Read in context** and **Check original page** to check wording, units and scope. Sending just a DOI or arXiv ID selects the bibliographic record without downloading the full text. If you see **Metadata only**, supply a readable PDF before checking quotations.
+Open **Research library** at the top right. Filter by folder or tag, or enable **Full text**. Choose **Read** or **Select and read** and use **Read in context** and **Check original page** to verify wording, units and scope. Select several papers and choose **Compare** to read excerpts side by side. Select **Open notes** to return to a passage from a linked citation. Sending only a DOI or arXiv ID selects a bibliographic record without downloading the full text. If you see **Metadata only**, provide a readable PDF before checking citations.
 
 After selecting papers, click the selection count to check editions or remove items. With **Research Brainstorm** on, choose **Back to research** to finish browsing. To specify the sources for your next question, choose **Use selection in chat** and ask in the original chat box. Browsing, selecting papers or bringing a selection back to chat does not send full text to the model. If a file or version changes, check and select it again. Export records you need before changing sources.
 
@@ -189,7 +216,7 @@ Paste the repository’s main URL, for example [pydata/xarray](https://github.co
 
 To check the local cache, send `Local only https://github.com/pydata/xarray What changed recently?` With the switch on or off, this request only reads cached records for public repositories you already follow and have successfully synced. It neither adds subscriptions nor refreshes them. An unavailable cache or incomplete **Recent repository activity** cannot establish that the repository had no updates.
 
-With the switch off and no “local only” instruction, the update question prompts you to confirm local tracking and stays offline. If network access is allowed, send “Follow and sync GitHub pydata/xarray” separately. You can also open **Research → GitHub tracking → Add subscription**. In **Local only** mode, choose **Follow locally** or **Follow and refresh**.
+With the switch off and no “local only” instruction, the update question prompts you to confirm local tracking and stays offline. If network access is allowed, send “Follow and sync GitHub pydata/xarray” separately. You can also open **GitHub tracking → Add subscription** at the top right. In **Local only** mode, choose **Follow locally** or **Follow and refresh**.
 
 - **Check the version.** Select a repository and open **Commit history**. The default **Local history** shows recorded relationships. Click a commit in the graph to see its full SHA, parents and merge relationships. Dashed lines lead to parents outside the current view. If connected and permitted to go online, switch to **Browse GitHub**. Check the matching source code and run results to determine whether a change affects your calculation.
 - **Use a repository and papers together.** With **Research Brainstorm** on, choose **Use in chat** on a synced public GitHub.com repository, then bring back your paper selection. Check the repository name and paper count next to the chat box, then ask “Which version differences could change the paper’s time aggregation results? Propose a minimal comparison.” To change sources, remove the corresponding label before sending a new path or link.
@@ -212,7 +239,7 @@ Use the header `end_time,amount_mm`. Send up to four files for the same window, 
 ### Choose where the data stays
 
 1. In the **local desktop app**, select an active project session. On a fresh installation, choose **New project** next to **Projects**, select **Use existing folder**, pick an empty local practice directory in **Source folder**, then select **Create project**. There is no need to send a message.
-2. Open **Research → Brainstorm** in the sidebar. If **Research Brainstorm** is on, wait for the current turn to finish, then choose **History and advanced controls → Local calculation**. To practice independently with the main switch off, select the session under **Research session**, then choose **Enable for this session → Local calculation**.
+2. Open **Brainstorm** at the top right. If **Research Brainstorm** is on, wait for the current turn to finish, then choose **History and advanced controls → Local calculation**. To practice independently with the main switch off, select the session under **Research session**, then choose **Enable for this session → Local calculation**.
 3. Start with the synthetic samples below. Export any results you want to keep before closing the window or changing sessions, which clears the temporary preview.
 
 - **Samples you may process on this device** can be typed or imported. The local service calculates the result without calling a model, the paper library or GitHub.

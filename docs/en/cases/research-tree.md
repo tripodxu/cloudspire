@@ -11,19 +11,18 @@ Do forecast errors vary across weather stations? Start by sending your question 
 
 ## Start in the chat box
 
-[Install the desktop app](../start/install.md) and open a project session in local mode. Everyday questions and inventories need no tree or experiment plan.
+[Install the desktop app](../start/install.md), open a local project chat in **Standard mode** and turn on **Research Brainstorm** beside the chat box. Describe a question or specify your materials there. The research library, GitHub tracking and brainstorming connect to the session automatically. You can start without creating a tree or filling out a plan.
 
-**Check what may leave the site.** For a private paper, write `Local only` on the first line and the PDF path on the next line of the same message. Without that restriction, model-assisted research may send the question and selected excerpts to the model shown by the chat box. Proposing and challenging hypotheses can use up to two calls. Ordinary research may take several rounds. Table analysis and joint paper and table comparisons stay local. Process restricted data on the cluster and keep it out of chat and notes.
-
-- **A question.** [Connect a model](../start/models.md) and ask “How can I separate forecast errors from changes in station coverage? What observations could rule out each explanation?” Check what data the proposed tests need. Treat claims without evidence as hypotheses.
-- **Papers.** Send a local PDF or paper folder path in a separate message. Leave **Research Brainstorm** off to organize sources. Turn it on to propose hypotheses and look for counterevidence in readable text.
-- **Local data.** Send the line below, replacing the path with your own. You can inspect a folder with **Research Brainstorm** on or off.
+- If you have an idea, [connect a model](../start/models.md) and ask “How can I separate forecast errors from changes in station coverage? What observations could rule out each explanation?” Check which observations each test needs.
+- If your materials share a folder, send `Find papers and scripts about precipitation in "./Field Notes". List only.` Replace the folder with your actual path. Keep the list open and ask “Read the scripts you found.” The local reader checks matching versions from the list and shows filenames and line numbers without running the scripts. For papers, ask “Read the papers you found.” See [folder scope and preview limits](./weather-research.md#folder-sources).
+- For a specific private paper, write `Local only` on the first line and the PDF path on the next line in the same message. Other model-assisted studies may send questions and selected excerpts to the current model. Process restricted cluster data on the cluster and keep it out of chat and notes.
+- To inspect local data, send the line below with your own path. This also works with **Research Brainstorm** off.
 
 ```text
 Data folder: "D:\weather\paired"
 ```
 
-Check the filenames, table headers or dataset metadata. The inventory covers the top level of the folder and lists up to four data files. Narrow the folder if the list is incomplete. Inventory alone reads only table headers. While the inventory is still active, ask “What columns are available?”
+Check the relative paths, table headers or dataset metadata. The data inventory includes eligible subfolders and selects up to four tables and datasets combined. Narrow the folder if the list is incomplete. The inventory reads only headers for tables. While the inventory is still active, ask “What columns are available?”
 
 If all the data files are CSV or TSV tables and the inventory is complete, follow up with `Propose and test a hypothesis`. You can also put that request on the line below the folder path and send both together. This check reads rows when you explicitly ask for a test.
 
@@ -31,9 +30,9 @@ A table with just one identifiable pair of observation and forecast columns, suc
 
 ## Inspect an automatically recorded research tree
 
-Turn on **Research Brainstorm** in the main chat box and send your question or a source location. **Research** expands in the sidebar, connecting the library, GitHub tracking and brainstorming to the same session. Open **Brainstorm** to see progress and choose **Back to research chat** to continue. Browsing these views makes no additional model calls.
+Expand **Research plan** near the chat box to check the question, alternative explanation and test. Open **Brainstorm** at the top right to see progress and choose **Back to research chat** to continue. Viewing progress makes no additional model calls.
 
-- **Ask a question.** When the research tool accepts a plan, the tree records questions, alternative explanations and tests as unverified plans. Select **Recorded automatically** and the node count beside the chat box to review the plan and tool activity in Brainstorm. Chat text alone cannot establish that an experiment ran.
+- **When a plan arrives**, the research tool can record an accepted plan in the tree as unverified. Select **Recorded automatically** and the node count to inspect it. Proposed steps and lists of papers or repositories cannot establish that a test ran. Open **Research path** to check each tool result. Later steps can still be interrupted after a receipt arrives.
 - **Work from sources.** When a completed study returns a report, its card shows **Research tree** and a node count. Open it, select a hypothesis and use **Check source** to trace a passage. Recheck missing or expired sources. A folder inventory alone cannot establish a claim. If a save is unconfirmed, inspect the project list before retrying. You can still read the report in chat.
 - **Choose a topic yourself.** To start a project before adding sources, send the line below in the same chat box. Send paths, attachments or excerpts separately.
 
@@ -43,7 +42,15 @@ Research tree: At the same forecast lead time, could changes in sample coverage 
 
 Send `Research tree` in the same conversation to reopen the current project. Use the selector at the top to switch projects. Sending `Research tree: …` with a new title creates a separate project. To revisit existing evidence, check the node number, return to chat and send `Research tree #2: Does the difference persist with only the stations common to both samples?` Replace `2` with the actual number. Opening a branch draft makes no model call. **Brainstorm → History and advanced controls** lets you set scope or attach records to a particular node manually.
 
-Questions, notes and attached results stay in local project storage. Switching sessions releases temporary sources. If results are hidden on reopening, run a study with the same source versions to recheck their location and content. **Export notebook** saves a Markdown snapshot with notes, source locations and resource records. Keep it within the project’s access boundaries.
+A question in Chinese can produce Chinese plan and tree labels even in an English interface. On an eligible English node, choose **Translate to Chinese**, check the model and select **Translate this node**. This sends the selected node’s English text to that model once and may use quota. Use **View original** to compare. If translation is unavailable or fails, the original remains visible. The translation leaves the exported text unchanged.
+
+Questions, notes and attached results stay in local project storage. Switching sessions releases temporary materials. If results are hidden on reopening, run a study with the same source versions to recheck their location and content. **Export notebook** saves a Markdown snapshot with notes, source locations and resource records. Keep it within the project’s access boundaries.
+
+## Revisit earlier decisions in a long chat
+
+**Research Brainstorm** leaves session memory settings unchanged. In a supported local CLI session, open **Context**, select the current memory mode and choose **Billion Context**. Earlier exchanges are archived locally for this session only. When you return from another view, wait for the status check. If you see **Awaiting CLI**, the next ordinary text message will connect the session. If the settings are still saving, the draft stays in the box. Send it again once saving finishes.
+
+To let the current model read earlier excerpts, notes or tool results from this chat, first check whether you can share them. Wait until the reply finishes and the queue is empty. Select **Allow for next message** and send within five minutes. Cancelling after sending also uses that permission. Check exact figures against the original materials and the evidence in the tree. [Learn about session memory and history access](../desktop/sessions.md#session-memory).
 
 ## Optional steps for comparing and revising branches
 
