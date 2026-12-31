@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ensureLocaleLoaded, isLocaleLoaded, translate, type Locale } from '../../../desktop/src/i18n/catalog'
 import { createSyntheticPdf } from '../../../src/server/services/research/library/pdfFixture'
 import { applyUserStateGuard, createQualityGateSandbox } from '../sandbox'
 import { startMockLlmServer } from '../mock-llm/server'
@@ -46,14 +47,6 @@ function testShell(baseUrl: string, session: string, syntheticToken: string) {
         ...browserHost.serverProfiles,
         async getState() { return { activeMode: 'local', activeProfileId: 'local', profiles: [], localSidecarRunning: true } },
       },
-    }
-    // agent-browser's allowed-domains wrapper can omit the four static
-    // readyState constants. Mirror the browser prototype without replacing
-    // the guarded constructor, socket, origin policy or transport.
-    for (const name of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
-      if (WebSocket[name] === undefined && typeof WebSocket.prototype[name] === 'number') {
-        Object.defineProperty(WebSocket, name, { value: WebSocket.prototype[name] })
-      }
     }
     await import('/src/main.tsx')
   </script>`)
@@ -124,7 +117,7 @@ export async function exercisePaperLibrary() {
   const missing = describeDesktopUiSmokePrerequisites(root)
   if (missing) throw Error(missing)
   const started = Date.now()
-  const large = process.argv.includes('--large-backup')
+  const large = process.argv.includes('--large-backup') || process.argv.includes('--large')
   const compiled = process.argv.includes('--compiled')
   const agentTurn = process.argv.includes('--agent-turn')
   const launch = compiled
@@ -143,6 +136,7 @@ export async function exercisePaperLibrary() {
   const shell = 'paper-smoke-' + randomUUID() + '.html'
   const entry = join(root, 'desktop', shell)
   const second = 'restore-' + shell
+  let restoreSession = ''
   let destination = ''
   const fake = 'local-fixture-' + randomUUID()
   const sandbox = createQualityGateSandbox({
@@ -190,16 +184,51 @@ export async function exercisePaperLibrary() {
     if (/os error 100(54|60)|unexpected EOF|could not configure browser: invalid response: EOF/i.test(output)) await step(command)
     else throw Error('Browser assertion failed: ' + expression)
   }
+  const button = (name: string, rootSelector = 'body') =>
+    `[...document.querySelectorAll(${JSON.stringify(rootSelector + ' button')})].find(b=>b.getClientRects().length && !b.disabled && (b.getAttribute('aria-label') ?? b.innerText.trim())===${JSON.stringify(name)})`
   const click = async (name: string, rootSelector = 'body') => {
-    const find = `[...document.querySelectorAll(${JSON.stringify(rootSelector + ' button')})].find(b=>b.getClientRects().length && !b.disabled && (b.innerText.trim()===${JSON.stringify(name)} || b.getAttribute('aria-label')===${JSON.stringify(name)}))`
+    const find = button(name, rootSelector)
     await wait('!!' + find)
     await evaluate(find + '.click()')
   }
-  const openLibrary = async (name = 'Research library') => {
+  const library = (locale: Locale = 'en') => 'section[aria-label=' + JSON.stringify(translate(locale, 'research.library.title')) + ']'
+  const openLibrary = async (locale: Locale = 'en') => {
     const nav = '[data-testid="sidebar-primary-nav"]'
     await wait('!!document.querySelector(' + JSON.stringify(nav) + ')')
     await evaluate('document.querySelector(' + JSON.stringify(nav + ' button[aria-expanded="false"]') + ')?.click()')
-    await click(name, nav)
+    await click(translate(locale, 'research.library.title'), nav)
+  }
+  const closedLibrary = (locale: Locale = 'en') => wait('!!' + button(translate(locale, 'research.library.enable'), library(locale)))
+  const enableLibrary = async (owner: string, locale: Locale = 'en') => {
+    // A sidebar can be ready before the restored project. Never open the
+    // first available project by accident when several sessions are present.
+    const picker = 'document.querySelector(' + JSON.stringify(library(locale) + ' select') + ')'
+    await wait(picker + '?.value === ' + JSON.stringify(owner))
+    await click(translate(locale, 'research.library.enable'), library(locale))
+  }
+  const closeLibrary = async (locale: Locale = 'en') => {
+    await click(translate(locale, 'research.library.disable'), library(locale))
+    await closedLibrary(locale)
+  }
+  const tab = (name: string, locale: Locale = 'en') => click(name, library(locale) + ' [role="radiogroup"]')
+  const selectRead = (locale: Locale = 'en') => tab(translate(locale, 'research.library.selectRead'), locale)
+  const readerSearch = (locale: Locale = 'en') =>
+    library(locale) + ' input[type="search"][aria-label=' + JSON.stringify(translate(locale, 'research.library.reader.query')) + ']'
+  const catalogEntry = (title: string, locale: Locale = 'en') =>
+    'document.querySelector(' + JSON.stringify(library(locale) + ' li button[title=' + JSON.stringify(title) + ']') + ')'
+  const openPaper = async (title: string, locale: Locale = 'en') => {
+    const entry = catalogEntry(title, locale)
+    await wait('!!' + entry + '?.getClientRects().length')
+    await evaluate(entry + '.focus()')
+    await step(['press', 'Enter'])
+    await wait(entry + '?.getAttribute("aria-current") === "true" && document.querySelector(' +
+      JSON.stringify(library(locale) + ' h2[title=' + JSON.stringify(title) + ']') + ')?.getClientRects().length > 0')
+  }
+  const passageAction = async (text: string, name: string) => {
+    const passage = `[...document.querySelectorAll('article [data-paper-quote]')].find(q=>q.textContent.includes(${JSON.stringify(text)}))?.closest('article')`
+    const action = `[...(${passage}?.querySelectorAll('button') ?? [])].find(b=>!b.disabled && b.innerText.trim()===${JSON.stringify(name)})`
+    await wait('!!' + action)
+    await evaluate(action + '.click()')
   }
   console.log('Desktop smoke server', compiled ? 'compiled' : 'source')
   const turn = agentTurn ? paperTurn(sandbox.configDir) : undefined
@@ -232,6 +261,7 @@ export async function exercisePaperLibrary() {
       const restore = await fetch(base + '/api/sessions', { method: 'POST', headers, body: JSON.stringify({ workDir }) })
       if (!restore.ok) throw Error('Second project unavailable')
       const other = await restore.json() as { sessionId: string }
+      restoreSession = other.sessionId
       writeFileSync(join(root, 'desktop', second), testShell(base, other.sessionId, fake), { flag: 'wx' })
       alternate = true
     }
@@ -245,9 +275,9 @@ export async function exercisePaperLibrary() {
     await wait("document.readyState === 'complete' && !!document.querySelector('[data-composer-editor]') && " +
       "document.body.innerText.includes('project')")
     await openLibrary()
-    await wait("document.body.innerText.includes('Enable for this session')")
+    await closedLibrary()
     await shot('closed')
-    await click('Enable for this session')
+    await enableLibrary(sessionId)
     await wait("document.body.innerText.includes('Your library is empty')")
     await click('Import')
     await step(['upload', '[role="dialog"] input[type="file"]', pdf])
@@ -256,42 +286,44 @@ export async function exercisePaperLibrary() {
     await wait(layout + '?.checked === false')
     await evaluate(layout + '.click()')
     await click('Import', '[role="dialog"]')
-    await wait("document.body.innerText.includes('Evidence fixture')")
+    await wait("document.querySelector('[role=dialog]')?.innerText.includes('Added 1 · Updated 0 · Unchanged 0')")
     await click('Close', '[role="dialog"]')
-    await click('Select and read')
+    await openPaper('Evidence fixture')
+    await selectRead()
     await wait("document.body.innerText.includes('Compare the samples')")
     await shot('reading')
-    await step(['fill', 'input[placeholder="Find in this paper"]', 'evidence retrieval'])
+    await step(['fill', readerSearch(), 'evidence retrieval'])
     await step(['press', 'Enter'])
     const wrapped = JSON.stringify('evidence retriev-\nal')
     await wait(`document.querySelector('article mark')?.textContent === ${wrapped}`)
-    await evaluate("document.querySelector('article mark').closest('article').querySelector('button').click()")
+    await passageAction('evidence retriev-\nal', 'Check original page')
     await wait(`document.querySelector('[role="dialog"] input')?.value === '1'
       && document.querySelector('[role="dialog"] blockquote')?.textContent.includes(${wrapped})
       && document.querySelectorAll('[role="dialog"] svg[viewBox] rect').length === 2`)
     await shot('wrapped')
     await step(['press', 'Escape'])
-    await click('Clear filters')
+    await click('Clear filters', library() + ' form[role="search"]')
     await wait("document.body.innerText.includes('Compare the samples')")
-    const method = `[...document.querySelectorAll('article')].find(a=>a.innerText.includes('Compare the samples'))`
-    await evaluate(method + ".querySelector('button').click()")
+    await passageAction('Compare the samples', 'Check original page')
     await wait(`!!document.querySelector('[role="dialog"] canvas') && !!document.querySelector('[role="dialog"] svg[viewBox] rect')`)
     await wait(`document.querySelector('[role="dialog"] input')?.value === '2' && document.querySelector('[role="dialog"] blockquote')?.innerText === 'Compare the samples'`)
     await step(['wait', '600'])
     await shot('page-2')
     await step(['press', 'Escape'])
-    await evaluate(method + ".querySelectorAll('button')[1].click()")
+    await passageAction('Compare the samples', 'Annotate paragraph')
     await step(['fill', 'section[aria-label="Research library"] textarea', 'A note from the original page'])
     await click('Save note')
     await wait("document.body.innerText.includes('Notes (1)')")
-    await click('Select and read')
+    await selectRead()
+    await wait("!!document.querySelector('article [data-paper-quote]')")
     await click('Import')
     await click('Project path', '[role="dialog"]')
     await step(['fill', '[role="dialog"] input[autocomplete="off"]', 'linked.pdf'])
     await click('Import', '[role="dialog"]')
-    await wait("document.body.innerText.includes('Second fixture')")
+    await wait("document.querySelector('[role=dialog]')?.innerText.includes('Added 1 · Updated 0 · Unchanged 0')")
     await click('Close', '[role="dialog"]')
-    await click('Select and read')
+    await openPaper('Second fixture')
+    await selectRead()
     await wait("document.body.innerText.includes('A linked project file.') && document.body.innerText.includes('2 selected')")
     await click('Compare')
     await wait("document.querySelector('[role=dialog]')?.innerText.includes('Evidence fixture') && document.querySelector('[role=dialog]')?.innerText.includes('Second fixture')")
@@ -364,13 +396,12 @@ export async function exercisePaperLibrary() {
     }
     await openLibrary()
     await wait("document.body.innerText.includes('Return to chat')")
-    await click('Turn off the library and end sharing')
-    await wait("document.body.innerText.includes('Enable for this session')")
+    await closeLibrary()
     const control = await fetch(base + '/api/research/selection/' + sessionId, { headers })
     const state = await control.json() as { selection?: { papers: boolean } }
     if (!control.ok || state.selection?.papers !== false) throw Error('Selection not revoked')
     if (!readFileSync(pdf).equals(saved) || !readFileSync(external).equals(reference)) throw Error('Original changed')
-    await click('Enable for this session')
+    await enableLibrary(sessionId)
     await wait("document.body.innerText.includes('Second fixture')")
     const reopened = await (await fetch(selectionUrl, { headers })).json() as { selection?: { papers?: boolean } }
     if (!reopened.selection?.papers) throw Error('No live grant before reload')
@@ -411,9 +442,9 @@ export async function exercisePaperLibrary() {
     if (afterReload.selection?.papers !== false) throw Error('Reload did not revoke')
     if (large) {
       await evaluate("void setTimeout(() => location.assign('/" + second + "'), 0)")
-      await wait("location.pathname === '/" + second + "' && !!document.querySelector('[data-testid=sidebar-primary-nav]')")
+      await wait("location.pathname === '/" + second + "' && !!document.querySelector('[data-composer-editor]') && document.body.innerText.includes('restore')")
       await openLibrary()
-      await click('Enable for this session')
+      await enableLibrary(restoreSession)
       await wait("document.body.innerText.includes('Your library is empty')")
       await click('Export, backup and index')
       await step(['upload', '[role="dialog"] input[type="file"]', destination])
@@ -422,8 +453,8 @@ export async function exercisePaperLibrary() {
       await shot('restored')
       await step(['press', 'Escape'])
       await wait("document.body.innerText.includes('Large alpha') && document.body.innerText.includes('Large beta')")
-      await evaluate("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Evidence fixture')).click()")
-      await click('Notes (1)')
+      await openPaper('Evidence fixture')
+      await tab('Notes (1)')
       await wait("document.body.innerText.includes('A note from the original page')")
       await click('Background · Select this PDF and verify on page')
       await wait(`document.querySelector('[role="dialog"] input')?.value === '2' && document.querySelector('[role="dialog"] blockquote')?.innerText === 'Compare the samples'`)
@@ -432,8 +463,7 @@ export async function exercisePaperLibrary() {
       await step(['press', 'Escape'])
       // The restored link must stay unreadable until the user supplies the
       // exact original. Reuse a different filename in the second project.
-      await evaluate("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Second fixture')).focus()")
-      await step(['press', 'Enter'])
+      await openPaper('Second fixture')
       await click('Reconnect this PDF')
       await step(['fill', '[role="dialog"] input[autocomplete="off"]', 'wrong.pdf'])
       await click('Reconnect this PDF', '[role="dialog"]')
@@ -444,14 +474,14 @@ export async function exercisePaperLibrary() {
       await wait("document.querySelector('[role=dialog]')?.innerText.includes('Updated 1')")
       await click('Close', '[role="dialog"]')
       await wait("document.body.innerText.includes('moved.pdf') && !document.body.innerText.includes('Reconnect this PDF')")
-      await click('Select and read')
+      await selectRead()
       await wait("document.body.innerText.includes('A linked project file.') && document.body.innerText.includes('2 selected')")
       await shot('reconnected')
       if (turn) {
         const selector = 'section[aria-label="Research library"] li textarea'
         const editor = 'document.querySelector(' + JSON.stringify(selector) + ')'
         const edited = 'Recheck both samples after reading the methods.'
-        await click('Notes (1)')
+        await tab('Notes (1)')
         await click('Edit note')
         await wait(editor + '?.value === ' + JSON.stringify(note))
         await step(['fill', selector, 'Cancel this edit'])
@@ -461,7 +491,7 @@ export async function exercisePaperLibrary() {
         await step(['fill', selector, edited])
         await step(['press', 'Control+Enter'])
         await wait("document.body.innerText.includes('1 selected') && !" + editor)
-        await click('Notes (1)')
+        await tab('Notes (1)')
         await wait("[...document.querySelectorAll('section li')].some(li=>li.innerText.includes('Agent') && " +
           "li.innerText.includes('Edited by you on') && li.innerText.includes(" + JSON.stringify(edited) + '))')
         await shot('edited-note')
@@ -478,13 +508,13 @@ export async function exercisePaperLibrary() {
       await click('Apply changes', '[role="dialog"]')
       await wait("!document.querySelector('[role=dialog]') && document.body.innerText.includes('Review batch')")
       await wait("!document.body.innerText.includes('Organize selection')")
-      await evaluate("[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Evidence fixture')).click()")
+      await openPaper('Evidence fixture')
       await wait("document.body.innerText.includes('sample.pdf') && document.body.innerText.includes('Review batch')")
       // The search session is bound to both the current PDF and the whole
       // checked set. Changing another pick must retire page two's cursor.
-      await click('Select and read')
+      await selectRead()
       await wait("document.body.innerText.includes('Compare the samples')")
-      await step(['fill', 'input[placeholder="Find in this paper"]', 'source-'])
+      await step(['fill', readerSearch(), 'source-'])
       await step(['press', 'Enter'])
       const firstHit = "document.querySelector('article [data-paper-quote]')?.textContent"
       await wait(firstHit + "?.includes('10.1234/source-0.') && document.querySelectorAll('article mark').length === 6")
@@ -497,14 +527,13 @@ export async function exercisePaperLibrary() {
       console.log('Selected reader starts from the first verified result after selection changes')
       if (!readFileSync(join(work, 'restore', 'moved.pdf')).equals(reference) ||
         !readFileSync(join(work, 'restore', 'wrong.pdf')).equals(saved)) throw Error('Restored original changed')
-      await click('Turn off the library and end sharing')
-      await wait("document.body.innerText.includes('Enable for this session')")
+      await closeLibrary()
     }
     if (process.argv.includes('--local-ocr')) {
       const scan = join(work, 'scan.pdf')
       writeFileSync(scan, await syntheticScan())
       if (!large) await openLibrary()
-      await click('Enable for this session')
+      await enableLibrary(large ? restoreSession : sessionId)
       await click('Import')
       await step(['upload', '[role="dialog"] input[type="file"]', scan])
       const option = `[...document.querySelectorAll('[role="dialog"] label')].find(label=>
@@ -522,13 +551,13 @@ export async function exercisePaperLibrary() {
       await evaluate(option + '.click()')
       await click('Parse again', '[role="dialog"]')
       await wait("document.body.innerText.includes('Check OCR text against the scan.')")
-      await click('Select and read')
+      await selectRead()
       const line = "[...document.querySelectorAll('article')].find(a=>a.innerText.includes('rainfall in seven regions'))"
       await wait(line + "?.innerText.includes('OCR · check original')")
       await wait(line + "?.innerText.includes('Lowest word confidence')")
       await wait("[...document.querySelectorAll('article')].filter(a=>a.innerText.includes('rainfall in seven regions')).length === 2")
       await wait("[...document.querySelectorAll('article')].some(a=>a.querySelector('[data-paper-quote]')?.textContent==='2' && !a.innerText.includes('OCR · check original'))")
-      await evaluate(line + ".querySelector('button').click()")
+      await passageAction('rainfall in seven regions', 'Check original page')
       await wait(`!!document.querySelector('[role="dialog"] canvas') && !!document.querySelector('[role="dialog"] svg[viewBox] rect')`)
       await wait(`document.querySelector('[role="dialog"] blockquote')?.innerText.includes('rainfall in seven regions')`)
       await wait(`document.querySelector('[role="dialog"]')?.innerText.includes('OCR · check original')
@@ -536,12 +565,10 @@ export async function exercisePaperLibrary() {
         && !document.querySelector('[role="dialog"]')?.innerText.includes('Text verified')`)
       await shot('scan-ocr')
       await step(['press', 'Escape'])
-      await click('Turn off the library and end sharing')
-      await wait("document.body.innerText.includes('Enable for this session')")
+      await closeLibrary()
       console.log('Opt-in local scan, OCR words and original page passed')
     }
     if (process.argv.includes('--locales')) {
-      const { ensureLocaleLoaded, isLocaleLoaded, translate } = await import('../../../desktop/src/i18n/catalog')
       const initialRequests = turn?.upstream.requests.length
       await step(['set', 'viewport', '1240', '840'])
       for (const locale of ['zh', 'zh-TW', 'jp', 'kr'] as const) {
@@ -549,46 +576,38 @@ export async function exercisePaperLibrary() {
         if (!isLocaleLoaded(locale)) throw Error('Unavailable locale ' + locale)
         await step(['open', url + '?fixtureLocale=' + locale])
         await wait("document.readyState === 'complete' && !!document.querySelector('[data-composer-editor]')")
-        await openLibrary(translate(locale, 'research.library.title'))
-        await click(translate(locale, 'research.library.enable'))
-        const entry = "[...document.querySelectorAll('li button')].find(b=>b.innerText.includes('Evidence fixture'))"
+        await openLibrary(locale)
+        await enableLibrary(sessionId, locale)
+        const entry = catalogEntry('Evidence fixture', locale)
         await wait('!!' + entry)
         const searchName = JSON.stringify(translate(locale, 'research.library.search'))
         const textOption = JSON.stringify(translate(locale, 'research.library.fullText'))
         const pageHint = JSON.stringify(translate(locale, 'research.library.matchPage', { page: 2 }))
         const toggle = "[...document.querySelectorAll('label')].find(label=>label.innerText.trim()===" + textOption + ")?.querySelector('input')"
-        await step(['fill', 'input[type="search"][aria-label=' + searchName + ']', 'Compare the samples'])
+        await step(['fill', library(locale) + ' input[type="search"][aria-label=' + searchName + ']', 'Compare the samples'])
         await wait('!!' + toggle)
         await evaluate(toggle + '.click()')
         await wait(entry + '?.innerText.includes(' + pageHint + ')')
-        await evaluate(entry + '.focus()')
-        await step(['press', 'Enter'])
-        await wait("!!document.querySelector('h2') && !document.querySelector('article [data-paper-quote]')")
+        await openPaper('Evidence fixture', locale)
+        await wait("!document.querySelector('article [data-paper-quote]')")
         const beforeRead = await fetch(selectionUrl, { headers })
         if (!beforeRead.ok || (await beforeRead.json() as { picks: unknown[] }).picks.length) {
           throw Error('Catalog changed the reviewed selection for ' + locale)
         }
-        await click(translate(locale, 'research.library.selectRead'))
+        await selectRead(locale)
         await wait("document.querySelector('article mark')?.textContent === 'Compare the samples'")
-        const query = JSON.stringify(translate(locale, 'research.library.reader.query'))
         await wait("document.body.innerText.includes('Compare the samples') && " +
-          "[...document.querySelectorAll('input')].some(el=>el.placeholder===" + query + ') && ' +
+          'document.querySelector(' + JSON.stringify(readerSearch(locale)) + ')?.value === "Compare the samples" && ' +
           'document.documentElement.scrollWidth <= innerWidth')
         await shot('reading-' + locale)
         if (locale === 'zh') {
-          const selectTab = async (label: string) => {
-            const tab = "[...document.querySelectorAll('[role=radio]')].find(el=>el.innerText.trim().startsWith(" + JSON.stringify(label) + '))'
-            await wait('!!' + tab)
-            await evaluate(tab + '.click()')
-          }
-          await selectTab(translate(locale, 'research.library.notes', { count: 0 }).split(/0/)[0]!)
+          await tab(translate(locale, 'research.library.notes', { count: 1 }), locale)
           await wait("!document.querySelector('article mark')")
-          await selectTab(translate(locale, 'research.library.readingTab'))
+          await tab(translate(locale, 'research.library.readingTab'), locale)
           await wait("document.querySelector('article mark')?.textContent === 'Compare the samples'")
           await shot('reading-return')
         }
-        await click(translate(locale, 'research.library.disable'))
-        await wait('document.body.innerText.includes(' + JSON.stringify(translate(locale, 'research.library.enable')) + ')')
+        await closeLibrary(locale)
         const check = await fetch(selectionUrl, { headers })
         if (!check.ok || (await check.json() as { selection?: { papers?: boolean } }).selection?.papers !== false) {
           throw Error('Grant still open for ' + locale)
