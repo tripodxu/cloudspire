@@ -35,8 +35,12 @@ Keep the list open and ask a follow-up in the same box.
 
 - To inspect code, send “Read the scripts you found.” Look for the relative path and line number under **File excerpts**.
 - To check a paper, send “Read the papers you found.” Use page and paragraph numbers to locate the extracted passages. You can also combine search and reading in one request, such as `Find and read papers about precipitation in "./Field Notes".`
+- To limit the file types, send “Read only the precipitation papers you found, excluding scripts.” If the exclusions are unclear, specify a smaller folder or name the types to read.
+- To narrow the list, send “List only the precipitation scripts you found.” Then send “Read them.” Later reads use that narrower list. An empty list stays empty on a repeated read. Send the folder and question again to broaden the search.
 
 These folder operations run locally. They do not send paths or contents to a model or public index, or run scripts. Follow-ups use the files and versions from the current list. A targeted search only reads matching files on follow-up. If the file changed, its version is missing or access failed, send the folder and question again. To include another type of material, specify the new scope.
+
+For an ordinary chat about the layout of a project, turn off **Research Brainstorm**, select a single folder with `@` and type “Describe this folder.” Ordinary chat may use an external model. For local discovery, specify the folder and file types as shown above.
 
 | Scope | How to interpret the results |
 | --- | --- |
