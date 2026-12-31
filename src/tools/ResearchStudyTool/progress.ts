@@ -7,9 +7,10 @@ import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { affectedGoals, collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
-import { studySources, usableForCheck } from './sources.js'
+import { studySources, usableForCheck, type StudySource } from './sources.js'
 import { fileStep } from './fileStep.js'
 import { inspectTable, table } from './columns.js'
+import { seriesDimension } from './seriesDimension.js'
 import { knownInstant } from './timeAxis.js'
 import { empiricalNote, feasibilityNote, lastReviewNote, missingReviewNote, partialReviewNote,
   pointRowsNote, studyRestart } from './reportNotes.js'
@@ -222,24 +223,38 @@ function latestStep(rows: Message[], index: number) {
 
 function hasMeasurements(text: string) {
   const { columns, rows } = inspectTable(text)
-  const counts = columns.filter(c => c.numeric).map(c => c.valid).sort((a, b) => b - a)
+  const counts = columns.filter(c => c.numeric && !seriesDimension(c.name)).map(c => c.valid).sort((a, b) => b - a)
   // At least two numeric pairs must overlap before any user-specified mask.
   if (counts.length > 1 && counts[0]! + counts[1]! >= rows + 2) return true
   if (!counts.length || counts[0]! < 2) return false
   // A single measured variable can be examined along a real time axis.
   // Names alone (including a column called "time") do not establish one.
-  const { records, cells } = table(text)
+  const { fields, records, cells } = table(text)
+  const dimensions = fields.flatMap((name, index) => seriesDimension(name) ? [index] : [])
   const first = cells(records[0]!)
   return first.some((value, i) => {
     if (knownInstant(value) == null) return false
-    const times = new Set<number>()
+    const by = dimensions.filter(j => j !== i)
+    const groups = new Map<string, number>()
     for (const row of records) {
-      const instant = knownInstant(cells(row)[i])
-      if (instant == null || times.has(instant)) return false
-      times.add(instant)
+      const values = cells(row)
+      const instant = knownInstant(values[i])
+      if (instant == null) return false
+      const key = by.length ? JSON.stringify(by.map(j => values[j])) : ''
+      if ((groups.get(key) ?? -Infinity) >= instant) return false
+      groups.set(key, instant)
     }
-    return true
+    return groups.size < records.length
   })
+}
+
+function measuredTable(source: StudySource) {
+  if (source.kind !== 'read' || !source.sourceHash || !source.complete || !usableForCheck(source)) return false
+  try {
+    return hasMeasurements(source.text)
+  } catch {
+    return false // Prose, partial tables and unsupported formats.
+  }
 }
 
 // A final answer can arrive before the first test. Allow one feasibility
@@ -291,10 +306,7 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   const tables: string[] = []
   for (const source of studySources(history.receipts).values()) {
     if (source.kind === 'command' && (source.programOutput || source.started > plan.index)) return
-    if (source.kind !== 'read' || !source.sourceHash || !source.complete || !usableForCheck(source)) continue
-    try {
-      if (hasMeasurements(source.text)) tables.push(source.id)
-    } catch { /* Prose, partial tables and unsupported formats are not actionable. */ }
+    if (measuredTable(source)) tables.push(source.id)
   }
   if (!tables.length) return
   const sources = tables.slice(-3)
@@ -360,14 +372,23 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
   const inventory = history.receipts.find(row => row.state === 'ok' &&
     (row.kind === 'discovery' || row.kind === 'read' || /^mcp__.+__(?:list|read)$/.test(row.tool)))
   const inspection = history.checkpoints.find(row => (row.result as { action?: string }).action === 'inspect')
-  const first = Math.min(inventory?.index ?? Infinity, inspection?.index ?? Infinity)
+  const empirical = requestsAnalysis(prompt)
+  // Listing files and reading usable data can happen in separate requests.
+  // Nudge once when the first complete table arrives. Do not add attempts,
+  // infer permission from a filename, or replay content from a data cell.
+  const measured = empirical && !recovering && (remaining === undefined || remaining >= 4) &&
+    history.receipts.every(item => item.state === 'ok') &&
+    [...studySources(history.receipts).values()].find(measuredTable)
+  const first = measured ? measured.index : Math.min(inventory?.index ?? Infinity, inspection?.index ?? Infinity)
   if (!recovering && !latestStep(rows, Number.isFinite(first) ? first : rows.findLastIndex(isRecallPrompt))) return rows
   const question = stripResearchGuidance(prompt).content
   const text = [
-    'Research planning. Respect the requested scope. If only an inventory or short answer was requested, stop there.',
+    empirical ? 'Research planning. The user requested a computed result. Even for a brief answer, first plan the test, compute and review it.'
+      : 'Research planning. Respect the requested scope. If only an inventory or short answer was requested, stop there.',
+    measured && 'Complete table receipt ' + measured.id + '. After planning use this source for the requested calculation. For a time series separate objects with series.where and verify original rows. A read alone is not a computation.',
     recovering && 'Reduce scope after the cutoff. Do not reconstruct the interrupted reasoning or a partial tool call.',
     'For a study, use the supplied context as an initial inventory. Show the user one compact plan with ResearchStudy action=plan now, before further exploration. Give each objective a falsifiable question, a competing alternative and a feasible test.',
-    requestsAnalysis(prompt) && analysisGoal,
+    empirical && analysisGoal,
     researchLanguageInstruction(researchLanguage(question, 'en')).trim(),
     'For a requested file set deliverable on the plan. Save a minimal working version early. Keep separate turns for readback, review and reporting. No new permissions.',
     remaining && String(remaining) + ' model turns remain including this one.',

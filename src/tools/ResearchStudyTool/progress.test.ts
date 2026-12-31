@@ -1103,6 +1103,36 @@ test('empirical handoff reports the actual evidence links and does not erase bou
   expect(withStudyPlanning(updated)).toBe(updated)
 })
 
+test('after a listing, the first measured table advances an explicit empirical task without repeating private data', () => {
+  const start = requestTurn('用这份表计算日变化，说明局限。')
+  const list = pair('list', 'mcp__study__list', {}, 'private materials')
+  const content = 'station,time,signal\nsecret,2024-04-01T00:00Z,5\nother,2024-04-01T00:00Z,7\nsecret,2024-04-02T00:00Z,6'
+  function original(text: string, key = 'first', hash = text) {
+    return pair(key, 'mcp__study__read', {}, JSON.stringify({
+      name: key + '.csv', sha256: createHash('sha256').update(hash).digest('hex'), offset: 0, next: null, text,
+    }))
+  }
+  const receipt = original(content)
+  const rows = [start, ...list, ...receipt] as Message[]
+  const id = collectStudyReceipts(rows).receipts.at(-1)!.id
+  const advised = withStudyPlanning(rows, 6)
+  expect(advised.length).toBe(rows.length + 1)
+  const text = JSON.stringify(advised.at(-1))
+  expect(text).toContain(id)
+  expect(text).toContain('series.where')
+  expect(text).not.toMatch(/secret|private|first\.csv|2024-04|signal|short answer/)
+  expect(withStudyPlanning(advised, 5)).toBe(advised)
+  expect(studyExecutionCheck([start, ...planned, ...receipt] as Message[], 6)?.message).toContain(id)
+  expect(studyExecutionCheck([start, ...planned, ...original('station,t,v\n1,2024-01-01T00:00Z,3\n2,2024-01-01T00:00Z,4')] as Message[], 6)).toBeUndefined()
+  expect(withStudyPlanning(rows, 3)).toBe(rows)
+  for (const other of [
+    [start, ...list, ...original(content, 'private', 'different')],
+    [requestTurn('先盘点样本，不用分析。'), ...list, ...receipt],
+    [...rows, ...original(content, 'second')],
+    [...rows, { type: 'assistant', message: { content: 'Already answered.' } }],
+  ] as Message[][]) expect(withStudyPlanning(other, 6)).toBe(other)
+})
+
 test('a fresh human study asks for a visible plan before inventory in the question language', () => {
   for (const indexed of [false, true]) {
     const start = requestTurn('请研究降水趋势及其不确定性', indexed ? publicIndex : undefined)

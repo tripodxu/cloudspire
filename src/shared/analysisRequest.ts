@@ -23,7 +23,7 @@ export function requestsAnalysis(prompt: string | undefined): boolean {
   // "First inventory the data" can be the entire task. Treat it as a
   // prelude only when the user goes on to request a distinct next step.
   if (/先(?:列|[盘盤][点點])/u.test(opening) && !/[，,。;；\n]\s*(?:再|然[后後]|接[着著])/u.test(opening)) return false
-  const proposal = /方案|思路|[设設][计計]|[计計][划劃]|代[码碼]|[脚腳]本|示例|教程|翻[译譯]|概述|[总總][结結]|[给給]我.{0,24}假[设設]/u
+  const proposal = /方案|思路|(?:核|估|[测測]|推|[计計])算(?:的)?方法|[设設][计計]|[计計][划劃]|代[码碼]|[脚腳]本|示例|教程|翻[译譯]|概述|[总總][结結]|[给給]我.{0,24}假[设設]/u
   const advice = /\b(?:propos\w*|design|plan|protocol|example|code|script|summari[sz]e|translate|inventory|without|not|never|don['’]t|no)\b/iu
   if (proposal.test(opening) || advice.test(opening)) return false
 
@@ -37,7 +37,7 @@ export function requestsAnalysis(prompt: string | undefined): boolean {
 
   const data = /[数數][据據]|[观觀][测測]|[资資]料|[记記][录錄]|[样樣]本|[这這]份表|\b(?:data(?:sets?)?|observations?|measurements?|records?|samples?|table|csv|tsv)\b/iu
   if (!data.test(command)) return false
-  return /[计計实實复復重验驗]算|算出|求出|(?:^|[请請]|重新|帮我|幫我)分析|[执執]行|[复復]核|[检檢][验驗]|[验驗][证證]|[开開]展(?:[实實][证證]|科[研學学])?(?:研究|探索|分析)|(?:根[据據]|基[于於]|利用|用).{0,64}(?:分析|研究)/u.test(command) ||
+  return /[计計实實复復重验驗核估测測推]算|算(?:出|一下)|求出|(?:^|[请請]|重新|帮我|幫我)分析|[执執]行|[复復]核|[检檢][验驗]|[验驗][证證]|[开開]展(?:[实實][证證]|科[研學学])?(?:研究|探索|分析)|(?:根[据據]|基[于於]|利用|用).{0,64}(?:分析|研究)/u.test(command) ||
     /\b(?:calculate|compute|recompute|recalculate|analy[sz]e|verify|recheck|quantify|run|test|evaluate)\b/iu.test(command)
 }
 
