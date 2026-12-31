@@ -1,6 +1,7 @@
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { lineRange, replayLatestReview, reviewLabels } from './reviewBrief.js'
-import { currentResearchRequest } from '../../shared/researchRequest.js'
+import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../shared/researchRequest.js'
+import { researchLanguage, researchLanguageInstruction } from '../../shared/researchLanguage.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
@@ -9,6 +10,7 @@ import { studySources, usableForCheck } from './sources.js'
 import { affectedGoals } from './review.js'
 import { fileStep } from './fileStep.js'
 import { missingReviewNote, partialReviewNote, studyRestart } from './reportNotes.js'
+import { sourceGuidance, sourceReport } from './sourceGuidance.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
@@ -200,36 +202,60 @@ function hasStudyCall(rows: Message[]) {
   return false
 }
 
+// Only nudge at a transition. Provider-only reminders are never persisted,
+// so infer progress from this turn's messages, including parallel results.
+function latestStep(rows: Message[], index: number) {
+  const step = rows[index]
+  if (!step || step.type !== 'user') return false
+  for (let i = index + 1; i < rows.length; i++) {
+    const row = rows[i]!
+    if (row.type === 'assistant') return false
+    if (row.type === 'user' && (!step.sourceToolAssistantUUID ||
+        row.sourceToolAssistantUUID !== step.sourceToolAssistantUUID)) return false
+  }
+  return true
+}
+
+function currentPrompt(rows: Message[]) {
+  const user = rows.findLast(isRecallPrompt)
+  // A restriction can be in a later text block of the same human turn.
+  return user && parts(user).filter(part => part.type === 'text').map(part => part.text).join('\n')
+}
+
 // Advisory only. It is deliberately separate from withStudyReminder:
 // starting an inventory cannot activate retries, delivery, or file tools.
 export function withStudyPlanning(rows: Message[], remaining?: number, recovering = false) {
   if (remaining !== undefined && remaining < 2) return rows
-  const user = rows.findLast(isRecallPrompt)
-  if (!user) return rows
-  const prompt = parts(user).find(part => part.type === 'text')?.text
+  const prompt = currentPrompt(rows)
   if (!prompt || !currentResearchRequest(prompt)) return rows
   const history = collectStudyReceipts(rows)
   if (!history.available || history.truncated) return rows
   if (history.checkpoints.some(row => (row.result as { status?: string }).status === 'planned')) {
     // Allow an answer before the last request. Keep the tools, full record
     // and original budget available if another check is needed.
-    if (recovering || !remaining || remaining > 3) return rows
+    const latest = history.checkpoints.at(-1)!
+    if (recovering || (latest.input as { action?: string }).action !== 'review' || !latestStep(rows, latest.index)) return rows
+    const indexed = readResearchIndex(prompt)
+    if (!indexed && (!remaining || remaining > 3)) return rows
     const result = reviewProgress(rows, history)
     if (!result || !reportReady(result)) return rows
     const note = 'Research report. The latest review has ' + result.unresolved + '/' + result.ids.length + ' unresolved. ' +
       'Lead with the best supported answer or the decisive gap. Give one short finding per objective before expanding. ' +
       'Use the latest checked links. Keep each value with its own sample, units and interval. Include exceptions and one next test. ' +
-      'Avoid repeating the review history.'
+      'Avoid repeating the review history.' + (indexed ? ' ' + sourceReport : '')
     return [...rows, createUserMessage({ isMeta: true, content: '<system-reminder>\n' + note + '\n</system-reminder>' })]
   }
-  const inventoried = history.receipts.some(row => row.state === 'ok' &&
-    (row.kind === 'discovery' || row.kind === 'read' || /^mcp__.+__(?:list|read)$/.test(row.tool))) ||
-    history.checkpoints.some(row => (row.result as { action?: string }).action === 'inspect')
-  if (!inventoried && !recovering) return rows
+  const inventory = history.receipts.find(row => row.state === 'ok' &&
+    (row.kind === 'discovery' || row.kind === 'read' || /^mcp__.+__(?:list|read)$/.test(row.tool)))
+  const inspection = history.checkpoints.find(row => (row.result as { action?: string }).action === 'inspect')
+  const first = Math.min(inventory?.index ?? Infinity, inspection?.index ?? Infinity)
+  if (!recovering && !latestStep(rows, Number.isFinite(first) ? first : rows.findLastIndex(isRecallPrompt))) return rows
+  const question = stripResearchGuidance(prompt).content
   const text = [
     'Research planning. Respect the requested scope. If only an inventory or short answer was requested, stop there.',
     recovering && 'Reduce scope after the cutoff. Do not reconstruct the interrupted reasoning or a partial tool call.',
-    'For a study, make one compact plan with ResearchStudy now, before further exploration. Group related tests under a few stable objectives. Start with one feasible test and a competing explanation.',
+    'For a study, use the supplied context as an initial inventory. Show the user one compact plan with ResearchStudy action=plan now, before further exploration. Give each objective a falsifiable question, a competing alternative and a feasible test.',
+    researchLanguageInstruction(researchLanguage(question, 'en')).trim(),
     'For a requested file set deliverable on the plan. Save a minimal working version early. Keep separate turns for readback, review and reporting. No new permissions.',
     remaining && String(remaining) + ' model turns remain including this one.',
   ].filter(Boolean).join(' ')
@@ -339,10 +365,18 @@ export function withStudyReminder(
     parts(last)[0]?.text === studyRestart &&
     (checkpoints.find(verifiedStudyPlan)?.input as { purpose?: string } | undefined)?.purpose === 'literature' &&
     [...sources.values()].some(row => row.kind === 'read' && row.complete && row.sourceHash && usableForCheck(row))
+  const freshPlan = action === 'plan' && status === 'planned' && !pending && !file && !truncated &&
+    !recovering && !retryStudy && !discardedWrite && (remaining === undefined || remaining > 3) &&
+    latestStep(rows, latest.index) && checkpoints.find(verifiedStudyPlan) === latest
+  const lastReview = remaining === 1 && reviewed && !file && !retryStudy && !discardedWrite &&
+    !truncated && latestStep(rows, latest.index)
+  const prompt = (freshPlan || lastReview) && currentPrompt(rows)
   const text = [
     retryStudy
       ? 'Active ResearchStudy. The previous ResearchStudy call was truncated. Submit one short complete ResearchStudy call from scratch. Do not resume any partial input or repeat raw data.'
       : 'Active ResearchStudy. Keep each step short. Do not repeat raw data.',
+    prompt && freshPlan && sourceGuidance(prompt),
+    prompt && lastReview && readResearchIndex(prompt) && sourceReport,
     discardedWrite && remaining === 1 && 'The last file call was truncated and discarded. State this first. Do not claim it was saved or run. Do not retry it.',
     remaining === 1 && file?.message,
     recent.length && 'New receipts in order: ' + recent.join(', ') + '.',
