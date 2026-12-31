@@ -13,7 +13,7 @@ import { useUIStore } from '@/stores/uiStore'
 import { statuses } from './CatalogPane'
 import { PaperAttachments } from './PaperAttachments'
 import { PaperEditor } from './PaperEditor'
-import { PaperNotes } from './PaperNotes'
+import { NoteByline, NoteSourceLink, PaperNotes } from './PaperNotes'
 import { PaperReader, type ReaderHistory } from './PaperReader'
 import { usePaperHistory } from './usePaperHistory'
 import {
@@ -23,6 +23,7 @@ import {
 
 type Props = {
   paper: Detail
+  openView?: { tab: 'overview' | 'notes'; pick: SourceSelection }
   match?: NonNullable<Entry['match']> & { query: string }
   api: LibraryApi
   busy: boolean
@@ -42,7 +43,7 @@ const historyFields = ['title', ...typeFields, 'abstract', 'kind', 'citeKey', 's
 const groups = ['folder', 'collections', 'categories', 'topics', 'methods', 'datasets', 'experiments', 'repositories', 'questions', 'review'] as const
 type Tab = 'overview' | 'read' | 'notes' | 'edit'
 
-export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdated, onNavigate, onAttach, onOriginal, onRemove, onFilter }: Props) {
+export function PaperDetails({ paper, openView, match, api, picks, busy, onChange, onUpdated, onNavigate, onAttach, onOriginal, onRemove, onFilter }: Props) {
   const t = useTranslation()
   function fieldLabel(key: typeof historyFields[number] | 'edition') {
     if (key === 'title') return t('research.library.citationTitle')
@@ -71,10 +72,20 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
   const [error, setError] = useState<TranslationKey>()
   const { id, citation, labels, revision } = paper
   const title = titleOf(paper) || t('research.library.untitled')
+  const abstractSource = paper.provenance.abstract ?? citation.source
+  const recent = tab === 'overview' && !api.signal.aborted
+    ? paper.notes.slice(-20).reverse().filter(note => note.links.length).slice(0, 3) : []
   const byline = [citation.authors?.join('、'), citation.year, citation.journal || citation.conference].filter(Boolean).join(' · ')
   // A chat import can select several files for the same edition. Reading one
   // must not change that selection or silently switch PDFs if it is removed.
   const [reading, setReading] = useState<SourceSelection>()
+  useLayoutEffect(() => {
+    if (!openView || api.signal.aborted || !picks.includes(openView.pick)) return
+    const { pick, tab } = openView
+    if (pick.id !== id || pick.revision !== revision) return
+    setReading(pick.sourceRevision ? pick : undefined)
+    setTab(tab)
+  }, [openView, api.signal, id, revision, picks])
   const available = paper.attachments.filter(a => !a.revoked)
   const selected = available.filter(a => picks.some(p => p.id === id && p.revision === revision &&
     p.sourceId === a.sourceId && p.sourceRevision === a.revision))
@@ -252,7 +263,13 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
           ) : (
             <div className="mx-auto flex min-w-0 max-w-[800px] flex-col gap-5">
               {citation.abstract && <section className="space-y-2">
-                <h3 className="text-[13px] font-semibold">{t('research.library.abstract')}</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[13px] font-semibold">{t('research.library.abstract')}</h3>
+                  {(abstractSource === 'crossref' || abstractSource === 'arxiv') && <>
+                    <Badge size="xs">{sourceLabel(abstractSource)}</Badge>
+                    <span className="text-xs text-[var(--color-text-secondary)]">{t('research.library.abstractLead')}</span>
+                  </>}
+                </div>
                 <p dir="auto" className="select-text whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">{citation.abstract}</p>
               </section>}
               <PaperAttachments api={api} error={error} files={paper.attachments} onAdd={onAttach} selected={selected.map(a => a.sourceId)} busy={disabled}
@@ -263,6 +280,27 @@ export function PaperDetails({ paper, match, api, picks, busy, onChange, onUpdat
                   title: t('research.library.revoke'), body: t('research.library.revokeHint'), danger: true,
                   run: () => api.post(id + '/revoke/' + a.sourceId, intent()),
                 })} />
+              {!!recent.length && <section aria-label={t('research.library.linkedNotes')} className="border-t border-[var(--color-border)] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold">{t('research.library.linkedNotes')}</h3>
+                  <Button size="sm" variant="link" icon={<NotebookPen size={14} strokeWidth={1.75} />} onClick={() => setTab('notes')}>
+                    {t('research.library.openNotes')}
+                  </Button>
+                </div>
+                <ul className="divide-y divide-[var(--color-border)]">
+                  {recent.map(note => <li key={note.id} className="space-y-2 py-2.5">
+                    <div className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+                      <NoteByline note={note} />
+                    </div>
+                    <p dir="auto" className="line-clamp-3 select-text whitespace-pre-wrap text-[13px] leading-5 [overflow-wrap:anywhere]">{note.text}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {note.links.slice(0, 3).map((link, index) => (
+                        <NoteSourceLink key={link.ref.digest + index} link={link} paper={paper} selected={file?.sourceId} busy={disabled} onVerify={verify} />
+                      ))}
+                    </div>
+                  </li>)}
+                </ul>
+              </section>}
               <section className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4">
                 <h3 className="text-[13px] font-semibold">{t('research.library.bibliography')}</h3>
                 <dl className="grid select-text grid-cols-[minmax(72px,22%)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px] leading-5">

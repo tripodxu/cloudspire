@@ -49,12 +49,38 @@ function view(name: 'network' | 'similar' | 'gaps' | 'timeline') {
 }
 
 describe('ComparisonView', () => {
+  it('compares in selection order, hides empty fields and opens the exact source or its local notes', async () => {
+    const { props, post } = setup()
+    const onOpen = vi.fn()
+    post.mockResolvedValue(comparison)
+    render(<ComparisonView {...props} picks={[pick('b'), pick('a')]} onOpen={onOpen} />)
+    const matrix = await screen.findByRole('table', { name: label('matrix') })
+    const columns = within(matrix).getAllByRole('columnheader')
+    expect(columns[1]).toHaveTextContent('10.1234/b')
+    expect(columns[2]).toHaveTextContent('First report')
+    expect(within(matrix).queryByText(label('experiments'))).toBeNull()
+    expect(within(matrix).getByText('Ablation')).toBeVisible()
+    expect(within(matrix).getByText(passage)).toBeVisible()
+    expect(within(matrix).getByText(label('reader.ocr'))).toBeVisible()
+    expect(within(matrix).getByText(label('missing', { list: label('reader.results') }))).toBeVisible()
+    fireEvent.click(within(columns[2]!).getByRole('button', { name: label('openNotes') }))
+    expect(onOpen).toHaveBeenCalledWith(pick('a'), 'notes')
+    fireEvent.click(within(columns[1]!).getByRole('button', { name: label('openPaper') }))
+    expect(onOpen).toHaveBeenCalledWith(pick('b'), 'overview')
+    fireEvent.click(within(matrix).getByRole('button', { name: label('reader.methods') + ' · 2' }))
+    expect(props.onOriginal).toHaveBeenCalledWith(methodRef)
+    view('timeline')
+    expect(screen.getAllByRole('article')[0]).toHaveTextContent('First report')
+    expect(post).toHaveBeenCalledOnce()
+  })
+
   it('binds original passages and citation verification to different evidence refs, and marks open questions as hypotheses', async () => {
     await language('jp')
     const { props, post } = setup()
     post.mockResolvedValue(comparison)
     render(<ComparisonView {...props} />)
     expect(screen.getByRole('status')).toBeInTheDocument()
+    view('timeline')
     await screen.findByText(passage)
     expect(post).toHaveBeenCalledExactlyOnceWith('compare',
       { sourceIds: ['pdf-a', 'pdf-b'], embedding: false }, expect.anything())

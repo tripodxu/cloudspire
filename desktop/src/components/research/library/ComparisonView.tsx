@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, FileCheck2 } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Checkbox } from '@/components/ui/Checkbox'
@@ -9,7 +9,7 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { Modal } from '@/components/ui/Modal'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { useTranslation, type TranslationKey } from '@/i18n'
-import { sectionLabel } from './PaperReader'
+import { ComparisonMatrix, SourceExcerpts, type OpenComparisonPaper } from './ComparisonMatrix'
 import { libraryError, type LibraryApi, type SourceSelection, type Comparison, type ReferencePage, type EvidenceRef } from './libraryApi'
 
 type Props = {
@@ -17,9 +17,10 @@ type Props = {
   picks: SourceSelection[]
   onClose(): void
   onOriginal(ref: EvidenceRef): void
+  onOpen?: OpenComparisonPaper
 }
 const labels = ['methods', 'datasets', 'experiments', 'repositories', 'topics'] as const
-const views = ['timeline', 'network', 'similar', 'gaps'] as const
+const views = ['matrix', 'timeline', 'network', 'similar', 'gaps'] as const
 
 function CitationNetwork({ api, picks, comparison, name, onOriginal }: Omit<Props, 'onClose'> & {
   comparison: Comparison
@@ -93,12 +94,12 @@ function CitationNetwork({ api, picks, comparison, name, onOriginal }: Omit<Prop
   )
 }
 
-export function ComparisonView({ api, picks, onClose, onOriginal }: Props) {
+export function ComparisonView({ api, picks, onClose, onOriginal, onOpen }: Props) {
   const t = useTranslation()
   const [comparison, setComparison] = useState<Comparison>()
   const [error, setError] = useState<TranslationKey>()
   const [embedding, setEmbedding] = useState(false)
-  const [view, setView] = useState<typeof views[number]>('timeline')
+  const [view, setView] = useState<typeof views[number]>(picks.length > 1 ? 'matrix' : 'timeline')
   useEffect(() => {
     const controller = new AbortController()
     setError(undefined)
@@ -124,9 +125,9 @@ export function ComparisonView({ api, picks, onClose, onOriginal }: Props) {
   const empty = <EmptyState size="sm" title={t('research.library.noLinks')} description={t('research.library.noLinksHint')} />
 
   return (
-    <Modal open width={880} title={t('research.library.compare')} onClose={onClose}>
-      <div className="flex flex-col gap-4">
-        <SegmentedControl label={t('research.library.views')} appearance="chip" value={view} onChange={setView}
+    <Modal open width={980} title={t('research.library.compare')} onClose={onClose}>
+      <div className="flex min-w-0 flex-col gap-4">
+        <SegmentedControl label={t('research.library.views')} appearance="chip" value={view} onChange={setView} className="max-w-full flex-wrap"
           items={views.map(value => ({ value, label: t(`research.library.${value}`) }))} />
         <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.library.compareHint')}</p>
         {view === 'similar' && (
@@ -136,6 +137,7 @@ export function ComparisonView({ api, picks, onClose, onOriginal }: Props) {
         {error ? <ErrorState title={t(error)} /> : !comparison ? <LoadingState label={t('common.loading')} /> : (
           <>
             {comparison.incomplete && <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">{t('research.library.incomplete')}</p>}
+            {view === 'matrix' && <ComparisonMatrix comparison={comparison} picks={picks} name={name} onOpen={onOpen} onOriginal={onOriginal} />}
             {view === 'timeline' && (
               <ol className="flex flex-col gap-4">
                 {comparison.timeline.map(item => (
@@ -149,21 +151,7 @@ export function ComparisonView({ api, picks, onClose, onOriginal }: Props) {
                           <Badge size="xs">{t(`research.library.${field}`)}</Badge> {item.annotations[field].join(' · ')}
                         </p>
                       ))}
-                      {item.extracts.map(extract => (
-                        <div key={extract.ref.digest} className="grid items-start gap-x-2 gap-y-1 sm:grid-cols-[116px_1fr]">
-                          <Button size="sm" variant="link" className="justify-self-start" icon={<FileCheck2 size={13} strokeWidth={1.75} />}
-                            onClick={() => onOriginal(extract.ref)}>
-                            {sectionLabel(t, extract.section)} · {extract.page}
-                          </Button>
-                          <div className="min-w-0 space-y-1">
-                            {extract.method === 'ocr' && <Badge size="xs" tone="warning">{t('research.library.reader.ocr')}</Badge>}
-                            <blockquote className="whitespace-pre-wrap break-words text-[13px] leading-6">{extract.quote}</blockquote>
-                          </div>
-                        </div>
-                      ))}
-                      {item.missing.length > 0 && <p className="text-xs text-[var(--color-text-secondary)]">
-                        {t('research.library.missing', { list: item.missing.map(s => sectionLabel(t, s)).join(' · ') })}
-                      </p>}
+                      <SourceExcerpts work={item} onOriginal={onOriginal} />
                     </article>
                   </li>
                 ))}

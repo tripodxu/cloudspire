@@ -50,6 +50,39 @@ function reference({ version, scopeId, kind, sourceId, revision, unitId, start, 
   return { version, scopeId, kind, sourceId, revision, unitId, start, end, digest }
 }
 
+export function NoteByline({ note }: { note: Note }) {
+  const t = useTranslation()
+  return (
+    <>
+      <Badge size="xs" tone={note.kind === 'hypothesis' ? 'warning' : 'neutral'}>{t(`research.library.kind.${note.kind}`)}</Badge>
+      {t(note.author === 'agent' ? 'research.library.agent' : 'research.library.readerName')}
+      <time dateTime={note.createdAt} className="flex-1">{new Date(note.createdAt).toLocaleDateString()}</time>
+    </>
+  )
+}
+
+export function NoteSourceLink({ link, paper, selected, busy, onVerify }: {
+  link: Note['links'][number]
+  paper: Detail
+  selected?: string
+  busy: boolean
+  onVerify(ref: EvidenceRef): void
+}) {
+  const t = useTranslation()
+  const ref = link.ref
+  const attachment = paper.attachments.find(a => !a.revoked && a.sourceId === ref.sourceId && a.revision === ref.revision)
+  const page = Number(/^page\.([1-9]\d*)\.part\.[1-9]\d*$/u.exec(ref.unitId)?.[1])
+  const location = attachment && page <= attachment.pageCount ? t('research.library.jumpPage', { page }) : undefined
+  const action = t(attachment && selected !== ref.sourceId ? 'research.library.verifySelect' : 'research.library.verify')
+  const label = t(`research.library.relation.${link.relation}`) + ' · ' + action
+  return (
+    <Button variant="secondary" size="sm" icon={<FileCheck2 size={14} strokeWidth={1.75} />}
+      aria-label={label} aria-description={location} disabled={busy} onClick={() => onVerify(ref)}>
+      {location && <><span className="font-medium tabular-nums">{location}</span> · </>}{label}
+    </Button>
+  )
+}
+
 export function PaperNotes({
   paper, api, selected, picks, mark, busy: pending, onSave, onEdit, onRemove, onClear, onVerify, onResetError,
 }: Props) {
@@ -200,9 +233,7 @@ export function PaperNotes({
           {notes.map(note => (
             <li key={note.id} className="flex flex-col gap-2 py-4">
               <div className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
-                <Badge size="xs">{t(`research.library.kind.${note.kind}`)}</Badge>
-                {t(note.author === 'agent' ? 'research.library.agent' : 'research.library.readerName')}
-                <time dateTime={note.createdAt} className="flex-1">{new Date(note.createdAt).toLocaleDateString()}</time>
+                <NoteByline note={note} />
                 <IconButton icon={<Pencil />} size="sm" disabled={locked} label={t('research.library.editNote')}
                   onClick={event => {
                     trigger.current = event.currentTarget
@@ -232,11 +263,8 @@ export function PaperNotes({
                 </form>
               ) : <p className="whitespace-pre-wrap break-words text-sm leading-6">{note.text}</p>}
               <div className="flex flex-wrap gap-1">
-                {note.links.map(({ ref, relation }, index) => (
-                  <Button key={ref.digest + index} variant="secondary" size="sm" icon={<FileCheck2 size={14} strokeWidth={1.75} />}
-                    disabled={busy} onClick={() => onVerify(ref)}>
-                    {t(`research.library.relation.${relation}`)} · {t(needsSelection(ref) ? 'research.library.verifySelect' : 'research.library.verify')}
-                  </Button>
+                {note.links.map((link, index) => (
+                  <NoteSourceLink key={link.ref.digest + index} link={link} paper={paper} selected={selected} busy={busy} onVerify={onVerify} />
                 ))}
               </div>
             </li>

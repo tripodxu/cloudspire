@@ -63,6 +63,50 @@ const confirm = () => fireEvent.click(within(consent()).getByRole('button', { na
 const retry = () => fireEvent.click(screen.getByRole('button', { name: translate('en', 'common.retry') }))
 
 describe('LibraryWorkspace navigation', () => {
+  it('opens only the first result of the latest submitted search without changing access', async () => {
+    const { api, mount } = setup()
+    mount()
+    await ready()
+    const slow = deferred<Catalog>()
+    api.post.mockReturnValueOnce(slow.promise)
+    api.post.mockResolvedValueOnce({ ...catalog, records: [catalog.records[1]], total: 1 })
+    api.get.mockResolvedValue(details(1))
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'alpha' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(api.get).not.toHaveBeenCalled()
+    fireEvent.change(search, { target: { value: ' beta ' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(api.get).toHaveBeenCalledExactlyOnceWith('beta', expect.any(AbortSignal)))
+    await act(async () => slow.resolve(catalog))
+    expect(api.get).toHaveBeenCalledOnce()
+    expect(checkbox('Study beta')).not.toBeChecked()
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(api.chat).not.toHaveBeenCalled()
+  })
+
+  it('opens the compared edition on its notes tab without choosing or sharing it again', async () => {
+    const { api, mount, create } = setup(receipt([pdf, metadata]))
+    mount()
+    await ready()
+    api.post.mockResolvedValueOnce({
+      timeline: [metadata, pdf].map(p => ({
+        sourceId: p.sourceId, title: 'Column ' + p.id, extracts: [], citations: [], missing: [],
+        annotations: { methods: [], datasets: [], repositories: [], topics: [], experiments: [], questions: [] },
+      })),
+      metric: 'jaccard', similar: [], gaps: [], incomplete: false,
+    })
+    api.get.mockResolvedValue(details(1))
+    fireEvent.click(button('compare'))
+    const heading = await screen.findByRole('columnheader', { name: /Column beta/ })
+    fireEvent.click(within(heading).getByRole('button', { name: label('openNotes') }))
+    expect(await screen.findByRole('radio', { name: label('notes', { count: 0 }) })).toHaveAttribute('aria-checked', 'true')
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('beta', expect.any(AbortSignal))
+    expect(api.choose).not.toHaveBeenCalled()
+    expect(api.chat).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
   it('returns to the same research chat from an empty project without a second toggle or a new session', async () => {
     const { api, workDir, create } = setup(receipt([]))
     const onBack = vi.fn()

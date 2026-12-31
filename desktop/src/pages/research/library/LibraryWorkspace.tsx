@@ -61,6 +61,8 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
   const [state, setState] = useState<Selection>()
   const [page, setPage] = useState<Catalog>()
   const [filter, setFilter] = useState<CatalogFilter>({})
+  const openResult = useRef<CatalogFilter>()
+  const [jump, setJump] = useState<{ owner: Selection; pick: SourceSelection; tab: 'overview' | 'notes' }>()
   const [id, setId] = useState<string>()
   const [expanded, setExpanded] = useState(false)
   const readerOnly = !!id && !narrow && expanded
@@ -84,6 +86,9 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState<TranslationKey>()
   const [loadFailed, setLoadFailed] = useState<TranslationKey>()
+  useLayoutEffect(() => {
+    if (jump && (jump.owner !== state || jump.pick.id !== id || detail?.id === id || loadFailed)) setJump(undefined)
+  }, [jump, state, id, detail, loadFailed])
   const [panel, setPanel] = useState<'import' | 'attach' | 'data' | 'chat' | 'comparison' | 'organize' | 'navigation' | 'selection'>()
   useEffect(() => {
     if (showNavigator && panel === 'navigation') setPanel(undefined)
@@ -157,6 +162,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
   }
 
   function filterCatalog(next: CatalogFilter) {
+    openResult.current = undefined
     setExpanded(false)
     setId(undefined)
     setPage(undefined)
@@ -187,6 +193,10 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         return
       }
       setPage(catalog)
+      if (openResult.current === filter) {
+        openResult.current = undefined
+        setId(catalog.records[0]?.id)
+      }
     }).catch(cause => {
       if (signal.aborted || api.signal.aborted) return
       setError(libraryError(cause))
@@ -424,7 +434,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
       icon={<FilePlus2 size={16} strokeWidth={1.75} aria-hidden="true" />}>{t('research.library.import')}</Button>
   )
   return (
-    <div {...drop.events} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div {...drop.events} data-library-workspace="" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {drop.dragging && <div className="pointer-events-none absolute inset-2 z-[var(--z-raised)] flex items-center justify-center gap-3 rounded-[var(--radius-xl)] border border-dashed border-[var(--color-brand)] bg-[var(--color-brand-soft)] p-6 text-center text-sm font-medium text-[var(--color-on-brand-soft)]">
         <FilePlus2 size={22} strokeWidth={1.75} aria-hidden="true" />
         {t('research.library.ingest.drop')}
@@ -511,6 +521,10 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
               : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
               <CatalogPane filter={filter} catalog={page} picks={picks} currentId={id} busy={changing}
                 onFilter={filterCatalog}
+                onFind={next => {
+                  filterCatalog(next)
+                  openResult.current = next
+                }}
                 onOpen={paperId => {
                   if (narrow && document.activeElement instanceof HTMLButtonElement) returnButton.current = document.activeElement
                   setId(paperId)
@@ -526,6 +540,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
                   : !detail || detail.id !== id ? <LoadingState label={t('common.loading')} />
                   : (
                     <PaperDetails key={detail.id} api={api} paper={detail} picks={picks} busy={changing} onChange={change} onFilter={filterCatalog}
+                      openView={jump && jump.owner === state && jump.pick.id === detail.id && jump.pick.revision === detail.revision ? jump : undefined}
                       match={match && query ? { ...match, query } : undefined}
                       onAttach={relinkSourceId => showImport(relinkSourceId ? { ...detail, relinkSourceId } : detail)}
                       onUpdated={() => afterEdit(detail.id)} onNavigate={setId}
@@ -563,7 +578,14 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         <LibraryTransfer api={api} picks={picks} total={page?.total} onClose={() => setPanel(undefined)}
           onInspect={entry => { setPanel(undefined); setId(entry) }} onUpdated={() => refresh()} />}
       {panel === 'comparison' &&
-        <ComparisonView api={api} picks={picks} onClose={() => setPanel(undefined)} onOriginal={ref => setOriginal({ ref, sourceId: ref.sourceId, revision: ref.revision })} />}
+        <ComparisonView api={api} picks={picks} onClose={() => setPanel(undefined)}
+          onOpen={(pick, tab) => {
+            if (!state || changing || api.signal.aborted || !state.picks.includes(pick)) return
+            setPanel(undefined)
+            setJump({ owner: state, pick, tab })
+            setId(pick.id)
+          }}
+          onOriginal={ref => setOriginal({ ref, sourceId: ref.sourceId, revision: ref.revision })} />}
       <ConfirmDialog open={!!decide} onClose={() => decide?.(false)} onConfirm={() => decide?.(true)}
         title={t('research.library.endSharingTitle')} body={t('research.library.endSharingBody')}
         cancelLabel={t('common.cancel')} confirmLabel={t('research.library.endSharing')} />

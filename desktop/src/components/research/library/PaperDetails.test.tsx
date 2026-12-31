@@ -24,6 +24,54 @@ const cancel = () => confirm(tr('common.cancel'))
 const intent = { requestId: expect.any(String), expectedRevision: 'rev1' }
 
 describe('PaperDetails', () => {
+  it('distinguishes an index abstract and opens an existing source-linked note from the overview', () => {
+    const paper = detail({ notes: [note()], citation: { title: 'Article', abstract: 'A bibliographic lead', source: 'crossref' } })
+    const { props, api } = setup(paper, [pickOf(paper, paper.attachments[0])])
+    expect(screen.getByText(tr('research.library.abstractLead'))).toBeVisible()
+    const notes = screen.getByRole('region', { name: tr('research.library.linkedNotes') })
+    expect(notes).toHaveTextContent('A claim')
+    expect(notes).toHaveTextContent(tr('research.library.kind.claim'))
+    expect(notes).toHaveTextContent(tr('research.library.readerName'))
+    fireEvent.click(within(notes).getByText(tr('research.library.jumpPage', { page: 7 })))
+    expect(props.onOriginal).toHaveBeenCalledExactlyOnceWith('attachment', verified().ref)
+    expect(props.onChange).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('marks agent hypotheses and never displays the former PDF page as a jump into its replacement', () => {
+    const paper = detail({
+      attachments: [attachment({ revision: 'e'.repeat(64) })],
+      notes: [note({ author: 'agent', kind: 'hypothesis', text: 'An open question' })],
+    })
+    const { props, api } = setup(paper)
+    const notes = screen.getByRole('region', { name: tr('research.library.linkedNotes') })
+    expect(notes).toHaveTextContent(tr('research.library.kind.hypothesis'))
+    expect(notes).toHaveTextContent(tr('research.library.agent'))
+    expect(within(notes).queryByText(tr('research.library.jumpPage', { page: 7 }))).toBeNull()
+    fireEvent.click(within(notes).getByRole('button', {
+      name: tr('research.library.relation.supports') + ' · ' + tr('research.library.verify'),
+    }))
+    expect(props.onOriginal).toHaveBeenCalledExactlyOnceWith('attachment', verified().ref)
+    expect(props.onChange).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('keeps the compared PDF as the reading target when several files share one edition', async () => {
+    const first = attachment()
+    const second = attachment({ sourceId: 'second', revision: 'e'.repeat(64), name: 'Another copy.pdf' })
+    const paper = detail({ attachments: [first, second] })
+    const pick = pickOf(paper, second)
+    const { props, api, rerender } = setup(paper, [pickOf(paper, first), pick])
+    rerender(<PaperDetails {...props} openView={{ tab: 'overview', pick }} />)
+    rerender(<PaperDetails {...props} />)
+    expect(api.post).not.toHaveBeenCalled()
+    const hit = verified(second)
+    api.post.mockResolvedValue({ records: [{ ...hit.anchor, ref: hit.ref, quote: hit.quote }], incomplete: false })
+    fireEvent.click(radio(tr('research.library.readingTab')))
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('read', expect.objectContaining({ sourceId: 'second' }), expect.anything()))
+    expect(props.onChange).not.toHaveBeenCalled()
+  })
+
   it('opens a single available PDF from the reading tab only on an explicit selection', async () => {
     const paper = detail()
     const { props, api } = setup(paper)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowRight, BookMarked, ChevronLeft, ChevronRight, FileText, ListFilter, NotebookPen, Star, X } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -21,6 +21,7 @@ type Props = {
   busy: boolean
   onChange(next: SourceSelection[]): Promise<boolean>
   onFilter(value: CatalogFilter): void
+  onFind?(value: CatalogFilter): void
   onOpen(id: string): void
   onImport(): void
 }
@@ -34,11 +35,32 @@ export function isLibraryEmpty({ catalog, filter, picks, currentId }: Pick<Props
 export const statuses = ['unread', 'reading', 'read', 'paused'] as const
 const textFields = ['folder', 'collection', 'category', 'tag', 'topic', 'author', 'journal', 'conference', 'keyword'] as const
 
-export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange, onFilter, onOpen, onImport }: Props) {
+export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange, onFilter, onFind, onOpen, onImport }: Props) {
   const t = useTranslation()
   const [draft, setDraft] = useState<CatalogFilter>()
   const [text, setText] = useState(filter.query ?? '')
+  const search = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLUListElement>(null)
+  const searchId = useId()
+  const hint = t(filter.fullText ? 'research.library.searchText' : 'research.library.searchMeta')
   useEffect(() => { setText(filter.query ?? '') }, [filter.query])
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      const field = search.current
+      if (!field || event.defaultPrevented || event.key !== '/' || event.isComposing || event.keyCode === 229 || event.repeat ||
+          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+          field.closest('[hidden],[inert],[aria-hidden="true"]') || document.querySelector('[role="dialog"]')) return
+      const target = event.target
+      if (target instanceof HTMLElement && target !== document.body &&
+          (target.closest('input,textarea,select,[contenteditable],[role="textbox"]') ||
+            !field.closest('[data-library-workspace]')?.contains(target))) return
+      event.preventDefault()
+      field.focus()
+      field.select()
+    }
+    document.addEventListener('keydown', focusSearch)
+    return () => document.removeEventListener('keydown', focusSearch)
+  }, [])
   const applied = [
     ...textFields.map(field => ({ field, value: filter[field] && t(`research.library.${field}`) + ' · ' + filter[field] })),
     { field: 'status', value: filter.status && t(`research.library.${filter.status}`) },
@@ -66,12 +88,30 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
   return (
     <>
       <div className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-[var(--color-border)] px-3 py-3">
-        <form role="search" className="flex items-center gap-1.5" onSubmit={event => { event.preventDefault(); update({}) }}>
-          <SearchField value={text} onChange={setText} label={t('research.library.search')} maxLength={512}
+        <form role="search" aria-description={t('research.library.searchKeys')} className="flex items-center gap-1.5"
+          onSubmit={event => { event.preventDefault(); update({}) }}>
+          <SearchField id={searchId} ref={search} value={text} onChange={setText} label={t('research.library.search')} maxLength={512}
+            aria-keyshortcuts="/" trailing={
+              <label htmlFor={searchId} title={t('research.library.searchKeys')} className="pointer-events-auto cursor-text">
+                <kbd aria-hidden="true" className="font-mono text-xs">/</kbd>
+              </label>
+            }
+            onNavigate={direction => {
+              const rows = results.current?.querySelectorAll<HTMLButtonElement>('li > button')
+              if (rows && text.trim() === (filter.query ?? '')) rows[direction === 'down' ? 0 : rows.length - 1]?.focus()
+            }}
+            onKeyDown={event => {
+              const query = text.trim()
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || !query) return
+              event.preventDefault()
+              if (event.repeat) return
+              const first = catalog?.records[0]
+              if (query === filter.query && first) onOpen(first.id)
+              else (onFind ?? onFilter)({ ...filter, query, offset: 0 })
+            }}
             size="md" containerClassName="min-w-0 flex-1" clearLabel={t('common.clearSearch')}
             onClear={() => { setText(''); update({ query: undefined }) }}
-            placeholder={t(filter.fullText ? 'research.library.searchText' : 'research.library.searchMeta')}
-            title={t(filter.fullText ? 'research.library.searchText' : 'research.library.searchMeta')} />
+            placeholder={hint} title={hint} />
           <IconButton type="submit" size="md" label={t('research.library.search')} icon={<ArrowRight size={15} strokeWidth={1.75} />} bordered />
           <IconButton size="md" pressed={count > 0} label={t('research.library.filters')} icon={<ListFilter size={16} strokeWidth={1.75} />}
             onClick={() => setDraft({ ...filter })} />
@@ -107,7 +147,7 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
               action={{ label: t(noMatches ? 'research.library.reset' : 'research.library.import'),
                 onClick: () => noMatches ? (setText(''), onFilter({})) : onImport() }} />
           ) : (
-            <ul className="space-y-0.5 p-1.5">
+            <ul ref={results} className="space-y-0.5 p-1.5">
               {catalog.records.map((paper, index) => {
                 const name = titleOf(paper) || t('research.library.untitled')
                 const files = paper.attachments.filter(a => !a.revoked)
@@ -118,6 +158,8 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
                   ? files.find(file => file.sourceId === match.sourceId && file.revision === match.revision)
                   : undefined
                 const active = paper.id === currentId
+                const toggle = () => void onChange(picked ? picks.filter(p => p.id !== paper.id)
+                  : [...picks.filter(p => p.id !== paper.id), pickOf(paper, files.length === 1 ? files[0] : undefined)])
                 const byline = [c.year, c.authors?.join('、'), c.journal || c.conference || (c.title ? c.doi || c.arxiv : '')]
                   .filter(Boolean).join(' · ')
                 return (
@@ -127,11 +169,15 @@ export function CatalogPane({ catalog, filter, currentId, picks, busy, onChange,
                       : 'hover:bg-[var(--color-surface-hover)]'}`}>
                     <Checkbox label={t('research.library.selectItem', { name })} labelHidden checked={picked}
                       containerClassName="mt-1 p-2" size="sm" disabled={busy}
-                      onChange={() => void onChange(picked ? picks.filter(p => p.id !== paper.id)
-                        : [...picks.filter(p => p.id !== paper.id), pickOf(paper, files.length === 1 ? files[0] : undefined)])} />
-                    <button type="button" title={name} aria-current={active || undefined} onClick={() => onOpen(paper.id)}
+                      onChange={toggle} />
+                    <button type="button" title={name} aria-current={active || undefined} aria-keyshortcuts="Space" onClick={() => onOpen(paper.id)}
                       onKeyDown={event => {
-                        if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+                        if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return
+                        if (event.key === ' ') {
+                          event.preventDefault()
+                          if (!busy && !event.repeat) toggle()
+                          return
+                        }
                         const next = event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1
                           : event.key === 'Home' ? 0 : event.key === 'End' ? catalog.records.length - 1 : undefined
                         if (next === undefined) return
