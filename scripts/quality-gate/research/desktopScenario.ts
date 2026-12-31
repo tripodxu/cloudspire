@@ -28,7 +28,8 @@ const pairedTrial = process.argv.length === 3 && process.argv[2] === '--trial-pa
 const draftTrial = process.argv.length === 3 && process.argv[2] === '--trial-draft'
 const assistantCompute = process.argv.length === 3 && process.argv[2] === '--assistant-compute'
 const assistantOnly = assistantCompute || process.argv.length === 3 && process.argv[2] === '--assistant'
-const questionOnly = process.argv.length === 3 && process.argv[2] === '--assistant-question'
+const blockedOnly = process.argv.length === 3 && process.argv[2] === '--assistant-blocked'
+const questionOnly = blockedOnly || process.argv.length === 3 && process.argv[2] === '--assistant-question'
 const folderOnly = process.argv.length === 3 && process.argv[2] === '--assistant-folder'
 const memoryOnly = process.argv.length === 3 && process.argv[2] === '--assistant-memory'
 const treeOnly = process.argv.length === 3 && process.argv[2] === '--tree'
@@ -597,7 +598,7 @@ async function assistantFolderOnly() {
 }
 
 async function assistantQuestionOnly() {
-  const { question, objective, paperTitle, repoName } = await import('./desktopQuestion')
+  const { question, blockedQuestion, blockedAnswer, objective, paperTitle, repoName } = await import('./desktopQuestion')
   const off = { papers: false, github: false, brainstorm: false }
   const active = { papers: true, github: true, brainstorm: true }
   const group = await researchNav()
@@ -619,7 +620,7 @@ async function assistantQuestionOnly() {
   await observe('before ordinary question', off)
   await activate(toggle, 'Space')
   await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
-  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, question)
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, blockedOnly ? blockedQuestion : question)
   await step('wait', 'button[aria-label="Run"]:not(:disabled)')
   await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
   await wait(contains(plan + ' ol[aria-label="拟进行"]', '盘点资料，核对来源和可用范围') +
@@ -631,6 +632,17 @@ async function assistantQuestionOnly() {
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
   await observe('question and automatic sources', active, 0, 'offline')
   await shot('question-receipt')
+  if (blockedOnly) {
+    // Glob is a separate read-only tool. Only plan, inspect and review
+    // contribute to the study count. Never accept prose as a verdict badge.
+    await wait(contains(plan + ' span[role="status"]', '1 项中 1 项待补') +
+      ' && ' + contains(plan + ' ol li', '受阻') + ' && ' + contains(plan, '已收到 3 条研究回执') +
+      ' && !' + contains(plan, '记录已核对') + ' && ' + contains('body', blockedAnswer) +
+      ' && ' + shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
+    await observe('CSV search empty, review blocked, no imports', active, 0, 'offline')
+    await shot('question-blocked')
+    return
+  }
   await activate(one(sources + ' button[aria-expanded="false"]'))
   await wait([paperTitle, repoName, '引用前需核对原文或代码。', '使用文献', '使用仓库']
     .map(text => contains(sources, text)).join(' && '))

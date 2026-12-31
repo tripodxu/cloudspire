@@ -5,20 +5,24 @@ import { discoverRepositories } from '../../../src/server/services/research/gith
 import { fixtureRuntime } from '../../../src/server/services/research/github/github.fixture'
 import { prepareDiscovery } from '../../../src/server/services/research/researchDiscovery'
 import { runStudyAction, studyInput } from '../../../src/tools/ResearchStudyTool/study'
+import { requestsAnalysis } from '../../../src/tools/ResearchStudyTool/analysisRequest'
 import type { Message } from '../../../src/types/message'
 import type { MockRequest } from '../mock-llm/scriptedModel'
 import {
-  paperTitle, question, questionNetwork, questionReply, repositoryResponse, repoName, verifyQuestion,
+  blockedQuestion, paperTitle, question, questionNetwork, questionReply, repositoryResponse, repoName, verifyQuestion,
 } from './desktopQuestion'
 
-test('an ordinary question reaches both offline catalogues and needs a matching successful plan receipt', async () => {
+async function discover(prompt: string) {
+  const { planResearch } = await import('../../../desktop/src/pages/research/assistant/intent.js')
+  expect(planResearch({ text: prompt, enabled: true, reuse: false, workDir: '/fixture/project', attachments: [] }))
+    .toMatchObject({ type: 'agent' })
   const { state, runtime } = fixtureRuntime()
   state.override = repositoryResponse
   const events: string[] = []
   let now = 1000
   const transport = questionNetwork((async () => { throw Error('Unexpected HTTP') }) as unknown as typeof fetch,
     true, event => events.push(event))
-  const base = withResearchGuidance(question)
+  const base = withResearchGuidance(prompt)
   const content = await prepareDiscovery('offline', base, new AbortController().signal, {
     grant: async () => new AbortController().signal,
     papers: (term, signal) => discoverPapers(term, signal, { transport, now: () => now }),
@@ -30,8 +34,14 @@ test('an ordinary question reaches both offline catalogues and needs a matching 
   expect(index?.repositories.map(row => row.name)).toEqual([repoName])
   expect(state.requests).toHaveLength(1)
   expect(state.credentials).toBe(0)
-  const tools = [{ name: 'ResearchStudy', description: '中文提问时用中文撰写计划，包含 question、alternative、test。' }]
+  const tools = [{ name: 'ResearchStudy', description: '中文提问时用中文撰写计划，包含 question、alternative、test。' }, { name: 'Glob' }]
   const request: MockRequest = { messages: [{ role: 'user', content: [{ type: 'text', text: content }] }], tools }
+  return { base, content, request, tools, events }
+}
+
+test('an ordinary question reaches both offline catalogues and needs a matching successful plan receipt', async () => {
+  const { base, content, request, tools, events } = await discover(question)
+  expect(requestsAnalysis(content)).toBeFalse()
   const reply = questionReply(request)
   if (reply.kind !== 'message' || reply.content[0]?.type !== 'tool_use') throw Error('Expected a tool invocation')
   const call = reply.content[0]
@@ -55,6 +65,51 @@ test('an ordinary question reaches both offline catalogues and needs a matching 
   for (const plain of [question, base]) {
     expect(() => verifyQuestion([{ tools, messages: [{ role: 'user', content: plain }] }, next()], events)).toThrow('catalogues')
   }
+})
+
+test('missing observations require a real plan, an empty CSV search, inspection and an unlinked blocked review in order', async () => {
+  const { request, content, events } = await discover(blockedQuestion)
+  expect(requestsAnalysis(content)).toBeTrue()
+  const history = [{ type: 'user', uuid: crypto.randomUUID(), message: { role: 'user', content } }] as Message[]
+  const requests = [request]
+  for (const action of ['plan', 'Glob', 'inspect', 'review']) {
+    const prior = requests.at(-1)!
+    const reply = questionReply(prior, true)
+    if (reply.kind !== 'message' || reply.content[0]?.type !== 'tool_use') throw Error('Missing ' + action)
+    const call = reply.content[0]
+    expect(reply.content).toHaveLength(1)
+    expect(call.name).toBe(action === 'Glob' ? 'Glob' : 'ResearchStudy')
+    if (action === 'Glob') expect(call.input).toEqual({ pattern: '*.csv' })
+    else expect(call.input.action).toBe(action)
+    const result = action === 'Glob' ? 'No files found' : runStudyAction(studyInput.parse(call.input), history)
+    const receipt = { type: 'tool_result', tool_use_id: call.id, content: typeof result === 'string' ? result : JSON.stringify(result) }
+    const assistant = { role: 'assistant', content: [call] }
+    const user = { role: 'user', content: [receipt] }
+    const uuid = crypto.randomUUID()
+    history.push({ type: 'assistant', uuid, message: assistant } as Message,
+      { type: 'user', uuid: crypto.randomUUID(), sourceToolAssistantUUID: uuid, message: user } as Message)
+    requests.push({ ...prior, messages: [...prior.messages!, assistant, user] })
+  }
+  const [first, planned, empty, inventory, partial] = requests
+  expect(verifyQuestion(requests, events, true)).toMatchObject({ planned: true, globMatches: 0, review: 'partial', blocked: 1 })
+  expect(questionReply(partial!, true)).toMatchObject({ stopReason: 'end_turn' })
+  const changed = (row: MockRequest, patch: object) => {
+    const messages = row.messages!
+    const last = messages.at(-1)!
+    if (!Array.isArray(last.content)) throw Error('Missing result')
+    return { ...row, messages: [...messages.slice(0, -1), { ...last, content: [{ ...last.content[0], ...patch }] }] }
+  }
+  for (const wrong of [changed(empty!, { content: 'station.csv' }), changed(empty!, { is_error: true }),
+    changed(empty!, { tool_use_id: 'wrong' }), changed(empty!, { type: 'text' })]) {
+    expect(questionReply(wrong, true)).toMatchObject({ stopReason: 'end_turn' })
+    expect(() => verifyQuestion([first!, planned!, wrong, inventory!, partial!], events, true)).toThrow()
+  }
+  for (const invalid of [requests.slice(0, -1), [...requests, partial!], [first!, planned!, inventory!, empty!, partial!],
+    [...requests, changed(empty!, { is_error: true })],
+    [...requests.slice(0, -1), changed(partial!, { content: '已受阻' })]]) {
+    expect(() => verifyQuestion(invalid, events, true)).toThrow()
+  }
+  expect(() => verifyQuestion(requests, events)).toThrow()
 })
 
 test('question network only forwards loopback and never follows redirects or forwards unexpected reads', async () => {

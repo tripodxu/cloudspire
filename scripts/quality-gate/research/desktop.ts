@@ -14,6 +14,7 @@ const help = `Research desktop verification (from the integration root)
   bun --no-env-file scripts/quality-gate/research/desktop.ts --trial-draft
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-question
+  bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-blocked
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-folder
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-memory
   bun --no-env-file scripts/quality-gate/research/desktop.ts --assistant-compute
@@ -32,6 +33,8 @@ No arguments only shows this text. --self-test parses fixture code without start
   isolation and a narrow dark-mode reload of the saved tree without renewing paper access.
 --assistant-question checks a single natural-language weather question, its automatic source candidates,
   a real CLI study plan and the matching receipt. The model and both public catalogues are offline fixtures.
+--assistant-blocked checks a calculation request in an isolated project without CSV files. The real CLI
+  must search the project, inspect the result and return a partial review with a blocked objective.
 --assistant-folder checks a local directory search and a version-bound script excerpt via the main composer.
   Uses temporary engineering fixtures, no model replies or public services. Captures planning, inventory and reading.
 --assistant-memory checks session memory in the sidebar before and after a visit to Scheduled, then disables it and reloads.
@@ -49,7 +52,7 @@ Original focused commands (separate isolated runs, never started by this launche
   bun --no-env-file run scripts/quality-gate/mock-llm/index.ts --only mock-github-review
   bun --no-env-file run check:desktop-ui-smoke`
 
-type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-folder' | 'assistant-memory' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
+type Mode = 'help' | 'self-test' | 'preview' | 'trial' | 'trial-paired' | 'trial-draft' | 'assistant' | 'assistant-question' | 'assistant-blocked' | 'assistant-folder' | 'assistant-memory' | 'assistant-compute' | 'tree' | 'both' | 'permission' | 'sources' | 'appearance'
 export function parse(args: string[]): Mode {
   if (!args.length || args.length === 1 && args[0] === '--help') return 'help'
   if (args.length === 1 && args[0] === '--self-test') return 'self-test'
@@ -59,6 +62,7 @@ export function parse(args: string[]): Mode {
   if (args.length === 1 && args[0] === '--trial-draft') return 'trial-draft'
   if (args.length === 1 && args[0] === '--assistant') return 'assistant'
   if (args.length === 1 && args[0] === '--assistant-question') return 'assistant-question'
+  if (args.length === 1 && args[0] === '--assistant-blocked') return 'assistant-blocked'
   if (args.length === 1 && args[0] === '--assistant-folder') return 'assistant-folder'
   if (args.length === 1 && args[0] === '--assistant-memory') return 'assistant-memory'
   if (args.length === 1 && args[0] === '--assistant-compute') return 'assistant-compute'
@@ -81,6 +85,8 @@ async function selfTest() {
   assert.equal(parse(['--trial-draft']), 'trial-draft')
   assert.equal(parse(['--assistant']), 'assistant')
   assert.equal(parse(['--assistant-question']), 'assistant-question')
+  assert.equal(parse(['--assistant-blocked']), 'assistant-blocked')
+  assert.throws(() => parse(['--assistant-question', '--assistant-blocked']))
   assert.equal(parse(['--assistant-folder']), 'assistant-folder')
   assert.equal(parse(['--assistant-memory']), 'assistant-memory')
   assert.throws(() => parse(['--assistant-memory', '--assistant-question']))
@@ -154,7 +160,8 @@ export function installedBrowser() {
 
 async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   const mode = scenario === 'assistant-compute' ? 'assistant' : scenario
-  const question = mode === 'assistant-question' ? await import('./desktopQuestion') : undefined
+  const blocked = mode === 'assistant-blocked'
+  const question = mode === 'assistant-question' || blocked ? await import('./desktopQuestion') : undefined
   const folderMode = mode === 'assistant-folder' ? await import('./desktopFolder') : undefined
   const memory = mode === 'assistant-memory'
   const realCli = !!question || memory
@@ -236,11 +243,14 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
   let upstream: import('../mock-llm/server').MockLlmServer | undefined
   try {
     if (question) upstream = (await import('../mock-llm/server')).startMockLlmServer(async request => {
-      const reply = question.questionReply(request)
+      const reply = question.questionReply(request, blocked)
       // Do not race the renderer with a zero-latency scripted tool call.
       if (reply.kind === 'message' && reply.stopReason === 'tool_use') {
+        const call = reply.content[0]
+        const afterPlan = call?.type === 'tool_use' && call.name === 'Glob'
+        const screenshot = join(out, afterPlan ? 'question-receipt.png' : 'question-planning.png')
         const deadline = Date.now() + 12_000
-        while (!existsSync(join(out, 'question-planning.png')) && Date.now() < deadline) await Bun.sleep(50)
+        while (!existsSync(screenshot) && Date.now() < deadline) await Bun.sleep(50)
       }
       return reply
     })
@@ -348,7 +358,8 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         writeFileSync(join(out, 'folder-checks.json'), JSON.stringify(folder.verify()) + '\n')
       } else if (question && upstream) {
         const events = readFileSync(join(sandbox.home, 'question-network.log'), 'utf8').trim().split('\n')
-        const result = question.verifyQuestion(upstream.requests.map(row => row.body), events)
+        const result = question.verifyQuestion(upstream.requests.map(row => row.body), events, blocked)
+        if (blocked) assert.ok(existsSync(join(out, 'question-blocked.png')), 'Missing blocked review screenshot')
         assert.equal(state.requests.length, 1, 'Expected one anonymous repository search and no subscriptions')
         const [search] = state.requests
         assert.ok(search && search.method === 'GET' && !search.auth && search.path.startsWith('/search/repositories?'))

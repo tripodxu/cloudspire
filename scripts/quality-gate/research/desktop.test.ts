@@ -26,9 +26,12 @@ import { en } from '../../../desktop/src/i18n/locales/en.js'
 import { zh } from '../../../desktop/src/i18n/locales/zh.js'
 
 test('the short question run is opt-in and cannot be combined with other desktop scenarios', () => {
-  expect(parse(['--assistant-question'])).toBe('assistant-question')
-  expect(() => parse(['--assistant-question', '--assistant'])).toThrow()
-  expect(() => parse(['--full', '--only', 'assistant-question'])).toThrow()
+  for (const mode of ['assistant-question', 'assistant-blocked']) {
+    expect(parse(['--' + mode])).toBe(mode)
+    expect(() => parse(['--' + mode, '--assistant'])).toThrow()
+    expect(() => parse(['--full', '--only', mode])).toThrow()
+  }
+  expect(() => parse(['--assistant-question', '--assistant-blocked'])).toThrow()
 })
 
 test('session memory smoke requires its own flag and never joins a model or folder scenario', () => {
