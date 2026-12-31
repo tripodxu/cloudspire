@@ -1103,6 +1103,35 @@ test('empirical handoff reports the actual evidence links and does not erase bou
   expect(withStudyPlanning(updated)).toBe(updated)
 })
 
+test('an active empirical plan routes a usable table to calculation before review or file delivery', () => {
+  const empirical = requestTurn('用样本数据测算变化并复核。')
+  const data = 'member,t,wind\nsecret,2021-01-01T01:00Z,11\nsecret,2021-01-01T02:00Z,14'
+  const table = pair('r', 'mcp__study__read', {}, JSON.stringify({
+    name: 'private.csv', text: data, sha256: createHash('sha256').update(data).digest('hex'), offset: 0, next: null,
+  }))
+  const listing = pair('list', 'mcp__study__list', {}, 'available')
+  const inspect = pair('i', 'ResearchStudy', { action: 'inspect' }, JSON.stringify({ action: 'inspect', status: 'working' }))
+  const attempt = pair('run', 'ResearchStudy', { action: 'series' }, JSON.stringify({ action: 'series', status: 'revise' }))
+  const dataPlan = pair('dp', 'ResearchStudy', { action: 'plan', purpose: 'analysis', deliverable: 'data',
+    objectives: [{ id: 'a', question: 'sample question', test: 'calculate', alternative: 'scope' }] },
+    JSON.stringify({ action: 'plan', status: 'planned', objectives: ['a'] }))
+  const rows = [empirical, ...planned, ...listing, ...table] as Message[]
+  const id = collectStudyReceipts(rows).receipts.at(-1)!.id
+  const guidance = (messages: unknown[], turns = 5, retry = false) =>
+    JSON.stringify(withStudyReminder(messages as Message[], fileTools, undefined, turns, retry).at(-1))
+  for (const candidate of [rows, [...rows, ...inspect], [empirical, ...dataPlan, ...listing, ...table, ...inspect]]) {
+    const note = guidance(candidate)
+    expect(note).toContain(id)
+    expect(note).toContain('series.where')
+    expect(note).toContain('series.change')
+    expect(note).not.toMatch(/secret|private\.csv|wind|2021-01-01/)
+  }
+  expect(guidance(rows, 2)).not.toContain('series.change')
+  expect(guidance(rows, 6, true)).not.toContain('series.change')
+  expect(guidance([...rows, ...attempt, ...inspect])).not.toContain('series.change')
+  expect(guidance([requestTurn('只给思路，别实际跑'), ...rows.slice(1)])).not.toContain('series.change')
+})
+
 test('after a listing, the first measured table advances an explicit empirical task without repeating private data', () => {
   const start = requestTurn('用这份表计算日变化，说明局限。')
   const list = pair('list', 'mcp__study__list', {}, 'private materials')

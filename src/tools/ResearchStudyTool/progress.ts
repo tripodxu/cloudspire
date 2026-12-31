@@ -486,7 +486,19 @@ export function withStudyReminder(
   const roomForBoth = remaining === undefined || remaining >= 5 // evidence, write, readback, report review, answer
   const evidenceFirst = beforeWrite && roomForBoth && !checkpoints.some(row => (row.input as { action?: string }).action === 'review')
   const repairFirst = beforeWrite && (changed.length > 0 || (action === 'review' && status === 'revise'))
-  const file = evidenceFirst || repairFirst ? undefined : nextFile
+  // Use the existing request, before the model substitutes an inventory
+  // summary for a requested measurement. Leave room for an actual file if
+  // one was requested. A failed operation, active correction or earlier test
+  // always retains its own recovery path.
+  const ready = planned?.purpose === 'analysis' && !truncated && !pending && !recovering &&
+    !retryStudy && !discardedWrite && !nextFile?.blocked && !history.reviewFailures?.length &&
+    (remaining === undefined || remaining >= (nextFile ? 5 : 3)) &&
+    checkpoints.every(entry => entry === plan || (entry.input as { action?: string }).action === 'inspect') &&
+    receipts.every(r => r.state === 'ok' && r.kind !== 'write' && r.kind !== 'delegate' && r.kind !== 'command') &&
+    requestsAnalysis(currentPrompt(rows))
+  const tables = ready ? [...sources.values()].reverse().filter(t => t.kind === 'read' && t.complete)
+    .slice(0, 3).filter(measuredTable) : []
+  const file = evidenceFirst || repairFirst || tables.length ? undefined : nextFile
   const compactDocument = beforeWrite && !!file && (remaining === undefined || remaining >= 4)
   const laterWrite = reviewed && write?.state === 'ok' && write.index > latest.started
   if (remaining !== 1 && !file && reviewed && !laterWrite) return rows
@@ -573,6 +585,9 @@ export function withStudyReminder(
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
+      : tables.length ? 'Use ResearchStudy to compute before review. Original table source IDs: ' + tables.map(t => t.id).join(', ') +
+        '. For a time series use action=series. Use series.where to select a single object or run in a mixed table, series.at for readings and series.change for a difference over time. For paired data use analyze. ' +
+        'A file summary or excerpt cannot check a calculation. Cite the resulting metric, retain one-sample limits, or identify the exact mismatch if neither test applies. Only save a file if requested.'
       : evidenceFirst ? 'Review the evidence before drafting. Once the necessary originals are available, make one short ResearchStudy review now. ' +
         'Cover each plan ID once. Use deliveries: [] for this evidence check only. Match each phrase to its original receipt, title and identifier. ' +
         'Keep separate turns for writing, readback, reviewing the document and answering.'
