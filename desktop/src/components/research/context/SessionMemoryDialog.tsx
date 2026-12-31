@@ -36,9 +36,23 @@ function supportsMemory(session?: SessionListItem | null) {
     session.runtimeProviderId !== 'antigravity-acp'
 }
 
+// The sidebar, settings and the in-chat panel own separate dialogs. Share
+// invalidations only, never a cached choice, credentials or a one-shot grant.
+type MemoryChange = 'changing' | 'refresh' | 'unconfirmed' | Pick<SessionMemory, 'revision' | 'memoryRevision' | 'pending'>
+const observers = new Set<(scope: AbortSignal, id: string, change: MemoryChange) => void>()
+
+export function watchSessionMemory(sessionId: string, onChange: (change: MemoryChange) => void) {
+  const current = connectionSignal()
+  const observer = (scope: AbortSignal, id: string, change: MemoryChange) => {
+    if (current === scope && !scope.aborted && id === sessionId) onChange(change)
+  }
+  observers.add(observer)
+  return () => { observers.delete(observer) }
+}
+
 // Opening a menu or browsing project memories does not read the research API.
 // Forget the target on a session or server switch, even if the IDs later match.
-export function useSessionMemoryDialog(onDismiss?: () => void) {
+export function useSessionMemoryDialog() {
   const generation = useServerConnectionStore(s =>
     s.activeMode === 'local' && !s.switching ? s.switchGeneration : null,
   )
@@ -79,10 +93,8 @@ export function useSessionMemoryDialog(onDismiss?: () => void) {
         sessionId={target.id}
         title={session.title}
         server={target.server}
-        onClose={() => {
-          setTarget(null)
-          onDismiss?.()
-        }}
+        scope={target.scope}
+        onClose={() => setTarget(null)}
       />
     ) : null,
   }
@@ -122,10 +134,11 @@ function hasPendingMessages(chat?: PerSessionState) {
   ))
 }
 
-function SessionMemoryDialog({ sessionId, title, server, onClose }: {
+function SessionMemoryDialog({ sessionId, title, server, scope, onClose }: {
   sessionId: string
   title: string
   server: string
+  scope: AbortSignal
   onClose: () => void
 }) {
   const t = useTranslation()
@@ -140,16 +153,24 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
   const [error, setError] = useState<'conflict' | 'unavailable' | 'interrupted' | null>(null)
   const request = useRef<{ controller: AbortController; action: Action; closeAfterSuccess: boolean } | null>(null)
 
+  function notify(change: MemoryChange) {
+    for (const observer of [...observers]) observer(scope, sessionId, change)
+  }
+
   function dismiss() {
     // Closing immediately after a click must not cancel the user's choice.
     // A failed switch stays visible. A session/server change still cancels it.
     if (request.current?.action === 'standard' || request.current?.action === 'billion-context') {
       request.current.closeAfterSuccess = true
     }
-    else onClose()
+    else {
+      if (expanded && !request.current && !error) notify('refresh')
+      onClose()
+    }
   }
 
   function invalidate(reason: 'interrupted' | 'unavailable') {
+    notify('unconfirmed')
     setHistory('closed')
     setState(null)
     setError(reason)
@@ -164,9 +185,11 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
     setHistory('closed')
     setError(null)
     setBusy(action)
+    const writing = action !== 'read'
+    if (action === 'standard' || action === 'billion-context') notify('changing')
     try {
       const { researchContextApi } = await import('@/api/researchContext')
-      if (signal.aborted) return
+      if (signal.aborted || scope.aborted) return
       if (server !== getBaseUrl()) throw new Error('Server changed')
       // A queued message may have arrived while the request module loaded.
       if (action === 'authorize' && hasPendingMessages(useChatStore.getState().sessions[sessionId])) return
@@ -175,12 +198,15 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
         : action === 'authorize'
           ? await researchContextApi.authorize(state!, signal)
           : await researchContextApi.select(state!, action, signal)
-      if (signal.aborted) return
+      if (signal.aborted || scope.aborted) return
       if (server !== getBaseUrl()) throw new Error('Server changed')
+      if (writing || error) notify('refresh')
+      else notify({ revision: next.revision, memoryRevision: next.memoryRevision, pending: next.pending })
       if (pending.closeAfterSuccess) return onClose()
       setState(next)
     } catch (reason) {
-      if (signal.aborted) return
+      if (signal.aborted || scope.aborted) return
+      notify('unconfirmed')
       setState(null)
       setError(reason instanceof ApiError && reason.status === 409 ? 'conflict' : 'unavailable')
     } finally {
@@ -194,6 +220,7 @@ function SessionMemoryDialog({ sessionId, title, server, onClose }: {
   useEffect(() => {
     void submit('read')
     return () => {
+      if (request.current && request.current.action !== 'read') notify('unconfirmed')
       request.current?.controller.abort()
       request.current = null
     }

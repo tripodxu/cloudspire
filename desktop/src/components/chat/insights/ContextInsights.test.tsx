@@ -1,9 +1,11 @@
 import { createRef } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { api, ApiError, getBaseUrl, setAuthToken, setBaseUrl } from '@/api/client'
 import { ContextUsageIndicator, type ContextUsageIndicatorHandle } from '@/components/chat/ContextUsageIndicator'
+import { useSessionMemoryDialog } from '@/components/research/context/SessionMemoryDialog'
+import { Button } from '@/components/ui/Button'
 import { useChatStore } from '@/stores/chatStore'
 import { useContextUsageStore } from '@/stores/contextUsageStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -105,6 +107,153 @@ it('shows the parked memory choice alongside chat and re-checks it only after a 
     cleanup()
     useSessionStore.setState(previous)
   }
+})
+
+describe('sidebar memory changes alongside an open insights panel', () => {
+  function Sidebar({ id }: { id: string }) {
+    const memory = useSessionMemoryDialog()
+    return <><Button onClick={() => memory.open(id)}>Sidebar memory</Button>{memory.dialog}</>
+  }
+
+  function receipt(memory: string, id = 's1', pending = false, insights = true) {
+    const base = owner(insights, memory)
+    return { ...base, sessionId: id, available: ['insights', 'memory'], pending, authorized: false, authorizedUntil: null,
+      moduleRevisions: { ...base.moduleRevisions, memory }, selection: { ...base.selection, memory } }
+  }
+
+  beforeEach(() => {
+    const previous = useSessionStore.getState()
+    setBaseUrl('http://127.0.0.1:45678')
+    setAuthToken('fixture-only')
+    useSessionStore.setState({ activeSessionId: 's1', sessions: ['s1', 's2'].map(id => ({
+      id, title: id, messageCount: 2, createdAt: '', modifiedAt: '', projectPath: '/test', workDir: '/test', workDirExists: true,
+    })) })
+    return () => {
+      cleanup()
+      useSessionStore.setState(previous)
+    }
+  })
+
+  async function setup(initial: string, id = 's1', insights = true) {
+    let current = receipt(initial, 's1', false, insights)
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === selectionPath) return current as never
+      if (path === '/api/research/selection/s2') return receipt('standard', 's2') as never
+      if (path.startsWith('/api/research/context/s1/state?')) return {
+        version: 1, sessionId: 's1', revision: 'history', gap: false, nextAfter: null, events: [], plan: [],
+        actions: ['pin'], recent: [{ foldable: true, canPreview: true, excerpt: 'Prior evidence', tools: [],
+          ref: { kind: 'session', scopeId: 'scope', sourceId: 's1', unitId: 'unit', revision: 'unit-1',
+            start: 0, end: 10, digest: 'a'.repeat(64), version: 1 } }],
+      } as never
+      return inspection as never
+    })
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+      const authorizedUntil = Date.now() + 300_000
+      Object.assign(current, { authorized: true, authorizedUntil, revision: 'after-grant',
+        moduleRevisions: { ...current.moduleRevisions, memory: 'grant' } })
+      return { version: 1, sessionId: 's1', authorized: true, authorizedUntil, revision: 'grant' } as never
+    })
+    let finish!: (reply: unknown) => void
+    const patch = vi.spyOn(api, 'patch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    render(<><Sidebar id={id} /><ContextUsageIndicator onClosePanel={vi.fn()} sessionId="s1" messageCount={2} chatState="idle" /></>)
+    const badge = await screen.findByRole('button', { name: initial === 'standard' ? 'Standard' : 'Billion Context' }, { timeout: 5000 })
+    return {
+      badge, post, patch, reads: () => get.mock.calls.filter(([path]) => path === selectionPath).length,
+      replace(next: typeof current) { current = next },
+      async choose(name: string) {
+        fireEvent.click(screen.getByRole('button', { name: 'Sidebar memory' }))
+        fireEvent.click(await screen.findByRole('radio', { name }))
+        await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+      },
+      async resolve(next: typeof current) {
+        if (next.sessionId === 's1') current = next
+        await act(async () => finish(next))
+      },
+    }
+  }
+
+  it('shows the confirmed pending choice after an immediate close without issuing a grant', async () => {
+    const view = await setup('standard')
+    await view.choose('Billion Context')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('button', { name: /Billion Context/ })).toBeNull()
+    await view.resolve(receipt('billion-context', 's1', true))
+    expect(await screen.findByRole('button', { name: /Billion Context.*Awaiting CLI/ })).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(view.post).not.toHaveBeenCalled()
+  })
+
+  it('returns to Standard without turning on insights or waiting for the next user message', async () => {
+    const view = await setup('billion-context', 's1', false)
+    await view.choose('Standard')
+    await view.resolve(receipt('standard', 's1', false, false))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('button', { name: 'Standard' })).toBeVisible()
+    expect(screen.getByRole('switch')).not.toBeChecked()
+    expect(view.post).not.toHaveBeenCalled()
+  })
+
+  it('accepts a fresh dialog read after CLI changes without replaying a write', async () => {
+    const view = await setup('billion-context')
+    view.replace(receipt('standard'))
+    fireEvent.click(view.badge)
+    expect(await screen.findByRole('radio', { name: 'Standard', checked: true })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('button', { name: 'Standard' })).toBeVisible()
+    expect(view.patch).not.toHaveBeenCalled()
+    expect(view.post).not.toHaveBeenCalled()
+  })
+
+  it('uses the new revision after a grant without requesting the grant twice', async () => {
+    const view = await setup('billion-context')
+    fireEvent.click(screen.getByRole('button', { name: 'Sidebar memory' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow for next message' }))
+    expect(await screen.findByText(/authorized for your next message only/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(await screen.findByRole('switch'))
+    expect(view.patch.mock.calls[0]?.[1]).toMatchObject({ module: 'insights', value: false, expectedRevision: 'after-grant' })
+    await view.resolve(receipt('billion-context', 's1', false, false))
+    expect(view.post).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('hides management while revoking and requires a valid receipt (confirmed %s)', async confirmed => {
+    const view = await setup('billion-context')
+    fireEvent.click(screen.getByRole('tab', { name: 'Manage' }))
+    const evidence = await screen.findByText('Prior evidence')
+    await view.choose('Standard')
+    expect(evidence).not.toBeInTheDocument()
+    await view.resolve(receipt('standard', confirmed ? 's1' : 's2'))
+    if (!confirmed) expect(await screen.findByRole('dialog')).toHaveTextContent('Could not confirm')
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    if (confirmed) {
+      expect(await screen.findByRole('button', { name: 'Standard' })).toBeVisible()
+      expect(screen.getByRole('tabpanel')).toHaveTextContent('Management is read-only')
+    } else {
+      expect(screen.queryByRole('tabpanel')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Standard' })).toBeNull()
+    }
+    expect(view.post).not.toHaveBeenCalled()
+  })
+
+  it('ignores a different session even on the same connection', async () => {
+    const view = await setup('standard', 's2')
+    await view.choose('Billion Context')
+    await view.resolve(receipt('billion-context', 's2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(view.badge).toBeVisible()
+    expect(view.reads()).toBe(1)
+  })
+
+  it('ignores a late receipt after a connection replacement', async () => {
+    const view = await setup('standard')
+    await view.choose('Billion Context')
+    act(() => setAuthToken('replacement-fixture'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const before = view.reads()
+    await view.resolve(receipt('billion-context'))
+    expect(view.reads()).toBe(before)
+    expect(screen.queryByRole('button', { name: /Billion Context/ })).toBeNull()
+  })
 })
 
 it('uses ordinary inspection first and fetches no research data or changes until the user chooses the control', async () => {

@@ -210,9 +210,43 @@ async function browserSession(ctx: LiveContext, upstream: MockLlmServer, port: n
       await step('eval', '(' + find + ').click()')
     }
     await view('Context')
-    await step('wait', 'section[aria-label="Context insights"] button[title="Manage session memory"]')
-    await waitText('Billion Context')
+    const panel = 'section[aria-label="Context insights"]'
+    const modeLabel = panel + ' button[title="Manage session memory"]'
+    const displayedMode = (name: 'Standard' | 'Billion Context') => step('wait', '--fn',
+      `document.querySelector('${modeLabel}')?.textContent.trim() === ${JSON.stringify(name)}`)
+    await displayedMode('Billion Context')
     await screenshot('03-context-view')
+    // The sidebar owns a separate dialog. A fresh receipt must update the
+    // already mounted view without a tab switch or another model request.
+    const beforeSidebar = upstream.requests.length
+    const flipFromSidebar = async (next: 'Standard' | 'Billion Context') => {
+      await open()
+      await selectedMode(next === 'Standard' ? 'Billion Context' : 'Standard')
+      await step('click', dialog + ' [role="radio"][aria-checked="false"]')
+      await selectedMode(next)
+      await close()
+      await displayedMode(next)
+    }
+    await flipFromSidebar('Standard')
+    await screenshot('03-sidebar-standard')
+    const insightSwitch = panel + ' [role="switch"]'
+    await step('eval', `document.querySelector('${insightSwitch}').click()`)
+    await step('wait', panel + ' [role="tablist"]')
+    await click('Manage')
+    const management = panel + ' [role="tabpanel"][aria-label="Manage"]'
+    const readOnly = `document.querySelector('${management}')?.innerText.includes('Management is read-only')`
+    await step('wait', '--fn', readOnly)
+    await flipFromSidebar('Billion Context')
+    await step('wait', management + ' input[type="search"]')
+    await screenshot('03-sidebar-enabled')
+    await flipFromSidebar('Standard')
+    await step('wait', '--fn', readOnly + ` && !document.querySelector('${management} input[type="search"]')`)
+    await screenshot('03-sidebar-revoked')
+    await step('eval', `document.querySelector('${insightSwitch}').click()`)
+    await step('wait', '--fn', `document.querySelector('${insightSwitch}')?.checked===false`)
+    await flipFromSidebar('Billion Context')
+    assert.equal(upstream.requests.length, beforeSidebar, 'Switching memory mode contacted the provider')
+    observations.push({ samePanel: true, manageRevoked: true, modelRequests: 0 })
     await view('Chat')
     await open()
     await selectedMode('Billion Context')

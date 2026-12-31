@@ -10,7 +10,7 @@ import { Timeline } from '@/components/chat/insights/Timeline'
 import { failure, type Resource } from '@/components/chat/insights/useResource'
 import { useText } from '@/components/chat/insights/viewModel'
 import { WindowBreakdown } from '@/components/chat/insights/WindowBreakdown'
-import { useSessionMemoryDialog } from '@/components/research/context/SessionMemoryDialog'
+import { useSessionMemoryDialog, watchSessionMemory } from '@/components/research/context/SessionMemoryDialog'
 import { TrajectoryStopButton } from '@/components/trajectory/TrajectoryStopButton'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -134,13 +134,31 @@ export default function ContextInsights({ sessionId, revision, onClose, embedded
     }
   }, [sessionId])
   const refresh = useCallback(() => { void update(undefined, true) }, [update])
-  const memory = useSessionMemoryDialog(refresh)
+  const memory = useSessionMemoryDialog()
   const session = useSessionStore(state => state.sessions.find(item => item.id === sessionId))
 
   useEffect(() => {
     void update()
     return () => request.current?.abort()
   }, [update])
+
+  useEffect(() => watchSessionMemory(sessionId, change => {
+    if (pending.current === 'disable') return
+    // A read may discover a CLI reattachment. Avoid remounting the current
+    // tab merely because another entry opened an unchanged dialog.
+    if (typeof change === 'object' && (!owner || (owner.revision === change.revision &&
+      owner.moduleRevisions.memory === change.memoryRevision && !!owner.pending === change.pending))) return
+    if (change === 'changing') {
+      // Cancel old management reads and previews as soon as revocation
+      // starts. Keep the selected tab so it can become read-only in place.
+      request.current?.abort()
+      setSelection({})
+    } else if (change === 'unconfirmed') {
+      revoke()
+    } else {
+      void update()
+    }
+  }), [sessionId, update, revoke, owner])
 
   // A parked tab is reattached by the first regular turn. Re-read the
   // receipt at that boundary instead of leaving the in-chat badge pending
