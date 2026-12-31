@@ -1033,7 +1033,7 @@ test('real CLI can recover an interrupted literature review before the reserved 
   }
 }, 30_000)
 
-test('real CLI prompts for a compact plan after inventory without replacing the active toolset', async () => {
+test('real CLI requests a plan up front and after the first inventory without replacing the active toolset', async () => {
   const f = fixture()
   const turns: string[] = []
   const available: number[] = []
@@ -1064,11 +1064,14 @@ test('real CLI prompts for a compact plan after inventory without replacing the 
       }),
     }))
     expect(record).toMatchObject({ status: 'completed', evidence: { reviewStatus: 'partial' } })
-    expect(turns.map(turn => turn.includes('Research planning.'))).toEqual([false, true, true, false, false])
-    expect(turns[2]).toContain('one compact plan')
-    expect(record).toMatchObject({ requests: [{}, { planningReminder: true }, { planningReminder: true }, {}, {}] })
+    expect(turns.map(turn => turn.includes('Research planning.'))).toEqual([true, true, false, false, false])
+    expect(turns[0]).toContain('one compact plan')
+    expect(turns[1]).toContain('one compact plan')
     expect(turns[3]).toContain('Active ResearchStudy.')
     if (!('requests' in record)) throw Error('Missing study requests')
+    // Only a marker following a result or a continuation counts in the
+    // gateway diagnostics. The opening user message is not a tool receipt.
+    expect(record.requests.map(row => !!row.planningReminder)).toEqual([false, true, false, false, false])
     expect(record.requests.map(row => row.forcedNoTools)).toEqual([false, false, false, false, true])
     expect(available).toEqual([5, 5, 5, 5, 0])
     expect(JSON.stringify(record)).not.toContain('Research planning.')
