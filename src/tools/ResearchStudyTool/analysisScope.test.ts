@@ -1,16 +1,18 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
-import type { Message } from '../../types/message.js'
+import { createStudyDisplay } from '../../query/studyDisplay.js'
+import type { AssistantMessage, Message } from '../../types/message.js'
+import { studyPublicationFilter } from './publications.js'
 import { runStudyAction, studyInput } from './study.js'
 
-function measurements() {
+function measurements(purpose = 'analysis') {
   const rows = [{ type: 'user', uuid: 'human', message: { content: 'Check both records.' } }] as Message[]
-  function pair(name: string, input: object, output: object) {
+  function pair(name: string, input: object, output: object, content = JSON.stringify(output)) {
     const id = String(rows.length)
     rows.push(...[
       { uuid: 'a' + id, type: 'assistant', message: { content: [{ type: 'tool_use', name, id, input }] } },
       { uuid: 'r' + id, type: 'user', sourceToolAssistantUUID: 'a' + id, toolUseResult: output,
-        message: { content: [{ type: 'tool_result', tool_use_id: id, content: JSON.stringify(output) }] } },
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } },
     ] as Message[])
   }
   function run(input: object) {
@@ -18,7 +20,7 @@ function measurements() {
     pair('ResearchStudy', input, output)
     return output
   }
-  run({ action: 'plan', purpose: 'analysis', objectives: [
+  run({ action: 'plan', purpose, objectives: [
     { id: 'a', question: 'Which records crossed the limit?', test: 'Count exceedances', alternative: 'Missing rows' },
   ] })
   function read(name: string, text: string) {
@@ -36,12 +38,20 @@ function measurements() {
     expect(output.status).toBe('computed')
     return { id: output.id, metric: threshold ? 'threshold.matches' : 'max.value' }
   }
-  function review(basis: object, check: object, claim: string, fields = {}) {
+  function review(basis: object, check: object | undefined, claim: string, fields = {}) {
     return run({ action: 'review', assessments: [
       { id: 'a', verdict: 'supported', basis, check, claim, ...fields },
     ] })
   }
-  return { series, review, read }
+  function report(content: string) {
+    const filePath = '/fixtures/results.md'
+    const lines = content.split('\n')
+    pair('Write', { file_path: filePath, content }, { filePath, content, type: 'create' }, 'Saved.')
+    pair('Read', { file_path: filePath }, { type: 'text', file: {
+      filePath, content, startLine: 1, numLines: lines.length, totalLines: lines.length,
+    } }, lines.map((line, i) => (i + 1) + '\t' + line).join('\n'))
+  }
+  return { series, review, read, report, rows, show: () => studyPublicationFilter(rows)! }
 }
 
 test('two reproduced extremes cannot establish a cause or exclude anomalies', () => {
@@ -116,4 +126,74 @@ test('zero threshold hits support only the tested inequality and not an absolute
     s.series('sample-e', ['1', '4', '5'], { op: 'gt', value: 8 }),
     s.series('sample-f', ['2', '4', '6']),
   ]) expect(s.review(a, other, claim)).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+})
+
+test('the visible analysis cannot append an exclusion or causal conclusion to reviewed scores', () => {
+  const s = measurements()
+  const a = s.series('sample-a', ['1', '3', '4'])
+  const b = s.series('sample-b', ['1', '5', '6'])
+  const supported = '两组峰值分别为 4 和 6。'
+  expect(s.review(a, b, supported).status).toBe('reviewed')
+  const show = s.show()
+  for (const clause of ['因此可排除异常。', '**已证实因果关系**。', '降温导致峰值差异。', '二者的因果关系已被证实。']) {
+    const guarded = show(supported + clause)
+    expect(guarded).toBe(supported + '〔证据不足〕。')
+    expect(show(guarded)).toBe(guarded)
+  }
+  expect(show('The maxima were 4 and 6, so we ruled out all outliers.')).toBe('The maxima were 4 and 6, 〔insufficient evidence〕.')
+  expect(show('The maxima were 4 and 6. Cooling caused the difference.')).toBe('The maxima were 4 and 6. 〔insufficient evidence〕.')
+  const stream = createStudyDisplay(show)
+  for (const [i, text] of [supported + '据此排', '除异', '常。'].entries()) {
+    expect(stream.push({ type: 'assistant', uuid: String(i),
+      message: { content: [{ type: 'text', text }] } } as AssistantMessage)).toEqual([])
+  }
+  const visible = stream.finish().flatMap(row => row.type === 'assistant' ? row.message.content : [])
+  expect(visible.map(block => block.type === 'text' && block.text).join('')).toBe(supported + '〔证据不足〕。')
+  for (const safe of [
+    supported + '这不足以证实因果关系，尚不能排除异常。',
+    '原文写道“已排除异常。”这一说法缺少独立检验。',
+    '反方原文：“降温导致了差异。”',
+    'The claim “Cooling caused the difference” remains untested.',
+    'Can we rule out anomalies?',
+    'Cooling may have caused the difference.',
+    '尚不清楚是否为异常。降温可能导致差异。',
+    '排除异常的证据不足。',
+    'It remains unclear whether warming caused the difference.',
+    '~~~txt\nThe change was caused by cooling.\n~~~',
+  ]) expect(show(safe), safe).toBe(safe)
+})
+
+test('a read-back analysis document needs repair even when its underlying review is sound', () => {
+  const s = measurements()
+  const a = s.series('sample-a', ['1', '3', '4'])
+  const b = s.series('sample-b', ['1', '5', '6'])
+  const claim = 'The maxima were 4 and 6.'
+  for (const added of ['The difference was caused by warming.', '已排除所有异常值。']) {
+    s.report(claim + '\n' + added)
+    const failure = s.review(a, b, claim)
+    expect(failure, added).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+    expect(JSON.stringify(failure)).not.toContain(added)
+  }
+  s.report(claim + '\nThe observations cannot rule out anomalies.')
+  expect(s.review(a, b, claim)).toMatchObject({ status: 'reviewed', readBack: 1 })
+})
+
+test('the delivery guard is specific to current analysis receipts and also applies to qualified reviews', () => {
+  const claim = 'We ruled out all anomalies.'
+  const s = measurements()
+  expect(s.show()(claim)).toBe(claim)
+  const a = s.series('sample-a', ['1', '3', '4'])
+  expect(s.show()(claim)).toBe(claim)
+  expect(s.review(a, undefined, 'One record only.', {
+    verdict: 'inconclusive', limitation: 'No independent sample.',
+  }).status).toBe('partial')
+  expect(s.show()(claim)).toBe('〔insufficient evidence〕.')
+  const next = [...s.rows, { type: 'user', uuid: 'next', message: { content: 'Ordinary chat.' } } as Message]
+  expect(studyPublicationFilter(next)).toBeUndefined()
+  const design = measurements('design')
+  const left = design.series('one', ['2', '3', '5'])
+  const right = design.series('two', ['1', '4', '7'])
+  design.report(claim)
+  expect(design.review(left, right, 'Describe the planned comparison.')).toMatchObject({ status: 'reviewed', readBack: 1 })
+  expect(design.show()(claim)).toBe(claim)
 })

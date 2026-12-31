@@ -690,8 +690,10 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
   // citation in a saved report. The artifact remains untouched for repair.
   const documents = [...reports].filter(([write]) => artifacts.has(write)).map(([, text]) => text)
   if (!issues.length && documents.length &&
-      !checkReportCitations(documents, input.assessments, assessments, state.sources, state.plan.purpose === 'literature')) {
-    issues.push({ code: 'citation', advice: 'Check citations, quotations, line numbers and measurement scope against the original body passages in this review. Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
+      !checkReportCitations(documents, input.assessments, assessments, state.sources, state.plan.purpose)) {
+    issues.push({ code: 'citation', advice: 'Check citations, quotations, line numbers and measurement scope against the original body passages in this review. ' +
+      (state.plan.purpose === 'analysis' ? 'Descriptive measurements alone cannot rule out anomalies or establish causality. ' : '') +
+      'Correct the saved report if permitted and read it back. Otherwise disclose the unresolved file.' })
   }
   if (issues.length) {
     const repairs = reviewRepairs(state, issues)

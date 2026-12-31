@@ -605,6 +605,7 @@ test('a print page split across provider blocks stays out of both the preview an
 test('unrelated ranges, coordinates, links, code and non-literature answers retain their original text', () => {
   const checked = studyPublicationFilter(reviewed().rows)!
   for (const text of [
+    'We ruled out all anomalies. Cooling caused the observed change.',
     'Journal 27, 15–29, pp. 15–29. DOI: ' + first.doi, 'Estimate (p. 0.05), p. 12–15 mm; p. 3,141.',
     'Read L6 and lines 30–35. 第 13 行，结果为 5.8，p < 0.01。',
     'https://example.org/path/p.42 and [p. 57](https://example.org/doc).',

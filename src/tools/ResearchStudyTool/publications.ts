@@ -4,8 +4,9 @@ import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIde
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
+import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { paperConflicts, paperFacts } from './paperScope.js'
-import { auditLink, paperHeader, studySources, type EvidenceLink } from './sources.js'
+import { auditLink, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
 const getStudyInput = () => (require('./study.js') as typeof import('./study.js')).studyInput
@@ -63,15 +64,24 @@ export function currentStudyReview(history: History, start: number) {
     status: result.status, blocked: result.blocked }
 }
 
-// Recheck each body passage against the original before using it in the answer.
-function reviewedPapers(history: History, start: number): Paper[] {
-  const result = currentStudyReview(history, start)
-  if (!result) return []
-  return linkedPapers(result.claims, result.results, studySources(history.receipts), result.started)
-}
-
 type Assessment = { id: string, verdict: string, basis?: EvidenceLink, check?: EvidenceLink, papers?: EvidenceLink[] }
 type AssessmentProof = { id: string, verdict: string, links?: unknown }
+
+// Require a metric actually linked by this review to a completed calculation
+// for the same objective. A plan, an unrelated run or pasted JSON cannot opt in.
+function linkedDescriptions(claims: Assessment[], results: AssessmentProof[], computed: (id: string, objective: string) => boolean) {
+  return claims.some(row => {
+    const links = results.find(r => r?.id === row.id && r.verdict === row.verdict)?.links
+    if (!Array.isArray(links) || !links.every(link => {
+      if (link?.via === 'excerpt') return !link.metric
+      if (!link || !Number.isFinite(link.value) || typeof link.metric !== 'string') return false
+      return [row.basis, row.check].some(input => input && input.id === link.id && computed(input.id, row.id) &&
+        (link.via === 'calculation' ? input.metric === link.metric :
+          link.via === 'observation' && input.observation?.value === link.value))
+    })) return false
+    return descriptiveLinks(links)
+  })
+}
 
 function linkedPapers(
   claims: Assessment[], results: AssessmentProof[], sources: ReturnType<typeof studySources>, before: number,
@@ -270,7 +280,10 @@ function adjacentFields(gap: string) {
   return !label || /^(?:的|the)?(?:doi|数字对象标识符|文献标识符)(?:为|是|is)?$/iu.test(label)
 }
 
-function filterProse(raw: string, papers: Paper[], notice: string, literature = false, showLines = false) {
+type DisplayOptions = { literature?: boolean, showLines?: boolean, descriptive?: boolean }
+
+function filterProse(raw: string, papers: Paper[], notice: string, options: DisplayOptions = {}) {
+  const { literature, showLines, descriptive } = options
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
   const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：]/gu, c => c.normalize('NFKC'))
@@ -287,6 +300,11 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
   const spans: Span[] = []
   const pages = new Map<Span, { start: number, end: number, matches: Paper[] }>()
   const changes: { start: number, end: number, replacement: string }[] = []
+  if (descriptive) {
+    const replacement = notice === '〔文献未核验〕' ? '〔证据不足〕' : notice === '〔文獻未核驗〕' ? '〔證據不足〕'
+      : notice === '〔出典未確認〕' ? '〔根拠不足〕' : notice === '〔미확인 문헌〕' ? '〔근거 부족〕' : '〔insufficient evidence〕'
+    for (const span of unsupportedInferences(text)) changes.push({ ...span, replacement })
+  }
   const unverifiedPage = pageWarning(notice)
   function mark(start: number, value: string, kind: string, matches?: Paper[]) {
     const span: Span = { start, end: start + value.length, kind, matches }
@@ -418,7 +436,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, literature = 
     mark(m.index, m[0], 'title', titleMatches)
   }
 
-  if (!literature && !spans.length) return raw
+  if (!literature && !spans.length && !changes.length) return raw
   let cursor = 0
   let previous: Span | undefined
   // Check paraphrases between citations, never the quoted words themselves.
@@ -629,13 +647,14 @@ function compactOmissions(raw: string, safe: string, notice: string) {
   return output.join('')
 }
 
-function display(text: string, papers: Paper[], literature: boolean, showLines = false) {
+function display(text: string, papers: Paper[], options: DisplayOptions) {
+  const { literature = false, showLines = false } = options
   const notice = warning(text)
   let fence = '', references = false, paragraph = '', entry = ''
   const output: string[] = []
   function flush() {
     if (entry) output.push(referenceItem(entry, papers, notice, literature && showLines))
-    if (paragraph) output.push(filterProse(paragraph, papers, notice, literature, showLines))
+    if (paragraph) output.push(filterProse(paragraph, papers, notice, options))
     entry = paragraph = ''
   }
   function literal(value: string) {
@@ -690,17 +709,22 @@ function display(text: string, papers: Paper[], literature: boolean, showLines =
 // accepting a native report. Never rewrite the saved file or publish its text.
 export function checkReportCitations(
   documents: Iterable<string>, claims: Assessment[], results: AssessmentProof[],
-  sources: ReturnType<typeof studySources>, literature: boolean,
+  sources: ReturnType<typeof studySources>, purpose: 'analysis' | 'literature' | 'design',
 ) {
   const papers = linkedPapers(claims, results, sources, Infinity)
-  for (const text of documents) if (display(text, papers, literature) !== text) return false
+  const descriptive = purpose === 'analysis' && linkedDescriptions(claims, results, (id, objective) => {
+    const source = sources.get(id)
+    return source?.kind === 'calculation' && source.objective === objective && !source.superseded
+  })
+  const options = { literature: purpose === 'literature', descriptive }
+  for (const text of documents) if (display(text, papers, options) !== text) return false
   return true
 }
 
 export function libraryPublicationFilter(rows: readonly Message[], agentId?: string) {
   if (agentId) return
   const papers = libraryPapers(collectStudyReceipts(rows))
-  return (text: string) => display(text, papers, true)
+  return (text: string) => display(text, papers, { literature: true })
 }
 
 /** Construct once per visible main-turn request. No reader, model or mutable session state. */
@@ -716,9 +740,22 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
   if (!history.available) return
   const plan = history.checkpoints.find(verifiedStudyPlan)
   if (!plan && !explicit) return
-  const papers = plan ? reviewedPapers(history, plan.index) : []
-  const literature = (plan?.input as { purpose?: string } | undefined)?.purpose === 'literature'
+  const purpose = (plan?.input as { purpose?: string } | undefined)?.purpose
+  const review = plan && currentStudyReview(history, plan.index)
+  const sources = review && studySources(history.receipts)
+  const papers = review && sources ? linkedPapers(review.claims, review.results, sources, review.started) : []
+  const descriptive = !!(plan && review && sources && purpose === 'analysis' &&
+    linkedDescriptions(review.claims, review.results, (id, objective) => history.checkpoints.some(entry => {
+      if (entry.started <= plan.index || entry.index >= review.started) return false
+      const input = entry.input as { action?: string; source?: string; objective?: string }
+      const result = entry.result as { action?: string; status?: string; id?: string }
+      if ((input.action !== 'analyze' && input.action !== 'series') || input.objective !== objective ||
+          result.action !== input.action || result.status !== 'computed' || result.id !== id || !input.source) return false
+      const source = sources.get(input.source)
+      return source?.kind === 'read' && source.complete && source.index < entry.started && usable(source)
+    })))
   // A reviewed plan can outlive its reminder. Share this verified result with
   // tool advertisement without a second scan or any cross-turn state.
-  return Object.assign((text: string) => display(text, papers, literature, true), { hasPlan: !!plan })
+  const options = { literature: purpose === 'literature', showLines: true, descriptive }
+  return Object.assign((text: string) => display(text, papers, options), { hasPlan: !!plan })
 }
