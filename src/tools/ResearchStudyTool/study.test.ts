@@ -553,6 +553,86 @@ test('literature inspection fuses visible search hits by work and distinct query
   expect(s.inspect()).not.toHaveProperty('discovery')
 })
 
+function literatureSearch() {
+  const s = session()
+  function search(query: string, ids: string[]) {
+    const content = ids.map(id => ({ url: 'https://doi.org/10.1234/' + id, title: 'Unverified lead ' + id }))
+    const results = [{ content }]
+    s.record('WebSearch', { query }, 'Links: ' + JSON.stringify(content), false, { query, results })
+    return s.last()
+  }
+  function start() {
+    s.run({ ...plan, purpose: 'literature', objectives: [{ ...plan.objectives[0], searches: [
+      { angle: 'primary', query: 'forecast rows' }, { angle: 'counter', query: 'forecast caveats' },
+      { angle: 'alternative', query: 'sensor coverage' },
+    ] }] })
+  }
+  return { ...s, start, search }
+}
+
+test('planned literature reading preserves minority directions under rank pressure without exporting terms or endorsing hits', () => {
+  const s = literatureSearch()
+  const popular = Array.from({ length: 12 }, (_, i) => 'entry' + i)
+  s.search('forecast caveats', popular)
+  s.start()
+  const first = s.search('forecast rows', popular)
+  const second = s.search('forecast caveats', [...popular, 'exception'])
+  const third = s.search('sensor coverage', [popular[0]!])
+  const inspect = s.run({ action: 'inspect' }) as { discovery: {
+    leads: { receipt: string, hit: number, planned?: { angle: string } }[],
+  } }
+  const { leads } = inspect.discovery
+  expect(leads).toHaveLength(10)
+  expect(leads).toContainEqual(expect.objectContaining({ receipt: second, hit: 13,
+    planned: { objective: 'a', position: 2, angle: 'counter' } }))
+  expect(leads).toContainEqual(expect.objectContaining({ receipt: third, hit: 1,
+    planned: { objective: 'a', position: 3, angle: 'alternative' } }))
+  expect(leads.some(row => row.receipt === first && row.planned?.angle === 'primary')).toBe(true)
+  expect(inspect.discovery).toMatchObject({ visibleHits: 38, repeatedHits: 25, candidates: 13, omitted: 3, incomplete: true })
+  expect(JSON.stringify(inspect)).not.toMatch(/forecast caveats|sensor coverage|10\.1234|Unverified lead|exception/)
+})
+
+test('reading assignments cannot invent a second work or reuse pre-plan or failed searches as current directions', () => {
+  const s = literatureSearch()
+  s.search('forecast caveats', ['old'])
+  s.start()
+  s.search('forecast rows', ['shared'])
+  s.search('sensor coverage', ['shared'])
+  s.record('WebSearch', { query: 'forecast caveats' }, 'Search failed', true)
+  const report = s.run({ action: 'inspect' }) as { discovery: { leads: { planned?: { angle: string } }[] } }
+  expect(report.discovery.leads).toHaveLength(2)
+  expect(report.discovery.leads.filter(l => l.planned)).toHaveLength(1)
+  expect(report.discovery.leads.some(l => l.planned?.angle === 'counter')).toBe(false)
+  expect(report.discovery).toMatchObject({ failed: 1, incomplete: true, candidates: 2, repeatedHits: 1 })
+})
+
+test('reading assignments can move an earlier choice to cover a constrained third direction', () => {
+  const s = literatureSearch()
+  s.start()
+  s.search('forecast rows', ['one', 'two'])
+  s.search('forecast caveats', ['two', 'three'])
+  s.search('sensor coverage', ['one'])
+  const out = s.run({ action: 'inspect', detail: 'summary' }) as { discovery: { leads: { planned?: { angle: string } }[] } }
+  expect(out.discovery.leads.map(link => link.planned?.angle)).toEqual(['primary', 'counter', 'alternative'])
+  expect(out.discovery).toMatchObject({ visibleHits: 5, candidates: 3, repeatedHits: 2, omitted: 0 })
+})
+
+test('short inspection is pageable and full inspection exposes more leads without changing screening or sample status', () => {
+  const s = literatureSearch()
+  s.start()
+  const ids = Array.from({ length: 17 }, (_, i) => 'entry' + i)
+  s.search('forecast rows', ids)
+  for (let i = 0; i < 12; i++) s.record('Read', { file_path: '/unavailable/' + i }, 'Not found', true)
+  const compact = s.run({ action: 'inspect', detail: 'summary' }) as { receipts: unknown[], screening: unknown, nextOffset: number }
+  const next = s.run({ action: 'inspect', offset: compact.nextOffset, detail: 'summary' }) as { receipts: unknown[] }
+  const full = s.run({ action: 'inspect', detail: 'full' })
+  expect(compact).toMatchObject({ nextOffset: 8, discovery: { candidates: 17, omitted: 14, incomplete: true } })
+  expect(full).toMatchObject({ screening: compact.screening, receipts: [...compact.receipts, ...next.receipts],
+    nextOffset: null, discovery: { candidates: 17, omitted: 0 } })
+  expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length * 0.7)
+  expect(studyInput.safeParse({ action: 'inspect', detail: 'everything' }).success).toBe(false)
+})
+
 test('partial WebSearch pages keep the original indices and signal omissions without promoting commentary', async () => {
   const { WebSearchTool } = await import('../WebSearchTool/WebSearchTool.js')
   const s = session()

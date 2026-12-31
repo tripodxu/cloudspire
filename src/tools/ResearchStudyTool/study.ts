@@ -54,7 +54,11 @@ const analyze = z.strictObject({
   time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
 })
 const opening = [
-  plan, z.strictObject({ action: z.literal('inspect'), offset: z.int().min(0).max(256).optional() }),
+  plan, z.strictObject({
+    action: z.literal('inspect'), offset: z.int().min(0).max(256).optional(),
+    detail: z.enum(['summary', 'standard', 'full']).optional()
+      .describe('summary: 8 receipts and priority leads. Default: 32 receipts and 10 leads. full: up to 20 leads. Page receipts with nextOffset.'),
+  }),
 ] as const
 export const openingStudyInput = z.discriminatedUnion('action', opening)
 const steps = [...opening, compare, analyze, timelineInput, trial] as const
@@ -938,6 +942,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     ? searchProgress(state.plan.objectives, history.receipts, state.index, history.truncated) : []
   if (input.action === 'inspect') {
     const offset = input.offset ?? 0
+    const pageSize = input.detail === 'summary' ? 8 : 32
     const drafts = state ? [...currentDrafts(history, state.index).values()].map(({ id, parts, bytes }) => ({ id, parts, bytes })) : []
     const items = [...sources.values()].sort((a, b) => b.index - a.index)
     const files = !offset && state && (state.previous.accepted.length || state.previous.corrections.length)
@@ -953,10 +958,10 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
         next: 'Recheck affected objectives and their saved reports. Keep independent results. Report any unverified files.',
       } }),
       ...(!offset && state?.trials.size && { trials: [...state.trials.values()].slice(-8).map(row => row.entry) }),
-      ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated) }),
+      ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated, screening, input.detail) }),
       ...(screening.length && { screening }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
-      receipts: items.slice(offset, offset + 32).map(row => ({
+      receipts: items.slice(offset, offset + pageSize).map(row => ({
         id: row.id, tool: row.tool, kind: row.kind, state: row.state,
         usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired && !(state && invalidReproduction(state, row.id)),
         ...(state?.samples.get(row.id)?.event && { event: state.samples.get(row.id)?.event?.summary }),
@@ -964,7 +969,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
         ...(row.scope && { scope: row.scope }),
         ...(row.programRead && { programRead: row.programRead }),
         ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
-      })), nextOffset: offset + 32 < items.length ? offset + 32 : null }
+      })), nextOffset: offset + pageSize < items.length ? offset + pageSize : null }
   }
   if (input.action === 'plan') {
     if (!state && !history.truncated && input.purpose === 'design' && requestsAnalysis(currentPrompt(messages))) {
@@ -985,7 +990,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
         ? 'Use only the data required for this test. Keep the original objectives for review. Mark any unexecuted work explicitly.'
         : input.purpose === 'literature'
         ? (input.objectives.some(row => row.searches)
-          ? 'Run each permitted query with WebSearch after this plan. Inspect screening by objective and 1-based position. Disclose missed, empty, partial or failed searches. '
+          ? 'Run each permitted query with WebSearch after this plan. Inspect planned directions and 1-based hit positions. Prioritize distinct originals across directions. Do not infer a paper stance from a query. Disclose missed, empty, partial or failed searches. '
           : '') + 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
         : input.purpose === 'design'
           ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Distinguish evidence against a specified effect from insufficient precision. Do not run the experiment.'
