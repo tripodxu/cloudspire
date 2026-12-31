@@ -785,7 +785,7 @@ export const kr: Record<TranslationKey, string> = {
   'research.tree.findings': "중간 결론",
   'research.tree.resources': "실험과 자원",
   'research.tree.node': "노드 세부 정보",
-  'research.tree.count': "노드 {count}개 · 모델 호출 {calls}회",
+  'research.tree.count': "노드 {count}개 · 트리 내 모델 호출 {calls}회",
   'research.tree.refresh': "프로젝트 새로 고침",
   'research.tree.export': "연구 기록 내보내기",
   'research.tree.attach': "이 노드에 연구 추가",

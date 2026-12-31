@@ -783,7 +783,7 @@ export const en = {
   'research.tree.findings': "Findings",
   'research.tree.resources': "Experiments & resources",
   'research.tree.node': "Node details",
-  'research.tree.count': "{count} nodes · {calls} model calls",
+  'research.tree.count': "{count} nodes · {calls} model calls in tree runs",
   'research.tree.refresh': "Refresh project",
   'research.tree.export': "Export notebook",
   'research.tree.attach': "Attach this study here",

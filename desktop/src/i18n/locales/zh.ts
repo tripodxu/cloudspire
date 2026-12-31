@@ -785,7 +785,7 @@ export const zh: Record<TranslationKey, string> = {
   'research.tree.findings': "阶段结论",
   'research.tree.resources': "实验与资源",
   'research.tree.node': "节点详情",
-  'research.tree.count': "{count} 个节点 · {calls} 次模型调用",
+  'research.tree.count': "{count} 个节点 · 树内任务调用模型 {calls} 次",
   'research.tree.refresh': "刷新项目",
   'research.tree.export': "导出研究记录",
   'research.tree.attach': "把这份记录加入当前节点",

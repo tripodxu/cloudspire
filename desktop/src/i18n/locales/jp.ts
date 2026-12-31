@@ -785,7 +785,7 @@ export const jp: Record<TranslationKey, string> = {
   'research.tree.findings': "中間結論",
   'research.tree.resources': "実験とリソース",
   'research.tree.node': "ノード詳細",
-  'research.tree.count': "{count} ノード · モデル呼び出し {calls} 回",
+  'research.tree.count': "{count} ノード · ツリー内のモデル呼び出し {calls} 回",
   'research.tree.refresh': "プロジェクトを更新",
   'research.tree.export': "研究記録を書き出す",
   'research.tree.attach': "この研究をノードに追加",
