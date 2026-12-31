@@ -285,6 +285,7 @@ function adjacentFields(gap: string) {
 type DisplayOptions = {
   literature?: boolean
   showLines?: boolean
+  analysis?: boolean
   descriptive?: boolean
   rows?: () => readonly RowAnchor[]
 }
@@ -321,10 +322,10 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
   const spans: Span[] = []
   const pages = new Map<Span, { start: number, end: number, matches: Paper[] }>()
   const changes: { start: number, end: number, replacement: string }[] = []
-  if (descriptive) {
+  if (options.analysis) {
     const replacement = notice === '〔文献未核验〕' ? '〔证据不足〕' : notice === '〔文獻未核驗〕' ? '〔證據不足〕'
       : notice === '〔出典未確認〕' ? '〔根拠不足〕' : notice === '〔미확인 문헌〕' ? '〔근거 부족〕' : '〔insufficient evidence〕'
-    for (const span of unsupportedInferences(text)) changes.push({ ...span, replacement })
+    for (const span of unsupportedInferences(text, !!descriptive)) changes.push({ ...span, replacement })
   }
   const unverifiedPage = pageWarning(notice)
   function mark(start: number, value: string, kind: string, matches?: Paper[]) {
@@ -740,7 +741,8 @@ export function checkReportCitations(
     const source = sources.get(id)
     return source?.kind === 'calculation' && source.objective === objective && !source.superseded
   })
-  const options = { literature: purpose === 'literature', descriptive, rows: purpose === 'analysis' ? rows : undefined }
+  const options = { literature: purpose === 'literature', analysis: purpose === 'analysis', descriptive,
+    rows: purpose === 'analysis' ? rows : undefined }
   for (const text of documents) if (display(text, papers, options) !== text) return false
   return true
 }
@@ -780,7 +782,7 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
     })))
   // A reviewed plan can outlive its reminder. Share this verified result with
   // tool advertisement without a second scan or any cross-turn state.
-  const options: DisplayOptions = { literature: purpose === 'literature', showLines: true, descriptive }
+  const options: DisplayOptions = { literature: purpose === 'literature', analysis: purpose === 'analysis', showLines: true, descriptive }
   if (plan && purpose === 'analysis') {
     let anchors: RowAnchor[] | undefined
     options.rows = () => anchors ??= getStudy().studyRowAnchors(history, sources ?? studySources(history.receipts), plan.index)

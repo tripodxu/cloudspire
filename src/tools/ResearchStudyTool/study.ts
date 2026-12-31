@@ -569,27 +569,26 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     if (!synthesis?.conflict && unresolvedDispute(state, row)) {
       warn('conflict', 'Earlier body evidence disagreed. Retain the opposing source. If its scope is incomparable, give the reason in change and add a new check. Otherwise keep the finding inconclusive.')
     }
+    const pair = !row.papers && a && b ? compareEvidence(a, b, state, links[0]?.metric, links[1]?.metric) : undefined
     if (row.papers) {
       if (synthesis?.conflict) {
         warn('conflict', 'Preserve both directions. Use inconclusive and compare the methods, samples and scope before resolving this claim.')
       } else if (synthesis && (row.verdict === 'supported' ? synthesis.supports : synthesis.contradicts) < 2) {
         warn('dependent', 'Locate two distinct body evidence groups in the stated direction. Background, reused samples and incomparable results cannot corroborate a claim.')
       }
-    } else {
-      const pair = a && b && compareEvidence(a, b, state, links[0]?.metric, links[1]?.metric)
-      if (pair?.alignment) warn('alignment', pair.alignment)
-      if (!pair?.independent || dependent(0, 1)) {
-        warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
-      }
+    } else if (!pair?.independent || dependent(0, 1)) {
+      warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
     }
     if (state.plan.purpose === 'literature' && !row.papers && (!row.basis?.paper || !row.check?.paper)) {
       warn('identity', 'Locate each paper in original text with title and identifier before citing findings.')
     }
-    const issue = alignment(state, row.id)
+    // Repair the definition first. An interpretation based on mismatched
+    // tests would otherwise generate a second warning for the same error.
+    const issue = alignment(state, row.id) ?? pair?.alignment
     if (issue) warn('alignment', issue)
     const since = state.comparisons.get(row.id)?.index ?? state.index
     if (state.plan.purpose === 'analysis') {
-      if (row.verdict === 'supported' && links.length === evidence.length) {
+      if (!issue && row.verdict === 'supported' && links.length === evidence.length) {
         const problem = analysisScopeIssue(row.claim, links, state.samples, state.sources)
         if (problem) warn('alignment', problem)
       }
@@ -828,7 +827,8 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
     next: (repeated ? 'Do not resubmit this unchanged review. Report the gap unless new evidence is available. ' : '') +
       (unregisteredRuns.length ? 'Check unregisteredRuns against the intended inputs and program. Only if applicable, record trial using source = run id and the actual objective. Registration cannot supply independent data. ' : '') +
       (state.plan.purpose === 'analysis'
-      ? 'Use via on each link. Excerpts and observations show what was read. Only a calculation names a computed metric. A program links to an actual run. Only sameInputRun confirms agreement on that metric and input. Label other numbers unverified. '
+      ? 'Use via on each link. Excerpts and observations show what was read. Only a calculation names a computed metric. A program links to an actual run. Only sameInputRun confirms agreement on that metric and input. Label other numbers unverified. ' +
+        'Report the actual sample, transformation and validation split. Neither a non-detection nor a lack of predictive gain alone rules out a mechanism. '
       : '') + (citesRun ? resultCheck + ' ' : '') +
       (assessments.some(row => row.synthesis)
         ? 'Synthesis groups and leads use zero-based link indices. Relations are proposed. Compare methods, samples, baselines and uncertainty. Groups do not prove independence. '
@@ -902,8 +902,9 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
           ? 'Run each permitted query with WebSearch after this plan. Inspect screening by objective and 1-based position. Disclose missed, empty, partial or failed searches. '
           : '') + 'Find primary studies, replications and contrary results. Search hits and references are leads. Read original papers. Use papers to group findings by claim and shared sample. Use inspect for receipt IDs. On each paper link copy the exact title and identifier from its header and a short unique body phrase retaining the subject and qualifiers. Ordinary line wraps may be spaces. Preserve hyphens, signs and units. A quotation establishes what was reported, not independent confirmation.'
         : input.purpose === 'design'
-          ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Do not run the experiment.'
+          ? 'Describe controls, validation data, stopping rules and a low-cost falsifier. Distinguish evidence against a specified effect from insufficient precision. Do not run the experiment.'
           : 'Inventory permitted sources and check metadata. Run the smallest test that could change the answer. ' +
+            'Define the outcome scale and a result that would count against the prediction before testing. Check units, coverage and missing values against observed zeros. Hold the sample and other settings fixed for a one-factor sensitivity check. ' +
             'If data are absent or unsuitable, keep analysis, review as blocked and specify scope, checks made and minimum missing input. ' +
             'Use inspect for receipt IDs. ' + programTrialSteps + ' ' +
             (input.objectives.some(row => row.event)

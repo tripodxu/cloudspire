@@ -27,15 +27,25 @@ function inference(clause: string) {
   if (attribution.test(prose)) return 'These measurements or scores cannot establish causality. Report the association and identify the alternative mechanism and discriminating test.'
 }
 
+// Require an explicit implication between adjacent clauses. An interval
+// containing zero can still exclude a prespecified meaningful effect. Do not
+// reject that narrower conclusion, an equivalence test or a quoted argument.
+const nonDetection = /(?:区间(?:跨(?:过)?|包含|覆盖)(?:了)?(?:零|0)|(?:差异|效应|结果|系数|趋势)(?:在统计上)?不显著|\b(?:interval|ci) (?:crosses|includes|contains) (?:zero|0)|\b(?:was |is )?(?:not (?:statistically )?significant|non-?significant))\s*$/iu
+const absence = /^(?:(?:所以|因此|故|则|就)(?:可(?:以)?|足以|说明|证明)?(?:(?:否定|证伪|排除)(?:了)?(?:这个|该|此)?(?:机制|效应|假说)|(?:这个|该|此)?(?:机制|效应|假说)(?:已经|已)?(?:被证伪|不成立|不存在))|(?:so|thus|therefore|hence) (?:there is no effect|(?:we |this )(?:ruled? out|disproves?) the (?:effect|mechanism)|the (?:mechanism|effect) (?:does not exist|(?:is|was) (?:disproved|ruled out))))\s*$/iu
+
 // Keep punctuation and neighbouring measurements. Quoted words are not a
 // new assertion, and the caller handles code blocks and inline code.
-export function unsupportedInferences(text: string) {
+export function unsupportedInferences(text: string, descriptive = true) {
   const prose = text.replace(/[“"«「『‘][^“”"«»「」『』‘’\n]+[”"»」』’]/gu, quote => ' '.repeat(quote.length))
   const spans: { start: number, end: number }[] = []
   let start = 0
+  let nullPremise = false
   for (const end of prose.matchAll(/[。；;！？!?\n\r，,|]|\.(?!\d)|\bbut\b|但是?|$/giu)) {
     const clause = prose.slice(start, end.index)
-    if (!/[?？]/u.test(end[0]) && inference(clause)) {
+    const words = clause.replace(/[*_]/gu, '').trim()
+    const overreach = nullPremise && absence.test(words)
+    nullPremise = /[,，]/u.test(end[0]) && nonDetection.test(words)
+    if (!/[?？]/u.test(end[0]) && (overreach || descriptive && inference(clause))) {
       const prefix = /^[ \t]*(?:(?:#{1,6}|[-+*]|\d+[.)])\s+)?/u.exec(clause)![0].length
       spans.push({ start: start + prefix, end: start + clause.trimEnd().length })
     }
@@ -63,6 +73,9 @@ export function analysisScopeIssue(claim: string, links: readonly Link[], sample
   if ((points.length || links.some(link => link.metric === 'combined.value')) &&
       rowReferenceIssues(claim, sampleRows(samples, sources, links)).length) {
     return 'Recheck the linked instant and source row. The receipt counts data rows from one. Subtract one for a zero-based data index. Count the header separately for a physical file line.'
+  }
+  if (unsupportedInferences(claim, false).length) {
+    return 'A non-detection alone does not rule out a mechanism. Report the uncertainty and distinguish an inconclusive result from exclusion of a prespecified effect size.'
   }
   // A plain excerpt can cross-check a reading, not promote it to an experiment.
   // Program runs and located papers require their own methods review.

@@ -38,7 +38,7 @@ function measurements(purpose = 'analysis') {
     expect(output.status).toBe('computed')
     return { id: output.id, metric: threshold ? 'threshold.matches' : 'max.value' }
   }
-  function review(basis: object, check: object | undefined, claim: string, fields = {}) {
+  function review(basis: object | undefined, check: object | undefined, claim: string, fields = {}) {
     return run({ action: 'review', assessments: [
       { id: 'a', verdict: 'supported', basis, check, claim, ...fields },
     ] })
@@ -290,6 +290,53 @@ test('a read-back analysis document needs repair even when its underlying review
   }
   s.report(claim + '\nThe observations cannot rule out anomalies.')
   expect(s.review(a, b, claim)).toMatchObject({ status: 'reviewed', readBack: 1 })
+})
+
+test('absence of a detectable signal alone cannot establish a negative mechanism, even on independent sites', () => {
+  const s = measurements()
+  const a = s.series('one', ['2', '3', '4'])
+  const b = s.series('two', ['2', '3', '5'])
+  const invalid = [
+    ['置信区间跨零，', '因此该机制已被证伪。'],
+    ['估计差异不显著，', '所以这个效应不存在。'],
+    ['The confidence interval includes zero, ', 'therefore there is no effect.'],
+    ['The difference was not statistically significant, ', 'so we ruled out the mechanism.'],
+  ] as const
+  for (const [observation, conclusion] of invalid) {
+    const review = s.review(a, b, observation + conclusion)
+    expect(review, conclusion).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+    expect(JSON.stringify(review)).toContain('inconclusive')
+  }
+  expect(s.review(a, b, 'Two maxima differed by one.').status).toBe('reviewed')
+  const show = s.show()
+  for (const [observation, conclusion] of invalid) {
+    const notice = observation.includes('，') ? '〔证据不足〕。' : '〔insufficient evidence〕.'
+    expect(show(observation + conclusion)).toBe(observation + notice)
+  }
+  for (const safe of [
+    '差异不显著，不能据此证伪该机制。',
+    '置信区间跨零，因此无法排除该机制。',
+    '置信区间跨零，所以该机制被证伪了吗？',
+    '置信区间跨零，且完全落入预先规定的等效界限，故可排除预设大小的效应。',
+    'The interval excludes zero, so the predicted sign is contradicted.',
+    'The difference was not significant, so we cannot rule out the mechanism.',
+    'The confidence interval includes zero, therefore there is no evidence for the proposed effect.',
+    'The interval includes zero and lies inside the equivalence bounds. A meaningful effect is excluded.',
+    '原作者认为“差异不显著，所以这个效应不存在。”这推论缺乏依据。',
+  ]) expect(show(safe), safe).toBe(safe)
+})
+
+test('a blocked study can explain the missing test without teaching an invalid stop rule', () => {
+  const s = measurements()
+  const gap = { verdict: 'blocked', limitation: 'Need site coverage and uncertainty estimates.' }
+  const review = () => s.review(undefined, undefined, 'No measurements available.', gap)
+  expect(review().status).toBe('partial')
+  const sentence = '如果置信区间包含零，则可以否定该机制。'
+  expect(s.show()(sentence)).toBe('如果置信区间包含零，〔证据不足〕。')
+  s.report(sentence)
+  expect(review()).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+  s.report('如果置信区间包含零，报告不确定性并检查样本的辨别能力。')
+  expect(review()).toMatchObject({ status: 'partial', readBack: 1 })
 })
 
 test('the delivery guard is specific to current analysis receipts and also applies to qualified reviews', () => {
