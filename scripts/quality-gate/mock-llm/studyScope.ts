@@ -82,14 +82,14 @@ export function studyScopeReply(request: MockRequest, path: string): MockReply {
     ? finish(answer(link.value, change.from.row, change.to.row)) : stop
 }
 
-export async function runStudyScopeScenario(rootDir: string, artifactDir: string) {
+export async function runStudyScopeScenario(rootDir: string, artifactDir: string, compiledCli?: string) {
   let path = ''
   const { exit, stderr, stdout, requests } = await runStudyCli(rootDir, artifactDir, 'study-scope', cwd => {
     path = join(cwd, filename)
     writeFileSync(path, csv)
     writeFileSync(join(cwd, 'unrelated.csv'), privateMarker)
     return { prompt, reply: request => studyScopeReply(request, path) }
-  })
+  }, compiledCli)
   assert.equal(exit, 0, stderr)
   assert.ok(!stdout.includes(privateMarker) && !stderr.includes(privateMarker))
   for (const { body } of requests) {

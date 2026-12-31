@@ -12,7 +12,8 @@ type StudyFixture = {
 }
 
 /** One disposable session. Only the provider is scripted. */
-export async function runStudyCli(rootDir: string, artifactDir: string, label: string, setup: (cwd: string) => StudyFixture) {
+export async function runStudyCli(rootDir: string, artifactDir: string, label: string,
+  setup: (cwd: string) => StudyFixture, compiledCli?: string) {
   mkdirSync(artifactDir, { recursive: true })
   const sandbox = createQualityGateSandbox({
     label, seedProviders: false, sourceConfigDir: join(artifactDir, 'unused-user-config'),
@@ -26,9 +27,14 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
     mkdirSync(cwd)
     const fixture = setup(cwd)
     upstream = startMockLlmServer(fixture.reply)
-    child = Bun.spawn([
+    // A release check can exercise the extracted executable through the
+    // same isolated provider, inputs, assertions and user-state guard.
+    const cli = compiledCli ? [compiledCli] : [
       process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload', join(rootDir, 'preload.ts'),
-      join(rootDir, 'src/entrypoints/cli.tsx'), '--print', '--model', 'mock-model', '--max-turns', '12',
+      join(rootDir, 'src/entrypoints/cli.tsx'),
+    ]
+    child = Bun.spawn([
+      ...cli, '--print', '--model', 'mock-model', '--max-turns', '12',
       '--tools', 'Read,ResearchStudy', '--allowedTools', 'Read,ResearchStudy',
       '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
       ...(fixture.partialMessages ? ['--include-partial-messages'] : []), fixture.prompt,
