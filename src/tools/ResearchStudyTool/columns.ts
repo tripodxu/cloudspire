@@ -140,6 +140,37 @@ export type TableSample = {
   }
 }
 
+// Keep the whole row for projection checks. Explicit site IDs stay textual:
+// neither a measured column nor a missing label can identify a station.
+export function seriesRows(text: string, series: NonNullable<TableSample['series']>) {
+  const { fields, cells, records } = table(text)
+  const measurements = [series.time, series.value, series.combine?.column, series.quality?.column]
+  const station = fields.findIndex(name => !measurements.includes(name) &&
+    /^(?:(?:station|site|gauge)(?:[ _-]?(?:id|code|name))?|站号|站点|站名|测站)$/iu.test(name))
+  const clock = fields.indexOf(series.time)
+  function siteOf(values: string[]) {
+    const label = values[station]?.trim()
+    return label && !missing(label) ? label : undefined
+  }
+  function singleSite() {
+    if (station < 0) return
+    let site: string | undefined
+    for (const record of records) {
+      const label = siteOf(cells(record))
+      if (!label || (site && site !== label)) return
+      site = label
+    }
+    return site
+  }
+  function selected(point: { row: number, utc: string, start?: string }) {
+    const values = cells(records[point.row - 1]!)
+    const time = point.start ?? point.utc
+    values[clock] = time.replace(/\.000Z$/, 'Z')
+    return { time, site: siteOf(values), sample: { text: fields.join('\t') + '\n' + values.join('\t'), series } }
+  }
+  return { selected, singleSite }
+}
+
 // Local labels match literally. Only a known explicit offset identifies a
 // UTC instant. A time key alone must be unique even in an unscored read.
 function seriesKey(raw: string, seen?: Set<string | number>) {

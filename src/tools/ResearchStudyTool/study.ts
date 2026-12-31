@@ -15,6 +15,7 @@ import { paperSampleKeys, paperScopeIssue } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
+import { compareSeries } from './seriesReplication.js'
 import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
 import { programTrialSteps, recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
@@ -61,6 +62,7 @@ type State = {
   index: number
   sources: StudySources
   trials: Trials
+  rejectedReproductions: Set<string>
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
     series?: TimelineInput['series']
@@ -257,15 +259,23 @@ function restore(history: History, sources: StudySources) {
     const output = entry.result as Record<string, unknown>
     if (output.action !== input.action) continue
     if (input.action === 'plan' && output.status === 'planned' && validPlan(input) && !state) {
-      state = { plan: input, index: entry.index, sources, trials: new Map(), disputes: new Map(),
+      state = { plan: input, index: entry.index, sources, trials: new Map(), rejectedReproductions: new Set(), disputes: new Map(),
         samples: new Map(), comparisons: new Map(), verdicts: new Map(), previous: { accepted: [], corrections: [] } }
     }
     if (!state) continue
-    if (input.action === 'trial' && output.status === 'recorded' && output.trial &&
+    if (input.action === 'trial' && !state.trials.has(input.source) &&
         state.plan.objectives.some(row => row.id === input.objective)) {
-      const result = recordTrial(state, input, entry.started, history.receipts)
-      if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
-        state.trials.set(input.source, { entry: result.trial, index: entry.index })
+      // An invalidated reproduction must not silently become an independent
+      // raw command on replay. A corrected registration restores its role.
+      if (output.status === 'recorded' && output.trial) {
+        const result = recordTrial(state, input, entry.started, history.receipts)
+        if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
+          state.trials.set(input.source, { entry: result.trial, index: entry.index })
+          state.rejectedReproductions.delete(input.source)
+        } else if (input.reproduce) state.rejectedReproductions.add(input.source)
+      } else if (input.reproduce && output.status === 'revise' && Array.isArray(output.issues) &&
+          output.issues.some(issue => issue?.code === 'dependent' || issue?.code === 'alignment')) {
+        state.rejectedReproductions.add(input.source)
       }
     }
     if (input.action === 'compare' && output.status === compareMeasurements(input.comparison).status) {
@@ -368,18 +378,23 @@ function sharesInput(a: StudySource, b: StudySource) {
     a.argumentDigests?.includes(b.parentDigest ?? b.digest)
 }
 
-function distinct(a: StudySource, b: StudySource, state: State) {
-  if (sharesInput(a, b) || sharesInput(b, a)) return false
+function compareEvidence(a: StudySource, b: StudySource, state: State, basis?: string, check?: string) {
   // A linked recheck still uses the original sample, including any
   // dependencies that cannot be inferred from the command line alone.
-  const target = (item: StudySource) => {
-    const id = state.trials.get(item.id)?.entry.reproduce?.id
-    return id ? state.sources.get(id) ?? item : item
+  const target = (item: StudySource, metric?: string) => {
+    const link = state.trials.get(item.id)?.entry.reproduce
+    const calculation = link ? state.sources.get(link.id) ?? item : item
+    return { calculation, metric: link?.metric ?? metric, sample: state.samples.get(calculation.id) }
   }
-  a = target(a)
-  b = target(b)
+  const left = target(a, basis), right = target(b, check)
+  const series = compareSeries(left, right)
+  return { alignment: series.alignment, independent: !series.shared && !sharesInput(a, b) && !sharesInput(b, a) &&
+    distinct(left.calculation, right.calculation, state, series.differentSites) }
+}
+
+function distinct(a: StudySource, b: StudySource, state: State, differentSites = false) {
   if (sharesInput(a, b) || sharesInput(b, a)) return false
-  if (a.requestDigest === b.requestDigest || a.digest === b.digest || (a.artifact && a.artifact === b.artifact) ||
+  if (a.requestDigest === b.requestDigest || (!differentSites && a.digest === b.digest) || (a.artifact && a.artifact === b.artifact) ||
       (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
   const dependsOn = (item: StudySource, other: StudySource) => state.samples.get(item.id)?.anchors?.some(
     key => key === other.digest || key === other.artifact || key === other.parentDigest)
@@ -495,6 +510,9 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const item = state.sources.get(link.id)
     const trial = item?.kind === 'command' && trialCase(state.trials, item.id)
     if (trial && trial.objective !== row.id) warn('objective', 'Use the execution recorded for this objective.', role)
+    if (decisive && item?.kind === 'command' && state.rejectedReproductions.has(item.id)) {
+      warn('execution', 'This reproduction was not confirmed. Align the inputs and register the corrected trial or qualify the result.', role)
+    }
     if (item?.kind === 'calculation') {
       if (item.objective !== row.id) {
         warn('objective', 'This calculation belongs to another objective. A shared comparison does not share scores. Select or analyze a score for this objective.', role)
@@ -557,8 +575,12 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       } else if (synthesis && (row.verdict === 'supported' ? synthesis.supports : synthesis.contradicts) < 2) {
         warn('dependent', 'Locate two distinct body evidence groups in the stated direction. Background, reused samples and incomparable results cannot corroborate a claim.')
       }
-    } else if (!a || !b || !distinct(a, b, state) || dependent(0, 1)) {
-      warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
+    } else {
+      const pair = a && b && compareEvidence(a, b, state, links[0]?.metric, links[1]?.metric)
+      if (pair?.alignment) warn('alignment', pair.alignment)
+      if (!pair?.independent || dependent(0, 1)) {
+        warn('dependent', 'Provide both primary evidence and a different cross-check. A copy, subset or rescoring of the same sample is not independent.')
+      }
     }
     if (state.plan.purpose === 'literature' && !row.papers && (!row.basis?.paper || !row.check?.paper)) {
       warn('identity', 'Locate each paper in original text with title and identifier before citing findings.')

@@ -55,7 +55,7 @@ function experiment(reference: string, estimate: string, data: string, metric: s
     { id: 'a', claim: 'Observed forecast errors.', verdict: check ? 'supported' : 'inconclusive',
       basis, check, limitation: 'Check another sample.' },
   ] })
-  return { rows, read, write, command, control, repair, inspect, review, reproduce, attempt, run }
+  return { rows, read, write, command, control, repair, inspect, review, reproduce, attempt, run, record }
 }
 
 test('before the first program run both study tool views describe how to obtain a linked result', async () => {
@@ -159,6 +159,121 @@ test('changing a point alongside a whole-series score cannot turn the same rows 
   const root = s.attempt(file, score('00'), 1, 'first', 'control')
   expect(root.reply).toMatchObject({ trial: { verification: 'matched' } })
   expect(s.attempt(file, score('01'), 1, 'later', 'replication', root.source).reply).toMatchObject({ status: 'revise' })
+})
+
+const hour = (n: number) => '2024-04-15T0' + n + ':00Z'
+const change = (from: number, to: number) => ({ change: { from: hour(from), to: hour(to) } })
+
+function seriesStudy(metric: string) {
+  const s = experiment('rain', 'forecast', '1,2\n2,3', metric)
+  const programRead = s.read(script, 'from scores import measure')
+  function series(file: string, start: number, values: number[], options: object, site = 'A') {
+    const data = values.map((value, index) => [hour(start + index), site, value, 2].join(','))
+    const source = s.read(file, ['time,station,x,y', ...data].join('\n'))
+    const result = s.run({ action: 'series', source, objective: 'a', series: {
+      stamp: 'instant', stepMinutes: 60, time: 'time', value: 'x', ...options,
+    } })
+    expect(result.status).toBe('computed')
+    const [group, field] = metric.split('.')
+    const value = (result.statistics as Record<string, Record<string, number>>)[group!]![field!]!
+    const link = { id: result.id, metric }
+    const program = s.command(value, 'python3 ' + script + ' ' + file + ' --case ' + result.id, result.sourceHash)
+    const trial = (parent?: string, step = parent ? 'replication' : 'control') => ({
+      action: 'trial', objective: 'a', source: program.id, step, reproduce: link,
+      ...(parent && { parent, change: 'Check another period or setting.' }),
+    })
+    return { link, program, trial }
+  }
+  return { ...s, series, programRead }
+}
+
+test.each([false, true])('rolling exports cannot replicate the same two observations, including old trials (legacy=%s)', legacy => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], change(1, 2))
+  expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
+  const next = s.series('/data/b.csv', 1, [5, 7, 11], change(1, 2))
+  const request = next.trial(first.program.id)
+  if (legacy) {
+    const result = { action: 'trial', status: 'recorded', trial: {
+      objective: 'a', source: next.program.id, step: 'replication', parent: first.program.id, repairs: 0,
+      state: 'observed', programRead: s.programRead, reproduce: next.link, verification: 'matched',
+    } }
+    s.record('ResearchStudy', request, JSON.stringify(result), result)
+  } else expect(s.run(request)).toMatchObject({ status: 'revise' })
+  expect(s.inspect().trials).toEqual([expect.objectContaining({ step: 'control' })])
+  for (const [basis, check] of [[first.link, next.link], [first.program, next.link],
+    [first.link, next.program], [first.program, next.program]] as const) {
+    expect(s.review(basis, check)).toMatchObject({ status: 'revise' })
+  }
+  expect(s.review(next.link)).toMatchObject({ status: 'partial' })
+  expect(s.run(next.trial(first.program.id, 'sensitivity'))).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.review(next.program)).toMatchObject({ status: 'partial' })
+  expect(s.review(first.program, next.program)).toMatchObject({ status: 'revise' })
+  const fresh = s.series('/data/later.csv', 3, [9, 12, 15], change(3, 4))
+  expect(s.run(fresh.trial(first.program.id))).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.run({ ...next.trial(first.program.id), source: fresh.program.id })).toMatchObject({ status: 'revise' })
+  expect(s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'supported', claim: 'Both changes are positive.',
+    change: 'A new run on a separate period is available.', basis: next.program, check: fresh.program }] }))
+    .toMatchObject({ status: 'reviewed' })
+})
+
+test.each(['NW', ''])('a lone shared endpoint needs a station identity to establish reuse (station=%s)', site => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [6, 2, 0], change(1, 2), site)
+  expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
+  const next = s.series('/data/b.csv', 2, [0, 1, 8], change(2, 3), site)
+  expect(s.run(next.trial(first.program.id)).status).toBe(site ? 'revise' : 'recorded')
+  expect(s.review(first.link, next.link).status).toBe(site ? 'revise' : 'reviewed')
+})
+
+test('equal observations at distinct stations and disjoint endpoints are separate cases', () => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], change(1, 2))
+  expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
+  for (const next of [s.series('/data/b.csv', 0, [4, 5, 7], change(1, 2), 'B'),
+    s.series('/data/later.csv', 2, [7, 9, 12], change(3, 4))]) {
+    expect(s.run(next.trial(first.program.id))).toMatchObject({ trial: { verification: 'matched' } })
+    expect(s.review(first.link, next.link)).toMatchObject({ status: 'reviewed' })
+    expect(s.review(first.program, next.program)).toMatchObject({ status: 'reviewed' })
+  }
+})
+
+test('equal aggregate counts at explicitly distinct stations do not turn one table into a copy', () => {
+  const s = seriesStudy('threshold.matches')
+  const criterion = { threshold: { op: 'gt', value: 4 } }
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], criterion, '001')
+  const second = s.series('/data/b.csv', 0, [4, 5, 7], criterion, '1')
+  expect(s.review(first.link, second.link)).toMatchObject({ status: 'reviewed' })
+})
+
+test.each([
+  ['combined.value', { at: [hour(0)], combine: { column: 'y', operation: 'sum' } },
+    { at: [hour(4)], combine: { column: 'y', operation: 'difference' } }],
+  ['threshold.matches', { threshold: { op: 'gt', value: 2 } }, { threshold: { op: 'gt', value: 5 } }],
+  ['change.delta', change(0, 1), change(3, 5)],
+] as const)('replication keeps the actual definition of %s across separate files', (metric, before, after) => {
+  const s = seriesStudy(metric)
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], before)
+  expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
+  const next = s.series('/data/b.csv', 3, [3, 8, 11], after)
+  expect(s.run(next.trial(first.program.id))).toMatchObject({ status: 'revise',
+    issues: [expect.objectContaining({ advice: expect.stringMatching(/align/i) })] })
+  for (const basis of [first.link, first.program]) {
+    expect(s.review(basis, next.link)).toMatchObject({ status: 'revise',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
+    expect(s.review(basis, next.program)).toMatchObject({ status: 'revise' })
+  }
+  expect(s.review(next.link)).toMatchObject({ status: 'partial' })
+})
+
+test('a changed threshold on the same sample can be a sensitivity check', () => {
+  const s = seriesStudy('threshold.matches')
+  const criterion = (value: number) => ({ threshold: { op: 'gt', value } })
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], criterion(4))
+  expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
+  const next = s.series('/data/a.csv', 0, [4, 5, 7], criterion(5))
+  expect(s.run(next.trial(first.program.id, 'sensitivity'))).toMatchObject({ trial: { verification: 'matched' } })
+  expect(s.review(first.program, next.program)).toMatchObject({ status: 'revise' })
 })
 
 test('revising a script keeps an unresolved disagreement and its repair on the original input', () => {

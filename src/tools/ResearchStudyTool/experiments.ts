@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import { sharedTableSample, type TableSample } from './columns.js'
 import type { SeriesSpec } from './series.js'
+import { compareSeries } from './seriesReplication.js'
 import { knownInstant } from './timeAxis.js'
 import { auditLink, evidenceLink, receiptId, studySources, type StudySources } from './sources.js'
 import type { StudyReceipt } from './receipts.js'
@@ -91,8 +92,8 @@ function guidance(entry: Entry, remaining: number) {
 export function recordTrial({ plan, index, trials, sources, samples }: Context, input: Request, started = Infinity,
   history?: readonly StudyReceipt[]) {
   const { objective, source, step, parent, change } = input
-  const reject = (advice: string) => ({
-    status: 'revise' as const, issues: [{ code: 'execution', objective, advice }],
+  const reject = (advice: string, code: 'execution' | 'alignment' | 'dependent' = 'execution') => ({
+    status: 'revise' as const, issues: [{ code, objective, advice }],
   })
   const previous = parent ? trials.get(parent) : undefined
   // Editing a script retires its outputs as evidence, not the attempt or
@@ -140,7 +141,10 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
   const target = previous?.entry.reproduce
   if (target && (step === 'sensitivity' || step === 'replication')) {
     const prior = samples.get(target.id)
-    if (!reproduce || reproduce.metric !== target.metric || !prior || prior.expired) {
+    if (reproduce && reproduce.metric !== target.metric) {
+      return reject('Align the metric with the original calculation on this branch.', 'alignment')
+    }
+    if (!reproduce || !prior || prior.expired) {
       return reject('Keep the original metric and a current calculation on each verified branch.')
     }
     const next = samples.get(reproduce.id)
@@ -151,10 +155,13 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
       if (problem) return reject(problem)
     } else {
       const first = sources.get(target.id), second = sources.get(reproduce.id)
-      const shared = (first?.parentDigest && first.parentDigest === second?.parentDigest) ||
+      const comparison = compareSeries({ sample: prior, metric: target.metric, calculation: first },
+        { sample: next, metric: reproduce.metric, calculation: second })
+      if (step === 'replication' && comparison.alignment) return reject(comparison.alignment, 'alignment')
+      const shared = comparison.shared || (first?.parentDigest && first.parentDigest === second?.parentDigest) ||
         (first?.fileKey && first.fileKey === second?.fileKey) || sharedTableSample(prior, next)
       if (step === 'replication' && shared && !separateWindows(prior.series, next.series, target.metric)) {
-        return reject('The calculations reuse observations. Use sensitivity for changed columns or a subset. Replicate on a separate case or disjoint measured windows.')
+        return reject('The calculations reuse observations. Use sensitivity for changed columns or a subset. Replicate on a separate case or disjoint measured windows.', 'dependent')
       }
       if (step === 'sensitivity' && !shared) {
         return reject('Keep the control input or an identifiable subset for sensitivity. Use replication for a separate case.')
